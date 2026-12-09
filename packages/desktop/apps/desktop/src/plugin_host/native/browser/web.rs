@@ -7,6 +7,7 @@
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use opencode_plugin_runtime::bindings::{Encoded, services::browser as binding};
 use opencode_plugin_runtime::js::{
     Completer, Data, HostCtx, JsError, JsResult, Val, arg_str, arg_str_vec, arg_val, async_method,
     data_to_val, map, method, record,
@@ -16,12 +17,35 @@ use rune_psychoscript::NodeArgs;
 
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
-use crate::plugin_host::services::lazy_signals;
+use crate::plugin_host::services::{lazy_signals, spec_half};
 use crate::plugin_host::vm::Vmx;
 
 const UNSUPPORTED: &str = "The browser isn't available on this platform yet in OpenCode (Rune)";
 
+struct WebBrowserHost;
+
+impl binding::Service for WebBrowserHost {
+    fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        cx::read(Dep::Browser);
+        Ok(false)
+    }
+
+    fn normalize_url(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        _url: String,
+        _session_id: Option<String>,
+    ) -> JsResult<Encoded<String>> {
+        Err(JsError::runtime(UNSUPPORTED))
+    }
+
+    fn prepare(&self, _ctx: &mut HostCtx<'_>, _seconds: Option<f64>) -> JsResult<()> {
+        Ok(())
+    }
+}
+
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(WebBrowserHost))?;
     method(ctx, obj, "Tabs", |ctx, _| {
         cx::read(Dep::Browser);
         Ok(ctx.new_array(0))
@@ -63,10 +87,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         cx::read(Dep::Browser);
         Ok(Val::NULL)
     });
-    method(ctx, obj, "Available", |_, _| {
-        cx::read(Dep::Browser);
-        Ok(Val::bool(false))
-    });
+
     method(ctx, obj, "SessionLinks", |ctx, _| {
         cx::read(Dep::Browser);
         Ok(ctx.new_array(0))
@@ -93,8 +114,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             ]),
         ))
     });
-    method(ctx, obj, "NormalizeUrl", |_, _| Err(JsError::runtime(UNSUPPORTED)));
-    method(ctx, obj, "Prepare", |_, _| Ok(Val::UNDEFINED));
+
     method(ctx, obj, "TakeAppLinkReview", |_, _| Ok(Val::NULL));
     method(ctx, obj, "HistoryPrepare", |_, _| Ok(Val::UNDEFINED));
     method(ctx, obj, "HistorySearch", |ctx, _| Ok(ctx.new_array(0)));

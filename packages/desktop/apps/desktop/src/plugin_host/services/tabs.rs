@@ -5,58 +5,80 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_kit::servers::ServerKey;
+use opencode_plugin_runtime::bindings::{Encoded, TypedVal, services::tabs as binding};
 use opencode_plugin_spec as spec;
 use rune::Tx;
 
 use super::session::server_id;
 use super::session_peer::{peer_root_of, resolve_server_key};
-use super::{
-    HostCtx, JsResult, Val, arg_i64, arg_opt_decode, arg_str, lazy_signals, method, record,
-    snapshot, with_app,
-};
+use super::{HostCtx, JsResult, Val, arg_opt_decode, lazy_signals, method, spec_half, with_app};
 use crate::pickers::PickerHost as _;
 use crate::plugin_host::cx::{self, Dep, Request};
 use crate::plugin_host::vm::Vmx;
 use crate::tabs::{Tab, TabKind};
 use crate::{App, Route};
 
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    method(ctx, obj, "List", |ctx, _| {
+struct TabsHost {
+    plugin: Rc<str>,
+}
+
+impl binding::Service for TabsHost {
+    fn list(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::TabInfo>>> {
         cx::read(Dep::Tabs);
         with_app("Tabs.List", |app| {
             let ver = tabs_version(app);
-            snapshot(ctx, "tabs", ver, |ctx| {
+            TypedVal::snapshot(ctx, "tabs", ver, || {
                 let active_tab = app.current_tab();
                 let active_server = crate::servers::runtime::active(app);
-                let entries: Vec<Val> = app
+                let entries: Vec<spec::TabInfo> = app
                     .tabs
                     .iter()
                     .map(|tab| {
-                        let uid = tab.uid();
+                        let id = tab.uid();
                         let (title, directory) = tab_meta(app, active_server, tab);
-                        let display_title = crate::tabs::tab_title(title);
                         let kind = match tab.kind {
-                            TabKind::Session => "session",
-                            TabKind::Draft => "draft",
+                            TabKind::Session => spec::TabKind::Session,
+                            TabKind::Draft => spec::TabKind::Draft,
                         };
-                        let active = active_tab.as_deref() == Some(uid.as_str());
-                        record(ctx, 7, |e| {
-                            e.str("id", &uid);
-                            e.str("kind", kind);
-                            e.str("title", &display_title);
-                            e.str("server", &server_id(&tab.server));
-                            e.str("directory", directory);
-                            e.opt_str("sessionId", (!tab.is_draft()).then_some(tab.id.as_str()));
-                            e.bool("active", active);
-                        })
+                        let active = active_tab.as_deref() == Some(id.as_str());
+                        spec::TabInfo {
+                            id,
+                            kind,
+                            title: crate::tabs::tab_title(title),
+                            server: server_id(&tab.server),
+                            directory: directory.to_owned(),
+                            session_id: (!tab.is_draft()).then(|| tab.id.clone()),
+                            active,
+                        }
                     })
                     .collect();
-                Ok(ctx.new_array_from(&entries))
+                Ok(entries)
             })
+            .map(Encoded::Ready)
         })
-    });
+    }
+
+    fn focus(&self, _ctx: &mut HostCtx<'_>, tab_id: String) -> JsResult<()> {
+        cx::ask(&self.plugin, Request::FocusTab(tab_id));
+        Ok(())
+    }
+
+    fn close(&self, _ctx: &mut HostCtx<'_>, tab_id: String) -> JsResult<()> {
+        cx::ask(&self.plugin, Request::CloseTab(tab_id));
+        Ok(())
+    }
+
+    fn r#move(&self, _ctx: &mut HostCtx<'_>, tab_id: String, index: i64) -> JsResult<()> {
+        cx::ask(&self.plugin, Request::MoveTab { tab_id, index });
+        Ok(())
+    }
+}
+
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let p = vmx.half.id.clone();
-    method(ctx, obj, "Open", move |ctx, args| {
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(TabsHost { plugin: p.clone() }))?;
+    // Handwritten opt-out (`rust: false`): accepts nullish spec via `arg_opt_decode` for default draft tabs.
+    method(ctx, obj, binding::KEY_OPEN.as_str(), move |ctx, args| {
         let s: spec::TabOpenSpec = arg_opt_decode(ctx, args, 0, "TabOpenSpec")?;
         let result = with_app("Tabs.Open", |app| {
             let active = crate::servers::runtime::active(app);
@@ -125,26 +147,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             None => Ok(Val::NULL),
         }
     });
-    let p = vmx.half.id.clone();
-    method(ctx, obj, "Focus", move |ctx, args| {
-        let tab_id = arg_str(ctx, args, 0)?;
-        cx::ask(&p, Request::FocusTab(tab_id));
-        Ok(Val::UNDEFINED)
-    });
-    let p = vmx.half.id.clone();
-    method(ctx, obj, "Close", move |ctx, args| {
-        let tab_id = arg_str(ctx, args, 0)?;
-        cx::ask(&p, Request::CloseTab(tab_id));
-        Ok(Val::UNDEFINED)
-    });
-    let p = vmx.half.id.clone();
-    method(ctx, obj, "Move", move |ctx, args| {
-        let tab_id = arg_str(ctx, args, 0)?;
-        let index = arg_i64(args, 1)?;
-        cx::ask(&p, Request::MoveTab { tab_id, index });
-        Ok(Val::UNDEFINED)
-    });
-    lazy_signals(ctx, vmx, obj, "Tabs", &["Changed"])
+    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
 
 fn tab_meta<'a>(app: &'a App, active_server: &ServerKey, tab: &'a Tab) -> (&'a str, &'a str) {

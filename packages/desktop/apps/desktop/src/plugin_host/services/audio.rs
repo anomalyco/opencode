@@ -4,11 +4,13 @@
 use std::rc::Rc;
 
 use opencode_plugin_runtime::audio::{AudioSource, CaptureConfig};
+use opencode_plugin_runtime::bindings::{TypedCompleter, records, services::audio as binding};
+use opencode_plugin_spec as spec;
 
 use super::video::{ResolvedMedia, resolve_media};
 use super::{
     Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_u64, arg_str, arg_u64,
-    arg_val, async_method, bytes_of, make_bytes, make_signal, method, with_app,
+    arg_val, async_method, bytes_of, make_bytes, make_signal, spec_half, with_app,
 };
 use crate::plugin_host::cx;
 use crate::plugin_host::vm::Vmx;
@@ -53,50 +55,121 @@ return (function(rawStart, rawStop, takeBuf, cancelFn, recordingFn, makeLevelFn)
 });
 "#;
 
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let v_speak = vmx.clone();
-    async_method(ctx, obj, "SpeakAsync", move |ctx, args, done| {
-        speak(ctx, args, done, &v_speak)
-    })?;
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "StopSpeaking", move |_, _| {
+struct AudioHost {
+    vmx: Rc<Vmx>,
+}
+
+impl binding::Service for AudioHost {
+    fn speak_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        text: String,
+        opts: Option<spec::AudioSpeakOptions>,
+        done: TypedCompleter<bool>,
+    ) -> JsResult<()> {
+        let (voice, rate) = opts.map_or((None, None), |o| (o.voice, o.rate));
+        let plugin = self.vmx.half.id.clone();
+        let vm = current_vm(&self.vmx);
+        cx::with_app(|app| {
+            app.plugins
+                .shared
+                .audio
+                .borrow_mut()
+                .speak(&plugin, vm, text, voice, rate, done.into_raw());
+        })
+        .ok_or_else(|| JsError::runtime("Audio.SpeakAsync needs a window"))?;
+        Ok(())
+    }
+
+    fn stop_speaking(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
         with_app("Audio.StopSpeaking", |app| {
-            app.plugins.shared.audio.borrow_mut().stop_speaking(&plugin);
-            Ok(Val::UNDEFINED)
+            app.plugins.shared.audio.borrow_mut().stop_speaking(&self.vmx.half.id);
+            Ok(())
         })
-    });
-    async_method(ctx, obj, "VoicesAsync", |_, _, done| voices(done))?;
-    let v_play = vmx.clone();
-    async_method(ctx, obj, "PlayFileAsync", move |ctx, args, done| {
-        play_file(ctx, args, done, &v_play)
-    })?;
-    let v_bytes = vmx.clone();
-    async_method(ctx, obj, "PlayBytesAsync", move |ctx, args, done| {
-        play_bytes(ctx, args, done, &v_bytes)
-    })?;
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "Pause", move |_, _| {
+    }
+
+    fn voices_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        done: TypedCompleter<Vec<spec::AudioVoice>>,
+    ) -> JsResult<()> {
+        cx::with_app(|app| {
+            app.plugins.shared.audio.borrow().voices(done.into_raw());
+        })
+        .ok_or_else(|| JsError::runtime("Audio.VoicesAsync needs a window"))?;
+        Ok(())
+    }
+
+    fn play_file_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        src: String,
+        opts: Option<spec::AudioPlayOptions>,
+        done: TypedCompleter<bool>,
+    ) -> JsResult<()> {
+        let volume = volume_from_opts(opts);
+        let plugin = self.vmx.half.id.clone();
+        let vm = current_vm(&self.vmx);
+        cx::with_app(|app| {
+            let source = match resolve_media(app, &plugin, &src) {
+                ResolvedMedia::Url(u) => AudioSource::Url(u),
+                #[cfg(not(target_arch = "wasm32"))]
+                ResolvedMedia::File(p) => AudioSource::File(p),
+                #[cfg(not(target_arch = "wasm32"))]
+                ResolvedMedia::AuthServer { server, path, ext } => {
+                    AudioSource::AuthServer { server, path, ext }
+                }
+                ResolvedMedia::Invalid(e) => AudioSource::Invalid(e),
+            };
+            app.plugins
+                .shared
+                .audio
+                .borrow_mut()
+                .play_file(&plugin, vm, source, volume, done.into_raw());
+        })
+        .ok_or_else(|| JsError::runtime("Audio.PlayFileAsync needs a window"))?;
+        Ok(())
+    }
+
+    fn pause(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
         with_app("Audio.Pause", |app| {
-            app.plugins.shared.audio.borrow_mut().pause(&plugin);
-            Ok(Val::UNDEFINED)
+            app.plugins.shared.audio.borrow_mut().pause(&self.vmx.half.id);
+            Ok(())
         })
-    });
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "Resume", move |_, _| {
+    }
+
+    fn resume(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
         with_app("Audio.Resume", |app| {
-            app.plugins.shared.audio.borrow_mut().resume(&plugin);
-            Ok(Val::UNDEFINED)
+            app.plugins.shared.audio.borrow_mut().resume(&self.vmx.half.id);
+            Ok(())
         })
-    });
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "Stop", move |_, _| {
+    }
+
+    fn stop(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
         with_app("Audio.Stop", |app| {
-            app.plugins.shared.audio.borrow_mut().stop(&plugin);
-            Ok(Val::UNDEFINED)
+            app.plugins.shared.audio.borrow_mut().stop(&self.vmx.half.id);
+            Ok(())
         })
-    });
-    async_method(ctx, obj, "ListInputDevicesAsync", |_, _, done| {
-        list_input_devices(done)
+    }
+
+    fn list_input_devices_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        done: TypedCompleter<Vec<spec::AudioInputDevice>>,
+    ) -> JsResult<()> {
+        cx::with_app(|app| {
+            app.plugins.shared.audio.borrow().list_input_devices(done.into_raw());
+        })
+        .ok_or_else(|| JsError::runtime("Audio.ListInputDevicesAsync needs a window"))?;
+        Ok(())
+    }
+}
+
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(AudioHost { vmx: vmx.clone() }))?;
+    let v_bytes = vmx.clone();
+    async_method(ctx, obj, binding::KEY_PLAY_BYTES_ASYNC.as_str(), move |ctx, args, done| {
+        play_bytes(ctx, args, done, &v_bytes)
     })?;
 
     // Reuse one StartCapture and StopCapture async fn per VM so repeated StartCaptureAsync calls
@@ -165,8 +238,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         START_CAPTURE_JS,
         &[raw_start, raw_stop, take_buf, cancel_fn, recording_fn, make_level_fn],
     )?;
-    let k_start = ctx.key("StartCaptureAsync");
-    ctx.obj_set(obj, k_start, start_fn);
+    ctx.obj_set(obj, binding::KEY_START_CAPTURE_ASYNC, start_fn);
     Ok(())
 }
 
@@ -183,74 +255,22 @@ fn remove_capture_level_signal(vmx: &Vmx, capture_id: u64) {
         .remove(&(vmx.vm.get(), format!("Audio.Capture.{capture_id}.Level")));
 }
 
-fn speak(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
-    let text = arg_str(ctx, args, 0)?;
-    let opts = arg_val(args, 1);
-    let (mut voice, mut rate) = (None, None);
-    if !opts.is_nullish() {
-        let data = Data::from_val(ctx, opts);
-        voice = data.get("voice").as_str().map(str::to_owned);
-        rate = data.get("rate").as_f64();
-    }
-    let plugin = vmx.half.id.clone();
-    let vm = current_vm(vmx);
-    cx::with_app(|app| {
-        app.plugins.shared.audio.borrow_mut().speak(&plugin, vm, text, voice, rate, done);
-    })
-    .ok_or_else(|| JsError::runtime("Audio.SpeakAsync needs a window"))?;
-    Ok(())
-}
-
-fn voices(done: Completer) -> JsResult<()> {
-    cx::with_app(|app| {
-        app.plugins.shared.audio.borrow().voices(done);
-    })
-    .ok_or_else(|| JsError::runtime("Audio.VoicesAsync needs a window"))?;
-    Ok(())
-}
-
-fn play_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
-    let src = arg_str(ctx, args, 0)?;
-    let volume = parse_volume(ctx, arg_val(args, 1));
-    let plugin = vmx.half.id.clone();
-    let vm = current_vm(vmx);
-    cx::with_app(|app| {
-        let source = match resolve_media(app, &plugin, &src) {
-            ResolvedMedia::Url(u) => AudioSource::Url(u),
-            #[cfg(not(target_arch = "wasm32"))]
-            ResolvedMedia::File(p) => AudioSource::File(p),
-            #[cfg(not(target_arch = "wasm32"))]
-            ResolvedMedia::AuthServer { server, path, ext } => {
-                AudioSource::AuthServer { server, path, ext }
-            }
-            ResolvedMedia::Invalid(e) => AudioSource::Invalid(e),
-        };
-        app.plugins.shared.audio.borrow_mut().play_file(&plugin, vm, source, volume, done);
-    })
-    .ok_or_else(|| JsError::runtime("Audio.PlayFileAsync needs a window"))?;
-    Ok(())
-}
-
 fn play_bytes(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
     let raw = arg_val(args, 0);
     let mime = arg_str(ctx, args, 1)?;
     let bytes = bytes_of(ctx, raw)
         .ok_or_else(|| JsError::runtime("Audio.PlayBytesAsync expects a Uint8Array or string"))?;
-    let volume = parse_volume(ctx, arg_val(args, 2));
+    let opts_val = arg_val(args, 2);
+    let opts = (!opts_val.is_nullish())
+        .then(|| records::audio_play_options::decode_fields(ctx, opts_val))
+        .transpose()?;
+    let volume = volume_from_opts(opts);
     let plugin = vmx.half.id.clone();
     let vm = current_vm(vmx);
     cx::with_app(|app| {
         app.plugins.shared.audio.borrow_mut().play_bytes(&plugin, vm, bytes, &mime, volume, done);
     })
     .ok_or_else(|| JsError::runtime("Audio.PlayBytesAsync needs a window"))?;
-    Ok(())
-}
-
-fn list_input_devices(done: Completer) -> JsResult<()> {
-    cx::with_app(|app| {
-        app.plugins.shared.audio.borrow().list_input_devices(done);
-    })
-    .ok_or_else(|| JsError::runtime("Audio.ListInputDevicesAsync needs a window"))?;
     Ok(())
 }
 
@@ -295,13 +315,8 @@ fn stop_capture(
     Ok(())
 }
 
-fn parse_volume(ctx: &HostCtx<'_>, opts: Val) -> f32 {
-    let mut volume = 1.0_f32;
-    if !opts.is_nullish() {
-        let data = Data::from_val(ctx, opts);
-        if let Some(v) = data.get("volume").as_f64().filter(|v| v.is_finite()) {
-            volume = (v as f32).clamp(0.0, 1.0);
-        }
-    }
-    volume
+fn volume_from_opts(opts: Option<spec::AudioPlayOptions>) -> f32 {
+    opts.and_then(|o| o.volume)
+        .filter(|v| v.is_finite())
+        .map_or(1.0_f32, |v| (v as f32).clamp(0.0, 1.0))
 }

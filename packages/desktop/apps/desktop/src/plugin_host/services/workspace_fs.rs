@@ -12,9 +12,14 @@ use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 use super::workspace::rename_with_retry;
 use super::workspace::resolve_local_workspace_root;
+use opencode_plugin_runtime::bindings::{
+    TypedCompleter, services::workspace as binding,
+};
+use opencode_plugin_spec as spec;
+
 use super::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_i64, arg_str, arg_val,
-    async_method, bytes_of, make_bytes, map,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Key, Val, arg_opt_i64, arg_str,
+    arg_val, async_method, bytes_of, make_bytes, map,
 };
 use crate::App;
 use crate::plugin_host::cx;
@@ -36,13 +41,12 @@ return (function(rawRead, take) {
 "#;
 
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    async_method(ctx, obj, "ReadFileAsync", read_file)?;
-    async_method(ctx, obj, "CreateDirAsync", create_dir)?;
-    async_method(ctx, obj, "DeleteFileAsync", delete_file)?;
-    async_method(ctx, obj, "RenameFileAsync", rename_file)?;
+    async_method(ctx, obj, binding::KEY_CREATE_DIR_ASYNC.as_str(), create_dir)?;
+    async_method(ctx, obj, binding::KEY_DELETE_FILE_ASYNC.as_str(), delete_file)?;
+    async_method(ctx, obj, binding::KEY_RENAME_FILE_ASYNC.as_str(), rename_file)?;
     if vmx.half.kind == Kind::Window {
         let plugin_id = vmx.half.id.clone();
-        async_method(ctx, obj, "SaveFileAsAsync", move |ctx, args, done| {
+        async_method(ctx, obj, binding::KEY_SAVE_FILE_AS_ASYNC.as_str(), move |ctx, args, done| {
             save_file_as(ctx, args, done, &plugin_id)
         })?;
     }
@@ -71,20 +75,21 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         READ_BYTES_JS,
         &[raw_read, take],
     )?;
-    let k_read = ctx.key("ReadBytesAsync");
-    ctx.obj_set(obj, k_read, wrap);
+    ctx.obj_set(obj, binding::KEY_READ_BYTES_ASYNC, wrap);
     Ok(())
 }
 
-fn opt_bool(ctx: &mut HostCtx<'_>, val: Val, key: &str, ty: &str) -> JsResult<bool> {
+const KEY_RECURSIVE: Key = Key::new("recursive");
+const KEY_OVERWRITE: Key = Key::new("overwrite");
+
+fn opt_bool(ctx: &HostCtx<'_>, val: Val, key: Key, ty: &str) -> JsResult<bool> {
     if val.is_nullish() {
         return Ok(false);
     }
     if !ctx.is_object(val) {
         return Err(JsError::runtime(format!("{ty}: expected object")));
     }
-    let k = ctx.key(key);
-    Ok(ctx.obj_get(val, k).and_then(Val::as_bool).unwrap_or(false))
+    Ok(ctx.obj_get(val, key).and_then(Val::as_bool).unwrap_or(false))
 }
 
 fn fs_result(res: Result<(), String>) -> Data {
@@ -104,7 +109,7 @@ fn require_writable_root() -> Result<String, String> {
 
 fn create_dir(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let path = arg_str(ctx, args, 0)?;
-    let recursive = opt_bool(ctx, arg_val(args, 1), "recursive", "CreateDirOptions")?;
+    let recursive = opt_bool(ctx, arg_val(args, 1), KEY_RECURSIVE, "CreateDirOptions")?;
     let root = match require_writable_root() {
         Ok(r) => r,
         Err(e) => {
@@ -160,7 +165,7 @@ fn create_dir_confined(root: &str, raw_path: &str, recursive: bool) -> Result<()
 
 fn delete_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let path = arg_str(ctx, args, 0)?;
-    let recursive = opt_bool(ctx, arg_val(args, 1), "recursive", "DeleteFileOptions")?;
+    let recursive = opt_bool(ctx, arg_val(args, 1), KEY_RECURSIVE, "DeleteFileOptions")?;
     let root = match require_writable_root() {
         Ok(r) => r,
         Err(e) => {
@@ -230,7 +235,7 @@ fn delete_confined(root: &str, raw_path: &str, recursive: bool) -> Result<(), St
 fn rename_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let from = arg_str(ctx, args, 0)?;
     let to = arg_str(ctx, args, 1)?;
-    let overwrite = opt_bool(ctx, arg_val(args, 2), "overwrite", "RenameFileOptions")?;
+    let overwrite = opt_bool(ctx, arg_val(args, 2), KEY_OVERWRITE, "RenameFileOptions")?;
     let root = match require_writable_root() {
         Ok(r) => r,
         Err(e) => {
@@ -306,34 +311,35 @@ fn rename_confined(root: &str, from: &str, to: &str, overwrite: bool) -> Result<
     rename_with_retry(&src_final, &dst_final).map_err(|e| format!("rename failed: {e}"))
 }
 
-fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let path = arg_str(ctx, args, 0)?;
+pub(super) fn read_file_spec(path: String, done: TypedCompleter<spec::ReadResult>) {
     let root = match resolve_local_workspace_root() {
         Ok(r) => r,
         Err(e) => {
-            done.complete(map([("error", Data::String(e))]));
-            return Ok(());
+            done.resolve(spec::ReadResult { text: None, error: Some(e) });
+            return;
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
     crate::plugin_host::tasks::run(move || {
-        done.complete(match read_bytes_confined_limit(&root, &path, MAX_READ_BYTES) {
+        done.resolve(match read_bytes_confined_limit(&root, &path, MAX_READ_BYTES) {
             Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(text) => map([("text", Data::String(text))]),
-                Err(e) => map([("error", Data::String(format!("file is not valid UTF-8: {e}")))]),
+                Ok(text) => spec::ReadResult { text: Some(text), error: None },
+                Err(e) => spec::ReadResult {
+                    text: None,
+                    error: Some(format!("file is not valid UTF-8: {e}")),
+                },
             },
-            Err((_, e)) => map([("error", Data::String(e))]),
+            Err((_, e)) => spec::ReadResult { text: None, error: Some(e) },
         });
     });
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (path, root);
-        done.complete(map([(
-            "error",
-            Data::String("Workspace.ReadFileAsync is not available on wasm32".into()),
-        )]));
+        done.resolve(spec::ReadResult {
+            text: None,
+            error: Some("Workspace.ReadFileAsync is not available on wasm32".into()),
+        });
     }
-    Ok(())
 }
 
 fn read_bytes(

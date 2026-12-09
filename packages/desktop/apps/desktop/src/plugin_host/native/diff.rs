@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use opencode_plugin_runtime::bindings::{EncodeVal as _, Encoded, services::diff as binding};
 use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsResult, Val, arg_decode, arg_opt_str, arg_str, data_to_val, map,
     method,
@@ -16,7 +17,7 @@ use rune_kit::diff::{DiffMode, FileStatus};
 use rune_psychoscript::NodeArgs;
 
 use super::super::cx::{self, Dep};
-use super::super::services::{lazy_signals, signal, with_app};
+use super::super::services::{lazy_signals, signal, spec_half, with_app};
 use super::super::vm::Vmx;
 use super::{handle_field, opt_str_val, p, set_str_field};
 use crate::App;
@@ -87,7 +88,7 @@ pub(crate) fn open_review(app: &mut App, sid: &str) {
 /// `Diff.Open(spec)`: session `sessionId`'s changes, read from `source`.
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let v = vmx.clone();
-    method(ctx, obj, "Open", move |ctx, args| {
+    method(ctx, obj, binding::KEY_OPEN.as_str(), move |ctx, args| {
         let s: spec::DiffOpenSpec = arg_decode(ctx, args, 0, "DiffOpenSpec")?;
         let mode = ChangeMode::parse(s.source.as_str()).unwrap_or_default();
         let sid = s.session_id;
@@ -110,18 +111,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         })?;
         document(ctx, &v, &sid)
     });
-    method(ctx, obj, "Mode", |ctx, _| {
-        cx::read(Dep::DiffMode);
-        let mode = with_app("Diff.Mode", |app| {
-            Ok(if app.kernel.slots.get(&crate::review::REVIEW).diff_mode == DiffMode::Split {
-                "split"
-            } else {
-                "unified"
-            })
-        })?;
-        Ok(ctx.new_str(mode))
-    });
-    method(ctx, obj, "SetMode", |ctx, args| {
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(DiffServiceHost))?;
+    // Handwritten opt-out (`rust: false`): maps any non-`"unified"` string to `DiffMode::Split`.
+    method(ctx, obj, binding::KEY_SET_MODE.as_str(), |ctx, args| {
         let mode = arg_str(ctx, args, 0)?;
         let mode = if mode == "unified" { DiffMode::Unified } else { DiffMode::Split };
         with_app("Diff.SetMode", |app| {
@@ -133,12 +125,33 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         })?;
         Ok(Val::UNDEFINED)
     });
-    method(ctx, obj, "Summary", |ctx, args| {
-        let session_id = arg_opt_str(ctx, args, 0)?;
+    super::custom_diff::register(ctx, vmx, obj)?;
+    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
+}
+
+struct DiffServiceHost;
+
+impl binding::Service for DiffServiceHost {
+    fn mode(&self, _ctx: &mut HostCtx<'_>) -> JsResult<spec::DiffMode> {
+        cx::read(Dep::DiffMode);
+        with_app("Diff.Mode", |app| {
+            Ok(if app.kernel.slots.get(&crate::review::REVIEW).diff_mode == DiffMode::Split {
+                spec::DiffMode::Split
+            } else {
+                spec::DiffMode::Unified
+            })
+        })
+    }
+
+    fn summary(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        session_id: Option<String>,
+    ) -> JsResult<Encoded<spec::DiffSummary>> {
         if session_id.is_none() {
             cx::read(Dep::Routed);
         }
-        let data = with_app("Diff.Summary", |app| {
+        with_app("Diff.Summary", |app| {
             let sid = session_id.as_deref().or_else(|| app.active_session_id()).unwrap_or_default();
             if !sid.is_empty() {
                 cx::read(Dep::DiffTotals(sid.to_owned()));
@@ -152,38 +165,54 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                 let (a, d) = r.totals();
                 (r.root_count, a, d)
             });
-            let st = if sid.is_empty() { "ready" } else { status(sr) };
-            let src = sr.map_or(ChangeMode::Git, |r| r.mode).name();
-            Ok(map([
-                ("sessionId", (!sid.is_empty()).then(|| Data::String(sid.to_owned())).unwrap_or(Data::Nil)),
-                ("status", Data::String(st.into())),
-                ("source", Data::String(src.into())),
-                ("files", Data::Integer(count as i64)),
-                ("added", Data::Integer(i64::from(added))),
-                ("removed", Data::Integer(i64::from(removed))),
-                ("dirty", Data::Bool(count > 0)),
-            ]))
-        })?;
-        Ok(data_to_val(ctx, &data))
-    });
-    method(ctx, obj, "Files", |ctx, args| {
-        let session_id = arg_opt_str(ctx, args, 0)?;
+            let st = if sid.is_empty() {
+                spec::DiffStatus::Ready
+            } else {
+                spec::DiffStatus::parse(status(sr)).unwrap_or(spec::DiffStatus::Loading)
+            };
+            let source = match sr.map_or(ChangeMode::Git, |r| r.mode) {
+                ChangeMode::Git => spec::DiffSource::Git,
+                ChangeMode::Branch => spec::DiffSource::Branch,
+                ChangeMode::Turn => spec::DiffSource::Turn,
+            };
+            Ok(spec::DiffSummary {
+                session_id: (!sid.is_empty()).then(|| sid.to_owned()),
+                status: st,
+                source,
+                files: count as i64,
+                added: i64::from(added),
+                removed: i64::from(removed),
+                dirty: count > 0,
+            }
+            .into())
+        })
+    }
+
+    fn files(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        session_id: Option<String>,
+    ) -> JsResult<Encoded<Vec<spec::DiffFile>>> {
         if session_id.is_none() {
             cx::read(Dep::Routed);
         }
-        let list = with_app("Diff.Files", |app| {
+        with_app("Diff.Files", |app| {
             let sid = session_id.as_deref().or_else(|| app.active_session_id()).unwrap_or_default();
             if sid.is_empty() {
-                return Ok(Vec::new());
+                return Ok(Encoded::Value(Vec::new()));
             }
             cx::read(Dep::Diff(sid.to_owned()));
             ensure_loaded_for_summary(app, sid);
-            Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid).map_or_else(Vec::new, files))
-        })?;
-        Ok(data_to_val(ctx, &Data::List(list)))
-    });
-    super::custom_diff::register(ctx, vmx, obj)?;
-    lazy_signals(ctx, vmx, obj, "Diff", &["Changed"])
+            let list = app
+                .kernel
+                .slots
+                .get(&crate::review::REVIEW)
+                .sessions
+                .get(sid)
+                .map_or_else(Vec::new, files);
+            Ok(list.into())
+        })
+    }
 }
 
 fn ensure_loaded_for_summary(app: &App, sid: &str) {
@@ -235,7 +264,7 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
         let files = read_diff(&id, "DiffDocument.Files", |app| {
             Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).map_or_else(Vec::new, files))
         })?;
-        Ok(data_to_val(ctx, &Data::List(files)))
+        Ok(files.encode_val(ctx))
     });
 
     let id = sid.to_owned();
@@ -387,7 +416,7 @@ pub fn status(sr: Option<&SessionReview>) -> &'static str {
 }
 
 /// Its files, as the server listed them (`DiffFile`).
-fn files(sr: &SessionReview) -> Vec<Data> {
+fn files(sr: &SessionReview) -> Vec<spec::DiffFile> {
     sr.listed
         .iter()
         .filter_map(|path| sr.tree.get(path)?.data.as_ref())
@@ -398,7 +427,12 @@ fn files(sr: &SessionReview) -> Vec<Data> {
                 FileStatus::Renamed => "renamed",
                 _ => "modified",
             };
-            map([("path", Data::String(m.path.clone())), ("status", Data::String(status.into())), ("added", Data::Integer(i64::from(m.additions))), ("removed", Data::Integer(i64::from(m.deletions)))])
+            spec::DiffFile {
+                path: m.path.clone(),
+                status: status.to_owned(),
+                added: i64::from(m.additions),
+                removed: i64::from(m.deletions),
+            }
         })
         .collect()
 }

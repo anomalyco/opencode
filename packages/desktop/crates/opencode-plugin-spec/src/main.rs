@@ -35,21 +35,33 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let expected: std::collections::HashSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+    let stale = stale_generated(&root, "crates/opencode-plugin-runtime/src/generated", &expected);
     let drifted: Vec<&str> = files
         .iter()
         .filter(|(path, content)| std::fs::read_to_string(root.join(path)).map(|old| old.replace("\r\n", "\n")).ok().as_deref() != Some(content.as_str()))
         .map(|(path, _)| path.as_str())
         .collect();
     if mode == "--check" {
-        if drifted.is_empty() {
+        if drifted.is_empty() && stale.is_empty() {
             println!("{} generated files match contract.json {}", files.len(), contract.contract);
             return ExitCode::SUCCESS;
         }
         for path in drifted {
             eprintln!("drifted: {path}");
         }
+        for path in stale {
+            eprintln!("stale: {path}");
+        }
         eprintln!("run `cargo run -p opencode-plugin-spec -- --write`");
         return ExitCode::FAILURE;
+    }
+    for path in stale {
+        if let Err(e) = std::fs::remove_file(root.join(&path)) {
+            eprintln!("{path}: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("removed {path}");
     }
     for (path, content) in files.iter().filter(|(path, _)| drifted.contains(&path.as_str())) {
         let target: PathBuf = root.join(path);
@@ -67,4 +79,25 @@ fn main() -> ExitCode {
     }
     println!("{} generated files match contract.json {}", files.len(), contract.contract);
     ExitCode::SUCCESS
+}
+
+fn stale_generated(root: &Path, rel_dir: &str, expected: &std::collections::HashSet<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![rel_dir.to_owned()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(root.join(&dir)) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let rel = format!("{dir}/{name}");
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(rel);
+            } else if name.ends_with(".rs") && !expected.contains(rel.as_str()) {
+                out.push(rel);
+            }
+        }
+    }
+    out.sort();
+    out
 }

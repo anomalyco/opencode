@@ -6,22 +6,69 @@
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use opencode_plugin_runtime::bindings::services::terminal as binding;
 use opencode_plugin_runtime::js::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_bool, arg_decode, arg_opt_bool,
-    arg_opt_str, arg_str, arg_str_vec, arg_val, async_method, data_to_val, map, method,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_decode, arg_opt_bool,
+    arg_str, arg_str_vec, arg_val, async_method, data_to_val, map, method,
 };
 use rune::{El, Ime, KeyEvent, Tx};
 use rune_psychoscript::NodeArgs;
 
 use super::super::cx::{self, Dep};
-use super::super::services::with_app;
+use super::super::services::{spec_half, with_app};
 use super::super::vm::Vmx;
 use super::{handle_field, p, set_str_field};
 use crate::App;
 
+struct TerminalServiceHost;
+
+impl binding::Service for TerminalServiceHost {
+    fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        Ok(!crate::flag("--read-only"))
+    }
+
+    fn new(&self, _ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<()> {
+        // The terminal's pane opens on SIDE_SPRING; `show_pane_tab` lands a tab switch at once.
+        with_app("Terminal.New", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                if session_id.as_deref().is_none_or(|id| s.active_session_id() == Some(id)) {
+                    s.create_terminal_tab(None, tx);
+                }
+            }));
+            Ok(())
+        })
+    }
+
+    fn toggle(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
+        with_app("Terminal.Toggle", |app| {
+            app.later(Box::new(|s: &mut App, tx: &mut Tx| {
+                s.toggle_terminal(tx);
+            }));
+            Ok(())
+        })
+    }
+
+    fn select(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        session_id: String,
+        id: String,
+        focus: bool,
+    ) -> JsResult<()> {
+        with_app("Terminal.Select", |app| {
+            app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+                s.select_session_terminal(&session_id, &id, focus)
+            }));
+            Ok(())
+        })
+    }
+}
+
 /// The `Terminal` service.
-pub fn build(ctx: &mut HostCtx<'_>, _vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    method(ctx, obj, "List", |ctx, args| {
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(TerminalServiceHost))?;
+    // Handwritten opt-out (`rust: false`): accepts nullish `open` array as empty `Vec`.
+    method(ctx, obj, binding::KEY_LIST.as_str(), |ctx, args| {
         let sid = arg_str(ctx, args, 0)?;
         let open = if arg_val(args, 1).is_nullish() {
             Vec::new()
@@ -60,44 +107,7 @@ pub fn build(ctx: &mut HostCtx<'_>, _vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         })?;
         Ok(data_to_val(ctx, &Data::List(rows)))
     });
-    method(ctx, obj, "Available", |_, _| {
-        Ok(Val::bool(!crate::flag("--read-only")))
-    });
-    method(ctx, obj, "New", |ctx, args| {
-        let sid = arg_opt_str(ctx, args, 0)?;
-        // The terminal's pane opens on SIDE_SPRING; `show_pane_tab` lands a tab switch at once.
-        with_app("Terminal.New", |app| {
-            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                if sid.as_deref().is_none_or(|id| s.active_session_id() == Some(id)) {
-                    s.create_terminal_tab(None, tx);
-                }
-            }));
-            Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
-    method(ctx, obj, "Toggle", |_, _| {
-        with_app("Terminal.Toggle", |app| {
-            app.later(Box::new(|s: &mut App, tx: &mut Tx| {
-                s.toggle_terminal(tx);
-            }));
-            Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
-    method(ctx, obj, "Select", |ctx, args| {
-        let sid = arg_str(ctx, args, 0)?;
-        let id = arg_str(ctx, args, 1)?;
-        let focus = arg_bool(args, 2)?;
-        with_app("Terminal.Select", |app| {
-            app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-                s.select_session_terminal(&sid, &id, focus)
-            }));
-            Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
-    method(ctx, obj, "Attach", |ctx, args| {
+    method(ctx, obj, binding::KEY_ATTACH.as_str(), |ctx, args| {
         let id = arg_str(ctx, args, 0)?;
         let Some(sid) = with_app("Terminal.Attach", |app| {
             Ok(app.active_session_id().map(str::to_owned))
@@ -109,7 +119,7 @@ pub fn build(ctx: &mut HostCtx<'_>, _vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     });
     // A terminal of the routed session, on its server, running the spec's program in its folder;
     // its tab joins the session's others.
-    method(ctx, obj, "Create", |ctx, args| {
+    method(ctx, obj, binding::KEY_CREATE.as_str(), |ctx, args| {
         let spec: opencode_plugin_spec::TerminalSpec = arg_decode(ctx, args, 0, "TerminalSpec")?;
         let (sid, id) = with_app("Terminal.Create", |app| {
             let sid = app
@@ -132,7 +142,7 @@ pub fn build(ctx: &mut HostCtx<'_>, _vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         })?;
         Ok(session(ctx, &sid, &id))
     });
-    async_method(ctx, obj, "OpenAsync", open)
+    async_method(ctx, obj, binding::KEY_OPEN_ASYNC.as_str(), open)
 }
 
 /// Shows the session's terminal tab on the next poll (starting one when asked or it has none),

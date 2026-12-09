@@ -10,8 +10,9 @@ use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use opencode_plugin_runtime::bindings::services::windows as win_binding;
 use opencode_plugin_runtime::js::{
-    Data, HostCtx, JsError, JsFn, JsResult, Val, arg_bool, arg_str, arg_val, map, method,
+    Data, HostCtx, JsError, JsFn, JsResult, Val, arg_str, arg_val, map, method,
 };
 use opencode_plugin_spec as spec;
 use rune::{AppHandle, Tx, WindowHandle};
@@ -26,7 +27,7 @@ use crate::App;
 use crate::palette::pal;
 use crate::plugin_host::commands;
 use crate::plugin_host::cx::{self, Dep, Request};
-use crate::plugin_host::services::{lazy_signals, with_app};
+use crate::plugin_host::services::{lazy_signals, spec_half, with_app};
 use crate::plugin_host::surfaces;
 use crate::plugin_host::vm::Vmx;
 
@@ -65,11 +66,55 @@ pub struct AuxWindowManager {
 /// Per-parent-window kernel state slot for auxiliary plugin windows.
 pub static AUX_MANAGER: opencode_kernel::Slot<AuxWindowManager> = opencode_kernel::Slot::new();
 
+struct WindowsHost(Rc<str>);
+
+impl win_binding::Service for WindowsHost {
+    fn close(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<()> {
+        cx::ask(&self.0, Request::Window(WindowAction::Close { id }));
+        Ok(())
+    }
+    fn is_open(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
+        cx::read(Dep::AuxWindow(self.0.clone(), id.clone()));
+        with_app("Windows.IsOpen", |app| Ok(is_open_in(app, &self.0, &id)))
+    }
+    fn set_title(&self, _ctx: &mut HostCtx<'_>, id: String, title: String) -> JsResult<()> {
+        cx::ask(&self.0, Request::Window(WindowAction::SetTitle { id, title }));
+        Ok(())
+    }
+    fn set_always_on_top(&self, _ctx: &mut HostCtx<'_>, id: String, always_on_top: bool) -> JsResult<()> {
+        cx::ask(&self.0, Request::Window(WindowAction::SetAlwaysOnTop { id, always_on_top }));
+        Ok(())
+    }
+    fn focus(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<()> {
+        cx::ask(&self.0, Request::Window(WindowAction::Focus { id }));
+        Ok(())
+    }
+    fn list(&self, _ctx: &mut HostCtx<'_>) -> JsResult<opencode_plugin_runtime::bindings::Encoded<Vec<spec::WindowInfo>>> {
+        cx::read(Dep::AuxWindows(self.0.clone()));
+        with_app("Windows.List", |app| {
+            let (Some(mgr), Some(half)) = (app.kernel.slots.try_get(&AUX_MANAGER), app.plugins.half(&self.0)) else {
+                return Ok(opencode_plugin_runtime::bindings::Encoded::Value(Vec::new()));
+            };
+            let items: Vec<spec::WindowInfo> = half.contribs.borrow().windows.iter().map(|c| {
+                let entry = mgr.entries.get(&(self.0.clone(), c.spec.id.clone()));
+                spec::WindowInfo {
+                    id: c.spec.id.clone(),
+                    title: entry.and_then(|e| e.phase.title()).unwrap_or(&c.spec.title).to_owned(),
+                    open: entry.is_some_and(|e| e.phase.is_open()),
+                    focused: entry.is_some_and(|e| e.phase.is_focused()),
+                }
+            }).collect();
+            Ok(items.into())
+        })
+    }
+}
+
 /// Builds the `Windows` JS service object for VM `vmx`.
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let plugin = vmx.half.id.clone();
-    let p = plugin.clone();
-    method(ctx, obj, "Open", move |ctx, args| {
+    win_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(WindowsHost(plugin.clone())))?;
+    // Handwritten opt-out (`rust: false`): preserves legacy `"Windows.Open: ..."` decode prefix.
+    method(ctx, obj, win_binding::KEY_OPEN.as_str(), move |ctx, args| {
         let id = arg_str(ctx, args, 0)?;
         let raw = arg_val(args, 1);
         let opts: spec::WindowOpenOptions = if raw.is_nullish() {
@@ -77,56 +122,10 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         } else {
             Data::from_val(ctx, raw).decode().map_err(|e| JsError::runtime(format!("Windows.Open: {e}")))?
         };
-        cx::ask(&p, Request::Window(WindowAction::Open { id, opts }));
+        cx::ask(&plugin, Request::Window(WindowAction::Open { id, opts }));
         Ok(Val::UNDEFINED)
     });
-    let p = plugin.clone();
-    method(ctx, obj, "Close", move |ctx, args| {
-        cx::ask(&p, Request::Window(WindowAction::Close { id: arg_str(ctx, args, 0)? }));
-        Ok(Val::UNDEFINED)
-    });
-    let p = plugin.clone();
-    method(ctx, obj, "IsOpen", move |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
-        cx::read(Dep::AuxWindow(p.clone(), id.clone()));
-        Ok(Val::bool(with_app("Windows.IsOpen", |app| Ok(is_open_in(app, &p, &id)))?))
-    });
-    let p = plugin.clone();
-    method(ctx, obj, "SetTitle", move |ctx, args| {
-        cx::ask(&p, Request::Window(WindowAction::SetTitle { id: arg_str(ctx, args, 0)?, title: arg_str(ctx, args, 1)? }));
-        Ok(Val::UNDEFINED)
-    });
-    let p = plugin.clone();
-    method(ctx, obj, "SetAlwaysOnTop", move |ctx, args| {
-        cx::ask(&p, Request::Window(WindowAction::SetAlwaysOnTop { id: arg_str(ctx, args, 0)?, always_on_top: arg_bool(args, 1)? }));
-        Ok(Val::UNDEFINED)
-    });
-    let p = plugin.clone();
-    method(ctx, obj, "Focus", move |ctx, args| {
-        cx::ask(&p, Request::Window(WindowAction::Focus { id: arg_str(ctx, args, 0)? }));
-        Ok(Val::UNDEFINED)
-    });
-    let p = plugin.clone();
-    method(ctx, obj, "List", move |ctx, _| {
-        cx::read(Dep::AuxWindows(p.clone()));
-        let items: Vec<Data> = with_app("Windows.List", |app| {
-            let (Some(mgr), Some(half)) = (app.kernel.slots.try_get(&AUX_MANAGER), app.plugins.half(&p)) else {
-                return Ok(Vec::new());
-            };
-            Ok(half.contribs.borrow().windows.iter().map(|c| {
-                let entry = mgr.entries.get(&(p.clone(), c.spec.id.clone()));
-                let title = entry.and_then(|e| e.phase.title()).unwrap_or(&c.spec.title).to_owned();
-                map([
-                    ("id", Data::String(c.spec.id.clone())),
-                    ("title", Data::String(title)),
-                    ("open", Data::Bool(entry.is_some_and(|e| e.phase.is_open()))),
-                    ("focused", Data::Bool(entry.is_some_and(|e| e.phase.is_focused()))),
-                ])
-            }).collect())
-        })?;
-        Ok(Data::List(items).to_val(ctx))
-    });
-    lazy_signals(ctx, vmx, obj, "Windows", &["Changed"])
+    lazy_signals(ctx, vmx, obj, win_binding::SERVICE, win_binding::SIGNALS)
 }
 
 /// Whether plugin `plugin`'s auxiliary window `id` is currently open in `app`.

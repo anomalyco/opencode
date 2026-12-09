@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use opencode_plugin_spec as spec;
@@ -230,6 +231,23 @@ impl<T: EncodeVal> EncodeVal for Vec<T> {
 impl<T: EncodeData> EncodeData for Vec<T> {
     fn encode_data(self) -> Data {
         Data::List(self.into_iter().map(EncodeData::encode_data).collect())
+    }
+}
+
+impl<T: EncodeVal> EncodeVal for BTreeMap<String, T> {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let out = ctx.new_object(self.len());
+        for (k, v) in self {
+            let val = v.encode_val(ctx);
+            ctx.obj_set_str(out, &k, val);
+        }
+        out
+    }
+}
+
+impl<T: EncodeData> EncodeData for BTreeMap<String, T> {
+    fn encode_data(self) -> Data {
+        Data::Map(self.into_iter().map(|(k, v)| (k, v.encode_data())).collect())
     }
 }
 

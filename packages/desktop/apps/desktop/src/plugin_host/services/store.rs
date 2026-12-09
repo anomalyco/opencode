@@ -5,11 +5,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
+use opencode_plugin_runtime::bindings::{
+    Encoded,
+    services::{console as console_binding, contracts as contracts_binding},
+};
+use opencode_plugin_spec as spec;
 use rune_psychoscript::LogLevel;
 
 use super::{
-    Data, HostCtx, JsError, JsFn, JsResult, Val, arg_data, arg_str, arg_val, call_fn_val,
-    data_to_val, make_signal, method, record, with_app,
+    Data, HostCtx, JsError, JsFn, JsResult, Key, Val, arg_data, arg_str, arg_val, call_fn_val,
+    data_to_val, make_signal, method, spec_half, with_app,
 };
 use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::plugin::Kind;
@@ -121,10 +126,51 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         "Store" => store(ctx, vmx, obj),
         "Contracts" => contracts(ctx, vmx, obj),
         _ => {
+            struct ConsoleHost {
+                own: Rc<str>,
+            }
+            impl console_binding::Service for ConsoleHost {
+                fn lines(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ConsoleLine>>> {
+                    cx::read(Dep::Console);
+                    with_app("Console.Lines", |app| Ok(console::lines(app).into()))
+                }
+                fn clear(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
+                    console::clear();
+                    crate::plugin_host::bump();
+                    Ok(())
+                }
+                fn eval(
+                    &self,
+                    ctx: &mut HostCtx<'_>,
+                    plugin_id: String,
+                    source: String,
+                ) -> JsResult<Encoded<spec::ConsoleEvalResult>> {
+                    let result = with_app("Console.Eval", |app| {
+                        Ok(if !super::diag::debug_build() {
+                            Err("The console's command bar runs in local and beta builds only".to_owned())
+                        } else if *self.own == *plugin_id {
+                            console::eval_here(ctx, &source)
+                        } else {
+                            console::eval(app, &plugin_id, &source)
+                        })
+                    })?;
+                    let rec = match result {
+                        Ok(value) => spec::ConsoleEvalResult { ok: true, value: Some(value), error: None },
+                        Err(e) => spec::ConsoleEvalResult { ok: false, value: None, error: Some(e) },
+                    };
+                    Ok(rec.into())
+                }
+            }
+            console_binding::register(
+                ctx,
+                obj,
+                spec_half(vmx.half.kind),
+                Rc::new(ConsoleHost { own: vmx.half.id.clone() }),
+            )?;
             for (method_name, level) in [
-                ("Log", LogLevel::Info),
-                ("Warn", LogLevel::Warn),
-                ("Error", LogLevel::Error),
+                (console_binding::KEY_LOG.as_str(), LogLevel::Info),
+                (console_binding::KEY_WARN.as_str(), LogLevel::Warn),
+                (console_binding::KEY_ERROR.as_str(), LogLevel::Error),
             ] {
                 let plugin = vmx.half.id.clone();
                 method(ctx, obj, method_name, move |ctx, args| {
@@ -136,40 +182,6 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                     Ok(Val::UNDEFINED)
                 });
             }
-            method(ctx, obj, "Lines", |ctx, _| {
-                cx::read(Dep::Console);
-                with_app("Console.Lines", |app| Ok(data_to_val(ctx, &console::lines(app))))
-            });
-            method(ctx, obj, "Clear", |_, _| {
-                console::clear();
-                crate::plugin_host::bump();
-                Ok(Val::UNDEFINED)
-            });
-            let own = vmx.half.id.clone();
-            method(ctx, obj, "Eval", move |ctx, args| {
-                let plugin = arg_str(ctx, args, 0)?;
-                let source = arg_str(ctx, args, 1)?;
-                let result = with_app("Console.Eval", |app| {
-                    Ok(if !super::diag::debug_build() {
-                        Err("The console's command bar runs in local and beta builds only".to_owned())
-                    } else if *own == *plugin {
-                        console::eval_here(ctx, &source)
-                    } else {
-                        console::eval(app, &plugin, &source)
-                    })
-                })?;
-                Ok(record(ctx, 2, |out| {
-                    out.bool("ok", result.is_ok());
-                    match result {
-                        Ok(value) => {
-                            out.str("value", &value);
-                        }
-                        Err(e) => {
-                            out.str("error", &e);
-                        }
-                    }
-                }))
-            });
             Ok(())
         }
     }
@@ -486,13 +498,12 @@ fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     // Reserve `"browser"` for the host-provided narrow contract (`UP-095-3P-CONTRACT`, official
     // `packages/plugin/src/gui/browser.ts`): third-party plugins cannot squat it and each consumer
     // gets isolated per-VM `ExperimentalBrowserTab` handles.
-    let k_provide = ctx.key("Provide");
     let base_provide = ctx
-        .obj_get(obj, k_provide)
+        .obj_get(obj, contracts_binding::KEY_PROVIDE)
         .and_then(|v| JsFn::pin(ctx, v))
         .ok_or_else(|| JsError::runtime("Contracts.Provide missing"))?;
     let is_builtin_browser = vmx.half.is_builtin("browser");
-    method(ctx, obj, "Provide", move |ctx, args| {
+    method(ctx, obj, contracts_binding::KEY_PROVIDE.as_str(), move |ctx, args| {
         let id = arg_str(ctx, args, 0)?;
         if id == "browser" && !is_builtin_browser {
             return Err(JsError::runtime(
@@ -505,13 +516,12 @@ fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         call_fn_val(ctx, target, args.this(), &[id_val, val])
     });
 
-    let k_use = ctx.key("Use");
     let base_use = ctx
-        .obj_get(obj, k_use)
+        .obj_get(obj, contracts_binding::KEY_USE)
         .and_then(|v| JsFn::pin(ctx, v))
         .ok_or_else(|| JsError::runtime("Contracts.Use missing"))?;
     let v_use = vmx.clone();
-    method(ctx, obj, "Use", move |ctx, args| {
+    method(ctx, obj, contracts_binding::KEY_USE.as_str(), move |ctx, args| {
         let id = arg_str(ctx, args, 0)?;
         if id == "browser" {
             let v_s = v_use.clone();
@@ -524,18 +534,17 @@ fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         call_fn_val(ctx, target, args.this(), &[id_val])
     });
 
-    let k_summary = ctx.key("Summary");
     let base_summary = ctx
-        .obj_get(obj, k_summary)
+        .obj_get(obj, contracts_binding::KEY_SUMMARY)
         .and_then(|v| JsFn::pin(ctx, v))
         .ok_or_else(|| JsError::runtime("Contracts.Summary missing"))?;
-    method(ctx, obj, "Summary", move |ctx, args| {
+    method(ctx, obj, contracts_binding::KEY_SUMMARY.as_str(), move |ctx, args| {
+        const KEY_BROWSER: Key = Key::new("browser");
         let target = base_summary.val(ctx);
         let out = call_fn_val(ctx, target, args.this(), &[])?;
         if super::browser_contract::available() && ctx.is_object(out) {
-            let k_browser = ctx.key("browser");
-            let active = ctx.new_str("active");
-            ctx.obj_set(out, k_browser, active);
+            let active = ctx.new_str(spec::LiveState::Active.as_str());
+            ctx.obj_set(out, KEY_BROWSER, active);
         }
         Ok(out)
     });

@@ -153,6 +153,48 @@ pub fn lines_with<'a>(mut resolve_dir: impl FnMut(&str) -> Option<&'a Path>) -> 
     })
 }
 
+/// Every line as typed `spec::ConsoleLine` records, oldest first, resolving each plugin's folder
+/// on disk via `resolve_dir` to build `file://` source links without intermediate `Data::Map`s.
+pub fn line_records_with<'a>(
+    mut resolve_dir: impl FnMut(&str) -> Option<&'a Path>,
+) -> Vec<opencode_plugin_spec::ConsoleLine> {
+    line_records_with_href(|plugin, file, line| {
+        let path = resolve_dir(plugin)?.join(file);
+        Some(format!("file://{}#L{line}", path.display()))
+    })
+}
+
+/// Every line as typed `spec::ConsoleLine` records, oldest first, using `source_href`.
+pub fn line_records_with_href(
+    mut source_href: impl FnMut(&str, &str, u32) -> Option<String>,
+) -> Vec<opencode_plugin_spec::ConsoleLine> {
+    LINES.with_borrow(|lines| {
+        lines
+            .iter()
+            .map(|l| {
+                let level = match l.level {
+                    LogLevel::Error => opencode_plugin_spec::ConsoleLevel::Error,
+                    LogLevel::Warn => opencode_plugin_spec::ConsoleLevel::Warn,
+                    LogLevel::Info => opencode_plugin_spec::ConsoleLevel::Info,
+                };
+                let href = l
+                    .at
+                    .as_ref()
+                    .and_then(|(file, line)| source_href(&l.plugin, file, *line));
+                opencode_plugin_spec::ConsoleLine {
+                    plugin: l.plugin.clone(),
+                    level,
+                    message: l.message.clone(),
+                    file: l.at.as_ref().map(|(f, _)| f.clone()),
+                    line: l.at.as_ref().map(|(_, n)| i64::from(*n)),
+                    href,
+                    count: i64::from(l.count),
+                }
+            })
+            .collect()
+    })
+}
+
 /// Every line as `ConsoleLine` records, oldest first, using `source_href(plugin, file, line)` to
 /// build each line's optional `href` link.
 pub fn lines_with_href(mut source_href: impl FnMut(&str, &str, u32) -> Option<String>) -> Data {

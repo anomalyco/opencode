@@ -10,10 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use opencode_plugin_spec as spec;
-use rune_psychoscript::bridge::{DirectArgs, HostCtx, Val};
+use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Completer, Data, JsError, JsFn, JsResult, JsVal};
 
 use super::{Control, Encoding, End, Event, Spec, launch};
+use crate::bindings::{TypedCompleter, services::process as binding};
 use crate::js::{arg_opt_bool, arg_str, arg_val, async_method, call_fn_val, map, method};
 
 /// Output and exits waiting for the next poll, by process id.
@@ -165,34 +166,53 @@ impl Procs {
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+struct ProcessHost {
+    owner: Weak<Procs>,
+    get_vm: Rc<dyn Fn() -> u64>,
+}
+
+impl binding::Service for ProcessHost {
+    fn run_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        spec: spec::ProcessSpec,
+        done: TypedCompleter<spec::ProcessOutput>,
+    ) -> JsResult<()> {
+        run(spec, done, &self.owner, (self.get_vm)());
+        Ok(())
+    }
+}
+
 /// Populates the `Process` service object (`Spawn` and `RunAsync`).
 pub fn build(
     ctx: &mut HostCtx<'_>,
     obj: Val,
+    half: spec::Half,
     procs: Rc<Procs>,
     get_vm: impl Fn() -> u64 + 'static,
     script_signal: JsFn,
     get_waker: fn() -> Option<rune::Waker>,
 ) -> JsResult<()> {
     let get_vm: Rc<dyn Fn() -> u64> = Rc::new(get_vm);
-    let spawn_procs = procs.clone();
-    let spawn_vm = get_vm.clone();
-    method(ctx, obj, "Spawn", move |ctx, args| {
-        let spec_val = arg_val(args, 0);
-        spawn(ctx, &spawn_procs, spawn_vm(), &script_signal, get_waker, spec_val)
-    });
     let owner = Rc::downgrade(&procs);
-    async_method(ctx, obj, "RunAsync", move |ctx, args, done| {
-        run(ctx, args, done, &owner, get_vm())
-    })
+    binding::register(ctx, obj, half, Rc::new(ProcessHost { owner, get_vm: get_vm.clone() }))?;
+    method(ctx, obj, binding::KEY_SPAWN.as_str(), move |ctx, args| {
+        let spec_val = arg_val(args, 0);
+        spawn(ctx, &procs, get_vm(), &script_signal, get_waker, spec_val)
+    });
+    Ok(())
 }
 
 fn decode(ctx: &HostCtx<'_>, spec_val: Val, for_run: bool) -> JsResult<Spec> {
     let s: spec::ProcessSpec = Data::from_val(ctx, spec_val)
         .decode()
         .map_err(|e| JsError::runtime(format!("ProcessSpec: {e}")))?;
+    Ok(spec_from_contract(s, for_run))
+}
+
+fn spec_from_contract(s: spec::ProcessSpec, for_run: bool) -> Spec {
     let detached = s.detached.unwrap_or(false);
-    Ok(Spec {
+    Spec {
         program: s.program,
         args: s.args.unwrap_or_default(),
         env: s.env.unwrap_or_default().into_iter().collect(),
@@ -207,7 +227,7 @@ fn decode(ctx: &HostCtx<'_>, spec_val: Val, for_run: bool) -> JsResult<Spec> {
         stderr_file: s.stderr_file.unwrap_or(false),
         detached,
         capture_output: for_run || !detached,
-    })
+    }
 }
 
 /// `ProcessExit.timedOut` and `.killed`, from how the supervisor saw it stop.
@@ -261,10 +281,12 @@ fn spawn(
         },
     );
     let h = ctx.new_object(7);
-    let (k_id, k_out, k_exit) = (ctx.key("Id"), ctx.key("Output"), ctx.key("Exited"));
-    ctx.obj_set(h, k_id, Val::num(id as f64));
-    ctx.obj_set(h, k_out, output_val);
-    ctx.obj_set(h, k_exit, exited_val);
+    const KEY_ID: Key = Key::new("Id");
+    const KEY_OUTPUT: Key = Key::new("Output");
+    const KEY_EXITED: Key = Key::new("Exited");
+    ctx.obj_set(h, KEY_ID, Val::num(id as f64));
+    ctx.obj_set(h, KEY_OUTPUT, output_val);
+    ctx.obj_set(h, KEY_EXITED, exited_val);
     let c = control.clone();
     method(ctx, h, "Running", move |_, _| Ok(Val::bool(c.running())));
     let c = control.clone();
@@ -293,17 +315,15 @@ fn spawn(
 
 /// `Process.RunAsync(spec)`: runs to the end, then resolves with a `ProcessOutput`.
 fn run(
-    ctx: &mut HostCtx<'_>,
-    args: DirectArgs<'_>,
-    done: Completer,
+    raw_spec: spec::ProcessSpec,
+    done: TypedCompleter<spec::ProcessOutput>,
     owner: &Weak<Procs>,
     vm: u64,
-) -> JsResult<()> {
-    let spec_val = arg_val(args, 0);
-    let spec = decode(ctx, spec_val, true)?;
+) {
+    let spec = spec_from_contract(raw_spec, true);
     let detached = spec.detached;
-    let out: Arc<Mutex<(String, String, Option<Completer>)>> =
-        Arc::new(Mutex::new((String::new(), String::new(), Some(done))));
+    type RunOutput = Arc<Mutex<(String, String, Option<TypedCompleter<spec::ProcessOutput>>)>>;
+    let out: RunOutput = Arc::new(Mutex::new((String::new(), String::new(), Some(done))));
     let control: Arc<Mutex<Option<Control>>> = Arc::default();
     let held = control.clone();
     let launched = launch(spec, move |event| {
@@ -316,21 +336,14 @@ fn run(
                     stopped(held.lock().ok().as_ref().and_then(|c| c.as_ref()));
                 let (stdout, stderr) = (std::mem::take(&mut o.0), std::mem::take(&mut o.1));
                 if let Some(done) = o.2.take() {
-                    done.complete(map([
-                        ("ok", Data::Bool(code == Some(0) && error.is_empty())),
-                        ("code", code.map_or(Data::Nil, Data::Integer)),
-                        ("stdout", Data::String(stdout)),
-                        ("stderr", Data::String(stderr)),
-                        (
-                            "error",
-                            if error.is_empty() {
-                                Data::Nil
-                            } else {
-                                Data::String(error)
-                            },
-                        ),
-                        ("timedOut", Data::Bool(timed_out)),
-                    ]));
+                    done.resolve(spec::ProcessOutput {
+                        ok: code == Some(0) && error.is_empty(),
+                        code,
+                        stdout,
+                        stderr,
+                        error: (!error.is_empty()).then_some(error),
+                        timed_out,
+                    });
                 }
             }
         }
@@ -343,5 +356,4 @@ fn run(
         runs.retain(|(_, _, c)| c.running());
         runs.push((vm, detached, launched));
     }
-    Ok(())
 }

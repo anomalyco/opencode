@@ -892,3 +892,98 @@ pub struct TerminalSpec {
     pub args: Option<Vec<String>>,
 }
 impl_record!(TerminalSpec, ["directory", "cwd", "title", "command", "args"], [], []);
+
+/// One terminal of a session, as its tab lists it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalInfo {
+    /// The server's id for it.
+    pub id: String,
+    /// Its title, as the shell or a rename set it. Empty before the server names it.
+    pub title: String,
+    /// Its place among the session's terminals, from 1: what a default title says.
+    pub number: i64,
+    /// Listed only to hold a restored tab until the server lists the session's terminals.
+    pub hidden: bool,
+}
+impl_record!(TerminalInfo, ["id", "title", "number", "hidden"], [], []);
+
+/// How `Workspace.OpenFile` opens a file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFileOptions {
+    /// Opens it in the preview tab, which the next preview replaces, instead of a kept one.
+    pub preview: Option<bool>,
+    /// The first line to select and scroll into view, from 1.
+    pub start_line: Option<i64>,
+    /// The last line to select. Defaults to `startLine`.
+    pub end_line: Option<i64>,
+}
+impl_record!(OpenFileOptions, ["preview", "startLine", "endLine"], [], []);
+
+/// The terminal tab `Terminal.OpenAsync` showed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalOpened {
+    /// The terminal's id; `null | undefined` when the session has none and can't start one.
+    pub id: Option<String>,
+    /// Where a session's first terminal opens (Settings > Terminal): `side` or `bottom`.
+    pub placement: String,
+}
+impl_record!(TerminalOpened, ["id", "placement"], [], []);
+
+/// A page to open.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserOpenSpec {
+    /// The URL, or a local `:port`. Defaults to `about:blank`.
+    pub url: String,
+    /// The session whose side region gets the page's tab. Defaults to the routed session.
+    pub session_id: Option<String>,
+    /// Opens the tab without moving the keyboard: focus stays where it is.
+    pub background: Option<bool>,
+    /// The side-region pane (`side`, `split`, or `bottom`) to open the page's tab in.
+    pub pane: Option<String>,
+}
+impl_record!(BrowserOpenSpec, ["url", "sessionId", "background", "pane"], [], []);
+
+/// Where to show a page's tab.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserShowOptions {
+    /// The session whose side region shows it. Defaults to the routed session.
+    pub session_id: Option<String>,
+    /// Selects the tab without moving the keyboard.
+    pub background: Option<bool>,
+}
+impl_record!(BrowserShowOptions, ["sessionId", "background"], [], []);
+
+/// One page of a session, as its tab lists it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserTabInfo {
+    /// The host's id for it.
+    pub id: String,
+    /// Its address; empty for a blank page.
+    pub url: String,
+    /// Its title; empty before the page names itself.
+    pub title: String,
+    /// The page exists. A stored tab the engine never opened in this run is listed, not open.
+    pub open: bool,
+}
+impl_record!(BrowserTabInfo, ["id", "url", "title", "open"], [], []);
+
+/// Where the browser engine stands.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserEngine {
+    /// Its state.
+    pub state: BrowserEngineState,
+    /// Why it failed, for `failed`.
+    pub message: Option<String>,
+    /// The engine that runs (or last ran) keeps a page's downloads for `BrowserTab.Files`; false before one has run, and for an engine from before downloads.
+    pub downloads: bool,
+    /// The engine that runs (or last ran) confines frame and sub-resource requests to the page's URL policy; false before one has run, and for an engine from before URL policy.
+    pub policy: bool,
+}
+impl_record!(BrowserEngine, ["state", "message", "downloads", "policy"], [], []);

@@ -3,6 +3,7 @@
 //! tables let the host read `ui.*` props by key without building intermediate values.
 
 mod bindings;
+mod record_codecs;
 mod service_meta;
 mod types;
 

@@ -1,15 +1,16 @@
 //! Generates concrete, `App`-independent PsychoScript record codecs and typed service
 //! traits/registrars (`crates/opencode-plugin-runtime/src/generated/`) from `contract.json`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use super::super::Out;
 use super::super::model::{Contract, Member, MemberKind, Service, TypeDef, TypeKind};
 use super::super::sig::{self, Param};
+use super::record_codecs::runtime_record_files;
 use super::service_meta::{halves_expr, head, quote_list, signal_names_for, upper};
 use super::types::snake;
 
-/// Validates `"fieldDecode": true` records and their usage on `rust: true` services in `contract.json`.
+/// Validates `"fieldDecode": true` records in `contract.json`.
 pub fn validate_field_decode(c: &Contract, t: &TypeDef, errors: &mut Vec<String>) {
     if !t.field_decode {
         return;
@@ -31,27 +32,105 @@ pub fn validate_field_decode(c: &Contract, t: &TypeDef, errors: &mut Vec<String>
     }
 }
 
-/// Rejects required (`!optional`) uses of `fieldDecode: true` records on `rust: true` service
-/// methods so bindings never silently fall back to serde `arg_decode`.
+/// Validates `rust: true` services, per-method `rust: false` opt-outs (rejecting stale, redundant,
+/// or misplaced entries), and `fieldDecode` optionality on bound methods.
 pub fn validate_service_bindings(c: &Contract, errors: &mut Vec<String>) {
-    for s in c.services.iter().filter(|s| s.rust) {
+    for s in &c.services {
+        for m in &s.members {
+            let has_opt = m.rust.is_some() || m.rust_reason.is_some();
+            if has_opt && m.kind != MemberKind::Method {
+                errors.push(format!(
+                    "{}.{}: `rust` and `rustReason` are only allowed on service methods",
+                    s.name, m.name
+                ));
+                continue;
+            }
+            if has_opt && !s.rust {
+                errors.push(format!(
+                    "{}.{}: `rust` and `rustReason` are only allowed when service `{}` has `rust: true`",
+                    s.name, m.name, s.name
+                ));
+            }
+        }
+        if !s.rust {
+            continue;
+        }
+        let mut bound_count = 0usize;
         for m in s.members.iter().filter(|m| m.kind == MemberKind::Method) {
-            let Some(raw) = &m.sig else { continue };
-            let Ok(parsed) = sig::parse_sig(raw) else { continue };
-            for p in &parsed.params {
-                let (inner, optional) = sig::strip_optional(sig::unwrap_parens(&p.ty));
-                if !optional && c.type_def(inner).is_some_and(|t| t.field_decode) {
+            match m.rust {
+                Some(true) => {
                     errors.push(format!(
-                        "{}.{}: `fieldDecode` record `{inner}` must be optional (`{inner}?`)",
-                        s.name, m.name
+                        "{}.{}: redundant `rust: true` (methods inherit `rust: true` from `{}`; omit it or set `rust: false`)",
+                        s.name, m.name, s.name
                     ));
+                    bound_count += 1;
+                }
+                Some(false) => {
+                    let reason = m.rust_reason.as_deref().map(str::trim);
+                    if let Some("") = reason {
+                        errors.push(format!("{}.{}: `rustReason` must not be empty", s.name, m.name));
+                        continue;
+                    }
+                    let bindable = can_bind_method(c, s, m).is_ok();
+                    match (bindable, reason) {
+                        (true, None) => errors.push(format!(
+                            "{}.{}: stale `rust: false` opt-out (signature is supported by codegen); remove `rust: false` or document the legacy quirk in `rustReason`",
+                            s.name, m.name
+                        )),
+                        (false, Some(_)) => errors.push(format!(
+                            "{}.{}: remove redundant `rustReason` because the signature is already unsupported by codegen (keeps opt-out auto-checkable)",
+                            s.name, m.name
+                        )),
+                        _ => {}
+                    }
+                }
+                None => {
+                    if m.rust_reason.is_some() {
+                        errors.push(format!(
+                            "{}.{}: `rustReason` requires `rust: false`",
+                            s.name, m.name
+                        ));
+                    }
+                    bound_count += 1;
+                    let Some(raw) = &m.sig else { continue };
+                    let Ok(parsed) = sig::parse_sig(raw) else { continue };
+                    for p in &parsed.params {
+                        let (inner, optional) = sig::strip_optional(sig::unwrap_parens(&p.ty));
+                        if !optional && c.type_def(inner).is_some_and(|t| t.field_decode) {
+                            errors.push(format!(
+                                "{}.{}: `fieldDecode` record `{inner}` must be optional (`{inner}?`)",
+                                s.name, m.name
+                            ));
+                        }
+                    }
                 }
             }
+        }
+        if bound_count == 0 {
+            errors.push(format!(
+                "{}: `rust: true` service has no generated methods (every method is opted out with `rust: false`)",
+                s.name
+            ));
         }
     }
 }
 
-/// Concrete PsychoScript record codecs and typed service bindings for `opencode-plugin-runtime`.
+fn can_bind_method(c: &Contract, s: &Service, m: &Member) -> Result<(), String> {
+    let owner = format!("{}.{}", s.name, m.name);
+    let raw = m.sig.as_deref().ok_or_else(|| format!("{owner}: missing sig"))?;
+    let parsed = sig::parse_sig(raw).map_err(|e| format!("{owner}: {e}"))?;
+    for (i, p) in parsed.params.iter().enumerate() {
+        let _ = map_param(c, &owner, i, p)?;
+    }
+    if m.yields {
+        let _ = map_async_return(c, &owner, &parsed.ret)?;
+    } else {
+        let _ = map_sync_return(c, &owner, &parsed.ret)?;
+    }
+    Ok(())
+}
+
+/// Concrete PsychoScript record codecs and per-service typed bindings for `opencode-plugin-runtime`.
 pub fn runtime_files(c: &Contract) -> Result<Vec<(String, String)>, String> {
     let services: Vec<&Service> = c.services.iter().filter(|s| s.rust).collect();
     let mut mod_rs = Out::default();
@@ -61,227 +140,10 @@ pub fn runtime_files(c: &Contract) -> Result<Vec<(String, String)>, String> {
     mod_rs.line("pub mod records;");
     mod_rs.line("pub mod services;");
 
-    Ok(vec![
-        ("mod.rs".to_owned(), mod_rs.finish()),
-        ("records.rs".to_owned(), runtime_records(c, &services)?),
-        ("services.rs".to_owned(), runtime_services(c, &services)?),
-    ])
-}
-
-#[derive(Default)]
-struct TypeSet {
-    field_decode_records: BTreeSet<String>,
-    sync_records: BTreeSet<String>,
-    async_records: BTreeSet<String>,
-    sync_enums: BTreeSet<String>,
-    async_enums: BTreeSet<String>,
-}
-
-fn collect_types(c: &Contract, services: &[&Service]) -> Result<TypeSet, String> {
-    let mut set = TypeSet::default();
-    for s in services {
-        for m in s.members.iter().filter(|m| m.kind == MemberKind::Method) {
-            let raw = m.sig.as_deref().ok_or_else(|| format!("{}.{}: missing sig", s.name, m.name))?;
-            let parsed = sig::parse_sig(raw).map_err(|e| format!("{}.{}: {e}", s.name, m.name))?;
-            for p in &parsed.params {
-                let (inner, _) = sig::strip_optional(sig::unwrap_parens(&p.ty));
-                if let Some(t) = c.type_def(inner)
-                    && t.rust
-                    && t.field_decode
-                    && t.kind == TypeKind::Record
-                {
-                    set.field_decode_records.insert(t.name.clone());
-                }
-            }
-            if m.yields {
-                collect_output(c, &parsed.ret, &mut set.async_records, &mut set.async_enums);
-            } else {
-                collect_output(c, &parsed.ret, &mut set.sync_records, &mut set.sync_enums);
-            }
-        }
-    }
-    Ok(set)
-}
-
-fn collect_output(c: &Contract, ty: &str, records: &mut BTreeSet<String>, enums: &mut BTreeSet<String>) {
-    let (inner, _) = sig::strip_optional(sig::unwrap_parens(ty));
-    if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-        let body = body.trim();
-        let elem = body.strip_prefix("[string]:").map(str::trim).unwrap_or(body);
-        collect_output(c, elem, records, enums);
-        return;
-    }
-    if let Some(e) = c.enum_def(inner)
-        && e.rust
-    {
-        enums.insert(e.name.clone());
-        return;
-    }
-    if let Some(t) = c.type_def(inner)
-        && t.rust
-        && t.kind == TypeKind::Record
-        && records.insert(t.name.clone())
-    {
-        for f in c.fields_of(t) {
-            collect_output(c, &f.ty, records, enums);
-        }
-    }
-}
-
-fn runtime_records(c: &Contract, services: &[&Service]) -> Result<String, String> {
-    let types = collect_types(c, services)?;
-    let mut o = Out::default();
-    head(&mut o, "Static property keys, field decoders, and directional encoders for bound contract records and enums.");
-    o.line("#![forbid(unsafe_code)]");
-    o.line("#![allow(dead_code, unused_imports)]");
-    o.blank();
-    o.line("use std::collections::BTreeMap;");
-    o.blank();
-    o.line("use opencode_plugin_spec as spec;");
-    o.line("use rune_psychoscript::bridge::{HostCtx, Key, Val};");
-    o.line("use rune_psychoscript::{Data, JsError, JsResult};");
-    o.blank();
-    o.line("use crate::bindings::{EncodeData, EncodeVal};");
-    o.line("use crate::js::record;");
-
-    let all_enums: BTreeSet<&str> = types.sync_enums.iter().chain(&types.async_enums).map(String::as_str).collect();
-    for ename in all_enums {
-        if types.sync_enums.contains(ename) {
-            o.blank();
-            o.line(&format!("impl EncodeVal for spec::{ename} {{"));
-            o.line("    #[inline]");
-            o.line("    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {");
-            o.line("        ctx.new_str(self.as_str())");
-            o.line("    }");
-            o.line("}");
-        }
-        if types.async_enums.contains(ename) {
-            o.blank();
-            o.line(&format!("impl EncodeData for spec::{ename} {{"));
-            o.line("    #[inline]");
-            o.line("    fn encode_data(self) -> Data {");
-            o.line("        Data::String(self.as_str().to_owned())");
-            o.line("    }");
-            o.line("}");
-        }
-    }
-
-    let emitted_records: BTreeSet<&str> = types
-        .field_decode_records
-        .iter()
-        .chain(&types.sync_records)
-        .chain(&types.async_records)
-        .map(String::as_str)
-        .collect();
-
-    for rname in emitted_records {
-        let Some(t) = c.type_def(rname) else { continue };
-        let fields = c.fields_of(t);
-        let mod_name = snake(&t.name);
-        o.blank();
-        o.line(&format!("/// Static property keys for `{}` (zero dynamic key interning).", t.name));
-        o.line(&format!("pub mod {mod_name} {{"));
-        if t.field_decode {
-            o.line("    use opencode_plugin_spec as spec;");
-            o.line("    use rune_psychoscript::bridge::{HostCtx, Key, Val};");
-            o.line("    use rune_psychoscript::{JsError, JsResult};");
-        } else {
-            o.line("    use rune_psychoscript::bridge::Key;");
-        }
-        for f in &fields {
-            o.line(&format!("    pub const KEY_{}: Key = Key::new(\"{}\");", upper(&f.name), f.name));
-        }
-        if t.field_decode {
-            o.blank();
-            o.line(&format!("    /// Reads `{}` directly from a JS object using static keys.", t.name));
-            o.line(&format!("    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::{}> {{", t.name));
-            o.line(&format!("        let mut out = spec::{}::default();", t.name));
-            for f in &fields {
-                let (inner, _) = sig::strip_optional(&f.ty);
-                let field_rs = snake(&f.name);
-                let key = format!("KEY_{}", upper(&f.name));
-                match inner {
-                    "string" | "IconName" => {
-                        o.line(&format!("        out.{field_rs} = ctx.obj_get(obj, {key}).and_then(|v| ctx.as_str(v));"));
-                    }
-                    "integer" => {
-                        o.line(&format!("        out.{field_rs} = ctx.obj_get_f64(obj, {key}).map(|n| n as i64);"));
-                    }
-                    "number" => {
-                        o.line(&format!("        out.{field_rs} = ctx.obj_get_f64(obj, {key});"));
-                    }
-                    "boolean" => {
-                        o.line(&format!("        out.{field_rs} = ctx.obj_get(obj, {key}).and_then(Val::as_bool);"));
-                    }
-                    enum_name if c.enum_def(enum_name).is_some_and(|e| e.rust) => {
-                        o.line(&format!("        if let Some(raw) = ctx.obj_get(obj, {key}).and_then(|v| ctx.as_str(v)) {{"));
-                        o.line(&format!(
-                            "            out.{field_rs} = Some(spec::{enum_name}::parse(&raw).ok_or_else(|| JsError::runtime(format!(\"{}: unknown {} {{raw:?}}\")))?);",
-                            t.name, f.name
-                        ));
-                        o.line("        }");
-                    }
-                    other => {
-                        return Err(format!("{}.{}: unsupported fieldDecode type `{other}`", t.name, f.name));
-                    }
-                }
-            }
-            o.line("        Ok(out)");
-            o.line("    }");
-        }
-        o.line("}");
-
-        if types.sync_records.contains(rname) {
-            o.blank();
-            o.line(&format!("impl EncodeVal for spec::{} {{", t.name));
-            o.line("    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {");
-            for f in &fields {
-                let (_, optional) = sig::strip_optional(&f.ty);
-                let field_rs = snake(&f.name);
-                let var = format!("v_{}", field_rs.trim_start_matches("r#"));
-                if optional {
-                    o.line(&format!("        let {var} = self.{field_rs}.map(|v| v.encode_val(ctx));"));
-                } else {
-                    o.line(&format!("        let {var} = self.{field_rs}.encode_val(ctx);"));
-                }
-            }
-            o.line(&format!("        record(ctx, {}, |out| {{", fields.len()));
-            for f in &fields {
-                let (_, optional) = sig::strip_optional(&f.ty);
-                let field_rs = snake(&f.name);
-                let var = format!("v_{}", field_rs.trim_start_matches("r#"));
-                let key = format!("{mod_name}::KEY_{}", upper(&f.name));
-                if optional {
-                    o.line(&format!("            if let Some(v) = {var} {{ out.key_val({key}, v); }}"));
-                } else {
-                    o.line(&format!("            out.key_val({key}, {var});"));
-                }
-            }
-            o.line("        })");
-            o.line("    }");
-            o.line("}");
-        }
-        if types.async_records.contains(rname) {
-            o.blank();
-            o.line(&format!("impl EncodeData for spec::{} {{", t.name));
-            o.line("    fn encode_data(self) -> Data {");
-            o.line("        let mut out = BTreeMap::new();");
-            for f in &fields {
-                let (_, optional) = sig::strip_optional(&f.ty);
-                let field_rs = snake(&f.name);
-                let key = format!("{mod_name}::KEY_{}.as_str()", upper(&f.name));
-                if optional {
-                    o.line(&format!("        if let Some(v) = self.{field_rs} {{ out.insert({key}.to_owned(), v.encode_data()); }}"));
-                } else {
-                    o.line(&format!("        out.insert({key}.to_owned(), self.{field_rs}.encode_data());"));
-                }
-            }
-            o.line("        Data::Map(out)");
-            o.line("    }");
-            o.line("}");
-        }
-    }
-    Ok(o.finish())
+    let mut files = vec![("mod.rs".to_owned(), mod_rs.finish())];
+    files.extend(runtime_record_files(c, &services)?);
+    files.extend(runtime_service_files(c, &services)?);
+    Ok(files)
 }
 
 struct ParamCodec {
@@ -290,6 +152,9 @@ struct ParamCodec {
 }
 
 fn map_param(c: &Contract, owner: &str, index: usize, p: &Param) -> Result<ParamCodec, String> {
+    if p.name.is_none() && (p.ty.starts_with("...") || p.ty.ends_with("...")) {
+        return Err(format!("{owner}: variadic rest param `{}` is not supported", p.ty));
+    }
     let (inner, optional) = sig::strip_optional(sig::unwrap_parens(&p.ty));
     if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
         let body = body.trim();
@@ -383,8 +248,17 @@ fn map_sync_return(c: &Contract, owner: &str, ret: &str) -> Result<SyncReturn, S
     let (inner, optional) = sig::strip_optional(sig::unwrap_parens(ret));
     if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
         let body = body.trim();
-        let elem = map_plain_value_type(c, owner, body)?;
-        let base = if optional { format!("Option<Vec<{elem}>>") } else { format!("Vec<{elem}>") };
+        let base = if let Some(val_ty) = body.strip_prefix("[string]:").map(str::trim) {
+            let elem = map_plain_value_type(c, owner, val_ty)?;
+            if optional {
+                format!("Option<BTreeMap<String, {elem}>>")
+            } else {
+                format!("BTreeMap<String, {elem}>")
+            }
+        } else {
+            let elem = map_plain_value_type(c, owner, body)?;
+            if optional { format!("Option<Vec<{elem}>>") } else { format!("Vec<{elem}>") }
+        };
         return Ok(SyncReturn { rust_ty: format!("Encoded<{base}>"), uses_encoded: true });
     }
     match (inner, optional) {
@@ -440,6 +314,14 @@ fn map_async_return(c: &Contract, owner: &str, ret: &str) -> Result<String, Stri
     let (inner, optional) = sig::strip_optional(sig::unwrap_parens(ret));
     if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
         let body = body.trim();
+        if let Some(val_ty) = body.strip_prefix("[string]:").map(str::trim) {
+            let elem = map_plain_value_type(c, owner, val_ty)?;
+            return Ok(if optional {
+                format!("Option<BTreeMap<String, {elem}>>")
+            } else {
+                format!("BTreeMap<String, {elem}>")
+            });
+        }
         let elem = map_plain_value_type(c, owner, body)?;
         return Ok(if optional { format!("Option<Vec<{elem}>>") } else { format!("Vec<{elem}>") });
     }
@@ -462,12 +344,41 @@ fn map_plain_value_type(c: &Contract, owner: &str, ty: &str) -> Result<String, S
     }
 }
 
-fn runtime_services(c: &Contract, services: &[&Service]) -> Result<String, String> {
+fn runtime_service_files(c: &Contract, services: &[&Service]) -> Result<Vec<(String, String)>, String> {
+    let mut mod_rs = Out::default();
+    head(&mut mod_rs, "Typed PsychoScript host service traits, static key tables, and registrars.");
+    mod_rs.line("#![forbid(unsafe_code)]");
+    mod_rs.blank();
+
+    let mut files = Vec::with_capacity(services.len() + 1);
+    for s in services {
+        let mod_name = snake(&s.name);
+        let file_stem = mod_name.trim_start_matches("r#");
+        mod_rs.line(&format!("pub mod {mod_name};"));
+        files.push((format!("services/{file_stem}.rs"), emit_service_file(c, s)?));
+    }
+    files.insert(0, ("services/mod.rs".to_owned(), mod_rs.finish()));
+    Ok(files)
+}
+
+fn emit_service_file(c: &Contract, s: &Service) -> Result<String, String> {
+    let all_methods: Vec<&Member> = s.members.iter().filter(|m| m.kind == MemberKind::Method).collect();
+    let bound_methods: Vec<&Member> = all_methods.iter().copied().filter(|m| m.is_rust_bound()).collect();
+    let handwritten: Vec<&str> = all_methods
+        .iter()
+        .filter(|m| !m.is_rust_bound())
+        .map(|m| m.name.as_str())
+        .collect();
+    let fields: Vec<&Member> = s.members.iter().filter(|m| m.kind == MemberKind::Field).collect();
+    let per_half: Vec<Vec<&str>> = s.halves.iter().map(|h| signal_names_for(s, h)).collect();
+    let uniform_signals = per_half.windows(2).all(|w| w[0] == w[1]);
+
     let mut o = Out::default();
-    head(&mut o, "Typed PsychoScript host service traits, static key tables, and registrars.");
+    head(&mut o, &format!("Typed host bindings for the `{}` service.", s.name));
     o.line("#![forbid(unsafe_code)]");
     o.line("#![allow(dead_code, unused_imports)]");
     o.blank();
+    o.line("use std::collections::BTreeMap;");
     o.line("use std::rc::Rc;");
     o.blank();
     o.line("use opencode_plugin_spec as spec;");
@@ -483,54 +394,42 @@ fn runtime_services(c: &Contract, services: &[&Service]) -> Result<String, Strin
     o.line("    arg_bool, arg_decode, arg_f64, arg_i64, arg_opt_bool, arg_opt_f64, arg_opt_i64,");
     o.line("    arg_opt_str, arg_str, arg_str_vec, async_method, method,");
     o.line("};");
-
-    for s in services {
-        emit_service_mod(&mut o, c, s)?;
-    }
-    Ok(o.finish())
-}
-
-fn emit_service_mod(o: &mut Out, c: &Contract, s: &Service) -> Result<(), String> {
-    let mod_name = snake(&s.name);
-    let methods: Vec<&Member> = s.members.iter().filter(|m| m.kind == MemberKind::Method).collect();
-    let fields: Vec<&Member> = s.members.iter().filter(|m| m.kind == MemberKind::Field).collect();
-    let per_half: Vec<Vec<&str>> = s.halves.iter().map(|h| signal_names_for(s, h)).collect();
-    let uniform_signals = per_half.windows(2).all(|w| w[0] == w[1]);
-
     o.blank();
-    o.line(&format!("/// Typed host bindings for the `{}` service.", s.name));
-    o.line(&format!("pub mod {mod_name} {{"));
-    o.line("    use super::*;");
-    o.blank();
-    o.line(&format!("    pub const SERVICE: &str = \"{}\";", s.name));
-    o.line(&format!("    pub const HALVES: &[spec::Half] = {};", halves_expr(&s.halves, "spec::Half")));
+    o.line(&format!("pub const SERVICE: &str = \"{}\";", s.name));
+    o.line(&format!("pub const HALVES: &[spec::Half] = {};", halves_expr(&s.halves, "spec::Half")));
     if uniform_signals {
         let sigs = per_half.first().map(Vec::as_slice).unwrap_or(&[]);
-        o.line(&format!("    pub const SIGNALS: &[&str] = &[{}];", quote_list(sigs)));
+        o.line(&format!("pub const SIGNALS: &[&str] = &[{}];", quote_list(sigs)));
     } else {
-        o.line("    pub const fn signals(half: spec::Half) -> &'static [&'static str] {");
-        o.line("        match half {");
-        o.line(&format!("            spec::Half::Window => &[{}],", quote_list(&signal_names_for(s, "window"))));
-        o.line(&format!("            spec::Half::App => &[{}],", quote_list(&signal_names_for(s, "app"))));
-        o.line("        }");
+        o.line("pub const fn signals(half: spec::Half) -> &'static [&'static str] {");
+        o.line("    match half {");
+        o.line(&format!("        spec::Half::Window => &[{}],", quote_list(&signal_names_for(s, "window"))));
+        o.line(&format!("        spec::Half::App => &[{}],", quote_list(&signal_names_for(s, "app"))));
         o.line("    }");
+        o.line("}");
+    }
+    if !handwritten.is_empty() {
+        o.line(
+            "/// Methods opted out with `\"rust\": false` in `contract.json` (registered manually alongside [`register`]).",
+        );
+        o.line(&format!("pub const HANDWRITTEN: &[&str] = &[{}];", quote_list(&handwritten)));
     }
     for f in &fields {
-        o.line(&format!("    pub const KEY_{}: Key = Key::new(\"{}\");", upper(&f.name), f.name));
+        o.line(&format!("pub const KEY_{}: Key = Key::new(\"{}\");", upper(&f.name), f.name));
     }
-    for m in &methods {
-        o.line(&format!("    pub const KEY_{}: Key = Key::new(\"{}\");", upper(&m.name), m.name));
+    for m in &all_methods {
+        o.line(&format!("pub const KEY_{}: Key = Key::new(\"{}\");", upper(&m.name), m.name));
         if !m.halves.is_empty() {
             o.line(&format!(
-                "    pub const HALVES_{}: &[spec::Half] = {};",
+                "pub const HALVES_{}: &[spec::Half] = {};",
                 upper(&m.name),
                 halves_expr(&m.halves, "spec::Half")
             ));
         }
     }
     o.blank();
-    o.line(&format!("    /// Typed host implementation trait for `{}`.", s.name));
-    o.line("    pub trait Service: 'static {");
+    o.line(&format!("/// Typed host implementation trait for `{}`.", s.name));
+    o.line("pub trait Service: 'static {");
 
     struct ParsedMethod<'a> {
         member: &'a Member,
@@ -540,8 +439,8 @@ fn emit_service_mod(o: &mut Out, c: &Contract, s: &Service) -> Result<(), String
         async_ret: Option<String>,
     }
 
-    let mut parsed_methods = Vec::with_capacity(methods.len());
-    for m in &methods {
+    let mut parsed_methods = Vec::with_capacity(bound_methods.len());
+    for m in &bound_methods {
         let owner = format!("{}.{}", s.name, m.name);
         let raw_sig = m.sig.as_deref().ok_or_else(|| format!("{owner}: missing sig"))?;
         let parsed = sig::parse_sig(raw_sig).map_err(|e| format!("{owner}: {e}"))?;
@@ -556,11 +455,14 @@ fn emit_service_mod(o: &mut Out, c: &Contract, s: &Service) -> Result<(), String
         for (pname, codec) in &params {
             sig_args.push(format!("{pname}: {}", codec.rust_ty));
         }
-        o.line(&format!("        /// {}", m.doc));
+        o.line(&format!("    /// {}", m.doc));
+        if rs_name == "new" {
+            o.line("    #[allow(clippy::new_ret_no_self, clippy::wrong_self_convention)]");
+        }
         if m.yields {
             let async_ty = map_async_return(c, &owner, &parsed.ret)?;
             sig_args.push(format!("done: TypedCompleter<{async_ty}>"));
-            o.line(&format!("        fn {rs_name}({}) -> JsResult<()>;", sig_args.join(", ")));
+            o.line(&format!("    fn {rs_name}({}) -> JsResult<()>;", sig_args.join(", ")));
             parsed_methods.push(ParsedMethod {
                 member: m,
                 rs_name,
@@ -570,7 +472,7 @@ fn emit_service_mod(o: &mut Out, c: &Contract, s: &Service) -> Result<(), String
             });
         } else {
             let sync_ret = map_sync_return(c, &owner, &parsed.ret)?;
-            o.line(&format!("        fn {rs_name}({}) -> JsResult<{}>;", sig_args.join(", "), sync_ret.rust_ty));
+            o.line(&format!("    fn {rs_name}({}) -> JsResult<{}>;", sig_args.join(", "), sync_ret.rust_ty));
             parsed_methods.push(ParsedMethod {
                 member: m,
                 rs_name,
@@ -580,14 +482,22 @@ fn emit_service_mod(o: &mut Out, c: &Contract, s: &Service) -> Result<(), String
             });
         }
     }
-    o.line("    }");
+    o.line("}");
     o.blank();
-    o.line(&format!(
-        "    /// Registers all `{}` methods on `obj` using static keys after checking `half`.",
-        s.name
-    ));
-    o.line("    pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {");
-    o.line("        check_service_half(SERVICE, HALVES, half)?;");
+    if handwritten.is_empty() {
+        o.line(&format!(
+            "/// Registers all `{}` methods on `obj` using static keys after checking `half`.",
+            s.name
+        ));
+    } else {
+        o.line(&format!(
+            "/// Registers the contract-bound `{}` methods on `obj` using static keys after checking `half`.",
+            s.name
+        ));
+        o.line(&format!("/// Handwritten opt-outs (attach separately): {}.", quote_list(&handwritten)));
+    }
+    o.line("pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {");
+    o.line("    check_service_half(SERVICE, HALVES, half)?;");
     let count = parsed_methods.len();
     for (idx, pm) in parsed_methods.iter().enumerate() {
         let is_last = idx + 1 == count;
@@ -595,7 +505,7 @@ fn emit_service_mod(o: &mut Out, c: &Contract, s: &Service) -> Result<(), String
             "svc".to_owned()
         } else {
             let name = format!("svc_{idx}");
-            o.line(&format!("        let {name} = Rc::clone(&svc);"));
+            o.line(&format!("    let {name} = Rc::clone(&svc);"));
             name
         };
         let key = format!("KEY_{}", upper(&pm.member.name));
@@ -605,40 +515,39 @@ fn emit_service_mod(o: &mut Out, c: &Contract, s: &Service) -> Result<(), String
             .chain(locals.iter().map(String::as_str))
             .collect();
         if pm.async_ret.is_some() {
-            o.line(&format!("        async_method(ctx, obj, {key}.as_str(), move |ctx, {args_ident}, done| {{"));
+            o.line(&format!("    async_method(ctx, obj, {key}.as_str(), move |ctx, {args_ident}, done| {{"));
             if !pm.member.halves.is_empty() {
                 let mh = format!("HALVES_{}", upper(&pm.member.name));
-                o.line(&format!("            check_method_half(SERVICE, {key}.as_str(), HALVES, {mh}, half)?;"));
+                o.line(&format!("        check_method_half(SERVICE, {key}.as_str(), HALVES, {mh}, half)?;"));
             }
             for (i, (_, codec)) in pm.params.iter().enumerate() {
-                o.line(&format!("            let p{i} = {};", codec.decode_expr));
+                o.line(&format!("        let p{i} = {};", codec.decode_expr));
             }
             o.line(&format!(
-                "            {handle}.{}({}, TypedCompleter::new(done))",
+                "        {handle}.{}({}, TypedCompleter::new(done))",
                 pm.rs_name,
                 call_args.join(", ")
             ));
-            o.line("        })?;");
+            o.line("    })?;");
         } else if let Some(sr) = &pm.sync_ret {
-            o.line(&format!("        method(ctx, obj, {key}.as_str(), move |ctx, {args_ident}| {{"));
+            o.line(&format!("    method(ctx, obj, {key}.as_str(), move |ctx, {args_ident}| {{"));
             if !pm.member.halves.is_empty() {
                 let mh = format!("HALVES_{}", upper(&pm.member.name));
-                o.line(&format!("            check_method_half(SERVICE, {key}.as_str(), HALVES, {mh}, half)?;"));
+                o.line(&format!("        check_method_half(SERVICE, {key}.as_str(), HALVES, {mh}, half)?;"));
             }
             for (i, (_, codec)) in pm.params.iter().enumerate() {
-                o.line(&format!("            let p{i} = {};", codec.decode_expr));
+                o.line(&format!("        let p{i} = {};", codec.decode_expr));
             }
             let call = format!("{handle}.{}({})?", pm.rs_name, call_args.join(", "));
             if sr.uses_encoded {
-                o.line(&format!("            Ok({call}.into_val(ctx))"));
+                o.line(&format!("        Ok({call}.into_val(ctx))"));
             } else {
-                o.line(&format!("            Ok({call}.encode_val(ctx))"));
+                o.line(&format!("        Ok({call}.encode_val(ctx))"));
             }
-            o.line("        });");
+            o.line("    });");
         }
     }
-    o.line("        Ok(())");
-    o.line("    }");
+    o.line("    Ok(())");
     o.line("}");
-    Ok(())
+    Ok(o.finish())
 }

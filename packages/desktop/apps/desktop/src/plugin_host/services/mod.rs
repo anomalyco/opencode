@@ -119,7 +119,6 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         }
         "Http" => net::build(ctx, vmx, name, obj)?,
         "Workspace" => {
-            net::build(ctx, vmx, name, obj)?;
             workspace::build(ctx, vmx, obj)?;
             workspace_fs::build(ctx, vmx, obj)?;
             super::native::build(ctx, vmx, name, obj)?;

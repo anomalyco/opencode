@@ -6,11 +6,16 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_kit::servers::ServerKey;
+use opencode_plugin_runtime::bindings::{
+    Encoded, TypedVal,
+    services::{models as models_binding, servers as servers_binding, theme as theme_binding},
+};
+use opencode_plugin_spec as spec;
 
 use super::session::{other_server_session, server_id};
 use super::{
-    HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, arg_val, data_to_val, lazy_signals, method, record,
-    snapshot, with_app,
+    HostCtx, JsError, JsResult, Key, Val, arg_str, arg_val, lazy_signals, method, record, snapshot,
+    spec_half, with_app,
 };
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
@@ -135,13 +140,12 @@ fn sanitize_endpoint_url(raw: &str) -> Option<String> {
     Some(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
-/// `Servers.Endpoint(key?)`: returns `{ key, url, sameMachine }` without credentials, or null.
-pub(super) fn server_endpoint_value(
-    ctx: &mut HostCtx<'_>,
+/// `Servers.Endpoint(key?)`: returns `{ key, url, sameMachine }` without credentials, or `None`.
+fn server_endpoint_record(
     app: &App,
     window: bool,
     key: Option<String>,
-) -> JsResult<Val> {
+) -> Option<spec::ServerEndpointInfo> {
     let target = match key.as_deref().filter(|s| !s.is_empty()) {
         Some(k) => resolve_server_key(k),
         None if window => crate::servers::runtime::active(app).clone(),
@@ -155,26 +159,49 @@ pub(super) fn server_endpoint_value(
         .as_ref()
         .map(|s| s.base.as_str())
         .or_else(|| reg.as_ref().and_then(|e| e.conn.http()).map(|h| h.url.as_str()))
-        .filter(|u| !u.is_empty());
-    let Some(raw_url) = raw_url else {
-        return Ok(Val::NULL);
-    };
+        .filter(|u| !u.is_empty())?;
     // Fixtures have no live server; do not hand back a synthetic URL when sidecar isn't live.
     if target.is_sidecar() && live.is_none() && own.is_none() {
-        return Ok(Val::NULL);
+        return None;
     }
-    let Some(url) = sanitize_endpoint_url(raw_url) else {
-        return Ok(Val::NULL);
-    };
+    let url = sanitize_endpoint_url(raw_url)?;
     let same_machine = target.is_sidecar()
         || reg.as_ref().is_some_and(|e| e.conn.local(own_url))
         || live.as_ref().is_some_and(|s| s.is_local());
-    let key_str = server_id(&target);
-    Ok(record(ctx, 3, |e| {
-        e.str("key", &key_str);
-        e.str("url", &url);
-        e.bool("sameMachine", same_machine);
-    }))
+    Some(spec::ServerEndpointInfo { key: server_id(&target), url, same_machine })
+}
+
+fn health_record(health: Option<&opencode_servers::health::Health>) -> Option<spec::ServerHealth> {
+    use opencode_servers::health::{Health, ProbeResult};
+    match health {
+        Some(Health::Probe(ProbeResult::Healthy { version, .. })) => Some(spec::ServerHealth {
+            healthy: true,
+            version: version.clone(),
+            incompatible: None,
+            checking: None,
+        }),
+        Some(Health::Checking { managed: true }) => Some(spec::ServerHealth {
+            healthy: false,
+            version: None,
+            incompatible: None,
+            checking: Some(true),
+        }),
+        Some(Health::Probe(ProbeResult::Unreachable | ProbeResult::Unauthorized)) => {
+            Some(spec::ServerHealth {
+                healthy: false,
+                version: None,
+                incompatible: None,
+                checking: None,
+            })
+        }
+        Some(Health::Incompatible) => Some(spec::ServerHealth {
+            healthy: false,
+            version: None,
+            incompatible: Some(true),
+            checking: None,
+        }),
+        _ => None,
+    }
 }
 
 /// Detailed session status for `Session.status`, distinguishing waiting-for-input from active work.
@@ -328,10 +355,13 @@ pub(crate) fn all_sessions_version(app: &App) -> u64 {
     h.finish()
 }
 
-/// Builds the `Servers` service object (`List`, `Current`, `Health`, `Connect`, `Endpoint`, `Changed`).
-pub(super) fn build_servers(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
-    method(ctx, obj, "List", move |ctx, _| {
+struct ServersHost {
+    window: bool,
+    plugin: Rc<str>,
+}
+
+impl servers_binding::Service for ServersHost {
+    fn list(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ServerInfo>>> {
         cx::read(Dep::Server);
         cx::read(Dep::Servers);
         with_app("Servers.List", |app| {
@@ -368,91 +398,112 @@ pub(super) fn build_servers(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> J
                             label,
                             state,
                             local,
-                            window && x.key == active,
+                            self.window && x.key == active,
                             version,
                         )
                     })
                     .collect();
             let mut h = std::hash::DefaultHasher::new();
             listed.hash(&mut h);
-            snapshot(ctx, "servers", h.finish(), |ctx| {
-                let entries: Vec<Val> = listed
-                    .iter()
-                    .map(|(key, name, label, state, local, current, version)| {
-                        record(ctx, 7, |e| {
-                            e.str("key", key);
-                            e.str("name", name);
-                            e.opt_str("label", label.as_deref());
-                            e.str("state", state);
-                            e.bool("isLocal", *local);
-                            e.bool("current", *current);
-                            e.opt_str("version", version.as_deref());
-                        })
+            TypedVal::snapshot(ctx, "servers", h.finish(), || {
+                let entries: Vec<spec::ServerInfo> = listed
+                    .into_iter()
+                    .map(|(key, name, label, state, is_local, current, version)| spec::ServerInfo {
+                        key,
+                        name,
+                        label,
+                        state: spec::ServerState::parse(state)
+                            .unwrap_or(spec::ServerState::Stopped),
+                        is_local,
+                        current,
+                        version,
                     })
                     .collect();
-                Ok(ctx.new_array_from(&entries))
+                Ok(entries)
             })
+            .map(Encoded::Ready)
         })
-    });
-    method(ctx, obj, "Current", move |ctx, _| {
+    }
+
+    fn current(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
         cx::read(Dep::Server);
-        let cur = with_app("Servers.Current", |app| {
-            Ok(window.then(|| server_id(crate::servers::runtime::active(app))))
-        })?;
-        Ok(match cur {
-            Some(s) => ctx.new_str(&s),
-            None => Val::NULL,
+        with_app("Servers.Current", |app| {
+            Ok(self.window.then(|| server_id(crate::servers::runtime::active(app))))
         })
-    });
-    method(ctx, obj, "Health", |ctx, args| {
-        let key = arg_str(ctx, args, 0)?;
+    }
+
+    fn health(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        key: String,
+    ) -> JsResult<Encoded<Option<spec::ServerHealth>>> {
         cx::read(Dep::Servers);
         let key = resolve_server_key(&key);
-        let data =
-            crate::plugin_host::surfaces::health_data(crate::servers::health::get(&key).as_ref());
-        Ok(data_to_val(ctx, &data))
-    });
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "Connect", move |ctx, args| {
-        let key = arg_str(ctx, args, 0)?;
-        cx::ask(&plugin, cx::Request::RunCommand { id: format!("server:{key}"), input: None });
-        Ok(Val::UNDEFINED)
-    });
-    method(ctx, obj, "Endpoint", move |ctx, args| {
-        let key = arg_opt_str(ctx, args, 0)?;
+        Ok(health_record(crate::servers::health::get(&key).as_ref()).into())
+    }
+
+    fn connect(&self, _ctx: &mut HostCtx<'_>, key: String) -> JsResult<()> {
+        cx::ask(&self.plugin, cx::Request::RunCommand { id: format!("server:{key}"), input: None });
+        Ok(())
+    }
+
+    fn endpoint(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        key: Option<String>,
+    ) -> JsResult<Encoded<Option<spec::ServerEndpointInfo>>> {
         cx::read(Dep::Server);
         cx::read(Dep::Servers);
-        with_app("Servers.Endpoint", |app| server_endpoint_value(ctx, app, window, key))
-    });
-    lazy_signals(ctx, vmx, obj, "Servers", &["Changed"])
+        with_app("Servers.Endpoint", |app| Ok(server_endpoint_record(app, self.window, key).into()))
+    }
 }
 
-/// Builds the `Theme` service object (`Current`, `IsDark`, `Resolve`, `Font`, `Changed`).
-pub(super) fn build_theme(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    method(ctx, obj, "Current", |ctx, _| {
+/// Builds the `Servers` service object (`List`, `Current`, `Health`, `Connect`, `Endpoint`, `Changed`).
+pub(super) fn build_servers(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
+    servers_binding::register(
+        ctx,
+        obj,
+        spec_half(vmx.half.kind),
+        Rc::new(ServersHost { window, plugin: vmx.half.id.clone() }),
+    )?;
+    lazy_signals(ctx, vmx, obj, servers_binding::SERVICE, servers_binding::SIGNALS)
+}
+
+struct ThemeHost;
+
+impl theme_binding::Service for ThemeHost {
+    fn current(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::ThemeInfo>> {
         let dark = with_app("Theme.Current", |app| Ok(app.plugins.dark.get()))?;
         let index = crate::palette::pal(dark).theme;
         let themes = session_view::themes::all();
         let theme = themes.get(index);
         let mut h = std::hash::DefaultHasher::new();
         (index, dark, theme.map(|t| (&t.id, &t.name))).hash(&mut h);
-        snapshot(ctx, "theme", h.finish(), |ctx| {
-            Ok(record(ctx, 3, |info| {
-                info.opt_str("id", theme.map(|t| t.id.as_str()));
-                info.opt_str("name", theme.map(|t| t.name.as_str()));
-                info.str("scheme", if dark { "dark" } else { "light" });
-            }))
+        TypedVal::snapshot(ctx, "theme", h.finish(), || {
+            Ok(spec::ThemeInfo {
+                id: theme.map(|t| t.id.as_str().to_owned()).unwrap_or_default(),
+                name: theme.map(|t| t.name.as_str().to_owned()).unwrap_or_default(),
+                scheme: if dark { spec::ColorScheme::Dark } else { spec::ColorScheme::Light },
+            })
         })
-    });
-    method(ctx, obj, "IsDark", |_, _| {
-        with_app("Theme.IsDark", |app| Ok(Val::bool(app.plugins.dark.get())))
-    });
-    method(ctx, obj, "Resolve", |ctx, args| {
+        .map(Encoded::Ready)
+    }
+
+    fn is_dark(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        with_app("Theme.IsDark", |app| Ok(app.plugins.dark.get()))
+    }
+}
+
+/// Builds the `Theme` service object (`Current`, `IsDark`, `Resolve`, `Font`, `Changed`).
+pub(super) fn build_theme(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    theme_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(ThemeHost))?;
+    method(ctx, obj, theme_binding::KEY_RESOLVE.as_str(), |ctx, args| {
         let color = arg_str(ctx, args, 0)?;
         let dark = with_app("Theme.Resolve", |app| Ok(app.plugins.dark.get()))?;
         let c = if color.starts_with('#') {
-            match opencode_plugin_spec::ColorSpec::parse(&color) {
-                Some(opencode_plugin_spec::ColorSpec::Rgba(rgba)) => {
+            match spec::ColorSpec::parse(&color) {
+                Some(spec::ColorSpec::Rgba(rgba)) => {
                     Some(opencode_plugin_runtime::theme::srgb_rgba8(rgba))
                 }
                 _ => None,
@@ -463,13 +514,13 @@ pub(super) fn build_theme(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsR
         let c = c.unwrap_or(rune::Color::TRANSPARENT);
         Ok(ctx.new_str(&c.hex()))
     });
-    method(ctx, obj, "Font", |ctx, args| {
+    // Handwritten opt-out (`rust: false`): falls back to `"Inter"` for any non-`"mono"` string.
+    method(ctx, obj, theme_binding::KEY_FONT.as_str(), |ctx, args| {
         let family = arg_str(ctx, args, 0)?;
         Ok(ctx.new_str(if family == "mono" { "OpenMono" } else { "Inter" }))
     });
-    lazy_signals(ctx, vmx, obj, "Theme", &["Changed"])
+    lazy_signals(ctx, vmx, obj, theme_binding::SERVICE, theme_binding::SIGNALS)
 }
-
 type ModelsVersionCache = (opencode_kit::servers::ServerKey, (u32, u64), (u32, u64), u64);
 
 thread_local! {
@@ -522,91 +573,103 @@ pub fn model_version(app: &App, provider: &str, model: &str) -> u64 {
     h.finish()
 }
 
-pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    method(ctx, obj, "Get", |ctx, args| {
-        let provider = arg_str(ctx, args, 0)?;
-        let model = arg_str(ctx, args, 1)?;
+struct ModelsHost;
+
+impl models_binding::Service for ModelsHost {
+
+    fn get(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        provider_id: String,
+        model_id: String,
+    ) -> JsResult<Encoded<spec::ModelInfo>> {
         let m = with_app("Models.Get", |app| {
-            let key = format!("{provider}:{model}");
+            let key = format!("{provider_id}:{model_id}");
             let mut h = std::hash::DefaultHasher::new();
             (
-                model_version(app, &provider, &model),
-                app.composer_ext.pickers.catalog.models.iter().any(|m| m.provider == provider),
+                model_version(app, &provider_id, &model_id),
+                app.composer_ext.pickers.catalog.models.iter().any(|m| m.provider == provider_id),
             )
                 .hash(&mut h);
             // Each server has its own catalog.
-            snapshot(
+            TypedVal::snapshot(
                 ctx,
                 &format!("model:{}:{key}", server_id(crate::servers::runtime::active(app))),
                 h.finish(),
-                |ctx| {
+                || {
                     let p = &app.composer_ext.pickers.catalog;
-                    let listed = p.models.iter().find(|m| m.provider == provider && m.id == model);
-                    let provider_name = p
-                        .providers
-                        .get(&provider)
-                        .map(String::as_str)
-                        .or_else(|| {
-                            p.models
-                                .iter()
-                                .any(|m| m.provider == provider)
-                                .then_some(provider.as_str())
-                        });
-                    Ok(record(ctx, 4, |m| {
-                        m.opt_str("providerName", provider_name);
-                        m.opt_str("modelName", listed.map(|m| m.name.as_str()));
-                        if let Some(l) = p.limits.get(&key) {
-                            m.num("contextLimit", *l as f64);
-                        }
-                        m.bool("paid", p.paid.contains(&key));
-                    }))
+                    let listed =
+                        p.models.iter().find(|m| m.provider == provider_id && m.id == model_id);
+                    let provider_name = p.providers.get(&provider_id).cloned().or_else(|| {
+                        p.models
+                            .iter()
+                            .any(|m| m.provider == provider_id)
+                            .then(|| provider_id.clone())
+                    });
+                    Ok(spec::ModelInfo {
+                        provider_name,
+                        model_name: listed.map(|m| m.name.clone()),
+                        context_limit: p.limits.get(&key).map(|&l| l as i64),
+                        output_limit: None,
+                        paid: Some(p.paid.contains(&key)),
+                    })
                 },
             )
         })?;
-        cx::read(Dep::Model(provider, model));
-        Ok(m)
-    });
-    method(ctx, obj, "List", |ctx, _| {
+        cx::read(Dep::Model(provider_id, model_id));
+        Ok(m.into())
+    }
+
+    fn list(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ModelEntry>>> {
         let list = with_app("Models.List", |app| {
             let ver = models_version(app);
-            snapshot(
+            TypedVal::snapshot(
                 ctx,
                 &format!("models:{}", server_id(crate::servers::runtime::active(app))),
                 ver,
-                |ctx| {
+                || {
                     let p = &app.composer_ext.pickers.catalog;
                     let infos = app.provider_infos(None).unwrap_or_default();
-                    let entries: Vec<Val> = p
+                    let entries: Vec<spec::ModelEntry> = p
                         .models
                         .iter()
                         .map(|m| {
-                            let provider_name = p.providers.get(&m.provider).map(String::as_str);
+                            let provider_name = p.providers.get(&m.provider).cloned();
                             let integration = infos
                                 .iter()
                                 .find(|i| i.id == m.provider)
-                                .and_then(|i| i.integration.as_deref());
-                            let paid = p.paid.contains(&m.key);
-                            record(ctx, 7, |e| {
-                                e.str("providerId", &m.provider);
-                                e.str("modelId", &m.id);
-                                e.str("name", &m.name);
-                                e.opt_str("providerName", provider_name);
-                                e.opt_str("integration", integration);
-                                e.bool("free", m.free);
-                                e.bool("paid", paid);
-                            })
+                                .and_then(|i| i.integration.as_deref().map(str::to_owned));
+                            spec::ModelEntry {
+                                provider_id: m.provider.clone(),
+                                model_id: m.id.clone(),
+                                name: m.name.clone(),
+                                provider_name,
+                                integration,
+                                free: m.free,
+                                paid: p.paid.contains(&m.key),
+                            }
                         })
                         .collect();
-                    Ok(ctx.new_array_from(&entries))
+                    Ok(entries)
                 },
             )
         })?;
         cx::read(Dep::Models);
-        Ok(list)
-    });
+        Ok(Encoded::Ready(list))
+    }
+
+}
+
+pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
+    models_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(ModelsHost))?;
     let v = vmx.clone();
-    method(ctx, obj, "SetBadges", move |ctx, args| {
+    method(ctx, obj, models_binding::KEY_SET_BADGES.as_str(), move |ctx, args| {
+        const KEY_PROV: Key = Key::new("providerId");
+        const KEY_MOD: Key = Key::new("modelId");
+        const KEY_LBL: Key = Key::new("label");
+        const KEY_CRIT: Key = Key::new("critical");
+        const KEY_LEFT: Key = Key::new("left");
         if !window {
             return Err(JsError::runtime("Models.SetBadges is only available in the window half"));
         }
@@ -615,32 +678,25 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
             .array_len(badges)
             .ok_or_else(|| JsError::type_error("Models.SetBadges expects an array"))?;
         let mut map = std::collections::HashMap::new();
-        let (k_prov, k_mod, k_lbl, k_crit, k_left) = (
-            ctx.key("providerId"),
-            ctx.key("modelId"),
-            ctx.key("label"),
-            ctx.key("critical"),
-            ctx.key("left"),
-        );
         for i in 0..len {
             let item = ctx.array_get(badges, i).unwrap_or(Val::UNDEFINED);
             if !ctx.is_object(item) {
                 continue;
             }
             let provider = ctx
-                .obj_get(item, k_prov)
+                .obj_get(item, KEY_PROV)
                 .and_then(|x| ctx.as_str(x))
                 .ok_or_else(|| JsError::type_error("Models.SetBadges: missing providerId"))?;
             let model = ctx
-                .obj_get(item, k_mod)
+                .obj_get(item, KEY_MOD)
                 .and_then(|x| ctx.as_str(x))
                 .ok_or_else(|| JsError::type_error("Models.SetBadges: missing modelId"))?;
             let label = ctx
-                .obj_get(item, k_lbl)
+                .obj_get(item, KEY_LBL)
                 .and_then(|x| ctx.as_str(x))
                 .ok_or_else(|| JsError::type_error("Models.SetBadges: missing label"))?;
-            let critical = ctx.obj_get(item, k_crit).and_then(Val::as_bool).unwrap_or(false);
-            let left = ctx.obj_get_f64(item, k_left);
+            let critical = ctx.obj_get(item, KEY_CRIT).and_then(Val::as_bool).unwrap_or(false);
+            let left = ctx.obj_get_f64(item, KEY_LEFT);
             if !provider.is_empty() && !model.is_empty() && !label.is_empty() {
                 map.insert(format!("{provider}:{model}"), (label, critical, left));
             }
@@ -648,8 +704,16 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
         cx::ask(&v.half.id, cx::Request::SetModelBadges { vm: v.vm.get(), badges: map });
         Ok(Val::UNDEFINED)
     });
+    // Handwritten opt-out (`rust: false`): floors fractional `resetsAt` floats, checks window half
+    // before decoding, and preserves legacy `"Models.SetGoUsage..."` error messages.
     let v = vmx.clone();
-    method(ctx, obj, "SetGoUsage", move |ctx, args| {
+    method(ctx, obj, models_binding::KEY_SET_GO_USAGE.as_str(), move |ctx, args| {
+        const KEY_ROLLING: Key = Key::new("rolling");
+        const KEY_WEEKLY: Key = Key::new("weekly");
+        const KEY_MONTHLY: Key = Key::new("monthly");
+        const KEY_PERCENT: Key = Key::new("percent");
+        const KEY_LIMITED: Key = Key::new("limited");
+        const KEY_RESETS_AT: Key = Key::new("resetsAt");
         if !window {
             return Err(JsError::runtime("Models.SetGoUsage is only available in the window half"));
         }
@@ -660,34 +724,32 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
             if !ctx.is_object(go_val) {
                 return Err(JsError::type_error("Models.SetGoUsage expects an object or null"));
             }
-            let window_of = |ctx: &mut HostCtx<'_>, name: &str| -> JsResult<session_view::pickers::GoWindow> {
-                let k = ctx.key(name);
+            let window_of = |key: Key, name: &str| -> JsResult<session_view::pickers::GoWindow> {
                 let w = ctx
-                    .obj_get(go_val, k)
+                    .obj_get(go_val, key)
                     .filter(|v| ctx.is_object(*v))
                     .ok_or_else(|| JsError::type_error(format!("Models.SetGoUsage: missing {name}")))?;
-                let (k_pct, k_lim, k_res) = (ctx.key("percent"), ctx.key("limited"), ctx.key("resetsAt"));
                 let percent = ctx
-                    .obj_get_f64(w, k_pct)
+                    .obj_get_f64(w, KEY_PERCENT)
                     .ok_or_else(|| JsError::type_error(format!("Models.SetGoUsage.{name}: missing percent")))?;
                 let limited = ctx
-                    .obj_get(w, k_lim)
+                    .obj_get(w, KEY_LIMITED)
                     .and_then(Val::as_bool)
                     .ok_or_else(|| JsError::type_error(format!("Models.SetGoUsage.{name}: missing limited")))?;
                 let resets_at = ctx
-                    .obj_get_f64(w, k_res)
+                    .obj_get_f64(w, KEY_RESETS_AT)
                     .ok_or_else(|| JsError::type_error(format!("Models.SetGoUsage.{name}: missing resetsAt")))?
                     .floor() as i64;
                 Ok(session_view::pickers::GoWindow { percent, limited, resets_at })
             };
             Some(session_view::pickers::GoUsage {
-                rolling: window_of(ctx, "rolling")?,
-                weekly: window_of(ctx, "weekly")?,
-                monthly: window_of(ctx, "monthly")?,
+                rolling: window_of(KEY_ROLLING, "rolling")?,
+                weekly: window_of(KEY_WEEKLY, "weekly")?,
+                monthly: window_of(KEY_MONTHLY, "monthly")?,
             })
         };
         cx::ask(&v.half.id, cx::Request::SetGoUsage { vm: v.vm.get(), go: parsed });
         Ok(Val::UNDEFINED)
     });
-    lazy_signals(ctx, vmx, obj, "Models", &["Changed"])
+    lazy_signals(ctx, vmx, obj, models_binding::SERVICE, models_binding::SIGNALS)
 }

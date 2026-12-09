@@ -9,6 +9,9 @@ use opencode_plugin_runtime::js::{
     Resource, approx_fetched_bytes, evict_resources_lru, next_resource_tick, resource_value,
     split_items, version_hash,
 };
+use opencode_plugin_runtime::bindings::{
+    Encoded, TypedCompleter, services::server as server_binding,
+};
 use opencode_plugin_spec as spec;
 use rune::Tx;
 
@@ -18,7 +21,7 @@ pub(super) use super::session_peer::session_status_for;
 use super::session_peer::{build_models, build_servers, build_theme, peer_session_value, push_peer_sessions};
 use super::{
     Data, HostCtx, JsError, JsResult, JsVal, Val, arg_opt_decode, arg_opt_str, arg_str, arg_val,
-    call_fn_val, lazy_signals, method, record, snapshot, with_app,
+    call_fn_val, lazy_signals, method, record, snapshot, spec_half, with_app,
 };
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
@@ -483,7 +486,7 @@ fn build_session(ctx: &mut HostCtx<'_>, app: &App, id: &str) -> JsResult<Val> {
 fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let plugin = vmx.half.id.clone();
     let half = vmx.half.clone();
-    method(ctx, obj, "Resource", move |ctx, args| {
+    method(ctx, obj, server_binding::KEY_RESOURCE.as_str(), move |ctx, args| {
         let path = arg_str(ctx, args, 0)?;
         let version_val = arg_val(args, 1);
         let items_arg = arg_val(args, 2);
@@ -580,21 +583,8 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             Ok(out)
         })
     });
-    let half = vmx.half.clone();
-    method(ctx, obj, "Invalidate", move |ctx, args| {
-        let prefix = arg_str(ctx, args, 0)?;
-        let mut map = half.resources.borrow_mut();
-        let before = map.len();
-        map.retain(|key, _| {
-            !key.split_once('\n').map_or(key.as_str(), |(_, path)| path).starts_with(&prefix)
-        });
-        if map.len() != before {
-            half.epoch.set(half.epoch.get().wrapping_add(1));
-        }
-        Ok(Val::UNDEFINED)
-    });
     let v = vmx.clone();
-    method(ctx, obj, "OnEvent", move |ctx, args| {
+    method(ctx, obj, server_binding::KEY_ON_EVENT.as_str(), move |ctx, args| {
         let prefix = arg_str(ctx, args, 0)?;
         let opts: spec::ServerEventOptions =
             arg_opt_decode(ctx, args, 1, "ServerEventOptions")?;
@@ -606,57 +596,88 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         v.half.events.borrow_mut().push((v.vm.get(), prefix, server_filter, pin));
         Ok(s)
     });
-    method(ctx, obj, "EncodeUri", |ctx, args| {
-        let text = arg_str(ctx, args, 0)?;
-        let encoded = encode_uri(&text);
-        Ok(ctx.new_str(&encoded))
-    });
-    // The window half's server is the one it works with now; the app half's, the app's own.
     let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
-    method(ctx, obj, "Version", move |ctx, _| {
+    server_binding::register(
+        ctx,
+        obj,
+        spec_half(vmx.half.kind),
+        Rc::new(ServerHost { half: vmx.half.clone(), window }),
+    )?;
+    super::net::attach_server_asyncs(ctx, vmx, obj)?;
+    lazy_signals(ctx, vmx, obj, server_binding::SERVICE, server_binding::SIGNALS)
+}
+
+struct ServerHost {
+    half: Rc<crate::plugin_host::plugin::Half>,
+    window: bool,
+}
+
+impl server_binding::Service for ServerHost {
+    fn invalidate(&self, _ctx: &mut HostCtx<'_>, prefix: String) -> JsResult<()> {
+        let mut map = self.half.resources.borrow_mut();
+        let before = map.len();
+        map.retain(|key, _| {
+            !key.split_once('\n').map_or(key.as_str(), |(_, path)| path).starts_with(&prefix)
+        });
+        if map.len() != before {
+            self.half.epoch.set(self.half.epoch.get().wrapping_add(1));
+        }
+        Ok(())
+    }
+
+    fn encode_uri(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<Encoded<String>> {
+        Ok(encode_uri(&text).into())
+    }
+
+    // The window half's server is the one it works with now; the app half's, the app's own.
+    fn version(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
         cx::read(Dep::Server);
         cx::read(Dep::Servers);
-        let ver = with_app("Server.Version", |app| {
+        with_app("Server.Version", |app| {
             let active = crate::servers::runtime::active(app);
-            if !window || active.is_sidecar() {
+            if !self.window || active.is_sidecar() {
                 return Ok(own_server_version(app));
             }
             Ok(opencode_servers::health::version(crate::servers::health::get(active).as_ref())
                 .map(str::to_owned))
-        })?;
-        Ok(match ver {
-            Some(s) => ctx.new_str(&s),
-            None => Val::NULL,
         })
-    });
-    method(ctx, obj, "IsLocal", move |_, _| {
+    }
+
+    fn is_local(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::Server);
         with_app("Server.IsLocal", |app| {
-            let is_local = if !window {
+            Ok(if !self.window {
                 crate::servers::runtime::own_server().is_some_and(|s| s.is_local())
             } else {
                 matches!(&*app.source, crate::Source::Live { server, .. } if server.is_local())
-            };
-            Ok(Val::bool(is_local))
+            })
         })
-    });
-    method(ctx, obj, "IsLive", move |_, _| {
+    }
+
+    fn is_live(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::Server);
         with_app("Server.IsLive", |app| {
-            let is_live = if !window {
+            Ok(if !self.window {
                 crate::servers::runtime::own_server().is_some()
             } else {
                 app.live()
-            };
-            Ok(Val::bool(is_live))
+            })
         })
-    });
-    method(ctx, obj, "CanWrite", move |_, _| {
+    }
+
+    fn can_write(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::Server);
-        with_app("Server.CanWrite", |app| Ok(Val::bool(app.can_write())))
-    });
-    super::net::attach_server_asyncs(ctx, vmx, obj)?;
-    lazy_signals(ctx, vmx, obj, "Server", &["Connected"])
+        with_app("Server.CanWrite", |app| Ok(app.can_write()))
+    }
+
+    fn pair_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        options: Option<spec::ServerRequestOptions>,
+        done: TypedCompleter<Option<spec::PairingCode>>,
+    ) -> JsResult<()> {
+        super::net::pair_spec(options, done, !self.window)
+    }
 }
 
 /// The app's own server version: live sidecar health probe first (tracks restarts, dynamic ports,

@@ -140,8 +140,22 @@ pub struct Member {
     pub yields: bool,
     #[serde(default)]
     pub halves: Vec<String>,
+    /// Per-method Rust codegen opt-out for `rust: true` services (`Some(false)` keeps the method
+    /// handwritten alongside `binding::register` while still emitting its static `KEY_*`).
+    #[serde(default)]
+    pub rust: Option<bool>,
+    /// Required rationale when a `rust: false` service method has a signature codegen could bind.
+    #[serde(default, rename = "rustReason")]
+    pub rust_reason: Option<String>,
     pub since: Option<String>,
     pub deprecated: Option<String>,
+}
+
+impl Member {
+    /// Whether this member participates in generated Rust service bindings on a `rust: true` service.
+    pub fn is_rust_bound(&self) -> bool {
+        self.rust != Some(false)
+    }
 }
 
 #[derive(Deserialize)]

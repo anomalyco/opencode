@@ -15,38 +15,9 @@ use crate::{App, Route};
 
 const MAX_GHOST_CHARS: usize = 200;
 
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GhostTextOptions {
-    pub kind: Option<spec::GhostTextKind>,
-}
-
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ComposerFileAttachmentSpec {
-    pub path: String,
-    pub start_line: Option<i64>,
-    pub stop_line: Option<i64>,
-    pub comment: Option<String>,
-    pub preview: Option<String>,
-    pub origin: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ComposerNoteAttachmentSpec {
-    pub text: String,
-    pub title: Option<String>,
-    pub href: Option<String>,
-    pub origin: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ComposerAttachmentPatch {
-    pub comment: Option<String>,
-    pub preview: Option<String>,
-}
+pub use opencode_plugin_spec::{
+    ComposerAttachmentPatch, ComposerFileAttachmentSpec, ComposerNoteAttachmentSpec,
+};
 
 /// Monotonic id generator for plugin-created composer attachments.
 static NEXT_ATTACHMENT_ID: AtomicU64 = AtomicU64::new(1);

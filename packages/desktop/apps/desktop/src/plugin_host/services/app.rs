@@ -5,14 +5,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use opencode_plugin_runtime::bindings::{Encoded, TypedCompleter, services::system as sys_binding};
+use opencode_plugin_runtime::bindings::{
+    Encoded, TypedCompleter,
+    services::{app as app_binding, system as sys_binding},
+};
+use opencode_plugin_spec as spec;
 
 use super::app_meta;
-#[cfg(not(target_arch = "wasm32"))]
-use super::record;
 use super::{
-    Data, HostCtx, JsError, JsResult, Key, Val, arg_opt_i64, arg_opt_str, arg_str, json_to_val,
-    lazy_signals, method, spec_half,
+    Data, HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, json_to_val, lazy_signals, method,
+    spec_half,
 };
 use crate::plugin_host::cx::{self, Request};
 use crate::plugin_host::vm::Vmx;
@@ -84,23 +86,91 @@ impl sys_binding::Service for SystemHost {
     }
 }
 
+struct AppHost {
+    vmx: Rc<Vmx>,
+    badge_token: usize,
+}
+
+impl app_binding::Service for AppHost {
+    fn locale(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
+        cx::read(cx::Dep::Locale);
+        Ok(opencode_i18n::locale().id().to_owned().into())
+    }
+
+    fn arg(&self, _ctx: &mut HostCtx<'_>, name: String) -> JsResult<Option<String>> {
+        Ok(crate::arg(&format!("--{name}")))
+    }
+
+    fn logs_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
+        Ok(crate::dirs::data().map(|d| d.join("logs").display().to_string()))
+    }
+
+    fn downloads_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
+        Ok(crate::dirs::downloads().map(|d| d.display().to_string()))
+    }
+
+    fn reduced_motion(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        cx::read(cx::Dep::ReducedMotion);
+        Ok(cx::with_app(|app| *app.appearance_state.reduced_motion)
+            .unwrap_or_else(crate::appearance::reduced_motion_global))
+    }
+
+    fn cli_command(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::CliCommand>>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(mut argv) = crate::servers::sidecar::cached_cli_command() else {
+                return Ok(Encoded::Value(None));
+            };
+            if argv.is_empty() {
+                return Ok(Encoded::Value(None));
+            }
+            let program = argv.remove(0);
+            Ok(Encoded::Value(Some(spec::CliCommand { program, args: argv })))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Ok(Encoded::Value(None))
+        }
+    }
+
+    fn host_window_count(&self, _ctx: &mut HostCtx<'_>) -> JsResult<i64> {
+        cx::read(cx::Dep::HostWindowCount);
+        let n = crate::windows::host_window_count();
+        let count = if n == 0 && cx::with_app(|_| ()).is_some() { 1 } else { n };
+        Ok(count as i64)
+    }
+
+    fn plugin_data_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
+        Ok(app_meta::plugin_data_dir(&self.vmx.half.id).unwrap_or_default().into())
+    }
+
+    fn temp_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
+        Ok(app_meta::plugin_temp_dir(&self.vmx.half.id).unwrap_or_default().into())
+    }
+
+    fn set_badge(&self, _ctx: &mut HostCtx<'_>, count: Option<i64>) -> JsResult<()> {
+        app_meta::set_plugin_badge(
+            self.badge_token,
+            self.vmx.vm.get(),
+            self.vmx.half.id.clone(),
+            count,
+        );
+        Ok(())
+    }
+}
+
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsResult<()> {
     let p = vmx.half.id.clone();
     let half = spec_half(vmx.half.kind);
     if name == "App" {
-        const KEY_VERSION: Key = Key::new("Version");
-        const KEY_CHANNEL: Key = Key::new("Channel");
-        const KEY_COMMIT: Key = Key::new("Commit");
-        const KEY_PLATFORM: Key = Key::new("Platform");
-
         let v_ver = ctx.new_str(crate::updater::build_version());
-        ctx.obj_set(obj, KEY_VERSION, v_ver);
+        ctx.obj_set(obj, app_binding::KEY_VERSION, v_ver);
 
         let v_ch = ctx.new_str(channel().as_str());
-        ctx.obj_set(obj, KEY_CHANNEL, v_ch);
+        ctx.obj_set(obj, app_binding::KEY_CHANNEL, v_ch);
 
         let v_commit = crate::updater::build_commit().map_or(Val::NULL, |s| ctx.new_str(s));
-        ctx.obj_set(obj, KEY_COMMIT, v_commit);
+        ctx.obj_set(obj, app_binding::KEY_COMMIT, v_commit);
 
         let v_plat = ctx.new_str(if cfg!(target_arch = "wasm32") {
             "web"
@@ -111,109 +181,36 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         } else {
             "linux"
         });
-        ctx.obj_set(obj, KEY_PLATFORM, v_plat);
+        ctx.obj_set(obj, app_binding::KEY_PLATFORM, v_plat);
 
-        method(ctx, obj, "Locale", |ctx, _| {
-            cx::read(cx::Dep::Locale);
-            Ok(ctx.new_str(opencode_i18n::locale().id()))
-        });
-        method(ctx, obj, "Arg", |ctx, args| {
-            let name = arg_str(ctx, args, 0)?;
-            Ok(match crate::arg(&format!("--{name}")) {
-                Some(v) => ctx.new_str(&v),
-                None => Val::NULL,
-            })
-        });
-        method(ctx, obj, "LogsDir", |ctx, _| {
-            Ok(match crate::dirs::data().map(|d| d.join("logs").display().to_string()) {
-                Some(s) => ctx.new_str(&s),
-                None => Val::NULL,
-            })
-        });
-        method(ctx, obj, "DownloadsDir", |ctx, _| {
-            Ok(match crate::dirs::downloads().map(|d| d.display().to_string()) {
-                Some(s) => ctx.new_str(&s),
-                None => Val::NULL,
-            })
-        });
-        method(ctx, obj, "ReducedMotion", |_, _| {
-            cx::read(cx::Dep::ReducedMotion);
-            let on = cx::with_app(|app| *app.appearance_state.reduced_motion)
-                .unwrap_or_else(crate::appearance::reduced_motion_global);
-            Ok(Val::bool(on))
-        });
+        let badge_token = Rc::as_ptr(&vmx.half.token) as usize;
+        app_binding::register(ctx, obj, half, Rc::new(AppHost { vmx: vmx.clone(), badge_token }))?;
+
+        // Handwritten opt-out (`rust: false`): preserves legacy `"App.Announce: invalid politeness ..."` error.
         let announce_plugin = p.clone();
-        method(ctx, obj, "Announce", move |ctx, args| {
+        method(ctx, obj, app_binding::KEY_ANNOUNCE.as_str(), move |ctx, args| {
             let message = arg_str(ctx, args, 0)?;
             let politeness = arg_opt_str(ctx, args, 1)?;
             let level = match politeness.as_deref() {
-                None => opencode_plugin_spec::AnnouncePoliteness::Polite,
-                Some(raw) => opencode_plugin_spec::AnnouncePoliteness::parse(raw).ok_or_else(|| {
+                None => spec::AnnouncePoliteness::Polite,
+                Some(raw) => spec::AnnouncePoliteness::parse(raw).ok_or_else(|| {
                     JsError::runtime(format!("App.Announce: invalid politeness {raw:?}"))
                 })?,
             };
             let trimmed = message.trim();
             if !trimmed.is_empty() {
                 let capped: String = trimmed.chars().take(512).collect();
-                let assertive = level == opencode_plugin_spec::AnnouncePoliteness::Assertive;
+                let assertive = level == spec::AnnouncePoliteness::Assertive;
                 cx::ask(&announce_plugin, Request::Announce { message: capped, assertive });
             }
             Ok(Val::UNDEFINED)
         });
-        method(ctx, obj, "CliCommand", |ctx, _| {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let Some(mut argv) = crate::servers::sidecar::cached_cli_command() else {
-                    return Ok(Val::NULL);
-                };
-                if argv.is_empty() {
-                    return Ok(Val::NULL);
-                }
-                let program = argv.remove(0);
-                let arg_vals: Vec<Val> = argv.iter().map(|a| ctx.new_str(a)).collect();
-                let args_arr = ctx.new_array_from(&arg_vals);
-                Ok(record(ctx, 2, |out| {
-                    out.str("program", &program);
-                    out.val("args", args_arr);
-                }))
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let _ = ctx;
-                Ok(Val::NULL)
-            }
-        });
-        method(ctx, obj, "HostWindowCount", move |_, _| {
-            cx::read(cx::Dep::HostWindowCount);
-            let n = crate::windows::host_window_count();
-            let count = if n == 0 && cx::with_app(|_| ()).is_some() { 1 } else { n };
-            Ok(Val::from(count as i64))
-        });
-        let pid_opts = p.clone();
-        method(ctx, obj, "PluginOptions", move |ctx, _| {
-            let val = app_meta::plugin_options(&pid_opts);
+        // Handwritten opt-out (`rust: false`): returns open-ended `{ [string]: any }`.
+        method(ctx, obj, app_binding::KEY_PLUGIN_OPTIONS.as_str(), move |ctx, _| {
+            let val = app_meta::plugin_options(&p);
             Ok(json_to_val(ctx, &val))
         });
-        let pid_data = p.clone();
-        method(ctx, obj, "PluginDataDir", move |ctx, _| {
-            let dir = app_meta::plugin_data_dir(&pid_data).unwrap_or_default();
-            Ok(ctx.new_str(&dir))
-        });
-        let pid_tmp = p.clone();
-        method(ctx, obj, "TempDir", move |ctx, _| {
-            let dir = app_meta::plugin_temp_dir(&pid_tmp).unwrap_or_default();
-            Ok(ctx.new_str(&dir))
-        });
-        let badge_token = Rc::as_ptr(&vmx.half.token) as usize;
-        let badge_vm = vmx.vm.clone();
-        let badge_plugin = p;
-        method(ctx, obj, "SetBadge", move |_, args| {
-            let count = arg_opt_i64(args, 0)?;
-            app_meta::set_plugin_badge(badge_token, badge_vm.get(), badge_plugin.clone(), count);
-            Ok(Val::UNDEFINED)
-        });
-        let sigs = opencode_plugin_spec::ServiceName::App.signals_for(half);
-        return lazy_signals(ctx, vmx, obj, opencode_plugin_spec::ServiceName::App.as_str(), sigs);
+        return lazy_signals(ctx, vmx, obj, app_binding::SERVICE, app_binding::signals(half));
     }
 
     sys_binding::register(ctx, obj, half, Rc::new(SystemHost { plugin: p }))

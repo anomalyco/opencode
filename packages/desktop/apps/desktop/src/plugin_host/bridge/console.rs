@@ -2,13 +2,11 @@
 
 pub use opencode_plugin_runtime::console::{Line, clear, clear_for, eval_here, lines_for, push, reloaded, version};
 
-use rune_psychoscript::Data;
-
 use crate::App;
 
-/// Every line as `ConsoleLine` records, oldest first.
-pub fn lines(app: &App) -> Data {
-    opencode_plugin_runtime::console::lines_with(|plugin| {
+/// Every line as typed `ConsoleLine` records, oldest first.
+pub fn lines(app: &App) -> Vec<opencode_plugin_spec::ConsoleLine> {
+    opencode_plugin_runtime::console::line_records_with(|plugin| {
         app.plugins.list.iter().find(|p| p.manifest.id == plugin)?.origin.dir()
     })
 }

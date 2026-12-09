@@ -16,9 +16,11 @@ use rune::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use browser_pane::EngineStatus;
 #[cfg(not(target_arch = "wasm32"))]
+use opencode_plugin_runtime::bindings::{Encoded, services::browser as binding};
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::js::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_decode, arg_opt_f64,
-    arg_opt_str, arg_str, arg_str_vec, arg_val, data_to_val, json_to_data, map, method,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_decode, arg_opt_str, arg_str,
+    arg_str_vec, arg_val, data_to_val, json_to_data, map, method,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{El, Ime, Tx, col};
@@ -54,7 +56,7 @@ pub use web::{build, engine_state_hash, has_pages, ime, pages, version, view};
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::cx::{self, Dep};
 #[cfg(not(target_arch = "wasm32"))]
-use super::super::services::{lazy_signals, with_app};
+use super::super::services::{lazy_signals, spec_half, with_app};
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::vm::Vmx;
 #[cfg(not(target_arch = "wasm32"))]
@@ -84,6 +86,43 @@ return (function(raw, svc) {
   };
 });
 "#;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct BrowserServiceHost;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl binding::Service for BrowserServiceHost {
+    fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        cx::read(Dep::Browser);
+        with_app("Browser.Available", |app| Ok(!app.browser_unsupported()))
+    }
+    fn normalize_url(&self, ctx: &mut HostCtx<'_>, url: String, sid: Option<String>) -> JsResult<Encoded<String>> {
+        let scope = scope::TabScope::capture(ctx);
+        with_app("Browser.NormalizeUrl", |app| {
+            scope.check_local_mcp_allowed(app).map_err(JsError::runtime)?;
+            let target = scope.target_session(app, sid.as_deref());
+            let normalized = if !scope.is_builtin_browser {
+                browser_pane::normalize_url(&browser_pane::with_scheme(&url), &[])
+                    .map_err(JsError::runtime)?
+            } else {
+                app.normalize_browser_url_for_session(target.as_deref(), &url, true)
+                    .map_err(JsError::runtime)?
+            };
+            Ok(Encoded::Value(normalized))
+        })
+    }
+    fn prepare(&self, _ctx: &mut HostCtx<'_>, seconds: Option<f64>) -> JsResult<()> {
+        let hold = Duration::from_secs_f64(seconds.unwrap_or(PREPARE_HOLD_S).clamp(1.0, PREPARE_HOLD_MAX_S));
+        with_app("Browser.Prepare", |app| {
+            app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+                if !s.use_mock_browser() && !s.browser_unsupported() {
+                    s.workspace_panes.browser.host.prepare(hold);
+                }
+            }));
+            Ok(())
+        })
+    }
+}
 
 /// The `Browser` service.
 #[cfg(not(target_arch = "wasm32"))]
@@ -251,12 +290,8 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             None => Ok(Val::NULL),
         }
     });
-    method(ctx, obj, "Available", |_, _| {
-        cx::read(Dep::Browser);
-        let avail = with_app("Browser.Available", |app| Ok(!app.browser_unsupported()))?;
-        Ok(Val::bool(avail))
-    });
-    method(ctx, obj, "Engine", |ctx, _| {
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(BrowserServiceHost))?;
+    method(ctx, obj, binding::KEY_ENGINE.as_str(), |ctx, _| {
         cx::read(Dep::Browser);
         let info = with_app("Browser.Engine", |app| {
             let (state, message) = engine(app);
@@ -282,37 +317,6 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         })?;
         Ok(data_to_val(ctx, &info))
     });
-    method(ctx, obj, "NormalizeUrl", |ctx, args| {
-        let url = arg_str(ctx, args, 0)?;
-        let sid = arg_opt_str(ctx, args, 1)?;
-        let scope = scope::TabScope::capture(ctx);
-        let normalized = with_app("Browser.NormalizeUrl", |app| {
-            scope.check_local_mcp_allowed(app).map_err(JsError::runtime)?;
-            let target = scope.target_session(app, sid.as_deref());
-            if !scope.is_builtin_browser {
-                return browser_pane::normalize_url(&browser_pane::with_scheme(&url), &[])
-                    .map_err(JsError::runtime);
-            }
-            app.normalize_browser_url_for_session(target.as_deref(), &url, true)
-                .map_err(JsError::runtime)
-        })?;
-        Ok(ctx.new_str(&normalized))
-    });
-    method(ctx, obj, "Prepare", |_, args| {
-        let seconds = arg_opt_f64(args, 0)?;
-        let hold = Duration::from_secs_f64(
-            seconds.unwrap_or(PREPARE_HOLD_S).clamp(1.0, PREPARE_HOLD_MAX_S),
-        );
-        with_app("Browser.Prepare", |app| {
-            app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-                if !s.use_mock_browser() && !s.browser_unsupported() {
-                    s.workspace_panes.browser.host.prepare(hold);
-                }
-            }));
-            Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
     chrome::service_methods(ctx, obj)?;
     history::service_methods(ctx, obj)?;
     session_links::service_methods(ctx, obj)?;
@@ -326,8 +330,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         OPEN_ASYNC_WRAPPER,
         &[raw_open, obj],
     )?;
-    let k_open_async = ctx.key("OpenAsync");
-    ctx.obj_set(obj, k_open_async, open_wrapped);
+    ctx.obj_set(obj, binding::KEY_OPEN_ASYNC, open_wrapped);
     lazy_signals(
         ctx,
         vmx,

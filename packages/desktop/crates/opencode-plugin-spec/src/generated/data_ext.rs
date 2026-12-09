@@ -11,101 +11,6 @@ use serde_json::Value;
 use super::*;
 use crate::{ColorSpec, impl_record};
 
-/// One terminal of a session, as its tab lists it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalInfo {
-    /// The server's id for it.
-    pub id: String,
-    /// Its title, as the shell or a rename set it. Empty before the server names it.
-    pub title: String,
-    /// Its place among the session's terminals, from 1: what a default title says.
-    pub number: i64,
-    /// Listed only to hold a restored tab until the server lists the session's terminals.
-    pub hidden: bool,
-}
-impl_record!(TerminalInfo, ["id", "title", "number", "hidden"], [], []);
-
-/// How `Workspace.OpenFile` opens a file.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenFileOptions {
-    /// Opens it in the preview tab, which the next preview replaces, instead of a kept one.
-    pub preview: Option<bool>,
-    /// The first line to select and scroll into view, from 1.
-    pub start_line: Option<i64>,
-    /// The last line to select. Defaults to `startLine`.
-    pub end_line: Option<i64>,
-}
-impl_record!(OpenFileOptions, ["preview", "startLine", "endLine"], [], []);
-
-/// The terminal tab `Terminal.OpenAsync` showed.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalOpened {
-    /// The terminal's id; `null | undefined` when the session has none and can't start one.
-    pub id: Option<String>,
-    /// Where a session's first terminal opens (Settings > Terminal): `side` or `bottom`.
-    pub placement: String,
-}
-impl_record!(TerminalOpened, ["id", "placement"], [], []);
-
-/// A page to open.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserOpenSpec {
-    /// The URL, or a local `:port`. Defaults to `about:blank`.
-    pub url: String,
-    /// The session whose side region gets the page's tab. Defaults to the routed session.
-    pub session_id: Option<String>,
-    /// Opens the tab without moving the keyboard: focus stays where it is.
-    pub background: Option<bool>,
-    /// The side-region pane (`side`, `split`, or `bottom`) to open the page's tab in.
-    pub pane: Option<String>,
-}
-impl_record!(BrowserOpenSpec, ["url", "sessionId", "background", "pane"], [], []);
-
-/// Where to show a page's tab.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserShowOptions {
-    /// The session whose side region shows it. Defaults to the routed session.
-    pub session_id: Option<String>,
-    /// Selects the tab without moving the keyboard.
-    pub background: Option<bool>,
-}
-impl_record!(BrowserShowOptions, ["sessionId", "background"], [], []);
-
-/// One page of a session, as its tab lists it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserTabInfo {
-    /// The host's id for it.
-    pub id: String,
-    /// Its address; empty for a blank page.
-    pub url: String,
-    /// Its title; empty before the page names itself.
-    pub title: String,
-    /// The page exists. A stored tab the engine never opened in this run is listed, not open.
-    pub open: bool,
-}
-impl_record!(BrowserTabInfo, ["id", "url", "title", "open"], [], []);
-
-/// Where the browser engine stands.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserEngine {
-    /// Its state.
-    pub state: BrowserEngineState,
-    /// Why it failed, for `failed`.
-    pub message: Option<String>,
-    /// The engine that runs (or last ran) keeps a page's downloads for `BrowserTab.Files`; false before one has run, and for an engine from before downloads.
-    pub downloads: bool,
-    /// The engine that runs (or last ran) confines frame and sub-resource requests to the page's URL policy; false before one has run, and for an engine from before URL policy.
-    pub policy: bool,
-}
-impl_record!(BrowserEngine, ["state", "message", "downloads", "policy"], [], []);
-
 /// An element the user picked in a page with the element picker.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,6 +54,52 @@ pub struct QrCode {
     pub icon: String,
 }
 impl_record!(QrCode, ["size", "modules", "icon"], [], []);
+
+/// Options for `Audio.SpeakAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSpeakOptions {
+    /// Optional platform voice name.
+    pub voice: Option<String>,
+    /// Speech rate multiplier (1.0 is normal speed).
+    pub rate: Option<f64>,
+}
+impl_record!(AudioSpeakOptions, ["voice", "rate"], [], []);
+
+/// Options for `Audio.PlayFileAsync` and `Audio.PlayBytesAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioPlayOptions {
+    /// Audio gain in `[0, 1]`. Defaults to 1.
+    pub volume: Option<f64>,
+}
+impl_record!(AudioPlayOptions, ["volume"], [], []);
+
+/// An installed OS text-to-speech voice returned by `Audio.VoicesAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioVoice {
+    /// Platform voice identifier accepted by `Audio.SpeakAsync`.
+    pub id: String,
+    /// Human-readable voice name.
+    pub name: String,
+    /// Voice locale tag, such as `en-US` or `en_US`.
+    pub locale: String,
+}
+impl_record!(AudioVoice, ["id", "name", "locale"], [], []);
+
+/// An audio capture device returned by `Audio.ListInputDevicesAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInputDevice {
+    /// Device identifier accepted by `Audio.StartCaptureAsync`.
+    pub id: String,
+    /// Human-readable microphone name.
+    pub name: String,
+    /// Whether this is the system default input device.
+    pub is_default: bool,
+}
+impl_record!(AudioInputDevice, ["id", "name", "isDefault"], [], []);
 
 /// Options for `Audio.StartCaptureAsync`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -540,6 +491,38 @@ pub struct WriteFileOptions {
 }
 impl_record!(WriteFileOptions, ["createDirs"], [], []);
 
+/// One directory entry returned by `Workspace.ListDirAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirEntry {
+    /// File or directory name.
+    pub name: String,
+    /// Workspace-relative path using `/` separators.
+    pub path: String,
+    /// True when the entry is a directory.
+    pub is_dir: bool,
+    /// File size in bytes (0 for directories).
+    pub size: f64,
+    /// Last modified timestamp in milliseconds since Unix epoch.
+    pub modified: f64,
+}
+impl_record!(DirEntry, ["name", "path", "isDir", "size", "modified"], [], []);
+
+/// Metadata returned by `Workspace.StatAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatResult {
+    /// True when the path exists inside the active workspace.
+    pub exists: bool,
+    /// True when the path is a directory.
+    pub is_dir: bool,
+    /// File size in bytes.
+    pub size: f64,
+    /// Last modified timestamp in milliseconds since Unix epoch.
+    pub modified: f64,
+}
+impl_record!(StatResult, ["exists", "isDir", "size", "modified"], [], []);
+
 /// Options for `Workspace.SearchFilesAsync`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -656,6 +639,21 @@ pub struct WindowOpenOptions {
 }
 impl_record!(WindowOpenOptions, ["title", "x", "y", "width", "height", "alwaysOnTop", "clickThrough"], [], []);
 
+/// Status entry for one contributed window returned by `Windows.List`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    /// Window contribution id.
+    pub id: String,
+    /// Current window title.
+    pub title: String,
+    /// Whether the window is currently open.
+    pub open: bool,
+    /// Whether the window currently holds OS focus.
+    pub focused: bool,
+}
+impl_record!(WindowInfo, ["id", "title", "open", "focused"], [], []);
+
 /// One ordered user or assistant turn returned by `Timeline.Turns`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -685,6 +683,60 @@ pub struct TimelineScrollOptions {
     pub highlight: Option<bool>,
 }
 impl_record!(TimelineScrollOptions, ["highlight"], [], []);
+
+/// Options for `Composer.SetGhostText`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GhostTextOptions {
+    /// Visual style for the ghost text. Defaults to `"suggestion"`.
+    pub kind: Option<GhostTextKind>,
+}
+impl_record!(GhostTextOptions, ["kind"], [], []);
+
+/// File line-range attachment passed to `Composer.AttachFile`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposerFileAttachmentSpec {
+    /// Workspace-relative or absolute file path.
+    pub path: String,
+    /// Optional 1-based starting line number.
+    pub start_line: Option<i64>,
+    /// Optional 1-based ending line number.
+    pub stop_line: Option<i64>,
+    /// Optional comment attached to the file reference.
+    pub comment: Option<String>,
+    /// Optional short snippet preview shown on the attachment card.
+    pub preview: Option<String>,
+    /// Origin label (`"file"` or `"review"`).
+    pub origin: Option<String>,
+}
+impl_record!(ComposerFileAttachmentSpec, ["path", "startLine", "stopLine", "comment", "preview", "origin"], [], []);
+
+/// Structured note attachment passed to `Composer.AttachNote`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposerNoteAttachmentSpec {
+    /// Note comment body sent to the model.
+    pub text: String,
+    /// Optional short card title.
+    pub title: Option<String>,
+    /// Optional link target revealed when clicking the card.
+    pub href: Option<String>,
+    /// Optional origin identifier (defaults to the plugin id).
+    pub origin: Option<String>,
+}
+impl_record!(ComposerNoteAttachmentSpec, ["text", "title", "href", "origin"], [], []);
+
+/// Fields updated by `Composer.UpdateAttachment`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposerAttachmentPatch {
+    /// Replacement comment text.
+    pub comment: Option<String>,
+    /// Replacement preview snippet.
+    pub preview: Option<String>,
+}
+impl_record!(ComposerAttachmentPatch, ["comment", "preview"], [], []);
 
 /// An inline draft comment stored on the active session (`Comments.List`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -721,3 +773,39 @@ pub struct DraftCommentSpec {
     pub side: Option<CommentSide>,
 }
 impl_record!(DraftCommentSpec, ["file", "startLine", "stopLine", "comment", "side"], [], []);
+
+/// The host-resolved OpenCode CLI command and leading arguments (`App.CliCommand`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliCommand {
+    /// Executable path or command name.
+    pub program: String,
+    /// Leading arguments to pass before subcommands.
+    #[serde(deserialize_with = "crate::lenient::seq")]
+    pub args: Vec<String>,
+}
+impl_record!(CliCommand, ["program", "args"], [], []);
+
+/// A server's network endpoint without credentials (`Servers.Endpoint`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerEndpointInfo {
+    /// The server's key (`local`, `<plugin>:<id>`, or address).
+    pub key: String,
+    /// The server's base URL (never includes credentials).
+    pub url: String,
+    /// True when the server runs on this machine and shares its local filesystem.
+    pub same_machine: bool,
+}
+impl_record!(ServerEndpointInfo, ["key", "url", "sameMachine"], [], []);
+
+/// A short-lived device pairing code returned by `Server.PairAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingCode {
+    /// Single-use pairing code.
+    pub code: String,
+    /// Lifetime of the code in seconds.
+    pub expires_in: i64,
+}
+impl_record!(PairingCode, ["code", "expiresIn"], [], []);

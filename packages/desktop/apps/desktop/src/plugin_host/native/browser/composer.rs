@@ -2,17 +2,15 @@
 
 use std::rc::Rc;
 
-use opencode_plugin_runtime::js::{
-    HostCtx, JsResult, Val, arg_decode, arg_opt_decode, arg_opt_str, arg_str, method, record,
-};
+use opencode_plugin_runtime::bindings::{Encoded, services::composer as binding};
+use opencode_plugin_runtime::js::{HostCtx, JsResult, Val};
 use opencode_plugin_spec as spec;
 use rune::Tx;
 use session_view::composer::ComposerHost as _;
 
 use super::super::super::cx::{self, Dep, Request};
-use super::super::super::services::{composer_state, lazy_signals, with_app};
+use super::super::super::services::{composer_state, lazy_signals, spec_half, with_app};
 use super::super::super::vm::Vmx;
-use super::super::opt_str_val;
 use crate::{App, Route};
 
 fn composer_editable(s: &App) -> bool {
@@ -31,11 +29,12 @@ fn focus_composer(s: &mut App, tx: &mut Tx) {
     tx.focus("prompt", tx.focus_visible());
 }
 
-/// The `Composer` service.
-pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    method(ctx, obj, "InsertPill", |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
-        let label = arg_str(ctx, args, 1)?;
+struct ComposerServiceHost {
+    vmx: Rc<Vmx>,
+}
+
+impl binding::Service for ComposerServiceHost {
+    fn insert_pill(&self, _ctx: &mut HostCtx<'_>, id: String, label: String) -> JsResult<()> {
         with_app("Composer.InsertPill", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 if !composer_editable(s) {
@@ -52,22 +51,22 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                 focus_composer(s, tx);
             }));
             Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
-    method(ctx, obj, "Active", |_, _| {
+        })
+    }
+
+    fn active(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::Composer);
-        let active = with_app("Composer.Active", |app| Ok(app.has_composer()))?;
-        Ok(Val::bool(active))
-    });
-    method(ctx, obj, "Directory", |ctx, _| {
+        with_app("Composer.Active", |app| Ok(app.has_composer()))
+    }
+
+    fn directory(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
         cx::read(Dep::Composer);
-        let dir = with_app("Composer.Directory", |app| Ok(app.composer_directory()))?;
-        Ok(ctx.new_str(&dir))
-    });
-    method(ctx, obj, "Model", |ctx, _| {
+        with_app("Composer.Directory", |app| Ok(app.composer_directory().into()))
+    }
+
+    fn model(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::ComposerModel>>> {
         cx::read(Dep::Composer);
-        let info = with_app("Composer.Model", |app| {
+        with_app("Composer.Model", |app| {
             use crate::pickers::PickerHost as _;
             let selection = app.selection();
             let found = app
@@ -76,36 +75,34 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                 .models
                 .iter()
                 .find(|m| m.provider == selection.model.provider && m.id == selection.model.id);
-            Ok(found.map(|m| {
-                let variant = (!selection.model.variant.is_empty() && selection.model.variant != "default")
+            let out = found.map(|m| {
+                let variant = (!selection.model.variant.is_empty()
+                    && selection.model.variant != "default")
                     .then(|| selection.model.variant.clone());
-                (m.provider.clone(), m.id.clone(), m.name.clone(), variant)
-            }))
-        })?;
-        Ok(match info {
-            Some((provider, model_id, name, variant)) => record(ctx, 4, |o| {
-                o.str("providerId", &provider);
-                o.str("modelId", &model_id);
-                o.str("name", &name);
-                o.opt_str("variant", variant.as_deref());
-            }),
-            None => Val::NULL,
+                spec::ComposerModel {
+                    provider_id: m.provider.clone(),
+                    model_id: m.id.clone(),
+                    name: m.name.clone(),
+                    variant,
+                }
+            });
+            Ok(out.into())
         })
-    });
-    method(ctx, obj, "Picker", |ctx, _| {
+    }
+
+    fn picker(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<spec::ComposerPicker>> {
         cx::read(Dep::Composer);
-        let picker = with_app("Composer.Picker", |app| {
-            Ok(app.composer_ext.pickers.open().map(|k| k.key().to_owned()))
-        })?;
-        Ok(opt_str_val(ctx, picker.as_deref()))
-    });
-    method(ctx, obj, "Text", |ctx, _| {
+        with_app("Composer.Picker", |app| {
+            Ok(app.composer_ext.pickers.open().and_then(|k| spec::ComposerPicker::parse(k.key())))
+        })
+    }
+
+    fn text(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
         cx::read(Dep::ComposerText);
-        let text = with_app("Composer.Text", |app| Ok(app.composer.text.clone()))?;
-        Ok(ctx.new_str(&text))
-    });
-    method(ctx, obj, "SetText", |ctx, args| {
-        let text = arg_str(ctx, args, 0)?;
+        with_app("Composer.Text", |app| Ok(app.composer.text.clone().into()))
+    }
+
+    fn set_text(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<()> {
         with_app("Composer.SetText", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 if !composer_editable(s) {
@@ -124,11 +121,10 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                 crate::plugin_host::bump();
             }));
             Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
-    method(ctx, obj, "InsertText", |ctx, args| {
-        let text = arg_str(ctx, args, 0)?;
+        })
+    }
+
+    fn insert_text(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<()> {
         with_app("Composer.InsertText", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 if !composer_editable(s) {
@@ -141,10 +137,10 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                 crate::plugin_host::bump();
             }));
             Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
-    method(ctx, obj, "Focus", |_, _| {
+        })
+    }
+
+    fn focus(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
         with_app("Composer.Focus", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 if !composer_editable(s) {
@@ -154,13 +150,16 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                 focus_composer(s, tx);
             }));
             Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
-    method(ctx, obj, "SetModel", |ctx, args| {
-        let provider_id = arg_str(ctx, args, 0)?;
-        let model_id = arg_str(ctx, args, 1)?;
-        let variant = arg_opt_str(ctx, args, 2)?;
+        })
+    }
+
+    fn set_model(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        provider_id: String,
+        model_id: String,
+        variant: Option<String>,
+    ) -> JsResult<()> {
         with_app("Composer.SetModel", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 use crate::pickers::{Effort, PickerHost as _};
@@ -199,18 +198,17 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                 crate::plugin_host::bump();
             }));
             Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
-    method(ctx, obj, "Quotable", |_, _| {
+        })
+    }
+
+    fn quotable(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::Composer);
-        let quotable = with_app("Composer.Quotable", |app| {
+        with_app("Composer.Quotable", |app| {
             Ok(crate::quote::QuoteHost::quote_session(app).is_some())
-        })?;
-        Ok(Val::bool(quotable))
-    });
-    method(ctx, obj, "AttachQuote", |ctx, args| {
-        let q: spec::ComposerQuoteSpec = arg_decode(ctx, args, 0, "ComposerQuoteSpec")?;
+        })
+    }
+
+    fn attach_quote(&self, _ctx: &mut HostCtx<'_>, q: spec::ComposerQuoteSpec) -> JsResult<()> {
         with_app("Composer.AttachQuote", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 if !composer_editable(s) || crate::quote::QuoteHost::quote_session(s).is_none() {
@@ -244,53 +242,52 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                 crate::plugin_host::bump();
             }));
             Ok(())
-        })?;
-        Ok(Val::UNDEFINED)
-    });
+        })
+    }
 
-    let plugin = vmx.half.id.clone();
-    let v_ghost = vmx.clone();
-    method(ctx, obj, "SetGhostText", move |ctx, args| {
-        let text = arg_opt_str(ctx, args, 0)?;
-        let decoded: composer_state::GhostTextOptions =
-            arg_opt_decode(ctx, args, 1, "GhostTextOptions")?;
-        let kind = decoded.kind.unwrap_or(spec::GhostTextKind::Suggestion);
+    fn set_ghost_text(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        text: Option<String>,
+        opts: Option<spec::GhostTextOptions>,
+    ) -> JsResult<()> {
+        let kind = opts.and_then(|o| o.kind).unwrap_or(spec::GhostTextKind::Suggestion);
         let text = text.filter(|s| !s.trim().is_empty());
-        cx::ask(&v_ghost.half.id, Request::ComposerGhostText { vm: v_ghost.vm.get(), text, kind });
-        Ok(Val::UNDEFINED)
-    });
-
-    let p_clear = plugin.clone();
-    let v_clear = vmx.clone();
-    method(ctx, obj, "ClearGhostText", move |_, _| {
         cx::ask(
-            &p_clear,
+            &self.vmx.half.id,
+            Request::ComposerGhostText { vm: self.vmx.vm.get(), text, kind },
+        );
+        Ok(())
+    }
+
+    fn clear_ghost_text(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
+        cx::ask(
+            &self.vmx.half.id,
             Request::ComposerGhostText {
-                vm: v_clear.vm.get(),
+                vm: self.vmx.vm.get(),
                 text: None,
                 kind: spec::GhostTextKind::Suggestion,
             },
         );
-        Ok(Val::UNDEFINED)
-    });
+        Ok(())
+    }
 
-    method(ctx, obj, "Focused", |_, _| {
+    fn focused(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::ComposerFocus);
-        let focused = with_app("Composer.Focused", |app| {
+        with_app("Composer.Focused", |app| {
             Ok(composer_editable(app) && rune::Tracked::untracked(&app.composer).focused)
-        })?;
-        Ok(Val::bool(focused))
-    });
-    method(ctx, obj, "Composing", |_, _| {
+        })
+    }
+
+    fn composing(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::ComposerFocus);
-        let composing = with_app("Composer.Composing", |app| {
+        with_app("Composer.Composing", |app| {
             Ok(composer_editable(app) && rune::Tracked::untracked(&app.composer).is_composing())
-        })?;
-        Ok(Val::bool(composing))
-    });
-    method(ctx, obj, "SetVariant", |ctx, args| {
-        let variant = arg_opt_str(ctx, args, 0)?;
-        let ok = with_app("Composer.SetVariant", |app| {
+        })
+    }
+
+    fn set_variant(&self, _ctx: &mut HostCtx<'_>, variant: Option<String>) -> JsResult<bool> {
+        with_app("Composer.SetVariant", |app| {
             use crate::pickers::{Effort, PickerHost as _};
             if !composer_editable(app) {
                 return Ok(false);
@@ -337,21 +334,21 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                 crate::plugin_host::bump();
             }));
             Ok(true)
-        })?;
-        Ok(Val::bool(ok))
-    });
-    method(ctx, obj, "Delivery", |ctx, _| {
+        })
+    }
+
+    fn delivery(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<spec::ComposerDelivery>> {
         cx::read(Dep::Composer);
         cx::read(Dep::Routed);
-        let delivery = with_app("Composer.Delivery", |app| {
+        with_app("Composer.Delivery", |app| {
             if !composer_editable(app) {
-                return Ok(None::<&'static str>);
+                return Ok(None);
             }
             if app.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
-                return Ok(Some(spec::ComposerDelivery::Send.as_str()));
+                return Ok(Some(spec::ComposerDelivery::Send));
             }
             match &*app.route {
-                Route::Draft(_) => Ok(Some(spec::ComposerDelivery::Send.as_str())),
+                Route::Draft(_) => Ok(Some(spec::ComposerDelivery::Send)),
                 Route::Session { id, .. } => {
                     cx::read(Dep::Session(id.clone()));
                     if app.busy(id) {
@@ -359,113 +356,120 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                             crate::settings::FollowUp::Steer => spec::ComposerDelivery::Steer,
                             crate::settings::FollowUp::Queue => spec::ComposerDelivery::Queue,
                         };
-                        Ok(Some(d.as_str()))
+                        Ok(Some(d))
                     } else if app.session(id).and_then(|i| i.revert.as_ref()).is_none()
                         && app.inbox_for(id).is_some_and(|i| i.steering().next().is_some())
                     {
-                        Ok(Some(spec::ComposerDelivery::Steer.as_str()))
+                        Ok(Some(spec::ComposerDelivery::Steer))
                     } else {
-                        Ok(Some(spec::ComposerDelivery::Send.as_str()))
+                        Ok(Some(spec::ComposerDelivery::Send))
                     }
                 }
                 _ => Ok(None),
             }
-        })?;
-        Ok(opt_str_val(ctx, delivery))
-    });
+        })
+    }
 
-    let p_file = plugin.clone();
-    method(ctx, obj, "AttachFile", move |ctx, args| {
-        let s: composer_state::ComposerFileAttachmentSpec =
-            arg_decode(ctx, args, 0, "ComposerFileAttachmentSpec")?;
+    fn attach_file(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        s: spec::ComposerFileAttachmentSpec,
+    ) -> JsResult<Option<String>> {
         if s.path.trim().is_empty() {
-            return Ok(Val::NULL);
+            return Ok(None);
         }
-        let id = with_app("Composer.AttachFile", |app| {
+        let plugin = &self.vmx.half.id;
+        with_app("Composer.AttachFile", |app| {
             if !composer_editable(app) {
                 return Ok(None);
             }
             let id = composer_state::next_attachment_id();
-            composer_state::note_in_flight_add(app, &p_file, &id);
-            cx::ask(&p_file, Request::ComposerAttachFile { id: id.clone(), spec: s });
+            composer_state::note_in_flight_add(app, plugin, &id);
+            cx::ask(plugin, Request::ComposerAttachFile { id: id.clone(), spec: s });
             Ok(Some(id))
-        })?;
-        Ok(opt_str_val(ctx, id.as_deref()))
-    });
+        })
+    }
 
-    let p_note = plugin.clone();
-    method(ctx, obj, "AttachNote", move |ctx, args| {
-        let s: composer_state::ComposerNoteAttachmentSpec =
-            arg_decode(ctx, args, 0, "ComposerNoteAttachmentSpec")?;
+    fn attach_note(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        s: spec::ComposerNoteAttachmentSpec,
+    ) -> JsResult<Option<String>> {
         if s.text.trim().is_empty() {
-            return Ok(Val::NULL);
+            return Ok(None);
         }
-        let id = with_app("Composer.AttachNote", |app| {
+        let plugin = &self.vmx.half.id;
+        with_app("Composer.AttachNote", |app| {
             if !composer_editable(app) {
                 return Ok(None);
             }
             let id = composer_state::next_attachment_id();
-            composer_state::note_in_flight_add(app, &p_note, &id);
-            cx::ask(&p_note, Request::ComposerAttachNote { id: id.clone(), spec: s });
+            composer_state::note_in_flight_add(app, plugin, &id);
+            cx::ask(plugin, Request::ComposerAttachNote { id: id.clone(), spec: s });
             Ok(Some(id))
-        })?;
-        Ok(opt_str_val(ctx, id.as_deref()))
-    });
+        })
+    }
 
-    let p_upd = plugin.clone();
-    method(ctx, obj, "UpdateAttachment", move |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
-        let patch: composer_state::ComposerAttachmentPatch =
-            arg_decode(ctx, args, 1, "ComposerAttachmentPatch")?;
+    fn update_attachment(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        id: String,
+        patch: spec::ComposerAttachmentPatch,
+    ) -> JsResult<bool> {
         if id.is_empty() || patch.comment.as_deref().is_some_and(|c| c.trim().is_empty()) {
-            return Ok(Val::bool(false));
+            return Ok(false);
         }
-        let ok = with_app("Composer.UpdateAttachment", |app| {
-            if !composer_editable(app) || !composer_state::attachment_exists(app, &p_upd, &id) {
+        let plugin = &self.vmx.half.id;
+        with_app("Composer.UpdateAttachment", |app| {
+            if !composer_editable(app) || !composer_state::attachment_exists(app, plugin, &id) {
                 return Ok(false);
             }
-            cx::ask(&p_upd, Request::ComposerUpdateAttachment { id, patch });
+            cx::ask(plugin, Request::ComposerUpdateAttachment { id, patch });
             Ok(true)
-        })?;
-        Ok(Val::bool(ok))
-    });
+        })
+    }
 
-    let p_det = plugin.clone();
-    method(ctx, obj, "DetachAttachment", move |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
+    fn detach_attachment(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
         if id.is_empty() {
-            return Ok(Val::bool(false));
+            return Ok(false);
         }
-        let ok = with_app("Composer.DetachAttachment", |app| {
-            if !composer_editable(app) || !composer_state::attachment_exists(app, &p_det, &id) {
+        let plugin = &self.vmx.half.id;
+        with_app("Composer.DetachAttachment", |app| {
+            if !composer_editable(app) || !composer_state::attachment_exists(app, plugin, &id) {
                 return Ok(false);
             }
-            composer_state::note_in_flight_remove(app, &p_det, &id);
-            cx::ask(&p_det, Request::ComposerDetachAttachment { id });
+            composer_state::note_in_flight_remove(app, plugin, &id);
+            cx::ask(plugin, Request::ComposerDetachAttachment { id });
             Ok(true)
-        })?;
-        Ok(Val::bool(ok))
-    });
+        })
+    }
 
-    let p_send = plugin;
-    method(ctx, obj, "SendAttachment", move |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
+    fn send_attachment(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
         if id.is_empty() {
-            return Ok(Val::bool(false));
+            return Ok(false);
         }
-        let ok = with_app("Composer.SendAttachment", |app| {
+        let plugin = &self.vmx.half.id;
+        with_app("Composer.SendAttachment", |app| {
             if !composer_editable(app)
                 || !crate::quote::QuoteHost::can_send_comment(app)
-                || !composer_state::attachment_exists(app, &p_send, &id)
+                || !composer_state::attachment_exists(app, plugin, &id)
             {
                 return Ok(false);
             }
-            composer_state::note_in_flight_remove(app, &p_send, &id);
-            cx::ask(&p_send, Request::ComposerSendAttachment { id });
+            composer_state::note_in_flight_remove(app, plugin, &id);
+            cx::ask(plugin, Request::ComposerSendAttachment { id });
             Ok(true)
-        })?;
-        Ok(Val::bool(ok))
-    });
+        })
+    }
+}
 
-    lazy_signals(ctx, vmx, obj, "Composer", &["PickerChanged", "TextChanged", "FocusChanged"])
+/// The `Composer` service.
+pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(
+        ctx,
+        obj,
+        spec_half(vmx.half.kind),
+        Rc::new(ComposerServiceHost { vmx: vmx.clone() }),
+    )?;
+    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
