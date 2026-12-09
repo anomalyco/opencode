@@ -218,6 +218,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     : []),
   {
     tab: "experimental",
+    label: "settings.experimental.row.transcriptMedia.title",
+    target: "settings-transcript-media",
+    description: "settings.experimental.row.transcriptMedia.description",
+    keywords: "media images video audio gallery screenshots timeline transcript",
+  },
+  {
+    tab: "experimental",
     label: "settings.experimental.row.questionComposer.title",
     target: "settings-question-composer",
     description: "settings.experimental.row.questionComposer.description",

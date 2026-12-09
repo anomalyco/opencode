@@ -12,6 +12,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { formatServerError, isSessionNotFoundError } from "@/runtime/server/errors"
 import { findSessionTab, useTabs } from "@/shell/tabs/tabs"
 import { readLocalImage } from "@/runtime/server/image"
+import { mediaExperiment, setMediaExperimentEnabled } from "@opencode/session-ui/media/experiment"
 import { useLanguage } from "@/runtime/i18n/language"
 import { showToast } from "@/shell/notifications/toast"
 import { SessionExportProvider } from "@/session/commands/export-session"
@@ -48,10 +49,19 @@ export function SessionUIProvider(
   const platform = usePlatform()
   const directory = () => props.directory
 
+  createEffect(() => setMediaExperimentEnabled(settings.general.transcriptMedia()))
+
   const readImage = createMemo<ReadMarkdownImage>(() => {
     const dir = directory()
 
-    return (path, signal) => readLocalImage(serverSDK.api, dir, path, signal)
+    // The media experiment also looks for a file where agents commonly mean.
+    const lookup = mediaExperiment.enabled && mediaExperiment.lookup
+
+    // With it, video and audio are read too, and a file that is not there yet is read again on the next mount, not
+    // retried on a timer.
+    const media = mediaExperiment.enabled
+
+    return (path, signal) => readLocalImage(serverSDK.api, dir, path, signal, { lookup, missingIsEmpty: media, media })
   })
 
   const href = (sessionID: string) => sessionHref(props.server, sessionID)
