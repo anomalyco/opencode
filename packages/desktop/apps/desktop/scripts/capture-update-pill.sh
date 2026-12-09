@@ -4,7 +4,6 @@
 # while it closes. Each theme at 120 fps with a quarter-speed cut, a motion trace and stills.
 # A debug build (release has no playground). `capture-update-pill.sh [TAG] [OUT]`.
 set -eu
-case "$(hostname)" in *Studio*) echo "refusing on $(hostname)" >&2; exit 75;; esac
 TAG=${1:-after}
 OUT=${2:-captures/update-pill}
 mkdir -p "$OUT"

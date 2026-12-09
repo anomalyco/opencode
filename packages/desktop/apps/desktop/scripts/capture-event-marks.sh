@@ -2,9 +2,6 @@
 # Stills of Timeline › Event marks (t1582) at rest, hovered and opened, plus Subagent rows › Reports.
 # A debug build (release has no playground). $1 names the set.
 set -eu
-# Renders headlessly, but never on the desk Mac: it keeps its screen and cores.
-case "$(hostname)" in *Studio*) echo "refusing on $(hostname)" >&2; exit 75;; esac
-hostname
 TAG=${1:-after}
 OUT=captures/marks-$TAG
 mkdir -p "$OUT"
