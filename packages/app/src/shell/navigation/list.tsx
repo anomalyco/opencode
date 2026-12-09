@@ -587,7 +587,7 @@ function SectionHeader(props: {
   mark: "attention" | "unread" | "working" | undefined
   /**
    * The Running tray at the bottom: a chevron at the end that points up while collapsed, and, while collapsed, the
-   * activity ring and the count of running sessions beside its label.
+   * count of running sessions and the activity ring beside its label.
    */
   tray?: boolean
   /** How many sessions a collapsed Running tray holds. */
@@ -649,11 +649,11 @@ function SectionHeader(props: {
               />
             }
           >
-            <Show when={props.mark === "working"}>
-              <ActivityRing class="ms-1 shrink-0 text-v2-icon-icon-muted" />
-            </Show>
             <Show when={props.count}>
               {(count) => <span class="shrink-0 font-normal text-v2-text-text-faint tabular-nums">{count()}</span>}
+            </Show>
+            <Show when={props.mark === "working"}>
+              <ActivityRing class="shrink-0 text-v2-icon-icon-muted" />
             </Show>
             <span class="min-w-0 flex-1" />
             <Icon
