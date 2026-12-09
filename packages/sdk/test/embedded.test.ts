@@ -14,7 +14,7 @@ import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object
 import { AbsolutePath, Identity, Location } from "../src/effect"
 import { EffectSdk } from "../src/internal/effect"
 import { OpenCodeWorkerd } from "../src/effect/workerd"
-import { Deferred, Effect, Fiber, Latch, Layer, Option, Schedule, Stream } from "effect"
+import { Deferred, Effect, Fiber, Latch, Layer, Option, Queue, Schedule, Stream } from "effect"
 import { testEffect } from "../../core/test/lib/effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import type { OpenCodeEvent } from "../src/effect"
@@ -42,13 +42,29 @@ const location = (fixture: Fixture) =>
 
 // The server doesn't wait for plugins, so an SDK caller waits until the plugin-provided entry it needs is loaded.
 // Activation imports the plugins and their provider packages: well under 1s locally, past 3s on a loaded CI runner.
-// Tests that wait for it run under pluginTest's 30s timeout; the 20s cap stays inside it so a miss fails with its name.
-const loaded = <A, E, R>(name: string, read: Effect.Effect<A, E, R>, ready: (value: A) => boolean) =>
-  read.pipe(
-    Effect.repeat({ until: ready, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.die(new Error(`${name} never loaded`)) }),
-    Effect.andThen(read),
-  )
+// It reads again after each event the host publishes, so it waits on activation's own updates rather than a poll.
+const loaded = <A, E, R>(
+  opencode: { readonly events: { readonly subscribe: () => Stream.Stream<OpenCodeEvent, unknown> } },
+  read: Effect.Effect<A, E, R>,
+  ready: (value: A) => boolean,
+) =>
+  Effect.gen(function* () {
+    const connected = yield* Latch.make(false)
+    const published = yield* Queue.sliding<void>(1)
+    yield* opencode.events.subscribe().pipe(
+      Stream.runForEach((event) =>
+        event.type === "server.connected" ? connected.open : Queue.offer(published, undefined),
+      ),
+      Effect.orDie,
+      Effect.forkScoped,
+    )
+    yield* connected.await
+    while (true) {
+      const value = yield* read
+      if (ready(value)) return value
+      yield* Queue.take(published)
+    }
+  }).pipe(Effect.scoped)
 const pluginTest = <A, E>(name: string, body: Parameters<typeof it.live<A, E>>[1]) => it.live(name, body, 30_000)
 
 for (const selection of ["explicit", "default"] as const) {
@@ -81,7 +97,7 @@ for (const selection of ["explicit", "default"] as const) {
             overrides: [aiClient.replace(TestAI.layer(llm))],
           },
         )
-        yield* loaded("custom/fictional-chat", opencode.model.list({ location: location(fixture) }), (models) =>
+        yield* loaded(opencode, opencode.model.list({ location: location(fixture) }), (models) =>
           models.data.some((model) => model.providerID === "custom" && model.id === "fictional-chat"),
         )
 
@@ -113,11 +129,13 @@ pluginTest("seeds host plugins from CreateOptions and loads delayed model plugin
         Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("ready", "answer") })),
       )
       const listedDuringSetup: number[] = []
+      // The plugin's setup stays pending until the SDK has answered a model read, so that read can't wait on it.
+      const answered = yield* Deferred.make<void>()
       const plugin = Plugin.define({
         id: "seeded-models",
         effect: (ctx) =>
           Effect.gen(function* () {
-            yield* Effect.sleep("25 millis")
+            yield* Deferred.await(answered)
             const before = yield* ctx.model.list()
             listedDuringSetup.push(before.data.length)
             yield* ctx.provider.transform((providers) => {
@@ -154,8 +172,10 @@ pluginTest("seeds host plugins from CreateOptions and loads delayed model plugin
       )
 
       const defaultModel = yield* loaded(
-        "seeded model",
-        opencode.model.default({ location: location(fixture) }),
+        opencode,
+        opencode.model
+          .default({ location: location(fixture) })
+          .pipe(Effect.tap(() => Deferred.succeed(answered, undefined))),
         (model) => model.data?.providerID === "seeded",
       )
       const generated = yield* opencode.experimental.generate.text({ prompt: "Say ready" })
@@ -174,6 +194,7 @@ pluginTest("seeds host plugins from CreateOptions and loads delayed model plugin
 pluginTest("OpenCodeWorkerd seeds plugins before cold model resolution", () =>
   withEmbedded("opencode-workerd-seeded-plugin-", (fixture) =>
     Effect.gen(function* () {
+      const answered = yield* Deferred.make<void>()
       const opencode = yield* OpenCodeWorkerd.create({
         storage: makeDurableObjectStorage(),
         models: { fetch: false },
@@ -183,7 +204,7 @@ pluginTest("OpenCodeWorkerd seeds plugins before cold model resolution", () =>
             id: "workerd-seeded-models",
             effect: (ctx) =>
               Effect.gen(function* () {
-                yield* Effect.sleep("20 millis")
+                yield* Deferred.await(answered)
                 yield* ctx.model.list()
                 yield* ctx.provider.transform((providers) => {
                   providers.update(fixture.sdk.Provider.ID.make("workerd-seeded"), (provider) => {
@@ -204,10 +225,12 @@ pluginTest("OpenCodeWorkerd seeds plugins before cold model resolution", () =>
       })
 
       const selected = yield* loaded(
-        "workerd-seeded model",
-        opencode.model.default({
-          location: fixture.sdk.Location.Ref.make({ directory: fixture.sdk.AbsolutePath.make("/workspace") }),
-        }),
+        opencode,
+        opencode.model
+          .default({
+            location: fixture.sdk.Location.Ref.make({ directory: fixture.sdk.AbsolutePath.make("/workspace") }),
+          })
+          .pipe(Effect.tap(() => Deferred.succeed(answered, undefined))),
         (model) => model.data?.providerID === "workerd-seeded",
       )
       expect(selected.data).toMatchObject({
@@ -353,10 +376,8 @@ pluginTest("embedded client exposes plugin-backed web search", () =>
             })
           }),
       })
-      yield* loaded(
-        "embedded-websearch provider",
-        opencode.websearch.providers({ location: location(fixture) }),
-        (providers) => providers.data.some((provider) => provider.id === providerID),
+      yield* loaded(opencode, opencode.websearch.providers({ location: location(fixture) }), (providers) =>
+        providers.data.some((provider) => provider.id === providerID),
       )
 
       const result = yield* opencode.websearch.query({
@@ -839,10 +860,17 @@ pluginTest("embedded host runs scheduled automations", () =>
         trigger: { type: "at", at: "in 150 millis" },
         action: { type: "code", code: "return { state: { ran: true } }" },
       })
-      const completed = yield* loaded(
-        "embedded automation run",
-        opencode.experimental.automation.get({ automationID: created.id }),
-        (info) => info.runCount > 0 && info.status === "done",
+      // The host publishes no event when a run finishes, and the trigger runs on the product's real clock, so this
+      // one still polls. Follow-up: https://github.com/anomalyco/opencode/issues/69464
+      const completed = yield* opencode.experimental.automation.get({ automationID: created.id }).pipe(
+        Effect.repeat({
+          until: (info) => info.runCount > 0 && info.status === "done",
+          schedule: Schedule.spaced("10 millis"),
+        }),
+        Effect.timeoutOrElse({
+          duration: "20 seconds",
+          orElse: () => Effect.die(new Error("embedded automation run never finished")),
+        }),
       )
 
       expect(completed.runCount).toBe(1)

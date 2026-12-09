@@ -41,8 +41,8 @@ pub struct MediaItem {
     pub id: String,
     pub kind: MediaKind,
     pub mime: String,
-    /// A `data:` URI, a `media:<hash>` ref, or a `file://` URL of a file on the server's machine. Shared: a `data:`
-    /// URI holds the whole file, and the strip, its tiles, the gallery and the viewer all keep the item.
+    /// A `data:` URI, a `media:<hash>` ref, a [`lazy_uri`], or a `file://` URL of a file on the server's machine.
+    /// Shared: a `data:` URI holds the whole file, and the strip, its tiles, the gallery and the viewer all keep the item.
     pub uri: std::sync::Arc<str>,
     pub name: Option<String>,
     /// An absolute path on this terminal's machine, such as a composer draft's file. Preferred when it exists.
@@ -165,7 +165,7 @@ fn generated(
     local_server: bool,
 ) -> Option<MediaItem> {
     let metadata = message.metadata.as_ref()?;
-    if metadata.get("source")?.as_str()? != "experimental_image_generate"
+    if !matches!(metadata.get("source")?.as_str()?, "generate_image" | "experimental_image_generate")
         || metadata.get("state")?.as_str()? != "completed"
     {
         return None;
@@ -539,6 +539,44 @@ fn file_url_path(mention: &str) -> Option<String> {
     Some(if drive { path[1..].to_owned() } else { path })
 }
 
+/// `lazy:<session>:<sha256>`: an inline file of an unloaded message, kept by the hash of its bytes rather than the
+/// bytes. The message is the first part of the item's id.
+pub fn lazy_uri(session: &str, bytes: &[u8]) -> String {
+    format!("lazy:{session}:{}", opencode_util::hash::sha256_hex(bytes))
+}
+
+/// The session and hash of a [`lazy_uri`].
+pub fn lazy(uri: &str) -> Option<(&str, &str)> {
+    uri.strip_prefix("lazy:")?.rsplit_once(':')
+}
+
+/// The hash of an inline file's bytes, which a data URI, a [`lazy_uri`] and a media ref of the same bytes share. A
+/// data URI hashes once: its hash is kept by its item and the end of its bytes, which a draft's next file changes.
+pub fn content_key(item: &MediaItem) -> Option<std::sync::Arc<str>> {
+    type Keys = std::collections::HashMap<(String, usize, String), std::sync::Arc<str>>;
+    thread_local!(static KEYS: std::cell::RefCell<Keys> = std::cell::RefCell::default());
+    if let Some(hash) = media_hash(&item.uri).or_else(|| lazy(&item.uri).map(|(_, hash)| hash)) {
+        return Some(format!("sha256:{hash}").into());
+    }
+    if !item.uri.starts_with("data:") {
+        return None;
+    }
+    let tail = item.uri.get(item.uri.len().saturating_sub(64)..).unwrap_or_default();
+    let memo = (item.id.clone(), item.uri.len(), tail.to_owned());
+    if let Some(key) = KEYS.with_borrow(|keys| keys.get(&memo).cloned()) {
+        return Some(key);
+    }
+    let bytes = opencode_ui::prompt_input::attach::data_uri(&item.uri)?;
+    let key: std::sync::Arc<str> = format!("sha256:{}", opencode_util::hash::sha256_hex(&bytes)).into();
+    KEYS.with_borrow_mut(|keys| {
+        if keys.len() >= 1024 {
+            keys.clear();
+        }
+        keys.insert(memo, key.clone());
+    });
+    Some(key)
+}
+
 /// The blob hash of a `media:<hash>` ref.
 pub fn media_hash(uri: &str) -> Option<&str> {
     let hash = uri.strip_prefix("media:")?;
@@ -661,7 +699,8 @@ pub fn media_file_key(item: &MediaItem) -> Option<String> {
     })
 }
 
-/// `mediaSource`: a file however its URL is encoded, or the URI itself, shared.
-fn media_source(item: &MediaItem) -> std::sync::Arc<str> {
-    media_file_key(&MediaItem { path: None, ..item.clone() }).map_or_else(|| item.uri.clone(), Into::into)
+/// `mediaSource`: a file however its URL is encoded, the [`content_key`] of an inline file, or the URI itself, shared.
+pub fn media_source(item: &MediaItem) -> std::sync::Arc<str> {
+    let file = media_file_key(&MediaItem { path: None, ..item.clone() }).map(Into::into);
+    file.or_else(|| content_key(item)).unwrap_or_else(|| item.uri.clone())
 }

@@ -1214,7 +1214,11 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
                 fallback={
                   <div class="flex min-h-8 items-center gap-1.5 rounded-md ps-[30px] pe-1 text-[13px] leading-5 tracking-[-0.04px]">
                     <span role="alert" class="min-w-0 flex-1 truncate font-[440] text-v2-text-text-base">
-                      {language.t("dialog.provider.accounts.removeConfirm", { account: account.label })}
+                      {account.experimental?.identity
+                        ? language.t("dialog.provider.accounts.signOutIdentity", {
+                            identity: account.experimental.identity,
+                          })
+                        : language.t("dialog.provider.accounts.removeConfirm", { account: account.label })}
                     </span>
                     <Button
                       variant="ghost-muted"
@@ -1294,13 +1298,16 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
                         <Menu.Content
                           onCloseAutoFocus={(event) => action().type === "renaming" && event.preventDefault()}
                         >
-                          <Menu.Item
-                            onSelect={() =>
-                              props.controller.dispatch({ type: "account.rename.started", accountID: account.id })
-                            }
-                          >
-                            {language.t("common.rename")}
-                          </Menu.Item>
+                          {/* An identity's sign-in is shared, and its label with it. */}
+                          <Show when={!account.experimental?.identity}>
+                            <Menu.Item
+                              onSelect={() =>
+                                props.controller.dispatch({ type: "account.rename.started", accountID: account.id })
+                              }
+                            >
+                              {language.t("common.rename")}
+                            </Menu.Item>
+                          </Show>
                           <Menu.Item
                             onSelect={() =>
                               props.controller.dispatch({ type: "account.remove.prompted", accountID: account.id })
@@ -1317,18 +1324,20 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
             )}
           </For>
         </div>
-        <button
-          type="button"
-          data-action="provider-account-add"
-          class="flex h-8 w-full items-center gap-1.5 rounded-md ps-2 pe-2 text-start text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:-outline-offset-2 disabled:pointer-events-none"
-          disabled={!input.body.canAdd}
-          onClick={() => props.controller.dispatch({ type: "account.add" })}
-        >
-          <span class="flex size-4 shrink-0 items-center justify-center">
-            <Icon name="plus" class="text-v2-icon-icon-muted" />
-          </span>
-          {language.t("dialog.provider.accounts.add")}
-        </button>
+        <Show when={!input.body.identity}>
+          <button
+            type="button"
+            data-action="provider-account-add"
+            class="flex h-8 w-full items-center gap-1.5 rounded-md ps-2 pe-2 text-start text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:-outline-offset-2 disabled:pointer-events-none"
+            disabled={!input.body.canAdd}
+            onClick={() => props.controller.dispatch({ type: "account.add" })}
+          >
+            <span class="flex size-4 shrink-0 items-center justify-center">
+              <Icon name="plus" class="text-v2-icon-icon-muted" />
+            </span>
+            {language.t("dialog.provider.accounts.add")}
+          </button>
+        </Show>
       </div>
     )
   }

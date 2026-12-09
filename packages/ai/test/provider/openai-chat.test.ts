@@ -1206,7 +1206,7 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("preserves streamed refusals as ordinary assistant text", () =>
+  it.effect("keeps a streamed refusal as assistant text and finishes it as content-filter", () =>
     Effect.gen(function* () {
       const response = yield* generateResponse(request).pipe(
         Effect.provide(
@@ -1221,7 +1221,8 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("I can't help with that.")
-      expect(response.finish).toEqual({ reason: "stop", raw: "stop" })
+      // A structured refusal is not a complete answer, whatever finish_reason says.
+      expect(response.finish).toEqual({ reason: "content-filter", raw: "refusal" })
       expect(response.message.content).toEqual([{ type: "text", text: "I can't help with that." }])
 
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))

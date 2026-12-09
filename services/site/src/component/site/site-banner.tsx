@@ -32,11 +32,6 @@ export function SiteBanner() {
     return announcementText()[index]
   }
   const shown = () => [parts().text, parts().link].filter(Boolean).join(sentenceGap(parts().text))
-  // The shorter phone message, while the English message is shown (translations keep their one text).
-  const phone = () => {
-    const entry = item()
-    return entry && "phone" in entry && parts().text === entry.text ? entry : undefined
-  }
   let banner: HTMLDivElement | undefined
 
   const dismiss = () => {
@@ -110,13 +105,7 @@ export function SiteBanner() {
         <span data-slot="body" aria-hidden="true">
           {/* Phones drop the link text ("See what's new in 2.2"); the whole bar is still the link. */}
           <span data-slot="message">
-            <Show when={phone()} fallback={parts().text}>
-              <span data-slot="text-full">{parts().text}</span>
-              <span data-slot="text-phone">
-                {phone()?.phone}
-                <span data-slot="text-phone-end">{phone()?.phoneEnd}</span>
-              </span>
-            </Show>
+            {parts().text}
             <Show when={parts().link}>
               <span data-slot="link-text">
                 {sentenceGap(parts().text)}

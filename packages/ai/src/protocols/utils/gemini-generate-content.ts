@@ -3,7 +3,14 @@ import type { Tool } from "@opencode/schema/tool"
 import { Media } from "../../media.js"
 import { Framing } from "../../route/framing.js"
 import type { MediaProtocol } from "../../route/media-protocol.js"
-import { AIError, ContentPolicyError, ProviderID, Usage, type NativeMetadata } from "../../schema/index.js"
+import {
+  AIError,
+  AnswerCutOffError,
+  ContentPolicyError,
+  ProviderID,
+  Usage,
+  type NativeMetadata,
+} from "../../schema/index.js"
 import { knownString, lenient, ProviderShared } from "../shared.js"
 import { MediaInput } from "./media-input.js"
 
@@ -116,13 +123,28 @@ const CONTENT_FILTER_REASONS = new Set([
 export const contentFiltered = (finishReason: string | undefined) =>
   finishReason !== undefined && CONTENT_FILTER_REASONS.has(finishReason)
 
-/** Callers check that the response produced no output: a policy stop after output is a partial result instead. */
-export const withheld = (name: string, chunk: Chunk, frame: string) => {
+/**
+ * A media answer that stopped before finishing, at a safety or policy filter or at the output token limit, even when
+ * part of it already arrived: a cut-off transcript or clip is not a complete result. `partial` is the text that
+ * arrived, empty for audio.
+ */
+export const stopped = (name: string, chunk: Chunk, frame: string, partial: string) => {
   const finishReason = chunk.candidates?.[0]?.finishReason
-  if (!contentFiltered(finishReason)) return undefined
-  return new AIError({
-    reason: new ContentPolicyError({ message: `${name} withheld its output (${finishReason})`, body: frame }),
-  })
+  if (contentFiltered(finishReason))
+    return new AIError({
+      reason: new ContentPolicyError({ message: `${name} withheld its output (${finishReason})`, body: frame }),
+    })
+  if (finishReason === "MAX_TOKENS")
+    return new AIError({
+      reason: new AnswerCutOffError({
+        message: `${name} stopped at its output token limit (${finishReason})`,
+        body: frame,
+        stop: "output-limit",
+        partial,
+        raw: finishReason,
+      }),
+    })
+  return undefined
 }
 
 export const usage = (usage: UsageMetadata | undefined) =>

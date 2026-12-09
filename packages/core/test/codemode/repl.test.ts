@@ -1,11 +1,11 @@
-import { zstdDecompressSync } from "node:zlib"
 import { describe, expect } from "bun:test"
 import { zstdCompressSync } from "node:zlib"
 import { TestClock } from "effect/testing"
 import { CodeMode, Tool } from "@opencode/codemode"
-import { Context, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { Context, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeReplBlobRefTable, CodeModeReplBlobTable, CodeModeReplSessionTable } from "@opencode/core/codemode/sql"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { DatabaseBatch } from "@opencode/core/database/batch"
 import { Database } from "@opencode/core/database/database"
@@ -16,13 +16,18 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { CallID, durablePhases, idempotent } from "@opencode/schema/tool"
 import { eq } from "drizzle-orm"
 import { makeDurableObjectStorage } from "../fixture/durable-object-storage"
 import { tempGlobalLayer } from "../fixture/global"
 import { testEffect } from "../lib/effect"
+import { permissionService } from "../lib/permission"
+import { noToolCalls, toolIdentity } from "../lib/tool"
 
 const it = testEffect(tempGlobalLayer)
 const NOW = Date.parse("2026-12-05T12:00:00Z")
+// Over session.trim()'s 16 KiB minimum, so a binding this big unloads after the next cell that doesn't use it.
+const BIG = 64 * 1024
 
 const makeDb = (layer = Database.layer()) =>
   Effect.gen(function* () {
@@ -117,8 +122,8 @@ describe("CodeModeRepl", () => {
       )
       expect(c1.outcome).toMatchObject({ ok: true, value: 20000 })
 
-      // Advance past UNLOAD_AFTER_CELLS so `old` and `fn` spill into codemode_repl_blob.
-      for (let i = 2; i <= CodeModeRepl.UNLOAD_AFTER_CELLS + 2; i++) {
+      // The next cells leave `old` and `fn` idle, so they spill into codemode_repl_blob.
+      for (let i = 2; i <= 3; i++) {
         const res = yield* run(`r${i}`, `const v${i} = ${i}; v${i}`)
         expect(res.outcome).toMatchObject({ ok: true, value: i })
       }
@@ -766,109 +771,6 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live(
-    "spills oversized bindings immediately on cell 1 while keeping small bindings hot until UNLOAD_AFTER_CELLS",
-    () =>
-      Effect.gen(function* () {
-        const { db, insertSession, insertMessage, repl } = yield* setupDb
-        const sid = Session.ID.make("ses_repl_immediate_spill")
-        const mid = SessionMessage.ID.make("msg_spill_1")
-        yield* insertSession(sid)
-        yield* insertMessage(sid, mid, 1)
-        const rt = CodeMode.make({})
-        const size = CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT
-
-        const run = (runID: string, code: string) =>
-          repl
-            .program({
-              db,
-              sessionID: sid,
-              messageID: mid,
-              runID,
-              runtime: rt,
-              extensions: [],
-              modeKey: "full:plain",
-              code,
-              bindings: undefined,
-            })
-            .run()
-
-        const savedBindings = Effect.gen(function* () {
-          const row = yield* db
-            .select()
-            .from(CodeModeReplSessionTable)
-            .where(eq(CodeModeReplSessionTable.session_id, sid))
-            .get()
-            .pipe(Effect.orDie)
-          expect(row).toBeDefined()
-          const restored = yield* rt.experimental.restore(zstdDecompressSync(row!.root_blob), {
-            extensions: [],
-            store: {
-              put: () => {
-                throw new Error("unexpected put")
-              },
-              get: () => {
-                throw new Error("unexpected get")
-              },
-            },
-          })
-          return { row: row!, bindings: new Map(restored.bindings().map((item) => [item.name, item])) }
-        })
-
-        try {
-          // Cell 1 declares an oversized string alongside a small string.
-          const c1 = yield* run(
-            "r1",
-            `const big = "a" + "x".repeat(${size - 2}) + "z"; const small = "warm"; big.length`,
-          )
-          expect(c1).toMatchObject({ ok: true, value: size })
-
-          const after1 = yield* savedBindings
-          expect(after1.bindings.get("big")?.loaded).toBe(false)
-          expect(after1.bindings.get("big")?.storeKey).toBeDefined()
-          expect(after1.bindings.get("small")?.loaded).toBe(true)
-          expect(after1.row.bytes).toBeLessThan(size)
-
-          const blobs1 = yield* db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)
-          const refs1 = yield* db
-            .select()
-            .from(CodeModeReplBlobRefTable)
-            .where(eq(CodeModeReplBlobRefTable.session_id, sid))
-            .all()
-            .pipe(Effect.orDie)
-          expect(blobs1.length).toBe(1)
-          expect(refs1.map((ref) => ref.hash)).toEqual([after1.bindings.get("big")!.storeKey!])
-
-          // Cell 2 faults the spilled huge binding back in with its exact value; re-spilling deduplicates the blob.
-          const c2 = yield* run("r2", `big === ("a" + "x".repeat(${size - 2}) + "z")`)
-          expect(c2).toMatchObject({ ok: true, value: true })
-
-          const after2 = yield* savedBindings
-          expect(after2.bindings.get("big")?.loaded).toBe(false)
-          expect(after2.bindings.get("big")?.storeKey).toBe(after1.bindings.get("big")?.storeKey)
-          expect(after2.bindings.get("small")?.loaded).toBe(true)
-
-          const blobs2 = yield* db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)
-          expect(blobs2.length).toBe(1)
-
-          // Small binding stays hot through cell UNLOAD_AFTER_CELLS, then spills on the next cell.
-          for (let i = 3; i <= CodeModeRepl.UNLOAD_AFTER_CELLS; i++) {
-            expect(yield* run(`r${i}`, `const v${i} = ${i}; v${i}`)).toMatchObject({ ok: true, value: i })
-          }
-          expect((yield* savedBindings).bindings.get("small")?.loaded).toBe(true)
-
-          const spillCell = CodeModeRepl.UNLOAD_AFTER_CELLS + 1
-          expect(yield* run(`r${spillCell}`, `const v${spillCell} = ${spillCell}; v${spillCell}`)).toMatchObject({
-            ok: true,
-            value: spillCell,
-          })
-          expect((yield* savedBindings).bindings.get("small")?.loaded).toBe(false)
-        } finally {
-          repl.forget(sid)
-        }
-      }).pipe(Effect.scoped),
-  )
-
   it.live("provides an isolated empty globalThis per REPL session that persists across cells and SQLite restore", () =>
     Effect.gen(function* () {
       const setup = yield* setupDb
@@ -936,10 +838,9 @@ describe("CodeModeRepl", () => {
           value: [42, 20, ["x", "fn"]],
         })
 
-        // Cold globalThis spills to blob store after UNLOAD_AFTER_CELLS untouched cells and faults back in.
-        for (let i = 1; i <= CodeModeRepl.UNLOAD_AFTER_CELLS + 1; i++) {
-          expect(yield* run(sidB, `b_idle_${i}`, `const k${i} = ${i}; k${i}`)).toMatchObject({ ok: true, value: i })
-        }
+        // A big globalThis spills to the blob store once a cell leaves it idle, and faults back in.
+        yield* run(sidB, "b_pad", `globalThis.pad = "g".repeat(${BIG})`)
+        yield* run(sidB, "b_idle", "1")
         const blobs = yield* setup.db
           .select()
           .from(CodeModeReplBlobRefTable)
@@ -1276,9 +1177,10 @@ describe("CodeModeRepl", () => {
     Effect.gen(function* () {
       const fx = yield* setupFaultDb
       const sid = Session.ID.make("ses_repl_transient_read")
-      const size = CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT
+      const size = BIG
       yield* fx.insertSession(sid)
       yield* fx.prog(sid, "seed", `const big = "x".repeat(${size}); const keep = 99; keep`).run()
+      yield* fx.prog(sid, "idle", "keep").run()
       fx.repl.forget(sid)
 
       fx.setFailSql((q) =>
@@ -1363,9 +1265,8 @@ describe("CodeModeRepl", () => {
       yield* fx.insertSession(sid)
       yield* fx.prog(sid, "base", "const base = 10; base", { runtime }).run()
       fx.setFailTx(new Error("SQLITE_BUSY"))
-      yield* fx
-        .prog(sid, "stage", `const big = "z".repeat(${CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT})`, { runtime })
-        .run()
+      yield* fx.prog(sid, "stage", `const big = "z".repeat(${BIG})`, { runtime }).run()
+      yield* fx.prog(sid, "idle", "base", { runtime }).run()
 
       const p = fx.prog(sid, "blocked", "await tools.wait({})", { runtime })
       const fiber = yield* p.run().pipe(Effect.exit, Effect.forkChild)
@@ -1388,16 +1289,134 @@ describe("CodeModeRepl", () => {
         Session.ID.make("ses_fork_b"),
         Session.ID.make("ses_empty"),
       ]
-      const size = CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT
+      const size = BIG
       yield* Effect.all([fx.insertSession(src), fx.insertSession(dst), fx.insertSession(empty)])
       yield* fx.prog(src, "s1", `const s = "a".repeat(${size})`).run()
+      yield* fx.prog(src, "s2", "1").run()
       yield* fx.prog(dst, "d1", `const d = "b".repeat(${size})`).run()
+      yield* fx.prog(dst, "d2", "1").run()
       yield* fx.repl.fork(fx.db, src, dst, 0)
       yield* fx.repl.fork(fx.db, src, src, 0)
       expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
 
       yield* fx.prog(empty, "e1", "1 + 1").run()
       expect(yield* fx.repl.isEmpty(fx.db, empty, "full:plain")).toBe(true)
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("hands off two suspended cells and resumes both on a fresh REPL", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, repl } = yield* setupDb
+      const sid = Session.ID.make("ses_repl_handoff_pair")
+      yield* insertSession(sid)
+      const snapshots = yield* CodeModeSnapshots.Service
+      const entered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+      let resumed = false
+      const Value = Schema.Struct({ value: Schema.Number })
+      const slow = {
+        name: "slow",
+        description: "slow",
+        input: Value,
+        options: { codemode: true },
+        execute: idempotent(() => Effect.never),
+      }
+      const phases = (service: CodeModeRepl.Interface) =>
+        durablePhases(
+          CodeModeTool.create({
+            inventory: { tools: new Map([["slow", slow]]) },
+            mode: { full: true, agents: false, repl: true },
+            // A cell's first call waits for good; the call run again on resume answers.
+            executeTool: (_name, _tool, input) => {
+              const { value } = Schema.decodeUnknownSync(Value)(input)
+              if (resumed) return Effect.succeed({ output: { value: value + 10 } })
+              entered[value]!.resolve()
+              return Effect.never
+            },
+            permission: permissionService({ assert: () => Effect.void }),
+            db,
+            repl: service,
+          }).execute,
+        )!
+      const context = (id: string) => ({
+        ...toolIdentity,
+        sessionID: sid,
+        id: CallID.make(id),
+        progress: () => Effect.void,
+        tool: noToolCalls,
+      })
+      const first = phases(repl)
+      const a = yield* first.start({ code: "const a = (await tools.slow({ value: 0 })).value; a" }, context("call_a"))
+      const b = yield* first.start({ code: "const b = (await tools.slow({ value: 1 })).value; b" }, context("call_b"))
+      yield* Effect.promise(() => Promise.all(entered.map((item) => item.promise)))
+      const runIDs = [a, b].map((data) => (data as { readonly runID: string }).runID)
+      expect(yield* CodeModeTool.suspend(runIDs[0]!)).toBe(true)
+      for (const runID of runIDs) expect(Option.isSome(yield* snapshots.read(runID))).toBe(true)
+
+      repl.forget(sid)
+      resumed = true
+      const second = phases(yield* CodeModeRepl.make)
+      const done = yield* Effect.all([second.wait(a, context("call_a")), second.wait(b, context("call_b"))], {
+        concurrency: "unbounded",
+      })
+      expect(done.map((item) => item.output)).toMatchObject([{ output: "10" }, { output: "11" }])
+      const after = yield* second.start({ code: "[a, b].join()" }, context("call_after"))
+      expect((yield* second.wait(after, context("call_after"))).output).toMatchObject({ output: "10,11" })
+    }).pipe(Effect.provide(CodeModeSnapshots.memoryLayer), Effect.scoped),
+  )
+
+  it.live("keeps the saved refs when a save fails and publishes old and new ones on the retry", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_publish_retry")
+      yield* fx.insertSession(sid)
+      const refs = fx.db
+        .select()
+        .from(CodeModeReplBlobRefTable)
+        .all()
+        .pipe(
+          Effect.orDie,
+          Effect.map((rows) => rows.map((row) => row.hash)),
+        )
+      yield* fx.prog(sid, "a", `const a = "a".repeat(${BIG})`).run()
+      yield* fx.prog(sid, "b", `const b = "b".repeat(${BIG})`).run()
+      const saved = yield* refs
+      expect(saved).toHaveLength(1)
+      // This cell leaves `b` idle too, but the save that would add its ref fails.
+      fx.setFailTx(new Error("SQLITE_BUSY"))
+      yield* fx.prog(sid, "n", "const n = 1").run()
+      fx.setFailTx(undefined)
+      expect(yield* refs).toEqual(saved)
+      yield* fx.prog(sid, "retry", "n").run()
+      const retried = yield* refs
+      expect(retried).toHaveLength(2)
+      expect(retried).toEqual(expect.arrayContaining(saved))
+      fx.repl.forget(sid)
+      expect(yield* fx.prog(sid, "after", "[a.length, b.length, n]").run()).toMatchObject({
+        ok: true,
+        value: [BIG, BIG, 1],
+      })
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("starts empty once over a row an earlier psychoscript release saved", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_old_build")
+      yield* fx.insertSession(sid)
+      const metadata = { mode: "full:plain", build: "0.15.0+0123456789abcdef" }
+      const root_blob = zstdCompressSync(Buffer.from("{}"))
+      yield* fx.db
+        .insert(CodeModeReplSessionTable)
+        .values({ session_id: sid, visible_seq: 1, root_blob, bytes: 2, metadata, time_updated: NOW })
+        .run()
+        .pipe(Effect.orDie)
+      expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(true)
+      expect(yield* fx.prog(sid, "fresh", "const fresh = 1; typeof prior").run()).toMatchObject({
+        ok: true,
+        value: "undefined",
+      })
+      fx.repl.forget(sid)
+      expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(false)
     }).pipe(Effect.scoped),
   )
 })

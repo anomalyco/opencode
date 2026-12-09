@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, setSystemTime, test } from "bun:test"
 import { sql } from "drizzle-orm"
 import { openDatabase } from "./database"
 import { BLOB_GRACE_MS, COLLECT_INTERVAL_MS } from "./draft-gc-machine"
@@ -13,7 +13,10 @@ const text = (...ids: string[]) =>
 
 beforeEach(() => clock(0))
 
-afterEach(() => setSystemTime())
+afterEach(() => {
+  jest.useRealTimers()
+  setSystemTime()
+})
 
 describe("draft store", () => {
   test("queues documents and reads them back before and after flush", () => {
@@ -29,7 +32,8 @@ describe("draft store", () => {
     expect(database.db.all(sql`SELECT key FROM document`)).toEqual([])
   })
 
-  test("stores blobs by content hash and collects unreferenced ones shortly after open", async () => {
+  test("stores blobs by content hash and collects unreferenced ones shortly after open", () => {
+    jest.useFakeTimers({ now: start })
     const database = openDatabase(":memory:")
     const first = createDraftStore(database.db)
     const used = first.putBlob(new Uint8Array([1, 2, 3]))
@@ -41,13 +45,13 @@ describe("draft store", () => {
     // The startup collection runs off the window's critical path and keeps the usual grace, so a
     // blob from a session that ended within the grace period is still there...
     const second = createDraftStore(database.db, { collectDelay: 0 })
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    jest.runOnlyPendingTimers()
     expect(second.getBlob(unused)).toEqual(new Uint8Array([4, 5, 6]))
     second.close()
     // ...and gone once the grace has passed.
     clock(BLOB_GRACE_MS + 1)
     const third = createDraftStore(database.db, { collectDelay: 0 })
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    jest.runOnlyPendingTimers()
     expect(third.getBlob(used)).toEqual(new Uint8Array([1, 2, 3]))
     expect(third.getBlob(unused)).toBeNull()
     third.close()

@@ -12,7 +12,7 @@ type Entry<Tab> = {
   description?: Label
   section?: Label
   subtab?: "mcps" | "plugins" | "skills" | "lsps"
-  available?: "desktop" | "linux" | "browser" | "mobile" | "classic-questions"
+  available?: "desktop" | "linux" | "browser" | "mobile" | "classic-questions" | "model-roles" | "no-model-roles"
 }
 
 export const clientSettings: Entry<SettingsRootTab>[] = [
@@ -149,6 +149,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "experimental",
+    label: "settings.experimental.row.modelPresets.title",
+    target: "settings-model-presets",
+    description: "settings.experimental.row.modelPresets.description",
+    keywords: "model picker selector presets effort variant speed fast provider loadout",
+  },
+  {
+    tab: "experimental",
     label: "settings.experimental.row.newTimeline.title",
     target: "settings-new-timeline",
     description: "settings.experimental.row.newTimeline.description",
@@ -218,6 +225,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     : []),
   {
     tab: "experimental",
+    label: "settings.experimental.row.transcriptMedia.title",
+    target: "settings-transcript-media",
+    description: "settings.experimental.row.transcriptMedia.description",
+    keywords: "media images video audio gallery screenshots timeline transcript",
+  },
+  {
+    tab: "experimental",
     label: "settings.experimental.row.questionComposer.title",
     target: "settings-question-composer",
     description: "settings.experimental.row.questionComposer.description",
@@ -230,6 +244,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     description: "settings.experimental.row.mcpApps.description",
     keywords: "mcp apps interactive views ui tools widgets",
     available: "desktop",
+  },
+  {
+    tab: "experimental",
+    label: "settings.experimental.row.modelRoles.title",
+    target: "settings-model-roles",
+    description: "settings.experimental.row.modelRoles.description",
+    keywords: "roles subagents general explore title model overrides",
   },
   {
     tab: "experimental",
@@ -369,7 +390,42 @@ export const serverSettings: Entry<SettingsServerTab | "servers">[] = [
     target: "settings-title-model",
     description: "settings.models.titleModel.description",
     keywords: "title name thread regenerate ai model automatic small",
+    available: "no-model-roles",
   },
+  {
+    tab: "roles",
+    label: "settings.roles.title",
+    keywords: "subagents agents general explore title model",
+    available: "model-roles",
+  },
+  {
+    tab: "roles",
+    label: "settings.roles.subagent.general.title",
+    target: "settings-subagent-model-general",
+    section: "settings.roles.section.subagents",
+    description: "settings.roles.subagent.general.description",
+    keywords: "subagent general agent model override default session",
+    available: "model-roles",
+  },
+  {
+    tab: "roles",
+    label: "settings.roles.subagent.explore.title",
+    target: "settings-subagent-model-explore",
+    section: "settings.roles.section.subagents",
+    description: "settings.roles.subagent.explore.description",
+    keywords: "subagent explore search agent model override default session",
+    available: "model-roles",
+  },
+  {
+    tab: "roles",
+    label: "settings.models.titleModel.title",
+    target: "settings-title-model",
+    section: "settings.roles.section.background",
+    description: "settings.models.titleModel.description",
+    keywords: "title name thread regenerate ai model automatic small",
+    available: "model-roles",
+  },
+  { tab: "secrets", label: "settings.secrets.title", keywords: "env environment api key secret token" },
   { tab: "extensions", label: "settings.tab.extensions" },
   {
     tab: "extensions",
