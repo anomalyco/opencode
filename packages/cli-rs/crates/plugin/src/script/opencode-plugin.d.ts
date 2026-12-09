@@ -1476,6 +1476,8 @@ declare module "opencode:plugin" {
       media_blob?: boolean
       artifacts?: boolean
       console_watches?: boolean
+      model_promotions?: boolean
+      model_speeds?: boolean
       full_codemode?: boolean
       codemode_repl?: boolean
       codemode_agents?: boolean
@@ -2700,6 +2702,10 @@ declare module "opencode:plugin" {
     body?: Record<string, unknown>
     capabilities: ModelCapabilities
     variants: ModelVariant[]
+    experimental?: {
+      speed?: ModelSpeed
+      promotion?: ModelPromotion
+    }
     time: {
       released: number
     }
@@ -2717,6 +2723,11 @@ declare module "opencode:plugin" {
 
   export type ModelMediaInput = "assets" | "state" | "root"
 
+  export type ModelPromotion = {
+    factor: number
+    until: string
+  }
+
   export type ModelReasoningField = "reasoning" | "reasoning_content" | "reasoning_text" | string
 
   export type ModelRef = {
@@ -2726,6 +2737,12 @@ declare module "opencode:plugin" {
   }
 
   export type ModelSettings = Record<string, unknown>
+
+  export type ModelSpeed = {
+    base: string
+    id: string
+    faster: boolean
+  }
 
   export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | string
 

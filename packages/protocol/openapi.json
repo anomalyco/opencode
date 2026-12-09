@@ -21248,6 +21248,12 @@
               "console_watches": {
                 "type": "boolean"
               },
+              "model_promotions": {
+                "type": "boolean"
+              },
+              "model_speeds": {
+                "type": "boolean"
+              },
               "full_codemode": {
                 "type": "boolean"
               },
@@ -26169,6 +26175,18 @@
               "$ref": "#/components/schemas/Model.Variant"
             }
           },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "speed": {
+                "$ref": "#/components/schemas/Model.Speed"
+              },
+              "promotion": {
+                "$ref": "#/components/schemas/Model.Promotion"
+              }
+            },
+            "additionalProperties": false
+          },
           "time": {
             "type": "object",
             "properties": {
@@ -26238,6 +26256,19 @@
         "type": "string",
         "enum": ["assets", "state", "root"]
       },
+      "Model.Promotion": {
+        "type": "object",
+        "properties": {
+          "factor": {
+            "type": "number"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": ["factor", "until"],
+        "additionalProperties": false
+      },
       "Model.ReasoningField": {
         "anyOf": [
           {
@@ -26284,6 +26315,22 @@
             "additionalProperties": {}
           }
         ]
+      },
+      "Model.Speed": {
+        "type": "object",
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "faster": {
+            "type": "boolean"
+          }
+        },
+        "required": ["base", "id", "faster"],
+        "additionalProperties": false
       },
       "Model.Type": {
         "anyOf": [

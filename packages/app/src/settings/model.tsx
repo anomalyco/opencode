@@ -38,6 +38,11 @@ export type BackgroundActivity = Settings["general"]["backgroundActivity"]
 
 export type TimelineWidth = Settings["general"]["timelineWidth"]
 
+/** "off" keeps the model dialog; "group" turns on the preset menu, presets grouped under their providers. */
+export const MODEL_PRESET_STYLES = ["off", "group"] as const
+
+export type ModelPresetStyle = (typeof MODEL_PRESET_STYLES)[number]
+
 export type SidebarOrganize = Exclude<Settings["general"]["sidebarOrganize"], "projects">
 
 export type TabLayout = Settings["appearance"]["tabLayout"]
@@ -149,6 +154,8 @@ const generalSchema = Persistence.struct({
   questionComposer: Persistence.optional(Schema.Boolean),
   // Media a reply names in inline code shows in the timeline.
   transcriptMedia: Persistence.optional(Schema.Boolean),
+  // The model preset menu in the composer, and how it shows the provider behind each preset. Off until it ships.
+  modelPresets: Persistence.optional(Schema.Literals(MODEL_PRESET_STYLES)),
   // The redesigned session timeline, off until it ships.
   newTimeline: Persistence.optional(Schema.Boolean),
   // Flatten Code Mode scripts into native rows in the New timeline, off until it ships.
@@ -594,6 +601,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         transcriptMedia: withFallback(() => store.general?.transcriptMedia, false),
         setTranscriptMedia(value: boolean) {
           setStore("general", "transcriptMedia", value)
+        },
+        /** The model preset menu in place of the model dialog. */
+        modelPresets: withFallback(() => store.general?.modelPresets, "off"),
+        setModelPresets(value: ModelPresetStyle) {
+          setStore("general", "modelPresets", value)
         },
         questionComposer: withFallback(() => store.general?.questionComposer, true),
         setQuestionComposer(value: boolean) {
