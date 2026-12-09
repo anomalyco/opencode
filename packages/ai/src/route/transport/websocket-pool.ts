@@ -36,7 +36,7 @@ export type Fallback = "sticky" | "request" | "never"
 
 export type EventType =
   | "connect"
-  | "connect_failure"
+  | "connect-failure"
   | "reuse"
   | "rotation"
   | "reconnect"
@@ -44,8 +44,8 @@ export type EventType =
   | "terminal"
   | "rejection"
   | "cancellation"
-  | "ambiguous_delivery"
-  | "protocol_failure"
+  | "ambiguous-delivery"
+  | "protocol-failure"
   | "fallback"
   | "close"
 
@@ -167,7 +167,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
         ),
       )
     if (error && active) yield* streamFailure(owner)
-    yield* emit(owner, error ? "protocol_failure" : "close")
+    yield* emit(owner, error ? "protocol-failure" : "close")
     if (socket.reader && socket.reader.id !== (yield* Effect.fiberId)) yield* Fiber.interrupt(socket.reader)
     yield* socket.channel.close
   })
@@ -182,7 +182,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       sessionTransport: "websocket",
       failures: owner.streamFailures,
     })
-    yield* emit(owner, "fallback", { reason: "stream_failures" })
+    yield* emit(owner, "fallback", { reason: "stream-failures" })
   })
 
   const open = Effect.fn("WebSocketPool.open")(function* (owner: State, handshake: Handshake, affinity: string) {
@@ -310,7 +310,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
             delivery: "not-sent",
             code: error.reason._tag === "Transport" ? error.reason.code : error.reason._tag,
           }).pipe(
-            Effect.andThen(emit(owner, "connect_failure")),
+            Effect.andThen(emit(owner, "connect-failure")),
             Effect.andThen(emit(owner, "fallback")),
             Effect.as(undefined),
           )
@@ -398,7 +398,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
         yield* emit(owner, "fallback")
         return fallback(exchange)
       }
-      yield* emit(owner, "ambiguous_delivery")
+      yield* emit(owner, "ambiguous-delivery")
       yield* streamFailure(owner)
       return yield* annotate(failure, { phase: "send", delivery: "ambiguous" })
     }
@@ -456,7 +456,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
             delivery: "rejected",
             code: error.reason.code,
           }).pipe(
-            Effect.andThen(emit(owner, "fallback", { reason: "message_too_large" })),
+            Effect.andThen(emit(owner, "fallback", { reason: "message-too-large" })),
             Effect.as(exchange.fallback()),
           ),
         )
