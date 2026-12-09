@@ -974,6 +974,19 @@ fn an_image_card_reads_its_bytes_only_near_the_view() {
 }
 
 #[test]
+fn a_taller_view_reads_the_image_cards_it_brings_near() {
+    let h = image_after(12, vec![0u8; 8]);
+    let read = || h.memory.requests().iter().any(|logged| logged.path.ends_with("logo.png"));
+    // The cards' rows settle as they are measured; then only the view grows.
+    for height in [40, 46, 62] {
+        assert!(!read(), "an image far below the view was read");
+        h.app.resize(100, height);
+        h.settle();
+    }
+    h.wait("the taller view did not read the image", read);
+}
+
+#[test]
 fn a_folder_closes_and_opens_on_a_click() {
     let h = route(2, 4, 120, 30);
     let (x, y) = h.find("▾ src");

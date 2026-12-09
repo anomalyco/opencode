@@ -14,6 +14,7 @@ import {
   ToolRegistry,
   type ToolProps,
 } from "../../tools/tool-renderer"
+import { ToolMcpApp } from "../../tools/mcp-app-view"
 import { ToolResultImages, type ToolImage } from "../../tools/tool-result-images"
 import { CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, repeatCountOf, splitToolNamespace } from "../codemode"
 import { CodeModeLlmTool, CodeModeSearchTool, McpTool, RepeatBadge, RepeatedReadTool } from "./codemode-tools"
@@ -21,6 +22,7 @@ import { ErrorCard } from "./error-card"
 import { GlobTool, GrepTool, ListTool, WebFetchTool, WebSearchTool } from "./explore"
 import { PatchTool } from "./patch"
 import { canViewExecuteCode, ExecuteCodeAction, ScriptTool } from "./script"
+import { isCancelledSecretError, SecretRequestTool } from "../../tools/secret"
 import { ShellTool } from "./shell"
 
 /** The tools the New timeline draws its own way. Every other tool draws as it does in the current timeline. */
@@ -35,6 +37,7 @@ const tools = new Map<string, Component<ToolProps>>([
   ["execute", ScriptTool],
   [CODEMODE_SEARCH_TOOL, CodeModeSearchTool],
   [CODEMODE_LLM_TOOL, CodeModeLlmTool],
+  ["request_secret", SecretRequestTool],
 ])
 
 /**
@@ -48,13 +51,15 @@ export function ToolDisplay(
     stopped?: boolean
     /** Images the call returned. A group of calls shows its calls' images itself. */
     images?: readonly ToolImage[]
+    /** Drawn inside a group, which shows the call's MCP App itself. */
+    grouped?: boolean
     /** Flatten Code Mode scripts into native rows even when `full_codemode` is on. */
     flattenCodeMode?: boolean
     /** Parent `execute` tool that emitted this flattened row, used for the hover-only `</>` button. */
     sourceExecute?: SessionMessageAssistantTool
   },
 ) {
-  const [local, toolProps] = splitProps(props, ["flattenCodeMode", "sourceExecute"])
+  const [local, toolProps] = splitProps(props, ["flattenCodeMode", "sourceExecute", "grouped"])
   const data = useData()
   const i18n = useI18n()
 
@@ -131,6 +136,10 @@ export function ToolDisplay(
           </Match>
           <Match when={error()}>
             {(error) => {
+              if (toolProps.tool === "request_secret" && isCancelledSecretError(toolProps.metadata, error())) {
+                return <SecretRequestTool {...toolProps} />
+              }
+
               if (toolProps.tool === "question" && error().replace("Error: ", "").includes("dismissed this question")) {
                 return (
                   <div style="width: 100%; display: flex; justify-content: flex-end;">
@@ -177,6 +186,9 @@ export function ToolDisplay(
             <Dynamic component={render()} {...toolProps} action={codeAction()} />
           </Match>
         </Switch>
+        <Show when={!local.grouped}>
+          <ToolMcpApp {...toolProps} />
+        </Show>
         <ToolResultImages images={toolProps.images ?? []} onContentRendered={toolProps.onContentRendered} />
       </div>
     </Show>

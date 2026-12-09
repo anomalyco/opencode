@@ -899,6 +899,10 @@ impl abi::Read for Reader<'_> {
         self.session(session, |state, id| visit(state.message(id, message)));
     }
 
+    fn at_tail(&self, id: &str) -> bool {
+        self.tui.data.read(|state| !state.has_newer_messages(id))
+    }
+
     fn pending(&self, id: &str) -> Vec<abi::types::SessionInboxInfo> {
         self.session(id, |state, id| state.pending(id).to_vec())
     }

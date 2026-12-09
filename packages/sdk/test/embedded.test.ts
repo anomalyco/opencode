@@ -2,7 +2,7 @@ import fs from "fs/promises"
 import path from "path"
 import { expect } from "bun:test"
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestAI, TestLLM } from "@opencode/ai/testing"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { makeMemoryDriver } from "@opencode/core/environment/index"
@@ -41,16 +41,18 @@ const location = (fixture: Fixture) =>
   fixture.sdk.Location.Ref.make({ directory: fixture.sdk.AbsolutePath.make(fixture.directory) })
 
 // The server doesn't wait for plugins, so an SDK caller waits until the plugin-provided entry it needs is loaded.
-// Activation takes milliseconds here; the cap stays well inside the 5s test timeout so a miss fails with its name.
+// Activation imports the plugins and their provider packages: well under 1s locally, past 3s on a loaded CI runner.
+// Tests that wait for it run under pluginTest's 30s timeout; the 20s cap stays inside it so a miss fails with its name.
 const loaded = <A, E, R>(name: string, read: Effect.Effect<A, E, R>, ready: (value: A) => boolean) =>
   read.pipe(
     Effect.repeat({ until: ready, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeoutOrElse({ duration: "3 seconds", orElse: () => Effect.die(new Error(`${name} never loaded`)) }),
+    Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.die(new Error(`${name} never loaded`)) }),
     Effect.andThen(read),
   )
+const pluginTest = <A, E>(name: string, body: Parameters<typeof it.live<A, E>>[1]) => it.live(name, body, 30_000)
 
 for (const selection of ["explicit", "default"] as const) {
-  it.live(`generate.text uses configured providers with ${selection} model selection`, () =>
+  pluginTest(`generate.text uses configured providers with ${selection} model selection`, () =>
     withEmbedded("opencode-embedded-generate-", (fixture) =>
       Effect.gen(function* () {
         const llm = yield* TestLLM.Test.pipe(
@@ -104,7 +106,7 @@ for (const selection of ["explicit", "default"] as const) {
   )
 }
 
-it.live("seeds host plugins from CreateOptions and loads delayed model plugins without self-deadlock", () =>
+pluginTest("seeds host plugins from CreateOptions and loads delayed model plugins without self-deadlock", () =>
   withEmbedded("opencode-embedded-seeded-plugin-", (fixture) =>
     Effect.gen(function* () {
       const llm = yield* TestLLM.Test.pipe(
@@ -169,7 +171,7 @@ it.live("seeds host plugins from CreateOptions and loads delayed model plugins w
   ),
 )
 
-it.live("OpenCodeWorkerd seeds plugins before cold model resolution", () =>
+pluginTest("OpenCodeWorkerd seeds plugins before cold model resolution", () =>
   withEmbedded("opencode-workerd-seeded-plugin-", (fixture) =>
     Effect.gen(function* () {
       const opencode = yield* OpenCodeWorkerd.create({
@@ -334,7 +336,7 @@ it.live(
   10_000,
 )
 
-it.live("embedded client exposes plugin-backed web search", () =>
+pluginTest("embedded client exposes plugin-backed web search", () =>
   withEmbedded("opencode-embedded-websearch-", (fixture) =>
     Effect.gen(function* () {
       const opencode = yield* fixture.sdk.OpenCode.create()
@@ -508,7 +510,7 @@ const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
     const model = LanguageModel.make({
       id: "workspace-test",
       provider: "test",
-      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
     })
     const client = TestLLM.testLayer({
       fallback: TestLLM.text("ready", "answer"),
@@ -611,7 +613,7 @@ it.live(
         const model = LanguageModel.make({
           id: "workspace-tool-test",
           provider: "test",
-          api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
         })
         // The first tool-advertising request selects the shell tool; everything else
         // (including title generation, which carries no tools) answers with text.
@@ -826,29 +828,26 @@ it.live(
 )
 
 // Only a positive relative delay is required; the host's loop wakes at the due time.
-it.live(
-  "embedded host runs scheduled automations",
-  () =>
-    withEmbedded("opencode-embedded-automation-", (fixture) =>
-      Effect.gen(function* () {
-        const opencode = yield* fixture.sdk.OpenCode.create()
-        const session = yield* opencode.sessions.create({ location: location(fixture) })
-        const created = yield* opencode.experimental.automation.create({
-          sessionID: session.id,
-          name: "embedded-once",
-          trigger: { type: "at", at: "in 150 millis" },
-          action: { type: "code", code: "return { state: { ran: true } }" },
-        })
-        const completed = yield* loaded(
-          "embedded automation run",
-          opencode.experimental.automation.get({ automationID: created.id }),
-          (info) => info.runCount > 0 && info.status === "done",
-        )
+pluginTest("embedded host runs scheduled automations", () =>
+  withEmbedded("opencode-embedded-automation-", (fixture) =>
+    Effect.gen(function* () {
+      const opencode = yield* fixture.sdk.OpenCode.create()
+      const session = yield* opencode.sessions.create({ location: location(fixture) })
+      const created = yield* opencode.experimental.automation.create({
+        sessionID: session.id,
+        name: "embedded-once",
+        trigger: { type: "at", at: "in 150 millis" },
+        action: { type: "code", code: "return { state: { ran: true } }" },
+      })
+      const completed = yield* loaded(
+        "embedded automation run",
+        opencode.experimental.automation.get({ automationID: created.id }),
+        (info) => info.runCount > 0 && info.status === "done",
+      )
 
-        expect(completed.runCount).toBe(1)
-        expect(completed.lastOutcome).toBe("fired")
-        expect(completed.state).toEqual({ ran: true })
-      }),
-    ),
-  10_000,
+      expect(completed.runCount).toBe(1)
+      expect(completed.lastOutcome).toBe("fired")
+      expect(completed.state).toEqual({ ran: true })
+    }),
+  ),
 )

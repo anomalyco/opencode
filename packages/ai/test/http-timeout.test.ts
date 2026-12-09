@@ -4,7 +4,6 @@ import * as TestClock from "effect/testing/TestClock"
 import { AI, ai, type AIError, LanguageModel, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
 import { Auth } from "../src/route/auth.js"
-import { RequestExecutor } from "../src/route/executor.js"
 import { mergeTransport } from "../src/schema/index.js"
 import { Provider } from "../src/provider.js"
 import { AssemblyAITranscription } from "../src/protocols/assemblyai-transcription.js"
@@ -29,7 +28,7 @@ const video = BytePlus.byteplus({ baseURL: "https://api.byteplus.test/v3", apiKe
 const SSE = { headers: { "content-type": "text/event-stream" } }
 
 const silentServer = dynamicResponse(() => Effect.never)
-const silentClients = AI.layerWith(RequestExecutor.layer.pipe(Layer.provide(handlerLayer(() => Effect.never))))
+const silentClients = AI.layerWith(handlerLayer(() => Effect.never))
 
 const slowHeadersServer = dynamicResponse((input) =>
   Effect.sleep("10 minutes").pipe(
@@ -81,6 +80,7 @@ describe("HTTP transport timeouts", () => {
         operation: "request",
         code: "Timeout",
       })
+      expect(error.details).toEqual({ kind: "timeout", scope: "headers" })
     }),
   )
 
@@ -97,6 +97,7 @@ describe("HTTP transport timeouts", () => {
 
       expect(error.reason).toMatchObject({ _tag: "Transport", transport: "http", operation: "read", code: "Timeout" })
       expect(error.reason.http).toMatchObject({ status: 200 })
+      expect(error.details).toEqual({ kind: "timeout", scope: "chunk" })
     }),
   )
 
@@ -152,6 +153,7 @@ describe("HTTP transport timeouts", () => {
       const error = yield* Fiber.join(fiber)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: "Timeout" })
+      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
     }),
   )
 
@@ -164,6 +166,7 @@ describe("HTTP transport timeouts", () => {
       const error = yield* Fiber.join(fiber)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
+      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
     }),
   )
 

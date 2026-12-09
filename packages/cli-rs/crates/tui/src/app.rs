@@ -248,6 +248,7 @@ impl Tui {
         // The viewer shows the media of the route it was opened over.
         if *before != route {
             crate::media::viewer::close(self);
+            crate::media::scan::pause(self);
         }
         match &route {
             Route::Plugin { .. } if *before != route => {
@@ -349,7 +350,7 @@ impl Tui {
             crate::features::events::deltas(self);
             let changes = Changes::new(&dirty, &self.data);
             if !changes.is_empty() {
-                self.sync_changes(&changes);
+                opencode_plugin::ticking(true, || self.sync_changes(&changes));
             }
             self.dirty.set(dirty);
         }
@@ -357,6 +358,7 @@ impl Tui {
     }
 
     fn sync_changes(&self, changes: &Changes) {
+        let statuses = crate::tabs::sync_statuses(self, changes);
         if let Some(view) = self.view.borrow().as_ref() {
             view.sync(self, changes);
         }
@@ -375,8 +377,8 @@ impl Tui {
         crate::features::events::sync(self, changes);
         crate::plugins::host::sync(self);
         self.local.sync(changes);
-        crate::tabs::sync(self, changes);
-        crate::frame::refresh(self);
+        crate::tabs::sync(self, changes, statuses);
+        crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
         // The status records read the sessions' titles and families, their status and inbox, and what waits on the user.
         if changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS) {

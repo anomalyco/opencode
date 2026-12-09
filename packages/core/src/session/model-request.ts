@@ -16,8 +16,8 @@ import {
   type ToolResultPart,
   UserMessage,
   TextPart,
+  type StreamOptions,
 } from "@opencode/ai/effect"
-import { ProviderShared, type StreamOptions } from "@opencode/ai/internal"
 import type {
   SessionCompaction,
   SessionContext,
@@ -533,7 +533,7 @@ export const layer = Layer.effect(
         native: Object.keys(native).length === 0 ? undefined : native,
       })
 
-      const baseURL = ProviderShared.baseURL(base.model)
+      const baseURL = base.model.api.baseURL
       const modelHook = yield* hooks.trigger("session", "model.request", {
         ...scope,
         baseURL,

@@ -7,7 +7,7 @@ what it was last over stays hovered: a pane's bar (`packages/tui/src/ui/pane-res
 
 - when the terminal loses or gains the focus, and after each report while it has none. Ghostty and kitty report moves
   over a window without focus, but not that they end;
-- after 1 s without a report on a pane's bar, and after 5 s on the bottom row, whose context tooltip takes time to
+- after 1 s without a report on a pane's bar, and after 5 s on the bottom two rows (the session footer has a blank row under it), whose context tooltip takes time to
   read. The window may keep the focus while the pointer is on the desktop or over another window.
 
 Clicks do not depend on hover, so one on a bar that just hid still works. A drag goes on without focus and outside the

@@ -118,5 +118,9 @@ export class Info extends Schema.Class<Info>("Config.Provider")({
   // Defaults for every model of this provider; model compatibility overrides individual fields.
   compatibility: ProviderCompatibility.pipe(optional),
   ...Overlays,
+  identity: Schema.String.pipe(optional).annotate({
+    description:
+      "ID of an entry in `identities` whose token is sent as `Authorization: Bearer <token>`. Requires the identities flag.",
+  }),
   models: Schema.Record(Schema.String, ModelConfig).pipe(optional),
 }) {}

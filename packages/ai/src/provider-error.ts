@@ -10,7 +10,7 @@ import {
   UnknownProviderError,
   type HttpContext,
   type HttpRateLimitDetails,
-} from "./schema/index.js"
+} from "./schema/errors.js"
 import { awsErrorType, providerCodes } from "./utils/provider-codes.js"
 
 const patterns = [

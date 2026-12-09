@@ -6,6 +6,7 @@ import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { displayName } from "@opencode/ui/project-avatar"
 import { Tooltip } from "@opencode/ui/tooltip"
+import { getFilename } from "@opencode/util/path"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useGlobal } from "@/runtime/server/runtime"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
@@ -19,6 +20,7 @@ import type {
   DraftKey,
   DraftRow,
   FormItem,
+  ItemForm,
   NavigationGroup,
   NavigationKey,
   NavServer,
@@ -58,7 +60,7 @@ export type NavigationRowContext = {
   now: number
   /** The row layout Detailed and Custom rows draw; undefined for Compact. */
   layout: RowLayout | undefined
-  /** Below `NARROW_WIDTH`: branch and server show as icons with their name as a tooltip. */
+  /** Below `NARROW_WIDTH`. */
   narrow: boolean
   /** ⌘1–9 number for a row, following `ListView.order`. */
   shortcut: (key: RowKey) => number | undefined
@@ -70,14 +72,14 @@ export type NavigationRowContext = {
 /** Every row's link, compact and detailed: keyboard navigation, roving focus and ⌘1–9 reveal find rows by these. */
 export const ROW_LINK = '[data-slot="navigation-row"] :is([data-titlebar-tab-link], [data-slot="navigation-row-link"])'
 
-/** Below this sidebar width, branch and server show as icons only. */
+/** Below this sidebar width the list is narrow. */
 export const NARROW_WIDTH = 200
 
 /**
  * Subagent rows show no icon but keep its empty slot, so one level of nesting already starts a child's title just past
  * its parent's icon; each deeper level adds one avatar slot. A guide line runs through the empty slot. Where parents
  * show no icon either, children indent by a fixed step and the line runs under the parent's title, or through the
- * project avatar beside its name on line 2.
+ * project avatar when it leads one of the row's lines.
  */
 const INDENT = { compact: 22, layout: 24, iconless: 16, named: 22 }
 
@@ -89,7 +91,7 @@ const SLOT_STATUSES: Status[] = ["working", "approval", "question", "failed"]
 
 /**
  * One session. Compact is the one-line row (`TabNavItem`); Detailed draws `ctx.layout`, the Inbox
- * card's two lines by default. Status is a mark only. Subagent rows and rows under a project header show no icon.
+ * card's two lines by default. Status is a mark only. Subagent rows draw the same layout as their parents.
  */
 export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: SessionRow; section: Section }) {
   const language = useLanguage()
@@ -162,10 +164,12 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
     // Below the icon by the same gap as above the next row's icon: 6px in Compact rows, 8px in Detailed ones.
     if (!props.ctx.layout) return 22 + 6
 
-    if (props.row.depth > 0 || nesting() === "layout") return 24 + 8
+    // Below the project's avatar: the row's padding, the lines above it with their gaps, the avatar, then the gap.
+    const line = props.ctx.layout ? avatarLine(props.ctx.layout) : undefined
 
-    // Below the avatar beside the project's name on line 2, unless a server line sits below it.
-    if (nesting() === "named") return 46 + 8
+    if (nesting() === "named" && line !== undefined) return 8 + line * 22 + 16 + 8
+
+    if (props.row.depth > 0 || nesting() === "layout") return 24 + 8
   }
 
   const hideIcon = () => underProject() || props.row.depth > 0
@@ -295,7 +299,7 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
             ctx={props.ctx}
             row={props.row}
             info={info()}
-            layout={props.row.depth > 0 ? oneLine(layout()) : layout()}
+            layout={layout()}
             hideIcon={hideIcon() || headed()}
             flush
             underProject={underProject()}
@@ -309,14 +313,6 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
   )
 }
 
-// Subagents sit under their parent, which already names the project, branch and server, so one line is enough.
-const oneLine = (layout: RowLayout): RowLayout => ({
-  ...layout,
-  line1: layout.line1.includes("title") ? layout.line1 : [...layout.line1, "title"],
-  line2: [],
-  line3: [],
-})
-
 type Nesting = keyof typeof INDENT
 
 /** How subagent rows indent in this section, from what their parents show. */
@@ -325,15 +321,22 @@ function nestingOf(ctx: NavigationRowContext, section: Section): Nesting {
 
   const underProject = section.heading?.type === "project"
 
-  // Rows here show no project icon: Detailed rows always, Compact rows under a project.
+  // Rows here show no row icon: Detailed rows always, Compact rows under a project.
   if (!!layout || underProject) {
-    // Detailed rows under a heading other than a project show the project's avatar beside its name on line 2.
-    return !!layout && !underProject && layout.line2.includes("projectName") ? "named" : "iconless"
+    // Outside a project header, Detailed rows can lead a line with the project's avatar; the guide runs through it.
+    return !!layout && !underProject && avatarLine(layout) !== undefined ? "named" : "iconless"
   }
 
-  if (!layout) return "compact"
+  return "compact"
+}
 
-  return layoutLines(layout)[0]?.[0] === "projectIcon" ? "layout" : "iconless"
+/** The line whose first item is the project's avatar, counting only lines the layout fills. */
+function avatarLine(layout: RowLayout) {
+  if (layout.forms.projectName === "text") return undefined
+
+  const index = layoutLines(layout).findIndex((line) => line[0] === "projectName")
+
+  return index === -1 ? undefined : index
 }
 
 function indentAt(nesting: Nesting, depth: number) {
@@ -344,11 +347,8 @@ function indentAt(nesting: Nesting, depth: number) {
   return (depth - 1) * INDENT[nesting]
 }
 
-// Below the first level the parent is itself a subagent, with no avatar: the line runs under its title.
 function guideFor(nesting: Nesting, depth: number) {
-  const step = nesting === "named" && depth > 1 ? GUIDE.iconless : GUIDE[nesting]
-
-  return (depth - 1) * INDENT[nesting] + step
+  return (depth - 1) * INDENT[nesting] + GUIDE[nesting]
 }
 
 /**
@@ -510,22 +510,20 @@ function RowLines(props: {
 
   const status = () => props.row.status
 
+  const branch = () => session().branch ?? (session().detached ? language.t("navigation.detached") : undefined)
+
   const project = createMemo(() => global.serverCtx(session().server)?.projects.forSession(props.info))
 
   const projectName = () => displayName(project() ?? { worktree: session().directory })
 
   const servers = () => props.ctx.servers.length > 1 && !props.underServer
 
-  const iconLeads = () => layoutLines(props.layout)[0]?.[0] === "projectIcon"
-
   const running = () => props.row.runningChildren ?? 0
 
   const shows = (item: RowItem) => {
-    if (item === "projectIcon") return !props.hideIcon || iconLeads()
-
     if (item === "projectName") return !props.underProject
 
-    if (item === "branch") return !!session().branch
+    if (item === "branch") return !!branch()
 
     if (item === "worktree") return session().worktree !== undefined
 
@@ -536,35 +534,21 @@ function RowLines(props: {
     return true
   }
 
-  // The project's avatar moves beside its name on line 2.
-  const namedProject = () => props.flush && !props.underProject
+  // The project's avatar sits beside its name, unless the layout shows the name only.
+  const namedProject = () => props.flush && !props.underProject && props.layout.forms.projectName !== "text"
 
   const lines = () => {
-    const shown = layoutLines(props.layout).map((line) => line.filter(shows))
-
-    // The server takes a line of its own rather than squeezing the project and branch names beside it.
-    const split = shown.some((line) => line.includes("server") && line.length > 1)
-
-    const all = split ? [...shown.map((line) => line.filter((item) => item !== "server")), ["server" as const]] : shown
-
-    return all.filter((line) => line.length > 0)
+    return layoutLines(props.layout)
+      .map((line) => line.filter(shows))
+      .filter((line) => line.length > 0)
   }
 
   const inSlot = () => SLOT_STATUSES.includes(status()) && lines().some((line) => line.includes("time"))
 
-  const form = (item: FormItem) => (props.ctx.narrow ? "icon" : props.layout.forms[item])
+  const form = (item: Exclude<FormItem, "projectName">) => props.layout.forms[item]
 
-  // A branch set to show as an icon still names itself when no project name shares its line.
-  const branchForm = (line: RowItem[]) => {
-    if (form("branch") === "name") return "name"
-
-    return !props.ctx.narrow && !line.includes("projectName") ? "name" : "icon"
-  }
-
-  // Beside a project name, the branch name shows in full or not at all: only the project name truncates, and when the
-  // branch name can't fit too it wraps out of a clipped run from the project name to the branch, leaving its icon and
-  // giving its room back to the project name. Only a worktree may sit between them, so nothing else can wrap out of
-  // the run; items outside it (status, time, subagents) keep their place.
+  // Beside a project name, the project name truncates first, down to about 56px (80px with its avatar), and only then the branch name. Only a
+  // worktree may sit between them; items outside the run (status, time, subagents) keep their place.
   const fitsBranch = (line: RowItem[]) => {
     const start = line.indexOf("projectName")
 
@@ -573,9 +557,10 @@ function RowLines(props: {
     return (
       start !== -1 &&
       start < end &&
+      props.layout.forms.projectName !== "icon" &&
       line.slice(start + 1, end).every((item) => item === "worktree") &&
       !line.includes("title") &&
-      branchForm(line) === "name"
+      form("branch") === "name"
     )
   }
 
@@ -603,21 +588,6 @@ function RowLines(props: {
   const serverName = () => props.ctx.servers.find((server) => server.key === session().server)?.name ?? session().server
 
   const entry = (item: RowItem, line: RowItem[]): JSX.Element => {
-    if (item === "projectIcon") {
-      if (props.hideIcon) return props.flush ? undefined : <span class="size-4 shrink-0" />
-
-      return (
-        <span data-slot="navigation-row-icon" class="relative flex size-4 shrink-0 items-center justify-center">
-          <SessionTabAvatarView
-            project={project()}
-            directory={session().directory}
-            unread={false}
-            label={props.ctx.shortcut(props.row.key)?.toString()}
-          />
-        </span>
-      )
-    }
-
     if (item === "title")
       return (
         <>
@@ -654,6 +624,20 @@ function RowLines(props: {
         </Show>
       )
 
+    if (item === "projectName" && props.layout.forms.projectName === "icon")
+      return (
+        <Tooltip placement="top" value={projectName()}>
+          <span
+            data-slot="navigation-row-meta"
+            data-form="icon"
+            class="flex size-4 shrink-0 items-center justify-center"
+          >
+            <SessionTabAvatarView project={project()} directory={session().directory} unread={false} />
+            <span class="sr-only">{projectName()}</span>
+          </span>
+        </Tooltip>
+      )
+
     if (item === "projectName")
       return (
         <span
@@ -661,7 +645,9 @@ function RowLines(props: {
           classList={{
             "max-w-[45%] shrink-0": !namedProject() && !fitsBranch(line),
             shrink: namedProject() && !fitsBranch(line),
-            "max-w-max shrink grow basis-14": fitsBranch(line),
+            "max-w-max shrink-0 grow": fitsBranch(line),
+            "basis-14": fitsBranch(line) && !namedProject(),
+            "basis-20": fitsBranch(line) && namedProject(),
           }}
         >
           <Show when={namedProject()}>
@@ -678,25 +664,26 @@ function RowLines(props: {
     if (item === "branch" && fitsBranch(line))
       return (
         <>
-          <Tooltip placement="top" value={session().branch}>
+          <Tooltip placement="top" value={branch()}>
             <span data-slot="navigation-row-meta" data-form="icon" class="flex shrink-0 items-center">
               <Icon name="branch" size="small" class="shrink-0 text-v2-icon-icon-muted" />
             </span>
           </Tooltip>
-          <span data-slot="navigation-row-branch-name" dir="auto" class="-ms-1 shrink-0 whitespace-nowrap">
-            {session().branch}
+          <span data-slot="navigation-row-branch-name" dir="auto" class="-ms-1 min-w-0 truncate">
+            {branch()}
           </span>
         </>
       )
 
-    if (item === "branch") return <Meta icon="branch" text={session().branch ?? ""} form={branchForm(line)} />
+    if (item === "branch") return <Meta icon="branch" text={branch() ?? ""} form={form("branch")} />
 
-    // In the branch run a long worktree name truncates instead of wrapping out with the branch.
+    // In the branch run a long worktree name truncates rather than squeezing out the project and branch names.
     if (item === "worktree")
       return (
         <Meta
           icon="outline-worktree"
-          text={session().worktree ?? ""}
+          text={getFilename(session().worktree ?? "")}
+          tooltip={session().worktree}
           form={form("worktree")}
           class={inBranchRun(line, "worktree") ? "max-w-[40%]" : undefined}
         />
@@ -725,7 +712,6 @@ function RowLines(props: {
             classList={{
               "text-v2-text-text-muted": index() > 0,
               "text-v2-text-text-faint": index() === 0,
-              "ps-6": index() > 0 && iconLeads() && !props.flush,
             }}
           >
             <Show when={branchRun(line)} fallback={<For each={line}>{(item) => entry(item, line)}</For>}>
@@ -734,7 +720,7 @@ function RowLines(props: {
                   <For each={line.slice(0, run()[0])}>{(item) => entry(item, line)}</For>
                   <span
                     data-slot="navigation-row-branch-run"
-                    class="flex h-4 min-w-20 shrink-[1000] flex-wrap items-center gap-x-2 overflow-hidden"
+                    class="flex h-4 min-w-20 shrink-[1000] items-center gap-2 overflow-hidden"
                   >
                     <For each={line.slice(run()[0], run()[1])}>{(item) => entry(item, line)}</For>
                   </span>
@@ -759,13 +745,29 @@ function RowLines(props: {
   )
 }
 
-/** An item with an icon, and its name unless it shows as an icon only; then the name is its tooltip. */
-function Meta(props: { icon: string; text: string; form: "icon" | "name"; class?: string }) {
+/**
+ * An item with an icon, and its name unless it shows as an icon only. The tooltip, the name by default, shows on hover
+ * of the icon alone, or of the icon and name when it says more than the name.
+ */
+function Meta(props: { icon: string; text: string; form: ItemForm; tooltip?: string; class?: string }) {
+  const named = (cls = props.class) => (
+    <span
+      data-slot="navigation-row-meta"
+      data-form="name"
+      class={`flex min-w-0 shrink items-center gap-1 ${cls ?? ""}`}
+    >
+      <Icon name={props.icon} size="small" class="shrink-0 text-v2-icon-icon-muted" />
+      <span dir="auto" class="min-w-0 truncate">
+        {props.text}
+      </span>
+    </span>
+  )
+
   return (
     <Show
-      when={props.form === "name"}
+      when={props.form !== "icon"}
       fallback={
-        <Tooltip placement="top" value={props.text}>
+        <Tooltip placement="top" value={props.tooltip ?? props.text}>
           <span data-slot="navigation-row-meta" data-form="icon" class="flex shrink-0 items-center">
             <Icon name={props.icon} size="small" class="shrink-0 text-v2-icon-icon-muted" />
             <span class="sr-only">{props.text}</span>
@@ -773,16 +775,11 @@ function Meta(props: { icon: string; text: string; form: "icon" | "name"; class?
         </Tooltip>
       }
     >
-      <span
-        data-slot="navigation-row-meta"
-        data-form="name"
-        class={`flex min-w-0 shrink items-center gap-1 ${props.class ?? ""}`}
-      >
-        <Icon name={props.icon} size="small" class="shrink-0 text-v2-icon-icon-muted" />
-        <span dir="auto" class="min-w-0 truncate">
-          {props.text}
-        </span>
-      </span>
+      <Show when={props.tooltip && props.tooltip !== props.text} fallback={named()}>
+        <Tooltip placement="top" value={props.tooltip} class={`min-w-0 shrink ${props.class ?? ""}`}>
+          {named("w-full")}
+        </Tooltip>
+      </Show>
     </Show>
   )
 }
