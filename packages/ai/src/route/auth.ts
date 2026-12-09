@@ -78,7 +78,6 @@ const credentialFromSecret = (secret: Secret, source: string) => {
   if (typeof secret === "string" || Redacted.isRedacted(secret)) return credential(secretEffect(secret, source))
   return credential(
     Effect.gen(function* () {
-      // Unset reads as missing, so `orElse` falls back; any other config failure stays visible.
       const value = yield* Config.option(secret)
       if (Option.isNone(value)) return yield* Effect.fail(new MissingCredentialError(source))
       return yield* secretEffect(value.value, source)

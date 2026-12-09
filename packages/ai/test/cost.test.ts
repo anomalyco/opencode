@@ -4,15 +4,8 @@ import { Usage, type Cost } from "../src/schema/index.js"
 
 const cases: ReadonlyArray<readonly [name: string, cost: Cost, usage: Usage, usd: number]> = [
   [
-    "an override whose combinators are unset still checks its conditions",
-    {
-      text: {
-        input: {
-          price: 2,
-          overrides: [{ when: { all: undefined, any: undefined, not: undefined, context: { gt: 1000 } }, price: 4 }],
-        },
-      },
-    },
+    "an override with unset combinators",
+    { text: { input: { price: 2, overrides: [{ when: { all: undefined, context: { gt: 1000 } }, price: 4 }] } } },
     new Usage({ inputTokens: 2000 }),
     (2000 * 4) / 1_000_000,
   ],

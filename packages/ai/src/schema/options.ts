@@ -185,7 +185,6 @@ export const mergeRequestOptions = (
     ...mergeGeneration(...items),
     native: mergeNativeOptions(...items.map((item) => item?.native)),
   }).filter(([, value]) => value !== undefined)
-  // Dropping unset keys keeps `RequestOptions`' fields, which `Object.fromEntries` can't show.
   return merged.length === 0 ? undefined : (Object.fromEntries(merged) as RequestOptions)
 }
 

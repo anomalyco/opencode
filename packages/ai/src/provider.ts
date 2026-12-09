@@ -278,7 +278,6 @@ const identify = <A extends Apis, C extends Catalog>(
  */
 const credential = <A extends Apis>(input: Input<A>, settings: Settings & ProviderPackage.Settings) => {
   const token = input.auth?.authToken === true ? settings.authToken : undefined
-  // A token that isn't a string fails when the model is made, in `bind`.
   const bearer = typeof token === "string" ? custom(Auth.bearer(token)) : undefined
   const key = keySource(settings.apiKey)
   const env = new Map<ReadonlyArray<string>, AuthSource>()
@@ -332,7 +331,6 @@ export const entrypoint =
         : apis.find((item) => item.name === options.api)
     // A name outside the provider's APIs is a type error; only untyped callers reach this.
     if (api === undefined) throw unsupported(built.id, "model", `${built.id} serves no API named ${options?.api}`)
-    // Every accessor takes a model ID and a definition; the provider's type lists them by name.
     const accessors = built as Record<string, (modelID: string, definition: Definition) => unknown>
     // Hosts that load package paths bring their own catalog, so the definition is always explicit and the bundled one
     // is never read.

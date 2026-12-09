@@ -35,16 +35,16 @@ export type { BaseURL } from "./route/endpoint.js"
  * providers show of it. Kind-indexed types and dispatch, `Model<K>` among them, all derive from it.
  */
 export interface KindMap {
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any -- options and body vary per API
   readonly language: Entry<"model", Language, LanguageApi<string, any, any>>
   readonly image: MediaEntry<"image">
   readonly speech: MediaEntry<"speech">
   readonly transcription: MediaEntry<"transcription">
   readonly video: MediaEntry<"video">
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly decision: Entry<"decision", Decision<string, any>, DecisionApi<string, any>>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly embedding: Entry<"embedding", Embedding<string, any>, EmbeddingApi<string, any>>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any -- options vary per API
+  readonly decision: Entry<"decision", Decision<string, never>, DecisionApi<string, any>>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any -- options vary per API
+  readonly embedding: Entry<"embedding", Embedding<string, never>, EmbeddingApi<string, any>>
 }
 
 interface Entry<Accessor, Record, View> {
@@ -53,7 +53,7 @@ interface Entry<Accessor, Record, View> {
   readonly view: View
 }
 
-// oxlint-disable-next-line typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript-eslint/no-explicit-any -- requests vary per API
 type MediaEntry<K extends MediaKind> = Entry<K, Media<string, K, any>, MediaApi<string, K, any>>
 
 /** What a model does with an API. Each verb binds a model to an API of its kind. */
@@ -225,14 +225,13 @@ export interface Http<
   readonly name: Name
   readonly kind: "language"
   /** Body encoding (`protocol.body`) and stream decoding (`protocol.stream`). */
-  // Frames, events and parser state are internal to the codec and erased once the API is built.
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly protocol: Protocol<Body, any, any, any>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any -- events and state are internal to the codec
+  readonly protocol: Protocol<Body, unknown, any, any>
   readonly path: EndpointPart<Body>
   /** Wire headers every request on this API sends, such as a version pin. */
   readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly transport: Transport<Body, any, any>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the prepared request is internal to the transport
+  readonly transport: Transport<Body, any, unknown>
   readonly compact: Compact
   /** A copy with `patch` applied; the type argument names the provider options its models take. */
   readonly with: <Next extends NativeOptions = Options>(patch: LanguagePatch) => Http<Name, Compact, Body, Next>
@@ -255,20 +254,16 @@ export interface Media<
   readonly name: Name
   readonly kind: K
   readonly protocol: MediaProtocolOf<Request>
-  // The path's request type follows the protocol kind (streamed paths also see `mode`); it is checked by `http`.
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the request type follows the protocol kind (streamed paths see `mode`); `http` checks it
   readonly path: EndpointPart<MediaProtocol.Body, any>
   readonly with: (patch: MediaPatch) => Media<Name, K, Request>
 }
 
-// Responses, events, frames, parser state and tokens are internal to the protocol and erased once the API is built.
 type MediaProtocolOf<Request> =
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  | MediaProtocol.Inline<Request, any>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  | MediaProtocol.Inline<Request, never>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any -- events, frames and state are internal to the protocol
   | MediaProtocol.Streamed<Request, any, any, any>
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  | MediaProtocol.Queued<Request, any, any>
+  | MediaProtocol.Queued<Request, never, unknown>
 
 /** What `with` sets on a decision API. */
 export interface DecisionPatch extends MediaPatch {
@@ -326,12 +321,11 @@ export interface CustomStreamOptions {
   readonly http?: HttpMiddleware
 }
 
-// Lists of APIs erase the body type once an API is built.
-// oxlint-disable-next-line typescript-eslint/no-explicit-any
-export type Language = Http<string, any, any, any>
+// oxlint-disable-next-line typescript-eslint/no-explicit-any -- lists of APIs erase the compaction and options types
+export type Language = Http<string, any, unknown, any>
 
-// oxlint-disable-next-line typescript-eslint/no-explicit-any
-export type Any = Http<string, any, any, any> | Media | Decision<string, any> | Embedding<string, any>
+// oxlint-disable-next-line typescript-eslint/no-explicit-any -- compaction and options vary per API
+export type Any = Http<string, any, unknown, any> | Media | Decision<string, any> | Embedding<string, any>
 
 export type HttpInput<Name extends string, Compact, Body, Frame, Event, State> = {
   readonly name: Name
@@ -342,7 +336,7 @@ export type HttpInput<Name extends string, Compact, Body, Frame, Event, State> =
   readonly capabilities?: Capabilities
   readonly cachePolicy?: CachePolicy
   readonly compact?: Compact
-} & ( // oxlint-disable-next-line typescript-eslint/no-explicit-any
+} & ( // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the prepared request is internal to the transport
   | { readonly transport: Transport<Body, any, Frame>; readonly framing?: never }
   | { readonly framing: Framing.Definition<Frame>; readonly transport?: never }
 )
@@ -359,7 +353,7 @@ type DecisionInput<Name> = Omit<Decision<Name & string>, "with" | "~options">
 type EmbeddingInput<Name> = Omit<Embedding<Name & string>, "with" | "~options">
 
 /** The request a media API of this kind must accept: one whose model is the kind's model. */
-// oxlint-disable-next-line typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript-eslint/no-explicit-any -- a request's model types its own options
 type MediaRequestOf<K extends MediaKind> = MediaRoute.MediaRequest & { readonly model: Model<K, any> }
 
 /** A built-in HTTP API. */

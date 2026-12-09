@@ -95,26 +95,19 @@ export const tryRequest = <A>(make: () => A): Effect.Effect<A, AIError> =>
           }),
   })
 
-const StringRecord = Schema.Record(Schema.String, Schema.String)
+const Strings = Schema.optional(Schema.Record(Schema.String, Schema.String))
+const Timeout = Schema.optional(HttpTimeout)
+const Tls = Schema.Struct({ cert: Schema.String, key: Schema.String, passphrase: Schema.optional(Schema.String) })
 
 const RequestHttp: Schema.Codec<RequestHttpOptions> = Schema.Struct({
-  headers: Schema.optional(StringRecord),
+  headers: Strings,
   timeout: Schema.optional(
-    Schema.Union([
-      HttpTimeout,
-      Schema.Struct({
-        total: Schema.optional(HttpTimeout),
-        headers: Schema.optional(HttpTimeout),
-        chunk: Schema.optional(HttpTimeout),
-      }),
-    ]),
+    Schema.Union([HttpTimeout, Schema.Struct({ total: Timeout, headers: Timeout, chunk: Timeout })]),
   ),
-  query: Schema.optional(StringRecord),
+  query: Strings,
   body: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   encoding: Schema.optional(RequestEncoding),
-  tls: Schema.optional(
-    Schema.Struct({ cert: Schema.String, key: Schema.String, passphrase: Schema.optional(Schema.String) }),
-  ),
+  tls: Schema.optional(Tls),
   fetch: Schema.optional(Schema.declare((value): value is typeof globalThis.fetch => typeof value === "function")),
 })
 

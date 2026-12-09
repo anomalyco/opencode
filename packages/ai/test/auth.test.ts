@@ -95,12 +95,8 @@ describe("Auth", () => {
 
   it.effect("falls back from an unset Config secret", () =>
     Effect.gen(function* () {
-      const headers = yield* Auth.bearer(Config.String("PRIMARY_KEY"))
-        .orElse(Auth.bearer("supplied"))
-        .apply(input)
-        .pipe(withEnv({}))
-
-      expect(headers.authorization).toBe("Bearer supplied")
+      const auth = Auth.bearer(Config.String("PRIMARY_KEY")).orElse(Auth.bearer("supplied"))
+      expect((yield* auth.apply(input).pipe(withEnv({}))).authorization).toBe("Bearer supplied")
     }),
   )
 
