@@ -1,4 +1,5 @@
 import { DataProvider, type McpAppSource, type ToolFileSource, type TurnDiffInput } from "@opencode/session-ui/context"
+import type { McpAppPanelMode } from "@opencode/session-ui/tools/mcp-app-panel"
 import { MarkdownProvider, type ReadMarkdownImage } from "@opencode/session-ui/context/markdown"
 import { useNavigate, useParams } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type ParentProps } from "solid-js"
@@ -256,6 +257,7 @@ export function SessionUIProvider(
               .then((result) => result.data),
           openLink: (url) => platform.openExternal(url),
           version: platform.version ?? "unknown",
+          panel: mcpAppPanelMode(),
         }
       : undefined
 
@@ -311,4 +313,12 @@ export function SessionUIProvider(
       </DataProvider>
     </LocalProvider>
   )
+}
+
+// Proof of concept: which side panel behavior views get, until one is chosen. Set
+// localStorage["opencode.mcpApp.panel"] to "open", "move" or "follow"; anything else is "move".
+function mcpAppPanelMode(): McpAppPanelMode {
+  const stored = localStorage.getItem("opencode.mcpApp.panel")
+
+  return stored === "open" || stored === "follow" ? stored : "move"
 }

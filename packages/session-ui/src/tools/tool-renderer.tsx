@@ -696,6 +696,7 @@ export function CurrentContextToolGroup(props: {
                                     fallback={
                                       <ToolDisplay
                                         id={tool().id}
+                                        completed={tool().time.completed}
                                         tool={tool().name}
                                         input={currentToolInput(tool())}
                                         metadata={currentToolMetadata(tool())}
@@ -1404,6 +1405,8 @@ export interface ToolProps {
   sessionID?: string
   output?: string
   status?: string
+  /** When the call finished, in epoch milliseconds, where the timeline passes it. */
+  completed?: number
   hideDetails?: boolean
   defaultOpen?: boolean
   open?: boolean

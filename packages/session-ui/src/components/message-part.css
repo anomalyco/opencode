@@ -784,7 +784,50 @@
 }
 
 [data-component="mcp-app"] {
+  position: relative;
   padding-top: 8px;
+
+  /* In the side panel: the view fills it and stays put while the timeline scrolls. */
+  &[data-fill] {
+    height: 100%;
+    padding-top: 0;
+  }
+
+  &:hover [data-slot="mcp-app-panel-action"],
+  [data-slot="mcp-app-panel-action"]:focus-visible {
+    opacity: 1;
+  }
+}
+
+[data-slot="mcp-app-panel-action"] {
+  position: absolute;
+  top: 14px;
+  inset-inline-end: 6px;
+  z-index: 1;
+  opacity: 0;
+  background: var(--v2-background-bg-base);
+  transition: opacity 120ms ease;
+}
+
+[data-slot="mcp-app-docked"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 6px 6px 10px;
+  border: 0.5px dashed var(--v2-border-border-base);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: var(--line-height-compact);
+  color: var(--v2-text-text-muted);
+}
+
+[data-slot="mcp-app-docked-label"] {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-slot="mcp-app-status"] {
