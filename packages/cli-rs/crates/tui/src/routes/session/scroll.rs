@@ -423,6 +423,7 @@ impl Inner {
         self.clear_navigation();
         self.first_jump.set(true);
         self.jumps.set(self.jumps.get() + 1);
+        let jump = self.jumps.get();
         self.transcript.hint().visible(true);
         self.update_away();
         let weak = self.this.clone();
@@ -430,13 +431,17 @@ impl Inner {
             tui,
             None,
             bind!(weak, |inner, tui, result| {
-                if !inner.first_jump.get() {
+                if !inner.jumping(jump) {
                     return;
                 }
-                if let Err(error) = result {
-                    inner.end_first_jump();
-                    tui.toasts.error(error);
-                    return;
+                match result {
+                    Ok(true) => {}
+                    // Another window read ended this one.
+                    Ok(false) => return inner.end_first_jump(),
+                    Err(error) => {
+                        inner.end_first_jump();
+                        return tui.toasts.error(error);
+                    }
                 }
                 inner.transcript.mount_head(tui);
                 let scroll = inner.transcript.scroll();
@@ -446,7 +451,7 @@ impl Inner {
                     &tui.app,
                     bind!(inner.this, |inner| {
                         if let Some(tui) = inner.tui.upgrade() {
-                            inner.fill_head(&tui);
+                            inner.fill_head(&tui, jump);
                         }
                     }),
                 );
@@ -454,20 +459,28 @@ impl Inner {
         );
     }
 
+    /// `session.first`'s jump `jump` runs: no move of the reader's ended it, and no later jump began.
+    fn jumping(&self, jump: u64) -> bool {
+        self.first_jump.get() && self.jumps.get() == jump
+    }
+
     /// Ends `session.first`'s jump at the top once the head is laid out. Folded turns can leave the head shorter than
     /// the view: it takes the rows below it first, until it fills (see [`Self::below`]). A move of the reader's
     /// meanwhile ends the jump, and with it the page read (`clear_navigation`).
-    fn fill_head(&self, tui: &Tui) {
-        if !self.first_jump.get() {
+    fn fill_head(&self, tui: &Tui, jump: u64) {
+        if !self.jumping(jump) {
             return;
         }
         self.transcript.scroll().scroll_to(0.0, 0.0);
-        let jump = self.jumps.get();
         let below = self.rows_height() < self.height()
-            && self.below(tui, move |inner, tui, more| match more {
-                true => inner.fill_head(tui),
-                false if inner.jumps.get() == jump => inner.end_first_jump(),
-                false => {}
+            && self.below(tui, move |inner, tui, more| {
+                if !inner.jumping(jump) {
+                    return;
+                }
+                match more {
+                    true => inner.fill_head(tui, jump),
+                    false => inner.end_first_jump(),
+                }
             });
         if !below {
             self.end_first_jump();
@@ -584,9 +597,10 @@ impl Inner {
     pub(super) fn clear_navigation(&self) {
         if self.first_jump.replace(false) {
             self.transcript.hint().visible(false);
-            // The first page, if it still comes, moves nothing now.
+            // The first page, if it still comes, moves nothing now, and nor does a newer page.
             if let (Some(tui), Some(session)) = (self.tui.upgrade(), self.transcript.session()) {
                 tui.data.message_window_cancel(&session);
+                self.transcript.cancel_newer();
             }
         }
         let had = self.navigation.replace(None).is_some() || self.slack_height.get() > 0.0;

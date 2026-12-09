@@ -186,11 +186,15 @@ struct Model {
     dropped_above: Option<(u64, f32)>,
     /// An older page is loading.
     loading_older: bool,
-    /// A newer page is loading.
-    loading_newer: bool,
+    /// The newer read loading, and the callers waiting for its page.
+    loading_newer: Option<(u64, Vec<Waiter>)>,
+    /// Counts the newer reads, so one a cancel ended does nothing when it lands.
+    newer_reads: u64,
     /// Counts the moves of the window to another page (`Home`) or to the tail: an older page that lands after one is not
     /// the window's to mount.
     moves: u64,
+    /// The move the older page loading serves.
+    older_move: u64,
     /// The loaded messages stop short of the newest, at the last render: the window's end is not the tail.
     detached: bool,
     /// Message navigation or its slack holds the view, so the bottom it reaches is not the tail.
@@ -207,6 +211,9 @@ struct Model {
     /// The row indices a patch updates, kept between patches for their buffer.
     stale: Vec<usize>,
 }
+
+/// A caller waiting for the newer page loading, told whether it published.
+type Waiter = Box<dyn FnOnce(&Tui, bool)>;
 
 /// What rows paint with: the theme's colors and syntax, and the shortcuts read at the keymap revision kept beside them.
 struct Look {
@@ -851,10 +858,15 @@ impl Transcript {
         grew
     }
 
-    /// Loads the next newer page while the loaded messages stop short of the tail and no newer page is loading, then
+    /// Loads the next newer page while the loaded messages stop short of the tail, or waits for the one loading, then
     /// runs `done` with whether it published. Returns whether a page loads.
     pub fn load_newer(&self, tui: &Tui, done: impl FnOnce(&Tui, bool) + 'static) -> bool {
         self.0.load_newer(tui, done)
+    }
+
+    /// Forgets the newer read a cancel ended, and the callers waiting for it, so the next [`Self::load_newer`] reads.
+    pub fn cancel_newer(&self) {
+        self.0.model.borrow_mut().loading_newer = None;
     }
 
     /// Mounted rows with their message and content y, top to bottom (`anchors.messagePositions`
@@ -944,7 +956,7 @@ impl Transcript {
         &self,
         tui: &Tui,
         around: Option<String>,
-        done: impl FnOnce(&Tui, Result<(), String>) + 'static,
+        done: impl FnOnce(&Tui, Result<bool, String>) + 'static,
     ) {
         let Some(session) = self.session() else { return };
         let window = around.map_or(Window::First, Window::Around);
@@ -954,13 +966,13 @@ impl Transcript {
         });
         self.0.model.borrow_mut().moves += 1;
         if loaded {
-            return done(tui, Ok(()));
+            return done(tui, Ok(true));
         }
         tui.app.spawn(
             tui.data.message_window(&session, window, None),
             bind!(self.0.this, |inner, _, result| {
                 let Some(tui) = inner.tui.upgrade() else { return };
-                done(&tui, result.map(drop).map_err(|error| error.tui_message()));
+                done(&tui, result.map_err(|error| error.tui_message()));
             }),
         );
     }
@@ -2111,14 +2123,15 @@ impl Inner {
         let keep = self.keep(tui);
         let mut model = self.model.borrow_mut();
         if !prefetch {
-            // A page already loading mounts when it lands.
+            // A page already loading mounts when it lands, also one an earlier window asked for.
             model.start = Start::Top;
+            model.older_move = model.moves;
             self.hint.visible(true);
         }
         if std::mem::replace(&mut model.loading_older, true) {
             return false;
         }
-        let moves = model.moves;
+        model.older_move = model.moves;
         drop(model);
         tui.app.spawn(
             tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }),
@@ -2126,7 +2139,7 @@ impl Inner {
                 let mut model = inner.model.borrow_mut();
                 model.loading_older = false;
                 // `Home` or `End` moved the window meanwhile, and owns the hint and the rows now.
-                if model.moves != moves {
+                if model.moves != model.older_move {
                     return;
                 }
                 drop(model);
@@ -2144,17 +2157,23 @@ impl Inner {
         true
     }
 
-    /// Loads the next newer page while the loaded messages stop short of the tail and no newer page is loading, then
+    /// Loads the next newer page while the loaded messages stop short of the tail, or waits for the one loading, then
     /// runs `done` with whether it published (`End`, a cancel or another window read ends it). Returns whether a page
     /// loads. Past [`opencode_store::MAX_MESSAGES`], the oldest pages a page above the mounted rows drop.
     fn load_newer(&self, tui: &Tui, done: impl FnOnce(&Tui, bool) + 'static) -> bool {
         let Some(session) = self.model.borrow().session.clone() else { return false };
-        if self.model.borrow().loading_newer || !tui.data.read(|state| state.has_newer_messages(&session)) {
+        if !tui.data.read(|state| state.has_newer_messages(&session)) {
             return false;
+        }
+        if let Some((_, waiters)) = &mut self.model.borrow_mut().loading_newer {
+            waiters.push(Box::new(done));
+            return true;
         }
         let keep = self.keep(tui);
         let mut model = self.model.borrow_mut();
-        model.loading_newer = true;
+        model.newer_reads += 1;
+        let read = model.newer_reads;
+        model.loading_newer = Some((read, Vec::new()));
         // The page mounts as the reader moves on, not all at once; rows that drop above the window move the index of
         // its end, so the end holds by its row.
         let end = model.window_end();
@@ -2165,12 +2184,14 @@ impl Inner {
         tui.app.spawn(
             tui.data.message_window(&session, Window::Newer, keep),
             bind!(self.this, |inner, _, result| {
-                inner.model.borrow_mut().loading_newer = false;
-                let Some(tui) = inner.tui.upgrade() else { return };
+                let loading = inner.model.borrow_mut().loading_newer.take_if(|(at, _)| *at == read);
+                let (Some((_, waiters)), Some(tui)) = (loading, inner.tui.upgrade()) else { return };
                 if let Err(error) = &result {
                     tui.toasts.error(error.tui_message());
                 }
-                done(&tui, result.is_ok_and(|published| published));
+                let published = result.is_ok_and(|published| published);
+                done(&tui, published);
+                waiters.into_iter().for_each(|waiter| waiter(&tui, published));
             }),
         );
         true
