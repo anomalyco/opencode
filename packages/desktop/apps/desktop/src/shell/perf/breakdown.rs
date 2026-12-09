@@ -97,6 +97,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     }
 
     push("app.storage.cache", crate::storage::cache_bytes());
+    push("app.ui.terminal_fonts", opencode_ui::terminal_font::interned_bytes());
     push("app.turn_diffs", Tracked::untracked(&app.turn_diffs).estimated_bytes());
 
     let connect_catalogs = picker_catalogs

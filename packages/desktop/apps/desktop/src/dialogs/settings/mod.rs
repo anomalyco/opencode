@@ -230,6 +230,10 @@ impl SettingsHost for App {
         self.set_code_font_named(index, custom_name, tx);
     }
 
+    fn apply_terminal_font(&mut self, index: usize, custom_name: &str) {
+        App::apply_terminal_font(self, index, custom_name);
+    }
+
     fn set_terminal_font(&mut self, index: usize, custom_name: &str, tx: &mut Tx) {
         App::set_terminal_font(self, index, custom_name, tx);
     }

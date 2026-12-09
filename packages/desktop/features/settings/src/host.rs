@@ -287,13 +287,17 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         s.code_font_name = custom_name.to_owned();
         crate::persist_settings_diff(self.persists(), &before, self.settings());
     }
-    fn set_terminal_font(&mut self, index: usize, custom_name: &str, tx: &mut Tx) {
-        tx.instant();
+    fn apply_terminal_font(&mut self, index: usize, custom_name: &str) {
         let before = self.settings().to_json();
         let s = self.settings_mut();
         s.terminal_font = index.min(crate::types::TERMINAL_FONTS.len() - 1);
         s.terminal_font_name = custom_name.to_owned();
         crate::persist_settings_diff(self.persists(), &before, self.settings());
+        self.on_settings_changed();
+    }
+    fn set_terminal_font(&mut self, index: usize, custom_name: &str, tx: &mut Tx) {
+        tx.instant();
+        self.apply_terminal_font(index, custom_name);
     }
     fn set_reduce_motion(&mut self, mode: ReduceMotion) {
         let before = self.settings().to_json();

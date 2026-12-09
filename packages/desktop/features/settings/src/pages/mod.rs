@@ -239,6 +239,9 @@ pub const LINE: TextStyle = TextStyle::new(13.0, 440.0).lh(24.0);
 /// Shows `page` (Desktop's `surface.select`): resets ephemeral page UI state and kicks off loads
 /// for pages that read from the server.
 pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
+    if host.settings_pages().page == Page::Appearance {
+        appearance::commit_terminal_font_on_leave(host);
+    }
     let was_confirm = matches!(host.settings_pages().accounts, providers::Accounts::Confirm(_));
     let _ = host.settings_pages_mut().accounts.step(providers::Event::Close);
     if was_confirm {
@@ -596,6 +599,32 @@ pub fn text_field<H: SettingsHost + 'static>(
         .height(28.0)
         .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
         .on_change(move |s: &mut H, tx: &mut Tx| change(s, tx))
+        .build(&kit(p))
+        .key(key.to_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn text_field_with_commit<H: SettingsHost + 'static>(
+    p: &Pal,
+    key: &str,
+    label: &str,
+    placeholder: &str,
+    edit: &TextEdit,
+    style: TextStyle,
+    field: fn(&mut State) -> &mut TextEdit,
+    change: fn(&mut dyn SettingsHost, &mut Tx),
+    commit: fn(&mut dyn SettingsHost, &mut Tx),
+) -> El {
+    TextInput::new(edit)
+        .placeholder(placeholder.to_owned())
+        .label(label.to_owned())
+        .width(if crate::rows_wrap() { None } else { Some(220.0) })
+        .text_style(style)
+        .height(28.0)
+        .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
+        .on_change(move |s: &mut H, tx: &mut Tx| change(s, tx))
+        .on_submit(move |s: &mut H, tx: &mut Tx| commit(s, tx))
+        .on_blur(move |s: &mut H, tx: &mut Tx| commit(s, tx))
         .build(&kit(p))
         .key(key.to_owned())
 }

@@ -31,6 +31,7 @@ pub mod scroller;
 pub mod sheet;
 pub mod style;
 pub mod tab;
+pub mod terminal_font;
 pub mod theme_swatch;
 pub mod themes;
 pub mod toast;

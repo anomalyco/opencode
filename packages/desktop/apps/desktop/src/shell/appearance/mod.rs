@@ -165,9 +165,8 @@ impl App {
         rune::spell::set_languages(&self.settings.spellcheck_languages);
     }
 
-    /// The terminal's font: choice `i`, or `name`, an installed family, before the default.
-    pub fn set_terminal_font(&mut self, i: usize, name: &str, tx: &mut Tx) {
-        tx.instant();
+    /// Applies the terminal's font: choice `i`, or `name`, an installed family, before the default.
+    pub fn apply_terminal_font(&mut self, i: usize, name: &str) {
         let name = name.to_owned();
         crate::terminal::set_custom_font(&name);
         self.change_settings(|s| {
@@ -175,6 +174,12 @@ impl App {
             s.terminal_font_name = name;
         });
         self.diag.knobs.set(&crate::terminal::TERM_FONT, i as f32);
+    }
+
+    /// The terminal's font: choice `i`, or `name`, an installed family, before the default.
+    pub fn set_terminal_font(&mut self, i: usize, name: &str, tx: &mut Tx) {
+        tx.instant();
+        self.apply_terminal_font(i, name);
     }
 
     /// Switches the UI font in this frame: every window lays its text out again in it.

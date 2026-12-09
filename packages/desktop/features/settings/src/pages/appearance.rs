@@ -2,15 +2,15 @@
 //! more), the UI, Code and Terminal fonts as 220 pt fields in their own faces, Zoom, Reduce
 //! motion, Smooth timeline, and this app's Text rendering.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-
 use opencode_i18n::{key, t};
-use opencode_ui::popup::PopupHost;
-use rune::{El, Family, Link, LinkPaint, Span, TextEdit, TextStyle, Tx, text};
 use opencode_ui::palette::Pal;
+use opencode_ui::popup::PopupHost;
+use opencode_ui::terminal_font::{
+    ResolveMode, TERMINAL_FALLBACK, is_live_resolvable, resolve_custom,
+};
+use rune::{El, Family, Link, LinkPaint, Span, TextEdit, TextStyle, Tx, text};
 
-use super::{BODY, header, page, select, select_some, text_field};
+use super::{BODY, header, page, select, select_some, text_field, text_field_with_commit};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{CODE_FONTS, ReduceMotion, Scheme, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS};
@@ -21,25 +21,13 @@ use crate::{Settings, list, setting, setting_with};
 const UI_DEFAULT: &str = "Inter";
 const CODE_DEFAULT: &str = "OpenMono";
 const TERMINAL_DEFAULT: &str = "OpenMono";
-const TERMINAL_FALLBACK: &str = "OpenMono, OpenMono Icons";
 
 fn terminal_preview_family(st: &Settings) -> Family {
     let custom = st.terminal_font_name.trim();
     if !custom.is_empty() {
-        static INTERNED: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-        let list = format!("{}, {TERMINAL_FALLBACK}", crate::css_family(custom));
-        let map = INTERNED.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Ok(mut guard) = map.lock() {
-            if let Some(&cached) = guard.get(&list) {
-                return Family::Named(cached);
-            }
-            if guard.len() < 32 {
-                let leaked: &'static str = Box::leak(list.clone().into_boxed_str());
-                guard.insert(list, leaked);
-                return Family::Named(leaked);
-            }
-        }
-        return Family::Named(TERMINAL_FALLBACK);
+        return Family::Named(
+            resolve_custom(custom, ResolveMode::Live).unwrap_or(TERMINAL_FALLBACK),
+        );
     }
     match st.terminal_font {
         0 => Family::Named("CommitMono, OpenMono, OpenMono Icons"),
@@ -49,12 +37,59 @@ fn terminal_preview_family(st: &Settings) -> Family {
     }
 }
 
+/// Edit synchronization state for the custom terminal font field.
+///
+/// Intermediate keystrokes that do not match a built-in preset or an installed system family stay
+/// in [`Self::Pending`] until the user either completes a live-resolvable name or commits the
+/// field (Enter, blur, leaving Appearance, or closing Settings), avoiding per-keystroke leaks,
+/// redundant registry probes, settings disk churn, and terminal flicker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TerminalFontEdit {
+    #[default]
+    Synced,
+    Pending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminalFontEvent {
+    Changed { live_ready: bool },
+    Commit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminalFontEffect {
+    None,
+    Apply,
+}
+
+fn step_terminal_edit(
+    state: &mut TerminalFontEdit,
+    event: TerminalFontEvent,
+) -> TerminalFontEffect {
+    match (*state, event) {
+        (_, TerminalFontEvent::Changed { live_ready: true }) => {
+            *state = TerminalFontEdit::Synced;
+            TerminalFontEffect::Apply
+        }
+        (_, TerminalFontEvent::Changed { live_ready: false }) => {
+            *state = TerminalFontEdit::Pending;
+            TerminalFontEffect::None
+        }
+        (TerminalFontEdit::Pending, TerminalFontEvent::Commit) => {
+            *state = TerminalFontEdit::Synced;
+            TerminalFontEffect::Apply
+        }
+        (TerminalFontEdit::Synced, TerminalFontEvent::Commit) => TerminalFontEffect::None,
+    }
+}
+
 /// The three font fields as typed.
 #[derive(Default)]
 pub struct Fields {
     pub ui: TextEdit,
     pub code: TextEdit,
     pub terminal: TextEdit,
+    terminal_edit: TerminalFontEdit,
 }
 
 impl Fields {
@@ -65,6 +100,7 @@ impl Fields {
             ui: named(&s.ui_font_name, UI_FONTS[s.ui_font.min(UI_FONTS.len() - 1)].name, s.ui_font == 0),
             code: named(&s.code_font_name, CODE_FONTS[s.code_font.min(CODE_FONTS.len() - 1)].name, s.code_font == 0),
             terminal: named(&s.terminal_font_name, TERMINAL_FONTS[s.terminal_font.min(TERMINAL_FONTS.len() - 1)], s.terminal_font == 3),
+            terminal_edit: TerminalFontEdit::Synced,
         }
     }
 
@@ -100,16 +136,64 @@ fn code_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     }
 }
 
-fn terminal_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    let typed = s.settings_pages().fonts.terminal.text.trim().to_owned();
+fn terminal_target(typed: &str) -> (usize, &str) {
     let found = if typed.is_empty() {
         Some(3)
     } else {
-        find(&TERMINAL_FONTS, &typed).or_else(|| find(&[TERMINAL_DEFAULT, "CommitMono"], &typed).map(|i| [3, 0][i]))
+        find(&TERMINAL_FONTS, typed)
+            .or_else(|| find(&[TERMINAL_DEFAULT, "CommitMono"], typed).map(|i| [3, 0][i]))
     };
     match found {
-        Some(i) => s.set_terminal_font(i, "", tx),
-        None => s.set_terminal_font(3, &typed, tx),
+        Some(i) => (i, ""),
+        None => (3, typed),
+    }
+}
+
+fn terminal_matches_saved(st: &Settings, index: usize, custom: &str) -> bool {
+    st.terminal_font == index && st.terminal_font_name == custom
+}
+
+fn terminal_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    let typed = s.settings_pages().fonts.terminal.text.trim().to_owned();
+    let (index, custom) = terminal_target(&typed);
+    let live_ready = custom.is_empty() || is_live_resolvable(custom);
+    let effect = step_terminal_edit(
+        &mut s.settings_pages_mut().fonts.terminal_edit,
+        TerminalFontEvent::Changed { live_ready },
+    );
+    if effect == TerminalFontEffect::Apply && !terminal_matches_saved(s.settings(), index, custom) {
+        s.set_terminal_font(index, custom, tx);
+    }
+}
+
+fn terminal_commit(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    let effect = step_terminal_edit(
+        &mut s.settings_pages_mut().fonts.terminal_edit,
+        TerminalFontEvent::Commit,
+    );
+    if effect != TerminalFontEffect::Apply {
+        return;
+    }
+    let typed = s.settings_pages().fonts.terminal.text.trim().to_owned();
+    let (index, custom) = terminal_target(&typed);
+    if !terminal_matches_saved(s.settings(), index, custom) {
+        s.set_terminal_font(index, custom, tx);
+    }
+}
+
+/// Flushes an un-committed custom terminal font edit when leaving Appearance or closing Settings.
+pub(crate) fn commit_terminal_font_on_leave(s: &mut dyn SettingsHost) {
+    let effect = step_terminal_edit(
+        &mut s.settings_pages_mut().fonts.terminal_edit,
+        TerminalFontEvent::Commit,
+    );
+    if effect != TerminalFontEffect::Apply {
+        return;
+    }
+    let typed = s.settings_pages().fonts.terminal.text.trim().to_owned();
+    let (index, custom) = terminal_target(&typed);
+    if !terminal_matches_saved(s.settings(), index, custom) {
+        s.apply_terminal_font(index, custom);
     }
 }
 
@@ -232,7 +316,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-terminal-font",
                 t!("settings.general.row.terminalFont.title"),
                 t!("settings.general.row.terminalFont.description"),
-                text_field::<H>(
+                text_field_with_commit::<H>(
                     p,
                     "settings-terminal-font-input",
                     t!("settings.general.row.terminalFont.title"),
@@ -241,6 +325,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                     face(terminal_preview_family(st)),
                     |st| &mut st.fonts.terminal,
                     terminal_changed,
+                    terminal_commit,
                 ),
             ),
         ),

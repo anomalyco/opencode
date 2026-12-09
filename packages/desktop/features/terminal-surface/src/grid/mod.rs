@@ -9,7 +9,6 @@ mod rows;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 
 use rune::{
     Cursor, El, Family, LineCap, PointerButton, Shape, Span, TextStyle, canvas, col, el, rich,
@@ -59,43 +58,16 @@ thread_local! {
     static CUSTOM: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
-fn css_family(name: &str) -> String {
-    if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
-        return name.to_owned();
-    }
-    format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// Cap on distinct custom terminal font families interned for `Family::Named(&'static str)`,
-/// matching `terminal_preview_family` in Settings › Appearance.
-const MAX_CUSTOM_FONTS: usize = 32;
-/// Maximum byte length of a trimmed custom terminal font family name accepted for interning.
-const MAX_CUSTOM_FONT_BYTES: usize = 128;
-
-/// Puts installed family `name` (empty for none) before the terminal's default face. Up to
-/// `MAX_CUSTOM_FONTS` distinct trimmed names (at most `MAX_CUSTOM_FONT_BYTES` bytes each) are
-/// interned for the app's life because `Family::Named` requires `&'static str`; names beyond
-/// either bound fall back to the selected knob face.
+/// Puts installed family `name` (empty for none) before the terminal's default face.
+///
+/// Delegates to `opencode_ui::terminal_font::resolve_custom` so built-ins borrow static literals,
+/// installed families canonicalize and deduplicate without a breaking entry cap, and unresolvable
+/// names fall back without leaking memory.
 pub fn set_custom_font(name: &str) {
-    static KEPT: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-    let name = name.trim();
-    let list = if name.is_empty() || name.len() > MAX_CUSTOM_FONT_BYTES {
-        None
-    } else {
-        KEPT.get_or_init(|| Mutex::new(HashMap::new())).lock().ok().and_then(|mut kept| {
-            if let Some(&cached) = kept.get(name) {
-                return Some(cached);
-            }
-            if kept.len() >= MAX_CUSTOM_FONTS {
-                return None;
-            }
-            let leaked: &'static str =
-                Box::leak(format!("{}, OpenMono, OpenMono Icons", css_family(name)).into_boxed_str());
-            kept.insert(name.to_owned(), leaked);
-            Some(leaked)
-        })
-    };
-    CUSTOM.set(list);
+    CUSTOM.set(opencode_ui::terminal_font::resolve_custom(
+        name,
+        opencode_ui::terminal_font::ResolveMode::Committed,
+    ));
 }
 
 pub fn terminal_font_style(knobs: &Knobs) -> (u8, TextStyle) {
@@ -165,7 +137,11 @@ fn measure(choice: u8, style: TextStyle, scale: f32) -> (f32, f32, f32) {
             style.line_px().max(style.size.ceil() + 2.0)
         };
         let m = (cw, ch, advance);
-        c.borrow_mut().insert(key, m);
+        let mut cache = c.borrow_mut();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, m);
         m
     })
 }

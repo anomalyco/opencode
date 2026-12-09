@@ -652,6 +652,9 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
     host.settings_pages_mut().models_reveal = pages::models::Reveal::Idle;
     host.settings_pages_mut().console_expanded = false;
     pages::go_usage::close(host);
+    if was_open && host.settings_pages().page == pages::Page::Appearance {
+        pages::appearance::commit_terminal_font_on_leave(host);
+    }
     pages::theme_picker::dispose(host);
     host.settings_pages_mut().blur_fields();
     if was_open { host.on_overlay_closed(OVERLAY_ID); }
