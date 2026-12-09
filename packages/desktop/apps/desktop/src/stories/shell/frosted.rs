@@ -1,7 +1,8 @@
-//! The storybook's Frosted surfaces story (Timeline › Frosted surfaces): the two places Desktop
-//! frosts what's under it, each over a reply's words, light and dark side by side. The jump to
-//! latest button blurs the words at 2 pt under bg-base at 92%; the drop overlay blurs them at
-//! 1.5 pt behind its edge mask and fades in and out over 200 ms. D drags a file over and away.
+//! The storybook's Frosted surfaces story (Timeline › Frosted surfaces): the two floating surfaces
+//! over a reply's words, light and dark side by side. The jump to latest button uses bg-base at
+//! 92% without backdrop blur (preserving macOS AFBC lossless compression); the drop overlay is the
+//! sole backdrop-blurred surface, blurring at 1.5 pt behind its edge mask over 200 ms. D drags a
+//! file over and away.
 
 use std::cell::Cell;
 

@@ -290,13 +290,13 @@ fn sample_live_bytes() -> Option<u64> {
     procwatch::alloc::live_bytes().map(|b| u64::try_from(b).unwrap_or(0))
 }
 
-/// Private process memory sample: prefers macOS physical footprint, then Windows private commit,
-/// falling back to resident only when neither private counter is exposed (avoiding inflation from
-/// shared DLL working sets).
+/// Private process memory sample: prefers macOS physical footprint, Windows private commit, then
+/// Linux anonymous resident (`RssAnon`, excluding shared `.so`/font page cache), falling back to
+/// total resident only when no private counter is exposed.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn sample_os_retained() -> Option<u64> {
     let u = procwatch::usage();
-    u.footprint.or(u.private_commit).or(u.resident)
+    u.footprint.or(u.private_commit).or(u.anonymous_resident).or(u.resident)
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]

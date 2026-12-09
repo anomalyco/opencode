@@ -303,13 +303,15 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // 2.2.7 Tabs through Home, Search sessions, New session, a reply's buttons and the
             // prompt, where AppKit's rule left only the prompt and the tab strip.
             .tab_visits_controls(true)
-            // The timeline's jump-to-latest button and the composer's drop zone blur what is behind
-            // them: the app's only effect. Rune compiles that pipeline on a low-priority thread once
-            // the window rests (opt-in since rune#2006, per effect since rune#2011), so the button's
-            // first showing in a scroll does not wait for the GPU driver (about 80 to 100 ms on a
-            // cold shader cache). Nothing else is named: no layer blur, no blend is compiled ahead.
+            // The composer's file-drag drop zone blurs what is behind it (the app's only
+            // `backdrop_blur` surface; jump-to-latest uses its 92% `p.frost` tint directly to keep
+            // macOS AFBC active). Rune compiles that pipeline on a low-priority thread once the
+            // window rests (opt-in since rune#2006, per effect since rune#2011), so the first drag
+            // does not wait for the GPU driver (~80-100 ms cold).
             // On Linux/glibc, C libraries (Mesa/Vulkan, GLib/GIO, fontconfig) still allocate via
-            // glibc while Rust uses mimalloc; opt in to Rune's rest-only off-UI-thread malloc_trim.
+            // glibc while Rust uses mimalloc; opt in to Rune's off-UI-thread malloc_trim, which
+            // runs both on `App::on_rest` and every 30 s of sustained active drawing via
+            // `RestEffect::TrimUnused`.
             .trim_c_heap_at_rest(true)
             .prewarm_effects(rune::PrewarmEffects::BACKDROP_BLUR)
             .titlebar(rune::Titlebar::new(view::TITLEBAR_H))
