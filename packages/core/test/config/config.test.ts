@@ -453,6 +453,15 @@ describe("Config", () => {
     ).toEqual({ share: "disabled" })
   })
 
+  test("reads the Config value from reg.exe output", () => {
+    expect(
+      ConfigDiscovery.parseRegistryConfig(
+        '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\opencode\r\n    Config    REG_SZ    {"share": "disabled"}\r\n\r\n',
+      ),
+    ).toBe('{"share": "disabled"}')
+    expect(ConfigDiscovery.parseRegistryConfig("")).toBeUndefined()
+  })
+
   it.live("loads explicit file and content overrides in priority order", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {
