@@ -319,7 +319,14 @@ fn classify_tag(name: &str) -> Result<TagKind, String> {
 
 fn strip_comments_and_prolog(src: &str) -> Result<String, String> {
     let mut out = String::with_capacity(src.len());
-    let mut rest = src.trim_start_matches('\u{feff}');
+    let mut rest = src.strip_prefix('\u{feff}').unwrap_or(src);
+    if let Some(pi_rest) = rest.strip_prefix("<?") {
+        let Some(end) = pi_rest.find("?>") else {
+            return Err("unterminated processing instruction".into());
+        };
+        validate_xml_decl(&pi_rest[..end])?;
+        rest = &pi_rest[end + 2..];
+    }
     while let Some(i) = rest.find('<') {
         out.push_str(&rest[..i]);
         let after = &rest[i..];
@@ -334,21 +341,107 @@ fn strip_comments_and_prolog(src: &str) -> Result<String, String> {
             return Err("XML DTD or CDATA is not allowed".into());
         }
         if let Some(pi_rest) = after.strip_prefix("<?") {
-            let Some(end) = pi_rest.find("?>") else {
+            if !pi_rest.contains("?>") {
                 return Err("unterminated processing instruction".into());
-            };
-            let pi = &pi_rest[..end];
-            if !pi.starts_with("xml") || !out.trim().is_empty() {
-                return Err("XML processing instruction is not allowed".into());
             }
-            rest = &pi_rest[end + 2..];
-            continue;
+            return Err("XML processing instruction is not allowed".into());
         }
         out.push('<');
         rest = &after[1..];
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// XML 1.0 production `[3]`: `S ::= (#x20 | #x9 | #xD | #xA)+`.
+const fn is_xml_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// Validates the body of an XML 1.0 declaration (`XMLDecl`, production `[23]`):
+/// `xml S 'version' Eq VersionNum (S 'encoding' Eq EncName)? (S 'standalone' Eq ('yes'|'no'))? S?`.
+/// Rejects case variants, non-`XMLDecl` targets (`xml-stylesheet`, `xml-model`), non-XML
+/// whitespace, missing/out-of-order/duplicate/unknown pseudo-attributes, and invalid values.
+fn validate_xml_decl(pi: &str) -> Result<(), String> {
+    let Some(mut rest) = pi.strip_prefix("xml") else {
+        return Err("XML processing instruction is not allowed".into());
+    };
+    if !rest.as_bytes().first().is_some_and(|&b| is_xml_whitespace(b)) {
+        return Err("XML processing instruction is not allowed".into());
+    }
+
+    // 0: expect `version`, 1: expect `encoding` or `standalone`, 2: expect `standalone`, 3: done.
+    let mut stage = 0u8;
+    loop {
+        let ws_len = rest.bytes().take_while(|&b| is_xml_whitespace(b)).count();
+        rest = &rest[ws_len..];
+        if rest.is_empty() {
+            break;
+        }
+        if ws_len == 0 {
+            return Err("malformed XML declaration: missing whitespace between attributes".into());
+        }
+        let name_len = rest.bytes().take_while(|&b| !is_xml_whitespace(b) && b != b'=').count();
+        if name_len == 0 {
+            return Err("malformed XML declaration".into());
+        }
+        let name = &rest[..name_len];
+        rest = &rest[name_len..];
+
+        let pre_eq = rest.bytes().take_while(|&b| is_xml_whitespace(b)).count();
+        rest = &rest[pre_eq..];
+        let Some(after_eq) = rest.strip_prefix('=') else {
+            return Err(format!("malformed XML declaration near {name:?}"));
+        };
+        let post_eq = after_eq.bytes().take_while(|&b| is_xml_whitespace(b)).count();
+        rest = &after_eq[post_eq..];
+
+        let Some(&quote) = rest.as_bytes().first().filter(|&&b| b == b'"' || b == b'\'') else {
+            return Err(format!("XML declaration attribute {name:?} must be quoted"));
+        };
+        let after_quote = &rest[1..];
+        let Some(val_end) = after_quote.bytes().position(|b| b == quote) else {
+            return Err(format!("unterminated XML declaration attribute {name:?}"));
+        };
+        let val = &after_quote[..val_end];
+        rest = &after_quote[val_end + 1..];
+
+        match name {
+            "version" if stage == 0 => {
+                if !matches!(val, "1.0" | "1.1") {
+                    return Err(format!("invalid XML declaration version {val:?}"));
+                }
+                stage = 1;
+            }
+            "encoding" if stage == 1 => {
+                if !is_valid_xml_encoding(val) {
+                    return Err(format!("invalid XML declaration encoding {val:?}"));
+                }
+                stage = 2;
+            }
+            "standalone" if stage == 1 || stage == 2 => {
+                if !matches!(val, "yes" | "no") {
+                    return Err(format!("invalid XML declaration standalone {val:?}"));
+                }
+                stage = 3;
+            }
+            _ => return Err(format!("disallowed XML declaration attribute {name:?}")),
+        }
+    }
+
+    if stage == 0 {
+        return Err("XML declaration missing version attribute".into());
+    }
+    Ok(())
+}
+
+/// XML 1.0 production `[81]`: `EncName ::= [A-Za-z] ([A-Za-z0-9._] | '-')*`.
+fn is_valid_xml_encoding(val: &str) -> bool {
+    let mut bytes = val.bytes();
+    let Some(first) = bytes.next() else { return false };
+    first.is_ascii_alphabetic()
+        && val.len() <= 64
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 enum Token<'a> {
