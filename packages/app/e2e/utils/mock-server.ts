@@ -1644,6 +1644,7 @@ function currentModels(catalog: MockProviderCatalog) {
           providerID: provider.id,
           name: model.name,
           capabilities: model.capabilities ?? { tools: true, input: ["text"], output: ["text"] },
+          experimental: model.experimental,
           variants: Object.entries(model.variants ?? {}).map(([id, settings]) =>
             Predicate.isObject(settings) ? { id, settings } : { id },
           ),
@@ -1781,6 +1782,7 @@ const decodeModel = Schema.decodeUnknownOption(
     limit: lenient(Schema.Struct({ context: lenient(Schema.Number), output: lenient(Schema.Number) })),
     cost: lenient(Schema.Struct({ input: lenient(Schema.Number), output: lenient(Schema.Number) })),
     capabilities: lenient(Model.Capabilities),
+    experimental: lenient(Schema.Struct({ speed: Model.Speed })),
     variants: lenient(Schema.Record(Schema.String, Schema.Unknown)),
     time: lenient(Schema.Struct({ released: Schema.Number })),
   }),
