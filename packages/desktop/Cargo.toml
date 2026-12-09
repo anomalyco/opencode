@@ -136,12 +136,14 @@ accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "7dc
 # merged table cells instead of seeing an unserved interface). Keep the rev equal to the `rune` rev.
 accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "7dcd352858a84d93346fc734a16d71c33c8e5bb2" }
 
-# Keep dependencies lean in dev (opt-level = 1 cuts cold build time, RAM, and target/ size
-# across Windows/macOS/Linux), while keeping full -O3 on the small set of CPU-hot crates
-# that draw glyphs, shade icons, or decode images/streams every frame.
+# Keep dependencies lean in dev with opt-level = 2, not 1: rustc 1.99.1 on aarch64 miscompiles
+# a safe `#[derive(PartialEq)]` comparison at opt-level 1 (rune-media's `video::phases::tests`
+# fail on identical values; 0 and 2 pass; matches upstream anomalyco/rune). Full -O3 stays on
+# the small set of CPU-hot crates that draw glyphs, shade icons, or decode images/streams every
+# frame. Re-evaluate once rust-toolchain.toml moves past 1.99.1.
 [profile.dev.package."*"]
 debug = false
-opt-level = 1
+opt-level = 2
 
 [profile.dev.package.project-icon]
 opt-level = 3
