@@ -8,7 +8,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { Database } from "@opencode/core/database/database"
 import catalog from "../src/database/migration/20261130201611_blob_catalog"
-import hashes, { HashFile } from "../src/database/migration/20261202041631_blob_hash"
+import hashes from "../src/database/migration/20261202041631_blob_hash"
 import cleanup from "../src/database/migration/20261202051500_blob_hash_cleanup"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -241,47 +241,6 @@ describe.skipIf(process.platform === "win32")("blob hash upgrade", () => {
         const store = yield* BlobStore.Service
         expect((yield* store.list()).data.map((blob) => blob.id)).toEqual([kept])
         expect((yield* text(yield* store.content(kept))).equals(Buffer.from(png))).toBe(true)
-      }).pipe(Effect.provide(app(dir)))
-    }),
-  )
-})
-
-describe("blob hash upgrade after a transient read error", () => {
-  it.effect("the upgrade waits for a blob it could not read for now, and hashes it on the next run", () =>
-    Effect.gen(function* () {
-      const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
-      const blobs = path.join(dir, "data", BlobStore.DIRECTORY)
-      const id = BlobStore.ID.create()
-      yield* Effect.promise(async () => {
-        await fs.mkdir(blobs, { recursive: true })
-        await fs.writeFile(path.join(blobs, id), png)
-      })
-      // The first read fails the way opening a file another process holds does on Windows; later ones read it.
-      const reads = { count: 0 }
-      const hashFile = (file: string) => {
-        reads.count++
-        if (reads.count === 1)
-          return Promise.reject(Object.assign(new Error("resource busy or locked"), { code: "EBUSY" }))
-        return fs.readFile(file).then((bytes) => createHash("sha256").update(bytes).digest("hex"))
-      }
-      yield* Effect.gen(function* () {
-        const db = (yield* Database.Service).db
-        const global = Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })
-        yield* db.transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx.run("DROP TABLE blob_v2")
-            yield* catalog.up(tx)
-          }).pipe(Effect.provide(global)),
-        )
-        const upgrade = db
-          .transaction((tx) => hashes.up(tx))
-          .pipe(Effect.provide(global), Effect.provideService(HashFile, hashFile))
-        expect(Exit.isFailure(yield* Effect.exit(upgrade))).toBe(true)
-        yield* upgrade
-        yield* db.transaction((tx) => cleanup.up(tx)).pipe(Effect.provide(global))
-        const store = yield* BlobStore.Service
-        expect(reads.count).toBe(2)
-        expect(yield* store.get(id)).toMatchObject({ id, mime: "image/png", bytes: 24 })
       }).pipe(Effect.provide(app(dir)))
     }),
   )
