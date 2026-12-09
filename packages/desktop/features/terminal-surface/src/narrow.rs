@@ -14,6 +14,9 @@ use crate::{TerminalSurfaceHost, grid, ops, side_ops};
 
 fn pick_tab(host: &mut dyn TerminalSurfaceHost, wk: &str, id: &str, tx: &mut Tx) {
     tx.instant();
+    if let Some(tab) = ops::terminal_tab_mut(host, wk, id) {
+        tab.session.request_reattach();
+    }
     ops::select_terminal_tab(host, wk, id);
     ops::focus_terminal_surface(host);
 }
@@ -58,6 +61,9 @@ pub fn view<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
         (None, Some(id)) => {
             let el = grid::render_terminal_pane(s, p, &wk, Some(id), size, 1.0, !s.is_composer_focused(), true);
             grid::mark_tab_narrow_shown(id);
+            if ws.is_some_and(|w| w.tabs.iter().any(|t| t.id == id && matches!(t.mount, crate::mount::Mount::Unmounted))) {
+                ops::terminal_waker(s)();
+            }
             el
         }
         (None, None) => col()

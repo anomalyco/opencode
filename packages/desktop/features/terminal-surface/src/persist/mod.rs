@@ -17,7 +17,8 @@ use terminal::{SessionPersistHandle, TerminalConfig, TerminalSession};
 pub use self::codec::{StoredPty, StoredWorkspace, number_from_title};
 use self::codec::{row_dir, row_key};
 use crate::{
-    HoverLink, TabBackend, TerminalSurfaceHost, TerminalTab, TerminalWorkspace, calls, mount, ops, workspace_key,
+    HoverLink, TabBackend, TabSession, TerminalSurfaceHost, TerminalTab, TerminalWorkspace, calls, mount, ops,
+    workspace_key,
 };
 
 /// The storage namespace the workspaces live in (Desktop's terminal plugin's), one row each.
@@ -48,7 +49,8 @@ struct PendingTabCapture {
     title: String,
     title_number: usize,
     custom_title: bool,
-    handle: SessionPersistHandle,
+    detached_size: Option<(u16, u16)>,
+    handle: Option<SessionPersistHandle>,
 }
 
 #[derive(Clone)]
@@ -169,11 +171,9 @@ pub(crate) fn cache_estimated_bytes() -> usize {
     cache_bytes.saturating_add(pending_bytes)
 }
 
-fn read_prev_tabs(reader: Option<StorageRowReader>, key: &str) -> HashMap<String, StoredPty> {
-    reader
-        .and_then(|r| r(NAMESPACE, key))
-        .map(|v| StoredWorkspace::from_json(&v).all.into_iter().map(|p| (p.id.clone(), p)).collect())
-        .unwrap_or_default()
+fn read_prev_tabs(reader: Option<StorageRowReader>, key: &str) -> Option<HashMap<String, StoredPty>> {
+    let v = reader?(NAMESPACE, key)?;
+    Some(StoredWorkspace::from_json(&v).all.into_iter().map(|p| (p.id.clone(), p)).collect())
 }
 
 fn patch_tab(mut p: StoredPty, t: &PendingTabCapture) -> StoredPty {
@@ -185,8 +185,9 @@ fn patch_tab(mut p: StoredPty, t: &PendingTabCapture) -> StoredPty {
 /// (for example after `remove_exited_pty` removes a single exited tab from `pane.stored`).
 fn hydrate_unhydrated_buffers(reader: Option<StorageRowReader>, key: &str, sw: &StoredWorkspace) -> StoredWorkspace {
     let mut merged = sw.clone();
-    if merged.all.iter().any(|p| p.buffer.is_none()) {
-        let mut prev = read_prev_tabs(reader, key);
+    if merged.all.iter().any(|p| p.buffer.is_none())
+        && let Some(mut prev) = read_prev_tabs(reader, key)
+    {
         for item in &mut merged.all {
             if item.buffer.is_none()
                 && let Some(old) = prev.remove(&item.id)
@@ -199,54 +200,65 @@ fn hydrate_unhydrated_buffers(reader: Option<StorageRowReader>, key: &str, sw: &
 }
 
 /// Builds a `StoredWorkspace` from live terminal tabs and reports whether any native capture timed out.
-/// When `patch_only` is `true` or `capture()` returns `None` (timeout / `wasm32`), previously stored
-/// tab scrollback and geometry are read lazily via `reader` instead of clobbering them with `None`.
+/// Returns `None` when a workspace with detached tabs cannot read its prior row via `reader`,
+/// signaling the caller to emit `BatchRow::Keep` instead of overwriting on-disk VT buffers.
 fn materialize_workspace(
     reader: Option<StorageRowReader>,
     key: &str,
     ws: &PendingWorkspaceCapture,
     patch_only: bool,
     timeout: Duration,
-) -> (StoredWorkspace, bool) {
-    let mut prev: Option<HashMap<String, StoredPty>> = patch_only.then(|| read_prev_tabs(reader, key));
+) -> Option<(StoredWorkspace, bool)> {
+    let mut prev: Option<Option<HashMap<String, StoredPty>>> = patch_only.then(|| read_prev_tabs(reader, key));
     let mut had_timeout = false;
-    let all: Vec<StoredPty> = ws
-        .tabs
-        .iter()
-        .map(|t| {
-            if patch_only && let Some(p) = prev.as_mut().and_then(|m| m.remove(&t.id)) {
-                return patch_tab(p, t);
-            }
-            let snap = t.handle.capture(timeout);
-            if snap.is_none() {
-                had_timeout |= cfg!(not(target_arch = "wasm32"));
-                if let Some(p) = prev.get_or_insert_with(|| read_prev_tabs(reader, key)).remove(&t.id) {
-                    return patch_tab(p, t);
+    let mut all = Vec::with_capacity(ws.tabs.len());
+    for t in &ws.tabs {
+        if patch_only && let Some(p) = prev.as_mut().and_then(|o| o.as_mut()?.remove(&t.id)) {
+            all.push(patch_tab(p, t));
+            continue;
+        }
+        let snap = match &t.handle {
+            Some(handle) => {
+                let snap = handle.capture(timeout);
+                if snap.is_none() {
+                    had_timeout |= cfg!(not(target_arch = "wasm32"));
                 }
+                snap
             }
-            StoredPty {
-                id: t.id.clone(),
-                title: t.title.clone(),
-                title_number: t.title_number,
-                custom_title: t.custom_title,
-                cols: snap.as_ref().map(|p| p.cols),
-                rows: snap.as_ref().map(|p| p.rows),
-                scroll_y: snap.as_ref().map(|p| p.scroll_y as usize),
-                cursor: snap.as_ref().map(|p| p.cursor),
-                buffer: snap
-                    .as_ref()
-                    .filter(|p| !p.buffer.is_empty())
-                    .map(|p| String::from_utf8_lossy(&p.buffer).into_owned()),
+            None => None,
+        };
+        if snap.is_none() {
+            let loaded = prev.get_or_insert_with(|| read_prev_tabs(reader, key));
+            if let Some(p) = loaded.as_mut().and_then(|m| m.remove(&t.id)) {
+                all.push(patch_tab(p, t));
+                continue;
             }
-        })
-        .collect();
+            if t.handle.is_none() && loaded.is_none() {
+                return None;
+            }
+        }
+        all.push(StoredPty {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            title_number: t.title_number,
+            custom_title: t.custom_title,
+            cols: snap.as_ref().map(|p| p.cols).or_else(|| t.detached_size.map(|s| s.0)),
+            rows: snap.as_ref().map(|p| p.rows).or_else(|| t.detached_size.map(|s| s.1)),
+            scroll_y: snap.as_ref().map(|p| p.scroll_y as usize),
+            cursor: snap.as_ref().map(|p| p.cursor),
+            buffer: snap
+                .as_ref()
+                .filter(|p| !p.buffer.is_empty())
+                .map(|p| String::from_utf8_lossy(&p.buffer).into_owned()),
+        });
+    }
     let active = ws
         .active
         .as_ref()
         .filter(|id| all.iter().any(|p| &p.id == *id))
         .cloned()
         .or_else(|| all.first().map(|p| p.id.clone()));
-    (StoredWorkspace { active, all }, had_timeout)
+    Some((StoredWorkspace { active, all }, had_timeout))
 }
 
 /// One server's workspaces as a save found them: the ones not opened this run as they were
@@ -308,17 +320,24 @@ impl Snapshot {
                 let key = row_key(&self.server, &pending.directory);
                 if deleted.contains(&key) { continue; }
                 let meta = WorkspaceMeta::from_pending(pending);
-                if !full_capture && let Some(c) = prev.and_then(|s| s.rows.get(&key)) {
-                    if c.meta == meta && (!c.incomplete || self.urgency == SaveUrgency::Title) {
+                let all_detached = pending.tabs.iter().all(|t| t.handle.is_none());
+                if let Some(c) = prev.and_then(|s| s.rows.get(&key)) {
+                    if c.meta == meta
+                        && (all_detached || (!full_capture && (!c.incomplete || self.urgency == SaveUrgency::Title)))
+                    {
                         reused.push(key);
                         continue;
                     }
-                    if self.urgency == SaveUrgency::Title || (!c.incomplete && c.meta.is_title_only_diff(&meta)) {
+                    if all_detached
+                        || (!full_capture
+                            && (self.urgency == SaveUrgency::Title
+                                || (!c.incomplete && c.meta.is_title_only_diff(&meta))))
+                    {
                         plan.push((key, true, c.incomplete, pending));
                         continue;
                     }
                 }
-                plan.push((key, false, false, pending));
+                plan.push((key, all_detached, false, pending));
             }
         });
 
@@ -331,8 +350,12 @@ impl Snapshot {
                 (k, Some((CachedRow { meta, digest, incomplete: false }, json)))
             })
             .collect();
+        let mut preserved = Vec::new();
         for (key, patch_only, was_incomplete, pending) in plan {
-            let (sw, had_timeout) = materialize_workspace(self.reader, &key, pending, patch_only, timeout);
+            let Some((sw, had_timeout)) = materialize_workspace(self.reader, &key, pending, patch_only, timeout) else {
+                preserved.push(key);
+                continue;
+            };
             let incomplete = had_timeout || (patch_only && was_incomplete);
             let row = (!sw.all.is_empty()).then(|| {
                 let json = sw.to_json().to_string();
@@ -344,13 +367,17 @@ impl Snapshot {
 
         let rows_to_write = with_cache(|map| {
             let entry = map.entry(self.server.clone()).or_default();
-            let reused_kept: Vec<String> = reused.into_iter().filter(|k| entry.rows.contains_key(k)).collect();
+            let mut reused_kept: Vec<String> = reused.into_iter().filter(|k| entry.rows.contains_key(k)).collect();
+            for k in preserved {
+                if !reused_kept.contains(&k) {
+                    reused_kept.push(k);
+                }
+            }
             let mut kept: HashSet<String> = reused_kept.iter().cloned().collect();
             kept.extend(updated.iter().filter_map(|(k, v)| v.as_ref().map(|_| k.clone())));
             let changed = !entry.synced
                 || entry.had_skipped_rows
                 || entry.last_writer.is_some_and(|w| !std::ptr::fn_addr_eq(w, self.writer))
-                || entry.rows.len() != kept.len()
                 || entry.rows.keys().any(|k| !kept.contains(k))
                 || updated.iter().any(|(k, opt)| match (opt, entry.rows.get(k)) {
                     (Some((r, _)), Some(p)) => r.digest != p.digest,
@@ -576,6 +603,30 @@ fn take_stored_terminals(host: &mut dyn TerminalSurfaceHost) {
     });
 }
 
+/// Returns `true` when `ws_key` has unsaved metadata relative to `CACHE` on a persisting host.
+pub(crate) fn workspace_needs_save(host: &dyn TerminalSurfaceHost, ws_key: &str) -> bool {
+    if !host.persists() || host.terminal_storage_writer().is_none() {
+        return false;
+    }
+    let Some(server) = host.live_server() else { return false };
+    let Some((srv, dir)) = ws_key.split_once('\0') else { return false };
+    if srv != server.base {
+        return false;
+    }
+    let Some(ws) = host.terminal().workspaces.get(ws_key) else { return false };
+    if ws.tabs.is_empty() {
+        return false;
+    }
+    let key = row_key(srv, dir);
+    let meta = WorkspaceMeta::from_iter(
+        ws.active.as_deref(),
+        ws.tabs.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.title_number, t.custom_title)),
+    );
+    let Ok(guard) = CACHE.try_lock() else { return true };
+    let cached = guard.as_ref().and_then(|m| m.get(srv)).and_then(|sc| sc.rows.get(&key));
+    !cached.is_some_and(|row| row.meta == meta && !row.incomplete)
+}
+
 /// Hands what the window's terminals hold for its server to the saver thread, which captures
 /// the open ones (their 2,000-row buffers) and writes their rows a second later.
 pub fn queue_terminal_save(host: &mut dyn TerminalSurfaceHost) {
@@ -629,6 +680,7 @@ fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrg
                     title: t.title.clone(),
                     title_number: t.title_number,
                     custom_title: t.custom_title,
+                    detached_size: t.session.detached_grid_size(),
                     handle: t.session.persist_handle(),
                 })
                 .collect(),
@@ -695,7 +747,7 @@ pub fn ensure_terminal_workspace_hydrated(host: &mut dyn TerminalSurfaceHost, ws
                 title: item.title,
                 title_number: item.title_number,
                 custom_title: item.custom_title,
-                session,
+                session: TabSession::attached(session),
                 backend: TabBackend::Stream(handle),
                 scroll_px_accum: 0.0,
                 drag: mount::TextDrag::Idle,

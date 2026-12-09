@@ -26,12 +26,16 @@ pub enum MountEvent {
     Sync { shown: bool, connection: u32 },
     /// The attachment's socket ended (`surface.failed`).
     Failed { shown: bool, connection: u32 },
+    /// Cold background server-backed PTY exceeded LRU and idle thresholds; release local session.
+    IdleDetach,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MountEffect {
     /// Attach again: a new snapshot and socket.
     Mount,
+    /// Release the local attachment and worker thread while keeping tab metadata.
+    Detach,
 }
 
 impl Mount {
@@ -41,8 +45,9 @@ impl Mount {
                 (Mount::Live { connection }, Effects::one(MountEffect::Mount))
             }
             (Mount::Live { connection }, MountEvent::Failed { shown: true, .. }) => (Mount::Failed { connection }, Effects::none()),
-            (Mount::Live { .. }, MountEvent::Failed { shown: false, .. }) => (Mount::Unmounted, Effects::none()),
-            (Mount::Failed { .. }, MountEvent::Sync { shown: false, .. }) => (Mount::Unmounted, Effects::none()),
+            (Mount::Live { .. }, MountEvent::Failed { shown: false, .. }) => (Mount::Unmounted, Effects::one(MountEffect::Detach)),
+            (Mount::Live { .. }, MountEvent::IdleDetach) => (Mount::Unmounted, Effects::one(MountEffect::Detach)),
+            (Mount::Failed { .. }, MountEvent::Sync { shown: false, .. }) => (Mount::Unmounted, Effects::one(MountEffect::Detach)),
             (Mount::Failed { connection: was }, MountEvent::Sync { shown: true, connection }) if connection > was => {
                 (Mount::Live { connection }, Effects::one(MountEffect::Mount))
             }

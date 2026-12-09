@@ -3,10 +3,10 @@
 use opencode_ui::keymap::{Bind, logo_held, takes_from_pane};
 use rune::{Ime, Key, KeyEvent, Tx};
 use terminal::{
-    GhosttyKey, KeyAction, KeyInput, ScrollOp, SelectionOp, StreamHandle, TerminalSession,
+    GhosttyKey, KeyAction, KeyInput, ScrollOp, SelectionOp, StreamHandle,
 };
 
-use crate::{TerminalSurfaceHost, TerminalTab, dir_name};
+use crate::{TabSession, TerminalSurfaceHost, TerminalTab, dir_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyOutcome {
@@ -20,7 +20,7 @@ pub enum KeyOutcome {
 }
 
 pub fn dispatch_key(
-    session: &TerminalSession,
+    session: &TabSession,
     fixture: Option<(&StreamHandle, &str)>,
     ev: &KeyEvent,
     viewport_rows: u16,
@@ -211,7 +211,7 @@ pub fn dispatch_key(
 
 /// Copies the selection as text, with an HTML version beside it (colours and styles inline) for
 /// documents and mail.
-pub fn copy_selection(session: &TerminalSession, tx: &mut Tx) {
+pub fn copy_selection(session: &TabSession, tx: &mut Tx) {
     let Some(text) = session.selected_text() else { return };
     match session.selected_html() {
         Some(html) => tx.copy_rich(rune::ClipboardContent::new(text).with_html(html)),

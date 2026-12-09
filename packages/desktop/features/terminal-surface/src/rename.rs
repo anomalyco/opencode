@@ -85,6 +85,10 @@ impl Renames {
         }
     }
 
+    pub(crate) fn is_renaming_tab(&self, ws: &str, id: &str) -> bool {
+        self.field().is_some_and(|f| f.ws == ws && f.id == id) || self.saving.contains_key(id)
+    }
+
     pub(crate) fn on_typed_field_mut(&mut self) -> Option<&mut TextEdit> {
         let _ = self.step(Event::Typed);
         self.field_mut().map(|f| &mut f.field)

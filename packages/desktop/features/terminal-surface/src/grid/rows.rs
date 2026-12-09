@@ -93,6 +93,41 @@ pub(crate) fn mark_tab_narrow_shown(tab_id: &str) {
     });
 }
 
+fn vis_is_active(vis: TabVis, now: Instant) -> bool {
+    match vis {
+        TabVis::Shown { narrow: false, .. } => true,
+        TabVis::Shown { at, narrow: true } => now < at + crate::memory::HIDDEN_GRID_TRIM_DELAY,
+        TabVis::Hidden { .. } => false,
+    }
+}
+
+/// Whether `tab_id` was recently drawn in narrow mobile mode (within `HIDDEN_GRID_TRIM_DELAY`).
+pub(crate) fn is_tab_narrow_shown(tab_id: &str) -> bool {
+    let now = Instant::now();
+    GRID_ROWS.with_borrow(|cache| {
+        cache.get(tab_id).is_some_and(|e| {
+            matches!(e.vis, TabVis::Shown { at, narrow: true } if now < at + crate::memory::HIDDEN_GRID_TRIM_DELAY)
+        })
+    })
+}
+
+/// Whether `tab_id` is currently marked shown in `GRID_ROWS` (any window or recent narrow view).
+pub(crate) fn is_tab_active_in_grid(tab_id: &str) -> bool {
+    let now = Instant::now();
+    GRID_ROWS.with_borrow(|cache| cache.get(tab_id).is_some_and(|e| vis_is_active(e.vis, now)))
+}
+
+/// Drops cached `GRID_ROWS` for `tab_id` unless another window or narrow view currently shows it.
+pub(crate) fn evict_tab_rows_if_hidden(tab_id: &str) {
+    let now = Instant::now();
+    GRID_ROWS.with_borrow_mut(|cache| {
+        if cache.get(tab_id).is_some_and(|e| !vis_is_active(e.vis, now)) {
+            cache.remove(tab_id);
+            shrink_outer(cache);
+        }
+    });
+}
+
 /// Whether `GRID_ROWS` currently retains any cached tab rows.
 pub(crate) fn has_cached_rows() -> bool {
     GRID_ROWS.with_borrow(|cache| !cache.is_empty())

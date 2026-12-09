@@ -8,6 +8,7 @@ pub mod calls;
 pub mod draw;
 pub mod find;
 pub mod grid;
+pub mod idle_detach;
 pub mod input;
 pub mod integration;
 pub mod links;
@@ -38,9 +39,10 @@ use rune::{Drag, KeyEvent, PointerPress, TextEdit, TextStyle, Tx};
 use rune_knobs::{Group, Knob, Knobs};
 use serde_json::Value;
 use opencode_ui::palette::Pal;
-use terminal::{StreamHandle, TerminalSession, TerminalTheme};
+use terminal::{StreamHandle, TerminalTheme};
 
 pub use grid::set_custom_font;
+pub use idle_detach::{DetachedSession, IDLE_DETACH_SECS, MAX_MOUNTED_BG_WORKSPACES, TabSession};
 pub use ops::{
     active_terminal_workspace_key, adopt_terminal, apply_reply, close_terminal_tab,
     ensure_workspace_ready, execute_job, focus_terminal_surface, insert_stream_terminal,
@@ -381,7 +383,7 @@ pub struct TerminalTab {
     pub title: String,
     pub title_number: usize,
     pub custom_title: bool,
-    pub session: TerminalSession,
+    pub session: TabSession,
     pub backend: TabBackend,
     pub scroll_px_accum: f32,
     pub drag: mount::TextDrag,
@@ -416,6 +418,9 @@ impl TerminalTab {
 
     /// Asks the session for the pane's grid when it changed (the worker debounces it).
     pub fn ensure_fit(&self, cols: u16, rows: u16, cw_px: u32, ch_px: u32) {
+        if !self.session.is_attached() {
+            return;
+        }
         let next = mount::Fit::Fitted { cols, rows, cell_px: (cw_px, ch_px) };
         if self.fit.get() != next {
             self.fit.set(next);
@@ -435,6 +440,8 @@ pub struct TerminalWorkspace {
     pub failure: Option<String>,
     /// The server call these terminals wait for (`calls`).
     pub call: calls::Call,
+    /// Explicit active/hidden residency on `host.clock()` for background idle-detachment.
+    pub(crate) activity: idle_detach::WorkspaceActivity,
 }
 
 impl TerminalWorkspace {
@@ -490,6 +497,8 @@ pub struct TerminalPane {
     pub server_shells: RefCell<HashMap<String, Option<String>>>,
     /// Explicit idle-trim state for hidden `GRID_ROWS` caches.
     pub(crate) grid_trim: memory::GridTrim,
+    /// Explicit idle-detach scheduler for cold background `PersistentPty` workspaces.
+    pub(crate) idle_detach: idle_detach::IdleDetach,
 }
 
 impl TerminalPane {

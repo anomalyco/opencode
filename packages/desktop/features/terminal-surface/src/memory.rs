@@ -221,6 +221,7 @@ impl TerminalPane {
         }
 
         total
+            .saturating_add(self.idle_detach.estimated_bytes())
             .saturating_add(persist::cache_estimated_bytes())
             .saturating_add(grid::grid_rows_estimated_bytes())
     }
