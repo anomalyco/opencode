@@ -84,6 +84,8 @@ export type NavigationGroupActions = {
   onUngroup?: (id: string) => void
   onEditProject?: (server: ServerConnection.Key, projectID: string) => void
   onCloseProject?: (server: ServerConnection.Key, projectID: string) => void
+  /** Marks every session a section holds read or unread, from its header's menu. */
+  onMarkSectionRead?: (keys: NavigationKey[], read: boolean) => void
 }
 
 const NEEDS_YOU = new Set(["approval", "question", "unread", "failed"])
@@ -409,7 +411,11 @@ function SectionView(props: {
       : undefined
   }
 
+  const marks = () =>
+    !!actions().onMarkSectionRead && (props.section.unread.length > 0 || props.section.read.length > 0)
+
   const hasMenu = () =>
+    marks() ||
     (!!group() && !!(actions().onRenameGroup || actions().onRecolorGroup || actions().onUngroup)) ||
     (!!project() && !!(actions().onEditProject || actions().onCloseProject))
 
@@ -424,6 +430,28 @@ function SectionView(props: {
         {(item) => <GroupMenuItems group={item()} actions={actions()} onRename={() => setRenaming(true)} />}
       </Show>
       <Show when={project()}>{(item) => <ProjectMenuItems {...item()} actions={actions()} />}</Show>
+      <Show when={marks() && actions().onMarkSectionRead}>
+        {(mark) => (
+          <>
+            <Show when={group() || project()}>
+              <Menu.Separator />
+            </Show>
+            <Show when={props.section.unread.length > 0}>
+              <Menu.Item data-action="navigation-section-mark-read" onSelect={() => mark()(props.section.unread, true)}>
+                {language.t("navigation.section.markAllRead")}
+              </Menu.Item>
+            </Show>
+            <Show when={props.section.read.length > 0}>
+              <Menu.Item
+                data-action="navigation-section-mark-unread"
+                onSelect={() => mark()(props.section.read, false)}
+              >
+                {language.t("navigation.section.markAllUnread")}
+              </Menu.Item>
+            </Show>
+          </>
+        )}
+      </Show>
     </>
   )
 
@@ -495,7 +523,6 @@ function SectionView(props: {
               collapsed={props.section.collapsed}
               mark={props.section.collapsed ? props.section.hiddenMark : undefined}
               tray={props.section.heading?.type === "running"}
-              count={props.section.hiddenRunning > 0 ? props.section.hiddenRunning : undefined}
               menu={hasMenu() ? groupMenu : undefined}
               renaming={renaming()}
               onToggle={props.onToggle}
@@ -586,12 +613,10 @@ function SectionHeader(props: {
   collapsed: boolean
   mark: "attention" | "unread" | "working" | undefined
   /**
-   * The Running tray at the bottom: a chevron at the end that points up while collapsed, and, while collapsed, the
-   * count of running sessions and the activity ring beside its label.
+   * The Running tray at the bottom: a chevron at the end, in the column of the other headers' marks, that points up
+   * while collapsed; while collapsed the activity ring sits beside its label.
    */
   tray?: boolean
-  /** How many sessions a collapsed Running tray holds. */
-  count?: number
   /** The header's menu items, for its options button and its context menu. */
   menu?: () => JSX.Element
   /** Keeps focus off the header while its rename field takes over. */
@@ -632,7 +657,7 @@ function SectionHeader(props: {
           id={props.id}
           aria-expanded={!props.collapsed}
           class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 text-start text-[13px] leading-4 font-medium text-v2-text-text-faint hover:text-v2-text-text-base focus-visible:-outline-offset-2"
-          classList={{ "pe-8": !props.tray, "pe-1.5": !!props.tray }}
+          classList={{ "pe-8": !props.tray, "pe-2": !!props.tray }}
           onClick={() => props.onToggle()}
         >
           {leading()}
@@ -649,11 +674,8 @@ function SectionHeader(props: {
               />
             }
           >
-            <Show when={props.count}>
-              {(count) => <span class="shrink-0 font-normal text-v2-text-text-faint tabular-nums">{count()}</span>}
-            </Show>
             <Show when={props.mark === "working"}>
-              <ActivityRing class="shrink-0 text-v2-icon-icon-muted" />
+              <ActivityRing class="ms-1 shrink-0 text-v2-icon-icon-muted" />
             </Show>
             <span class="min-w-0 flex-1" />
             <Icon

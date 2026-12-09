@@ -64,7 +64,8 @@ const SECTION: Section = {
   rows: [],
   more: 0,
   hiddenMark: undefined,
-  hiddenRunning: 0,
+  unread: [],
+  read: [],
 }
 
 const noop = () => {}

@@ -472,7 +472,8 @@ function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Sec
     rows,
     more: collapsed ? 0 : hidden.length,
     hiddenMark: collapsed ? hiddenMark(hidden) : undefined,
-    hiddenRunning: collapsed ? hidden.filter((row) => row.kind === "session" && row.status === "working").length : 0,
+    unread: sessionKeys(item, (status) => status === "unread" || status === "failed"),
+    read: sessionKeys(item, (status) => status === "idle"),
   }
 }
 
@@ -523,6 +524,12 @@ function sectionSince(item: Spec, input: ViewInput, settings: NavigationSettings
   const days = [base, ...reveals][Math.min(input.view.expanded[item.id] ?? 0, reveals.length)]
 
   return days === Infinity ? undefined : input.now - days * DAY
+}
+
+function sessionKeys(item: Spec, matches: (status: Status) => boolean) {
+  return item.entries.flatMap((entry) =>
+    entry.row.kind === "session" && matches(entry.row.status) ? [entry.row.key] : [],
+  )
 }
 
 function forced(row: Row) {

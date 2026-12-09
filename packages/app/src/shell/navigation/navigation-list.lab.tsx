@@ -266,7 +266,8 @@ function listView(preset: Preset, state: LabState): ListView {
       collapsed,
       rows: shown,
       more: collapsed ? 0 : rows.length - shown.length,
-      hiddenRunning: collapsed ? hidden.filter((item) => item.status === "working").length : 0,
+      unread: [],
+      read: [],
       hiddenMark: hidden.some((item) => item.status === "approval" || item.status === "question")
         ? "attention"
         : hidden.some((item) => item.status === "unread")

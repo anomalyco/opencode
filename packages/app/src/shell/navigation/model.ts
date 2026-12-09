@@ -315,8 +315,9 @@ export type Section = {
   more: number
   /** What a collapsed section hides: a request outranks unread. */
   hiddenMark: "attention" | "unread" | "working" | undefined
-  /** Running sessions a collapsed section hides; the Running tray's header counts them. */
-  hiddenRunning: number
+  /** Every session the section holds, shown or not, by read state: its header menu marks them all read or unread. */
+  unread: NavigationKey[]
+  read: NavigationKey[]
 }
 
 export type ListView = {

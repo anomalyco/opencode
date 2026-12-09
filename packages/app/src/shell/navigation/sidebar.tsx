@@ -212,6 +212,22 @@ export function NavigationSessions(props: {
     )
   }
 
+  const markSectionRead = (keys: NavigationKey[], read: boolean) => {
+    const entries = keys.flatMap((key) => entryOf(key) ?? [])
+
+    entries.forEach((entry) => {
+      if (read) return source.inbox.markViewed(entry)
+
+      entry.ctx.notification.session.markUnread(entry.session.id)
+    })
+    props.navigation.announce(
+      language.plural(
+        read ? "navigation.announce.markedAllRead" : "navigation.announce.markedAllUnread",
+        entries.length,
+      ),
+    )
+  }
+
   const newGroup = (key: NavigationKey) => {
     const existing = props.groups.groups()
 
@@ -248,6 +264,7 @@ export function NavigationSessions(props: {
         setState("expanded", id, (state.expanded[id] ?? 0) + 1)
       }}
       onNewSession={props.onNewSession}
+      onMarkSectionRead={markSectionRead}
       onPin={pin}
       rowActions={(row) => (
         <NavigationRowActionButtons

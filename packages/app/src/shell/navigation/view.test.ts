@@ -366,6 +366,21 @@ describe("navigationView", () => {
     expect(keys(section(result.sections, "main"))?.slice(-2)).toEqual([key("app-19"), key("deep")])
   })
 
+  test("a section lists every session it holds by read state, shown or not, for its header's Mark all", () => {
+    const sessions = [
+      session("new", { status: "unread", activity: NOW - hour }),
+      session("seen", { activity: NOW - hour }),
+      session("failed", { status: "failed", activity: NOW - 2 * day }),
+      session("asks", { status: "question", requestSince: NOW - minute }),
+      session("runs", { status: "working" }),
+    ]
+
+    const main = section(view({ sessions }, { groupBy: "none", show: "day" }).sections, "main")
+
+    expect(main?.unread.toSorted()).toEqual([key("failed"), key("new")].toSorted())
+    expect(main?.read).toEqual([key("seen")])
+  })
+
   test("familyRequests only gives roots their family's requests with Subagents off", () => {
     const sessions = [
       session("root"),
