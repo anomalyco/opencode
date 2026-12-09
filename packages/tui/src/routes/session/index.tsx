@@ -1086,6 +1086,11 @@ export function Session(props: {
     }, 50)
   }
 
+  // Keep one line of the previous page in view, as pagers do.
+  function pageDelta() {
+    return Math.max(1, scroll.height - 1)
+  }
+
   function moveTranscript(delta: number) {
     clearMessageNavigation()
     if (delta < 0 && revealOlderRows(delta)) {
@@ -1107,14 +1112,14 @@ export function Session(props: {
       title: "Page up",
       group: "Session",
       palette: undefined,
-      run: () => moveTranscript(-scroll.height),
+      run: () => moveTranscript(-pageDelta()),
     },
     {
       id: "session.page.down",
       title: "Page down",
       group: "Session",
       palette: undefined,
-      run: () => moveTranscript(scroll.height),
+      run: () => moveTranscript(pageDelta()),
     },
     {
       id: "session.line.up",
