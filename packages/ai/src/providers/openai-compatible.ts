@@ -36,4 +36,6 @@ export type Settings = Provider.SettingsOf<typeof openaiCompatible>
 
 export const model = Provider.entrypoint(openaiCompatible)
 
+export const namesProvider = true
+
 export * as OpenAICompatible from "./openai-compatible.js"

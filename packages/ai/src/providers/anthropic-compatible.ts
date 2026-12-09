@@ -27,4 +27,6 @@ export type Settings = Provider.SettingsOf<typeof anthropicCompatible>
 
 export const model = Provider.entrypoint(anthropicCompatible)
 
+export const namesProvider = true
+
 export * as AnthropicCompatible from "./anthropic-compatible.js"

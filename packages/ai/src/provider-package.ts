@@ -22,6 +22,8 @@ export interface Definition<
   Compact extends CompactionCapability | undefined = CompactionCapability | undefined,
 > {
   readonly model: (modelID: string, settings: ProviderSettings & Settings) => LanguageModel<Options, Compact>
+  /** Set by a package whose `provider` setting names the provider its models report, as a compatible host's does. */
+  readonly namesProvider?: true
 }
 
 /** A provider's `model` export. */

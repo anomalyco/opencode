@@ -551,6 +551,8 @@ describe("ModelResolver", () => {
         JSON.stringify((yield* compileRequest(ai.request({ model: native, prompt: "Hello" }))).body),
       ).not.toContain('"provider"')
       expect(String(compatible.provider)).toBe("deepseek")
+      // The compatible package was told its provider, so its provider options are keyed by it.
+      expect(compatible.api.metadataKey).toBe("deepseek")
     }),
   )
 

@@ -216,6 +216,7 @@ export const builtinPackages: ReadonlySet<string> = new Set(builtins.keys())
 /** What a provider package path exports: `model(modelID, settings)`. */
 export interface Package {
   readonly model: (modelID: string, settings: Readonly<Record<string, unknown>>) => LanguageModel
+  readonly namesProvider?: true
 }
 
 export const loadPackage = Effect.fn("Provider.loadPackage")(function* (input: string, npm?: Npm.Interface) {

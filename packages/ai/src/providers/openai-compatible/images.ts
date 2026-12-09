@@ -11,3 +11,5 @@ export const model = (modelID: string, settings: Settings & ProviderPackage.Sett
   openaiCompatible(/gpt-image|chatgpt-image/.test(modelID) ? settings : { ...defaults, ...settings }).image(modelID, {
     api: "openai-images",
   })
+
+export { namesProvider } from "../openai-compatible.js"

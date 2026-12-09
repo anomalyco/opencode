@@ -25,4 +25,6 @@ export type Settings = Provider.SettingsOf<typeof openaiCompatibleResponses>
 
 export const model = Provider.entrypoint(openaiCompatibleResponses)
 
+export const namesProvider = true
+
 export * as OpenAICompatibleResponses from "./openai-compatible-responses.js"
