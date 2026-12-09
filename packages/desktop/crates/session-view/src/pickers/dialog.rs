@@ -59,6 +59,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         // closes it and the composer takes the keys back. The modal is the scrim rather than the
         // dialog, as Desktop's overlay holds both, so the pointer over the scrim still reaches the
         // flyout's watch (`hover::watch`) and the flyout drawn after it.
+        .escape_band(rune::EscapeBand::MODAL)
         .modal_tx(true, |s: &mut S, tx: &mut Tx| {
             tx.instant();
             if s.pickers().header_menu.is_open() {
@@ -71,7 +72,6 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         .child(col().key("picker-model-box").w_full().max_w(SIZE.width(f32::INFINITY)).h(SIZE.height(f32::INFINITY)).shrink().min_h(0.0).child(dialog(s, p)));
     let mut out = vec![hover::watch::<S>(scrim)];
     out.extend(flyout::view(s, p));
-    out.extend(workspace::header_menu_layer(s, p));
     out
 }
 

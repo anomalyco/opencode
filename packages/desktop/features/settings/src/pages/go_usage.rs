@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::go_meter::{self, GoUsage};
 use opencode_ui::palette::Pal;
-use rune::{Align, Cx, El, Key, KeyEvent, Side, Tx, el};
+use rune::{Align, El, EscapeBand, Key, KeyEvent, Side, Tx, el};
 
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
@@ -91,53 +91,54 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Inline Go meter trigger rendered on the connected `opencode-go` row once an allowance is known.
+/// While `State::open` is true, its dismiss scrim and anchored popover portal inline into
+/// `opencode_ui::portal::POPOVERS` so they escape Settings' scrollport without separate overlay
+/// layer rendering.
 pub fn trigger<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
     let key = &s.settings_pages().server.key;
     let go = s.settings_pages().go_usage.by_server.get(key)?;
     let open = s.settings_pages().go_usage.open;
-    Some(go_meter::trigger::<H>(p, TRIGGER_KEY, go, s.now_minute_ms(), open, |s: &mut H, tx: &mut Tx| {
+    let now_ms = s.now_minute_ms();
+    let mut btn = go_meter::trigger::<H>(p, TRIGGER_KEY, go, now_ms, open, |s: &mut H, tx: &mut Tx| {
         toggle(s, tx);
-    }))
-}
-
-/// Anchored Go usage popover overlay mounted at `CHROME_POPUP` while `State::open` is true.
-pub fn overlay<H: SettingsHost + 'static>(s: &H, p: &Pal, _cx: &Cx<H>) -> Vec<El> {
-    if !s.settings_open() || !s.settings_pages().go_usage.open {
-        return Vec::new();
-    }
-    let key = &s.settings_pages().server.key;
-    let Some(go) = s.settings_pages().go_usage.by_server.get(key) else {
-        return Vec::new();
-    };
-    let active = s.settings_pages().go_usage.view_all_active;
-    let surface = go_meter::popover::<H>(
-        p,
-        "settings-go-usage-popover",
-        go,
-        s.now_minute_ms(),
-        active,
-        |s: &mut H| {
-            s.settings_pages_mut().go_usage.view_all_active = true;
-        },
-        |s: &mut H, tx: &mut Tx| {
-            open_all(s, tx);
-        },
-    )
-    .on_press(|_: &mut H| {});
-
-    let scrim = el()
-        .key("settings-go-usage-scrim")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .focusable(false)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| {
+    });
+    if open {
+        let active = s.settings_pages().go_usage.view_all_active;
+        let surface = go_meter::popover::<H>(
+            p,
+            "settings-go-usage-popover",
+            go,
+            now_ms,
+            active,
+            |s: &mut H| {
+                s.settings_pages_mut().go_usage.view_all_active = true;
+            },
+            |s: &mut H, tx: &mut Tx| {
+                open_all(s, tx);
+            },
+        )
+        .on_press(|_: &mut H| {})
+        .escape_band(EscapeBand::POPOVER)
+        .on_escape(|s: &mut H, tx: &mut Tx| {
             tx.instant();
             close(s);
+            tx.focus(TRIGGER_KEY, true);
         });
-
-    let placed = surface
-        .anchored_fit(TRIGGER_KEY.to_owned(), Side::Bottom, Align::End, 6.0)
-        .anchored_round();
-    vec![scrim, placed]
+        let scrim = el()
+            .key("settings-go-usage-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .focusable(false)
+            .a11y_hidden()
+            .on_press_tx(|s: &mut H, tx: &mut Tx| {
+                tx.instant();
+                close(s);
+            });
+        let placed = surface
+            .anchored_fit(TRIGGER_KEY, Side::Bottom, Align::End, 6.0)
+            .anchored_round();
+        btn = btn
+            .portal(opencode_ui::portal::POPOVERS, scrim)
+            .portal(opencode_ui::portal::POPOVERS, placed);
+    }
+    Some(btn)
 }

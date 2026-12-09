@@ -90,3 +90,10 @@ pub(crate) mod escape_band {
     /// Every desktop page-Escape band in exact dismissal order.
     pub const ALL: &[EscapeBand] = &[CHROME, SESSION_ACTION, PAGE_POPOVER, FALLBACK];
 }
+
+/// Canonical same-window `rune::OverlayTarget` host layers mounted after
+/// `OverlayDispatcher::render_all` (currently `POPOVERS`, with `MODALS` and `TOOLTIPS`
+/// constants reserved for future inline migrations), pairing default `rune::EscapeBand` ranks
+/// with inline `El::portal` placement while `OverlayDispatcher` retains authority over
+/// registered overlay layers, key bands, and page-Escape bands.
+pub(crate) use opencode_ui::portal as target;

@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use opencode_ui::focus::FocusExt as _;
-use rune::{Align, El, Key, KeyEvent, Side, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, El, EscapeBand, Key, KeyEvent, Side, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::go_meter::{self, GoUsage};
@@ -201,6 +201,25 @@ pub(super) fn lead_header<S: PickerHost>(
                     tx.live_only();
                 });
             }
+            if let HeaderMenu::Accounts { active: lit } = s.pickers().header_menu {
+                let scrim = opencode_ui::popover::scrim::<S>(s.knobs(), "model-account-scrim", |s: &mut S, tx: &mut Tx| {
+                    dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
+                })
+                .a11y_hidden();
+                let surface = account_menu_surface::<S>(p, info, lit)
+                    .escape_band(EscapeBand::POPOVER)
+                    .on_escape(|s: &mut S, tx: &mut Tx| {
+                        tx.instant();
+                        dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
+                        if tx.focused() != Some("picker-search") {
+                            tx.return_focus("model-dialog-account", tx.focus_visible());
+                        }
+                    });
+                let placed = pop::place(s.knobs(), surface, "model-dialog-account", Side::Bottom, Align::Start, 6.0);
+                btn = btn
+                    .portal(crate::portal::POPOVERS, scrim)
+                    .portal(crate::portal::POPOVERS, placed);
+            }
             btn
         }
         None => row()
@@ -218,9 +237,27 @@ pub(super) fn lead_header<S: PickerHost>(
     };
     let now_ms = s.picker_now_ms();
     let go_el = info.go_usage.as_ref().map(|go| {
-        row().key("go-meter-wrap").pl(8.0).shrink().min_w(0.0).child(
-            go_meter::trigger::<S>(p, go, now_ms, go_open, first_row_key),
-        )
+        let mut trigger = go_meter::trigger::<S>(p, go, now_ms, go_open, first_row_key);
+        if let HeaderMenu::GoUsage { active: lit } = s.pickers().header_menu {
+            let scrim = opencode_ui::popover::scrim::<S>(s.knobs(), "go-meter-scrim", |s: &mut S, tx: &mut Tx| {
+                dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
+            })
+            .a11y_hidden();
+            let surface = go_meter::popover::<S>(p, go, now_ms, lit == Some(0))
+                .escape_band(EscapeBand::POPOVER)
+                .on_escape(|s: &mut S, tx: &mut Tx| {
+                    tx.instant();
+                    dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
+                    if tx.focused() != Some("picker-search") {
+                        tx.return_focus("go-meter-trigger", tx.focus_visible());
+                    }
+                });
+            let placed = pop::place(s.knobs(), surface, "go-meter-trigger", Side::Bottom, Align::End, 6.0);
+            trigger = trigger
+                .portal(crate::portal::POPOVERS, scrim)
+                .portal(crate::portal::POPOVERS, placed);
+        }
+        row().key("go-meter-wrap").pl(8.0).shrink().min_w(0.0).child(trigger)
     });
     let top_line = row()
         .key("model-dialog-header-line")
@@ -248,35 +285,6 @@ pub(super) fn lead_header<S: PickerHost>(
 
 fn plan_badge(p: &Pal) -> El {
     row().key("plan-go-wrap").px(2.0).child(pop::badge(p, opencode_i18n::t!("dialog.model.plan.go")))
-}
-
-/// Popover layer for the active header menu (Account switcher or Go usage meter), rendered above
-/// the model picker dialog so outside clicks and Escape close only this menu (`data-owns-escape`).
-pub(super) fn header_menu_layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
-    let Some(info) = s.picker_workspace_header() else { return Vec::new() };
-    match s.pickers().header_menu {
-        HeaderMenu::Closed => Vec::new(),
-        HeaderMenu::Accounts { active } => {
-            if info.accounts.is_empty() {
-                return Vec::new();
-            }
-            let scrim = opencode_ui::popover::scrim::<S>(s.knobs(), "model-account-scrim", |s: &mut S, tx: &mut Tx| {
-                dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
-            });
-            let surface = account_menu_surface::<S>(p, &info, active);
-            let placed = pop::place(s.knobs(), surface, "model-dialog-account", Side::Bottom, Align::Start, 6.0);
-            vec![scrim, placed]
-        }
-        HeaderMenu::GoUsage { active } => {
-            let Some(go) = info.go_usage.as_ref() else { return Vec::new() };
-            let scrim = opencode_ui::popover::scrim::<S>(s.knobs(), "go-meter-scrim", |s: &mut S, tx: &mut Tx| {
-                dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
-            });
-            let surface = go_meter::popover::<S>(p, go, s.picker_now_ms(), active == Some(0));
-            let placed = pop::place(s.knobs(), surface, "go-meter-trigger", Side::Bottom, Align::End, 6.0);
-            vec![scrim, placed]
-        }
-    }
 }
 
 fn account_menu_surface<S: PickerHost>(p: &Pal, info: &WorkspaceHeaderInfo, active: Option<usize>) -> El {

@@ -230,7 +230,8 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
             }
             tx.live_only();
         })
-        .child(body);
+        .child(body)
+        .children(crate::overlays::target::host_layers());
     if !transparent {
         root = root.fill(p.bg_base);
     }

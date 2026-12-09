@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use opencode_kit::integration::Connection;
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, spacer, text};
+use rune::{Align, El, EscapeBand, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
@@ -58,6 +58,13 @@ fn toggle_menu(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
     tx.instant();
     if let Some(o) = host.connect_mut().dialog_mut() {
         o.menu = if o.menu.as_deref() == Some(id) { None } else { Some(id.to_owned()) };
+    }
+}
+
+fn close_menu(host: &mut dyn ConnectHost, tx: &mut Tx) {
+    tx.instant();
+    if let Some(o) = host.connect_mut().dialog_mut() {
+        o.menu = None;
     }
 }
 
@@ -181,11 +188,14 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         if !busy {
             line = line.on_press_tx(move |s: &mut H, tx: &mut Tx| choose_account(s, &pick, tx));
         }
+        let menu_open = o.menu.as_deref() == Some(a.id.as_str());
+        let trigger_key = format!("account-options-{}", a.id);
         let menu_id = a.id.clone();
-        let options = el()
-            .key(format!("account-options-{}", a.id))
+        let mut options = el()
+            .key(trigger_key.clone())
             .role("button")
             .label(opencode_i18n::t!("dialog.provider.accounts.options", account = a.label))
+            .expanded(menu_open)
             .size(24.0, 24.0)
             .mr(4.0)
             .radius(4.0)
@@ -194,10 +204,21 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
             .press(p.pressed)
             .on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_menu(s, &menu_id, tx))
             .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted));
-        let mut account_row = row().w_full().min_h(28.0).radius(6.0).center_y().hover(p.hover).child(line).child(options);
-        if o.menu.as_deref() == Some(a.id.as_str()) {
-            account_row = account_row.child(account_menu::<H>(p, &a.id));
+        if menu_open {
+            let scrim = el()
+                .key(format!("account-menu-scrim-{}", a.id))
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .focusable(false)
+                .a11y_hidden()
+                .press_on_down()
+                .on_press_tx(|s: &mut H, tx: &mut Tx| close_menu(s, tx))
+                .on_secondary_press(|s: &mut H, _: rune::PointerPress, tx: &mut Tx| close_menu(s, tx));
+            let menu = account_menu::<H>(p, &a.id, &a.label, trigger_key);
+            options = options
+                .portal(opencode_ui::portal::POPOVERS, scrim)
+                .portal(opencode_ui::portal::POPOVERS, menu);
         }
+        let account_row = row().w_full().min_h(28.0).radius(6.0).center_y().hover(p.hover).child(line).child(options);
         rows = rows.child(account_row);
     }
     let can_add = !busy && o.dialog.provider.as_ref().and_then(|p| p.step.connect()).and_then(conn::catalog).is_some_and(|c| !c.methods.is_empty());
@@ -227,8 +248,9 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .child(add)
 }
 
-fn account_menu<H: ConnectHost + 'static>(p: &Pal, id: &str) -> El {
+fn account_menu<H: ConnectHost + 'static>(p: &Pal, id: &str, label: &str, trigger_key: String) -> El {
     let (rename, remove) = (id.to_owned(), id.to_owned());
+    let return_key = trigger_key.clone();
     let item = |key: &str, label: &str| {
         row()
             .key(key.to_owned())
@@ -243,13 +265,21 @@ fn account_menu<H: ConnectHost + 'static>(p: &Pal, id: &str) -> El {
             .child(text(label.to_owned()).font(BODY).color(p.text))
     };
     ui::overlay(p, col())
-        .key("account-menu")
-        .pin(None, Some(28.0), Some(4.0), None)
+        .key(format!("account-menu-{id}"))
+        .role("menu")
+        .label(opencode_i18n::t!("dialog.provider.accounts.options", account = label))
         .w(160.0)
         .padding(4.0)
         .radius(8.0)
         .fill(p.bg_base)
-        .raise()
+        .on_press(|_: &mut H| {})
+        .anchored_fit(trigger_key, Side::Bottom, Align::End, 4.0)
+        .anchored_round()
+        .escape_band(EscapeBand::POPOVER)
+        .on_escape(move |s: &mut H, tx: &mut Tx| {
+            close_menu(s, tx);
+            tx.return_focus(return_key.clone(), tx.focus_visible());
+        })
         .child(item("account-rename", opencode_i18n::t!("common.rename")).on_press_tx(move |s: &mut H, tx: &mut Tx| start_rename(s, &rename, tx)))
         .child(
             item("account-remove", opencode_i18n::t!("dialog.provider.accounts.remove"))

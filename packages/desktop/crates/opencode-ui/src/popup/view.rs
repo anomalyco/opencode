@@ -111,23 +111,28 @@ pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
     wrap_modal::<S>(over_modal, layer)
 }
 
-/// Wraps `layer` in a raised modal scope when another Rune modal is mounted beneath it, so the
-/// drawn menu, its submenus, and its outside-dismiss scrim stay above the modal in both paint
-/// order and Rune's active-modal hit/focus filter.
+/// Routes `layer` into the canonical `POPOVERS` overlay target under a raised modal scope when
+/// another Rune modal sits beneath it, so detached drawn menus, submenus, and outside-dismiss
+/// scrims stay above `.raise()`d dialogs in paint order, active-modal hit filtering, and
+/// `EscapeBand::POPOVER` dismissal precedence.
 fn wrap_modal<S: PopupHost + 'static>(over_modal: bool, layer: Vec<El>) -> Vec<El> {
     if !over_modal {
         return layer;
     }
+    let modal = el()
+        .key("popup-modal")
+        .role("none")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .transition(rune::Transition::none())
+        .escape_band(rune::EscapeBand::POPOVER)
+        .modal_tx(false, |s: &mut S, tx: &mut Tx| close(s, None, focus::Reason::Keys, tx))
+        .children(layer)
+        .raise();
     vec![
-        el().key("popup-modal")
+        el().key("popup-modal-portal")
             .role("none")
             .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .transition(rune::Transition::none())
-            .modal_tx(false, |s: &mut S, tx: &mut Tx| close(s, None, focus::Reason::Keys, tx))
-            .children(layer)
-            .raise(),
+            .portal(crate::portal::POPOVERS, modal),
     ]
 }
 

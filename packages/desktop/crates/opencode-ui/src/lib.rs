@@ -22,6 +22,7 @@ pub mod palette;
 pub mod panel_chrome;
 pub mod popover;
 pub mod popup;
+pub mod portal;
 pub mod prompt_history;
 pub mod readability;
 pub mod provider_mark;

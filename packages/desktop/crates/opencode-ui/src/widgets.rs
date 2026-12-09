@@ -152,7 +152,7 @@ pub fn modal(key: &str, p: &Pal, dialog: El, top: Option<f32>) -> Vec<El> {
         Some(t) => layer.absolute(0.0, t),
         None => layer.absolute(0.0, 0.0).h_full().center(),
     };
-    vec![scrim, layer.child(dialog.transition(Transition::none())).raise()]
+    vec![scrim, layer.child(dialog.transition(Transition::none()).escape_band(rune::EscapeBand::MODAL)).raise()]
 }
 
 /// MCP and session service status colours, using the active theme's semantic tokens.

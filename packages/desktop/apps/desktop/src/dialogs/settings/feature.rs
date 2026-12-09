@@ -252,10 +252,7 @@ impl Feature<App> for SettingsFeature {
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(GO_USAGE_OVERLAY_ID)
-                .with_render(crate::overlays::layer::CHROME_POPUP, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
-                    pages::go_usage::overlay(s, p, cx)
-                })
+                // Rendered inline from `pages::go_usage::trigger` via `El::portal(POPOVERS, ...)`.
                 .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| pages::go_usage::key(s, ev, tx))
                 .with_dismiss(|s, tx| {
                     tx.instant();
@@ -264,10 +261,7 @@ impl Feature<App> for SettingsFeature {
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(THEME_PICKER_OVERLAY_ID)
-                .with_render(crate::overlays::layer::CHROME_POPUP, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
-                    pages::theme_picker::overlay(s, p, cx)
-                })
+                // Rendered inline from `pages::theme_picker::trigger` via `El::portal(POPOVERS, ...)`.
                 .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| pages::theme_picker::key(s, ev, tx))
                 .with_dismiss(|s, tx| {
                     tx.instant();

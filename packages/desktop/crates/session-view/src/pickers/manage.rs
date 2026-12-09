@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use opencode_ui::model_paint::{Event as PaintEvent, PaintTracker};
-use rune::{Align, Color, Cursor, Drag, El, Key, Phase, PointerButton, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, Cursor, Drag, El, EscapeBand, Key, Phase, PointerButton, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::{Model, ModelAction, PickerHost, host, mark, search};
@@ -125,6 +125,13 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         .placeholder(opencode_i18n::t!("common.search.placeholder"), p.faint)
         .caret(p.text, p.selection).selection_style(p.field_selection)
         .on_edit_opt(|s: &mut S| s.pickers_mut().manage_search_mut())
+        .on_input_change(|s: &mut S, _: &mut Tx| {
+            // Clear any open inline-portaled provider menu so filtering out its section never
+            // leaves a hidden menu consuming Escape.
+            if let Some(m) = s.pickers_mut().manage.as_mut() {
+                m.menu = None;
+            }
+        })
         .on_input_key(|s: &mut S, ev, tx: &mut Tx| {
             if ev.key != Key::Escape || s.pickers().manage.as_ref().is_some_and(|m| m.search.is_composing()) {
                 return false;
@@ -153,24 +160,20 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         }
         body = body.child(status);
     }
-    let open_menu = m.menu.clone();
-    let mut menu_keys: Option<(String, Vec<String>)> = None;
     for sec in &sections {
         let open = searching || !m.collapsed.contains(&sec.category);
-        let menu_here = open_menu.as_deref() == Some(sec.category.as_str());
-        if menu_here {
+        let menu_keys = (m.menu.as_deref() == Some(sec.category.as_str())).then(|| {
             // `packages/app/src/providers/models/manage.tsx:34-40`: toggling a section's visibility
             // scopes strictly to that provider's paid (`free == false`) or free (`free == true`) models.
-            let keys: Vec<String> = pk.catalog.models.iter()
+            pk.catalog.models.iter()
                 .filter(|x| x.provider == sec.provider_id && x.free == sec.free)
                 .map(|x| x.key.clone())
-                .collect();
-            menu_keys = Some((sec.category.clone(), keys));
-        }
+                .collect()
+        });
         // `provider-model-group` (`settings.css`): `bg-layer-01`, 8 pt radius, inset 0.5 pt `border-muted`.
         let mut section = col().key(format!("manage-provider-{}", sec.category)).w_full().radius(8.0)
             .fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)).clip_soft(0.0);
-        section = section.child(header::<S>(p, &sec.category, &sec.models, sec.free, open, searching, menu_here));
+        section = section.child(header::<S>(s, p, sec, open, searching, menu_keys));
         if open {
             section = section.child(rows::<S>(s, p, &sec.models));
         }
@@ -194,6 +197,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         .clip_soft(0.0)
         .transition(Transition::none())
         .motion(rune::Spring::NONE)
+        .escape_band(EscapeBand::MODAL)
         .modal(true, |s: &mut S| s.pickers_mut().close_manage())
         // `.search-dialog`'s `dialog-header` (`#64882`): 14 pt above, 16 at the sides, 8 below the
         // title and its description, and Connect an integration at its end.
@@ -207,37 +211,16 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         .child(crate::scroller::scroller("manage-models-scroll").hidden(col().w_full().grow(1.0).shrink().min_h(0.0), body));
     let scrim = el().key("manage-models-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::none());
     let modal = col().key("manage-models-modal").absolute(0.0, 0.0).w_full().h_full().px(16.0).py(48.0).center().transition(Transition::none()).child(dialog).raise();
-    let mut out = vec![scrim, modal];
-    if let Some((provider, keys)) = menu_keys {
-        let dismiss = |s: &mut S, tx: &mut Tx| {
-            tx.instant();
-            if let Some(m) = s.pickers_mut().manage.as_mut() {
-                m.menu = None;
-            }
-        };
-        out.push(
-            el().key("manage-menu-modal")
-                .role("none")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .transition(Transition::none())
-                .modal_tx(false, dismiss)
-                .child(
-                    pop::scrim::<S>("manage-menu-dismiss", dismiss)
-                        .press_on_down()
-                        .on_secondary_press(move |s: &mut S, _: rune::PointerPress, tx: &mut Tx| dismiss(s, tx)),
-                )
-                .child(provider_menu::<S>(s, p, &provider, keys))
-                .raise(),
-        );
-    }
-    out
+    vec![scrim, modal]
 }
 
 /// A provider's header (`provider-group.tsx:222-270`, `manage.css:34-60`): icon, name, chevron to
 /// the right of the name, and an `outline-dots` menu trigger pinned 16 pt from the end.
-fn header<S: PickerHost>(p: &Pal, category: &str, models: &[&Model], free: bool, open: bool, searching: bool, menu_open: bool) -> El {
+fn header<S: PickerHost>(s: &S, p: &Pal, sec: &ManageSection<'_>, open: bool, searching: bool, menu_keys: Option<Vec<String>>) -> El {
+    let category = sec.category.as_str();
+    let models = sec.models.as_slice();
+    let free = sec.free;
+    let menu_open = menu_keys.is_some();
     let name = if free {
         opencode_i18n::t!("provider.connect.opencode.freeName").to_owned()
     } else {
@@ -261,9 +244,10 @@ fn header<S: PickerHost>(p: &Pal, category: &str, models: &[&Model], free: bool,
             }
         });
     }
+    let trigger_key = format!("manage-more-{category}");
     let menu_id = category.to_owned();
-    let more = el()
-        .key(format!("manage-more-{category}"))
+    let mut more = el()
+        .key(trigger_key.clone())
         .role("button")
         .label_static(opencode_i18n::t!("common.moreOptions"))
         .expanded(menu_open)
@@ -282,6 +266,27 @@ fn header<S: PickerHost>(p: &Pal, category: &str, models: &[&Model], free: bool,
             m.menu = if m.menu.as_deref() == Some(menu_id.as_str()) { None } else { Some(menu_id.clone()) };
         })
         .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted));
+    if let Some(keys) = menu_keys {
+        let dismiss = |s: &mut S, tx: &mut Tx| {
+            tx.instant();
+            if let Some(m) = s.pickers_mut().manage.as_mut() {
+                m.menu = None;
+            }
+        };
+        let scrim = pop::scrim::<S>(format!("manage-menu-dismiss-{category}"), dismiss)
+            .a11y_hidden()
+            .press_on_down()
+            .on_secondary_press(move |s: &mut S, _: rune::PointerPress, tx: &mut Tx| dismiss(s, tx));
+        let menu = provider_menu::<S>(s, p, category, keys)
+            .escape_band(EscapeBand::POPOVER)
+            .on_escape(move |s: &mut S, tx: &mut Tx| {
+                dismiss(s, tx);
+                tx.return_focus(trigger_key.clone(), tx.focus_visible());
+            });
+        more = more
+            .portal(crate::portal::POPOVERS, scrim)
+            .portal(crate::portal::POPOVERS, menu);
+    }
     row().key("header").w_full().padding(4.0).center_y().child(trigger).child(more)
 }
 

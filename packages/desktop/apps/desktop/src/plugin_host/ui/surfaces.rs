@@ -373,24 +373,21 @@ pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
     wrap_popover_modal(app, out)
 }
 
-/// Wraps a plugin popover's scrim and surface in a raised modal scope when another Rune modal sits
-/// beneath `PLUGIN_TOP` and no `CHROME_POPUP` menu is open above the dialog, so outside clicks and
-/// the popover surface are not blocked by the modal underneath.
+/// Portals an imperative plugin popover into `POPOVERS` under a raised modal scope when another
+/// Rune modal sits beneath `PLUGIN_TOP` and no `CHROME_POPUP` menu is open above the dialog,
+/// preserving paint order, active-modal hit filtering, and `EscapeBand::POPOVER` dismissal order.
 fn wrap_popover_modal(app: &App, out: Vec<El>) -> Vec<El> {
     if !crate::popup::modal_open_below_popup(app) || app.popup.is_open() {
         return out;
     }
-    vec![
-        el().key("plugin-popover-modal")
-            .role("none")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .transition(rune::Transition::none())
-            .modal_tx(false, requests::close_popover)
-            .children(out)
-            .raise(),
-    ]
+    let modal = el().key("plugin-popover-modal").role("none")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .transition(rune::Transition::none())
+        .escape_band(rune::EscapeBand::POPOVER)
+        .modal_tx(false, requests::close_popover)
+        .children(out)
+        .raise();
+    vec![el().key("plugin-popover-portal").role("none").absolute(0.0, 0.0).portal(crate::overlays::target::POPOVERS, modal)]
 }
 
 /// The list a popover row opened, hung beside its row (drawn after the popover that holds the

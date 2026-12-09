@@ -478,6 +478,9 @@ impl Pickers {
     /// `query.change`, whose answer opens on `keys[0]`).
     pub fn query_changed(&mut self) {
         self.active.step(crate::popover::HighlightEvent::QueryChanged);
+        // Close any inline-portaled header menu so filtering out its trigger never leaves stale
+        // menu state intercepting keyboard navigation or Escape.
+        self.header_menu.close();
     }
 
     /// Picking the model `key` now runs it with `effort` ("" for its default).

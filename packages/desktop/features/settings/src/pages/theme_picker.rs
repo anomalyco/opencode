@@ -8,7 +8,7 @@ use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover;
 use opencode_ui::theme_swatch;
 use opencode_ui::themes;
-use rune::{Align, Color, Cursor, Cx, El, Key, KeyEvent, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, rule, text};
+use rune::{Align, Color, Cursor, El, EscapeBand, Key, KeyEvent, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, rule, text};
 use rune_theme_opencode::icons as ic;
 
 use crate::host::SettingsHost;
@@ -400,7 +400,7 @@ pub fn trigger<H: SettingsHost + 'static>(s: &H, p: &Pal, committed_id: &str, co
     let open = s.settings_pages().theme_picker.is_open();
     let swatch = theme_swatch::resolve(committed_id, p.dark, p);
     let id_for_open = committed_id.to_owned();
-    row()
+    let mut btn = row()
         .key(TRIGGER_KEY)
         .role("button")
         .label_static(t!("settings.general.row.theme.title"))
@@ -431,16 +431,19 @@ pub fn trigger<H: SettingsHost + 'static>(s: &H, p: &Pal, committed_id: &str, co
                 .color(p.icon_muted)
                 .ml(-2.0)
                 .rotate(if open { std::f32::consts::PI } else { 0.0 }),
-        )
+        );
+    if let Some((scrim, placed)) = popover_portals(s, p) {
+        btn = btn
+            .portal(opencode_ui::portal::POPOVERS, scrim)
+            .portal(opencode_ui::portal::POPOVERS, placed);
+    }
+    btn
 }
 
-/// Floating theme picker overlay rendered on `CHROME_POPUP` while open.
-pub fn overlay<H: SettingsHost + 'static>(s: &H, p: &Pal, _cx: &Cx<H>) -> Vec<El> {
-    if !s.settings_open() {
-        return Vec::new();
-    }
+/// Dismiss scrim and anchored theme picker listbox portaled into `opencode_ui::portal::POPOVERS`.
+fn popover_portals<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<(El, El)> {
     let State::Open { query, active_id, .. } = &s.settings_pages().theme_picker else {
-        return Vec::new();
+        return None;
     };
     let themes_all = themes::all();
     let committed_id = themes_all
@@ -591,21 +594,25 @@ pub fn overlay<H: SettingsHost + 'static>(s: &H, p: &Pal, _cx: &Cx<H>) -> Vec<El
         .motion(rune::Spring::NONE)
         .instant_changes()
         .on_press(|_: &mut H| {})
+        .escape_band(EscapeBand::POPOVER)
+        .on_escape(|s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            dispatch(s, Event::Closed { restore_focus: true }, tx);
+        })
         .child(inner);
 
     let scrim = el()
         .key("settings-theme-picker-scrim")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .focusable(false)
+        .a11y_hidden()
         .on_press_tx(|s: &mut H, tx: &mut Tx| {
             tx.instant();
             dispatch(s, Event::Closed { restore_focus: false }, tx);
         });
 
     let placed = surface
-        .anchored_fit(TRIGGER_KEY.to_owned(), Side::Bottom, Align::End, 6.0)
+        .anchored_fit(TRIGGER_KEY, Side::Bottom, Align::End, 6.0)
         .anchored_round();
-    vec![scrim, placed]
+    Some((scrim, placed))
 }
