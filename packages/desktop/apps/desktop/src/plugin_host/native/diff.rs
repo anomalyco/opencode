@@ -118,8 +118,10 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         let mode = if mode == "unified" { DiffMode::Unified } else { DiffMode::Split };
         with_app("Diff.SetMode", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                s.set_review_diff_mode(mode);
+                if s.kernel.slots.untracked(&crate::review::REVIEW).diff_mode != mode {
+                    tx.instant();
+                    s.set_review_diff_mode(mode);
+                }
             }));
             Ok(())
         })?;

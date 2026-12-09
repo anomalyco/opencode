@@ -106,6 +106,8 @@ pub fn side_region<H: PanelsHost + 'static>(
 ) -> El {
     // A drag's drop zones are read from the last layout every build, region or not.
     note_zones(host);
+    // This commit is now building the pane tree; clear any owed flight before the next frame's poll.
+    crate::state::flight::note_committed(host);
     // Until the window is first measured, the last width it had.
     if zoomed_w > 0.0 {
         host.side().laid_w.set(zoomed_w);
@@ -287,6 +289,7 @@ pub(crate) fn side_needs_bucket_commits(host: &dyn PanelsHost) -> bool {
 
 /// Standalone card for storybook stages (`side_stories.rs`).
 pub fn story_card<H: PanelsHost + 'static>(host: &H, p: &Pal, width: f32, height: f32) -> El {
+    crate::state::flight::note_committed(host);
     let Some(reg) = resolve_side_region(host) else {
         return el().key("side-panel").size(width, height);
     };

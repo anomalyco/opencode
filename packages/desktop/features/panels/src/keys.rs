@@ -280,6 +280,7 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
             dismiss_side_new_tab(host, &nt.id);
             if !side_open(host) {
                 tx.animated();
+                crate::state::flight::note_moved(host);
                 host.side_mut().close_guard.step(CloseTabGuardEvent::Emptied);
             } else {
                 tx.instant();

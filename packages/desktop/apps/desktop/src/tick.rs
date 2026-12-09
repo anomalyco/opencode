@@ -637,7 +637,6 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
     let scheduler = s.kernel.scheduler.clone();
     let perf_spans = crate::shell::perf::active_span_handle(s);
-    crate::panels::state::flight::begin_poll(s);
     let (app_changed, perf_changed) = if let Some(ref spans) = perf_spans {
         let span_plan = take_span_plan(s, &scheduler);
         let skip_plan = (skip_mask != 0).then(|| take_skip_plan(s, &scheduler));

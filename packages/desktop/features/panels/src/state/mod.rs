@@ -353,7 +353,7 @@ pub struct SideState {
     /// Whether the left sidebar's flight is moving the side region's edge, so its contents glide
     /// with the edge rather than land at once.
     pub edge_flight: EdgeFlight,
-    /// Whether a pane opened during this frame's poll, which flies past the poll's later systems.
+    /// Whether a pane opened or closed since the last view commit, so same-frame poll passes keep it flying.
     pub pane_flight: Cell<flight::PaneFlight>,
     /// A tab dragged between panes.
     pub pane_drag: PaneDrag,

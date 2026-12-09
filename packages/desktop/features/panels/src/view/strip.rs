@@ -675,6 +675,7 @@ fn on_mouse_dismiss_new_tab(
         tx.instant();
     } else {
         tx.animated();
+        crate::state::flight::note_moved(host);
     }
 }
 
