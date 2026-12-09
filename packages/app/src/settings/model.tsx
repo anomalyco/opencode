@@ -200,6 +200,8 @@ const workspacesSchema = Persistence.struct({
   // The branch a new worktree starts from: the project folder's checked-out branch, the repository's default
   // branch, or the base last picked in that project.
   baseBranch: Persistence.optional(Schema.Literals(["current", "default", "last-used"])),
+  // With "default", start from the remote's copy of the default branch, fetched first, instead of the local one.
+  baseFromRemote: Persistence.optional(Schema.Boolean),
   // The base branch last picked for a new worktree, keyed by server scope and project ID.
   lastBaseBranch: Persistence.optional(
     Persistence.record(Schema.String.pipe(Schema.catchDecoding(() => Effect.succeed(Option.none())))),
@@ -760,6 +762,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         baseBranch: withFallback((): WorkspaceBaseBranch | undefined => store.workspaces?.baseBranch, "current"),
         setBaseBranch(value: WorkspaceBaseBranch) {
           setStore("workspaces", (current) => ({ ...defaultSettings.workspaces, ...current, baseBranch: value }))
+        },
+        baseFromRemote: withFallback(() => store.workspaces?.baseFromRemote, false),
+        setBaseFromRemote(value: boolean) {
+          setStore("workspaces", (current) => ({ ...defaultSettings.workspaces, ...current, baseFromRemote: value }))
         },
         lastBaseBranch(scope: ServerScope, projectID: string) {
           return store.workspaces?.lastBaseBranch?.[ScopedKey.from(scope, projectID)]

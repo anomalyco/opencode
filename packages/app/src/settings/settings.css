@@ -2386,3 +2386,9 @@
   [data-slot="tabs-v2-trigger"] {
   padding-inline: 8px;
 }
+
+[data-slot="settings-workspace-base-controls"] {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
