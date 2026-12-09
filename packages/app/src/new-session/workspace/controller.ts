@@ -52,6 +52,21 @@ export function resolveNewSessionBranch(input: {
   return input.worktreeBranch(checkoutDirectory(input.worktree, input.root))
 }
 
+/**
+ * The remembered base branch once the server confirmed it still exists. Until then, or when it is gone or the check
+ * failed, a new worktree falls back to the project folder's branch rather than failing to create.
+ */
+export function confirmedBaseBranch(
+  remembered: { directory: string; branch: string } | undefined,
+  check: { directory: string; branch: string; exists: boolean } | undefined,
+) {
+  if (!remembered || !check?.exists) return
+
+  if (check.branch !== remembered.branch || !sameDirectory(check.directory, remembered.directory)) return
+
+  return remembered.branch
+}
+
 export function resolveNewSessionGit(input: { projectVcs?: string; branch?: string }) {
   return input.projectVcs === "git" || input.branch !== undefined
 }
@@ -220,6 +235,30 @@ export function createNewSessionWorkspaceController(input: {
     void data.location.vcs.sync({ directory: selection }).catch(() => undefined)
   })
 
+  // The base last picked in this project, while "last-used" is on. It may name a branch deleted since.
+  const rememberedBase = createMemo(
+    () => {
+      const project = currentProject()
+
+      if (settings.workspaces.baseBranch() !== "last-used" || !project) return
+      const branch = settings.workspaces.lastBaseBranch(serverSDK.scope, project.id)
+
+      return branch ? { directory: projectRoot(), branch } : undefined
+    },
+    undefined,
+    { equals: (a, b) => a?.branch === b?.branch && a?.directory === b?.directory },
+  )
+
+  const [rememberedBaseCheck] = createResource(rememberedBase, async (source) => ({
+    ...source,
+    exists: await serverSDK.api.vcs.branch
+      .list({ location: { directory: source.directory }, search: source.branch, limit: 50 })
+      .then(
+        (response) => response.data.includes(source.branch),
+        () => false,
+      ),
+  }))
+
   // "current" leaves the base to the project folder's checked-out branch, as before this setting.
   const defaultBase = createMemo(() => {
     const mode = settings.workspaces.baseBranch()
@@ -227,9 +266,9 @@ export function createNewSessionWorkspaceController(input: {
     if (mode === "default") return data.location.vcs.info({ directory: projectRoot() })?.branch.default
 
     if (mode !== "last-used") return
-    const project = currentProject()
+    const loaded = rememberedBaseCheck.state === "ready" || rememberedBaseCheck.state === "refreshing"
 
-    return project ? settings.workspaces.lastBaseBranch(serverSDK.scope, project.id) : undefined
+    return confirmedBaseBranch(rememberedBase(), loaded ? rememberedBaseCheck.latest : undefined)
   })
 
   const branch = createMemo(() =>
