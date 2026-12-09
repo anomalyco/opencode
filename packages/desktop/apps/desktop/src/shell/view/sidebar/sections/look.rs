@@ -1,20 +1,29 @@
-//! `⌘⇧K › Side tabs` looks for Sidebar sections: what ends a section, and how picked tabs and the
-//! Group bar draw. Every default draws today's look (#2707); non-default picks persist like every
-//! other knob (`knobs::persist`).
+//! `⌃⌥⌘K › Side tabs` looks for Sidebar sections: how a section is framed and separated, and how
+//! picked tabs and the Group bar draw. Every default draws today's look (#2707); non-default picks
+//! persist like every other knob (`knobs::persist`).
 
 use rune_knobs::Knob;
 
 use super::*;
-use crate::tabs::sections::model::SectionEnd;
+use crate::tabs::sections::model::{SectionStyle, TRAY_INNER_RADIUS, TRAY_PAD_X, TRAY_RADIUS};
 
-pub const SECTION_END: Knob = Knob::choice("Section end", &["Spacing only", "Divider", "Divider + even spacing", "Label only"], 0)
-    .about("What separates a section from what follows")
-    .hints(&[
-        "12 pt clear below, as above",
-        "A hairline centred in the 12 pt",
-        "A hairline with 12 pt each side",
-        "No gap; labels alone separate",
-    ]);
+/// Key stays `"Section end"` so existing `rune.dev` (`knobs`) overrides persist; panel label is
+/// `"Section style"` and CLI `--knob` accepts either name.
+pub const SECTION_END: Knob = Knob::choice(
+    "Section end",
+    &["Spacing only", "Divider", "Faded hairline", "Soft tray", "Soft tray + pill", "Label only"],
+    0,
+)
+.label("Section style")
+.about("How sidebar sections are framed and separated")
+.hints(&[
+    "12 pt clear below, as above",
+    "Plain hairline centred in 12 pt gap",
+    "Full-width hairline fading at both ends",
+    "Quiet recessed fill holding header and tabs",
+    "Borderless recessed tray with mono header pill",
+    "No gap; labels alone separate",
+]);
 pub const SELECTION_FILL: Knob = Knob::choice("Selection fill", &["Today", "Neutral faint", "Neutral + hairline", "Accent tint", "Left tick"], 0)
     .about("How a picked tab is marked")
     .hints(&[
@@ -31,26 +40,110 @@ pub const GROUP_BAR: Knob = Knob::choice("Group bar", &["Today", "Compact chip",
     .about("Where the Group selection bar sits")
     .hints(&["Full-width bar at the sidebar's foot", "A small chip at the foot's end", "A chip just above the first pick"]);
 
-/// This frame's section end (`⌘⇧K › Side tabs › Section end`).
-pub(crate) fn section_end(s: &App) -> SectionEnd {
+/// This frame's section style (`⌃⌥⌘K › Side tabs › Section style`).
+pub(crate) fn section_style(s: &App) -> SectionStyle {
     match s.diag.knobs.get(&SECTION_END).round() as i32 {
-        1 => SectionEnd::Divider,
-        2 => SectionEnd::EvenDivider,
-        3 => SectionEnd::LabelOnly,
-        _ => SectionEnd::Spacing,
+        1 => SectionStyle::Divider,
+        2 => SectionStyle::FadedHairline,
+        3 => SectionStyle::SoftTray,
+        4 => SectionStyle::TrayPill,
+        5 => SectionStyle::LabelOnly,
+        _ => SectionStyle::Spacing,
     }
 }
 
-/// The hairline ending a section, `below` points under the block's bottom (its centre).
-pub(super) fn end_line(p: &Pal, below: f32, shift: f32, dissolving: bool) -> El {
-    el().key("end-line")
-        .pin(Some(8.0), None, Some(8.0), Some(-below - 0.5))
-        .h(1.0)
-        .fill(p.border_muted)
+/// Quiet recessed tray fill shared by `SoftTray` and borderless `TrayPill`.
+pub(super) fn tray_fill(p: &Pal) -> Color {
+    p.text.alpha(if p.dark { 0.038 } else { 0.035 })
+}
+
+/// Borderless recessed tray background pinned inside a section block; stretches and glides with
+/// `top_shift` / `bot_shift` while tabs drag in, out, or past the section.
+fn tray_bg(p: &Pal, top_shift: f32, bot_shift: f32, dissolving: bool) -> El {
+    el().key("tray-bg")
+        .pin(Some(0.0), Some(top_shift), Some(0.0), Some(-bot_shift))
+        .radius(TRAY_RADIUS)
+        .fill(tray_fill(p))
         .motion(super::GLIDE)
-        .offset(0.0, shift)
         .opacity(if dissolving { 0.0 } else { 1.0 })
         .a11y_hidden()
+}
+
+/// Applies outer tray padding, radius, and recessed background to a section `block` when `style`
+/// draws a tray (`SoftTray` / `TrayPill`), or the plain `6.0 pt` radius otherwise.
+pub(super) fn style_block(
+    block: El,
+    p: &Pal,
+    style: SectionStyle,
+    collapsed: bool,
+    shifts: (f32, f32),
+    dissolving: bool,
+) -> El {
+    if style.has_tray() {
+        let (pt, pb) = style.pad_y(collapsed);
+        block
+            .px(TRAY_PAD_X)
+            .pt(pt)
+            .pb(pb)
+            .radius(TRAY_RADIUS)
+            .child(tray_bg(p, shifts.0, shifts.1, dissolving))
+    } else {
+        block.radius(6.0)
+    }
+}
+
+/// Horizontal padding `(left, right)` inside a tab pill so avatars stay on the exact 8 pt spine.
+pub(super) fn row_pad_x(style: SectionStyle, in_section: bool) -> (f32, f32) {
+    if in_section && style.has_tray() { (5.0, 5.0) } else { (8.0, 8.0) }
+}
+
+/// Corner radius of a tab pill (concentric 5.5 pt when nested inside an 8 pt tray).
+pub(super) fn row_radius(style: SectionStyle, in_section: bool) -> f32 {
+    if in_section && style.has_tray() { TRAY_INNER_RADIUS } else { 6.0 }
+}
+
+/// Whether inactive resting tab pills keep a transparent base so a tray fill shows through.
+pub(super) fn row_transparent_base(style: SectionStyle, in_section: bool) -> bool {
+    in_section && style.has_tray()
+}
+
+/// Horizontal hairline ending a section for `Divider` (plain inset) and `FadedHairline` (full-width
+/// `0 → 1 → 0` horizontal alpha fade in an even `8 / 1 / 8 pt` gap).
+pub(super) fn divider(
+    p: &Pal,
+    style: SectionStyle,
+    next_tab: bool,
+    trail: f32,
+    after: f32,
+    shift: f32,
+    dissolving: bool,
+) -> Option<El> {
+    let base = |key: &'static str| {
+        el().key(key)
+            .h(1.0)
+            .motion(super::GLIDE)
+            .offset(0.0, shift)
+            .opacity(if dissolving { 0.0 } else { 1.0 })
+            .a11y_hidden()
+    };
+    match style {
+        SectionStyle::Divider => {
+            let gap = if next_tab { trail + after + super::REACH } else { after + super::SECTION_GAP };
+            let below = gap / 2.0 - trail;
+            Some(base("end-line").pin(Some(8.0), None, Some(8.0), Some(-below - 0.5)).fill(p.border_muted))
+        }
+        SectionStyle::FadedHairline => {
+            let bottom_pin = -((8.0 - trail) + 1.0);
+            let ink = p.text.alpha(if p.dark { 0.165 } else { 0.145 });
+            let clear = ink.alpha(0.0);
+            Some(
+                base("faded-line")
+                    .pin(Some(0.0), None, Some(0.0), Some(bottom_pin))
+                    .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, clear), (0.30, ink), (0.70, ink), (1.0, clear)]),
+            )
+        }
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,8 +200,10 @@ pub(super) fn bar(s: &App) -> Bar {
 /// `joins` says whether the tabs right above and below it, in the same run, are picked too.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Place {
+    pub style: SectionStyle,
     pub over: bool,
     pub hidden: bool,
+    pub in_section: bool,
     pub joins: (bool, bool),
 }
 
@@ -176,7 +271,7 @@ pub(super) fn wash(s: &App, p: &Pal, color: Color, picked: bool, place: Place) -
     let shape = shape(s);
     let (above, below) = if picked && shape != Shape::Pills { place.joins } else { (false, false) };
     let reach = |j: bool| Some(if j { -super::REACH } else { 0.0 });
-    let r = if picked && shape == Shape::Flush { 0.0 } else { 6.0 };
+    let r = if picked && shape == Shape::Flush { 0.0 } else { row_radius(place.style, place.in_section) };
     let (top, bottom) = (if above { 0.0 } else { r }, if below { 0.0 } else { r });
     let mut w = el().key("wash").pin(Some(0.0), reach(above), Some(0.0), reach(below)).corners([top, top, bottom, bottom]).fill(color).motion(Spring::NONE).a11y_hidden();
     let ring = match fill(s) {

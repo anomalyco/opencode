@@ -139,14 +139,15 @@ pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
     let now = tx.clock();
     let reduced_motion = *s.appearance_state.reduced_motion;
     let was_active = state(s).drag.is_active();
+    let style = crate::view::sidebar::sections::look::section_style(s);
     let event = match d.phase {
-        Phase::Down if in_end_slot(d) => drag::Event::Ignore,
+        Phase::Down if !style.pill_header() && in_end_slot(d) => drag::Event::Ignore,
         Phase::Down => {
             reset_auto_scroll(s);
             drag::Event::DownSection {
                 id: id.to_owned(),
                 items: shown_items(s),
-                end: crate::view::sidebar::sections::look::section_end(s),
+                end: style,
                 start_scroll: scroll_offset(s),
                 touch: session_view::style::touch_controls(),
             }
@@ -435,7 +436,7 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
             let picked = sel.iter().any(|u| u == uid);
             let uids = if picked && sel.len() > 1 { in_list_order(s, &sel) } else { vec![uid.to_owned()] };
             let items = shown_items(s);
-            let end = crate::view::sidebar::sections::look::section_end(s);
+            let end = crate::view::sidebar::sections::look::section_style(s);
             let grab_y = model::measure(&items, end).tab(uid).map_or(d.start_y, |r| r.pill[0] + d.start_y);
             drag::Event::Down {
                 lead: uid.to_owned(),

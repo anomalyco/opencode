@@ -48,14 +48,14 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     let st = sec::state(s);
     let nav_order = s.nav_order();
     let show_hints = crate::tab_hints::shown(s);
-    let end = look::section_end(s);
+    let style = look::section_style(s);
     let joins = look::joins(s, &laid.entries);
     let preview_on = st.drag.shows_preview() && preview::surface_open(s);
     let settling = st.drag.settling().is_some();
     let preview_frame = preview_on.then(|| preview::items_box_and_viewport(s, settling)).flatten();
     let settle_view = if settling {
         preview_frame.map(|(_, viewport)| {
-            (crate::tabs::sections::model::measure(&sec::shown_items(s), end), viewport)
+            (crate::tabs::sections::model::measure(&sec::shown_items(s), style), viewport)
         })
     } else {
         None
@@ -70,13 +70,15 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     let sec_hidden = |id: &str| match &settle_view {
         Some((current, viewport)) => {
             st.drag.hides_section(id)
-                && current.block_span(id).is_some_and(|span| preview::in_viewport(span, *viewport))
+                && current.visual_block_span(id, style).is_some_and(|span| preview::in_viewport(span, *viewport))
         }
         None => preview_frame.is_some() && st.drag.hides_section(id),
     };
-    let place = |i: usize, uid: &str, over: bool| look::Place {
+    let place = |i: usize, uid: &str, over: bool, in_section: bool| look::Place {
+        style,
         over,
         hidden: tab_hidden(uid),
+        in_section,
         joins: joins.get(&i).copied().unwrap_or_default(),
     };
     let mut items = col().key(sec::ITEMS_KEY).w_full().mt(-REACH).motion(GLIDE).on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
@@ -87,64 +89,77 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     });
     // What the last entry left below its own ground: a row's slot reaches `REACH` past it.
     let mut below: Option<f32> = None;
+    let mut prev_is_section = false;
     for (n, entry) in laid.entries.iter().enumerate() {
         match entry {
             Entry::Tab(i) => {
                 if let Some(t) = s.tabs.get(*i) {
                     let uid = t.uid();
-                    items = items.child(row::tab_row(s, p, t, *i, &nav_order, show_hints, place(*i, &uid, false)));
+                    items = items.child(row::tab_row(s, p, t, *i, &nav_order, show_hints, place(*i, &uid, false, false)));
                 }
                 below = Some(REACH);
+                prev_is_section = false;
             }
             Entry::Section(section, tabs) => {
-                // 12 pt over a header, less what stands above it already; none over the first.
-                let above = below.map_or(REACH, |b| SECTION_GAP - b);
+                use crate::tabs::sections::model::SectionStyle;
+                let above = style.above(prev_is_section, below);
                 let hidden_sec = sec_hidden(&section.id);
                 let created = st.naming.is_created(&section.id);
-                let mut block = col()
-                    .key(format!("sec-block-{}", section.id))
-                    .w_full()
-                    .mt(above)
-                    .radius(6.0)
-                    .motion(GLIDE)
-                    .child(header::header(s, p, section, tabs, hidden_sec));
-                let trail = if !section.collapsed {
+                let editing_this = st.naming.editing().is_some_and(|(id, _)| *id == section.id);
+                let use_pill_head = style.pill_header() && !editing_this;
+                let frame_style = if style.pill_header() && !use_pill_head { SectionStyle::SoftTray } else { style };
+                let mut block = look::style_block(
+                    col().key(format!("sec-block-{}", section.id)).w_full().mt(above).motion(GLIDE),
+                    p,
+                    frame_style,
+                    section.collapsed,
+                    (st.drag.head_shift(&section.id), st.drag.end_shift(&section.id)),
+                    st.drag.head_dissolving(&section.id),
+                );
+                block = if use_pill_head {
+                    block.child(header::pill_header(s, p, section, tabs, hidden_sec))
+                } else {
+                    block.child(header::header(s, p, section, tabs, style, hidden_sec))
+                };
+                if !section.collapsed {
                     let rows = tabs.iter().filter_map(|&i| {
                         let t = s.tabs.get(i)?;
                         let uid = t.uid();
-                        Some(row::tab_row(s, p, t, i, &nav_order, show_hints, place(i, &uid, created)))
+                        Some(row::tab_row(s, p, t, i, &nav_order, show_hints, place(i, &uid, created, true)))
                     });
-                    let group = col()
+                    let mut group = col()
                         .key(format!("sec-rows-{}", section.id))
                         .w_full()
-                        .pt(REACH)
                         .children(rows)
                         .motion(GLIDE)
                         .transition(if created { rune::Transition::none() } else { fold() });
+                    if !use_pill_head {
+                        group = group.pt(REACH);
+                    }
                     block = block.child(group);
-                    REACH
-                } else {
-                    0.0
-                };
-                // Whatever follows, every section ends the same way (`look::SECTION_END`); the drag
-                // model lays it out alike (`model::SectionEnd::after`).
+                }
+                let trail = style.trail(section.collapsed);
+                // Vertical spacing and hairlines match `model::measure` so overlay drag stays locked.
                 if let Some(next) = laid.entries.get(n + 1) {
                     let next_tab = matches!(next, Entry::Tab(_));
-                    let after = end.after(next_tab, trail);
+                    let after = style.after(next_tab, trail);
                     if after > 0.0 {
                         block = block.mb(after);
                     }
-                    if end.line() && !hidden_sec {
-                        let gap = if next_tab { trail + after + REACH } else { after + SECTION_GAP };
-                        block = block.child(look::end_line(
+                    if !hidden_sec {
+                        block = block.children(look::divider(
                             p,
-                            gap / 2.0 - trail,
+                            style,
+                            next_tab,
+                            trail,
+                            after,
                             st.drag.end_shift(&section.id),
                             st.drag.head_dissolving(&section.id),
                         ));
                     }
                 }
                 below = Some(trail);
+                prev_is_section = true;
                 block = if hidden_sec {
                     block.opacity(0.0).opacity_motion(Spring::NONE).offset(0.0, 0.0).offset_motion(rune::Anim::INSTANT).motion_intent(rune::MotionIntent::CUT)
                 } else {
@@ -174,7 +189,7 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         let layout = match &settle_view {
             Some((l, _)) => l,
             None => {
-                measured = crate::tabs::sections::model::measure(&sec::shown_items(s), end);
+                measured = crate::tabs::sections::model::measure(&sec::shown_items(s), style);
                 &measured
             }
         };

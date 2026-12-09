@@ -163,15 +163,23 @@ fn build_pill(
     } else {
         Color::TRANSPARENT
     };
+    let (pad_l, pad_r) = super::look::row_pad_x(place.style, place.in_section);
+    let radius = super::look::row_radius(place.style, place.in_section);
+    let base_fill = if !lifted && !place.over && super::look::row_transparent_base(place.style, place.in_section) {
+        Color::TRANSPARENT
+    } else {
+        p.bg_deep
+    };
     let selection_ring = if p.forced { p.text } else { p.q.border_strong };
     let mut pill = row()
         .w_full()
         .h(super::ROW_H)
-        .px(8.0)
+        .pl(pad_l)
+        .pr(pad_r)
         .gap(8.0)
         .center_y()
-        .radius(6.0)
-        .fill(p.bg_deep)
+        .radius(radius)
+        .fill(base_fill)
         .child(super::look::wash(s, p, fill, picked && !lifted, place))
         .children(super::look::tick(s, p, picked && !active))
         .child(el().size(16.0, 16.0).center().a11y_hidden().child(avatar))

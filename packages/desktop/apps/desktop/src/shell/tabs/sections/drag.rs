@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use super::model::{
-    self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, ROW_H, RowPos, SECTION_GAP, SectionEnd,
+    self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, ROW_H, RowPos, SECTION_GAP, SectionStyle,
 };
 
 const MOUSE_SLOP: f32 = 4.0;
@@ -58,7 +58,7 @@ pub enum DragState {
         lead: String,
         uids: Vec<String>,
         items: Vec<Item>,
-        end: SectionEnd,
+        end: SectionStyle,
         grab_y: f32,
         start_scroll: f32,
         touch: bool,
@@ -67,7 +67,7 @@ pub enum DragState {
         lead: String,
         uids: Vec<String>,
         items: Vec<Item>,
-        end: SectionEnd,
+        end: SectionStyle,
         grab_y: f32,
         start_scroll: f32,
         dy: f32,
@@ -79,7 +79,7 @@ pub enum DragState {
     PendingSection {
         id: String,
         items: Vec<Item>,
-        end: SectionEnd,
+        end: SectionStyle,
         start_scroll: f32,
         touch: bool,
     },
@@ -87,7 +87,7 @@ pub enum DragState {
     DraggingSection {
         id: String,
         items: Vec<Item>,
-        end: SectionEnd,
+        end: SectionStyle,
         start_scroll: f32,
         dy: f32,
         raw_to: usize,
@@ -114,7 +114,7 @@ pub enum Event {
         lead: String,
         uids: Vec<String>,
         items: Vec<Item>,
-        end: SectionEnd,
+        end: SectionStyle,
         grab_y: f32,
         start_scroll: f32,
         touch: bool,
@@ -131,7 +131,7 @@ pub enum Event {
     DownSection {
         id: String,
         items: Vec<Item>,
-        end: SectionEnd,
+        end: SectionStyle,
         start_scroll: f32,
         touch: bool,
     },
@@ -356,7 +356,7 @@ fn update_tab_drag(
     lead: String,
     uids: Vec<String>,
     items: Vec<Item>,
-    end: SectionEnd,
+    end: SectionStyle,
     grab_y: f32,
     start_scroll: f32,
     raw_dy: f32,
@@ -414,7 +414,7 @@ fn update_tab_drag(
 fn update_section_drag(
     id: String,
     items: Vec<Item>,
-    end: SectionEnd,
+    end: SectionStyle,
     start_scroll: f32,
     raw_dy: f32,
     viewport: Option<[f32; 2]>,
@@ -425,10 +425,15 @@ fn update_section_drag(
     let Some(from) = items.iter().position(|it| it.is_section(&id)) else {
         return DragState::DraggingSection { id, items, end, start_scroll, dy: raw_dy, raw_to: 0, to: None, shifts: Shifts::default() };
     };
-    let own = before.blocks[from].span();
-    let sec_h = (own[1] - own[0]).max(HEAD_H);
+    let own = before.blocks[from].visual_span(end);
+    let sec_h = (own[1] - own[0]).max(1.0);
     let first_top = REACH;
-    let last_top = (before.total_h - sec_h).max(first_top);
+    let mut end_items = items.clone();
+    model::place_section(&mut end_items, &id, items.len() - 1);
+    let last_top = model::measure(&end_items, end)
+        .visual_block_span(&id, end)
+        .map_or(before.total_h - sec_h, |s| s[0])
+        .max(first_top);
     let (lo_top, hi_top, hit_dy) = match viewport {
         Some([vis_top, vis_bot]) => {
             let fit_h = sec_h.min((vis_bot - vis_top - HEAD_H).max(HEAD_H));
@@ -441,10 +446,10 @@ fn update_section_drag(
         None => (first_top, last_top, raw_dy),
     };
     let dy = constrain_top(own[0] + raw_dy, lo_top, hi_top, reduced_motion) - own[0];
-    let next_raw = section_slot(&before, from, own, hit_dy);
+    let next_raw = section_slot(&before, end, from, own, hit_dy);
     let raw_to = if next_raw != prev_raw
-        && (section_slot(&before, from, own, hit_dy - HYST) == prev_raw
-            || section_slot(&before, from, own, hit_dy + HYST) == prev_raw)
+        && (section_slot(&before, end, from, own, hit_dy - HYST) == prev_raw
+            || section_slot(&before, end, from, own, hit_dy + HYST) == prev_raw)
     {
         prev_raw
     } else {
@@ -462,20 +467,24 @@ fn update_section_drag(
     DragState::DraggingSection { id, items, end, start_scroll, dy, raw_to, to, shifts }
 }
 
-fn section_slot(layout: &Layout, from: usize, own: [f32; 2], dy: f32) -> usize {
+fn section_slot(layout: &Layout, style: SectionStyle, from: usize, own: [f32; 2], dy: f32) -> usize {
+    let mid = |b: &BlockPos| {
+        let s = b.visual_span(style);
+        (s[0] + s[1]) * 0.5
+    };
     if dy < 0.0 {
         let drag_top = own[0] + dy;
-        from - layout.blocks[..from].iter().filter(|b| drag_top < (b.span()[0] + b.span()[1]) * 0.5).count()
+        from - layout.blocks[..from].iter().filter(|b| drag_top < mid(b)).count()
     } else if dy > 0.0 {
         let drag_bot = own[1] + dy;
-        from + layout.blocks[from + 1..].iter().filter(|b| drag_bot > (b.span()[0] + b.span()[1]) * 0.5).count()
+        from + layout.blocks[from + 1..].iter().filter(|b| drag_bot > mid(b)).count()
     } else {
         from
     }
 }
 
 /// Exhaustive partition of `(-∞, +∞)` into drop candidates for `carried` at content `y`.
-fn zone_at(layout: &Layout, section_end: SectionEnd, carried: &[String], y: f32) -> Option<Drop> {
+fn zone_at(layout: &Layout, style: SectionStyle, carried: &[String], y: f32) -> Option<Drop> {
     let blocks = &layout.blocks;
     if blocks.is_empty() {
         return None;
@@ -486,7 +495,7 @@ fn zone_at(layout: &Layout, section_end: SectionEnd, carried: &[String], y: f32)
             BlockPos::Tab(r) => {
                 let end = match next {
                     Some(BlockPos::Tab(nr)) => (r.pill[1] + nr.pill[0]) * 0.5,
-                    Some(BlockPos::Section { head, .. }) => head[0] - 4.5,
+                    Some(next_block @ BlockPos::Section { .. }) => next_block.visual_span(style)[0] - 4.5,
                     None => f32::INFINITY,
                 };
                 if y < end {
@@ -494,19 +503,20 @@ fn zone_at(layout: &Layout, section_end: SectionEnd, carried: &[String], y: f32)
                     return Some(if y < mid { Drop::Before(r.uid.clone()) } else { Drop::After(r.uid.clone()) });
                 }
             }
-            BlockPos::Section { id, collapsed, members, block: span, head, rows } => {
+            BlockPos::Section { id, collapsed, members, head, rows, .. } => {
                 let before_sec_end = head[0] + if *collapsed { 4.0 } else { 7.5 };
                 if y < before_sec_end {
                     return Some(Drop::BeforeSection(id.clone()));
                 }
                 if *collapsed {
+                    let col_bot = block.visual_span(style)[1];
                     let into_end = match next {
-                        Some(BlockPos::Tab(nr)) => (head[1] + nr.pill[0]) * 0.5,
-                        Some(BlockPos::Section { head: nhead, .. }) => {
-                            let gap = nhead[0] - head[1];
-                            head[1] + if section_end.line() { gap * 0.5 } else { (gap / SECTION_GAP) * 3.5 }
+                        Some(BlockPos::Tab(nr)) => (col_bot + nr.pill[0]) * 0.5,
+                        Some(next_block @ BlockPos::Section { .. }) => {
+                            let gap = next_block.visual_span(style)[0] - col_bot;
+                            col_bot + if style.line() { gap * 0.5 } else { (gap / SECTION_GAP) * 3.5 }
                         }
-                        None => head[1] + 6.0,
+                        None => col_bot + 6.0,
                     };
                     if y < into_end {
                         return Some(Drop::Into { id: id.clone(), prepend: false });
@@ -526,12 +536,12 @@ fn zone_at(layout: &Layout, section_end: SectionEnd, carried: &[String], y: f32)
                         Some(Drop::Into { id: id.clone(), prepend: true })
                     };
                 }
-                let bot = span[1] - REACH;
+                let bot = block.visual_span(style)[1];
                 let sec_end = match next {
                     Some(BlockPos::Tab(nr)) => (bot + nr.pill[0]) * 0.5,
-                    Some(BlockPos::Section { head: nhead, .. }) => {
-                        let gap = nhead[0] - bot;
-                        bot + if section_end.line() { gap * 0.5 } else { (gap / SECTION_GAP) * 4.5 }
+                    Some(next_block @ BlockPos::Section { .. }) => {
+                        let gap = next_block.visual_span(style)[0] - bot;
+                        bot + if style.line() { gap * 0.5 } else { (gap / SECTION_GAP) * 4.5 }
                     }
                     None => bot + 9.0,
                 };
