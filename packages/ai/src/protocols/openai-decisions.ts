@@ -1,7 +1,6 @@
 import { Effect, Schema } from "effect"
 import { DecisionResponse, type DecisionAnswer, type DecisionPart, type DecisionRequest } from "../decision.js"
 import { Api } from "../api.js"
-import { DecisionRoute } from "../route/decision.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, UnsupportedOperationError, mergeJsonRecords, type NativeOptions } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
@@ -116,7 +115,7 @@ const inputPart = (request: DecisionRequest, part: DecisionPart): Effect.Effect<
 
 const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "openai" }).decodeJson(Response)
 
-export const protocol = DecisionRoute.protocol({
+export const protocol: Api.Decision["protocol"] = {
   id: ID,
   name: NAME,
   body: { from: fromRequest },
@@ -148,7 +147,7 @@ export const protocol = DecisionRoute.protocol({
       })
     }),
   },
-})
+}
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({

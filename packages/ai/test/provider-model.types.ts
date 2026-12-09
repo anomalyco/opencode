@@ -8,7 +8,7 @@ import { OpenRouter } from "../src/providers/openrouter.js"
 import { VercelAIGateway } from "../src/providers/vercel-ai-gateway.js"
 import { XAI } from "../src/providers/xai.js"
 import type { OpenAINativeOptionsInput } from "../src/providers/openai-options.js"
-import type { LanguageModelNativeOptions } from "../src/schema/index.js"
+import type { NativeOptionsOf } from "../src/schema/index.js"
 
 OpenAI.model("gpt-5")
 OpenAI.openai().model("gpt-5", { api: "chat-completions" })
@@ -25,10 +25,10 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
 const claude = OpenCode.opencode().model("claude-opus-5-5")
 const unknown = OpenCode.opencode().model("new-model")
 const claudeDefined = OpenCode.opencode().model("claude-opus-5-5", { limits: { context: 200_000 } })
-true satisfies Same<LanguageModelNativeOptions<typeof claude>, Anthropic.AnthropicNativeOptionsInput>
-true satisfies Same<LanguageModelNativeOptions<typeof unknown>, OpenAINativeOptionsInput>
+true satisfies Same<NativeOptionsOf<typeof claude>, Anthropic.AnthropicNativeOptionsInput>
+true satisfies Same<NativeOptionsOf<typeof unknown>, OpenAINativeOptionsInput>
 // @ts-expect-error a definition picks its own API, here the default one.
-true satisfies Same<LanguageModelNativeOptions<typeof claudeDefined>, Anthropic.AnthropicNativeOptionsInput>
+true satisfies Same<NativeOptionsOf<typeof claudeDefined>, Anthropic.AnthropicNativeOptionsInput>
 
 OpenAI.model("gpt-5", { apiKey: "key" })
 Anthropic.model("claude-sonnet-4-6", { apiKey: "key" })

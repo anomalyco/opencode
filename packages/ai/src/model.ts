@@ -9,10 +9,10 @@ import type {
   Limits,
   Modalities,
   ModelID,
+  ModelOptions,
   NativeOptions,
   ProviderID,
   RequestOptions,
-  TransportOptions,
 } from "./schema/index.js"
 
 /**
@@ -62,10 +62,8 @@ export interface Fields<Compact extends Api.CompactionCapability | undefined> {
 export interface Deployment<K extends Exclude<Api.Kind, "language">> {
   /** The API the model is reached through: its name, kind and host facts. */
   readonly api: Api.KindMap[K]["view"] & Api.Host
-  /** Deployment `http` settings, below each request's own. */
-  readonly transport?: TransportOptions
-  /** Defaults under each request's `native`, such as options a provider package reads from its settings. */
-  readonly native?: NativeOptions
+  /** Defaults under each request's `http` and `native`, such as options a provider package reads from its settings. */
+  readonly options?: ModelOptions
 }
 
 /** Whether `value` is a model of `kind`. */

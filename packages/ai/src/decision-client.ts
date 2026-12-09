@@ -29,7 +29,7 @@ export const make = (execute: Execute, http: Context.Context<RequestExecutor.Htt
     const route = jsonRouteOf<DecisionRequest, DecisionResponse>(request, internal(request.model.api))
     const input = internal(request.model.api).protocol.inlineMedia
       ? yield* Effect.forEach(request.input, (part) =>
-          materialize(part, http, mergeTransport(request.model.transport, request).http?.timeout),
+          materialize(part, http, mergeTransport(request.model.options, request).http?.timeout),
         )
       : request.input
     const response = yield* route.generate(input === request.input ? request : { ...request, input }, execute)

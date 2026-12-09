@@ -16,9 +16,8 @@ import {
   mergeNativeOptions,
   mergeTransport,
   type BaseRequest,
-  type NativeOptions,
+  type ModelOptions,
   type RequestTimeout,
-  type TransportOptions,
 } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
@@ -29,8 +28,7 @@ export type Execute = Interface["execute"]
 export type MediaRequest = BaseRequest<{
   readonly id: string
   readonly provider: ProviderID
-  readonly transport?: TransportOptions
-  readonly native?: NativeOptions
+  readonly options?: ModelOptions
 }>
 
 /** What every HTTP exchange of one generation shares. */
@@ -347,7 +345,7 @@ const makeTransport = <Request extends MediaRequest>(
   return {
     /** Route and model overlays; `start` additionally merges the request's own. */
     exchange: (model: MediaRequest["model"]): Exchange =>
-      mergeTransport({ http: { headers: input.headers, query: input.query } }, model.transport),
+      mergeTransport({ http: { headers: input.headers, query: input.query } }, model.options),
     /** POST the protocol body to the route endpoint. */
     submit: Effect.fn("MediaRoute.submit")(function* (
       request: Request,
@@ -359,10 +357,14 @@ const makeTransport = <Request extends MediaRequest>(
       execute: Execute,
     ) {
       yield* rejectUnsupported(input.protocol.id, input.protocol.provider, request, protocol.unsupported)
-      const http = mergeTransport({ http: { headers: input.headers, query: input.query } }, request.model.transport, request).http
+      const http = mergeTransport(
+        { http: { headers: input.headers, query: input.query } },
+        request.model.options,
+        request,
+      ).http
       const timeout = http?.timeout
       const exchange = { http: { ...http, fetch: request.http?.fetch } }
-      const native = mergeNativeOptions(request.model.native, request.native)
+      const native = mergeNativeOptions(request.model.options?.native, request.native)
       const headers = Headers.fromInput(http?.headers)
       const prepared =
         protocol.prepare === undefined

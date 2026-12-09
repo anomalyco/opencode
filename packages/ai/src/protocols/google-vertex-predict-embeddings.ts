@@ -1,7 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
-import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../schema/index.js"
 import type { TaskType } from "./google-embed-content.js"
@@ -75,7 +74,7 @@ const fromRequest = Effect.fn("GoogleVertexPredictEmbeddings.fromRequest")(funct
 
 const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "google-vertex" }).decodeJson(Response)
 
-export const protocol = EmbeddingRoute.protocol({
+export const protocol: Api.Embedding["protocol"] = {
   id: ID,
   name: NAME,
   body: { from: fromRequest },
@@ -98,7 +97,7 @@ export const protocol = EmbeddingRoute.protocol({
       })
     }),
   },
-})
+}
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({

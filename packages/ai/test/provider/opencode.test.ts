@@ -19,7 +19,7 @@ describe("OpenCode", () => {
 
     // A definition replaces the bundled one whole, even with only `api` or only one fact in it.
     const named = provider.model("claude-opus-5-5", { api: "messages" })
-    expect([named.capabilities, named.limits]).toEqual([undefined, undefined])
+    expect([named.capabilities, named.limits]).toEqual([{ cache: { explicit: true } }, undefined])
     const defined = provider.model("claude-opus-5-5", { limits: { context: 200_000 } })
     expect([defined.api.name, defined.capabilities, defined.limits]).toEqual([
       "chat-completions",

@@ -3,7 +3,15 @@ import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Statu
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
-import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
+import {
+  AIError,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
+  type OpenString,
+  type BaseRequest,
+  type NativeOptionsOf,
+} from "./schema/index.js"
 import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
@@ -53,9 +61,7 @@ export type VideoRequest<Model extends VideoModel = VideoModel> = Omit<
   typeof VideoRequestSchema.Type,
   "model" | "native" | "resolution"
 > &
-  BaseRequest<Model, VideoModelOptions<Model>> & { readonly resolution?: VideoResolution }
-
-export type VideoModelOptions<Model> = Model extends VideoModel<infer Options> ? Options : never
+  BaseRequest<Model, NativeOptionsOf<Model>> & { readonly resolution?: VideoResolution }
 
 /** Input accepted by `ai.video.request`, `generate`, `stream` and `start`; a `VideoRequest` is also a valid input. */
 export type VideoRequestInput<Model extends VideoModel = VideoModel> = Omit<
@@ -66,7 +72,7 @@ export type VideoRequestInput<Model extends VideoModel = VideoModel> = Omit<
   readonly start?: Media.ImageAsset | Media.Data
   readonly end?: Media.ImageAsset | Media.Data
   readonly references?: ReadonlyArray<Media.Input>
-  readonly native?: NoInfer<VideoModelOptions<Model>>
+  readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
 // ---------------------------------------------------------------------------

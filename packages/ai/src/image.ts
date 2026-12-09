@@ -11,6 +11,7 @@ import {
   Usage,
   type OpenString,
   type BaseRequest,
+  type NativeOptionsOf,
 } from "./schema/index.js"
 import { AIService } from "./ai-service.js"
 
@@ -49,7 +50,7 @@ const ImageRequestSchema = Schema.Struct({
 
 /** A normalized image request, the plain object `ai.image.request(...)` returns. */
 export interface ImageRequest<Model extends ImageModel = ImageModel>
-  extends BaseRequest<Model, ImageModelOptions<Model>> {
+  extends BaseRequest<Model, NativeOptionsOf<Model>> {
   readonly prompt: string
   /** Edit sources or style/subject references, in order. */
   readonly images?: ReadonlyArray<Media.Asset>
@@ -58,8 +59,6 @@ export interface ImageRequest<Model extends ImageModel = ImageModel>
   readonly resolution?: ImageResolution
 }
 
-export type ImageModelOptions<Model> = Model extends ImageModel<infer Options> ? Options : never
-
 /** Input accepted by `ai.image.request`, `generate`, `stream` and `start`. An `ImageRequest` is also a valid input. */
 export type ImageRequestInput<Model extends ImageModel = ImageModel> = Omit<
   ImageRequest<Model>,
@@ -67,7 +66,7 @@ export type ImageRequestInput<Model extends ImageModel = ImageModel> = Omit<
 > & {
   /** Edit sources or style/subject references, in order: assets or plain data with a detectable type. */
   readonly images?: ReadonlyArray<Media.Input>
-  readonly native?: NoInfer<ImageModelOptions<Model>>
+  readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
 // ---------------------------------------------------------------------------

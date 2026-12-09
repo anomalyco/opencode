@@ -12,7 +12,8 @@ import {
   type ModelID,
   type OpenString,
   type ProviderID,
-  type TransportOptions,
+  type ModelOptions,
+  type NativeOptionsOf,
 } from "../schema/index.js"
 
 // ---------------------------------------------------------------------------
@@ -113,15 +114,11 @@ export interface ExtractionModel<Options extends ExtractionOptions = ExtractionO
   readonly id: ModelID
   readonly provider: ProviderID
   readonly route: ExtractionRoute
-  /** Deployment `http` settings, below each request's own. */
-  readonly transport?: TransportOptions
-  /** Defaults under each request's `native`. */
-  readonly native?: NativeOptions
+  /** Defaults under each request's `http` and `native`. */
+  readonly options?: ModelOptions
   /** Type only: the provider options requests on this model take. */
   readonly "~options"?: Options
 }
-
-export type ExtractionModelOptions<Model> = Model extends ExtractionModel<infer Options> ? Options : never
 
 // ---------------------------------------------------------------------------
 // Request and response
@@ -149,7 +146,7 @@ const ExtractionRequestSchema = Schema.Struct({
 export interface ExtractionRequest<
   Model extends ExtractionModel = ExtractionModel,
   Fields extends ExtractionFields = ExtractionFields,
-> extends BaseRequest<Model, ExtractionModelOptions<Model>> {
+> extends BaseRequest<Model, NativeOptionsOf<Model>> {
   /** The text to read; text answers carry spans into it. */
   readonly input: string
   readonly fields: Fields
@@ -162,7 +159,7 @@ export type ExtractionRequestInput<
   Model extends ExtractionModel = ExtractionModel,
   Fields extends ExtractionFields = ExtractionFields,
 > = Omit<ExtractionRequest<Model, Fields>, "native"> & {
-  readonly native?: NoInfer<ExtractionModelOptions<Model>>
+  readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
 export class ExtractionResponse extends Schema.Class<ExtractionResponse>("Extraction.Response")({

@@ -189,7 +189,7 @@ describe("HTTP transport timeouts", () => {
   it.effect("applies provider-configured timeouts to every API method", () =>
     Effect.gen(function* () {
       const timeout = { headers: 1_000 }
-      const transport = { http: { timeout } }
+      const options = { http: { timeout } }
       const timedOpenAI = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" })
       const openaiConnection = {
         baseURL: "https://api.openai.test/v1/",
@@ -201,7 +201,7 @@ describe("HTTP transport timeouts", () => {
           auth: Auth.fromAuthentication(Provider.apiKey("BYTEPLUS_API_KEY"), "test"),
         }),
         "byteplus",
-        { id: "seedance-1-5", transport },
+        { id: "seedance-1-5", options },
       )
       const timedTranscription = bind(
         AssemblyAITranscription.api.with({
@@ -209,14 +209,14 @@ describe("HTTP transport timeouts", () => {
           auth: Auth.fromAuthentication(Provider.apiKey("ASSEMBLYAI_API_KEY", { prefix: "" }), "test"),
         }),
         "assemblyai",
-        { id: "universal-2", transport },
+        { id: "universal-2", options },
       )
       const timedSpeech = bind(OpenAISpeech.api.with(openaiConnection), "openai", {
         id: "gpt-4o-mini-tts",
-        transport,
+        options,
       })
       const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
-      const image = bind(OpenAIImages.api.with(openaiConnection), "openai", { id: "gpt-image-2", transport })
+      const image = bind(OpenAIImages.api.with(openaiConnection), "openai", { id: "gpt-image-2", options })
       const chat = {
         model: LanguageModel.update(timedOpenAI.model("gpt-4.1-mini", { api: "chat-completions" }), {
           options: { http: { timeout } },
@@ -246,14 +246,14 @@ describe("HTTP transport timeouts", () => {
         "image.result": ai.image.result(image, "job"),
         "image.cancel": ai.image.cancel(image, "job"),
         "decision.generate": ai.decision.generate({
-          model: bind(OpenAIDecisions.api.with(openaiConnection), "openai", { id: "gpt-6-luna", transport }),
+          model: bind(OpenAIDecisions.api.with(openaiConnection), "openai", { id: "gpt-6-luna", options }),
           input: "hello",
           questions: [{ name: "greeting", type: "choice", instructions: "Greeting?", choices: [{ value: true }] }],
         }),
         "embedding.generate": ai.embedding.generate({
           model: bind(OpenAIEmbeddings.api.with(openaiConnection), "openai", {
             id: "text-embedding-3-small",
-            transport,
+            options,
           }),
           values: ["hello"],
         }),

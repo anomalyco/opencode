@@ -32,7 +32,7 @@ import {
   type Finish,
   ToolChoice,
   Usage,
-  type LanguageModelNativeOptions,
+  type NativeOptionsOf,
   type GenerationOptionsFields,
   type LLMRequest,
   type ToolEntryInput,
@@ -89,7 +89,7 @@ interface TextRequestFields<
   Model extends LanguageModel,
   Tools extends RequestTools = RequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> extends BaseRequest<Model, NoInfer<LanguageModelNativeOptions<Model>>>,
+> extends BaseRequest<Model, NoInfer<NativeOptionsOf<Model>>>,
     GenerationOptionsFields {
   readonly system?: string | SystemPart | ReadonlyArray<SystemPart>
   /**
