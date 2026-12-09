@@ -178,14 +178,7 @@ export type {
   EmbeddingValueInput,
 } from "./embedding.js"
 export { SpeechEvent, SpeechModelSchema, SpeechResponse, SpeechTimestamp, SpeechVoice } from "./speech.js"
-export type {
-  SpeechFormat,
-  SpeechModel,
-  SpeechModelOptions,
-  SpeechOptions,
-  SpeechRequest,
-  SpeechRequestInput,
-} from "./speech.js"
+export type { SpeechFormat, SpeechModel, SpeechModelOptions, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
 export {
   TranscriptionEvent,
   TranscriptionModelSchema,

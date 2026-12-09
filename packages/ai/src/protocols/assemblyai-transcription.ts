@@ -128,9 +128,7 @@ const fromRequest = Effect.fn("AssemblyAITranscription.fromRequest")(function* (
 
 const decodeTranscript = route.decodeJson(Transcript)
 
-type Output = Effect.Success<ReturnType<typeof decodeTranscript>>
-
-const jobStatus = (output: Output) =>
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeTranscript>>) =>
   output.status(STATUS, output.value.status, () => {
     const error = output.value.error ?? undefined
     return output.failed(`${route.name} transcription failed${error === undefined ? "" : `: ${error}`}`)

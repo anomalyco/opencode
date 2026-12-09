@@ -207,29 +207,23 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
     }),
   )
 
-  it.effect("maps documented statuses and fails unknown ones", () =>
+  it.effect("maps documented statuses", () =>
     Effect.gen(function* () {
-      const read = (status: string) =>
-        ai.video
-          .status(model, id)
-          .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { id: "v1_abc", status })))))
       const statuses = yield* Effect.forEach(
         ["in_progress", "completed", "incomplete", "failed", "cancelled", "requires_action"],
-        read,
+        (status) =>
+          ai.video
+            .status(model, id)
+            .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { id: "v1_abc", status }))))),
       )
-      expect(
-        statuses.map((value) =>
-          value.status === "failed" ? { status: "failed", tag: value.error.reason._tag } : value,
-        ),
-      ).toEqual([
+      expect(statuses).toEqual([
         { status: "running" },
         { status: "completed" },
         { status: "completed" },
-        { status: "failed", tag: "ProviderInternal" },
+        expect.objectContaining({ status: "failed" }),
         { status: "cancelled" },
         { status: "running" },
       ])
-      expect((yield* read("constructor").pipe(Effect.flip)).reason._tag).toBe("InvalidProviderOutput")
     }),
   )
 

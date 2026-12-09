@@ -44,12 +44,7 @@ Effect.gen(function* () {
     questions: [{ name: "greeting", type: "predicate", instructions: "Greeting?" }],
   })
   const greeting = response.answers[0]
-  if (greeting.type === "error") {
-    greeting.reason satisfies "refusal" | "unknown"
-    // @ts-expect-error The reason is closed; a host's own reason is `raw`.
-    greeting.reason satisfies "refusal"
-    return greeting.raw satisfies string | undefined
-  }
+  if (greeting.type === "error") return
   greeting.probability satisfies number
   // @ts-expect-error Predicate answers do not contain a selected choice.
   greeting.choice

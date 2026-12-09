@@ -143,9 +143,7 @@ const fraction = (progress: number | null | undefined) =>
 
 const decodeVideoStatus = route.decodeJson(VideoStatus)
 
-type Output = Effect.Success<ReturnType<typeof decodeVideoStatus>>
-
-const jobStatus = (output: Output) =>
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeVideoStatus>>) =>
   output.status(STATUS, output.value.status, () => {
     const code = output.value.error?.code ?? undefined
     const message = output.value.error?.message ?? undefined

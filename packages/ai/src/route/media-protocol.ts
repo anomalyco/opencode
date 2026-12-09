@@ -208,9 +208,8 @@ export const identity = (input: { readonly id: string; readonly name: string; re
   /**
    * Read a text body while retaining the original payload and HTTP context on every downstream error. `invalid` is a
    * malformed provider document; `failed` is a generation the provider failed, with its classification defaulting to
-   * `ProviderInternal`; `contentPolicy` is a moderated result. `status` maps the provider's job state, building the
-   * `failed` error only for a failed job, and `unfinished` is what `result()` fails with for a job that has not
-   * completed.
+   * `ProviderInternal`; `contentPolicy` is a moderated result. `status` maps the provider's job state, and
+   * `unfinished` is what `result()` fails with for a job that has not completed.
    */
   const text = Effect.fn("MediaProtocol.text")(function* (response: HttpClientResponse.HttpClientResponse) {
     const http = RequestExecutor.responseHttp(response)

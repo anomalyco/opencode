@@ -158,10 +158,7 @@ export class AnswerCutOffError extends Schema.TaggedError<AnswerCutOffError>("AI
   maxTokens: Schema.optional(Schema.Number),
 }) {}
 
-/**
- * `result()` read a queued job that has no output: still `running`, or `cancelled` or `expired` on the provider's side.
- * A job that `failed` reports the provider's own failure instead.
- */
+/** `result()` read a queued job that is still running, or was cancelled or expired, so it has no output. */
 export class JobIncompleteError extends Schema.TaggedError<JobIncompleteError>("AI.Error.JobIncomplete")(
   "JobIncomplete",
   {
@@ -247,7 +244,7 @@ export type AIErrorDetails =
       readonly code?: string
     }
   | { readonly kind: "unsupported"; readonly operation: string }
-  | { readonly kind: "job-incomplete"; readonly state: "running" | "cancelled" | "expired"; readonly jobId: string }
+  | ({ readonly kind: "job-incomplete" } & Pick<JobIncompleteError, "state" | "jobId">)
 
 export type AIErrorKind = AIErrorDetails["kind"]
 

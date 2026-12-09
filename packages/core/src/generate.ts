@@ -310,8 +310,7 @@ export const layer = Layer.effect(
           credentials(
             video(model, (resolved) =>
               ai.video.status(resolved, id).pipe(
-                // A job state or document the provider protocol can't read won't become readable on the next poll, so
-                // the job ends as failed instead of polling until the deadline.
+                // An unreadable job state won't become readable on the next poll.
                 Effect.catchIf(
                   (error) => error.reason._tag === "InvalidProviderOutput" && !error.isRetryable,
                   (error) => Effect.succeed<VideoStatus>({ status: "failed", error }),
@@ -367,7 +366,6 @@ const providerFailure = {
   Timeout: "provider",
   // `runText` calls `generate`, not `ai.text`, so it never sees a cut-off answer.
   AnswerCutOff: "provider",
-  // A video job that is still running, or was cancelled or expired, has no output to return.
   JobIncomplete: "provider",
 } satisfies Record<Exclude<AIError["reason"]["_tag"], "UnsupportedOperation">, typeof ProviderFailure.Type>
 
