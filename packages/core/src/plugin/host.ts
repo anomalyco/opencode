@@ -2,6 +2,7 @@ export * as PluginHost from "./host.js"
 
 import { Plugin } from "@opencode/plugin/effect"
 import type { IntegrationMethodRegistration } from "@opencode/plugin/effect/integration"
+import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
@@ -44,6 +45,24 @@ import { Permission } from "../permission.js"
 import { PluginHooks } from "./hooks.js"
 import type { Interface } from "../plugin.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+
+const SESSION_HOOKS = {
+  fork: true,
+  prompt: true,
+  context: true,
+  compaction: true,
+  generate: true,
+  title: true,
+  "experimental.model.resolve": true,
+  "model.request": true,
+  "http.request": true,
+  "http.response": true,
+  "experimental.ws.handshake": true,
+  "experimental.ws.send": true,
+  "experimental.ws.receive": true,
+  retry: true,
+  "experimental.idle": true,
+} satisfies Record<keyof SessionHooks, true>
 
 const mutable = <T>(value: T) => value as DeepMutable<T>
 type RpcEvent = Event.Payload & {
@@ -154,7 +173,9 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   )
 
   // Keep the instance graph's inferred types independent of Session handles.
-  const baseContext: Omit<Plugin.Context, "event" | "storage"> = {
+  const baseContext: Omit<Plugin.Context, "event" | "session" | "storage"> & {
+    session: Omit<Plugin.Context["session"], "hook">
+  } = {
     app,
     location: locationInfo(),
     options: {},
@@ -606,7 +627,6 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         ),
     },
     session: {
-      hook: (name, callback, options) => hooks.register("session", name, callback, options),
       list: sessions.list,
       create: (input) =>
         sessions.create({
@@ -703,6 +723,17 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   }
   return (pluginID: string): Plugin.Context => ({
     ...baseContext,
+    session: {
+      ...baseContext.session,
+      hook: (name, callback, options) => {
+        if (typeof name !== "string" || !Object.hasOwn(SESSION_HOOKS, name)) {
+          return Effect.logWarning("ignoring unknown session hook", { pluginID, name }).pipe(
+            Effect.as({ dispose: Effect.void }),
+          )
+        }
+        return hooks.register("session", name, callback, options)
+      },
+    },
     event: {
       // The bus only delivers the requested types, which TypeScript cannot follow through the generic signature.
       subscribe: ((input?: { readonly types?: ReadonlyArray<string> }) => {
