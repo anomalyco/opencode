@@ -32,6 +32,7 @@ import { type UiI18n, useI18n } from "@opencode/ui/context/i18n"
 import { BasicTool, GenericTool } from "../components/basic-tool"
 import { createDisclosure } from "../components/disclosure"
 import { FileIcon } from "@opencode/ui/file-icon"
+import { holdScroll } from "@opencode/ui/hold-scroll"
 import { Icon } from "@opencode/ui/icon"
 import { ToolErrorCard } from "../components/tool-error-card"
 import { DiffChanges } from "@opencode/ui/diff-changes"
@@ -514,7 +515,10 @@ export function CurrentContextToolGroup(props: {
           parseFloat(getComputedStyle(trigger).marginTop)
         : 0
 
-    if (stuck > 0 && root) scrollParent(root)?.scrollBy({ top: -stuck, behavior: "instant" })
+    const scroller = stuck > 0 && root ? scrollParent(root) : undefined
+
+    // Through `holdScroll`, so a timeline that follows its end does not take the scroll for the reader leaving it.
+    if (scroller) holdScroll(scroller, () => scroller.scrollBy({ top: -stuck, behavior: "instant" }))
     props.onOpenChange(open)
     props.onSizeChange?.()
   }
