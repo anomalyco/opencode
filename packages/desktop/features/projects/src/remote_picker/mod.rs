@@ -598,6 +598,14 @@ pub(crate) fn input_edit(host: &mut dyn ProjectsHost) -> Option<&mut TextEdit> {
     host.remote_picker_mut().open_mut().map(|o| &mut o.input)
 }
 
+/// Empties the path field, keeps focus on it, and dismisses suggestions (`showClearButton`).
+pub(crate) fn clear_input(host: &mut dyn ProjectsHost, tx: &mut Tx) {
+    let Some(o) = host.remote_picker_mut().open_mut() else { return };
+    o.input.replace_text("");
+    o.input.focused = true;
+    typed(host, tx);
+}
+
 /// Dialog-level keys for the remote picker's "More projects" overflow menu (`role="menu"`):
 /// Down on `"More projects"` opens the menu; Up/Down/Home/End step `menuitem` rows, Enter/Space
 /// opens the highlighted project, Tab closes the menu and lets focus advance, and Escape closes

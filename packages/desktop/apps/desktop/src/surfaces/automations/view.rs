@@ -180,7 +180,12 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool, show_toggle: bool) -> El {
         .height(28.0)
         .plain();
     if !st.query.text.is_empty() {
-        search = search.clear_button();
+        search = search.clear_button().on_action(|s: &mut App, tx: &mut Tx| {
+            let query = &mut s.kernel.slots.get_mut(&AUTOMATIONS).query;
+            query.replace_text("");
+            query.focused = true;
+            tx.instant();
+        });
     }
     let search = search
         .on_edit(|s: &mut App| &mut s.kernel.slots.get_mut(&AUTOMATIONS).query)
