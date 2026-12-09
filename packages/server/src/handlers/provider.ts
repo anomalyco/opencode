@@ -1,6 +1,8 @@
 import { Provider } from "@opencode/core/provider"
-import { ProviderNotFoundError } from "@opencode/protocol/errors"
+import { ProviderDiscovery } from "@opencode/core/provider-discovery"
+import { InvalidRequestError, ProviderNotFoundError } from "@opencode/protocol/errors"
 import { Effect } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { response } from "../location"
@@ -27,6 +29,12 @@ export const ProviderHandler = HttpApiBuilder.group(Api, "server.provider", (han
             })
           return yield* response(Effect.succeed(provider))
         }),
+      )
+      .handle("provider.discover", (ctx) =>
+        ProviderDiscovery.discover(ctx.payload).pipe(
+          Effect.mapError((error) => new InvalidRequestError({ message: error.message, kind: "discovery" })),
+          Effect.provide(FetchHttpClient.layer),
+        ),
       )
   }),
 )

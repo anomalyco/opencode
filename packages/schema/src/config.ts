@@ -135,6 +135,8 @@ export const Patch = Schema.Struct({
   experimental: Schema.Struct({
     mcp_apps: Schema.NullOr(Schema.Boolean).pipe(optional),
   }).pipe(optional),
+  // Each entry replaces that provider's whole definition, as written in the file; null removes it.
+  providers: Schema.Record(Schema.String, Schema.NullOr(Schema.toEncoded(ConfigProvider.Info))).pipe(optional),
 }).annotate({ identifier: "Config.Patch" })
 export interface Patch extends Schema.Schema.Type<typeof Patch> {}
 
