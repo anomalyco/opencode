@@ -94,7 +94,9 @@ import { SessionSearchTools } from "../tool/plugin/session-search.js"
 import { ShellTool } from "../tool/plugin/shell.js"
 import { SkillTool } from "../tool/plugin/skill.js"
 import { SubagentTool } from "../tool/plugin/subagent.js"
-import { BackportTool } from "../tool/plugin/backport.js"
+import { OrchestratorTools } from "../tool/plugin/backport/orchestrator.js"
+import { AuditorTool } from "../tool/plugin/backport/auditor.js"
+import { EnvBuilderTool } from "../tool/plugin/backport/env-builder.js"
 import { CodeModeAgentsPlugin } from "../tool/plugin/codemode-agents.js"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { TodoTool } from "../tool/plugin/todo.js"
@@ -249,7 +251,10 @@ const pre = [
   ShellTool.Plugin,
   SkillTool.Plugin,
   SubagentTool.Plugin,
-  BackportTool.Plugin,
+  // Backport tool plugins enforce their owning agent and filter visibility through session context hooks.
+  OrchestratorTools.Plugin,
+  AuditorTool.Plugin,
+  EnvBuilderTool.Plugin,
   CodeModeAgentsPlugin.Plugin,
   TodoTool.Plugin,
   WebFetchTool.Plugin,

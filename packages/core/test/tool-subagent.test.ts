@@ -347,7 +347,8 @@ describe("SubagentTool", () => {
     ),
   )
 
-  productionIt.live("lets Orchestrator delegate to Build-based workers that can launch General and Explore", () =>
+  // Exercise production plugin registration and permissions for the complete backport agent hierarchy.
+  productionIt.live("lets only Orchestrator delegate to independent Build-based backport workers", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
@@ -361,10 +362,36 @@ describe("SubagentTool", () => {
           const registry = yield* Tool.Service.pipe(Effect.provide(services))
           const agents = yield* Agent.Service.pipe(Effect.provide(services))
           const primary = yield* agents.get(Agent.ID.make("orchestrator"))
+          // Tools exist in the shared registry; the handler must still reject a caller using the Build agent.
+          expect((yield* registry.snapshot()).definitions.map((tool) => tool.name)).toEqual(
+            expect.arrayContaining([
+              "backport_prepare",
+              "backport_update",
+              "backport_status",
+              "backport_apply",
+              "backport_validate",
+            ]),
+          )
           const original = yield* agents.get(Agent.defaultID)
           if (!original) return yield* Effect.die("Build agent missing")
           expect(primary).toMatchObject({ mode: "primary", hidden: false })
           expect(primary?.permissions).toEqual(original.permissions)
+          expect(
+            yield* executeTool(registry, {
+              sessionID: build.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: "call-backport-denied",
+                name: "backport_prepare",
+                input: { sourceAfter: "1234567", target: "7654321" },
+              },
+            }),
+          ).toMatchObject({
+            status: "error",
+            error: { message: "Use the Orchestrator agent for backport tools" },
+          })
+          /** Invoke delegation with the actual parent session and agent identity being tested. */
           const delegate = (parent: typeof root, target: string) =>
             executeTool(registry, {
               sessionID: parent.id,
@@ -378,9 +405,11 @@ describe("SubagentTool", () => {
               },
             })
 
+          // Naming a hidden worker explicitly must not allow Build to bypass Orchestrator-only delegation.
           expect((yield* delegate(build, "auditor")).status).toBe("error")
           expect((yield* sessions.list({ parentID: build.id })).data).toHaveLength(0)
 
+          // Each specialist receives its own child session and Build permissions apart from delegation restrictions.
           const children = yield* Effect.forEach(["auditor", "patcher", "env-builder"], (target) =>
             Effect.gen(function* () {
               const agent = yield* agents.resolve(target)
@@ -394,14 +423,11 @@ describe("SubagentTool", () => {
             }),
           )
 
+          // A worker cannot spawn another specialist or general helper; coordination stays with Orchestrator.
           const auditor = children[0]
           expect((yield* delegate(auditor, "patcher")).status).toBe("error")
           for (const target of ["general", "explore"]) {
-            const result = yield* delegate(auditor, target)
-            expect(result.status).toBe("completed")
-            const helper = yield* sessions.get(outputSessionID(result.metadata))
-            expect(helper).toMatchObject({ agent: target, parentID: auditor.id })
-            expect((yield* delegate(helper, "general")).status).toBe("error")
+            expect((yield* delegate(auditor, target)).status).toBe("error")
           }
         }),
       ),

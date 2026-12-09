@@ -3,6 +3,11 @@
 - This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
 - The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
 
+## Backport Architecture
+
+- Whenever changing backport code or tests, update the repository-root `backprotarchitecture.drawio` in the same change. This includes `packages/core/src/plugin/backport`, `packages/core/src/tool/plugin/backport`, their registration in `packages/core/src/plugin/orchestrator.ts` and `packages/core/src/plugin/internal.ts`, and related tests.
+- Keep the diagram's agents, tools, implemented versus TODO status, permissions, module paths, workspaces, artifact ownership, persistent state, and validation and correction flow consistent with the code. Preserve the native editable draw.io format.
+
 ## Live TUI Testing
 
 - Run `bun run dev:live` from a development worktree to test its TUI against the currently elected `opencode` background server and live sessions.
