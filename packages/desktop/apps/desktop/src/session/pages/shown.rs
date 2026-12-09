@@ -1,9 +1,45 @@
 //! Session open lifecycle (`begin_open`, `poll_open`, `cancel_open`), windows showing a session
 //! nothing is reading yet, Retry, and obsolete-epoch requeueing (`session_pages.poll`).
 
+use std::sync::PoisonError;
+
 use crate::pickers::PickerHost as _;
 
-use super::{HOLD, Key, OpenEvent, Opening, ready};
+use super::{HOLD, Key, OpenEvent, Opening, Pages, QueueState, State, ready};
+
+impl Pages {
+    /// Drops cached ready entries, queued cursor-paginated jobs, failed cooldowns, and bridge user
+    /// tracking for `id` when its pagination cursors are invalidated (revert, compaction, or
+    /// `400 InvalidCursorError`).
+    pub(super) fn invalidate_session(&self, id: &str) {
+        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let QueueState::Running(q) = &mut *guard else { return };
+        q.ready.retain(|e| e.page().key.id != id);
+        q.jobs.retain(|j| !(j.key.id == id && j.cursor.is_some() && !j.one));
+        q.failed.retain(|k, _| k.id != id);
+        q.bridge_users.remove(id);
+    }
+}
+
+impl State {
+    /// Whether session `id` currently holds `cursor` in any non-exhausted history state.
+    pub(super) fn history_has_cursor(&self, id: &str, cursor: &str) -> bool {
+        self.histories.has_cursor(self.server(), id, cursor)
+    }
+
+    /// Discards stored pagination cursors, gaps, held bridges, and cached pages for `id` so
+    /// subsequent reads start from a clean cursor-less page.
+    pub(crate) fn invalidate_cursors(&mut self, id: &str) {
+        let server = self.server().to_owned();
+        self.histories.forget(&server, id);
+        self.gaps.remove(id);
+        self.remove_bridge(id);
+        self.cursor_recovered.remove(id);
+        if let Some(pool) = &self.pool {
+            pool.invalidate_session(id);
+        }
+    }
+}
 
 impl crate::App {
     pub(crate) fn page_key(&self, id: &str) -> Key {
@@ -12,6 +48,24 @@ impl crate::App {
             .or_else(|| self.inbox_archived().iter().find(|s| s.id == id))
             .map_or(0, |s| s.updated.max(s.busy.unwrap_or(0)).max(s.idle.unwrap_or(0)));
         Key { id: id.to_owned(), updated }
+    }
+
+    /// Resets stored pagination cursors after server-confirmed revert or compaction events and
+    /// refreshes the routed session without a cursor so history re-seeds cleanly.
+    pub(crate) fn pages_on_history_event(&mut self, ty: &str, sid: &str) {
+        if !matches!(
+            ty,
+            "session.revert.staged"
+                | "session.revert.cleared"
+                | "session.revert.committed"
+                | "session.compaction.ended"
+        ) {
+            return;
+        }
+        self.pages.invalidate_cursors(sid);
+        if self.route == crate::Route::here(sid.to_owned()) {
+            self.reload_session(sid);
+        }
     }
 
     pub(crate) fn reload_session(&self, id: &str) {
@@ -69,7 +123,7 @@ impl crate::App {
 
     pub fn open_page(&mut self, id: &str, tx: &mut rune::Tx) {
         if self.queue.starts.has(id) { return; }
-        if !self.transcripts.contains_key(id) { let srv = self.pages.server().to_owned(); self.pages.histories.forget(&srv, id); self.pages.gaps.remove(id); self.pages.remove_bridge(id); }
+        if !self.transcripts.contains_key(id) { let srv = self.pages.server().to_owned(); self.pages.histories.forget(&srv, id); self.pages.gaps.remove(id); self.pages.remove_bridge(id); self.pages.cursor_recovered.remove(id); }
         let Some(pages) = &self.pages.pool else { return };
         let has_t = self.transcripts.contains_key(id);
         let synced = has_t && self.pages.sync.live(id) && !self.launch.cold_transcripts.contains_key(id);

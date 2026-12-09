@@ -346,13 +346,23 @@ fn created(id: &str) -> i64 {
 pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Prompt>, String> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut cursor_retried = false;
     loop {
         let after = cursor.as_deref().map(|c| format!("&cursor={}", percent_encode(c))).unwrap_or_default();
         // Matches `packages/app/src/session/dialog-jump-to-message.tsx:121` (30 s per page,
         // with `experimental-media-uri` so large attachments stay refs).
-        let page = server
+        let page = match server
             .read_media_refs_within(&format!("/api/session/{sid}/message?type=user&limit=200{after}"), Duration::from_secs(30))
-            .map_err(|e| e.to_string())?;
+        {
+            Ok(page) => page,
+            Err(e) if cursor.is_some() && !cursor_retried && e.is_invalid_cursor_error() => {
+                cursor = None;
+                cursor_retried = true;
+                out.clear();
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         for m in page["data"].as_array().into_iter().flatten().filter(|m| m["type"] == "user") {
             out.push(Prompt {
                 id: m["id"].as_str().unwrap_or_default().to_owned(),

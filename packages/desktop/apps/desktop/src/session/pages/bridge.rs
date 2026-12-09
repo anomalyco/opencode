@@ -9,11 +9,14 @@
 //! first read. A loaded message that was still running when its events were missed is read
 //! again by itself.
 
+use opencode_kit::client::Request;
 use opencode_kit::model::{CompactionStatus, Message, Part, ToolStatus, Transcript};
+use opencode_kit::wire_error::{WireError, WireKind};
+use rune::time::Instant;
 
 use super::machines::{Bridge, BridgeEffect, BridgeEvent, HistoryEvent};
-use super::{Job, Page};
-use crate::App;
+use super::{Job, Key, Page};
+use crate::{App, Route, Source};
 
 /// Which read a page answers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -124,17 +127,24 @@ impl App {
                 });
             }
             ReadOf::Before(cursor) if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(cursor)) => {
+                self.pages.cursor_recovered.remove(&id);
                 let Some(held) = self.pages.remove_bridge(&id) else { return };
                 let mut messages = owned.unwrap_or_else(|| page.messages.clone());
                 messages.extend(held.messages);
                 let meets = self.transcripts.get(&id).is_none_or(|t| !apart(t, &messages));
                 self.step_bridge(Some(&held.bridge), held.newest, messages, BridgeEvent::Landed { meets, cursor: page.cursor.clone() }, tx);
             }
-            ReadOf::Before(cursor) if self.pages.awaits_history(&id, cursor) => self.merge_joined(page, owned, tx),
+            ReadOf::Before(cursor) if self.pages.awaits_history(&id, cursor) => {
+                self.pages.cursor_recovered.remove(&id);
+                self.merge_joined(page, owned, tx);
+            }
             ReadOf::Before(_) => {}
             ReadOf::Newest => {
                 // A newer read takes the place of one still on its way to the loaded messages.
                 self.pages.remove_bridge(&id);
+                if page.cursor.is_none() {
+                    self.pages.cursor_recovered.remove(&id);
+                }
                 let cold = self.launch.cold_transcripts.contains_key(&id);
                 let stale = self.page_key(&id).updated > page.key.updated;
                 let slice = owned.as_deref().unwrap_or(&page.messages);
@@ -185,28 +195,88 @@ impl App {
             (Some(bridge), _) => {
                 self.pages.insert_bridge(id, Held { bridge, newest, messages });
             }
-            (None, Some(replace)) => {
-                // What is newer than everything read stays (a live delta, a prompt just sent); the
-                // loaded messages before the pages go when the pages do not reach them.
-                if replace && let (Some(t), Some(last)) = (self.transcripts.get_mut(&id), messages.last()) {
-                    if t.cold_chunks().iter().any(|c| c.max_id() > last.id()) {
-                        t.unpack_all();
-                    } else {
-                        t.clear_cold();
-                    }
-                    t.messages.retain(|m| m.id() > last.id());
-                }
-                let first_id = messages.first().map(|m| m.id().to_owned());
-                self.merge_joined(&newest, Some(messages), tx);
-                if replace {
-                    // Older pages continue above the last one read; the timeline is at its end.
-                    self.step_history(&id, HistoryEvent::Replaced { cursor: above }, tx);
-                    if self.route == crate::Route::here(id.clone()) { session_view::jump::settle(self, tx); }
-                }
-                self.read_unsettled(&newest.key, first_id.as_deref());
-            }
+            (None, Some(replace)) => self.finish_bridge(newest, messages, replace, above, tx),
             (None, None) => {}
         }
+    }
+
+    fn finish_bridge(&mut self, newest: Page, messages: Vec<Message>, replace: bool, above: Option<String>, tx: &mut rune::Tx) {
+        let id = newest.key.id.clone();
+        // What is newer than everything read stays (a live delta, a prompt just sent); the
+        // loaded messages before the pages go when the pages do not reach them.
+        if replace && let (Some(t), Some(last)) = (self.transcripts.get_mut(&id), messages.last()) {
+            if t.cold_chunks().iter().any(|c| c.max_id() > last.id()) {
+                t.unpack_all();
+            } else {
+                t.clear_cold();
+            }
+            t.messages.retain(|m| m.id() > last.id());
+        }
+        let first_id = messages.first().map(|m| m.id().to_owned());
+        self.merge_joined(&newest, Some(messages), tx);
+        if replace {
+            // Older pages continue above the last one read; the timeline is at its end.
+            self.step_history(&id, HistoryEvent::Replaced { cursor: above }, tx);
+            if self.route == Route::here(id.clone()) { session_view::jump::settle(self, tx); }
+        }
+        self.read_unsettled(&newest.key, first_id.as_deref());
+    }
+
+    /// Settles a failed cursor-paginated (`ReadOf::Before`) fetch. When the server rejects the
+    /// cursor with `400 InvalidCursorError` (for example after a revert or compaction), discards
+    /// the stale cursor and falls back once to a cursor-less newest-page fetch instead of looping
+    /// on 400s or leaving the session stuck on "Working".
+    pub(super) fn before_page_failed(&mut self, key: Key, cursor: String, error: WireError, tx: &mut rune::Tx) -> bool {
+        let invalid_cursor = error.is_invalid_cursor_error()
+            || matches!(error.kind, WireKind::Status { status: 400, tag: None, message: None });
+        let awaited_bridge = self.pages.bridges.get(&key.id).is_some_and(|h| h.awaits(&cursor));
+        let awaited_history = self.pages.history_has_cursor(&key.id, &cursor);
+        let held_bridge = if awaited_bridge { self.pages.remove_bridge(&key.id) } else { None };
+        if invalid_cursor {
+            if !awaited_bridge && !awaited_history {
+                return false;
+            }
+            return self.recover_invalid_cursor(&key.id, &cursor, held_bridge, tx);
+        }
+        let mut changed = self.step_history(&key.id, HistoryEvent::Failed { sent: &cursor, now: Instant::now() }, tx);
+        if self.route == Route::here(key.id.clone()) {
+            if error.transient() {
+                eprintln!("opencode-rune: session read failed: {error}");
+                return changed;
+            }
+            crate::status_toast::failed_wire(self, "Couldn't load this session", &error);
+            changed = true;
+        }
+        changed
+    }
+
+    fn recover_invalid_cursor(&mut self, id: &str, cursor: &str, held_bridge: Option<Held>, tx: &mut rune::Tx) -> bool {
+        let already_recovered = !self.pages.cursor_recovered.insert(id.to_owned());
+        let mut changed = self.step_history(id, HistoryEvent::InvalidCursor { sent: cursor, exhaust: already_recovered }, tx);
+        self.pages.gaps.remove(id);
+        if let Some(pool) = &self.pages.pool {
+            pool.invalidate_session(id);
+        }
+        if already_recovered {
+            if let Some(held) = held_bridge {
+                self.finish_bridge(held.newest, held.messages, true, None, tx);
+                changed = true;
+            }
+            return changed;
+        }
+        let server = self.pages.server().to_owned();
+        if self.pages.histories.get(&server, id).is_some() {
+            self.pages.histories.forget(&server, id);
+            changed = true;
+        }
+        if self.running.contains(id) {
+            crate::reconnect::request_active(self, false);
+        }
+        if self.inbox_busy(id) && let Source::Live { requests: Some(r), .. } = &*self.source {
+            r.send(Request::Inbox(id.to_owned())).ok();
+        }
+        self.reload_session(id);
+        changed
     }
 
     /// The loaded messages before `first_id` that were still running: events that changed them may

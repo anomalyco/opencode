@@ -73,6 +73,18 @@ impl WireError {
         matches!(&self.kind, WireKind::Status { tag: Some(t), .. } if t == "SkillLoadError")
     }
 
+    /// Structured `InvalidCursorError` (HTTP 400) returned when a pagination cursor is stale or
+    /// malformed (e.g. after a session revert or compaction removed its anchor).
+    pub fn is_invalid_cursor_error(&self) -> bool {
+        match &self.kind {
+            WireKind::Status { status: 400, tag: Some(t), .. } if t == "InvalidCursorError" => true,
+            WireKind::Status { status: 400, message: Some(m), .. } => {
+                m.to_ascii_lowercase().contains("invalid cursor")
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the call certainly never reached OpenCode: no connection was made, or OpenCode
     /// refused it (a 4xx or a pre-admission `SkillLoadError`). A timeout, a dropped connection or
     /// any other 5xx may have arrived.

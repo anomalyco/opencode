@@ -579,6 +579,7 @@ impl App {
         if ty.starts_with("session.revert.") && !sid.is_empty() {
             changed |= done.revert | self.revert_landed(ty, data, &sid);
         }
+        if !sid.is_empty() { self.pages_on_history_event(ty, &sid); }
         if let Some(selected) = &done.selected {
             self.selected_landed(&sid, selected);
         }

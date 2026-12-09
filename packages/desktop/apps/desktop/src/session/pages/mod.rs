@@ -51,6 +51,8 @@ pub struct State {
     gaps: std::collections::HashMap<String, String>,
     /// The newest pages read again that do not reach what is loaded yet (`bridge`).
     bridges: HashMap<String, bridge::Held>,
+    /// Sessions that already triggered a one-shot cursor-less fallback after `400 InvalidCursorError`.
+    cursor_recovered: HashSet<String>,
     /// Incremental 1-chunk-per-poll cooldown driver for cold transcript compression.
     cold_pack: cold_pack::Driver,
 }
@@ -71,6 +73,7 @@ impl State {
         self.sync.clear();
         *self.wake.borrow_mut() = pages.wake.clone();
         self.histories.clear();
+        self.cursor_recovered.clear();
         for (id, h) in &self.bridges { pages.set_bridge_users(id.clone(), h.user_ids()); }
         self.pool = Some(pages);
     }
@@ -85,6 +88,7 @@ impl State {
         self.histories.retain(&server, keep);
         self.gaps.retain(|id, _| keep(id));
         self.bridges.retain(|id, _| keep(id));
+        self.cursor_recovered.retain(|id| keep(id));
         self.cold_pack.retain(keep);
     }
 
@@ -98,6 +102,7 @@ impl State {
         self.histories.forget(&server, id);
         self.gaps.remove(id);
         self.bridges.remove(id);
+        self.cursor_recovered.remove(id);
         self.cold_pack.forget(id);
     }
 
@@ -604,7 +609,7 @@ impl crate::App {
             let dirty = if echo_dropped { 0 } else { dirty };
             ((dirty != usize::MAX).then_some(dirty), (first, delivered))
         });
-        if first && !page.history { let srv = self.pages.server().to_owned(); self.pages.histories.forget(&srv, id); self.pages.gaps.remove(id); self.pages.remove_bridge(id); }
+        if first && !page.history { let srv = self.pages.server().to_owned(); self.pages.histories.forget(&srv, id); self.pages.gaps.remove(id); self.pages.remove_bridge(id); self.pages.cursor_recovered.remove(id); }
         if !page.history && !stale && page.epoch == cur_epoch { crate::subagents::marks::note_transcript(self, id); }
         self.settle_inbox(id, &delivered);
         let active_srv = crate::servers::runtime::active(self).clone();
@@ -727,17 +732,7 @@ impl crate::App {
                     changed = true;
                 }
                 Err((key, bridge::ReadOf::Before(cursor), _, error)) => {
-                    // Always settle an in-flight bridge or history read even after switching tabs,
-                    // so `History::Filling` / `Loading` never hang until timeout.
-                    if self.pages.bridges.get(&key.id).is_some_and(|h| h.awaits(&cursor)) {
-                        self.pages.remove_bridge(&key.id);
-                    }
-                    changed |= self.step_history(&key.id, HistoryEvent::Failed { sent: &cursor, now: Instant::now() }, tx);
-                    if self.route == crate::Route::here(key.id.clone()) {
-                        if error.transient() { eprintln!("opencode-rune: session read failed: {error}"); continue; }
-                        crate::status_toast::failed_wire(self, "Couldn't load this session", &error);
-                        changed = true;
-                    }
+                    changed |= self.before_page_failed(key, cursor, error, tx);
                 }
                 _ => {}
             }
