@@ -44,6 +44,7 @@ import { FileSystem } from "../filesystem.js"
 import { LocationWatcherPolicy } from "../filesystem/location-watcher-policy.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { Identity } from "../identity.js"
 import { Image } from "../image.js"
 import { InstructionDiscovery } from "../instruction-discovery.js"
 import { Integration } from "../integration.js"
@@ -160,6 +161,7 @@ const nodes = [
   Global.node,
   httpClient,
   httpFetch,
+  Identity.node,
   Image.node,
   InstructionDiscovery.node,
   Integration.node,
