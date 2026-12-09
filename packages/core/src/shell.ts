@@ -40,6 +40,7 @@ import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
 import { EnvSecret } from "./env-secret.js"
+import type { EnvSecretRedact } from "./env-secret/redact.js"
 import { Flag } from "./flag.js"
 import { ShellCapture } from "./shell/capture.js"
 import { ShellResult } from "./shell/result.js"
@@ -137,6 +138,8 @@ type RunCreateInput = {
   readonly waited: boolean
   readonly retain: boolean | undefined
   readonly outputPath: string
+  /** Scrubs values typed through `request_secret` before output reaches the capture file. */
+  readonly redact?: EnvSecretRedact.Redactor
 }
 
 /**
@@ -1022,6 +1025,12 @@ const layer = () =>
           outputPath: storagePath,
         }
 
+        // The process daemon writes its capture file itself, so a command that might print a remembered
+        // `request_secret` value runs here instead, where its output is scrubbed before it reaches disk.
+        const redactor = (yield* flags.enabled("env_secrets")) ? yield* envSecrets.redactor : undefined
+        if (redactor?.active && target.local)
+          return yield* spawned.runs.create({ ...baseInput, target, redact: redactor })
+
         if (daemonRuns && target.local) {
           return yield* daemonRuns.create(baseInput).pipe(
             Effect.catchTags({
@@ -1172,7 +1181,7 @@ const spawnProcess = (
           )
           .pipe(Effect.mapError(asProcessError))
 
-        const capture = yield* ShellCapture.createLocalCapture(input.outputPath)
+        const capture = yield* ShellCapture.createLocalCapture(input.outputPath, input.redact?.stream())
         const outputDone = Latch.makeUnsafe()
         const pumpFiber = yield* handle.all.pipe(
           Stream.runForEach((chunk: Uint8Array) => capture.write(chunk)),

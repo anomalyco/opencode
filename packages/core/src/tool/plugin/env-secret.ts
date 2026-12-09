@@ -124,7 +124,8 @@ export const Plugin = {
 
     // Checked before the user is asked anything: the file must be inside the project, also after following symlinks,
     // and the agent needs the same `edit` permission the write tool asks for. No diff preview: it would show the value.
-    const prepareDotenv = (file: string, key: string, context: Tool.Context) =>
+    // Resolves the dotenv file and refuses it outside the project, also after following symlinks (dangling ones too).
+    const containedDotenv = (file: string) =>
       Effect.gen(function* () {
         const target = yield* access
           .resolve({ path: file, kind: "file" })
@@ -136,27 +137,38 @@ export const Plugin = {
         const real = path.join(yield* fs.resolve(path.dirname(absolute)), path.basename(absolute))
         const exists = yield* fs.existsSafe(absolute)
         const linked = exists ? yield* fs.resolve(absolute) : real
-        // A symlink whose target doesn't exist would be followed to wherever it points when the file is written.
-        const dangling =
-          !exists &&
-          (yield* Effect.promise(() =>
-            lstat(absolute).then(
-              (stat) => stat.isSymbolicLink(),
-              () => false,
-            ),
-          ))
+        const link = yield* Effect.promise(() =>
+          lstat(absolute).then(
+            (stat) => stat.isSymbolicLink(),
+            () => false,
+          ),
+        )
         const inside = (candidate: string) =>
           roots.some((root) => root !== path.parse(root).root && FSUtil.contains(root, candidate) && candidate !== root)
-        if (target.externalDirectory || !inside(real) || !inside(linked) || dangling)
+        // A symlink whose target doesn't exist would be followed to wherever it points when the file is written.
+        if (target.externalDirectory || !inside(real) || !inside(linked) || (link && !exists))
           return yield* new ToolFailure({ message: `Refusing to write a secret outside the project: ${file}` })
+        return { target, link }
+      })
+
+    const prepareDotenv = (file: string, key: string, context: Tool.Context) =>
+      Effect.gen(function* () {
+        const checked = yield* containedDotenv(file)
+        const absolute = checked.target.absolute
         yield* fileWrite
-          .authorize(target, context)
+          .authorize(checked.target, context)
           .pipe(Effect.mapError((error) => new ToolFailure({ message: `Permission denied: edit ${file}`, error })))
         const label = path.relative(location.directory, absolute)
         return {
           label,
           deliver: (value: string) =>
             Effect.gen(function* () {
+              // The user may answer much later: the file must still be the one that was checked and approved.
+              const recheck = yield* containedDotenv(file)
+              if (recheck.target.absolute !== absolute || recheck.link !== checked.link)
+                return yield* new ToolFailure({
+                  message: `Refusing to write a secret: ${file} changed while the user was asked; nothing was saved.`,
+                })
               const existing = yield* fs.readFileStringSafe(absolute)
               yield* fs.writeWithDirs(
                 absolute,

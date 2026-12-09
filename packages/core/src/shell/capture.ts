@@ -217,7 +217,11 @@ const closeStream = (stream: WriteStream) =>
   )
 
 /** Captures a locally spawned command's output straight to host disk, with its own byte and line counts. */
-export const createLocalCapture = Effect.fnUntraced(function* (storagePath: string) {
+export const createLocalCapture = Effect.fnUntraced(function* (
+  storagePath: string,
+  /** Scrubs output before it reaches the file, such as values typed through `request_secret`. */
+  redact?: { readonly push: (chunk: Uint8Array) => Uint8Array; readonly end: () => Uint8Array },
+) {
   let size = 0
   let newlines = 0
   let outputError: string | undefined
@@ -268,9 +272,16 @@ export const createLocalCapture = Effect.fnUntraced(function* (storagePath: stri
     write: (chunk: Uint8Array) =>
       Effect.sync(() => {
         if (outputError !== undefined) return
-        stream.write(chunk)
-        scan(chunk)
+        const written = redact ? redact.push(chunk) : chunk
+        stream.write(written)
+        scan(written)
       }),
-    dispose: () => closeStream(stream),
+    dispose: () =>
+      Effect.sync(() => {
+        const rest = redact?.end()
+        if (!rest?.length || outputError !== undefined) return
+        stream.write(rest)
+        scan(rest)
+      }).pipe(Effect.andThen(closeStream(stream))),
   }
 })

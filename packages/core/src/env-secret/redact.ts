@@ -19,6 +19,11 @@ export interface Redactor {
     options?: { readonly emitLeading?: boolean },
   ) => string
   readonly value: <T>(input: T) => T
+  /**
+   * Scrubs a byte stream as it is written, holding back just enough bytes that a value split across chunks is still
+   * caught. `end` flushes what was held back.
+   */
+  readonly stream: () => { readonly push: (chunk: Uint8Array) => Uint8Array; readonly end: () => Uint8Array }
 }
 
 const noop: Redactor = {
@@ -27,6 +32,7 @@ const noop: Redactor = {
   text: (input) => input,
   window: (_prefix, body) => body,
   value: (input) => input,
+  stream: () => ({ push: (chunk) => chunk, end: () => new Uint8Array() }),
 }
 
 export function create(secrets: ReadonlyArray<{ readonly name: string; readonly value: string }>): Redactor {
@@ -112,12 +118,50 @@ export function create(secrets: ReadonlyArray<{ readonly name: string; readonly 
     return out
   }
 
+  // Bytes are matched as latin1, one character per byte, so a needle matches its exact UTF-8 bytes.
+  const byteNeedles = new Map(
+    Array.from(needles, ([needle, replacement]) => [Buffer.from(needle, "utf8").toString("latin1"), replacement]),
+  )
+  const byteOrder = Array.from(byteNeedles.keys()).toSorted((a, b) => b.length - a.length)
+  const bytePattern = new RegExp(byteOrder.map(escapeRegExp).join("|"), "g")
+  const hold = (byteOrder[0]?.length ?? 1) - 1
+
+  const stream = () => {
+    let pending = ""
+    // Scrubs `text` up to `limit`, extending past it to the end of a value that starts before it.
+    const scrub = (text: string, limit: number) => {
+      const matcher = new RegExp(bytePattern.source, "g")
+      let out = ""
+      let cursor = 0
+      for (let match = matcher.exec(text); match !== null && match.index < limit; match = matcher.exec(text)) {
+        out += text.slice(cursor, match.index) + (byteNeedles.get(match[0]) ?? "[REDACTED]")
+        cursor = match.index + match[0].length
+      }
+      const cut = Math.max(cursor, limit)
+      return { out: out + text.slice(cursor, cut), rest: text.slice(cut) }
+    }
+    return {
+      push: (chunk: Uint8Array) => {
+        const text = pending + Buffer.from(chunk).toString("latin1")
+        const scrubbed = scrub(text, Math.max(0, text.length - hold))
+        pending = scrubbed.rest
+        return Buffer.from(scrubbed.out, "latin1")
+      },
+      end: () => {
+        const scrubbed = scrub(pending, pending.length)
+        pending = ""
+        return Buffer.from(scrubbed.out, "latin1")
+      },
+    }
+  }
+
   return {
     active: true,
     maxNeedleLength,
     text,
     window,
     value: <T>(input: T): T => walk(input, new WeakSet()) as T,
+    stream,
   }
 }
 

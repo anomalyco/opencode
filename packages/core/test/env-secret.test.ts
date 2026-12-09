@@ -1,3 +1,4 @@
+import { rmSync, symlinkSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect, test } from "bun:test"
@@ -58,6 +59,15 @@ describe("EnvSecretRedact", () => {
     expect(redactor.value({ nested: ["abcdef"] })).toEqual({
       nested: ["[REDACTED:SHORT]"],
     })
+  })
+
+  test("scrubs a byte stream before it is written, also across chunk boundaries", () => {
+    const redactor = EnvSecretRedact.create([{ name: "TOKEN", value: "sk_live_é_secret_99" }])
+    const stream = redactor.stream()
+    const bytes = Buffer.from("line sk_live_é_secret_99 end\nnext sk_live_é_secret_99", "utf8")
+    const chunks = [bytes.subarray(0, 9), bytes.subarray(9, 14), bytes.subarray(14, 40), bytes.subarray(40)]
+    const written = Buffer.concat([...chunks.map((chunk) => stream.push(chunk)), stream.end()]).toString("utf8")
+    expect(written).toBe("line [REDACTED:TOKEN] end\nnext [REDACTED:TOKEN]")
   })
 
   test("is inert without values", () => {
@@ -276,6 +286,9 @@ describe("request_secret", () => {
         const printed = yield* shell.result(started)
         expect(printed.capture?.output).toContain("STRIPE_API_KEY=[REDACTED:STRIPE_API_KEY]")
         expect(printed.capture?.output).not.toContain(value)
+        // The capture file on disk is scrubbed as it is written, not only when it is read back.
+        const captured = yield* Effect.promise(() => fs.readFile(started.file, "utf8"))
+        expect(captured).toBe("STRIPE_API_KEY=[REDACTED:STRIPE_API_KEY]\n")
       }).pipe(
         Effect.provide(setup({ dir, answer: answered, asked, permissions })),
         Effect.provideService(Flag.Overrides, "env_secrets"),
@@ -367,6 +380,39 @@ describe("request_secret", () => {
         expect((yield* Effect.promise(() => fs.readdir(dir))).toSorted()).toEqual(["outside.env", "project"])
       }).pipe(
         Effect.provide(setup({ dir: project, answer: answered, asked, permissions: [] })),
+        Effect.provideService(Flag.Overrides, "env_secrets"),
+      )
+    }),
+  )
+
+  it.live("refuses to write when the dotenv file was swapped for a symlink while the user was asked", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-request-secret-")).path
+      const project = path.join(dir, "project")
+      const outside = path.join(dir, "outside.env")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(project)
+        await fs.writeFile(path.join(project, ".env"), "A=1\n")
+        await fs.writeFile(outside, "")
+      })
+      // The swap happens while the form is open, between the checks and the write.
+      const swap = (): Form.TerminalState => {
+        rmSync(path.join(project, ".env"))
+        symlinkSync(outside, path.join(project, ".env"))
+        return { status: "answered", answer: { value } }
+      }
+      yield* Effect.gen(function* () {
+        const result = yield* call("call_swapped", {
+          name: "KEY",
+          reason: "r",
+          destination: { type: "dotenv", file: ".env" },
+        })
+        expect(result.status).toBe("error")
+        expect(JSON.stringify(result.error)).toContain("Refusing to write a secret")
+        expect(JSON.stringify(result)).not.toContain(value)
+        expect(yield* Effect.promise(() => fs.readFile(outside, "utf8"))).toBe("")
+      }).pipe(
+        Effect.provide(setup({ dir: project, answer: swap, asked: [], permissions: [] })),
         Effect.provideService(Flag.Overrides, "env_secrets"),
       )
     }),
