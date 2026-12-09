@@ -1,5 +1,6 @@
 import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
 import { model } from "@opencode/ai/providers/openai"
 import { ai, type LanguageModel } from "../src/effect.js"
 import { Endpoint } from "../src/route/endpoint.js"
@@ -323,10 +324,12 @@ describe("provider package entrypoints", () => {
       baseURL: "https://messages.example.test/v1",
     })
     expect(
-      Endpoint.render(internal(selected.api), {
-        request: ai.request({ model: selected, prompt: "Hello" }),
-        body: {},
-      }).toString(),
+      Effect.runSync(
+        Endpoint.render(internal(selected.api), {
+          request: ai.request({ model: selected, prompt: "Hello" }),
+          body: {},
+        }),
+      ).toString(),
     ).toBe("https://messages.example.test/v1/messages")
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ metadata: { user_id: "user_1" } })
@@ -440,10 +443,12 @@ describe("provider package entrypoints", () => {
       query: { "api-version": "2025-01-01-preview" },
     })
     expect(
-      Endpoint.render(internal(deployment.api), {
-        request: ai.request({ model: deployment, prompt: "Hello" }),
-        body: {},
-      }).toString(),
+      Effect.runSync(
+        Endpoint.render(internal(deployment.api), {
+          request: ai.request({ model: deployment, prompt: "Hello" }),
+          body: {},
+        }),
+      ).toString(),
     ).toBe(
       "https://opencode-test.openai.azure.com/openai/deployments/custom-deployment/responses?api-version=2025-01-01-preview",
     )
