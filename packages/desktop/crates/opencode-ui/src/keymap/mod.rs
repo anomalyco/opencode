@@ -290,9 +290,10 @@ fn table() -> Vec<Binding> {
         hidden(TreeToggle, "fileTree.toggle", key!("ui.sessionReviewV2.toggleSidebar"), Session, on("mod+\\")),
         hidden(CopySelection, "edit.copy", key!("ui.message.copy"), General, on("mod+c")),
         // The terminal's own keys (`terminal-key-event.ts`, `terminal.tsx`): ⌘ chords on macOS;
-        // elsewhere Ctrl belongs to the shell, so copy and paste add Shift.
+        // on Windows, Ctrl+V also pastes (matching Windows Terminal, VS Code, and Edit › Paste);
+        // on Linux, Ctrl belongs to the shell, so copy and paste add Shift.
         hidden(TerminalCopy, "terminal.copy", key!("ui.message.copy"), Terminal, on("super+c, ctrl+shift+c").on(Windows, "ctrl+shift+c, super+c").on(Linux, "ctrl+shift+c, super+c")),
-        hidden(TerminalPaste, "terminal.paste", key!("desktop.menu.paste"), Terminal, on("super+v").on(Windows, "ctrl+shift+v, super+v").on(Linux, "ctrl+shift+v, super+v")),
+        hidden(TerminalPaste, "terminal.paste", key!("desktop.menu.paste"), Terminal, on("super+v").on(Windows, "ctrl+v, ctrl+shift+v, super+v").on(Linux, "ctrl+shift+v, super+v")),
         hidden(TerminalSelectAll, "terminal.selectAll", key!("desktop.menu.selectAll"), Terminal, on("super+a")),
         hidden(TerminalKillLine, "terminal.killLine", key!("rune.command.terminal.killLine"), Terminal, on("super+backspace")),
         unlisted(Knobs, "dev.knobs", key!("rune.command.dev.knobs"), General, on("ctrl+alt+mod+k").on(Windows, "ctrl+alt+shift+k").on(Linux, "ctrl+alt+shift+k")),
