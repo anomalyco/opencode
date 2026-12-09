@@ -406,6 +406,11 @@ impl MdStore {
         self.trim_with_global(pixel_budget, bytes_budget, pin_src.as_ref(), global_pixel_budget, GLOBAL_MD_BYTES_BUDGET, true, pixel_scope);
     }
 
+    /// Dehydrates decoded markdown pixels only (`Slot::Decoding -> Slot::Held`), keeping encoded bytes intact.
+    pub(super) fn trim_pixels(&self, pixel_budget: usize, global_px: usize, pin: Option<(Option<&str>, &str)>, protect_frame: bool, pixel_scope: PeerScope) {
+        self.trim_with_global(pixel_budget, usize::MAX, pin.and_then(|(dir, src)| image_source(dir, src)).as_ref(), global_px, usize::MAX, protect_frame, pixel_scope);
+    }
+
     pub(super) fn measure_bytes(&self) -> (usize, usize) {
         self.slots.try_borrow().map_or((0, 0), |slots| slot_totals(&slots))
     }

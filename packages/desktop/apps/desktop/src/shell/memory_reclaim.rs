@@ -18,7 +18,7 @@ use self::keep::{
 };
 use self::maintenance::{
     MaintenanceState, SweepMode, commit_phase, prune_review, reset_on_rest, run_tail_hooks,
-    take_periodic_mode, take_rested_due,
+    sweep_media_store, take_periodic_mode, take_rested_due, trim_media_after_tab_close,
 };
 #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
 use self::sweep::{FAST_DROP_DELAY_SECS, PeriodicPurgeEvent, PeriodicPurgeGate, step_periodic_purge};
@@ -567,8 +567,8 @@ pub(crate) fn rest_all(s: &mut App, _: &mut rune::Tx) -> bool {
     false
 }
 
-/// Immediate cleanup when switching to another tab: closes any open full-resolution lightbox and
-/// trims background decoded image pixels down to rest budgets.
+/// Immediate cleanup when switching to another tab: closes any open full-resolution lightbox,
+/// prunes orphaned inline images and parked peer pixels, and enforces tightened active ceilings.
 pub(crate) fn on_tab_switched(s: &mut App) {
     s.composer_ext.attach.store.on_tab_switch();
 }
@@ -581,7 +581,6 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
     let other_unreported = windows::any_other_window_unreported(&s.window.id);
     let mut dropped_ids = Vec::new();
     if crate::servers::runtime::with_server(s, server, |s| {
-        if was_shown { s.composer_ext.attach.store.on_tab_switch(); }
         let active_server = crate::servers::runtime::active(s).clone();
         let other_shown = windows::other_windows_shown(&s.window.id, &active_server);
         let held_opening = s.opening.as_ref().and_then(|o| match &o.from {
@@ -596,22 +595,23 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
                 || s.queue.starts.has(sid)
                 || other_shown.iter().any(|r| r == sid)
         };
-        if kept_here(&id) { return; }
-        let subagents: Vec<String> = s.transcripts.keys()
-            .filter(|sid| *sid != &id && s.ancestors(sid).any(|a| a == id) && !s.ancestors(sid).any(&kept_here))
-            .cloned()
-            .collect();
-        for sid in std::iter::once(id.clone()).chain(subagents) {
-            crate::restore::clear_boot_preview(s, &active_server, &sid);
-            if !other_unreported {
-                s.pages.forget(&sid);
-                s.transcript_edits.remove(&mut s.transcripts, &sid);
-                s.context_windows.forget(active_server.as_str(), &sid);
-                if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&sid) { s.launch.cold_transcripts.remove(&sid); }
+        if !kept_here(&id) {
+            let subagents: Vec<String> = s.transcripts.keys()
+                .filter(|sid| *sid != &id && s.ancestors(sid).any(|a| a == id) && !s.ancestors(sid).any(&kept_here))
+                .cloned()
+                .collect();
+            for sid in std::iter::once(id.clone()).chain(subagents) {
+                crate::restore::clear_boot_preview(s, &active_server, &sid);
+                if !other_unreported {
+                    s.pages.forget(&sid);
+                    s.transcript_edits.remove(&mut s.transcripts, &sid);
+                    s.context_windows.forget(active_server.as_str(), &sid);
+                    if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&sid) { s.launch.cold_transcripts.remove(&sid); }
+                }
+                dropped_ids.push(sid);
             }
-            dropped_ids.push(sid);
         }
-        if !was_shown { s.composer_ext.attach.store.trim_active(); }
+        trim_media_after_tab_close(s, was_shown, !dropped_ids.is_empty());
     }).is_none()
         && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == id)
         && !matches!(&*s.route, Route::Session { server: srv, id: rid } if srv == server && *rid == id)
@@ -760,13 +760,7 @@ fn sweep_current_server(
         s.transcript_edits.remove(&mut s.transcripts, id);
     }
     if acc.rest_search { s.rest_session_search(); }
-    if !any_tab_here && !route_here && !draft_route_here {
-        s.composer_ext.attach.store.rest_pixels();
-    } else if full_rest || (mode == SweepMode::Maintenance && !is_initial) {
-        s.composer_ext.attach.store.rest();
-    } else {
-        s.composer_ext.attach.store.trim_active();
-    }
+    sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here);
 }
 
 /// Bounds glibc's per-thread C-library arenas at startup on Linux/glibc before worker threads

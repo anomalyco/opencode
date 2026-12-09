@@ -32,12 +32,13 @@ pub const FAVICON_MAX_PT: f32 = 32.0;
 /// screenshot-heavy sessions never decode off-screen images on the UI thread or self-evict.
 pub(super) const PREPARE_MAX_IMAGES: usize = 6;
 /// Maximum decoded thumbnail pixel budget eagerly prepared/awaited on session open.
-pub(super) const PREPARE_PIXEL_BUDGET: usize = 8 << 20;
+pub(super) const PREPARE_PIXEL_BUDGET: usize = 6 << 20;
 
 /// Maximum decoded CPU pixel bytes kept in `MediaStore` (inline + `media:` refs combined).
 /// Current-frame images are always protected by `evict_pixels`, so visible tiles never flicker.
-pub const PIXEL_BUDGET: usize = 24 << 20;
-/// Tighter decoded pixel budget kept when resting (current-frame tiles remain pinned).
+pub const PIXEL_BUDGET: usize = 12 << 20;
+/// Tighter decoded pixel budget kept on idle rest and active-server quiet maintenance
+/// (keeps 1–2 recent 2× thumbnails warm while demoting older/background tiles to `RefSlot::Held`).
 pub const REST_PIXEL_BUDGET: usize = 4 << 20;
 /// Maximum encoded `media:` ref bytes kept in `MediaStore` while active.
 /// `refs` holds only server-backed `media:<hash>` blobs (inline/`data:` attachments live in
@@ -307,7 +308,7 @@ pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>) -> Image {
 /// Unified per-ref entry state inside `MediaStore`.
 pub(crate) enum RefSlot {
     /// Encoded bytes kept without decoded CPU pixels; re-decodes without refetching.
-    Held { bytes: Arc<[u8]>, size: Option<[u32; 2]>, last_used: u64 },
+    Held { bytes: Arc<[u8]>, size: Option<[u32; 2]>, last_used: u64, last_frame: u64 },
     /// Decoded thumbnail pixels + encoded bytes (kept intact so lightbox/copy/drag always work).
     Decoded { image: Image, bytes: Arc<[u8]>, size: Option<[u32; 2]>, max_px: u32, weight: usize, last_used: u64, last_frame: u64 },
 }
@@ -334,8 +335,7 @@ impl RefSlot {
 
     pub(crate) fn last_frame(&self) -> u64 {
         match self {
-            RefSlot::Held { .. } => 0,
-            RefSlot::Decoded { last_frame, .. } => *last_frame,
+            RefSlot::Held { last_frame, .. } | RefSlot::Decoded { last_frame, .. } => *last_frame,
         }
     }
 
@@ -349,10 +349,10 @@ impl RefSlot {
     pub(crate) fn demote(&mut self) -> usize {
         match self {
             RefSlot::Held { .. } => 0,
-            RefSlot::Decoded { image, bytes, size, weight, last_used, .. } => {
+            RefSlot::Decoded { image, bytes, size, weight, last_used, last_frame, .. } => {
                 let freed = live_weight(image, bytes.len(), *weight);
                 let sz = (*size).or_else(|| image.size());
-                *self = RefSlot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used };
+                *self = RefSlot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, last_frame: *last_frame };
                 freed
             }
         }
@@ -484,10 +484,10 @@ impl Media {
     /// Drops fetched-but-unconsumed `Fetched::Ready` bytes that never entered `refs` (for example
     /// when a row scrolled away or a tab switched before the HTTP fetch completed), bounds stale
     /// `Fetched::Failed` entries to `MAX_META_ENTRIES`, and shrinks excess bucket capacity.
-    pub(super) fn prune_orphaned_ready(&self, refs: &HashMap<String, RefSlot>, pin: Option<&str>) {
+    pub(super) fn prune_orphaned_ready(&self, refs: &HashMap<String, RefSlot>, pin: super::budget::Pin<'_>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.retain(|hash, v| {
-            !matches!(v, Fetched::Ready(_)) || pin == Some(hash.as_str()) || refs.contains_key(hash)
+            !matches!(v, Fetched::Ready(_)) || pin.matches_ref(hash) || refs.contains_key(hash)
         });
         let failed = state.values().filter(|v| matches!(v, Fetched::Failed(_))).count();
         if failed > MAX_META_ENTRIES {
@@ -685,13 +685,6 @@ pub(crate) fn is_recent_frame(last_frame: u64, cur_frame: Option<u64>) -> bool {
     cur_frame.is_some_and(|cur| last_frame > 0 && last_frame.saturating_add(1) >= cur)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Pin<'a> {
-    None,
-    Inline((usize, usize)),
-    Ref(&'a str),
-}
-
 /// Total decoded CPU pixel weight across inline attachments and `media:` refs.
 pub(crate) fn pixel_bytes(
     images: &HashMap<(usize, usize), super::InlineEntry>,
@@ -715,7 +708,7 @@ pub(crate) fn evict_pixels(
     images: &mut HashMap<(usize, usize), super::InlineEntry>,
     refs: &mut HashMap<String, RefSlot>,
     budget: usize,
-    pin: Pin<'_>,
+    pin: super::budget::Pin<'_>,
     cur_frame: Option<u64>,
 ) -> Vec<(String, Arc<[u8]>)> {
     let mut total = pixel_bytes(images, refs);
@@ -727,12 +720,12 @@ pub(crate) fn evict_pixels(
     while total > budget {
         let oldest_inline = images
             .iter()
-            .filter(|(k, e)| !matches!(pin, Pin::Inline(pk) if pk == **k) && !is_recent_frame(e.last_frame, cur_frame))
+            .filter(|(k, e)| !pin.matches_inline(**k) && !is_recent_frame(e.last_frame, cur_frame))
             .min_by_key(|(_, e)| e.last_used)
             .map(|(&k, e)| (k, e.last_used));
         let oldest_ref = refs
             .iter()
-            .filter(|(k, s)| s.pixel_weight() > 0 && !matches!(pin, Pin::Ref(pr) if pr == k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
+            .filter(|(k, s)| s.pixel_weight() > 0 && !pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
             .min_by_key(|(_, s)| s.last_used())
             .map(|(k, s)| (k.clone(), s.last_used()));
         let victim = match (oldest_inline, oldest_ref) {

@@ -24,11 +24,16 @@
 //!    `!crate::switcher::is_search_open(s)` plus `search_index::rest`'s own `IDLE` (`10 s`) gate,
 //!    protecting active sibling windows sharing a `ServerPeer`. Reclaims parked servers that
 //!    `switcher.poll` never visits; large (`>= 512`-row) indexes drop off the UI thread.
-//! 4. **`composer_ext.attach.store.rest()` (parked servers only)** — `MediaStore` is separate from
-//!    unsubmitted composer attachments (`AttachQueue` in `composer_ext.attach.state`), which are
-//!    never touched. On parked servers (`!is_initial`), `rest()` invokes `rest_pixels()` to drop
-//!    decoded CPU pixels while keeping encoded bytes warm (`REST_REF_BYTES_BUDGET`) with zero
-//!    visible flicker.
+//! 4. **`composer_ext.attach.store` (`rest()` on parked servers; `trim_pixels_maintenance()` on
+//!    the active server)** — `MediaStore` is separate from unsubmitted composer attachments
+//!    (`AttachQueue` in `composer_ext.attach.state`), which are never touched. On parked servers
+//!    (`!is_initial`), `rest()` invokes `rest_pixels()` to drop decoded CPU pixels while keeping
+//!    encoded bytes warm (`REST_REF_BYTES_BUDGET`). On the active server (`is_initial`),
+//!    `trim_pixels_maintenance(pinned)` dehydrates only cold decoded pixels (`RefSlot::Decoded ->
+//!    RefSlot::Held`, cold `InlineEntry`s, and cold markdown pixels) down to rest pixel budgets
+//!    while pinning `viewing`, visible composer attachments, and current-frame tiles; encoded
+//!    `ref_bytes` and `md_bytes` stay intact and mounted rows retain strong `Pixels`/`Image`
+//!    handles, so Copy/Save/drag/lightbox and visible tiles never regress or flicker.
 //! 5. **`review.prune_cache`** — Guard: runs after `collect_all_kept(s, &keys, true)` and checks
 //!    `has_prunable_cache` untracked first so clean windows avoid bumping `REVIEW`. Reclaims
 //!    `cache` snapshots (up to `4 MiB`), `vcs_cache` entries, orphaned `waiting` keys, and unkept
@@ -50,9 +55,10 @@
 //!    popovers, flyouts, pill menus, active Settings page, and visible window-edge slots).
 //!
 //! Intentionally kept strictly `full_rest`-only:
-//! - Active-server `composer_ext.attach.store.rest()` (`is_initial`): spinner redraws bump
-//!   `MediaStore::frame` past static memoized timeline rows' `last_frame`, so tightening below
-//!   `trim_active()` ceilings could evict live `media:` ref slots or composer thumbnail decodes.
+//! - Active-server `composer_ext.attach.store.rest()` encoded-byte eviction (`is_initial`):
+//!   spinner redraws bump `MediaStore::frame` past static memoized timeline rows' `last_frame`, so
+//!   evicting `ref_bytes`/`md_bytes` below active ceilings stays `full_rest`-only (pixels-only
+//!   dehydration runs via `trim_pixels_maintenance` while keeping all encoded bytes intact).
 //! - Open-document `office::on_rest()`: strips adjacent `+/- 1` scroll-prefetch neighbor pages on
 //!   actively scrolled documents.
 //! - Unpinned `plugins.shared.images.rest()`: full rest drops source-keyed images down to `16 MiB`
@@ -363,4 +369,32 @@ fn trim_session_view_tls(s: &App, full_rest: bool) {
     active.dedup();
     let refs: Vec<&str> = active.iter().map(String::as_str).collect();
     session_view::trim_caches_at_rest(Some(&refs), full_rest);
+}
+
+/// Trims `MediaStore` after `on_tab_closed` forgets the closed tab's pages and transcripts so
+/// `prune_orphan_inline` reclaims its inline images immediately without evicting a sibling tab
+/// freshly prepared by `select_tab`.
+pub(super) fn trim_media_after_tab_close(s: &mut App, was_shown: bool, dropped_any: bool) {
+    if was_shown && matches!(&*s.route, Route::Home) {
+        if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
+            s.composer_ext.attach.store.viewing = None;
+        }
+        s.composer_ext.attach.store.rest();
+    } else if dropped_any || was_shown {
+        s.composer_ext.attach.store.trim_active();
+    }
+}
+
+/// Applies the appropriate `MediaStore` trim policy for one server during `sweep_current_server`.
+pub(super) fn sweep_media_store(s: &mut App, mode: SweepMode, is_initial: bool, has_surface: bool) {
+    if !has_surface {
+        s.composer_ext.attach.store.rest_pixels();
+    } else if mode == SweepMode::FullRest || (mode == SweepMode::Maintenance && !is_initial) {
+        s.composer_ext.attach.store.rest();
+    } else if mode == SweepMode::Maintenance {
+        let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
+        s.composer_ext.attach.store.trim_pixels_maintenance(pinned);
+    } else {
+        s.composer_ext.attach.store.trim_active();
+    }
 }
