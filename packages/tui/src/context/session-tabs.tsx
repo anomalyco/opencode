@@ -159,9 +159,13 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       if (index !== -1) return { sessionID, index }
       if (previous?.sessionID === sessionID) return previous
     })
+    const permissionRoots = createMemo(() => new Set(data.session.permission.sessions().map(root)))
+    const formRoots = createMemo(() => new Set(data.session.form.sessions().map(root)))
+    const busyRoots = createMemo(
+      () => new Set([...data.session.active(), ...data.session.pending.sessions()].map(root)),
+    )
     const status = (sessionID: string) => {
       const session = root(sessionID)
-      const members = family(session)
       return {
         // Unread reads the root session only: background subagent completions wake the parent,
         // whose own idle transition then carries the signal.
@@ -171,17 +175,12 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
             ? ("error" as const)
             : ("activity" as const),
         promptPulse: promptPulses()[session] ?? 0,
-        attention: members.some((id) => (data.session.permission.list(id)?.length ?? 0) > 0)
+        attention: permissionRoots().has(session)
           ? ("permission" as const)
-          : members.some((id) => (data.session.form.list(id)?.length ?? 0) > 0)
+          : formRoots().has(session)
             ? ("question" as const)
             : (false as const),
-        // Parked synthetic context (user shells, plan reminders) stays pending without execution; only work counts as busy.
-        busy: members.some(
-          (id) =>
-            data.session.status(id) === "running" ||
-            data.session.pending.list(id).some((item) => item.type !== "synthetic"),
-        ),
+        busy: busyRoots().has(session),
         renaming: data.session.title.pending(session),
       }
     }
