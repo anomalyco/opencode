@@ -18,6 +18,12 @@ const runtime = () =>
   })
 
 const recorded = recordedTests({ prefix: "bedrock-runtime", provider: "amazon-bedrock", requires: ["AWS_PROFILE"] })
+const recordedApiKey = recordedTests({
+  prefix: "bedrock-runtime-api-key",
+  provider: "amazon-bedrock",
+  requires: ["AWS_BEARER_TOKEN_BEDROCK"],
+  options: { redact: { allowRequestHeaders: ["x-api-key", "anthropic-version"] } },
+})
 
 const kimi = "global.moonshotai.kimi-k3.1"
 const gpt = "global.openai.gpt-5.4"
@@ -123,6 +129,28 @@ describe("Bedrock Runtime recorded", () => {
         })
         expect(second.finish.reason).toBe("stop")
         expect(second.text).toContain("ORCHID-42")
+      }),
+  )
+
+  recordedApiKey.effect.with(
+    "Messages accepts a Bedrock API key",
+    { protocol: "anthropic-messages", metadata: { model: claude } },
+    () =>
+      Effect.gen(function* () {
+        const response = yield* generateResponse(
+          ai.request({
+            model: AmazonBedrock.messagesModel(claude, {
+              apiKey: process.env.AWS_BEARER_TOKEN_BEDROCK ?? "fixture",
+              region,
+            }),
+            prompt: "Reply with exactly: hello",
+            maxTokens: 256,
+            cache: "none",
+          }),
+        )
+
+        expect(response.finish.reason).toBe("stop")
+        expect(response.text.trim().toLowerCase()).toBe("hello")
       }),
   )
 })
