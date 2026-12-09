@@ -2,25 +2,25 @@
   "generated_at": "2026-12-10",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "14adab703591a5fda3c20d8d228ac3f873e09b21",
+  "upstream_head": "7b47262c93fc488bda6338a9e2ef79b439809d83",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "440003f2e5",
-  "post_1114_commit_count": 1689,
-  "post_1114_in_ledger": 524,
-  "post_1114_skipped": 1165,
+  "rune_desktop_head": "1b174f26c0",
+  "post_1114_commit_count": 1692,
+  "post_1114_in_ledger": 525,
+  "post_1114_skipped": 1167,
   "post_1114_skipped_breakdown": {
-    "test-only": 90,
+    "test-only": 91,
     "ci-bench-deps": 50,
-    "docs-site-data": 162,
+    "docs-site-data": 163,
     "tui-only": 55,
     "cli-acp-only": 129,
     "server-core-ai-codemode-internal": 679
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 545,
+  "total_ledger_rows": 546,
   "status_counts": {
-    "have it": 387,
+    "have it": 388,
     "not applicable": 151,
     "differs on purpose": 1,
     "partly": 2,
@@ -14556,6 +14556,43 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3052"
+    },
+    {
+      "id": "UP-525",
+      "window": "post-1120",
+      "pr": 68219,
+      "sha": "405dcf2d6d",
+      "title": "fix(client): cut reverts at the boundary's place, not by message ID",
+      "merged": "2026-12-09",
+      "packages": [
+        "client",
+        "cli-rs",
+        "tui"
+      ],
+      "main_files": [
+        "packages/client/src/solid/data.ts"
+      ],
+      "summary": "Cuts staged and committed reverts at the boundary message's position in the transcript rather than by lexicographical message ID order so queued prompts (which keep admission IDs) and automation prompts (`msg_aut_*`) are preserved, reloads from the server when a committed revert boundary is older than the loaded history, and re-syncs pending prompts after a committed revert.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/model/transcript.rs",
+        "crates/opencode-kit/src/model/cold_chunks.rs",
+        "apps/desktop/src/session/pages/cold_pack.rs",
+        "apps/desktop/src/session/pages/mod.rs",
+        "apps/desktop/src/session/pages/shown.rs",
+        "apps/desktop/src/session/pages/bridge.rs",
+        "apps/desktop/src/session/events/mod.rs",
+        "apps/desktop/src/plugin_host/services/timeline.rs",
+        "features/history/src/rewind/mod.rs",
+        "features/history/src/fork/mod.rs",
+        "features/history/src/message_nav/jump.rs"
+      ],
+      "status_evidence": "Ported in #3055 (1b174f26c0): updates Transcript::visible_len, Transcript::visible_user_message_ids, unpack_cold_for_revert, plugin_host collect_turns, rewind visible_user_ids/undo_target, fork has_visible_user_message, and message_nav jump::prompts to match the revert boundary by transcript position first with ID fallback only when unloaded; updates Transcript::apply_from_hot (`session.revert.committed`), events/mod.rs, and pages/{mod,shown,bridge}.rs to replace stale pre-revert messages on ReadOf::Newest when the committed boundary was not loaded while preserving local echoes and newly arrived live messages, and re-fetches pending prompts when non-empty. Official cli-rs/tui/client test hunks are N/A on Rune desktop.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3055"
     }
   ],
   "browser_security_review": {
