@@ -176,6 +176,18 @@ impl RpcHoldManager {
         sessions: &mut BTreeMap<(ServerKey, String), SessionAttachment>,
         now: Instant,
     ) -> Option<Instant> {
+        if self.states.is_empty()
+            && sessions.values().all(|att| {
+                att.hold_touched.is_empty()
+                    && att.active_commands.is_empty()
+                    && att.trace_recording.as_ref().is_none_or(|r| r.auto_stopped.is_some())
+                    && att.cpu_started.values().all(|r| r.auto_stopped.is_some())
+                    && att.heap_chunks.is_empty()
+                    && att.agent_tab_id.is_none()
+            })
+        {
+            return None;
+        }
         let mut ongoing_tabs: HashSet<u64> = HashSet::new();
         let mut touched_tabs: HashSet<u64> = HashSet::new();
         for att in sessions.values_mut() {

@@ -395,7 +395,7 @@ pub(super) fn reload_or_wake(app: &mut App, host_id: u64, ignore_cache: bool) ->
 }
 
 /// Returns `true` if `tab_id` or its owning session currently has active agent RPC work,
-/// live trace/CPU/heap profiling, or a busy agent turn.
+/// live trace/CPU/heap profiling, or a busy agent turn (O(1) via `EventRouter`).
 pub fn is_tab_or_session_busy(app: &App, tab_id: u64) -> bool {
     if let Some(sid) = app.browser_tab_session(tab_id)
         && (app.session_busy(sid) || app.subtree_busy(sid))
@@ -406,19 +406,22 @@ pub fn is_tab_or_session_busy(app: &App, tab_id: u64) -> bool {
     if st.active_trace_host == Some(tab_id) {
         return true;
     }
-    st.sessions.values().any(|att| {
-        att.active_commands.iter().any(|c| c.target_host_tab() == tab_id)
-            || att
-                .trace_recording
-                .as_ref()
-                .is_some_and(|r| r.host_id == tab_id && r.auto_stopped.is_none())
-            || att
-                .cpu_started
-                .get(&tab_id)
-                .is_some_and(|r| r.auto_stopped.is_none())
-            || att.heap_chunks.contains_key(&tab_id)
-            || (att.host_to_wire.contains_key(&tab_id)
-                && (app.session_busy(&att.session_id) || app.subtree_busy(&att.session_id)))
+    st.router.owners_of(tab_id).iter().any(|owner| {
+        st.sessions.get(&owner.key).is_some_and(|att| {
+            att.generation == owner.generation
+                && (att.active_commands.iter().any(|c| c.target_host_tab() == tab_id)
+                    || att
+                        .trace_recording
+                        .as_ref()
+                        .is_some_and(|r| r.host_id == tab_id && r.auto_stopped.is_none())
+                    || att
+                        .cpu_started
+                        .get(&tab_id)
+                        .is_some_and(|r| r.auto_stopped.is_none())
+                    || att.heap_chunks.contains_key(&tab_id)
+                    || (att.host_to_wire.contains_key(&tab_id)
+                        && (app.session_busy(&att.session_id) || app.subtree_busy(&att.session_id))))
+        })
     })
 }
 
@@ -430,9 +433,16 @@ pub fn is_tab_or_session_busy(app: &App, tab_id: u64) -> bool {
 /// computing `target`/`generation`, and direct authorized commands against a hibernated/waking tab
 /// fail `DOCUMENT_CHANGED` for re-inspection.
 pub fn on_tab_hibernated(app: &mut App, host_id: u64) {
+    if app.kernel.slots.untracked(&super::super::BROWSER_RPC).router.owners_of(host_id).is_empty() {
+        return;
+    }
     let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
-    for att in st.sessions.values_mut() {
-        if att.host_to_wire.contains_key(&host_id) {
+    let owners: Vec<_> = st.router.owners_of(host_id).to_vec();
+    for owner in owners {
+        if let Some(att) = st.sessions.get_mut(&owner.key)
+            && att.generation == owner.generation
+            && att.host_to_wire.contains_key(&host_id)
+        {
             att.frames.remove(&host_id);
             att.refs.remove(&host_id);
             att.cdp_bootstrapped.remove(&host_id);
@@ -441,6 +451,7 @@ pub fn on_tab_hibernated(app: &mut App, host_id: u64) {
                 d.release();
             }
             att.bump_generation(host_id);
+            st.router.mark_sync_dirty(owner.key);
         }
     }
 }

@@ -11,6 +11,7 @@ mod frames;
 mod hold;
 mod pending_previews;
 mod reconcile;
+mod router;
 mod session;
 mod stamp;
 mod start_gate;
@@ -122,12 +123,15 @@ pub struct BrowserRpcState {
     mcp_suppressed: BTreeMap<ServerKey, (Server, BTreeSet<String>)>,
     tunnels: tunnel::RemoteTunnelManager,
     worker_tx: Sender<WorkerMsg>,
-    worker_rx: Receiver<WorkerMsg>,
+    pub(super) worker_rx: Receiver<WorkerMsg>,
+    /// Single buffered worker completion peeked when a bounded poll slice hits its budget.
+    pub(super) held_worker_msg: Option<WorkerMsg>,
     waker: Option<Waker>,
     next_diag_scope: u64,
     ref_counter: u64,
     /// App-wide single active trace owner (`Some(host_id)` while tracing; official `shared.trace`).
     pub(super) active_trace_host: Option<u64>,
+    router: router::EventRouter,
     holds: hold::RpcHoldManager,
     wake: std::cell::Cell<hold::RpcWake>,
     reconcile_stamp: std::cell::Cell<Option<stamp::ReconcileStamp>>,
@@ -153,10 +157,12 @@ impl Default for BrowserRpcState {
             tunnels: tunnel::RemoteTunnelManager::default(),
             worker_tx,
             worker_rx,
+            held_worker_msg: None,
             waker: None,
             next_diag_scope: 1,
             ref_counter: 0,
             active_trace_host: None,
+            router: router::EventRouter::default(),
             holds: hold::RpcHoldManager::default(),
             wake: std::cell::Cell::new(hold::RpcWake::Idle),
             reconcile_stamp: std::cell::Cell::new(None),
@@ -288,31 +294,38 @@ pub fn on_plugin_updated(app: &mut App, server_key: &ServerKey) {
     sync_mcp_suppression(app);
 }
 
-/// Routes an SSE `rpc.experimental.browser.control` frame to the owning attachment (`connectionID`).
+/// Routes an SSE `rpc.experimental.browser.control` frame to the owning attachment in O(1) via `EventRouter`.
 pub fn on_control_event(app: &mut App, server_key: &ServerKey, data: &Value) {
     let Some(conn_id) = data.get("connectionID").and_then(Value::as_str) else { return };
-    let matched = app
-        .kernel
-        .slots
-        .untracked(&BROWSER_RPC)
-        .sessions
-        .iter()
-        .any(|((k, _), att)| k == server_key && att.attach.connection_id() == Some(conn_id));
-    if !matched {
+    let target = {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        st.router
+            .lookup_connection(server_key, conn_id)
+            .filter(|owner| {
+                st.sessions.get(&owner.key).is_some_and(|att| {
+                    att.generation == owner.generation && att.attach.connection_id() == Some(conn_id)
+                })
+            })
+            .cloned()
+    };
+    let Some(owner) = target else {
         return;
-    }
+    };
     let now = Instant::now();
     let mut pending_effects = Vec::new();
     {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-        for ((k, sid), att) in &mut st.sessions {
-            if k == server_key && att.attach.connection_id() == Some(conn_id) {
-                let frame = decode_control(conn_id, data);
-                let effs = att.attach.step(AttachEvent::Control { frame }, now);
-                if !effs.is_empty() {
-                    pending_effects.push(((k.clone(), sid.clone()), effs));
-                }
-                break;
+        if let Some(att) = st.sessions.get_mut(&owner.key)
+            && att.generation == owner.generation
+            && att.attach.connection_id() == Some(conn_id)
+        {
+            let frame = decode_control(conn_id, data);
+            let effs = att.attach.step(AttachEvent::Control { frame }, now);
+            let next_conn = att.attach.connection_id().map(str::to_owned);
+            let generation = att.generation;
+            st.router.sync_connection(&owner.key, generation, next_conn.as_deref());
+            if !effs.is_empty() {
+                pending_effects.push((owner.key, effs));
             }
         }
     }
@@ -344,7 +357,7 @@ pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, ses
         let removed = {
             let st = app.kernel.slots.get_mut(&BROWSER_RPC);
             st.routed_sessions.remove(&key);
-            st.sessions.remove(&key)
+            st.remove_session(&key)
         };
         if let Some(mut att) = removed {
             att.dispose_cleanup(app);
@@ -352,165 +365,47 @@ pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, ses
     }
 }
 
+/// Re-arms the existing browser message waker (or RPC waker) once when bounded queues yield.
+fn rearm_rpc_wake_once(app: &App) {
+    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+    if host.message_waker().is_some() {
+        host.rearm_message_waker();
+    } else if let Some(w) = app.kernel.slots.untracked(&BROWSER_RPC).waker.as_ref() {
+        w();
+    }
+}
+
 /// Main per-frame poll wired into `stage::REACT_PANELS` right after `browser.poll`.
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let now = Instant::now();
+    let started = Instant::now();
+    let now = started;
     let mut changed = false;
+    let has_waker = rune::Tracked::untracked(&app.workspace_panes.browser)
+        .host
+        .message_waker()
+        .is_some()
+        || app.kernel.slots.untracked(&BROWSER_RPC).waker.is_some();
 
-    // 1. Drain worker messages (attach outcomes & fetched commands).
-    let msgs: Vec<WorkerMsg> = app.kernel.slots.untracked(&BROWSER_RPC).worker_rx.try_iter().collect();
-    let mut pending_effects = Vec::new();
-    let mut fetched_commands = Vec::new();
-    for msg in msgs {
-        changed = true;
-        match msg {
-            WorkerMsg::AttachEnded { server_key, session_id, generation, attempt, outcome } => {
-                let key = (server_key, session_id);
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-                if let Some(att) = st.sessions.get_mut(&key)
-                    && att.generation == generation
-                {
-                    if att.attach_abort.as_ref().is_some_and(|(a, _)| *a == attempt) {
-                        att.attach_abort = None;
-                    }
-                    let effs = att.attach.step(AttachEvent::AttachEnded { attempt, outcome }, now);
-                    if !att.attach.is_attached() {
-                        att.stop_outbound();
-                    }
-                    if !effs.is_empty() {
-                        pending_effects.push((key, effs));
-                    }
-                }
-            }
-            WorkerMsg::PluginsListed { server_key, session_id, generation, attempt, any } => {
-                let key = (server_key, session_id);
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-                if let Some(att) = st.sessions.get_mut(&key)
-                    && att.generation == generation
-                {
-                    let effs = att.attach.step(AttachEvent::PluginsListed { attempt, any }, now);
-                    if !effs.is_empty() {
-                        pending_effects.push((key, effs));
-                    }
-                }
-            }
-            WorkerMsg::StreamActivated { server_key, session_id, attempt } => {
-                let key = (server_key, session_id);
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-                if let Some(att) = st.sessions.get_mut(&key) {
-                    let _ = att.attach.step(AttachEvent::StreamActivated { attempt }, now);
-                }
-            }
-            WorkerMsg::StreamEnded { server_key, session_id, attempt, replaced, reason } => {
-                let key = (server_key, session_id);
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-                if let Some(att) = st.sessions.get_mut(&key) {
-                    let effs = att.attach.step(AttachEvent::StreamEnded { attempt, replaced, reason }, now);
-                    if !att.attach.is_attached() {
-                        att.stop_outbound();
-                    }
-                    if !effs.is_empty() {
-                        pending_effects.push((key, effs));
-                    }
-                }
-            }
-            WorkerMsg::CommandFetched { server_key, session_id, connection_id, request_id, result } => {
-                fetched_commands.push(((server_key, session_id), connection_id, request_id, result));
-            }
-            WorkerMsg::ProbeEnded { server_key, server, generation, supported } => {
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-                if st
-                    .server_verdicts
-                    .get(&server_key)
-                    .is_some_and(|(_, g, v)| *g == generation && matches!(v, ServerRpcVerdict::Probing))
-                {
-                    let verdict = match supported {
-                        Some(true) => ServerRpcVerdict::Supported,
-                        Some(false) => ServerRpcVerdict::LegacyAllowed,
-                        None => ServerRpcVerdict::TransientError,
-                    };
-                    st.server_verdicts.insert(server_key, (server, generation, verdict));
-                }
-            }
-        }
-    }
+    // 1. Drain worker messages under count + wall-time budgets (one-by-one, zero unbounded drain).
+    let router::WorkerDrain {
+        changed: worker_changed,
+        yielded: mut needs_rearm_wake,
+        pending_effects,
+        fetched_commands,
+    } = router::drain_worker_msgs(app, started, has_waker);
+    changed |= worker_changed;
     apply_batch_effects(app, pending_effects, None);
 
     // 2. Reconcile open sessions across all live servers (active and parked).
     changed |= reconcile_sessions(app, now);
 
-    // 3. Route CDP events into diagnostics, frames, and active trace/heap buffers.
-    if rune::Tracked::untracked(&app.workspace_panes.browser).host.has_cdp_events() {
-        let events: Vec<_> = app.workspace_panes.browser.host.drain_cdp_events().collect();
-        let mut oopif_enables: Vec<(u64, String)> = Vec::new();
-        let mut oopif_detaches: Vec<(u64, String)> = Vec::new();
-        if !app.kernel.slots.untracked(&BROWSER_RPC).sessions.is_empty() {
-            let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-            for ev in events {
-                for att in st.sessions.values_mut() {
-                    if let Some(diag) = att.diagnostics.get_mut(&ev.tab_id) {
-                        diag.ingest_cdp_event(&ev.method, &ev.params, ev.session_id.as_deref());
-                    }
-                    let mut main_nav = false;
-                    if let Some(fr) = att.frames.get_mut(&ev.tab_id) {
-                        let eff = fr.ingest_cdp_event(&ev.method, &ev.params, ev.session_id.as_deref());
-                        for child_sid in eff.enable_sessions {
-                            oopif_enables.push((ev.tab_id, child_sid));
-                        }
-                        for ext_sid in eff.detach_sessions {
-                            oopif_detaches.push((ev.tab_id, ext_sid));
-                        }
-                        main_nav = eff.main_navigated;
-                    }
-                    if main_nav && att.host_to_wire.contains_key(&ev.tab_id) {
-                        att.bump_generation(ev.tab_id);
-                    }
-                    if ev.method == "Input.dragIntercepted"
-                        && let Some(data) = ev.params.get("data")
-                    {
-                        exec::ingest_drag_intercepted(att, ev.tab_id, data.clone());
-                    }
-                    exec::profile::ingest_cdp_event(att, &ev);
-                }
-            }
-        }
-        if (!oopif_enables.is_empty() || !oopif_detaches.is_empty())
-            && rune::Tracked::untracked(&app.workspace_panes.browser).host.engine_agent_tools()
-        {
-            let host = &mut app.workspace_panes.browser.host;
-            let engine_auth = host.engine_frame_authority();
-            if !engine_auth {
-                for (tab_id, ext_sid) in oopif_detaches {
-                    let _ = host.send_typed_cdp(tab_id, "Target.detachFromTarget", serde_json::json!({ "sessionId": ext_sid }), None);
-                }
-            }
-            let mut oopif_frame_reqs: Vec<(u64, u64, String)> = Vec::new();
-            let auto_attach = serde_json::json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true });
-            for (tab_id, child_sid) in oopif_enables {
-                if !engine_auth {
-                    let _ = host.send_typed_cdp(tab_id, "Page.enable", serde_json::json!({}), Some(child_sid.clone()));
-                    let _ = host.send_typed_cdp(tab_id, "Target.setAutoAttach", auto_attach.clone(), Some(child_sid.clone()));
-                }
-                let _ = host.send_typed_cdp(tab_id, "Runtime.enable", serde_json::json!({}), Some(child_sid.clone()));
-                // An OOPIF's console and requests, as official enables them per session (`diagnostics.ts:231-238`).
-                let _ = host.send_typed_cdp(tab_id, "Log.enable", serde_json::json!({}), Some(child_sid.clone()));
-                let net = serde_json::json!({ "maxTotalBufferSize": 5_242_880, "maxResourceBufferSize": 1_048_576, "maxPostDataSize": 20_000 });
-                let _ = host.send_typed_cdp(tab_id, "Network.enable", net, Some(child_sid.clone()));
-                if let Ok(req_id) = host.send_typed_cdp(tab_id, "Page.getFrameTree", serde_json::json!({}), Some(child_sid.clone())) {
-                    oopif_frame_reqs.push((tab_id, req_id, child_sid));
-                }
-            }
-            if !oopif_frame_reqs.is_empty() {
-                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-                for (tab_id, req_id, child_sid) in oopif_frame_reqs {
-                    for att in st.sessions.values_mut() {
-                        if att.host_to_wire.contains_key(&tab_id) {
-                            att.bootstrap_frame_reqs.push((tab_id, req_id, Some(child_sid.clone())));
-                            break;
-                        }
-                    }
-                }
-            }
+    // 3. Route bounded CDP event slices directly to registered tab owners (O(E), not O(E × A)).
+    let cdp_out = router::dispatch_cdp_events(app, started, has_waker);
+    needs_rearm_wake |= cdp_out.yielded;
+    if cdp_out.unblocked_ui_cdp {
+        changed = true;
+        if let Some(w) = app.kernel.slots.untracked(&BROWSER_RPC).waker.as_ref() {
+            w();
         }
     }
 
@@ -524,13 +419,22 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             let mut wake = st.wake.get();
             if let Some(delay) = wake.step(now, earliest) { tx.wake_after(delay); }
             st.wake.set(wake);
+            if needs_rearm_wake {
+                rearm_rpc_wake_once(app);
+            }
             return changed;
         }
     }
     let mut step4_mutated_state = !fetched_commands.is_empty();
-    let (mut sessions, mut holds, mut ref_counter, waker) = {
+    let (mut sessions, mut holds, mut dirty_sync, mut ref_counter, waker) = {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-        (std::mem::take(&mut st.sessions), std::mem::take(&mut st.holds), st.ref_counter, st.waker.clone())
+        (
+            std::mem::take(&mut st.sessions),
+            std::mem::take(&mut st.holds),
+            std::mem::take(&mut st.router.dirty_sync_sessions),
+            st.ref_counter,
+            st.waker.clone(),
+        )
     };
 
     let mut released_pin = false;
@@ -554,6 +458,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     let _ = att.attach.step(AttachEvent::CommandFinished { request_id: req_id }, now);
                 }
             }
+            dirty_sync.insert(key);
             if was_pinned && !comes_back::has_attachment_pin(att) { released_pin = true; }
         }
     }
@@ -562,7 +467,8 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut earliest_wake: Option<Instant> = None;
     for (key, att) in &mut sessions {
         let was_pinned = comes_back::has_attachment_pin(att);
-        if att.drain_bootstrap_frames(app) {
+        let mut att_mutated = dirty_sync.contains(key);
+        if !att.bootstrap_frame_reqs.is_empty() && att.drain_bootstrap_frames(app) {
             let retry_at = now + std::time::Duration::from_millis(25);
             earliest_wake = Some(earliest_wake.map_or(retry_at, |cur| cur.min(retry_at)));
         }
@@ -572,17 +478,27 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             let sid = att.session_id.clone();
             for hid in std::mem::take(&mut att.pending_close_tabs) { app.close_browser_tab_for_session(&sid, hid, tx); }
             changed = true;
-            step4_mutated_state = true;
+            att_mutated = true;
         }
-        if !att.active_commands.is_empty() { step4_mutated_state = true; }
-        let (cmd_changed, cmd_wake) = exec::poll_commands(att, app, now, &mut ref_counter, waker.clone(), tx);
-        let prev_changed = pending_previews::flush(att, app, tx);
-        changed |= cmd_changed | prev_changed;
-        step4_mutated_state |= cmd_changed | prev_changed;
-        if let Some(w) = cmd_wake { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
-        if let Some(w) = exec::profile::poll_auto_stops(att, app, now) { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
-        // Sync tab inventory changes while attached & bootstrap OOPIF/context CDP tracking.
-        if att.attach.is_attached() && (!tabs_synced_before || step4_mutated_state) {
+        if !att.active_commands.is_empty() {
+            let (cmd_changed, cmd_wake) = exec::poll_commands(att, app, now, &mut ref_counter, waker.clone(), tx);
+            changed |= cmd_changed;
+            att_mutated = true;
+            if let Some(w) = cmd_wake { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
+        }
+        if att.pending_previews.has_queued() {
+            let prev_changed = pending_previews::flush(att, app, tx);
+            changed |= prev_changed;
+            att_mutated |= prev_changed;
+        }
+        if (att.trace_recording.is_some() || !att.cpu_started.is_empty())
+            && let Some(w) = exec::profile::poll_auto_stops(att, app, now)
+        {
+            earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w)));
+        }
+        step4_mutated_state |= att_mutated;
+        // Sync tab inventory changes ONLY when global tab/strip inputs changed or THIS session mutated.
+        if att.attach.is_attached() && (!tabs_synced_before || att_mutated) {
             let (inv, hash) = att.sync_tabs(app);
             if app.workspace_panes.browser.host.engine_agent_tools() {
                 let to_boot: Vec<u64> = att.host_to_wire.keys().copied().filter(|hid| !att.cdp_bootstrapped.contains(hid)).collect();
@@ -611,19 +527,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
 
-    let active_server = crate::servers::runtime::active(app).clone();
-    let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
     let had_capture_owners = sessions.values().filter(|a| !a.captures.is_empty()).count();
-    session::prune_idle_captures(&mut sessions, |srv, sid| {
-        if *srv == active_server {
-            active_root.as_deref() == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
-        } else {
-            session_running_on(app, srv, sid)
+    if had_capture_owners > 0 {
+        let active_server = crate::servers::runtime::active(app).clone();
+        let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
+        session::prune_idle_captures(&mut sessions, |srv, sid| {
+            if *srv == active_server {
+                active_root.as_deref() == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
+            } else {
+                session_running_on(app, srv, sid)
+            }
+        });
+        if sessions.values().filter(|a| !a.captures.is_empty()).count() < had_capture_owners {
+            step4_mutated_state = true;
+            released_pin = true;
         }
-    });
-    if had_capture_owners > 0 && sessions.values().filter(|a| !a.captures.is_empty()).count() < had_capture_owners {
-        step4_mutated_state = true;
-        released_pin = true;
     }
     if let Some(w) = holds.sync(app, &mut sessions, now) { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
     {
@@ -642,6 +560,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut wake = st.wake.get();
     if let Some(delay) = wake.step(now, earliest_wake) { tx.wake_after(delay); }
     st.wake.set(wake);
+    if needs_rearm_wake {
+        rearm_rpc_wake_once(app);
+    }
     changed
 }
 
@@ -658,6 +579,7 @@ fn apply_batch_effects(
         (st.worker_tx.clone(), app.workspace_panes.browser.host.message_waker().or_else(|| st.waker.clone()))
     };
     let mut sessions = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).sessions);
+    let mut synced_conns: Vec<(router::SessionKey, u64, Option<String>)> = Vec::with_capacity(batch.len());
     for (key, effects) in batch {
         let Some(att) = sessions.get_mut(&key) else { continue };
         for effect in effects {
@@ -708,8 +630,15 @@ fn apply_batch_effects(
                 | AttachEffect::SetMcpSuppressed { .. } => {}
             }
         }
+        synced_conns.push((key, att.generation, att.attach.connection_id().map(str::to_owned)));
     }
-    app.kernel.slots.get_mut(&BROWSER_RPC).sessions = sessions;
+    {
+        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        for (key, generation, conn) in synced_conns {
+            st.router.sync_connection(&key, generation, conn.as_deref());
+        }
+        st.sessions = sessions;
+    }
     sync_mcp_suppression(app);
     tunnel::sync_remote_tunnels(app);
     drain_start_waiters(app);
@@ -723,6 +652,14 @@ pub(super) fn live_server_clone(app: &App) -> Option<Server> {
 }
 
 impl BrowserRpcState {
+    /// Removes a session attachment and immediately unregisters all of its tab, trace, and
+    /// connection subscriptions from `EventRouter`.
+    fn remove_session(&mut self, key: &router::SessionKey) -> Option<SessionAttachment> {
+        let old = self.sessions.remove(key)?;
+        self.router.unregister_session(key, old.host_to_wire.keys().copied());
+        Some(old)
+    }
+
     /// Approximate `(captures, diagnostics)` heap bytes retained across all attached sessions.
     pub(crate) fn estimated_bytes(&self) -> (usize, usize) {
         let mut captures = 0usize;

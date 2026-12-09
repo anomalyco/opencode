@@ -187,8 +187,48 @@ pub(super) struct Step4Pre {
 pub(super) fn step4_pre(app: &App) -> Step4Pre {
     Step4Pre {
         rpc_ver: app.kernel.slots.version(&BROWSER_RPC),
-        browser_ver: Tracked::version(&app.workspace_panes.browser),
+        browser_ver: super::super::poll_fast::effective_browser_cell(app).1,
         side_ver: crate::panels::structural_version(app).1,
+    }
+}
+
+/// Advances `reconcile_stamp`, `tabs_sync_stamp`, and (when `pure_cdp` added zero OOPIF
+/// bootstrap requests or dirty sessions) `session_summary` / `holds_quiet_cache` across step 3
+/// CDP ingestion so ordinary console/network traffic stays O(1) on quiet frames.
+pub(super) fn carry_forward_cdp_rpc_ver(
+    app: &App,
+    pre_rpc_ver: u64,
+    post_rpc_ver: u64,
+    pure_cdp: bool,
+) {
+    if pre_rpc_ver == post_rpc_ver {
+        return;
+    }
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    if let Some(mut rs) = st.reconcile_stamp.get()
+        && rs.rpc_ver == pre_rpc_ver
+    {
+        rs.rpc_ver = post_rpc_ver;
+        st.reconcile_stamp.set(Some(rs));
+    }
+    if let Some(mut ts) = st.tabs_sync_stamp.get()
+        && ts.rpc_ver == pre_rpc_ver
+    {
+        ts.rpc_ver = post_rpc_ver;
+        st.tabs_sync_stamp.set(Some(ts));
+    }
+    if pure_cdp {
+        if let Some((ver, summary)) = st.session_summary.get()
+            && ver == pre_rpc_ver
+        {
+            st.session_summary.set(Some((post_rpc_ver, summary)));
+        }
+        if let Some((mut hs, wake)) = st.holds_quiet_cache.get()
+            && hs.rpc_ver == pre_rpc_ver
+        {
+            hs.rpc_ver = post_rpc_ver;
+            st.holds_quiet_cache.set(Some((hs, wake)));
+        }
     }
 }
 
@@ -197,7 +237,7 @@ pub(super) fn step4_pre(app: &App) -> Step4Pre {
 /// `reconcile_stamp.rpc_ver` on pure tab-inventory syncs to avoid step 2 <-> step 4 ping-pong.
 pub(super) fn finish_step4(app: &App, pre: Step4Pre, mutated_state: bool, had_tick_effects: bool) {
     let post_rpc_ver = app.kernel.slots.version(&BROWSER_RPC);
-    let settled = pre.browser_ver == Tracked::version(&app.workspace_panes.browser)
+    let settled = pre.browser_ver == super::super::poll_fast::effective_browser_cell(app).1
         && pre.side_ver == crate::panels::structural_version(app).1;
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
     if !mutated_state
@@ -216,7 +256,7 @@ pub(super) fn finish_step4(app: &App, pre: Step4Pre, mutated_state: bool, had_ti
 /// cached by `app.workspace_panes.browser` version (O(1) on quiet frames, zero SipHash on ticks)
 /// while still avoiding invalidating `ReconcileStamp` on CEF frame paints, URL edits, or title ticks.
 fn live_browser_tabs_stamp(app: &App, st: &BrowserRpcState) -> (u64, u32) {
-    let browser_cell = cell(&app.workspace_panes.browser);
+    let browser_cell = super::super::poll_fast::effective_browser_cell(app);
     if let Some((ver, cached)) = st.live_tabs_cache.get()
         && ver == browser_cell
     {
@@ -263,7 +303,7 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp
         launch: cell(&app.launch),
         rune_mcp_ver: app.kernel.slots.version(&crate::rune_mcp::RUNE_MCP),
         default_dir_ver: Tracked::version(&app.default_dir),
-        browser_remote_ver: if any_remote { Tracked::version(&app.workspace_panes.browser) } else { 0 },
+        browser_remote_ver: if any_remote { super::super::poll_fast::effective_browser_cell(app).1 } else { 0 },
         live_browser_tabs: live_browser_tabs_stamp(app, st),
         outbound_results_ver: super::session::outbound_results_version(),
         connected_bases_ver: connected_bases_version(),
@@ -276,7 +316,7 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp
 pub(super) fn tabs_sync_stamp(app: &App, rpc_ver: u64) -> TabsSyncStamp {
     TabsSyncStamp {
         rpc_ver,
-        browser: cell(&app.workspace_panes.browser),
+        browser: super::super::poll_fast::effective_browser_cell(app),
         side_ver: crate::panels::structural_version(app).1,
         checkout: cell(app.checkout.tracked()),
         tabs: cell(&app.tabs),
@@ -296,6 +336,9 @@ pub(super) fn step4_quiet(
     rpc_ver: u64,
     tabs_stamp: TabsSyncStamp,
 ) -> Option<Option<Instant>> {
+    if !st.router.dirty_sync_sessions.is_empty() {
+        return None;
+    }
     let summary = session_summary(st, rpc_ver);
     let tabs_synced = st.tabs_sync_stamp.get() == Some(tabs_stamp);
     if summary.has_immediate_work

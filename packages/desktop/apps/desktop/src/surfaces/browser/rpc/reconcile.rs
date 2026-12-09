@@ -301,7 +301,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
                 .get(&key)
                 .is_some_and(|(_, srv)| st.sessions.get(&key).is_some_and(|att| same_handle(&att.server, srv)));
             if !keep
-                && let Some(mut old) = st.sessions.remove(&key)
+                && let Some(mut old) = st.remove_session(&key)
             {
                 if let Some((_, next_srv)) = wanted.get(&key)
                     && !same_handle(&old.server, next_srv)
@@ -403,7 +403,7 @@ pub fn on_server_replaced(app: &mut App, server_key: &ServerKey, old_base: &str)
         }
         let drop_keys: Vec<Key> = st.sessions.keys().filter(|(k, _)| k == server_key).cloned().collect();
         for key in drop_keys {
-            if let Some(mut old) = st.sessions.remove(&key) {
+            if let Some(mut old) = st.remove_session(&key) {
                 let _ = old.attach.step(AttachEvent::Dispose, now);
                 disposed.push(old);
             }
@@ -429,6 +429,7 @@ pub fn dispose_all(app: &mut App) {
         st.routed_sessions.clear();
         st.on_screen = None;
         st.created_starts.clear();
+        st.router.clear();
         for (_, mut old) in std::mem::take(&mut st.sessions) {
             let _ = old.attach.step(AttachEvent::Dispose, now);
             disposed.push(old);

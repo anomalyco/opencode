@@ -62,9 +62,8 @@ impl ProfileState {
 
 pub(in super::super) fn clear_trace_owner(app: &mut App, host_id: u64) {
     let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
-    if st.active_trace_host == Some(host_id) {
-        st.active_trace_host = None;
-    }
+    if st.active_trace_host == Some(host_id) { st.active_trace_host = None; }
+    st.router.clear_trace_subscriber(host_id);
 }
 
 /// Sends `Tracing.end` (when the tab is still open in the engine) and releases the app-wide trace
@@ -79,13 +78,9 @@ pub(in super::super) fn abort_trace(app: &mut App, host_id: u64) {
 impl ProfileStage {
     pub fn cdp_req(&self) -> u64 {
         match self {
-            Self::TraceStart { cdp_req }
-            | Self::TraceStop { cdp_req, .. }
-            | Self::CpuEnable { cdp_req }
-            | Self::CpuStart { cdp_req }
-            | Self::CpuStop { cdp_req, .. }
-            | Self::HeapEnable { cdp_req }
-            | Self::HeapTake { cdp_req } => *cdp_req,
+            Self::TraceStart { cdp_req } | Self::TraceStop { cdp_req, .. }
+            | Self::CpuEnable { cdp_req } | Self::CpuStart { cdp_req } | Self::CpuStop { cdp_req, .. }
+            | Self::HeapEnable { cdp_req } | Self::HeapTake { cdp_req } => *cdp_req,
         }
     }
 }
@@ -392,7 +387,10 @@ fn start_trace(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: I
         None,
     ) {
         Ok(cdp_req) => {
-            app.kernel.slots.get_mut(&super::super::BROWSER_RPC).active_trace_host = Some(host_id);
+            let owner = att.owner_token();
+            let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
+            st.active_trace_host = Some(host_id);
+            st.router.set_trace_subscriber(host_id, owner);
             att.trace_recording = Some(TraceRecording {
                 host_id,
                 key: format!("trace:{host_id}:{}", new_file_id()),

@@ -144,6 +144,7 @@ impl crate::BrowserHost {
     }
 
     pub fn drain_cdp_events(&mut self) -> impl Iterator<Item = crate::client::CdpEvent> + '_ {
+        self.cdp_barrier.on_pop(self.cdp_events.len() as u64);
         self.cdp_events.drain(..)
     }
 

@@ -412,7 +412,7 @@ fn dispose_keys(app: &mut App, drop_keys: Vec<Key>) {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         for key in drop_keys {
             st.routed_sessions.remove(&key);
-            if let Some(mut old) = st.sessions.remove(&key) {
+            if let Some(mut old) = st.remove_session(&key) {
                 let replaced = matches!(
                     old.attach.state,
                     AttachState::Blocked { reason: BlockReason::Replaced }

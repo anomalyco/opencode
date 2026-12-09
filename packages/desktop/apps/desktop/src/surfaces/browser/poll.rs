@@ -606,9 +606,18 @@ impl App {
             .host
             .quiet_snapshot(now);
         let mut changed = if !quiet {
-            let c = self.workspace_panes.browser.host.poll();
-            (connected, ready) = rune::Tracked::untracked(&self.workspace_panes.browser).host.engine_state_flags();
-            c
+            let pre_ver = rune::Tracked::version(&self.workspace_panes.browser);
+            let flags = self.workspace_panes.browser.host.poll_slice();
+            if (flags & browser_pane::BrowserHost::POLL_HOST_MUTATED) == 0 {
+                super::poll_fast::absorb_cdp_only_bump(self, pre_ver, rune::Tracked::version(&self.workspace_panes.browser));
+            }
+            let b = rune::Tracked::untracked(&self.workspace_panes.browser);
+            (connected, ready) = b.host.engine_state_flags();
+            let cdp_waiters = (flags & browser_pane::BrowserHost::POLL_CDP_RESPONSES) != 0
+                && (!b.devtools.is_empty()
+                    || !matches!(b.overlay.state, super::comment::Overlay::Idle)
+                    || !self.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).pending_cdp.is_empty());
+            (flags & browser_pane::BrowserHost::POLL_UI_CHANGED) != 0 || cdp_waiters
         } else {
             false
         };
