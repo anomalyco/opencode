@@ -12,10 +12,10 @@ import {
   createMcpAppBridge,
   decodeMcpAppMessage,
   MCP_APP_MAX_HEIGHT,
-  mcpAppCall,
   mcpAppDocument,
   mcpAppErrorMessage,
   mcpAppToolResult,
+  mcpAppViews,
   type McpAppCall,
   type McpAppDocument,
 } from "./mcp-app"
@@ -24,31 +24,37 @@ import type { ToolProps } from "./tool-renderer"
 
 /**
  * The MCP App a finished call of an MCP tool shows under its row, when the server attached a view to the tool and the
- * host can show it (`mcp_apps`).
+ * host can show it (`mcp_apps`). A Code Mode script shows the views of the MCP tools it called.
  */
 export function ToolMcpApp(props: ToolProps) {
   const data = useData()
-  const call = createMemo(() => (props.status === "completed" ? mcpAppCall(props.metadata) : undefined))
+  const views = createMemo(() => mcpAppViews(props))
+  // Keyed: a running script's metadata is replaced on every update, which must not reload the views it shows.
+  const keys = createMemo(() => [...views().keys()])
   const sessionID = () => props.sessionID ?? data.sessionID
   const source = () => (data.flag("mcp_apps") ? data.mcpApp : undefined)
 
   return (
-    <Show when={call()} keyed>
-      {(call) => (
-        <Show when={source()} keyed>
-          {(source) => (
-            <Show when={sessionID()} keyed>
-              {(sessionID) => (
-                <McpApp
-                  call={call}
-                  source={source}
-                  sessionID={sessionID}
-                  input={props.input}
-                  output={props.output}
-                  onContentRendered={props.onContentRendered}
-                />
+    <Show when={source()} keyed>
+      {(source) => (
+        <Show when={sessionID()} keyed>
+          {(sessionID) => (
+            <For each={keys()}>
+              {(key) => (
+                <Show when={views().get(key)}>
+                  {(view) => (
+                    <McpApp
+                      call={view().call}
+                      source={source}
+                      sessionID={sessionID}
+                      input={view().input}
+                      output={view().output}
+                      onContentRendered={props.onContentRendered}
+                    />
+                  )}
+                </Show>
               )}
-            </Show>
+            </For>
           )}
         </Show>
       )}
@@ -61,7 +67,17 @@ export function ToolMcpApp(props: ToolProps) {
  * images do. Calls drawn inside the group leave their view to it (`grouped`).
  */
 export function GroupMcpApps(props: { tools: readonly SessionMessageAssistantTool[]; onContentRendered?: () => void }) {
-  const apps = createMemo(() => props.tools.filter((tool) => currentToolMetadata(tool).mcpApp !== undefined))
+  const apps = createMemo(() =>
+    props.tools.filter(
+      (tool) =>
+        mcpAppViews({
+          tool: tool.name,
+          status: tool.state.status,
+          input: currentToolInput(tool),
+          metadata: currentToolMetadata(tool),
+        }).size > 0,
+    ),
+  )
 
   return (
     <For each={apps()}>

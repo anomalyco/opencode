@@ -7,6 +7,7 @@ import {
   mcpAppCall,
   mcpAppDocument,
   mcpAppToolResult,
+  mcpAppViews,
   withPolicy,
   type McpAppHost,
   type McpAppOutgoing,
@@ -29,6 +30,31 @@ describe("MCP App documents", () => {
     ).toEqual({ server: "charts", tool: "chart", resourceUri: URI, structuredContent: [1] })
     expect(mcpAppCall({ mcpApp: { server: "charts" } })).toBeUndefined()
     expect(mcpAppCall({})).toBeUndefined()
+  })
+
+  test("read the views a finished call or a script's completed calls record", () => {
+    const call = { server: "charts", tool: "chart", resourceUri: URI }
+    const direct = { tool: "charts_chart", input: { range: "week" }, metadata: { mcpApp: call }, output: "3 points" }
+
+    expect(mcpAppViews({ ...direct, status: "completed" })).toEqual(
+      new Map([[0, { call, input: { range: "week" }, output: "3 points" }]]),
+    )
+    expect(mcpAppViews({ ...direct, status: "running" }).size).toBe(0)
+    expect(
+      mcpAppViews({
+        tool: "execute",
+        status: "running",
+        input: { code: "" },
+        metadata: {
+          toolCalls: [
+            { tool: "shell", status: "completed", input: { command: "ls" } },
+            { tool: "charts.chart", status: "completed", input: { range: "week" }, mcpApp: call },
+            { tool: "charts.chart", status: "running", mcpApp: call },
+            { tool: "charts.chart", status: "completed", mcpApp: { server: "charts" } },
+          ],
+        },
+      }),
+    ).toEqual(new Map([[1, { call, input: { range: "week" } }]]))
   })
 
   test("put the default CSP first in the document when the server declares none", () => {

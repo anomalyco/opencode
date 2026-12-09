@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { Predicate } from "effect"
 import type { SessionMessageInfo } from "@opencode/client/promise"
-import { currentToolImages } from "../message/current-tool-state"
+import { currentToolImages, currentToolMetadata } from "../message/current-tool-state"
 import { labTool } from "../lab/current-session-scenarios"
 import { timelinePresets } from "../timeline/detail"
 import {
@@ -358,6 +358,30 @@ describe("Code Mode flattening in New timeline", () => {
     expect(
       rows.flatMap((row) => (row.group.type === "part" ? [row.group.ref.partID] : row.group.refs.map((r) => r.partID))),
     ).toEqual(["exec_flat_diffs:call:0", "exec_flat_diffs:file:0:app.ts", "exec_flat_diffs:error"])
+  })
+
+  test("shows an MCP App on the flattened row of the completed call that attached it", () => {
+    const view = { server: "charts", tool: "chart", resourceUri: "ui://charts/view" }
+
+    const script = labTool(
+      "exec_app",
+      "execute",
+      "running",
+      { code: "await tools.charts.chart({}); await tools.charts.chart({ range: 'week' })" },
+      {
+        metadata: {
+          toolCalls: [
+            { tool: "charts.chart", status: "completed", mcpApp: view },
+            { tool: "charts.chart", status: "running", input: { range: "week" }, mcpApp: view },
+          ],
+        },
+      },
+    )
+
+    const [done, running] = flattenExecuteParts(script).parts.map((part) => currentToolMetadata(part.content))
+
+    expect(done?.mcpApp).toEqual(view)
+    expect(running?.mcpApp).toBeUndefined()
   })
 
   test("findSourceExecute locates the parent execute tool for flattened calls only", () => {

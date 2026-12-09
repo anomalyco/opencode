@@ -33,6 +33,12 @@ export type McpAppCall = typeof Call.Type
 
 const decodeCall = Schema.decodeUnknownOption(Schema.Struct({ mcpApp: Call }))
 
+const decodeScriptCalls = Schema.decodeUnknownOption(Schema.Struct({ toolCalls: Schema.Array(Schema.Unknown) }))
+
+const decodeScriptCall = Schema.decodeUnknownOption(
+  Schema.Struct({ status: Schema.Literal("completed"), mcpApp: Call, input: lenient(JsonRecord) }),
+)
+
 const Domains = lenient(Schema.Array(Schema.String))
 
 /** The view's own settings in its resource's `_meta.ui`. */
@@ -130,6 +136,32 @@ export type McpAppOutgoing =
 
 export function mcpAppCall(metadata: ToolProps["metadata"]) {
   return Option.getOrUndefined(decodeCall(metadata))?.mcpApp
+}
+
+/**
+ * The views a tool part shows, by key: a finished MCP tool call's own, or a Code Mode script's, by the row of the call
+ * that attached each in the execute call's `toolCalls`. A script's row gets its view once the call completes, which may
+ * be while the script still runs.
+ */
+export function mcpAppViews(
+  tool: Pick<ToolProps, "tool" | "status" | "metadata" | "input" | "output">,
+): Map<number, { call: McpAppCall; input: ToolProps["input"]; output?: string }> {
+  if (tool.tool !== "execute") {
+    const call = tool.status === "completed" ? mcpAppCall(tool.metadata) : undefined
+
+    return new Map(call ? [[0, { call, input: tool.input, output: tool.output }]] : [])
+  }
+
+  const rows = Option.getOrUndefined(decodeScriptCalls(tool.metadata))?.toolCalls ?? []
+
+  return new Map(
+    rows.flatMap((row, index) =>
+      Option.match(decodeScriptCall(row), {
+        onNone: () => [],
+        onSome: (call) => [[index, { call: call.mcpApp, input: call.input ?? {} }] as const],
+      }),
+    ),
+  )
 }
 
 /** The view in a `resources/read` result, or undefined when the server sent no HTML for it. */

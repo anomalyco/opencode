@@ -59,6 +59,8 @@ const ExecuteCall = Schema.Struct({
   tool: Schema.String,
   status: Schema.Literals(["running", "completed", "error"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  // The MCP App view the call's tool attached (`mcpApp` in its metadata), so the app can show it under the call's row.
+  mcpApp: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
 
 type ExecuteCall = typeof ExecuteCall.Type
@@ -669,6 +671,8 @@ export const create = (options: {
       // Changed only under the lock; each publish and the result take a copy.
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
+      // How much of the rows' budget their inputs and views have used.
+      const shown = { chars: 0 }
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
       // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
       const beforeCalls = new Map(Object.entries(restored?.before ?? {}))
@@ -772,6 +776,20 @@ export const create = (options: {
                   }),
                 )
                 yield* collect(index, executed)
+                const view = executed.metadata?.mcpApp
+                if (view !== undefined)
+                  yield* record((items) => {
+                    const row = keys.get(key)
+                    if (row === undefined || row >= items.length) return
+                    // The view reads the call's own input rather than the row's capped copy. Both count toward the
+                    // rows' budget, since every update resends them; past it, the row shows no view.
+                    const args = displayInput(input)
+                    const size = JSON.stringify(view).length + JSON.stringify(args ?? {}).length
+                    if (shown.chars + size > ROW_BUDGET_CHARS) return
+                    shown.chars += size
+                    const entry = { ...items[row], mcpApp: view }
+                    items[row] = args === undefined ? entry : { ...entry, input: args }
+                  })
                 return resultValue(executed)
               }),
             durable:
@@ -800,7 +818,7 @@ export const create = (options: {
                       }),
                     cancel: phases.cancel,
                   },
-            hooks: progressHooks(record, keys, (call, result) =>
+            hooks: progressHooks(record, keys, shown, (call, result) =>
               Effect.gen(function* () {
                 const settled = settledCalls.get(call.key)
                 settledCalls.delete(call.key)
@@ -838,7 +856,8 @@ export const create = (options: {
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
           output: formatResult(executed, toolCalls),
-          toolCalls,
+          // A view's copy of the result is for the app, which reads it from the metadata.
+          toolCalls: toolCalls.map(({ mcpApp: _, ...call }) => call),
           files: collected,
           ...(executed.ok ? {} : { error: true }),
         }
@@ -853,7 +872,7 @@ export const create = (options: {
         ]
         const changed = diffs.files()
         const metadata: Metadata = {
-          toolCalls: value.toolCalls,
+          toolCalls,
           ...(value.error ? { error: true } : {}),
           ...(changed.length > 0 ? { files: changed } : {}),
         }
@@ -1092,10 +1111,10 @@ export function jsonClone(value: unknown): Schema.Json {
 function progressHooks(
   record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
   keys: Map<string, number>,
+  shown: { chars: number },
   // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
   settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
 ) {
-  const shown = { chars: 0 }
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
       const known = keys.get(call.key)
