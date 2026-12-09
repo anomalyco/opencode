@@ -103,10 +103,12 @@ pub(super) fn bar(s: &App) -> Bar {
 }
 
 /// Where a row stands in the list: `over` flies above the others (its section was just made);
+/// `hidden` hides the in-list slot while the `SURFACE_POPOVER` drag/settle overlay draws it;
 /// `joins` says whether the tabs right above and below it, in the same run, are picked too.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Place {
     pub over: bool,
+    pub hidden: bool,
     pub joins: (bool, bool),
 }
 

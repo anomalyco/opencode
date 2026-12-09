@@ -30,11 +30,62 @@ fn mark(s: &App, tabs: &[usize]) -> Option<TabItemStatus> {
     [TabItemStatus::Busy, TabItemStatus::Attention].into_iter().find(|m| statuses.contains(m)).or_else(|| (!statuses.is_empty()).then_some(TabItemStatus::Unread))
 }
 
-pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize]) -> El {
+/// Visual-only Whisper header for the floating section drag preview in `preview.rs`.
+pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], lifted: bool) -> El {
+    let collapsed = section.collapsed;
+    let triangle = icon(&ic::FILL_TRIANGLE_DOWN, 12.0)
+        .key("triangle")
+        .color(p.icon_faint)
+        .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .mirror_in_rtl();
+    let disclosure = el()
+        .key("disclosure")
+        .pin(Some(-HANG), Some((H - 12.0) / 2.0), None, None)
+        .size(12.0, 12.0)
+        .center()
+        .opacity(if collapsed && !lifted { 1.0 } else { 0.0 })
+        .a11y_hidden()
+        .child(triangle);
+    let label = text(section.name.clone())
+        .key("name")
+        .font(LABEL)
+        .color(if lifted { p.text } else { p.faint })
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .truncate()
+        .dir(rune::Direction::Auto);
+    let mut slot = el().key("end").size(super::row::SLOT, super::row::SLOT);
+    let mut beside = None;
+    if collapsed {
+        let count = text(tabs.len().to_string()).key("count").font(COUNT).color(p.faint);
+        match mark(s, tabs).map(|m| super::row::status_mark(p, m)) {
+            Some(m) => {
+                beside = Some(count);
+                slot = slot.child(super::row::in_slot(m));
+            }
+            None => slot = slot.child(super::row::in_slot(count)),
+        }
+    }
+    row()
+        .key("head")
+        .w_full()
+        .h(H)
+        .pl(8.0)
+        .pr(4.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .motion(super::GLIDE)
+        .child(disclosure)
+        .child(label)
+        .child(row().key("tail").gap(3.0).center_y().children(beside).child(slot))
+}
+
+pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden_sec: bool) -> El {
     let st = sec::state(s);
     let collapsed = section.collapsed;
     let editing = st.naming.editing().filter(|(id, _)| *id == section.id).map(|(_, field)| field);
-    let carried = st.drag.carried_section(&section.id);
     let direct_target = matches!(st.drag.drop(), Some(Drop::Into { id, .. }) if *id == section.id);
     let member_target = !direct_target && st.drag.joining_section(&section.members);
     let target = direct_target || member_target;
@@ -59,7 +110,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize]) -> El 
         .center_y()
         .radius(6.0)
         .focus_inset(p)
-        .hover(if target || carried.is_some() || editing.is_some() { Color::TRANSPARENT } else { p.hover })
+        .hover(if target || hidden_sec || editing.is_some() { Color::TRANSPARENT } else { p.hover })
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
         .motion(super::GLIDE)
@@ -81,7 +132,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize]) -> El 
         .motion(TURN)
         .mirror_in_rtl();
     let disclosure = el().key("disclosure").pin(Some(-HANG), Some((H - 12.0) / 2.0), None, None).size(12.0, 12.0).center().a11y_hidden().child(triangle);
-    let disclosure = if carried.is_some() {
+    let disclosure = if hidden_sec {
         disclosure.opacity(0.0)
     } else if collapsed {
         disclosure
@@ -91,7 +142,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize]) -> El 
     let label = text(section.name.clone())
         .key("name")
         .font(LABEL)
-        .color(if target || carried.is_some() { p.text } else { p.faint })
+        .color(if target { p.text } else { p.faint })
         .group_color(p.text)
         .grow(1.0)
         .shrink()

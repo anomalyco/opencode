@@ -4,7 +4,6 @@
 //! slot pinned 4 pt from the pill's end so inactive titles lose zero width.
 
 use super::*;
-use crate::tabs::sections::drag::Carried;
 use crate::tabs::sections::{self as sec, LIVE};
 use opencode_i18n::t;
 use rune::{Drag, PointerPress};
@@ -35,19 +34,37 @@ pub(crate) fn status_mark(p: &Pal, status: TabItemStatus) -> El {
     }
 }
 
-/// `place`: whether it flies above the others (its section was just made) and joins picked neighbours.
-pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_order: &[String], show_hints: bool, place: super::look::Place) -> El {
+struct PillBuilt {
+    pill: El,
+    title_text: String,
+    active: bool,
+    marked: bool,
+    is_editing: bool,
+    muted: bool,
+    raw_mark: Option<TabItemStatus>,
+    selection_ring: Color,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_pill(
+    s: &App,
+    p: &Pal,
+    t: &crate::tabs::Tab,
+    nav_order: &[String],
+    show_hints: bool,
+    lifted: bool,
+    drag_count: Option<usize>,
+    preview_only: bool,
+    place: super::look::Place,
+) -> PillBuilt {
     let st = sec::state(s);
     let uid = t.uid();
     let draft = t.is_draft();
     let face = crate::view::tab_strip::face(s, t);
     let target = crate::view::tab_strip::target(s, t);
-    let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
+    let marked = !preview_only && s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
     let active = !s.settings_open() && s.current_tab().as_deref() == Some(uid.as_str());
     let picked = st.selection.contains(&uid);
-    let carried = st.drag.carried(&uid);
-    let lifted = matches!(carried, Some(Carried::Lead(_)));
-    let drag_count = st.drag.carried_count(&uid);
     let raw_mark = crate::view::tab_strip::status(s, t);
     let muted = !draft && s.project_navigation() && crate::session_menu::preferences::muted(&t.server, &t.id) && raw_mark != Some(TabItemStatus::Busy);
     let mark = if muted { None } else { raw_mark };
@@ -58,7 +75,7 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
         (false, _) => crate::icons::tab_badge(s, p, face.project, &project_or_dir(face.project, face.dir), shortcut, show_hints),
     };
     let status = mark.filter(|m| !active || matches!(m, TabItemStatus::Busy | TabItemStatus::Attention)).map(|m| status_mark(p, m));
-    let editing = crate::session_menu_view::field(s, p, &target, UI_MED);
+    let editing = if preview_only { None } else { crate::session_menu_view::field(s, p, &target, UI_MED) };
     let is_editing = editing.is_some();
     let font = TextStyle { weight: UI_MED.weight, tracking: 0.0, ..UI };
     let ink = if active { p.text } else if picked { p.muted } else { p.faint };
@@ -77,6 +94,10 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
                 .clip_fade_linear(0.0, 0.0, TITLE_FADE, 0.0)
                 .child(label.truncate_fade_width(0.0).mr(-END_CLEAR))
         }
+        None if preview_only => {
+            let label = text(face.title.clone()).font(font).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
+            row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(label.truncate_fade_width(TITLE_FADE / font.size))
+        }
         None => {
             let make = || text(face.title.clone()).font(font).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
             let rest = row().key("rest").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center_y().child(make().truncate_fade_width(TITLE_FADE / font.size)).group_opacity(1.0, 0.0);
@@ -92,7 +113,7 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
     };
     let cut = |e: El| e.transition(rune::Transition::none()).motion_intent(rune::MotionIntent::CUT);
     let tail = (!is_editing).then(|| match drag_count {
-        Some(n) => cut(row()
+        Some(n) => Some(cut(row()
             .key("drag-count")
             .pin(None, Some(5.0), Some(SLOT_END), None)
             .h(18.0)
@@ -102,7 +123,14 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
             .radius(9.0)
             .fill(p.bg_accent)
             .a11y_hidden()
-            .child(text(n.to_string()).font(BADGE_FONT).color(Color::WHITE))),
+            .child(text(n.to_string()).font(BADGE_FONT).color(Color::WHITE)))),
+        None if preview_only => status.map(|m| {
+            cut(el()
+                .key("tail")
+                .pin(None, Some((super::ROW_H - SLOT) * 0.5), Some(SLOT_END), None)
+                .size(SLOT, SLOT)
+                .child(in_slot(m)))
+        }),
         None => {
             let close_uid = uid.clone();
             let close = row()
@@ -119,21 +147,13 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
                 .press(p.pressed)
                 .on_press_tx(move |s: &mut App, tx: &mut Tx| s.close_tab(&close_uid, tx))
                 .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
-            cut(el().key("tail")
+            Some(cut(el().key("tail")
                 .pin(None, Some((super::ROW_H - SLOT) * 0.5), Some(SLOT_END), None)
                 .size(SLOT, SLOT)
                 .children(status.map(|m| in_slot(m).group_opacity(1.0, 0.0)))
-                .child(session_view::style::hover_reveal(close).instant_changes()))
+                .child(session_view::style::hover_reveal(close).instant_changes())))
         }
-    });
-
-    let (press_uid, middle_uid, hover_uid, drag_uid, menu_uid) = (uid.clone(), uid.clone(), uid.clone(), uid.clone(), uid.clone());
-    let anchor = format!("sec-tab-{uid}");
-    let hover_anchor = anchor.clone();
-    let layout_key = format!("row:{uid}");
-    let rename = target.clone();
-    let landing = !st.drag.is_gesture() && st.drag.landing(&uid);
-    let raised = place.over || lifted || landing;
+    }).flatten();
     let fill = if active || lifted {
         p.pressed
     } else if marked {
@@ -144,43 +164,100 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
         Color::TRANSPARENT
     };
     let selection_ring = if p.forced { p.text } else { p.q.border_strong };
-    let mut r = row()
-        .key(anchor)
-        .role("tab")
-        .label(face.title.clone())
-        .focus_selected(active)
+    let mut pill = row()
         .w_full()
         .h(super::ROW_H)
         .px(8.0)
         .gap(8.0)
         .center_y()
         .radius(6.0)
-        .focus_inset(p)
         .fill(p.bg_deep)
-        .hover(if active || lifted || marked || is_editing { Color::TRANSPARENT } else { p.hover })
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
-        .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
-            tx.live_only();
-            s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
-        })
         .child(super::look::wash(s, p, fill, picked && !lifted, place))
         .children(super::look::tick(s, p, picked && !active))
         .child(el().size(16.0, 16.0).center().a11y_hidden().child(avatar))
         .child(title)
         .children(tail);
-    r = if lifted {
-        r.motion(super::GLIDE).elevate(p.floating)
+    pill = if lifted {
+        pill.motion(super::GLIDE).elevate(p.floating)
     } else {
-        r.motion(Spring::NONE).box_shadow(Pal::ring_in(super::look::pill_ring(s, p, picked)))
+        let motion = if preview_only { super::GLIDE } else { Spring::NONE };
+        pill.motion(motion).box_shadow(Pal::ring_in(super::look::pill_ring(s, p, picked)))
     };
-    if !is_editing {
+    PillBuilt {
+        pill,
+        title_text: face.title,
+        active,
+        marked,
+        is_editing,
+        muted,
+        raw_mark,
+        selection_ring,
+    }
+}
+
+/// Visual-only tab pill for the floating shell drag overlay (single tab, multi-tab stack, or
+/// member row inside a dragged section block).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn preview_tab(
+    s: &App,
+    p: &Pal,
+    t: &crate::tabs::Tab,
+    nav_order: &[String],
+    show_hints: bool,
+    lifted: bool,
+    drag_count: Option<usize>,
+    place: super::look::Place,
+) -> El {
+    let built = build_pill(s, p, t, nav_order, show_hints, lifted, drag_count, true, place);
+    let stacked = drag_count.map(|_| {
+        el().key("stack")
+            .pin(Some(3.0), Some(3.0), Some(3.0), None)
+            .h(super::ROW_H)
+            .radius(6.0)
+            .fill(p.bg_deep)
+            .box_shadow(Pal::ring_in(built.selection_ring))
+            .a11y_hidden()
+    });
+    let mut wrap = el().w_full().h(super::ROW_H).children(stacked).child(built.pill.key("pill"));
+    if built.muted {
+        wrap = super::super::pins::marked_slot(wrap, super::super::pins::muted_mark(p), built.raw_mark);
+    }
+    wrap
+}
+
+/// `place`: whether it flies above the others (its section was just made), hides behind the
+/// overlay drag/settle preview, and joins picked neighbours.
+pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_order: &[String], show_hints: bool, place: super::look::Place) -> El {
+    let st = sec::state(s);
+    let uid = t.uid();
+    let hidden_by_preview = place.hidden;
+    let built = build_pill(s, p, t, nav_order, show_hints, false, None, false, place);
+    let (press_uid, middle_uid, hover_uid, drag_uid, menu_uid) = (uid.clone(), uid.clone(), uid.clone(), uid.clone(), uid.clone());
+    let anchor = format!("sec-tab-{uid}");
+    let hover_anchor = anchor.clone();
+    let layout_key = format!("row:{uid}");
+    let target = crate::view::tab_strip::target(s, t);
+    let mut r = built
+        .pill
+        .key(anchor)
+        .role("tab")
+        .label(built.title_text)
+        .focus_selected(built.active)
+        .focus_inset(p)
+        .hover(if built.active || hidden_by_preview || built.marked || built.is_editing { Color::TRANSPARENT } else { p.hover })
+        .hover_group_focus()
+        .hover_motion(INSTANT, INSTANT)
+        .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
+            tx.live_only();
+            s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
+        });
+    if !built.is_editing {
         r = r
             .on_press_tx(move |s: &mut App, tx: &mut Tx| sec::press(s, &press_uid, tx))
             .closable_tab(move |s: &mut App, tx: &mut Tx| s.close_tab(&middle_uid, tx))
             .on_double_press_tx(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
-                s.begin_rename(&rename);
+                s.begin_rename(&target);
             })
             .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
                 if inside {
@@ -191,16 +268,6 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
             .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::tab_drag(s, &drag_uid, index, d, tx))
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
-
-    let stacked = drag_count.map(|_| {
-        el().key("stack")
-            .pin(Some(3.0), Some(super::REACH + 3.0), Some(3.0), None)
-            .h(super::ROW_H)
-            .radius(6.0)
-            .fill(p.bg_deep)
-            .box_shadow(Pal::ring_in(selection_ring))
-            .a11y_hidden()
-    });
     let mut slot = el()
         .key(format!("sec-slot-{uid}"))
         .w_full()
@@ -208,17 +275,14 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
         .py(super::REACH)
         .motion(super::GLIDE)
         .matched(format!("{}-{uid}", crate::view::tab_strip::MATCHED))
-        .children(stacked)
         .child(r);
-    if muted {
-        slot = super::super::pins::marked_slot(slot, super::super::pins::muted_mark(p), raw_mark);
+    if built.muted {
+        slot = super::super::pins::marked_slot(slot, super::super::pins::muted_mark(p), built.raw_mark);
     }
-    slot = if raised { slot.raise() } else { slot };
-    match carried {
-        Some(Carried::Lead(dy)) => slot.opacity(1.0).opacity_motion(rune::Spring::NONE).offset(0.0, dy).offset_motion(rune::Anim::INSTANT).motion_intent(rune::MotionIntent::CUT),
-        Some(Carried::Tucked(dy)) => slot.opacity(0.0).opacity_motion(rune::Spring::NONE).offset(0.0, dy).offset_motion(rune::Anim::INSTANT).motion_intent(rune::MotionIntent::CUT),
-        None => {
-            slot.opacity(1.0).opacity_motion(rune::Spring::NONE).offset(0.0, st.drag.tab_shift(&uid)).motion_intent(rune::MotionIntent::CUT)
-        }
+    slot = if place.over { slot.raise() } else { slot };
+    if hidden_by_preview {
+        slot.opacity(0.0).opacity_motion(rune::Spring::NONE).offset(0.0, 0.0).offset_motion(rune::Anim::INSTANT).motion_intent(rune::MotionIntent::CUT)
+    } else {
+        slot.opacity(1.0).opacity_motion(rune::Spring::NONE).offset(0.0, st.drag.tab_shift(&uid)).motion_intent(rune::MotionIntent::CUT)
     }
 }

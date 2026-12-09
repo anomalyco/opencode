@@ -40,9 +40,13 @@ pub struct SectionsState {
 pub static SECTIONS: Slot<SectionsState> = Slot::new();
 
 /// What the rows and scroll viewport report without redrawing: laid-out rects and scroll viewport
-/// rect + offset for drag auto-scroll.
+/// rect + offset for drag auto-scroll and floating overlay placement.
 pub struct Live {
     pub rects: RefCell<HashMap<String, [f32; 4]>>,
+    /// `scroll_pos.offset[1]` when `"content"` (`sidebar-sections-items`) last reported `on_layout_tx`.
+    pub content_scroll_y: Cell<f32>,
+    /// Last `tx.clock()` timestamp when `auto_scroll` stepped, keeping velocity uniform at 60/120 Hz.
+    pub last_auto_scroll_at: Cell<Option<f64>>,
     pub scroll_rect: RuneLive<[f32; 4]>,
     pub scroll_pos: Rc<Cell<ScrollPos>>,
 }
@@ -51,6 +55,8 @@ impl Default for Live {
     fn default() -> Self {
         Self {
             rects: RefCell::new(HashMap::new()),
+            content_scroll_y: Cell::new(0.0),
+            last_auto_scroll_at: Cell::new(None),
             scroll_rect: RuneLive::new([0.0; 4]),
             scroll_pos: Rc::new(Cell::new(ScrollPos::default())),
         }
@@ -65,6 +71,8 @@ pub const OVERLAY_ID: &str = "sidebar.sections";
 pub const FIELD: &str = "sidebar-section-name";
 /// The scroll viewport's key.
 pub const SCROLL_KEY: &str = "sidebar-sections-scroll";
+/// The items column's key inside `SCROLL_KEY`.
+pub const ITEMS_KEY: &str = "sidebar-sections-items";
 
 pub struct SidebarSectionsFeature;
 
@@ -77,16 +85,30 @@ impl Feature<App> for SidebarSectionsFeature {
         builder.register_slot(&SECTIONS);
         builder.register_slot(&LIVE);
         builder.schedule(crate::tick::stage::REACT_SHELL, "sidebar-sections.poll", poll);
-        // ⌘G gathers the selection before Find reads it as Find next (Find closed); no layer
-        // draws here, so it takes the last band (`with_key_in`).
-        builder.register_overlay(OverlayRegistration::<App>::new(OVERLAY_ID).with_key_in(crate::overlays::key_band::LOW, key));
+        // ⌘G gathers the selection before Find reads it as Find next (Find closed); the floating
+        // drag preview draws in `SURFACE_POPOVER` (default key band `LOW`) above the sidebar's
+        // scroll clip and edge fades.
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(OVERLAY_ID)
+                .with_render(
+                    crate::overlays::layer::SURFACE_POPOVER,
+                    crate::view::sidebar::sections::preview::overlay,
+                )
+                .with_key(key),
+        );
         builder.register_escape_layer(EscapeLayer::<App>::new(
             "escape.sidebar_sections_drag",
             crate::overlays::escape_band::CHROME,
             |s| state(s).drag.is_gesture(),
             |s, _, tx| {
-                if drag::step(&mut state_mut(s).drag, drag::Event::Cancel) == drag::Effect::Redraw {
+                let now = tx.clock();
+                let reduced_motion = *s.appearance_state.reduced_motion;
+                s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
+                if drag::step(&mut state_mut(s).drag, drag::Event::Cancel { now, reduced_motion }) == drag::Effect::Redraw {
                     tx.animated();
+                }
+                if let Some(until) = state(s).drag.land_due() {
+                    tx.wake_at(until);
                 }
             },
         ));
@@ -117,6 +139,18 @@ pub fn state(s: &App) -> &SectionsState {
 
 pub(crate) fn state_mut(s: &mut App) -> &mut SectionsState {
     s.kernel.slots.get_mut(&SECTIONS)
+}
+
+/// Window-space `[x, y, w, h]` of `sidebar-sections-items`, accounting for any instant
+/// `auto_scroll` step applied since `"content"` last reported `on_layout_tx`.
+pub fn items_window_box(s: &App) -> Option<[f32; 4]> {
+    let live = s.kernel.slots.untracked(&LIVE);
+    let mut r = *live.rects.borrow().get("content")?;
+    if r[2] <= 0.0 {
+        return None;
+    }
+    r[1] += live.content_scroll_y.get() - live.scroll_pos.get().offset[1];
+    Some(r)
 }
 
 /// Whether the sidebar lists its tabs in sections now: the setting is on and side tabs show the
@@ -211,6 +245,7 @@ pub(crate) fn update(s: &mut App, f: impl FnOnce(&mut Doc)) {
 /// Clears any non-idle drag or tear-out state when the window loses focus.
 pub fn window_left(s: &mut App, tx: &mut Tx) {
     crate::tabs::groups::cancel_tab_tear(s);
+    s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
     if !s.kernel.slots.untracked(&SECTIONS).drag.is_idle() {
         let was_gesture = s.kernel.slots.untracked(&SECTIONS).drag.is_gesture();
         state_mut(s).drag = drag::DragState::Idle;

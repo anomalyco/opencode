@@ -9,7 +9,7 @@ use opencode_kit::servers::ServerKey;
 use rune::{Drag, Phase, PointerButton, Tx};
 
 use super::model::{self, Doc, Drop, Item, Section};
-use super::{FIELD, LIVE, SCROLL_KEY, arrange_tabs, drag, listed_uids, naming, select, shown, state, state_mut, update, visible_uids};
+use super::{FIELD, LIVE, SCROLL_KEY, arrange_tabs, drag, items_window_box, listed_uids, naming, select, shown, state, state_mut, update, visible_uids};
 use crate::App;
 use crate::tabs::Tab;
 
@@ -137,26 +137,40 @@ pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
         return;
     }
     let now = tx.clock();
+    let reduced_motion = *s.appearance_state.reduced_motion;
+    let was_active = state(s).drag.is_active();
     let event = match d.phase {
         Phase::Down if in_end_slot(d) => drag::Event::Ignore,
-        Phase::Down => drag::Event::DownSection {
-            id: id.to_owned(),
-            uids: state(s).doc.get(id).map(|sec| sec.members.clone()).unwrap_or_default(),
-            items: shown_items(s),
-            end: crate::view::sidebar::sections::look::section_end(s),
-            start_scroll: scroll_offset(s),
-            touch: session_view::style::touch_controls(),
-        },
+        Phase::Down => {
+            reset_auto_scroll(s);
+            drag::Event::DownSection {
+                id: id.to_owned(),
+                items: shown_items(s),
+                end: crate::view::sidebar::sections::look::section_end(s),
+                start_scroll: scroll_offset(s),
+                touch: session_view::style::touch_controls(),
+            }
+        }
         Phase::Move => {
             if matches!(state(s).drag, drag::DragState::DraggingSection { .. }) {
                 auto_scroll(s, d, tx);
             }
-            drag::Event::MoveSection { dy: d.dy, scroll_y: scroll_offset(s) }
+            drag::Event::MoveSection {
+                dy: d.dy,
+                scroll_y: scroll_offset(s),
+                viewport: viewport_bounds(s),
+                reduced_motion,
+            }
         }
-        Phase::Up if d.cancelled() => drag::Event::Cancel,
-        Phase::Up => drag::Event::Up { on_self: on_element(s, d), now },
+        Phase::Up if d.cancelled() => {
+            reset_auto_scroll(s);
+            drag::Event::Cancel { now, reduced_motion }
+        }
+        Phase::Up => {
+            reset_auto_scroll(s);
+            drag::Event::Up { on_self: on_element(s, d), now, reduced_motion }
+        }
     };
-    let was_active = state(s).drag.is_active();
     match drag::step(&mut state_mut(s).drag, event) {
         drag::Effect::None | drag::Effect::Click | drag::Effect::Commit { .. } => {}
         drag::Effect::Redraw => {
@@ -193,35 +207,59 @@ fn scroll_offset(s: &App) -> f32 {
     s.kernel.slots.untracked(&LIVE).scroll_pos.get().offset[1]
 }
 
-/// Scrolls `sidebar-sections-scroll` smoothly when a dragged tab or section approaches the top or
-/// bottom edge of the viewport, scheduling 60 Hz drag repeats while held there.
+pub(crate) fn viewport_bounds_from_items_y(s: &App, items_y: f32) -> Option<[f32; 2]> {
+    let [_, sy, _, sh] = s.kernel.slots.untracked(&LIVE).scroll_rect.get();
+    (sh > 0.0).then_some([sy - items_y, sy + sh - items_y])
+}
+
+pub(crate) fn viewport_bounds(s: &App) -> Option<[f32; 2]> {
+    let [_, items_y, _, _] = items_window_box(s)?;
+    viewport_bounds_from_items_y(s, items_y)
+}
+
+fn reset_auto_scroll(s: &App) {
+    s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
+}
+
+/// Scrolls `sidebar-sections-scroll` smoothly when a dragged tab or section approaches or passes
+/// the top or bottom edge of the viewport, scheduling 120 Hz drag repeats while held there.
 fn auto_scroll(s: &App, d: &Drag, tx: &mut Tx) {
-    const ACCEL: f32 = 9.0;
-    const TOLERANCE: f32 = 24.0;
-    const FRAME: Duration = Duration::from_micros(16_667);
+    const VELOCITY: f32 = 540.0;
+    const TOLERANCE: f32 = 48.0;
+    const FRAME: Duration = Duration::from_micros(8_333);
 
     let live = s.kernel.slots.untracked(&LIVE);
     let (at, [x, y, w, h]) = (live.scroll_pos.get(), live.scroll_rect.get());
     if h <= 0.0 || at.max[1] <= 0.0 {
+        live.last_auto_scroll_at.set(None);
         return;
     }
     let p = d.window_point();
     if !(x - TOLERANCE..=x + w + TOLERANCE).contains(&p[0]) {
+        live.last_auto_scroll_at.set(None);
         return;
     }
     let band = (h * 0.12).clamp(24.0, 44.0);
     let pos = p[1] - y;
-    let speed = if pos <= band && at.offset[1] > 0.0 {
-        -ACCEL * ((band - pos) / band).clamp(0.0, 1.5)
+    let rate = if pos <= band && at.offset[1] > 0.0 {
+        -VELOCITY * ((band - pos) / band).clamp(0.0, 1.5)
     } else if pos >= h - band && at.offset[1] < at.max[1] {
-        ACCEL * ((pos - (h - band)) / band).clamp(0.0, 1.5)
+        VELOCITY * ((pos - (h - band)) / band).clamp(0.0, 1.5)
     } else {
         0.0
     };
-    if speed == 0.0 {
+    if rate == 0.0 {
+        live.last_auto_scroll_at.set(None);
         return;
     }
-    let to = (at.offset[1] + speed).clamp(0.0, at.max[1]);
+    let now = tx.clock();
+    let dt = match live.last_auto_scroll_at.get() {
+        Some(prev) if now <= prev => return,
+        Some(prev) => (now - prev).clamp(1.0 / 240.0, 0.05) as f32,
+        None => 1.0 / 120.0,
+    };
+    live.last_auto_scroll_at.set(Some(now));
+    let to = (at.offset[1] + rate * dt).clamp(0.0, at.max[1]);
     if (to - at.offset[1]).abs() > 0.01 {
         let mut moved = at;
         moved.offset[1] = to;
@@ -335,14 +373,14 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
     }
     let index = s.tab_at(uid).unwrap_or(index);
     let now = tx.clock();
+    let reduced_motion = *s.appearance_state.reduced_motion;
     if d.phase == Phase::Down {
+        reset_auto_scroll(s);
         let mods = tx.mods();
         if mods.cmd || mods.shift {
-            // A ⌘- or ⇧-click picks on release; ignore drag moves and tear-out until up.
             drag::step(&mut state_mut(s).drag, drag::Event::Ignore);
             return;
         }
-        // A fresh plain press must never stay trapped in a stale `Ignoring` or tear-out state.
         crate::tabs::groups::cancel_tab_tear(s);
         if matches!(state(s).drag, drag::DragState::Ignoring) {
             state_mut(s).drag = drag::DragState::Idle;
@@ -360,32 +398,37 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
     } else if matches!(state(s).drag, drag::DragState::Ignoring) {
         drag::step(
             &mut state_mut(s).drag,
-            if d.phase == Phase::Up { drag::Event::Up { on_self: false, now } } else { drag::Event::Move { dy: 0.0, scroll_y: 0.0 } },
+            if d.phase == Phase::Up {
+                drag::Event::Up { on_self: false, now, reduced_motion }
+            } else {
+                drag::Event::Move { dy: 0.0, scroll_y: 0.0, viewport: None, reduced_motion }
+            },
         );
         return;
     }
-    // Single-tab horizontal tear-out to a new window: park in-sidebar preview while torn out, and
-    // resume seamlessly if dragged back over the sidebar before release.
     if !state(s).drag.multi_dragging() && crate::tabs::groups::handle_tab_tear(s, uid, index, d, tx) {
         if d.phase == Phase::Up {
+            reset_auto_scroll(s);
             state_mut(s).drag = if !d.cancelled() && on_element(s, d) {
-                drag::DragState::Dropped { source: uid.to_owned(), uids: Vec::new(), until: now }
+                drag::DragState::Dropped { source: uid.to_owned(), settling: None, until: now }
             } else {
                 drag::DragState::Idle
             };
+            if let Some(until) = state(s).drag.land_due() {
+                tx.wake_at(until);
+            }
         } else if crate::tabs::groups::torn_out(s) && drag::step(&mut state_mut(s).drag, drag::Event::Park) == drag::Effect::Redraw {
+            reset_auto_scroll(s);
             tx.animated();
         }
         return;
     }
-    // If horizontal pointer jitter (> 4 pt) suppressed Rune's `on_press` while the press stayed
-    // `Pending` (never crossed vertical drag slop or horizontal tear-out), releasing over the tab
-    // still opens it (important for selected tabs and touch taps whose selection defers to release).
     let pending_horizontal_tap = d.phase == Phase::Up
         && !d.cancelled()
         && matches!(&state(s).drag, drag::DragState::Pending { lead, .. } if lead == uid)
         && on_element(s, d)
         && d.dx.abs() > 4.0;
+    let was_active = state(s).drag.is_active();
     let event = match d.phase {
         Phase::Down => {
             let sel = state(s).selection.uids().to_vec();
@@ -408,12 +451,22 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
             if matches!(state(s).drag, drag::DragState::Dragging { .. }) {
                 auto_scroll(s, d, tx);
             }
-            drag::Event::Move { dy: d.dy, scroll_y: scroll_offset(s) }
+            drag::Event::Move {
+                dy: d.dy,
+                scroll_y: scroll_offset(s),
+                viewport: viewport_bounds(s),
+                reduced_motion,
+            }
         }
-        Phase::Up if d.cancelled() => drag::Event::Cancel,
-        Phase::Up => drag::Event::Up { on_self: on_element(s, d), now },
+        Phase::Up if d.cancelled() => {
+            reset_auto_scroll(s);
+            drag::Event::Cancel { now, reduced_motion }
+        }
+        Phase::Up => {
+            reset_auto_scroll(s);
+            drag::Event::Up { on_self: on_element(s, d), now, reduced_motion }
+        }
     };
-    let was_active = state(s).drag.is_active();
     match drag::step(&mut state_mut(s).drag, event) {
         drag::Effect::None | drag::Effect::Click | drag::Effect::Reorder { .. } => {}
         drag::Effect::Redraw => {
@@ -431,7 +484,7 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
         tx.instant();
         clear_selection(s);
         open_tab(s, uid, tx);
-        state_mut(s).drag = drag::DragState::Dropped { source: uid.to_owned(), uids: Vec::new(), until: now };
+        state_mut(s).drag = drag::DragState::Dropped { source: uid.to_owned(), settling: None, until: now };
     }
     if let Some(until) = state(s).drag.land_due() {
         tx.wake_at(until);
