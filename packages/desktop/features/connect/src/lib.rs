@@ -447,7 +447,7 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
     tx.instant();
     host.before_dialog_open();
     let server = host.server_key();
-    let dir = (!from_settings).then(|| host.active_directory()).filter(|d| !d.is_empty());
+    let dir = if from_settings { None } else { host.agent_directory().filter(|d| !d.is_empty()) };
     let scope = (!from_settings).then(|| host.picker_scope());
     let auth_host = host.auth_host();
     apply_modal(
@@ -509,10 +509,17 @@ pub fn preview_step(host: &mut dyn ConnectHost, provider: &str, step: Step) {
     }
 }
 
+/// Target location of the currently open Connect dialog on the active server: `None` when
+/// closed (or targeting another server), `Some(None)` for the server's default location (`""`),
+/// or `Some(Some(dir))` for a specific folder.
+pub(crate) fn connect_target_dir(host: &dyn ConnectHost) -> Option<Option<&str>> {
+    let server = host.server_key();
+    host.connect().dialog().filter(|o| o.server == server).map(|o| o.dir.as_deref())
+}
+
 /// The folder the currently open Connect dialog targets on the active server, if any.
 pub fn connect_dir(host: &dyn ConnectHost) -> Option<&str> {
-    let server = host.server_key();
-    host.connect().dialog().filter(|o| o.server == server).and_then(|o| o.dir.as_deref())
+    connect_target_dir(host).flatten()
 }
 
 /// The integration's accounts as the server lists them, the active one first.

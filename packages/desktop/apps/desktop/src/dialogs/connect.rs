@@ -49,6 +49,9 @@ impl ConnectHost for App {
     }
 
     fn agent_directory(&self) -> Option<String> {
+        if self.settings_open() {
+            return None;
+        }
         let active = crate::servers::runtime::active(self);
         match &*self.route {
             crate::Route::Session { id, server } if server == active => self

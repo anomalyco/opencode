@@ -469,6 +469,10 @@ impl PickerRead {
     }
 }
 
+fn projection_dir(host: &dyn ConnectHost) -> String {
+    crate::connect_target_dir(host).map_or_else(|| host.agent_directory().unwrap_or_default(), |d| d.unwrap_or_default().to_owned())
+}
+
 /// Projects the active directory's resolved list for `list` (falling back to server default `""`)
 /// onto the host's picker state when its `content_id` differs from what was last projected.
 /// Callers must follow any `true` return with `host.finish_picker_batch()`.
@@ -476,7 +480,7 @@ fn project_list(host: &mut dyn ConnectHost, list: PickerList, fresh: Option<(u64
     if list == PickerList::Integrations {
         return false;
     }
-    let dir = host.agent_directory().unwrap_or_default();
+    let dir = projection_dir(host);
     let stored = {
         let cat = host.picker_reads().catalog(list);
         let Some(stored) = cat.effective_list(&dir) else {
@@ -622,7 +626,7 @@ pub fn ensure_active(host: &mut dyn ConnectHost, lists: &[PickerList], force_ret
     if !host.server_connected() {
         return false;
     }
-    let dir = host.agent_directory().unwrap_or_default();
+    let dir = projection_dir(host);
     let mut changed = false;
     for &list in lists {
         let (need_ensure, need_project) = {
@@ -673,6 +677,15 @@ pub(crate) fn drop_evicted(host: &mut dyn ConnectHost, list: PickerList, keys: &
             cat.remove_slot(key);
             cat.last_sent.remove(key);
         }
+    }
+}
+
+/// Drops cached non-default slots after a server-default credential mutation sync.
+pub(crate) fn invalidate_non_default(host: &mut dyn ConnectHost) {
+    for list in [PickerList::Integrations, PickerList::Providers, PickerList::Models] {
+        let cat = host.picker_reads_mut().catalog_mut(list);
+        cat.retain_slots(str::is_empty);
+        cat.last_sent.retain(|k, _| k.is_empty());
     }
 }
 
