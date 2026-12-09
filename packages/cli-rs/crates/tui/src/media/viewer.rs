@@ -80,6 +80,8 @@ pub struct Viewer {
     root: View,
     items: RefCell<Vec<MediaItem>>,
     index: Cell<usize>,
+    /// Counts the loads of the stage: a load's result shows only while it is the last, as items may move under it.
+    load_gen: Cell<u64>,
     /// The session whose gallery it shows, which a scan adds to while `scanning`.
     session: RefCell<Option<SessionID>>,
     scanning: Cell<bool>,
@@ -227,6 +229,7 @@ impl Viewer {
             root,
             items: RefCell::new(items),
             index: Cell::new(index),
+            load_gen: Cell::new(0),
             session: RefCell::default(),
             scanning: Cell::new(false),
             start: Cell::new(playback),
@@ -633,6 +636,8 @@ impl Viewer {
 
     /// Shows the current item: the header, then its image, video or failure.
     fn load(self: &Rc<Self>, tui: &Rc<Tui>) {
+        let generation = self.load_gen.get() + 1;
+        self.load_gen.set(generation);
         let item = self.current().clone();
         self.name.set_text(media_name(&item));
         self.paint_name();
@@ -667,11 +672,11 @@ impl Viewer {
             local_server: tui.startup.args.local,
             client: tui.data.client().clone(),
         };
-        let (weak, index) = (self.this.clone(), self.index.get());
+        let weak = self.this.clone();
         if item.kind == MediaKind::Image {
             // Whole, for zoom, and decoded off the UI thread.
             tui.app.spawn(files::picture(item, sources, None), move |_, result| {
-                let Some(viewer) = weak.upgrade().filter(|viewer| viewer.index.get() == index) else { return };
+                let Some(viewer) = weak.upgrade().filter(|viewer| viewer.load_gen.get() == generation) else { return };
                 let Some(tui) = viewer.tui.upgrade() else { return };
                 let image = ImageView::new(&tui.app)
                     .fit(ImageFit::Contain)
@@ -692,7 +697,7 @@ impl Viewer {
             return;
         }
         tui.app.spawn(files::video_file(item, sources), move |_, result| {
-            let Some(viewer) = weak.upgrade().filter(|viewer| viewer.index.get() == index) else { return };
+            let Some(viewer) = weak.upgrade().filter(|viewer| viewer.load_gen.get() == generation) else { return };
             match result {
                 Ok(path) => viewer.play(&path),
                 Err(_) => {
