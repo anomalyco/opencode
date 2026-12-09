@@ -1041,6 +1041,7 @@ describe("Open Responses-compatible route", () => {
         ),
       )
 
+      expect(response.finish).toEqual({ reason: "content-filter", raw: "refusal" })
       expect(response.message.content).toEqual([
         {
           type: "text",
