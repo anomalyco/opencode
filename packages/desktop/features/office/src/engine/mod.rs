@@ -14,6 +14,7 @@ mod trust;
 #[cfg(not(target_arch = "wasm32"))]
 mod unpack;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -55,8 +56,9 @@ enum State {
 
 struct Manager {
     state: Mutex<State>,
-    events_tx: Mutex<Option<Sender<EngineEvent>>>,
-    events_rx: Mutex<Option<Receiver<EngineEvent>>>,
+    generation: AtomicU64,
+    events_tx: Mutex<Option<Sender<(u64, EngineEvent)>>>,
+    events_rx: Mutex<Option<Receiver<(u64, EngineEvent)>>>,
 }
 
 static MANAGER: OnceLock<Manager> = OnceLock::new();
@@ -66,17 +68,22 @@ fn manager() -> &'static Manager {
         let (tx, rx) = mpsc::channel();
         Manager {
             state: Mutex::new(State::Idle),
+            generation: AtomicU64::new(0),
             events_tx: Mutex::new(Some(tx)),
             events_rx: Mutex::new(Some(rx)),
         }
     })
 }
 
-fn emit(ev: EngineEvent) {
-    if let Ok(guard) = manager().events_tx.lock()
+fn emit(generation: u64, ev: EngineEvent) {
+    let m = manager();
+    if m.generation.load(Ordering::Acquire) != generation {
+        return;
+    }
+    if let Ok(guard) = m.events_tx.lock()
         && let Some(tx) = guard.as_ref()
     {
-        tx.send(ev).ok();
+        tx.send((generation, ev)).ok();
     }
     crate::registry::redraw();
 }
@@ -125,18 +132,68 @@ pub fn retry() {
     start_transition(&mut guard);
 }
 
-fn start_transition(guard: &mut State) {
-    let next_gen = match guard {
-        State::Idle => 1,
+/// Recycles a running sidecar process (for example, once the optional CJK font pack finishes
+/// downloading) so subsequent opens run in a fresh engine process with clean font state.
+/// Returns `true` when a restart was initiated.
+pub(crate) fn restart() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut guard = manager().state.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(&*guard, State::Ready { .. }) {
+            return false;
+        }
+        let next_gen = next_generation(&guard);
+        let previous = std::mem::replace(
+            &mut *guard,
+            State::Working { status: EngineStatus::Starting, generation: next_gen },
+        );
+        let old_sidecar = match previous {
+            State::Ready { sidecar, .. } => Some(sidecar),
+            _ => None,
+        };
+        manager().generation.store(next_gen, Ordering::Release);
+        drop(guard);
+        let _ = crate::gpu_lane::on_engine_stopped();
+        match std::thread::Builder::new()
+            .name("office-engine-boot".into())
+            .spawn(move || boot_worker(next_gen, old_sidecar))
+        {
+            Ok(_) => {
+                emit(next_gen, EngineEvent::StatusChanged(EngineStatus::Starting));
+                true
+            }
+            Err(e) => {
+                let fault = Fault::Launch(format!("could not spawn boot thread: {e}"));
+                fail_boot(next_gen, fault);
+                false
+            }
+        }
+    }
+}
+
+fn next_generation(state: &State) -> u64 {
+    let base = match state {
+        State::Idle => 0,
         #[cfg(not(target_arch = "wasm32"))]
-        State::Working { generation, .. } | State::Ready { generation, .. } => *generation + 1,
-        State::Failed { generation, .. } => *generation + 1,
+        State::Working { generation, .. } | State::Ready { generation, .. } => *generation,
+        State::Failed { generation, .. } => *generation,
     };
+    let prev = manager().generation.load(Ordering::Acquire);
+    base.max(prev).saturating_add(1)
+}
+
+fn start_transition(guard: &mut State) {
+    let next_gen = next_generation(guard);
+    manager().generation.store(next_gen, Ordering::Release);
 
     #[cfg(target_arch = "wasm32")]
     {
         *guard = State::Failed { fault: Fault::NotPublished, generation: next_gen };
-        emit(EngineEvent::StatusChanged(EngineStatus::Failed(Fault::NotPublished)));
+        emit(next_gen, EngineEvent::StatusChanged(EngineStatus::Failed(Fault::NotPublished)));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -146,22 +203,32 @@ fn start_transition(guard: &mut State) {
         } else {
             EngineStatus::Downloading { downloaded_bytes: 0, total_bytes: None }
         };
-        match std::thread::Builder::new().name("office-engine-boot".into()).spawn(move || boot_worker(next_gen)) {
+        match std::thread::Builder::new()
+            .name("office-engine-boot".into())
+            .spawn(move || boot_worker(next_gen, None))
+        {
             Ok(_) => {
                 *guard = State::Working { status: initial.clone(), generation: next_gen };
-                emit(EngineEvent::StatusChanged(initial));
+                emit(next_gen, EngineEvent::StatusChanged(initial));
             }
             Err(e) => {
                 let fault = Fault::Launch(format!("could not spawn boot thread: {e}"));
                 *guard = State::Failed { fault: fault.clone(), generation: next_gen };
-                emit(EngineEvent::StatusChanged(EngineStatus::Failed(fault)));
+                emit(next_gen, EngineEvent::StatusChanged(EngineStatus::Failed(fault)));
             }
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn boot_worker(generation: u64) {
+fn boot_worker(generation: u64, previous: Option<process::Sidecar>) {
+    if let Some(old) = previous {
+        old.shutdown();
+    }
+    if manager().generation.load(Ordering::Acquire) != generation {
+        return;
+    }
+
     let installed = match installer::installed() {
         Some(found) => found,
         None => {
@@ -208,13 +275,16 @@ fn boot_worker(generation: u64) {
         return;
     }
     // Emit Hello BEFORE Ready so opt-in ConfigureGpuLane goes out ahead of queued Request::Open.
-    emit(EngineEvent::Hello { gpu_lane, child_pid });
-    emit(EngineEvent::StatusChanged(EngineStatus::Ready));
+    emit(generation, EngineEvent::Hello { gpu_lane, child_pid });
+    emit(generation, EngineEvent::StatusChanged(EngineStatus::Ready));
 
     for ev in sidecar_rx {
         match ev {
             process::SidecarEvent::Message(resp, payload) => {
-                emit(EngineEvent::Message(resp, payload));
+                if manager().generation.load(Ordering::Acquire) != generation {
+                    break;
+                }
+                emit(generation, EngineEvent::Message(resp, payload));
             }
             process::SidecarEvent::Exited { stderr } => {
                 let fault = Fault::Stopped { stderr };
@@ -222,7 +292,7 @@ fn boot_worker(generation: u64) {
                 if matches!(&*guard, State::Ready { generation: cur, .. } if *cur == generation) {
                     *guard = State::Failed { fault: fault.clone(), generation };
                     drop(guard);
-                    emit(EngineEvent::StatusChanged(EngineStatus::Failed(fault)));
+                    emit(generation, EngineEvent::StatusChanged(EngineStatus::Failed(fault)));
                 }
                 break;
             }
@@ -238,7 +308,7 @@ fn set_working(generation: u64, status: EngineStatus) {
     {
         *cur = status.clone();
         drop(guard);
-        emit(EngineEvent::StatusChanged(status));
+        emit(generation, EngineEvent::StatusChanged(status));
     }
 }
 
@@ -248,7 +318,7 @@ fn fail_boot(generation: u64, fault: Fault) {
     if matches!(&*guard, State::Working { generation: cur, .. } if *cur == generation) {
         *guard = State::Failed { fault: fault.clone(), generation };
         drop(guard);
-        emit(EngineEvent::StatusChanged(EngineStatus::Failed(fault)));
+        emit(generation, EngineEvent::StatusChanged(EngineStatus::Failed(fault)));
     }
 }
 
@@ -269,14 +339,18 @@ pub(crate) fn send(req: Request, payload: Option<Arc<Vec<u8>>>) -> bool {
     }
 }
 
-/// Drains all pending engine events (called from registry::poll).
+/// Drains all pending engine events for the active generation (called from registry::poll).
 pub(crate) fn drain_events() -> Vec<EngineEvent> {
     let mut out = Vec::new();
-    if let Ok(guard) = manager().events_rx.lock()
+    let m = manager();
+    let cur = m.generation.load(Ordering::Acquire);
+    if let Ok(guard) = m.events_rx.lock()
         && let Some(rx) = guard.as_ref()
     {
-        while let Ok(ev) = rx.try_recv() {
-            out.push(ev);
+        while let Ok((ev_gen, ev)) = rx.try_recv() {
+            if ev_gen == cur {
+                out.push(ev);
+            }
         }
     }
     out
@@ -288,6 +362,8 @@ pub fn quit() {
     let _ = crate::gpu_lane::on_engine_stopped();
     let previous = {
         let mut guard = manager().state.lock().unwrap_or_else(|e| e.into_inner());
+        let next_gen = next_generation(&guard);
+        manager().generation.store(next_gen, Ordering::Release);
         std::mem::replace(&mut *guard, State::Idle)
     };
     #[cfg(not(target_arch = "wasm32"))]

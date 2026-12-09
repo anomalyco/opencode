@@ -13,10 +13,12 @@ use super::sheet::select::{Cell, Selection};
 mod bitmaps;
 mod gpu;
 mod grid;
+mod reopen;
 
 pub use bitmaps::*;
 pub use gpu::*;
 pub use grid::*;
+pub use reopen::reopen_all;
 
 use super::sheet::state::{Ask, Grid, Read, UiEffect};
 
@@ -91,8 +93,20 @@ pub(super) struct Doc {
     pub(super) bytes: Arc<Vec<u8>>,
     pub(super) state: State,
     pub(super) version: u64,
+    /// Whether the sidecar reported CJK script requirements for this document.
+    pub(super) wants_cjk: bool,
+    /// Whether the current sidecar open request included the installed CJK font pack.
+    pub(super) opened_with_cjk: bool,
+    /// Whether this document must be re-sent to a freshly restarted sidecar once `Ready`.
+    pub(super) needs_engine_reopen: bool,
     zoom: f32,
     width: f32,
+}
+
+impl Doc {
+    fn new(kind: Kind, bytes: Arc<Vec<u8>>, state: State, opened_with_cjk: bool) -> Self {
+        Self { kind, bytes, state, version: 1, wants_cjk: false, opened_with_cjk, needs_engine_reopen: false, zoom: 1.0, width: 0.0 }
+    }
 }
 
 /// Summary of an opened Office document returned to the caller of open.
@@ -126,16 +140,16 @@ pub(super) enum State {
 }
 
 pub(super) struct Open {
-    pages: Vec<PageInfo>,
+    pub(super) pages: Vec<PageInfo>,
     pub(super) bitmaps: HashMap<usize, PageSlot>,
     pub(super) page_ticket: u64,
     /// Active page anchored strictly by the latest compositor paint frame; exempt from host-RAM
     /// bitmap eviction so the displayed page stays instant.
-    anchor_page: Option<usize>,
+    pub(super) anchor_page: Option<usize>,
     /// Inclusive `(first, last)` page range observed in the latest compositor paint frame.
-    painted_range: Option<(usize, usize)>,
+    pub(super) painted_range: Option<(usize, usize)>,
     /// Monotonic per-doc counter incremented whenever the compositor paints page marks.
-    paint_epoch: u64,
+    pub(super) paint_epoch: u64,
     /// Last instant a mark for this doc was painted (initialized at open for idle eviction).
     last_painted: rune::time::Instant,
     /// Last reported vertical scroll `(offset_y, viewport_h)` so view rebuilds do not reset to page 0.
@@ -221,47 +235,17 @@ pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>,
         let id = r.next_doc;
         match current_status {
             EngineStatus::Ready => {
-                send_open(id, kind, &bytes);
-                r.docs.insert(
-                    id,
-                    Doc {
-                        kind,
-                        bytes,
-                        state: State::Opening { waiters: vec![(Box::new(done), size)] },
-                        version: 1,
-                        zoom: 1.0,
-                        width: 0.0,
-                    },
-                );
+                let has_cjk = send_open(id, kind, &bytes);
+                r.docs.insert(id, Doc::new(kind, bytes, State::Opening { waiters: vec![(Box::new(done), size)] }, has_cjk));
             }
             EngineStatus::Starting if engine::is_installed() => {
                 // Already on disk: sidecar starts in milliseconds, so wait briefly for real metadata.
-                r.docs.insert(
-                    id,
-                    Doc {
-                        kind,
-                        bytes,
-                        state: State::WaitingForEngine { waiters: vec![(Box::new(done), size)] },
-                        version: 1,
-                        zoom: 1.0,
-                        width: 0.0,
-                    },
-                );
+                r.docs.insert(id, Doc::new(kind, bytes, State::WaitingForEngine { waiters: vec![(Box::new(done), size)] }, false));
             }
             _ => {
                 // First-time download or prior fault: resolve immediately with a live placeholder
                 // document so ui.officePages / ui.officeSheet displays download progress and Retry.
-                r.docs.insert(
-                    id,
-                    Doc {
-                        kind,
-                        bytes,
-                        state: State::WaitingForEngine { waiters: Vec::new() },
-                        version: 1,
-                        zoom: 1.0,
-                        width: 0.0,
-                    },
-                );
+                r.docs.insert(id, Doc::new(kind, bytes, State::WaitingForEngine { waiters: Vec::new() }, false));
                 done(OpenAnswer {
                     size,
                     document: Some(OpenedDocument { id, kind, pages: 0, sheets: Vec::new() }),
@@ -272,10 +256,12 @@ pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>,
     });
 }
 
-fn send_open(id: u64, kind: Kind, bytes: &Arc<Vec<u8>>) {
+fn send_open(id: u64, kind: Kind, bytes: &Arc<Vec<u8>>) -> bool {
     let cjk_dir = super::cjk::pack_dir().map(|p| p.to_string_lossy().into_owned());
+    let has_cjk = cjk_dir.is_some();
     let req = Request::Open { doc_id: id, kind, cjk_dir, now_serial: now_serial() };
     engine::send(req, Some(Arc::clone(bytes)));
+    has_cjk
 }
 
 /// Retries downloading or starting the office engine and re-queues all waiting documents.
@@ -332,12 +318,21 @@ fn on_engine_status(r: &mut Registry, status: EngineStatus) -> bool {
     match status {
         EngineStatus::Ready => {
             for (id, doc) in r.docs.iter_mut() {
-                if let State::WaitingForEngine { waiters } = &mut doc.state {
-                    let waiters = std::mem::take(waiters);
-                    send_open(*id, doc.kind, &doc.bytes);
-                    doc.state = State::Opening { waiters };
-                    doc.version += 1;
-                    changed = true;
+                match &mut doc.state {
+                    State::WaitingForEngine { waiters } => {
+                        let waiters = std::mem::take(waiters);
+                        doc.opened_with_cjk = send_open(*id, doc.kind, &doc.bytes);
+                        doc.needs_engine_reopen = false;
+                        doc.state = State::Opening { waiters };
+                        doc.version += 1;
+                        changed = true;
+                    }
+                    State::Opening { .. } | State::Open(_) if doc.needs_engine_reopen => {
+                        doc.opened_with_cjk = send_open(*id, doc.kind, &doc.bytes);
+                        doc.needs_engine_reopen = false;
+                        changed = true;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -354,12 +349,16 @@ fn on_engine_status(r: &mut Registry, status: EngineStatus) -> bool {
                                 error: None,
                             });
                         }
+                        doc.opened_with_cjk = false;
+                        doc.needs_engine_reopen = false;
                         doc.state = State::WaitingForEngine { waiters: Vec::new() };
                         doc.version += 1;
                         changed = true;
                     }
                     State::Open(_) => {
                         eprintln!("office: sidecar stopped while viewing doc {id}: {reason}");
+                        doc.opened_with_cjk = false;
+                        doc.needs_engine_reopen = false;
                         doc.state = State::WaitingForEngine { waiters: Vec::new() };
                         doc.version += 1;
                         changed = true;
@@ -396,6 +395,7 @@ fn on_message(r: &mut Registry, resp: Response, payload: Vec<u8>) -> bool {
         other => other,
     };
     let Some(doc_id) = gpu::response_doc_id(&resp) else { return false };
+    let is_opened = matches!(resp, Response::Opened { .. });
     let is_bitmap = matches!(resp, Response::Page { .. } | Response::PageGpu { .. } | Response::Frame { .. } | Response::FrameGpu { .. });
     let Some(doc) = r.docs.get_mut(&doc_id) else {
         gpu::discard_orphan_gpu(&resp);
@@ -405,15 +405,20 @@ fn on_message(r: &mut Registry, resp: Response, payload: Vec<u8>) -> bool {
     if changed {
         doc.version += 1;
     }
+    let needs_cjk_reload = is_opened && doc.wants_cjk && !doc.opened_with_cjk && super::cjk::pack_dir().is_some();
     if changed && is_bitmap {
         bitmaps::enforce_global_budget(r, Some(doc_id));
     }
-    changed
+    if needs_cjk_reload {
+        reopen::reopen_all_in(r);
+    }
+    changed || needs_cjk_reload
 }
 
 fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
     match (&mut doc.state, resp) {
         (State::Opening { waiters }, Response::Opened { opened, .. }) => {
+            doc.wants_cjk = opened.wants_cjk;
             if opened.wants_cjk {
                 super::cjk::want();
             }
@@ -452,47 +457,7 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             true
         }
         (State::Open(open), Response::Opened { opened, .. }) => {
-            open.pages = opened.pages;
-            open.sheets = opened.sheets;
-            open.bitmaps.clear();
-            open.anchor_page = None;
-            open.painted_range = None;
-            open.paint_epoch = 0;
-            // Reject any in-flight frame rendered before this reopen (e.g. before CJK fonts arrived).
-            open.sheet.shown_ticket = open.sheet.ticket;
-            if doc.kind == Kind::Spreadsheet && !open.sheets.is_empty() {
-                if open.sheet.index >= open.sheets.len() {
-                    open.sheet.index = 0;
-                    open.sheet.layout = None;
-                }
-                if open.sheet.layout.is_none() {
-                    engine::send(Request::Layout { doc_id: id, sheet: open.sheet.index }, None);
-                }
-                if let Some(viewport) = open.sheet.asked {
-                    open.sheet.ticket += 1;
-                    let ratio = if open.sheet.ratio > 0.0 { open.sheet.ratio } else { 1.0 };
-                    let pw = (viewport[2] * ratio).round().max(1.0) as u32;
-                    let ph = (viewport[3] * ratio).round().max(1.0) as u32;
-                    engine::send(
-                        Request::RenderFrame {
-                            doc_id: id,
-                            sheet: open.sheet.index,
-                            viewport,
-                            ratio,
-                            pixel_width: pw,
-                            pixel_height: ph,
-                            ticket: open.sheet.ticket,
-                        },
-                        None,
-                    );
-                } else {
-                    open.sheet.frame = None;
-                }
-            } else {
-                open.sheet.frame = None;
-                open.sheet.asked = None;
-            }
-            true
+            reopen::apply_reopened(id, doc.kind, &mut doc.wants_cjk, open, opened)
         }
         (State::Open(_), Response::Failed { error, .. }) => {
             eprintln!("office: document worker failed: {error}");
@@ -758,17 +723,6 @@ pub fn zoom(id: u64, f: impl FnOnce(f32) -> f32) -> bool {
         doc.version += u64::from(changed);
         changed
     })
-}
-
-pub fn reopen_all() {
-    REGISTRY.with_borrow_mut(|r| {
-        let cjk_dir = super::cjk::pack_dir().map(|p| p.to_string_lossy().into_owned());
-        for (id, doc) in &r.docs {
-            if matches!(doc.state, State::Open(_)) {
-                engine::send(Request::Reopen { doc_id: *id, cjk_dir: cjk_dir.clone(), now_serial: now_serial() }, None);
-            }
-        }
-    });
 }
 
 pub fn redraw() {
