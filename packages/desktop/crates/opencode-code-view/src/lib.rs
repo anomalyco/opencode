@@ -12,6 +12,7 @@ pub mod fold;
 mod highlight;
 pub mod notes;
 pub mod prepared;
+mod tabs;
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -32,6 +33,7 @@ pub use find_bar::{FindBar, find_bar, over};
 pub use fold::{ExpandMode, Fold, FoldEffect, FoldEvent, GapFacts, Reveal};
 pub use notes::{Handoff, LineNotes, LineRange, diff_range};
 pub use prepared::{BAND_LINES, Prepared, Prior, band_keys, drop_off_ui, ensure_band_keys, fresh_line_ids};
+pub use tabs::{expand_tabs, visual_columns};
 
 /// Desktop's code row: Pierre's line at session-ui's `--diffs-line-height: 24px`
 /// (`session-ui/src/pierre/index.ts:325`), in its 13 px mono (`--font-size-small`, `:324`).
@@ -495,18 +497,6 @@ impl SourceLines {
     }
 }
 
-pub fn visual_columns(line: &str) -> u32 {
-    let mut col = 0u32;
-    for ch in line.chars() {
-        if ch == '\t' {
-            col += TAB - (col % TAB);
-        } else {
-            col += 1;
-        }
-    }
-    col
-}
-
 /// The rows' laid-out heights by row key, as their layouts report them: what a drag down the
 /// line numbers walks, since a wrapped line or one with comments under it is taller than its
 /// estimate.
@@ -608,42 +598,4 @@ pub fn layer_spans(
         }
     }
     out
-}
-
-/// Expands `\t` to the next [`TAB`] stop and shifts `spans` accordingly.
-pub fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
-    if !line.contains('\t') {
-        return (line.to_owned(), spans);
-    }
-    let mut out = String::with_capacity(line.len() + 8);
-    let mut map = vec![0usize; line.len() + 1];
-    let mut col = 0usize;
-    let tab = TAB as usize;
-    for (byte_i, ch) in line.char_indices() {
-        map[byte_i] = out.len();
-        if ch == '\t' {
-            let n = tab - (col % tab);
-            for _ in 0..n {
-                out.push(' ');
-            }
-            col += n;
-        } else {
-            out.push(ch);
-            col += 1;
-        }
-    }
-    map[line.len()] = out.len();
-    let shifted = spans
-        .into_iter()
-        .filter_map(|mut sp| {
-            let s = *map.get(sp.start as usize)?;
-            let e = *map.get(sp.end as usize)?;
-            (s < e).then(|| {
-                sp.start = s as u32;
-                sp.end = e as u32;
-                sp
-            })
-        })
-        .collect();
-    (out, shifted)
 }
