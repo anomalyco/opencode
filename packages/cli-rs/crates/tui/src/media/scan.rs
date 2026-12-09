@@ -209,6 +209,13 @@ pub(crate) fn has_media(tui: &Tui, session: &SessionID) -> bool {
 /// Opens the viewer over the gallery of `session` at `item`, each file once, with what it has, and reads the pages it
 /// lacks behind it. Without media loaded, or without `item` among it, the viewer opens once a page shows it.
 pub fn open_gallery(tui: &Rc<Tui>, session: &SessionID, item: Option<&MediaItem>) {
+    // A tile of a message the gallery hides, such as a queued prompt, shows its own item at once: no page holds it.
+    if let Some(item) = item.filter(|item| {
+        let message = item.id.split(':').next().unwrap_or_default();
+        tui.data.read(|state| hidden(state, session).contains(message))
+    }) {
+        return viewer::open(tui, vec![item.clone()], 0, viewer::Playback::default());
+    }
     let gallery = gallery(tui, session);
     if gallery.is_empty() || !holds(&gallery, item) {
         return start(tui, session, Some(item.cloned()));
