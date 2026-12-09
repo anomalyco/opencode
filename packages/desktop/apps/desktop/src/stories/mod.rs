@@ -270,8 +270,8 @@ pub type SceneEntry = (&'static str, fn(&mut App));
 
 /// The app's scenes, then a scene per story under its path.
 pub fn scenes() -> &'static [SceneEntry] {
-    let all: Vec<_> = self::scenes::all().into_iter().chain(stories().iter().map(|st| (st.path, st.scene))).collect();
-    Box::leak(all.into_boxed_slice())
+    static SCENES: OnceLock<Box<[SceneEntry]>> = OnceLock::new();
+    SCENES.get_or_init(|| self::scenes::all().into_iter().chain(stories().iter().map(|st| (st.path, st.scene))).collect())
 }
 
 /// A story's world: the fixture, opened on its session, with what stays the same between the
