@@ -17,6 +17,7 @@ import { SettingsNotifications } from "./notifications/notifications"
 import { SettingsProviders } from "./providers/providers"
 import { SettingsModels } from "./models/models"
 import { SettingsRoles } from "./roles/roles"
+import { SettingsSecrets } from "./secrets/secrets"
 import { SettingsServerGeneral, SettingsServerList } from "./servers/servers"
 import { SettingsServerSwitcher } from "./servers/switcher"
 import { SettingsServerUnavailable } from "./servers/unavailable"
@@ -32,6 +33,7 @@ import { SettingsNavigation, SettingsPanel, type SettingsNavGroup } from "./navi
 import { SettingsProjectGeneral } from "./workspaces/project"
 import { ProjectSettingsExtensions } from "./workspaces/project-extensions"
 import { useSettings } from "./model"
+import { createEnvSecretsEnabled } from "@/secrets/enabled"
 import { useSettingsSurface } from "./surface"
 import { settingsViewRedirect } from "./route"
 import { pageIcons, pageLabels } from "./pages"
@@ -49,6 +51,7 @@ const serverTabs = [
   { value: "providers", icon: pageIcons.providers, label: "settings.providers.title" },
   { value: "models", icon: pageIcons.models, label: "settings.models.title" },
   { value: "roles", icon: pageIcons.roles, label: "settings.roles.title" },
+  { value: "secrets", icon: pageIcons.secrets, label: "settings.tab.secrets" },
   { value: "extensions", icon: pageIcons.extensions, label: "settings.tab.extensions" },
   { value: "projects", icon: pageIcons.projects, label: "settings.tab.projects" },
   { value: "workspaces", icon: pageIcons.workspaces, label: "settings.tab.workspaces" },
@@ -59,6 +62,7 @@ const serverPages = {
   providers: { title: "settings.providers.title", description: "settings.providers.description" },
   models: { title: "settings.models.title", description: "settings.models.description" },
   roles: { title: "settings.roles.title", description: "settings.roles.description" },
+  secrets: { title: "settings.secrets.title", description: "settings.secrets.description" },
   extensions: { title: "settings.tab.extensions", description: "settings.extensions.description" },
   projects: { title: "settings.projects.title", description: "settings.projects.description" },
   workspaces: { title: "settings.tab.workspaces", description: "settings.workspaces.description" },
@@ -193,6 +197,8 @@ function RootSettings() {
 
   const prefetchWorkspaces = useWorkspacesPrefetch(reachable)
   const activeDirectory = useSettingsDirectory(reachable)
+  const reachableCtx = useServerCtx(reachable)
+  const envSecrets = createEnvSecretsEnabled(() => reachableCtx()?.data)
   createEffect(() => {
     const view = surface.view()
 
@@ -201,6 +207,8 @@ function RootSettings() {
     if (view.tab === "experimental" && !experimentalSettingsAvailable) surface.open("general")
 
     if (view.tab === "roles" && !settings.general.modelRoles()) surface.open("models")
+
+    if (view.tab === "secrets" && !envSecrets()) surface.open("general")
   })
 
   const selectServer = (server: ServerConnection.Any) => surface.selectServer(ServerConnection.key(server))
@@ -214,7 +222,10 @@ function RootSettings() {
       .map((item) => ({ value: item.value.id, icon: item.value.icon ?? pageIcons.extensions, label: item.value.title }))
 
   const visibleServerTabs = createMemo(() =>
-    serverTabs.filter((item) => item.value !== "roles" || settings.general.modelRoles()),
+    serverTabs.filter(
+      (item) =>
+        (item.value !== "roles" || settings.general.modelRoles()) && (item.value !== "secrets" || envSecrets()),
+    ),
   )
 
   const groups = createMemo<SettingsNavGroup[]>(() =>
@@ -333,6 +344,9 @@ function RootSettings() {
                 <SettingsRoles directory={activeDirectory()} headerAction={<SettingsServerSwitcher />} />
               </SettingsPanel>
             </Show>
+            <SettingsPanel value="secrets">
+              <SettingsSecrets headerAction={<SettingsServerSwitcher />} />
+            </SettingsPanel>
             <SettingsPanel value="extensions">
               <SettingsExtensions
                 directory={activeDirectory()}

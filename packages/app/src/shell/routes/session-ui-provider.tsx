@@ -1,4 +1,13 @@
-import { DataProvider, type McpAppSource, type ToolFileSource, type TurnDiffInput } from "@opencode/session-ui/context"
+import {
+  DataProvider,
+  type McpAppSource,
+  type SecretRequestHost,
+  type SecretRequestPending,
+  type ToolFileSource,
+  type TurnDiffInput,
+} from "@opencode/session-ui/context"
+import type { ExperimentalSecretSetInput } from "@opencode/client/promise"
+import { Option, Schema } from "effect"
 import { MarkdownProvider, type ReadMarkdownImage } from "@opencode/session-ui/context/markdown"
 import { useNavigate, useParams } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type ParentProps } from "solid-js"
@@ -275,6 +284,81 @@ export function SessionUIProvider(
     session_diff: {},
   }))
 
+  const SecretFormMeta = Schema.Struct({
+    kind: Schema.Literal("env-secret"),
+    name: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
+    projectID: Schema.optionalKey(Schema.String),
+    defaultScope: Schema.optionalKey(Schema.Literals(["global", "project"])),
+    tool: Schema.optionalKey(Schema.Struct({ id: Schema.String })),
+  })
+
+  const decodeSecretMeta = Schema.decodeUnknownOption(SecretFormMeta)
+
+  const secretRequest: SecretRequestHost = {
+    pending: (query) => {
+      const sid = params.id
+
+      if (!sid) return undefined
+      const forms = data.session.form.list(sid) ?? []
+
+      const match =
+        (query.callID
+          ? forms.find((form) => Option.getOrUndefined(decodeSecretMeta(form.metadata))?.tool?.id === query.callID)
+          : undefined) ??
+        (query.name
+          ? forms.find((form) => Option.getOrUndefined(decodeSecretMeta(form.metadata))?.name === query.name)
+          : undefined)
+
+      if (!match) return undefined
+      const meta = Option.getOrUndefined(decodeSecretMeta(match.metadata))
+
+      if (!meta) return undefined
+      const sessionLocation = data.session.get(sid)?.location
+
+      const pending: SecretRequestPending = {
+        formID: match.id,
+        sessionID: match.sessionID,
+        name: meta.name,
+        reason: meta.reason,
+        defaultScope: meta.defaultScope ?? (meta.projectID ? "project" : "global"),
+        projectID: meta.projectID,
+        location: sessionLocation,
+      }
+
+      return pending
+    },
+    save: async (input) => {
+      const payload: ExperimentalSecretSetInput =
+        input.scope === "project" && input.projectID
+          ? { name: input.name, value: input.value, scope: input.scope, projectID: input.projectID }
+          : { name: input.name, value: input.value, scope: "global" }
+
+      await serverSDK.api.experimental.secret.set(payload)
+      await data.session.form.reply(
+        {
+          sessionID: input.sessionID,
+          formID: input.formID,
+          answer: { status: "saved", scope: input.scope },
+        },
+        input.location,
+      )
+      showToast({
+        variant: "success",
+        title: language.t("settings.secrets.toast.saved", { name: input.name }),
+      })
+    },
+    dismiss: async (input) => {
+      await data.session.form.cancel(
+        {
+          sessionID: input.sessionID,
+          formID: input.formID,
+        },
+        input.location,
+      )
+    },
+  }
+
   return (
     <LocalProvider>
       <DataProvider
@@ -290,6 +374,7 @@ export function SessionUIProvider(
         toolFile={toolFile}
         mcpApp={mcpApp()}
         turnDiff={turnDiff()}
+        secretRequest={secretRequest}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}
       >
