@@ -21,7 +21,7 @@ const SESSION = Session.ID.make("ses_mcp_tool")
 // What the model sees from MCP tools, through the tool registry of a Location connected to the fixture both directly
 // (`direct`, Code Mode off) and through Code Mode (`fixture`). Permission decisions come from `decide`.
 const setup = Effect.gen(function* () {
-  const server = yield* serve({ era: "modern", events: true })
+  const server = yield* serve({ era: "modern", events: true, apps: true })
   const asked: Permission.AssertInput[] = []
   const decision: { current: Effect.Effect<void, Permission.Error> } = { current: Effect.void }
   const places = yield* world
@@ -230,6 +230,7 @@ describe("MCP tools", () => {
       const listed = JSON.parse(
         (yield* run('return await tools.opencode.list_mcp_resources({ server: "fixture" })')).output?.output,
       )
+      // The fixture's MCP App view (`ui://`) is left out.
       expect(listed.resources).toEqual([{ server: "fixture", name: "Readme", uri: README.uri }])
       const read = yield* run(
         'const resource = await tools.opencode.read_mcp_resource({ server: "fixture", uri: "docs://readme" }); return resource.contents[0].text',

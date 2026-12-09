@@ -183,7 +183,8 @@ export const carrier = (stream: BiStream, drop: () => void): Link.Carrier => {
         const read = new Uint8Array(yield* Effect.tryPromise(() => stream.recv.read(CHUNK)))
         if (read.length === 0) return yield* new Link.Closed()
         if (held.length - end < read.length) {
-          const next = new Uint8Array(Math.max(length, end - offset + read.length))
+          const needed = Math.max(length, end - offset + read.length)
+          const next = held.length >= needed ? held : new Uint8Array(needed)
           next.set(held.subarray(offset, end))
           held = next
           end -= offset
@@ -194,26 +195,28 @@ export const carrier = (stream: BiStream, drop: () => void): Link.Carrier => {
       }
     })
   return {
-    send: (message) => {
-      const framed = new Uint8Array(2 + message.length)
-      new DataView(framed.buffer).setUint16(0, message.length)
-      framed.set(message, 2)
-      return Effect.tryPromise(() => {
-        // Avoid the iterator: an indexed copy is ~22x faster than Array.from for 64 KiB in Bun.
-        const bytes = new Array<number>(framed.length)
-        for (let i = 0; i < framed.length; i++) bytes[i] = framed[i]
+    send: (message) =>
+      Effect.tryPromise(() => {
+        // Avoid the iterator and an intermediate Uint8Array: write the 2-byte length prefix + payload directly.
+        const bytes = new Array<number>(2 + message.length)
+        bytes[0] = (message.length >>> 8) & 0xff
+        bytes[1] = message.length & 0xff
+        for (let i = 0; i < message.length; i++) bytes[i + 2] = message[i]
         return stream.send.writeAll(bytes)
       }).pipe(
         Effect.timeout(STALL),
         Effect.catchCause(() => Effect.sync(drop)),
-      )
-    },
+      ),
     receive: Effect.gen(function* () {
       yield* fill(2)
       const length = (held[offset] << 8) | held[offset + 1]
       yield* fill(2 + length)
       const message = held.slice(offset + 2, offset + 2 + length)
       offset += 2 + length
+      if (offset === end) {
+        offset = 0
+        end = 0
+      }
       return message
     }).pipe(Effect.mapError(() => new Link.Closed())),
   }

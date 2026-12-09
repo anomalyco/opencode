@@ -24,17 +24,12 @@ use model::{Closed, History, NEW_SESSION_TAB_TITLE, Tab, Unread};
 
 const VIEW_RETRY_DELAY: Duration = Duration::from_millis(250);
 const VIEW_RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
-/// `TAB_PREFETCH_DELAY`: background tabs read their transcripts and requests after this.
+/// `TAB_PREFETCH_DELAY`: background tabs read their inboxes after this.
 const PREFETCH_DELAY: Duration = Duration::from_millis(300);
-const RETAINED: usize = 3;
-
-/// Recently viewed roots in recency order, plus evicted sessions with their original root and message count.
-#[derive(Default)]
-struct Retention {
-    previous: Option<String>,
-    recent: Vec<String>,
-    evicted: HashMap<String, String>,
-}
+/// How many sessions viewed before the routed one keep their transcripts, while they hold at most
+/// `RETAINED_MESSAGES`: switching back to one is then instant, and any other reads its newest page again.
+const RETAINED: usize = 2;
+const RETAINED_MESSAGES: usize = 100;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scope {
@@ -95,6 +90,9 @@ pub struct Tabs {
     /// Closed tabs that a write still in flight must not bring back (`cancelledTabs`).
     cancelled: RefCell<HashSet<String>>,
     pulses: RefCell<HashMap<String, u32>>,
+    /// Each tab's [`status`] without its prompt pulses, as of the store's last sync: the tab bar reads it on every
+    /// frame, and only a sync that changes one asks for a frame.
+    statuses: RefCell<HashMap<String, Status>>,
     groups: RefCell<HashMap<String, HashMap<String, bool>>>,
     anchors: RefCell<HashMap<String, ScrollAnchor>>,
     new_tab: Cell<bool>,
@@ -112,7 +110,8 @@ pub struct Tabs {
     /// The tab list [`prefetch`] last read: the same list has the same signature.
     fetched_tabs: RefCell<Option<Rc<[Tab]>>>,
     prefetch: Cell<Option<opentui::prelude::TimerId>>,
-    retention: RefCell<Retention>,
+    /// The viewed sessions, the latest first.
+    recent: RefCell<Vec<SessionID>>,
     _watch: RefCell<Option<opencode_local::watch::Watch>>,
 }
 
@@ -173,7 +172,13 @@ impl Tabs {
 
     pub fn status(&self, tui: &Tui, session: &str) -> Status {
         let pulse = self.pulses.borrow().get(session).copied().unwrap_or(0);
-        tui.data.read(|state| status(state, session, pulse))
+        let cached = self.statuses.borrow().get(session).copied();
+        let status = cached.unwrap_or_else(|| {
+            let status = tui.data.read(|state| status(state, session, 0));
+            self.statuses.borrow_mut().insert(session.to_owned(), status);
+            status
+        });
+        Status { prompt_pulse: pulse, ..status }
     }
 
     pub fn expanded_groups(&self, session: &str) -> HashMap<String, bool> {
@@ -372,8 +377,8 @@ pub fn route_changed(tui: &Tui) {
 }
 
 /// After the store changed: refresh titles and roots of open tabs (`normalize`), count prompt pulses, and
-/// acknowledge what the user sees.
-pub fn sync(tui: &Tui, changes: &Changes) {
+/// acknowledge what the user sees. `statuses`: [`sync_statuses`] found a tab's status changed.
+pub fn sync(tui: &Tui, changes: &Changes, statuses: bool) {
     track(tui);
     prefetch(tui, changes);
     if changes.sessions() {
@@ -404,7 +409,28 @@ pub fn sync(tui: &Tui, changes: &Changes) {
             update(tui, move |scope| scope.tabs = normalize(&scope.tabs));
         }
     }
+    // The tab bar draws the tabs' statuses, titles, projects and branches.
+    if Tabs::enabled(tui) && (statuses || changes.sessions() || changes.projects() || changes.any_location()) {
+        tui.app.request_redraw();
+    }
     acknowledge(tui);
+}
+
+/// Brings the open tabs' cached statuses up to the store after a flush that may change them, before anything that
+/// reads them (the plugin slots, through `Host::tabs`) syncs; whether one changed.
+pub(crate) fn sync_statuses(tui: &Tui, changes: &Changes) -> bool {
+    if !changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS) {
+        return false;
+    }
+    let open = tui.tabs.tabs(tui);
+    let mut statuses = tui.tabs.statuses.borrow_mut();
+    statuses.retain(|session, _| open.iter().any(|tab| tab.session_id == *session));
+    tui.data.read(|state| {
+        open.iter().fold(false, |changed, tab| {
+            let next = status(state, &tab.session_id, 0);
+            changed | (statuses.insert(tab.session_id.clone(), next) != Some(next))
+        })
+    })
 }
 
 /// Prefetch tab families and location metadata when tabs change or the connection returns.
@@ -444,68 +470,43 @@ fn prefetch(tui: &Tui, changes: &Changes) {
         bind!(tui, |tui, _| {
             tui.tabs.prefetch.set(None);
             let current = tui.tabs.current(&tui);
+            // Titles and badges come from session info, status, inboxes and requests, not transcripts.
             for tab in tui.tabs.tabs(&tui).iter().filter(|tab| current.as_ref() != Some(&tab.session_id)) {
-                let id = SessionID(tab.session_id.clone());
-                quiet(&tui, tui.data.message_sync(&id));
-                quiet(&tui, tui.data.pending_sync(&id));
+                quiet(&tui, tui.data.pending_sync(&SessionID(tab.session_id.clone())));
             }
         }),
     );
     tui.tabs.prefetch.set(Some(timer));
 }
 
-/// Keep transcripts for open tabs, the active root, and the most recently viewed roots; evict the rest.
+/// Keeps the transcripts of the routed session, of the sessions viewed just before it while they are short, and of
+/// the sessions asking for permission, whose prompts show the asking tool call. Drops every other one, of open tabs
+/// and subagents too; their titles and badges do not read them, and a view reads its newest page again.
 fn retain(tui: &Tui) {
     let viewed = match &*tui.route() {
-        Route::Session { id } => Some(id.0.clone()),
+        Route::Session { id } => Some(id.clone()),
         _ => None,
     };
-    let keep = if Tabs::enabled(tui) { tui.tabs.tabs(tui) } else { Rc::from([]) };
-    let mut retention = tui.tabs.retention.borrow_mut();
-    let (excluded, evict) = tui.data.read(|state| {
-        let root = |id: &str| state.root(id).to_owned();
-        let current = viewed.as_deref().map(root);
-        let keep: HashSet<String> = keep.iter().map(|tab| root(&tab.session_id)).collect();
-        let advanced = current.clone().filter(|_| viewed != retention.previous);
-        let mut recent: Vec<String> = Vec::new();
-        for id in advanced.into_iter().chain(retention.recent.iter().map(|id| root(id))) {
-            if !recent.contains(&id) {
-                recent.push(id);
-            }
-        }
-        let mut retained = keep.clone();
-        retained.extend(recent.iter().filter(|id| !keep.contains(*id)).take(RETAINED).cloned());
-        retained.extend(current);
-        recent.retain(|id| retained.contains(id));
-        retention.recent = recent;
-        let count = |id: &SessionID| state.messages(id).len();
-        let excluded: Vec<(SessionID, String)> = state
-            .sessions()
-            .into_iter()
-            .map(|session| (session.id.clone(), root(&session.id.0)))
-            .filter(|(_, root)| !retained.contains(root))
-            .collect();
-        let mut evict: Vec<String> = excluded
-            .iter()
-            .filter(|(id, root)| retention.evicted.get(&id.0) != Some(&format!("{root}:{}", count(id))))
-            .map(|(_, root)| root.clone())
-            .collect();
-        evict.sort();
-        evict.dedup();
-        (excluded, evict)
-    });
-    retention.previous = viewed;
-    drop(retention);
-    if !evict.is_empty() {
-        crate::features::release::freed(&tui.app);
+    let mut recent = tui.tabs.recent.borrow_mut();
+    if let Some(id) = &viewed {
+        recent.retain(|recent| recent != id);
+        recent.insert(0, id.clone());
+        recent.truncate(RETAINED + 1);
     }
-    for root in evict {
-        tui.data.evict(&SessionID(root));
-    }
-    let evicted = tui.data.read(|state| {
-        excluded.into_iter().map(|(id, root)| (id.0.clone(), format!("{root}:{}", state.messages(&id).len()))).collect()
+    let evict: Vec<SessionID> = tui.data.read(|state| {
+        let short = |id: &&SessionID| state.messages(id).len() <= RETAINED_MESSAGES;
+        let others = recent.iter().filter(|id| Some(*id) != viewed.as_ref()).take(RETAINED).filter(short);
+        let keep: HashSet<&SessionID> = viewed.iter().chain(others).collect();
+        state.transcripts().filter(|id| !keep.contains(id) && state.permissions(*id).is_empty()).cloned().collect()
     });
-    tui.tabs.retention.borrow_mut().evicted = evicted;
+    drop(recent);
+    if evict.is_empty() {
+        return;
+    }
+    for id in &evict {
+        tui.data.evict_session(id);
+    }
+    crate::features::release::freed(&tui.app);
 }
 
 /// `title`: the store's title, else the persisted one, else the fallback, else the timestamped default.
@@ -579,12 +580,16 @@ fn remove(tui: &Tui, session: &str, navigate: bool) {
         }
     });
     tabs.pulses.borrow_mut().remove(&target);
+    tabs.recent.borrow_mut().retain(|id| !family.contains(&id.0));
     if selected {
         tui.navigate(match next {
             Some(id) => Route::Session { id: SessionID(id) },
             None => Route::Home,
         });
     }
+    // Reopening the tab reads it again.
+    tui.data.evict(&SessionID(target.clone()));
+    crate::features::release::freed(&tui.app);
     // A closed tab keeps its drafts while it can be reopened. After the navigation, whose closing prompt saves one.
     if !tabs.closed.borrow().iter().any(|entry| entry.tab.session_id == target) {
         family.iter().for_each(|id| tui.prompt.drafts.remove(&SessionID::from(id.as_str())));

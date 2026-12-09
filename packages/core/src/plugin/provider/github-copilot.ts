@@ -194,7 +194,9 @@ export const GithubCopilotPlugin = define({
       reload: ctx.provider.reload(),
       load: Effect.fn("GithubCopilotPlugin.load")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, "github-copilot")
-        if (!connection || credential?.type !== "oauth") return { connection, value: {}, poll: false }
+        const token = copilotToken(credential)
+        if (!connection || !token) return { connection, value: {}, poll: false }
+        const metadata = credential?.type === "oauth" ? credential.metadata : undefined
         // The account's API endpoint changes with its plan, so read it again on every refresh; the one stored at
         // login is the fallback.
         const endpoint = yield* cache
@@ -203,19 +205,19 @@ export const GithubCopilotPlugin = define({
             ...options,
             load: ctx.integration.connection.resolve(connection).pipe(
               Effect.flatMap((current) =>
-                current?.type === "oauth"
+                copilotToken(current)
                   ? HttpClient.filterStatusOk(http)
                       .execute(
                         HttpClientRequest.get(
                           userURL(
-                            typeof current.metadata?.enterpriseUrl === "string"
+                            current?.type === "oauth" && typeof current.metadata?.enterpriseUrl === "string"
                               ? current.metadata.enterpriseUrl
                               : undefined,
                           ),
                         ).pipe(
                           HttpClientRequest.setHeaders({
                             Accept: "application/json",
-                            Authorization: `Bearer ${current.refresh}`,
+                            Authorization: `Bearer ${copilotToken(current)}`,
                             "User-Agent": App.useragent(ctx.app),
                             "X-GitHub-Api-Version": userApiVersion,
                           }),
@@ -226,12 +228,12 @@ export const GithubCopilotPlugin = define({
                         Effect.map((user) => user.endpoints?.api?.replace(/\/+$/, "")),
                         Effect.timeout("5 seconds"),
                       )
-                  : Effect.fail(new Error("GitHub Copilot connection has no OAuth credential")),
+                  : Effect.fail(new Error("GitHub Copilot connection has no token")),
               ),
             ),
           })
           .pipe(Effect.orElseSucceed(() => undefined))
-        const url = endpoint || copilotBaseURL(credential.metadata)
+        const url = endpoint || copilotBaseURL(metadata)
         const headers = (yield* providers.get(Provider.ID.githubCopilot))?.headers ?? {}
         const key = modelsKey(connection, url, headers)
         const discovery = yield* Effect.all(
@@ -241,15 +243,16 @@ export const GithubCopilotPlugin = define({
                 key,
                 ...options,
                 load: ctx.integration.connection.resolve(connection).pipe(
+                  Effect.map(copilotToken),
                   Effect.flatMap((current) =>
-                    current?.type === "oauth"
+                    current
                       ? CopilotModels.load(http, url, {
                           ...headers,
-                          Authorization: `Bearer ${current.refresh}`,
+                          Authorization: `Bearer ${current}`,
                           "User-Agent": App.useragent(ctx.app),
                           "X-GitHub-Api-Version": apiVersion,
                         })
-                      : Effect.fail(new Error("GitHub Copilot connection has no OAuth credential")),
+                      : Effect.fail(new Error("GitHub Copilot connection has no token")),
                   ),
                 ),
               })
@@ -259,15 +262,16 @@ export const GithubCopilotPlugin = define({
                 key: `${key}:tiers`,
                 ...options,
                 load: ctx.integration.connection.resolve(connection).pipe(
+                  Effect.map(copilotToken),
                   Effect.flatMap((current) =>
-                    current?.type === "oauth"
+                    current
                       ? CopilotModels.loadTiers(http, url, {
                           ...headers,
-                          Authorization: `Bearer ${current.refresh}`,
+                          Authorization: `Bearer ${current}`,
                           "User-Agent": App.useragent(ctx.app),
                           "X-GitHub-Api-Version": apiVersion,
                         })
-                      : Effect.fail(new Error("GitHub Copilot connection has no OAuth credential")),
+                      : Effect.fail(new Error("GitHub Copilot connection has no token")),
                   ),
                   Effect.timeout("5 seconds"),
                 ),
@@ -280,7 +284,7 @@ export const GithubCopilotPlugin = define({
           connection,
           value: {
             baseURL: url,
-            token: credential.refresh,
+            token,
             models: discovery.models,
             tiers: discovery.tiers,
             connection,
@@ -333,6 +337,10 @@ export const GithubCopilotPlugin = define({
           )
           model.package = route.package
           model.settings = Provider.mergeOverlay(model.settings, { baseURL: route.baseURL })
+          // models.dev lists PDF input for Gemini, which Copilot serves only on /chat/completions, and that API
+          // rejects PDF parts.
+          if (route.endpoint === "chat")
+            model.capabilities.input = model.capabilities.input.filter((item) => item !== "pdf")
         })
       }
     })
@@ -535,6 +543,12 @@ export function copilotEntitlementError(user: { chat_enabled?: boolean; can_sign
   if (user.can_signup_for_limited)
     return "This GitHub account is not signed up for GitHub Copilot. Sign up for Copilot Free at https://github.com/features/copilot/plans and connect again."
   return "This GitHub account does not have GitHub Copilot access. It needs an active Copilot subscription or a seat assigned by an organization."
+}
+
+// A /connect login keeps its token as `refresh`; COPILOT_GITHUB_TOKEN arrives as a key.
+function copilotToken(credential: Credential.Value | undefined) {
+  if (credential?.type === "oauth") return credential.refresh
+  if (credential?.type === "key") return credential.key
 }
 
 export function copilotBaseURL(metadata?: Readonly<Record<string, unknown>>) {

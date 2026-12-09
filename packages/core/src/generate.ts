@@ -20,9 +20,9 @@ import type {
 import { Money } from "@opencode/schema/money"
 import { SessionID } from "@opencode/schema/session-id"
 import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
-import { RequestExecutor } from "@opencode/ai/internal"
+import { HttpClient } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
+import { AIHttpClient, aiClient, aiHttpClient } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
 import { Model } from "./model.js"
@@ -140,7 +140,7 @@ export const layer = Layer.effect(
     const llm = yield* AI.Service
     const resolver = yield* ModelResolver.Service
     const models = yield* Model.Service
-    const executor = yield* RequestExecutor.Service
+    const http = yield* AIHttpClient
 
     const runText = Effect.fn("Generate.text")(function* (input: TextInput) {
       const resolved = yield* resolver
@@ -211,7 +211,7 @@ export const layer = Layer.effect(
           Effect.flatMap((image) =>
             image.base64().pipe(Effect.map((data) => ({ type: "image" as const, data, mime: image.mediaType }))),
           ),
-          Effect.provideService(RequestExecutor.Service, executor),
+          Effect.provideService(HttpClient.HttpClient, http),
           Effect.mapError((error) => providerError(input.model, error)),
         ),
       )
@@ -284,7 +284,7 @@ export const layer = Layer.effect(
           width: file.info?.width,
           height: file.info?.height,
           stream: file.stream().pipe(
-            Stream.provideService(RequestExecutor.Service, executor),
+            Stream.provideService(HttpClient.HttpClient, http),
             Stream.mapError((error) => providerError(ref, error)),
           ),
         }),
@@ -306,7 +306,18 @@ export const layer = Layer.effect(
       video: {
         // Submitting is paid and not idempotent, so it is never retried.
         start: (input) => credentials(video(input.model, (model) => ai.video.start({ ...input, model }))),
-        status: (model, id) => credentials(video(model, (resolved) => ai.video.status(resolved, id))),
+        status: (model, id) =>
+          credentials(
+            video(model, (resolved) =>
+              ai.video.status(resolved, id).pipe(
+                // An unreadable job state won't become readable on the next poll.
+                Effect.catchIf(
+                  (error) => error.reason._tag === "InvalidProviderOutput" && !error.isRetryable,
+                  (error) => Effect.succeed<VideoStatus>({ status: "failed", error }),
+                ),
+              ),
+            ),
+          ),
         result: (model, id) => credentials(videoResult(model, id)),
         cancel: (model, id) => credentials(video(model, (resolved) => ai.video.cancel(resolved, id))),
       },
@@ -353,6 +364,9 @@ const providerFailure = {
   InvalidProviderOutput: "provider",
   UnknownProvider: "provider",
   Timeout: "provider",
+  // `runText` calls `generate`, not `ai.text`, so it never sees a cut-off answer.
+  AnswerCutOff: "provider",
+  JobIncomplete: "provider",
 } satisfies Record<Exclude<AIError["reason"]["_tag"], "UnsupportedOperation">, typeof ProviderFailure.Type>
 
 function providerError(ref: Model.Ref, error: AIError) {
@@ -377,5 +391,5 @@ function providerError(ref: Model.Ref, error: AIError) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Model.node, aiClient, requestExecutor],
+  deps: [ModelResolver.node, Model.node, aiClient, aiHttpClient],
 })

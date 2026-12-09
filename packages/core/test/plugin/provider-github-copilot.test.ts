@@ -22,6 +22,7 @@ import { Provider } from "@opencode/core/provider"
 import { Integration } from "@opencode/core/integration"
 import { Credential } from "@opencode/core/credential"
 import { advance, drain } from "../lib/clock"
+import { withEnv } from "../fixture/env"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -179,6 +180,43 @@ describe("GithubCopilotPlugin", () => {
         baseURL: "https://api.business.githubcopilot.com",
       })
     }),
+  )
+
+  it.effect("loads the account's model list for a COPILOT_GITHUB_TOKEN connection", () =>
+    withEnv({ COPILOT_GITHUB_TOKEN: "env-token" }, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        const integrations = yield* Integration.Service
+        const models = yield* Model.Service
+        const requests: string[] = []
+        const tokens = new Set<string | undefined>()
+        yield* providers.transform((editor) => {
+          editor.update(Provider.ID.githubCopilot, () => {})
+          // The models.dev catalog lists a model this account's list doesn't offer.
+          editor.models.update(Provider.ID.githubCopilot, Model.ID.make("gpt-6-astra"), () => {})
+        })
+        yield* integrations.transform((editor) => {
+          editor.method.update({
+            integrationID: Integration.ID.make("github-copilot"),
+            method: { type: "env", names: ["GITHUB_TOKEN"] },
+          })
+        })
+        const api = copilotAPI(requests)
+        const client = HttpClient.make((request) =>
+          Effect.sync(() => tokens.add(request.headers.authorization)).pipe(Effect.andThen(api.execute(request))),
+        )
+        yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, client))
+        yield* advance(() => requests.some((url) => url.endsWith("/models")))
+        yield* drain
+
+        expect(requests).toContain("https://api.business.githubcopilot.com/models")
+        expect(Array.from(tokens)).toEqual(["Bearer env-token"])
+        expect(required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-5"))).settings).toMatchObject({
+          baseURL: "https://api.business.githubcopilot.com",
+        })
+        expect(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-6-astra"))).toBeUndefined()
+      }),
+    ),
   )
 
   it.effect("keeps the stored endpoint when the account lookup fails", () =>
@@ -604,6 +642,7 @@ describe("GithubCopilotPlugin", () => {
         for (const [id, pkg] of Object.entries(fallback))
           editor.models.update(Provider.ID.githubCopilot, Model.ID.make(id), (model) => {
             model.package = pkg
+            model.capabilities.input = ["text", "image", "pdf"]
           })
         editor.models.update(Provider.ID.githubCopilot, Model.ID.make("small"), (model) => {
           model.modelID = Model.ID.make("gpt-5-mini")
@@ -636,6 +675,13 @@ describe("GithubCopilotPlugin", () => {
       expect(yield* route("small")).toEqual(chat)
       expect(yield* route("gpt-4o")).toEqual(chat)
       expect(yield* route("gemini-3.8-flash")).toEqual(chat)
+      // Copilot's /chat/completions rejects PDF parts, so models.dev's PDF input only survives on the other APIs.
+      const input = Effect.fn(function* (id: string) {
+        return required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make(id))).capabilities.input
+      })
+      expect(yield* input("gemini-3.8-flash")).toEqual(["text", "image"])
+      expect(yield* input("claude-sonnet-4.5")).toEqual(["text", "image", "pdf"])
+      expect(yield* input("gpt-5")).toEqual(["text", "image", "pdf"])
 
       const resolved = yield* ModelResolver.fromCatalogModel(
         required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gemini-3.8-flash"))),

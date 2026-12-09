@@ -10,6 +10,7 @@ type Agent = {
 
 // Only the presence of variants matters here.
 type Model = AgentModel & {
+  baseModelID?: string
   variants?: object
 }
 
@@ -30,18 +31,25 @@ type VariantInput = {
   preferred?: string
 }
 
+/** Normalizes a variant name, treating the server's `"default"` sentinel as no named variant. */
+export function normalizeVariant(value: string | undefined) {
+  return value && value !== "default" ? value : undefined
+}
+
 /** Reads the composer prompt's mirror, where `null` is the explicit Default and `undefined` inherits. */
 export function variantSelectionFrom(value: string | null | undefined): VariantSelection {
   if (value === null) return DEFAULT_VARIANT
 
   if (value === undefined) return INHERIT_VARIANT
 
-  return { type: "named", value }
+  return durableVariantSelection(value)
 }
 
-/** A committed variant: the server records the Default as no variant. */
+/** A committed variant: the server records the Default as no variant or `"default"`. */
 export function durableVariantSelection(value: string | undefined): VariantSelection {
-  return value === undefined ? DEFAULT_VARIANT : { type: "named", value }
+  const normalized = normalizeVariant(value)
+
+  return normalized === undefined ? DEFAULT_VARIANT : { type: "named", value: normalized }
 }
 
 export function getConfiguredAgentVariant(input: { agent: Agent | undefined; model: Model | undefined }) {
@@ -53,7 +61,8 @@ export function getConfiguredAgentVariant(input: { agent: Agent | undefined; mod
 
   if (input.agent.model.providerID !== input.model.providerID) return undefined
 
-  if (input.agent.model.modelID !== input.model.modelID) return undefined
+  if (input.agent.model.modelID !== input.model.modelID && input.agent.model.modelID !== input.model.baseModelID)
+    return undefined
 
   return input.agent.variant
 }

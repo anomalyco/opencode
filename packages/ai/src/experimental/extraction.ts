@@ -183,10 +183,10 @@ const validate = Schema.decodeUnknownSync(ExtractionRequestSchema)
 
 export function generate<const Model extends ExtractionModel, const Fields extends ExtractionFields>(
   input: ExtractionRequestInput<Model, Fields>,
-): Effect.Effect<ExtractionResponseFor<Fields>, AIError, RequestExecutor.Service>
+): Effect.Effect<ExtractionResponseFor<Fields>, AIError, RequestExecutor.Http>
 export function generate(input: ExtractionRequestInput) {
   return Effect.gen(function* () {
-    const executor = yield* RequestExecutor.Service
+    const executor = yield* RequestExecutor.current
     const built = yield* tryRequest(() => {
       const normalized = request(input)
       validate(normalized)

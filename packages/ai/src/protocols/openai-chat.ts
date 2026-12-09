@@ -1151,7 +1151,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     // and `finishEvents` closes it once with the complete metadata.
     if (delta?.content) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", delta.content)
 
-    if (delta?.refusal) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal)
+    if (delta?.refusal) lifecycle = Lifecycle.refused(Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal))
 
     // Compatible providers may omit indexes. Prefer durable identity, then use
     // batch position for parallel deltas or the latest call for sparse chunks.

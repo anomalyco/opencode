@@ -30,6 +30,9 @@ import type { SessionUserActions, SessionUserAttachmentReference, SessionUserCom
 import { useData } from "../context"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
+import { mediaExperiment } from "../media/experiment"
+import { sameTurnMedia, turnGalleryMedia } from "../media/turn-media"
+import { createTurnShownMediaCache, TurnShownMediaProvider } from "../media/turn-shown"
 import { TimelineSeparator } from "../components/timeline-separator"
 import {
   SessionAssistantContent,
@@ -658,6 +661,28 @@ export function createSessionTimelineRowRenderer(input: {
       return value.steps.length > 0 ? value : undefined
     })
 
+    // Only the finished turn's footer part derives them, and only while the experiment shows a turn's gallery.
+    const turnMediaValue = createMemo(
+      () => {
+        const current = ref()
+
+        if (!mediaExperiment.enabled || !mediaExperiment.turn) return undefined
+
+        if (!current || copyContentID(row().userMessageID) !== current.partID) return undefined
+
+        const item = content()
+
+        return turnGalleryMedia(
+          row().userMessageID,
+          input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages,
+          item?.type === "text" ? item.text : "",
+          toolShows,
+        )
+      },
+      undefined,
+      { equals: sameTurnMedia },
+    )
+
     const turnTokensPerSecond = createMemo(() => {
       const current = ref()
 
@@ -692,6 +717,7 @@ export function createSessionTimelineRowRenderer(input: {
                 turnTokensPerSecond={turnTokensPerSecond()}
                 sources={turnSourcesValue()}
                 onOpenSources={() => sourcesHost?.open(row().userMessageID)}
+                media={turnMediaValue()}
                 defaultOpen={defaultOpen()}
                 toolOpen={input.disclosure.value(disclosureKey()) ?? defaultOpen()}
                 onToolOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}
@@ -856,6 +882,25 @@ export function createSessionTimelineRowRenderer(input: {
       const match = data.store.provider?.all?.get(value.model.providerID)
       const variantOnly = value.previous?.providerID === value.model.providerID && value.previous.id === value.model.id
       const variant = value.model.variant ?? "default"
+
+      // A model's faster and slower speeds are models of their own ("gpt-5.5-fast"), so moving between them is a
+      // change of speed.
+      const info = match?.models?.[value.model.id]
+      const before = value.previous?.providerID === value.model.providerID && match?.models?.[value.previous.id]
+
+      if (
+        info &&
+        before &&
+        !variantOnly &&
+        (before.speed?.base ?? value.previous?.id) === (info.speed?.base ?? value.model.id)
+      )
+        return {
+          providerID: value.model.providerID,
+          variant: undefined,
+          label: info.speed
+            ? i18n.t("ui.sessionTimeline.notice.speedSwitched", { speed: info.speed.id })
+            : i18n.t("ui.sessionTimeline.notice.speedStandard"),
+        }
 
       return {
         providerID: value.model.providerID,
@@ -1541,18 +1586,33 @@ export function createSessionTimelineRowRenderer(input: {
     scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), data.flag("full_codemode")),
   )
 
+  // Whether a tool call's row is on screen, so the images under it count as shown.
+  const toolShows = (content: SessionMessageAssistant["content"][number]) =>
+    !input.timelineDetail || placeContent(content, input.timelineDetail(), "current").placement !== "hidden"
+
+  // What each turn already shows, worked out once per turn however many of its rows are mounted.
+  const turnShownMedia = createTurnShownMediaCache(
+    (turnID) => input.projection.assistantMessagesByParent().get(turnID) ?? emptyAssistantMessages,
+    toolShows,
+  )
+
   const scriptPlacement: ScriptOutputPlacement = {
     afterChanges: (partID) => scriptOutput().afterChanges.has(partID),
     outputAfter: (fileID) => scriptOutput().outputAfter.get(fileID),
   }
 
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
+    // A file a tool call shows and a reply names stays with one of the two.
+    const shown = turnShownMedia(() => props.row().userMessageID)
+
     return (
-      <ScriptOutputProvider value={scriptPlacement}>
-        <Show when={TimelineRow.key(props.row())} keyed>
-          {(_key) => render(props.row, props.onSizeChange)}
-        </Show>
-      </ScriptOutputProvider>
+      <TurnShownMediaProvider value={shown}>
+        <ScriptOutputProvider value={scriptPlacement}>
+          <Show when={TimelineRow.key(props.row())} keyed>
+            {(_key) => render(props.row, props.onSizeChange)}
+          </Show>
+        </ScriptOutputProvider>
+      </TurnShownMediaProvider>
     )
   }
 

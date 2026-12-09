@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import { createConnection } from "node:net"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { it } from "../../core/test/lib/effect"
+import { ServerAuth } from "../src/auth"
 import { ServerProcess } from "../src/process"
 
 it.live("authenticates API requests behind the frontend transform while allowing browser preflight", () =>
@@ -208,6 +209,7 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
     expect(setCookie).toContain(`opencode_session_${new URL(base).port}=`)
     expect(setCookie).toContain("HttpOnly")
     expect(setCookie).toContain("SameSite=Lax")
+    expect(setCookie).toContain(`Max-Age=${ServerAuth.SESSION_COOKIE_SECONDS}`)
     const cookie = setCookie.split(";")[0]
 
     const reused = yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "text/html" } })

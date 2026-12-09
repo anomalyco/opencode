@@ -10,6 +10,8 @@ import {
   QuotaExceededError,
   RateLimitError,
   TimeoutError,
+  isContextOverflow,
+  isRetryable,
   TransportError,
   UnknownProviderError,
   UnsupportedOperationError,
@@ -120,6 +122,24 @@ describe("provider error classification", () => {
         status: 413,
       }),
     ).toMatchObject({ _tag: "InvalidRequest", classification: "payload-too-large" })
+  })
+
+  test("classifies Copilot's 408 user_request_timeout as payload-too-large but keeps plain 408s retryable", () => {
+    const message = "Timed out reading request body. Try again, or use a smaller request size."
+    const rawBody = JSON.stringify({ error: { message, code: "user_request_timeout" } })
+    const failures = [
+      classifyProviderFailure({ message, rawBody, status: 408 }),
+      classifyProviderFailure({
+        message: "Request Timeout",
+        rawBody: JSON.stringify({ error: { message: "Request Timeout", code: "user_request_timeout" } }),
+        status: 408,
+      }),
+      classifyProviderFailure({ message, status: 408 }),
+    ]
+    expect(failures).toEqual(
+      failures.map(() => expect.objectContaining({ _tag: "InvalidRequest", classification: "payload-too-large" })),
+    )
+    expect(classifyProviderFailure({ message: "Request Timeout", status: 408 })).toBeInstanceOf(ProviderInternalError)
   })
 
   test("classifies media count limit rejections without matching single-file or generation limits", () => {
@@ -932,6 +952,7 @@ describe("AIError details", () => {
     new TransportError({ message, transport: "http", operation: "request", code: "Timeout" }),
     new TransportError({ message, transport: "websocket", operation: "read" }),
     new InvalidProviderOutputError({ message }),
+    new InvalidProviderOutputError({ message, classification: "incomplete-stream" }),
     new UnknownProviderError({ message }),
     new TimeoutError({ message, timeoutMs: 1000 }),
   ].map((reason) => new AIError({ reason }))
@@ -951,10 +972,40 @@ describe("AIError details", () => {
       "provider",
       "timeout",
       "network",
+      "invalid-output",
       "provider",
       "provider",
       "timeout",
     ])
+  })
+
+  test("provider kinds split by retryability, timeouts name their scope, and the guards read any value", () => {
+    const transportTimeout = (timeout?: "headers" | "chunk" | "total") =>
+      new TransportError({ message, transport: "http", operation: "read", code: "Timeout", timeout })
+    const cases = [
+      [new ProviderInternalError({ message }), { kind: "provider" }, true],
+      [new UnknownProviderError({ message }), { kind: "provider" }, true],
+      [new InvalidProviderOutputError({ message, classification: "incomplete-stream" }), { kind: "provider" }, true],
+      [
+        new InvalidProviderOutputError({ message, route: "openai-chat" }),
+        { kind: "invalid-output", route: "openai-chat" },
+        false,
+      ],
+      [transportTimeout("headers"), { kind: "timeout", scope: "headers" }, true],
+      [transportTimeout("chunk"), { kind: "timeout", scope: "chunk" }, true],
+      [transportTimeout("total"), { kind: "timeout", scope: "total" }, true],
+      [transportTimeout(), { kind: "timeout" }, true],
+      [new TimeoutError({ message, timeoutMs: 1000 }), { kind: "timeout", scope: "poll", timeoutMs: 1000 }, false],
+    ] as const
+    for (const [reason, details, retryable] of cases) {
+      const error = new AIError({ reason })
+      expect(error.details).toMatchObject(details)
+      expect([error.isRetryable, isRetryable(error)]).toEqual([retryable, retryable])
+    }
+    const overflow = new AIError({ reason: new InvalidRequestError({ message, classification: "context-overflow" }) })
+    expect([overflow.isContextOverflow, isContextOverflow(overflow)]).toEqual([true, true])
+    expect(everyReason.filter(isContextOverflow)).toEqual([everyReason[0]])
+    expect([isRetryable(new Error("retry")), isContextOverflow("context-overflow")]).toEqual([false, false])
   })
 
   test("context-overflow, payload-too-large, media-limit and invalid-reasoning are exactly the classified invalid requests", () => {

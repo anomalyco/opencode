@@ -228,8 +228,8 @@ impl Run<'_> {
             log::warn!("Background service is not ready; replacement cannot preserve persistent terminals");
         }
         let pty = if handoff { stop::Pty::Handoff } else { stop::Pty::Clear };
-        if let Err(error) = stop::stop(self.transport.clone(), &self.options.file, pty, self.options.timing.stop).await
-        {
+        let (file, stop) = (&self.options.file, self.options.timing.stop);
+        if let Err(error) = stop::replace(self.transport.clone(), file, &service.registration, pty, stop).await {
             log::warn!("failed to stop the background service of another version: {error}");
         }
         self.pool.evict(service.registration.pid);

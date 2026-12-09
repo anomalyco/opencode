@@ -28,7 +28,7 @@ use crate::state::{Error, MESSAGE_PAGE, Options, State, is_tag, session_not_foun
 mod requests;
 
 use requests::Fetch;
-pub use requests::{Gate, LoadMore, Prompt};
+pub use requests::{Gate, LoadMore, Prompt, Window};
 
 /// The most streaming deltas kept for the [`DeltaListening`]s; past that, the oldest go.
 pub const DELTAS: usize = 4096;
@@ -480,7 +480,7 @@ impl Data {
         });
         self.inner.joined.set(text);
         let mut told = false;
-        for Payload(kind) in batch.drain(..) {
+        for Payload(kind, _) in batch.drain(..) {
             let Kind::Event(event) = kind else { continue };
             if Delta::of(&event).is_some() {
                 // A delta of a session whose messages are not loaded changes nothing, and is kept all the same.
@@ -607,6 +607,14 @@ impl Mail {
             _ => 0,
         }
     }
+
+    /// The bytes of JSON its events were read from.
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Mail::Batch(events, _) => events.iter().map(|payload| payload.1).sum(),
+            _ => 0,
+        }
+    }
 }
 
 impl Remote {
@@ -617,7 +625,7 @@ impl Remote {
     /// The client for the transcript's reads. A server whose `experimental.media_blob` is on answers it with stored
     /// files as `media:<hash>` refs instead of their bytes (a plain read inlines them again); one without, with the
     /// bytes, as before.
-    pub(crate) fn media(&self) -> &Client {
+    pub fn media(&self) -> &Client {
         &self.0.media
     }
 

@@ -133,13 +133,12 @@ tłumaczy. Pełny zestaw opisują [bazowe URL-e](/console/harnesses#base-urls).
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Beam Free                   | beam-free                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Flint 40B Free              | flint-40b-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -303,13 +302,12 @@ zaznaczono inaczej.
 | Model                               | Wejście           | Wyjście            | Odczyt z cache        | Zapis do cache |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Darmowe            | Darmowe              | Darmowe               | -            |
-| Tinsel Alpha Free                   | Darmowe            | Darmowe              | Darmowe               | -            |
 | Tidepool Alpha Free                 | Darmowe            | Darmowe              | Darmowe               | -            |
 | Seaglass Alpha Free                 | Darmowe            | Darmowe              | Darmowe               | -            |
 | Iceman Free                         | Darmowe            | Darmowe              | Darmowe               | -            |
 | DeepSeek V4.1 Flash Free            | Darmowe            | Darmowe              | Darmowe               | -            |
 | Beam Free                           | Darmowe            | Darmowe              | Darmowe               | -            |
-| Flint 40B Free                      | Darmowe            | Darmowe              | Darmowe               | -            |
+| Flint 1.1 Free                      | Darmowe            | Darmowe              | Darmowe               | -            |
 | Hy4 flash Free                      | Darmowe            | Darmowe              | Darmowe               | -            |
 | MiMo-V2.6-Flash Free                | Darmowe            | Darmowe              | Darmowe               | -            |
 | Nemotron 3.5 Lightning Free         | Darmowe            | Darmowe              | Darmowe               | -            |
@@ -463,7 +461,6 @@ Modele osadzeń pobierają opłatę tylko za tokeny wejściowe. Ceny są **za 1 
   zbieranie opinii i ulepszanie modelu.
 - Big Pickle to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas na
   zbieranie opinii i ulepszanie modelu.
-- Tinsel Alpha Free to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas Jest dostępny tylko w niektórych regionach.
 - Tidepool Alpha Free to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas
   na zbieranie opinii i ulepszanie modelu.
 - Seaglass Alpha Free to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas
@@ -475,7 +472,7 @@ Modele osadzeń pobierają opłatę tylko za tokeny wejściowe. Ceny są **za 1 
   Chinach (w tym Hongkongu i Makau), na Kubie, w Demokratycznej Republice Konga, Gwinei Równikowej, Iranie, Iraku,
   Laosie, Libii, Nigerii, Korei Północnej, Rosji, Syrii, Turkmenistanie, Uzbekistanie, Wenezueli oraz w regionach
   Ukrainy: Krym, Donieck i Ługańsk.
-- Flint 40B Free jest darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas na zbieranie opinii
+- Flint 1.1 Free jest darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas na zbieranie opinii
   i ulepszanie modelu.
 - Hy4 flash Free jest darmowy w OpenCode przez ograniczony czas. Jego dostawca stosuje politykę zerowej retencji i nie
   wykorzystuje Twoich danych do trenowania modeli.
@@ -527,11 +524,10 @@ Wszystkie nasze modele są hostowane w USA i UE. Nasi dostawcy stosują polityk�
 Twoich danych do trenowania modeli, z następującymi wyjątkami:
 
 - Big Pickle: W okresie darmowego dostępu zebrane dane mogą być wykorzystane do ulepszania modelu.
-- Tinsel Alpha Free: Dane nie są wykorzystywane do trenowania modeli. Dane są przechowywane przez 30 dni.
 - Tidepool Alpha Free: W okresie darmowego dostępu zebrane dane są przechowywane i wykorzystywane do ulepszania modelu.
 - Seaglass Alpha Free: W okresie darmowego dostępu zebrane dane są przechowywane i wykorzystywane do ulepszania modelu.
 - Iceman Free: W okresie darmowego dostępu zebrane dane są przechowywane i wykorzystywane do ulepszania modelu.
-- Flint 40B Free: W okresie darmowego dostępu zebrane dane mogą być wykorzystane do ulepszania modelu. Dane są
+- Flint 1.1 Free: W okresie darmowego dostępu zebrane dane mogą być wykorzystane do ulepszania modelu. Dane są
   przechowywane przez 30 dni.
 - Nemotron 3.5 Lightning Free (darmowe endpointy NVIDIA): Tylko do użytku próbnego — nie przesyłaj danych osobowych ani
   poufnych. Twoje użycie jest rejestrowane w celach bezpieczeństwa oraz ulepszania produktów i usług NVIDIA. Zarejestrowane

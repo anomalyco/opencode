@@ -147,12 +147,22 @@ test("with full_codemode, raw-text models set execute's timeout and background o
 test("with full_codemode, execute names Bun's file APIs instead of ruling out filesystem access", () => {
   const description = createCodeMode(new Map(), allowAll, codeModeServices(process.cwd())).description
   expect(description).toContain(
-    "`fetch` is available for HTTP requests, and Bun's file APIs (`Bun.file`, `Bun.write`, `Bun.Glob`) for files, in place of Node's `fs`. Imports and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`.",
+    "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`.",
   )
   expect(description).not.toContain("direct filesystem access")
   expect(description.split("\n")[0]).toBe(
-    "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose their results.",
+    "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results.",
   )
+  // claude-agent serves tools over MCP, which cuts every description at 2048 characters.
+  const longest = CodeModeTool.create({
+    inventory: { tools: new Map() },
+    mode: { full: true, agents: false, repl: true },
+    executeTool: (_, tool, input, context) => execute(tool, input, context),
+    permission: allowAll,
+    services: codeModeServices(process.cwd()),
+  }).description
+  expect(longest).toContain("Persistent REPL")
+  expect(longest.length).toBeLessThanOrEqual(2048)
 })
 
 test("canonical execution distinguishes declared, model-only, and raw schema outputs", async () => {
@@ -1197,7 +1207,46 @@ it.effect("interrupted execute sends its latest progress rows before it settles"
     yield* TestClock.adjust("1 second")
     expect(progress).toEqual([
       { toolCalls: [row("step", "running")] },
-      { toolCalls: [row("step", "completed"), row("step", "completed"), row("wait", "error")] },
+      { toolCalls: [row("step", "completed"), row("step", "completed"), row("wait", "interrupted")] },
     ])
+  }),
+)
+
+it.effect("execute marks interrupted sibling calls as interrupted, not error", () =>
+  Effect.gen(function* () {
+    const slow: Info = {
+      name: "slow",
+      description: "Waits until interrupted",
+      input: Schema.Struct({ name: Schema.String }),
+      output: Schema.String,
+      execute: () => Effect.never,
+    }
+    const fail: Info = {
+      name: "fail",
+      description: "Fails immediately",
+      input: Schema.Struct({ path: Schema.String }),
+      output: Schema.String,
+      execute: ({ path }) => Effect.fail(new Tool.Error({ message: `File not found: ${path}` })),
+    }
+    const codeMode = createCodeMode(
+      new Map<string, Info>([
+        ["slow", slow],
+        ["fail", fail],
+      ]),
+    )
+
+    const batch = yield* codeMode.execute(
+      {
+        code: 'await Promise.all([tools.slow({ name: "a" }), tools.fail({ path: "missing.ts" }), tools.slow({ name: "b" })])',
+      },
+      context,
+    )
+    expect(batch.output.error).toBe(true)
+    expect(batch.output.toolCalls).toEqual([
+      { tool: "slow", status: "interrupted", input: { name: "a" } },
+      { tool: "fail", status: "error", input: { path: "missing.ts" } },
+      { tool: "slow", status: "interrupted", input: { name: "b" } },
+    ])
+    expect(batch.output.output).toContain('Failed call: fail({"path":"missing.ts"})')
   }),
 )

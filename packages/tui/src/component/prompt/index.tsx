@@ -907,6 +907,25 @@ export function Prompt(props: PromptProps) {
     })
     localizeVideos(prompt)
     keepPromptMedia(prompt, paths.state)
+    readKeptImages(prompt)
+  }
+
+  // A kept image goes back to its bytes, as pasted, so its preview and deduplication see it again. Its path names its
+  // content, so the bytes go to the files of that path in whatever prompt the composer holds once they are read.
+  function readKeptImages(prompt: PromptInfo) {
+    const images = (prompt.files ?? []).filter(
+      (file) => file.uri.startsWith("file:") && file.path && Bun.file(file.path).type.startsWith("image/"),
+    )
+    if (images.length === 0) return
+    void readKeptAttachments(images, true, undefined).then((read) => {
+      const bytes = new Map(read.files.map((file) => [file.path, file.uri]))
+      setStore("prompt", "files", (files) =>
+        files?.map((file) => {
+          const uri = file.uri.startsWith("file:") ? bytes.get(file.path) : undefined
+          return uri ? { ...file, uri } : file
+        }),
+      )
+    })
   }
 
   // A local server's unmentioned `file://` video, such as one an undo restored, gets its path at once, so history and the

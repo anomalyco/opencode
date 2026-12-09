@@ -37,11 +37,21 @@ impl State {
         if self.permissions.add(Waiting { info, location }) {
             self.touch(&data.session_id, Touched::PERMISSIONS);
             self.place(data.session_id.as_str(), effects);
+            // The prompt shows the asking tool call, which a session nobody follows, such as a subagent, dropped.
+            if data.source.is_some() && !self.follows(&data.session_id) {
+                effects.push(Effect::Messages(data.session_id.clone()));
+            }
         }
     }
 
-    pub(crate) fn remove_permission(&mut self, session: &SessionID, request: &PermissionID) {
-        if self.permissions.remove(&request.0) {
+    pub(crate) fn remove_permission(
+        &mut self,
+        session: &SessionID,
+        location: Option<Location>,
+        request: &PermissionID,
+    ) {
+        let location = self.settled_at(&self.permissions, location, session.as_str(), &request.0);
+        if self.permissions.remove(&location, &request.0) {
             self.touch(session, Touched::PERMISSIONS);
         }
     }

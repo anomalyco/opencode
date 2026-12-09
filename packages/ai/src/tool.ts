@@ -2,21 +2,15 @@ import { Effect, JsonSchema, Schema, SchemaIssue } from "effect"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema"
 import type { Content } from "@opencode/schema/tool"
 import { ToolFailure } from "./schema/errors.js"
-// Importing the schema barrel here would load events.ts, which needs messages.ts, before messages.ts (which imports
-// this module) finishes evaluating.
-import type {
-  Freeform,
-  ToolCallPart,
-  ToolDefinition as ToolDefinitionClass,
-  ToolOutput as ToolOutputType,
-} from "./schema/messages.js"
+import type { ToolCallPart } from "./schema/messages.js"
 import {
   ToolDefinition,
   ToolEntry,
   ToolOutput,
+  type Freeform,
   type ToolDefinitionInput,
   type ToolEntryInput,
-} from "./schema/messages.js"
+} from "./schema/tools.js"
 import { isRecord } from "./utils/record.js"
 
 /**
@@ -223,7 +217,7 @@ export interface CompiledTool {
   readonly decode: (input: unknown) => Effect.Effect<unknown, Schema.SchemaError>
   readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>
   readonly legacyResult: boolean
-  readonly definition: ToolDefinitionClass
+  readonly definition: ToolDefinition
 }
 
 const compiledTools = new WeakMap<Tool, CompiledTool>()
@@ -245,11 +239,11 @@ export const toEntry = (item: Tool | ToolEntryInput) =>
   isTool(item) ? compiled(item).definition : ToolEntry.make(item)
 
 /** @internal The `ToolDefinition[]` for `tools`, in array order. Public callers pass `Tool` values to `ai.request`. */
-export const toDefinitions = (tools: ReadonlyArray<Tool>): ReadonlyArray<ToolDefinitionClass> =>
+export const toDefinitions = (tools: ReadonlyArray<Tool>): ReadonlyArray<ToolDefinition> =>
   tools.map((item) => compiled(item).definition)
 
 /** @internal The `ToolOutput` for a tool's encoded result: `toModelOutput`'s content, or a string result as text. */
-export const project = (tool: Tool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolOutputType =>
+export const project = (tool: Tool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolOutput =>
   ToolOutput.make(
     output,
     tool.toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : []),
@@ -305,7 +299,7 @@ const compile = (tool: Tool): CompiledTool => {
  * describe an object. Annotations are kept; any other keyword, such as a
  * check's `minProperties`, leaves the schema as Effect emitted it.
  */
-export const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {
+const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {
   const { not, ...rest } = Schema.toJsonSchemaDocument(schema, { referencePolicy: () => undefined }).schema
   if (!isRecord(not) || not.type !== "null" || Object.keys(not).length !== 1) return undefined
   if (!Object.keys(rest).every((key) => annotationKeywords.has(key))) return undefined

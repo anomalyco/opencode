@@ -1,12 +1,14 @@
 //! Session commands are global for palette and slash completion; their keyboard bindings are base-mode only.
 
+use std::io::Write;
+
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    ExperimentalMediaGetInput, ExperimentalSessionExportInput, ExperimentalSessionWaitInput, MediaHash,
-    MessageListInputType, ModelRef, PromptAgentAttachment, PromptFileAttachment, PromptFileSource, PromptMention,
-    PromptSkillAttachment, ProviderID, SessionInboxCancelInput, SessionInboxInfo, SessionInfo, SessionInterruptInput,
-    SessionMessageAssistantContentItem, SessionMessageCompaction, SessionMessageUser, SessionRevertClearInput,
-    SessionRevertStageInput, SessionUpdateInput,
+    ExperimentalMediaGetInput, ExperimentalSessionExportInput, ExperimentalSessionWaitInput, FileNotFoundError,
+    MediaHash, MessageListInputType, ModelRef, PromptAgentAttachment, PromptFileAttachment, PromptFileSource,
+    PromptMention, PromptSkillAttachment, ProviderID, SessionInboxCancelInput, SessionInboxInfo, SessionInfo,
+    SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageCompaction, SessionMessageID,
+    SessionMessageUser, SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
 };
 use opencode_ui::keymap::Slash;
 
@@ -138,9 +140,7 @@ impl Inner {
     fn media(&self, tui: &Tui, _: Option<&str>) {
         let Some(tui) = tui.weak().upgrade() else { return };
         tui.dialogs.clear();
-        let gallery = crate::media::gallery(&tui, &self.session);
-        let (items, index) = crate::media::model::viewer_media(&gallery, None);
-        crate::media::viewer::open(&tui, items, index, Default::default());
+        crate::media::open_gallery(&tui, &self.session, None);
     }
 
     /// `session.rename`: the dialog from the palette or a key; `/rename <title>` renames at once, and a bare
@@ -270,11 +270,16 @@ impl Inner {
         if !self.known(tui) {
             return;
         }
+        let fetch = transcript(tui, &self.session, None);
         tui.app.spawn(
-            transcript(tui, &self.session, None),
-            bind!(tui, |tui, _, result: Result<Value, opencode_api::error::Error>| {
-                let copied =
-                    result.ok().is_some_and(|transcript| tui.app.copy_to_clipboard(&markdown(&transcript, true, true)));
+            async move {
+                let transcript = fetch.await.ok()?;
+                let format = move || written(|out| markdown(&transcript, true, true, out));
+                tokio::task::spawn_blocking(format).await.ok().flatten()
+            },
+            bind!(tui, |tui, _, result: Option<String>| {
+                let copied = result.is_some_and(|text| tui.app.copy_to_clipboard(&text));
+                crate::features::release::freed(&tui.app);
                 toast(
                     &tui,
                     if copied {
@@ -298,27 +303,21 @@ impl Inner {
             true,
             Rc::new(move |tui, choice| {
                 let json = choice.format == export::Format::Json;
+                let fetch = transcript(tui, &session, json.then_some(choice.sanitize));
+                // Formats on a blocking thread, straight into the file or into one string: a slow disk must not hold up
+                // the runtime that reads the event stream.
+                let job = async move {
+                    let transcript = fetch.await.ok()?;
+                    tokio::task::spawn_blocking(move || save(&transcript, choice)).await.ok().flatten()
+                };
                 tui.app.spawn(
-                    transcript(tui, &session, json.then_some(choice.sanitize)),
+                    job,
                     bind!(tui, |tui, _, result| {
-                        let content = result.ok().and_then(|transcript| match choice.format {
-                            export::Format::Markdown => Some(markdown(&transcript, choice.thinking, choice.tools)),
-                            export::Format::Json => {
-                                serde_json::to_string_pretty(&transcript).ok().map(|text| text + "\n")
-                            }
+                        let outcome = result.ok_or(()).and_then(|exported| match exported {
+                            Exported::Copy(text) => tui.app.copy_to_clipboard(&text).then_some(None).ok_or(()),
+                            Exported::Saved(path) => Ok(Some(path)),
                         });
-                        let outcome = content.ok_or(()).and_then(|content| match choice.action {
-                            export::Action::Copy => tui.app.copy_to_clipboard(&content).then_some(None).ok_or(()),
-                            export::Action::Export => {
-                                let extension = if json { "json" } else { "md" };
-                                let directory = match choice.location {
-                                    export::Location::Project => std::env::current_dir().unwrap_or_default(),
-                                    export::Location::Temp => opencode_local::paths::temp(),
-                                };
-                                let path = directory.join(format!("session-{}.{extension}", opencode_local::id::v4()));
-                                std::fs::write(&path, content).map(|_| Some(path.display().to_string())).map_err(drop)
-                            }
-                        });
+                        crate::features::release::freed(&tui.app);
                         match outcome {
                             Ok(Some(path)) => export::result(&tui, path),
                             Ok(None) => {
@@ -363,16 +362,21 @@ fn take_back(tui: &Tui, session: SessionID, message: Option<SessionMessageUser>)
         tui.toasts.show(ToastOptions::new(Variant::Error, "Nothing to undo").duration(Duration::from_millis(3000)));
         return;
     };
-    let pending = tui.data.read(|state| {
-        state.pending(&session).iter().any(|item| matches!(item, SessionInboxInfo::User(user) if user.id == message.id))
-    });
-    let client = tui.data.client().clone();
-    let target = session.clone();
     let prompt = restored(
         &tui.app,
         projected(&message.text, message.files.as_deref(), message.agents.as_deref(), message.skills.as_deref()),
     );
-    let SessionMessageUser { id, .. } = message;
+    // A cancel or a committed revert releases the prompt's `media:` files, and a redo must not race their reads: the
+    // bytes are read back before anything changes, and the prompt goes back at once when it does.
+    read_back(tui, prompt, true, move |tui, prompt| take_back_resolved(tui, session, message.id, prompt));
+}
+
+fn take_back_resolved(tui: &Tui, session: SessionID, id: SessionMessageID, prompt: Value) {
+    let pending = tui.data.read(|state| {
+        state.pending(&session).iter().any(|item| matches!(item, SessionInboxInfo::User(user) if user.id == id))
+    });
+    let client = tui.data.client().clone();
+    let target = session.clone();
     if pending {
         tui.app.spawn(
             async move {
@@ -438,7 +442,13 @@ pub(super) fn reply(message: &SessionMessageInfo) -> Option<String> {
 pub(crate) fn append_prompt(tui: &Tui, session: &SessionID, prompt: Value, redoable: bool) {
     if has_refs(&prompt) {
         let session = session.clone();
-        return read_back(tui, prompt, move |tui, prompt| append_prompt(tui, &session, prompt, redoable));
+        return read_back(tui, prompt, false, move |tui, prompt| {
+            // A redo while the files were read back has put the prompt back in the transcript.
+            let reverted = tui.data.read(|state| state.session(&session).is_some_and(|info| info.revert.is_some()));
+            if reverted || !redoable {
+                append_prompt(tui, &session, prompt, redoable);
+            }
+        });
     }
     let drafts = &tui.prompt.drafts;
     let mounted = tui.prompt.current.borrow().upgrade().filter(|inner| inner.session.as_ref() == Some(session));
@@ -469,8 +479,10 @@ fn has_refs(prompt: &Value) -> bool {
 
 /// Calls `then` with `prompt` once each of its `media:` files is read back into a `data:` URI (`restoredPromptInput`):
 /// a draft then keeps its bytes after the server releases the blob (an inbox cancel, or a committed revert), and the
-/// composer previews and resends it like a pasted image. A file whose read fails is left out.
-pub(crate) fn read_back(tui: &Tui, mut prompt: Value, then: impl FnOnce(&Tui, Value) + 'static) {
+/// composer previews and resends it like a pasted image. A file the server no longer has (`FileNotFoundError`) is left
+/// out with a warning. Any other failed read may leave a file that still exists: a `strict` caller, which has changed
+/// nothing yet, stops instead, to retry (`usePromptRestore`); the others leave the file out too.
+pub(crate) fn read_back(tui: &Tui, mut prompt: Value, strict: bool, then: impl FnOnce(&Tui, Value) + 'static) {
     let refs: Vec<String> = prompt["files"]
         .as_array()
         .into_iter()
@@ -486,19 +498,35 @@ pub(crate) fn read_back(tui: &Tui, mut prompt: Value, then: impl FnOnce(&Tui, Va
         async move {
             use base64::Engine;
             let bytes = client.experimental_media_get(&ExperimentalMediaGetInput { hash: MediaHash(hash) }).await;
-            bytes.ok().map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+            bytes.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
         }
     });
     tui.app.spawn(
         futures_util::future::join_all(reads),
-        bind!(tui, |tui, _, mut read| {
+        bind!(tui, |tui, _, mut read: Vec<Result<String, opencode_api::error::Error>>| {
+            let missing = |error: &opencode_api::error::Error| {
+                error.declared().is_some_and(|declared| declared.is::<FileNotFoundError>())
+            };
+            let failed = read.iter().find_map(|read| read.as_ref().err().filter(|error| !missing(error)));
+            if let Some(error) = failed.filter(|_| strict) {
+                tui.toasts.error(error.tui_message());
+                return;
+            }
+            let message = match read.iter().filter(|read| read.is_err()).count() {
+                0 => None,
+                1 => Some("An image in this message is no longer stored, so it can't be restored".to_owned()),
+                lost => Some(format!("{lost} images in this message are no longer stored, so they can't be restored")),
+            };
+            if let Some(message) = message {
+                tui.toasts.show(ToastOptions::new(Variant::Warning, message));
+            }
             read.reverse();
             if let Some(files) = prompt["files"].as_array_mut() {
                 files.retain_mut(|file| {
                     if file["uri"].as_str().and_then(media_hash).is_none() {
                         return true;
                     }
-                    let Some(data) = read.pop().flatten() else { return false };
+                    let Some(Ok(data)) = read.pop() else { return false };
                     let mime = file.as_object_mut().and_then(|file| file.remove("mime"));
                     let mime = mime.as_ref().and_then(Value::as_str).unwrap_or("application/octet-stream");
                     file["uri"] = Value::String(format!("data:{mime};base64,{data}"));
@@ -635,24 +663,69 @@ fn transcript(
     }
 }
 
-fn markdown(transcript: &Value, thinking: bool, tools: bool) -> String {
-    let body: Vec<String> = transcript["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|message| message_markdown(message, thinking, tools))
-        .collect();
+/// What an export made on its task's thread: the text to copy, or the path of the file it wrote.
+enum Exported {
+    Copy(String),
+    Saved(String),
+}
+
+/// Writes an export of `transcript` as `choice` asks: the text to copy, or the file it saved.
+fn save(transcript: &Value, choice: export::Choice) -> Option<Exported> {
+    let write = |out: &mut dyn Write| match choice.format {
+        export::Format::Markdown => markdown(transcript, choice.thinking, choice.tools, out),
+        export::Format::Json => {
+            serde_json::to_writer_pretty(&mut *out, transcript)?;
+            out.write_all(b"\n")
+        }
+    };
+    if choice.action == export::Action::Copy {
+        return written(write).map(Exported::Copy);
+    }
+    let extension = if choice.format == export::Format::Json { "json" } else { "md" };
+    let directory = match choice.location {
+        export::Location::Project => std::env::current_dir().unwrap_or_default(),
+        export::Location::Temp => opencode_local::paths::temp(),
+    };
+    let path = directory.join(format!("session-{}.{extension}", opencode_local::id::v4()));
+    let saved = std::fs::File::create(&path).and_then(|file| {
+        let mut out = std::io::BufWriter::new(file);
+        write(&mut out)?;
+        out.flush()
+    });
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+    saved.ok().map(|()| Exported::Saved(path.display().to_string()))
+}
+
+/// The text `write` writes, held once.
+fn written(write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> Option<String> {
+    let mut out = Vec::new();
+    write(&mut out).ok()?;
+    String::from_utf8(out).ok()
+}
+
+/// Writes each message as it is formatted, so the transcript is never held as text more than once.
+fn markdown(transcript: &Value, thinking: bool, tools: bool, out: &mut dyn Write) -> std::io::Result<()> {
     let info = &transcript["info"];
     let title =
         serde_json::from_value(info.clone()).map(|info| crate::dialogs::session_list::title(&info)).unwrap_or_default();
     let time = |key: &str| locale_string(info["time"][key].as_f64().unwrap_or(f64::NAN));
-    format!(
-        "# {title}\n\n**Session ID:** {}\n**Created:** {}\n**Updated:** {}\n\n---\n\n{}\n",
+    write!(
+        out,
+        "# {title}\n\n**Session ID:** {}\n**Created:** {}\n**Updated:** {}\n\n---\n\n",
         info["id"].as_str().unwrap_or_default(),
         time("created"),
         time("updated"),
-        body.join("\n\n---\n\n"),
-    )
+    )?;
+    let messages = transcript["messages"].as_array().into_iter().flatten();
+    for (index, body) in messages.filter_map(|message| message_markdown(message, thinking, tools)).enumerate() {
+        if index > 0 {
+            out.write_all(b"\n\n---\n\n")?;
+        }
+        out.write_all(body.as_bytes())?;
+    }
+    out.write_all(b"\n")
 }
 
 fn message_markdown(message: &Value, thinking: bool, tools: bool) -> Option<String> {

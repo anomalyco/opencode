@@ -280,7 +280,7 @@ export const layer = (options?: Options) =>
         references: Set<string>,
       ) {
         const result = yield* processes
-          .run(ChildProcess.make("plutil", ["-convert", "json", "-o", "-", plist], { stdin: "ignore" }), {
+          .run(ChildProcess.make("/usr/bin/plutil", ["-convert", "json", "-o", "-", plist], { stdin: "ignore" }), {
             timeout: "10 seconds",
           })
           .pipe(Effect.flatMap(AppProcess.requireSuccess), Effect.option)
@@ -615,27 +615,87 @@ export const node = configured()
 
 function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
-  if (patch.agents?.title?.model === undefined) return withShell
-  return applyTitleModelPatch(withShell, patch.agents.title.model)
+  const withAgents = patch.agents
+    ? Object.entries(patch.agents).reduce(
+        (current, [id, agent]) =>
+          agent.model === undefined ? current : applyAgentModelPatch(current, id, agent.model),
+        withShell,
+      )
+    : withShell
+  const withMcpApps =
+    patch.experimental?.mcp_apps === undefined
+      ? withAgents
+      : editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
+  if (patch.experimental?.env_secrets === undefined) return withMcpApps
+  return editConfigJson(withMcpApps, ["experimental", "env_secrets"], patch.experimental.env_secrets ?? undefined)
 }
 
-function applyTitleModelPatch(text: string, model: string | null) {
-  if (model !== null) return editConfigJson(text, ["agents", "title", "model"], model)
+function applyAgentModelPatch(text: string, id: string, model: string | null) {
   const parsed: unknown = parse(text, [], { allowTrailingComma: true })
-  if (!isRecord(parsed)) return text
-  const nativeTitle = isRecord(parsed.agents) && isRecord(parsed.agents.title) ? parsed.agents.title : undefined
+  if (!isRecord(parsed)) return model !== null ? editConfigJson(text, ["agents", id, "model"], model) : text
+  const nativeAgent = ownRecord(parsed.agents, id)
+  const legacyRoots = legacyAgentRoots(parsed, id)
+
+  // Edit legacy V1 `agent.<id>` / `mode.<id>` entries in place when no native `agents.<id>` exists,
+  // avoiding a duplicate native block that would silently shadow later edits to the legacy entry.
+  if (!nativeAgent && legacyRoots.length > 0) {
+    if (model !== null) {
+      const target = legacyRoots[0]!
+      const entry = ownRecord(parsed[target], id)!
+      const [base, variant] = splitModelVariant(model)
+      const withModel = editConfigJson(text, [target, id, "model"], base)
+      if (variant) return editConfigJson(withModel, [target, id, "variant"], variant)
+      return Object.hasOwn(entry, "variant") ? editConfigJson(withModel, [target, id, "variant"], undefined) : withModel
+    }
+
+    const cleared = legacyRoots.reduce((current, root) => {
+      const entry = ownRecord(parsed[root], id)
+      const withoutModel =
+        entry && Object.hasOwn(entry, "model") ? editConfigJson(current, [root, id, "model"], undefined) : current
+      const withoutVariant =
+        entry && Object.hasOwn(entry, "variant")
+          ? editConfigJson(withoutModel, [root, id, "variant"], undefined)
+          : withoutModel
+      return pruneEmptyObjectPath(withoutVariant, [root, id])
+    }, text)
+    if (id === "title" && typeof parsed.small_model === "string") return editConfigJson(cleared, ["agents", "title"], {})
+    return cleared
+  }
+
+  if (model !== null) return editConfigJson(text, ["agents", id, "model"], model)
+
   const withoutModel =
-    nativeTitle && "model" in nativeTitle ? editConfigJson(text, ["agents", "title", "model"], undefined) : text
-  // Keep an explicit empty native `agents.title` when legacy V1 keys exist so ConfigNormalize clears
-  // the title model without deleting `small_model` or `agent.title.model` for V1 installs.
-  if (hasLegacyTitleModel(parsed))
-    return nativeTitle ? withoutModel : editConfigJson(withoutModel, ["agents", "title"], {})
-  return nativeTitle ? pruneEmptyObjectPath(withoutModel, ["agents", "title"]) : withoutModel
+    nativeAgent && Object.hasOwn(nativeAgent, "model") ? editConfigJson(text, ["agents", id, "model"], undefined) : text
+  // Keep an explicit native `agents.<id>` when legacy V1 keys still supply a model (such as `small_model`
+  // for `title`, or a legacy block alongside a native one) without deleting the legacy keys.
+  if (hasLegacyAgentModel(parsed, id))
+    return nativeAgent ? withoutModel : editConfigJson(withoutModel, ["agents", id], {})
+  return nativeAgent ? pruneEmptyObjectPath(withoutModel, ["agents", id]) : withoutModel
 }
 
-function hasLegacyTitleModel(parsed: Record<string, unknown>) {
-  if (typeof parsed.small_model === "string") return true
-  return isRecord(parsed.agent) && isRecord(parsed.agent.title) && parsed.agent.title.model !== undefined
+function ownRecord(parent: unknown, key: string) {
+  if (!isRecord(parent) || !Object.hasOwn(parent, key)) return undefined
+  const value = parent[key]
+  return isRecord(value) ? value : undefined
+}
+
+function legacyAgentRoots(parsed: Record<string, unknown>, id: string): readonly ("mode" | "agent")[] {
+  // `mode` outranks `agent` in ConfigNormalize, so list it first.
+  const roots: ("mode" | "agent")[] = []
+  if (ownRecord(parsed.mode, id)) roots.push("mode")
+  if (ownRecord(parsed.agent, id)) roots.push("agent")
+  return roots
+}
+
+function hasLegacyAgentModel(parsed: Record<string, unknown>, id: string) {
+  if (id === "title" && typeof parsed.small_model === "string") return true
+  return legacyAgentRoots(parsed, id).some((root) => ownRecord(parsed[root], id)?.model !== undefined)
+}
+
+function splitModelVariant(model: string): readonly [string, string | undefined] {
+  const hash = model.indexOf("#")
+  if (hash === -1) return [model, undefined]
+  return [model.slice(0, hash), model.slice(hash + 1) || undefined]
 }
 
 function pruneEmptyObjectPath(text: string, [rootKey, childKey]: readonly [string, string]) {

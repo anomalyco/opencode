@@ -199,6 +199,8 @@ export interface Input<A extends Apis, C extends Catalog = Catalog> {
   readonly auth?: Auth.ApiKey
   /** `native` namespace, when it differs from `id`. */
   readonly metadataKey?: string
+  /** A string `provider` setting replaces `id`, for a generic host that serves many providers. */
+  readonly idFromSettings?: boolean
   readonly apis: A
   /** Generated from models.dev by `script/catalog.ts`. */
   readonly catalog?: C
@@ -232,18 +234,19 @@ type ApiSettings<S, A extends Apis, Name> = [Name] extends [never]
 type Without<T, K> = { [P in keyof T as P extends K ? never : P]: T[P] }
 
 /**
- * A provider from plain data: the function from settings to the provider. Making one reads nothing; credentials and
- * the environment are read when a request is sent.
+ * A provider from plain data: the function from settings to the provider. Making a model reads the environment for its
+ * base URL and throws on settings that name no valid host; credentials are read when a request is sent.
  */
 export const make =
-  <const A extends Apis, const C extends Catalog = {}>(input: Input<A, C>) =>
-  (settings?: Settings<OptionsOf<DefaultApi<A>>>): Provider<A, BundleOf<C>> => {
-    const auth = credential(input, settings ?? {})
+  <const A extends Apis, const C extends Catalog = {}>(declared: Input<A, C>) =>
+  (options?: Settings<OptionsOf<DefaultApi<A>>>): Provider<A, BundleOf<C>> => {
+    const { input, settings } = identify(declared, options ?? {})
+    const auth = credential(input, settings)
     const model = (kind: Api.Kind) => (modelID: string, definition?: Definition) => {
       const resolved =
         kind === "language" && definition === undefined ? bundled(input.catalog ?? {}, modelID) : definition
       const api = select(input, kind, resolved?.api)
-      return bind(input, settings ?? {}, kind, api, auth(api.auth ?? input.auth), modelID, resolved)
+      return bind(input, settings, kind, api, auth(api.auth ?? input.auth), modelID, resolved)
     }
     const provider: Provider = {
       ...Object.fromEntries(
@@ -256,6 +259,17 @@ export const make =
     // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
     return provider as Provider<A, BundleOf<C>>
   }
+
+// A string `provider` names the host only where `idFromSettings` allows it, and is never sent as a provider option.
+// Any other value, such as OpenRouter's routing object, is a provider option like any other key.
+const identify = <A extends Apis, C extends Catalog>(
+  input: Input<A, C>,
+  settings: Settings & ProviderPackage.Settings,
+): { readonly input: Input<A, C>; readonly settings: Settings & ProviderPackage.Settings } => {
+  const { provider, ...rest } = settings
+  if (typeof provider !== "string") return { input, settings }
+  return { input: input.idFromSettings ? { ...input, id: provider } : input, settings: rest }
+}
 
 /**
  * The credential each API's models get from one provider call: the `authToken` or `apiKey` setting, one value shared by
@@ -416,7 +430,7 @@ const bind = <A extends Apis, K extends Api.Kind>(
   })
 }
 
-// Fails when a request is sent, like every other check of a provider's settings.
+// Fails when the model is made, like every other check of a provider's settings.
 const invalid = <A extends Apis>(input: Input<A>, message: string) =>
   Effect.fail(
     new ProviderConfigurationError({

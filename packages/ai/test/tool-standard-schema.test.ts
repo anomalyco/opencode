@@ -144,18 +144,12 @@ describe("Standard Schema tools", () => {
       properties: { city: { type: "string" } },
       required: ["city"],
     })
-    const [ok, failed] = await Effect.runPromise(
-      Effect.all([
-        ToolRuntime.dispatch([weather], call("weather", { city: "Paris" })),
-        ToolRuntime.dispatch([broken], call("broken", {})),
-      ]),
-    )
+    const ok = await Effect.runPromise(ToolRuntime.dispatch([weather], call("weather", { city: "Paris" })))
+    const failed = await Effect.runPromise(Effect.flip(ToolRuntime.dispatch([broken], call("broken", {}))))
     expect(ok.result).toEqual({ type: "json", value: { temperature: 5 } })
-    expect(failed.result).toEqual({
-      type: "error",
-      value:
-        'Tool returned an invalid value for its output schema: Invalid type: Expected number but received "hot"\n  at ["temperature"]',
-    })
+    expect(failed.message).toBe(
+      'Tool broken returned a value that doesn\'t match its output schema: Invalid type: Expected number but received "hot"\n  at ["temperature"]',
+    )
   })
 
   test("rejects a Standard Schema without JSON Schema when the tool is created", () => {

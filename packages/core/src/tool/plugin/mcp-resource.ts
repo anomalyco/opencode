@@ -42,8 +42,15 @@ export const Plugin = {
                 metadata: {},
                 ...Permission.invocation(context),
               })
-              if (input.server === undefined) return { output: yield* mcp.resourceCatalog() }
-              return { output: yield* mcp.resources({ server: input.server }) }
+              const catalog =
+                input.server === undefined ? yield* mcp.resourceCatalog() : yield* mcp.resources({ server: input.server })
+              // MCP App views (`ui://`) are UI for the client to render, not content for the model.
+              return {
+                output: {
+                  resources: catalog.resources.filter((resource) => !resource.uri.startsWith("ui://")),
+                  templates: catalog.templates.filter((template) => !template.uriTemplate.startsWith("ui://")),
+                },
+              }
             }).pipe(Effect.mapError((error) => new ToolFailure({ message: error.message, error }))),
         })
         editor.add({
@@ -75,7 +82,8 @@ export const Plugin = {
                   message: `MCP server "${input.server}" is not connected or does not expose resources`,
                 })
               return {
-                output: resource,
+                // A part's `_meta` is for MCP App hosts, such as a view's CSP, not for the model.
+                output: { ...resource, contents: resource.contents.map(({ _meta: _, ...part }) => part) },
                 content: resource.contents.flatMap((part) => {
                   if (part.type !== "blob" || part.mimeType === undefined) return []
                   const mime = Mime.essence(part.mimeType)

@@ -32,6 +32,8 @@ fn routes() -> Vec<MemoryRoute> {
         .collect();
     routes.push(MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [], "cursor": {} })));
     routes.push(MemoryRoute::json("GET", "/api/config", 200, &json!([])));
+    // A 404 here toasts "Data migration failed" late, a frame in the middle of a count.
+    routes.push(MemoryRoute::json("GET", "/api/experimental/migration/v1", 200, &json!({ "status": "completed" })));
     routes
 }
 
@@ -135,6 +137,8 @@ fn tabs_open_close_and_persist_in_the_cwd_scope() {
     h.app.press("ctrl+x");
     h.app.press("w");
     h.wait_tabs(&["ses_a"], Some("ses_a"));
+    // A closed tab drops its transcript at once, though it was viewed last.
+    assert!(h.tui.data.read(|state| state.messages(&SessionID::from("ses_b")).is_empty()));
     h.app.press("ctrl+shift+t");
     h.wait_tabs(&["ses_a", "ses_b"], Some("ses_b"));
     // A tab that can be reopened keeps its draft.
@@ -171,9 +175,9 @@ fn clear_closes_the_tab_and_goes_home() {
     assert!(screen.lines().next().unwrap().contains("Fix the parser"), "{screen}");
 }
 
-// Open tabs retain transcripts; background retention keeps the three most recently viewed roots.
+// The routed session and the two viewed before it keep their transcripts; every session keeps its info.
 #[test]
-fn only_the_last_three_viewed_sessions_keep_their_transcripts() {
+fn only_the_routed_and_two_recent_sessions_keep_their_transcripts() {
     let ids: Vec<String> = (1..=6).map(|n| format!("ses_{n}")).collect();
     let mut routes = vec![
         MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [], "cursor": {} })),
@@ -202,12 +206,12 @@ fn only_the_last_three_viewed_sessions_keep_their_transcripts() {
         h.tui.navigate(support::session_route(id));
         h.wait_for(&format!("Hello from {id}"));
     }
-    h.tui.navigate(Route::Home);
     let loaded = |id: &String| h.tui.data.read(|state| !state.messages(&SessionID(id.clone())).is_empty());
     let kept = h.app.wait_until(WAIT, || ids.iter().filter(|id| loaded(id)).count() == 3);
     let held: Vec<_> = ids.iter().filter(|id| loaded(id)).collect();
     assert!(kept, "{held:?}");
     assert_eq!(held, ids[3..].iter().collect::<Vec<_>>());
+    assert!(h.tui.data.read(|state| ids.iter().all(|id| state.session(id).is_some())));
 }
 
 #[test]
@@ -537,6 +541,38 @@ fn clicking_the_open_tab_leaves_the_transcript_as_it_is() {
     painted.push(h.app.render().text());
     let changed = painted.iter().find(|text| **text != before);
     assert!(changed.is_none(), "before:\n{before}\nafter:\n{}", changed.unwrap());
+}
+
+// A session streaming in a background tab changes nothing on screen: with animations off, its batches paint no frame.
+#[test]
+fn a_background_stream_paints_no_frames() {
+    let h = mount(120, json!({ "animations": false }));
+    // Still, so a plugin call slowed by a loaded machine does not cost the frame that ends the monitor's count.
+    let now = std::time::Instant::now();
+    h.tui.plugins.monitor().set_clock(move || now);
+    h.open("ses_b");
+    h.wait_for("Write the docs");
+    h.settled(&both_tabs());
+    let event = |seq: u64, kind: &str, data: Value| {
+        let durable = json!({ "aggregateID": "ses_a", "seq": seq, "version": 1 });
+        let event = json!({ "id": format!("evt_{seq}"), "created": 10_000 + seq, "type": kind, "durable": durable, "data": data });
+        serde_json::from_value::<V2Event>(event).unwrap()
+    };
+    let part = json!({ "sessionID": "ses_a", "assistantMessageID": "msg_a", "ordinal": 0, "agent": "build", "model": { "providerID": "p", "id": "m" }, "started": 1 });
+    h.tui
+        .data
+        .apply(vec![event(1, "session.step.started", part.clone()), event(2, "session.text.started", part.clone())]);
+    // Twice: the replies to the reads the first settle's timers sent land during the second.
+    frames(&h);
+    frames(&h);
+    let painted = (3..103).filter(|seq| {
+        let mut delta = part.clone();
+        delta["delta"] = json!("word ");
+        h.tui.data.apply(vec![event(*seq, "session.text.delta", delta)]);
+        h.app.advance(std::time::Duration::from_millis(10));
+        h.app.needs_frame().then(|| h.app.render()).is_some()
+    });
+    assert_eq!(painted.count(), 0, "{}", h.app.text());
 }
 
 /// The frames painted over 8 s without input, one each time the app asks for one, as `App::event_loop` does, in

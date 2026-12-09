@@ -1,7 +1,7 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
-import { Duration, Arbitrary, Clock, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
+import { Duration, Arbitrary, Clock, Context, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
@@ -395,17 +395,45 @@ describe("Config", () => {
   )
 
   test("resolves the system configuration directory per platform", () => {
-    expect(ConfigDiscovery.systemDirectory("darwin", {})).toBe(
-      AbsolutePath.make("/Library/Application Support/opencode"),
-    )
-    expect(ConfigDiscovery.systemDirectory("linux", {})).toBe(AbsolutePath.make("/etc/opencode"))
-    expect(ConfigDiscovery.systemDirectory("win32", { ProgramData: "D:\\ProgramData" })).toBe(
-      AbsolutePath.make(path.join("D:\\ProgramData", "opencode")),
-    )
-    expect(ConfigDiscovery.systemDirectory("win32", {})).toBe(
-      AbsolutePath.make(path.join("C:\\ProgramData", "opencode")),
-    )
+    expect(ConfigDiscovery.systemDirectory("darwin")).toBe(AbsolutePath.make("/Library/Application Support/opencode"))
+    expect(ConfigDiscovery.systemDirectory("linux")).toBe(AbsolutePath.make("/etc/opencode"))
   })
+
+  it.effect("resolves the Windows system directory from the Windows directory, never the environment", () =>
+    withEnv({ ProgramData: "D:\\Redirected", ALLUSERSPROFILE: "D:\\Redirected", SystemDrive: "D:" }, () =>
+      Effect.sync(() =>
+        expect(ConfigDiscovery.systemDirectory("win32", () => "E:\\WINDOWS")).toBe(
+          AbsolutePath.make("E:\\ProgramData\\opencode"),
+        ),
+      ),
+    ),
+  )
+
+  test("checks per-user managed preferences only for a name that is one path segment", () => {
+    const machine = AbsolutePath.make("/Library/Managed Preferences/ai.opencode.managed.plist")
+    expect(ConfigDiscovery.preferencePaths("alex")).toEqual([
+      AbsolutePath.make("/Library/Managed Preferences/alex/ai.opencode.managed.plist"),
+      machine,
+    ])
+    for (const user of ["", ".", "..", "../../tmp/evil", "a/b", "a\0b"]) {
+      expect(ConfigDiscovery.preferencePaths(user)).toEqual([machine])
+    }
+  })
+
+  // Only macOS reads the account, from its user database. Bun reads $USER at launch, so a child process gets a forged one.
+  ;(process.platform === "darwin" ? test : test.skip)(
+    "reads the managed preferences account from the effective user, never $USER",
+    async () => {
+      const script = `const { ConfigHost } = await import("#config-host"); console.log(ConfigHost.userName())`
+      const forged = { ...process.env, USER: "../../tmp/evil", LOGNAME: "../../tmp/evil" }
+      expect(
+        await Bun.$`${process.execPath} -e ${script}`
+          .cwd(path.join(import.meta.dirname, "../.."))
+          .env(forged)
+          .text(),
+      ).toBe(await Bun.$`/usr/bin/id -un`.text())
+    },
+  )
 
   test("strips MDM payload metadata from managed preferences", () => {
     expect(
@@ -839,26 +867,64 @@ describe("Config", () => {
     ),
   )
 
-  const countReloads = () => {
+  // Counts Config reloads, and `settled` waits out the watches' readiness reloads, so later counts only see what the test
+  // triggers. Each watch requests a reload once it is ready, after resolving its path, so a late one can land after the
+  // debounce and reload a second time: settled waits for every watch to be ready and for a reload that started after the
+  // last of them to end.
+  const countReloads = (watcher: Layer.Layer<Watcher.Service | Watcher.Test> = Watcher.testLayer) => {
     const counter = { reloads: 0 }
-    let finished = () => {}
-    const first = new Promise<void>((resolve) => (finished = resolve))
+    // Config subscribes to every planned target again on each reload, and keeps only the first: count targets, not calls.
+    const state = { subscribed: new Set<string>(), ready: new Set<string>(), step: 0, lastReady: 0, covered: false }
+    const done = Promise.withResolvers<void>()
+    const check = () => {
+      if (state.subscribed.size > 0 && state.ready.size === state.subscribed.size && state.covered) done.resolve()
+    }
     const tracer = Tracer.make({
       span: (options) => {
         const span = Tracer.nativeTracer.span(options)
         if (options.name !== "Config.reload") return span
         counter.reloads++
+        const started = ++state.step
         const end = span.end.bind(span)
         span.end = (time, exit) => {
           end(time, exit)
-          finished()
+          if (started > state.lastReady) state.covered = true
+          check()
         }
         return span
       },
     })
-    // The watches' readiness reload; later counts only see what the test triggers.
-    const settled = Effect.promise(() => first).pipe(Effect.timeout("3 seconds"))
-    return { counter, tracer, settled }
+    const counted = Layer.effectContext(
+      Effect.gen(function* () {
+        const context = yield* Layer.build(watcher)
+        const inner = Context.get(context, Watcher.Service)
+        return context.pipe(
+          Context.add(
+            Watcher.Service,
+            Watcher.Service.of({
+              subscribe: (input, onReady = Effect.void) => {
+                const key = JSON.stringify(input)
+                state.subscribed.add(key)
+                return inner.subscribe(
+                  input,
+                  onReady.pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        state.ready.add(key)
+                        state.lastReady = ++state.step
+                        state.covered = false
+                      }),
+                    ),
+                  ),
+                )
+              },
+            }),
+          ),
+        )
+      }),
+    )
+    const settled = Effect.promise(() => done.promise).pipe(Effect.timeout("10 seconds"))
+    return { counter, tracer, settled, watcher: counted }
   }
 
   it.live("does not reload when an unrelated file under a config root changes", () =>
@@ -873,7 +939,7 @@ describe("Config", () => {
             await fs.mkdir(project, { recursive: true })
             await fs.writeFile(file, JSON.stringify({ shell: "one" }))
           })
-          const { counter, tracer, settled } = countReloads()
+          const { counter, tracer, settled, watcher: counted } = countReloads()
           return yield* Effect.gen(function* () {
             const config = yield* Config.Service
             const watcher = yield* Watcher.Test
@@ -895,10 +961,7 @@ describe("Config", () => {
             yield* Effect.sleep("50 millis")
             expect(counter.reloads).toBe(before)
             expect(Config.latest(yield* config.entries(), "shell")).toBe("one")
-          }).pipe(
-            Effect.provide(testLayer(project, global, project, undefined, Watcher.testLayer)),
-            Effect.withTracer(tracer),
-          )
+          }).pipe(Effect.provide(testLayer(project, global, project, undefined, counted)), Effect.withTracer(tracer))
         }),
       ),
     ),
@@ -930,7 +993,7 @@ describe("Config", () => {
             ),
           ),
         ).pipe(Layer.provideMerge(Watcher.testLayer))
-        const { tracer, settled } = countReloads()
+        const { tracer, settled, watcher: counted } = countReloads(canonical)
         return yield* Effect.gen(function* () {
           const config = yield* Config.Service
           const watcher = yield* Watcher.Test
@@ -946,7 +1009,7 @@ describe("Config", () => {
           yield* watcher.emit({ type: "delete", path: real })
           yield* Fiber.join(deleted).pipe(Effect.timeout("3 seconds"))
           expect(Config.latest(yield* config.entries(), "shell")).toBeUndefined()
-        }).pipe(Effect.provide(testLayer(tmp.path, link, tmp.path, undefined, canonical)), Effect.withTracer(tracer))
+        }).pipe(Effect.provide(testLayer(tmp.path, link, tmp.path, undefined, counted)), Effect.withTracer(tracer))
       }),
     ),
   )
@@ -970,7 +1033,7 @@ describe("Config", () => {
               : {
                   content: JSON.stringify({ shell: "{file:alias/work.json}" }),
                 }
-          const { tracer, settled } = countReloads()
+          const { tracer, settled, watcher: counted } = countReloads()
           return yield* Effect.gen(function* () {
             const config = yield* Config.Service
             const watcher = yield* Watcher.Test
@@ -982,7 +1045,7 @@ describe("Config", () => {
             yield* Fiber.join(changed).pipe(Effect.timeout("3 seconds"))
             expect(Config.latest(yield* config.entries(), "shell")).toBe("two")
           }).pipe(
-            Effect.provide(testLayer(tmp.path, global, tmp.path, undefined, undefined, undefined, undefined, options)),
+            Effect.provide(testLayer(tmp.path, global, tmp.path, undefined, counted, undefined, undefined, options)),
             Effect.withTracer(tracer),
           )
         }),
