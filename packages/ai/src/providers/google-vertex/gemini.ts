@@ -1,2 +1,1 @@
-export { model } from "../google-vertex.js"
-export type { Settings } from "../google-vertex.js"
+export { model, type Settings } from "../google-vertex.js"

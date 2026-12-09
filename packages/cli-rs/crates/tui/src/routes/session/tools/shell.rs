@@ -1,5 +1,7 @@
 //! Shell tool view with paged output for named shells.
 
+use std::borrow::Cow;
+
 use opencode_api::generated::ShellID;
 use opencode_ui::motion::Spinner;
 use opencode_ui::tool_info::ShellInput;
@@ -23,6 +25,9 @@ struct Inner {
     paints: Paints,
     body: View,
     call: RefCell<Option<Call>>,
+    /// The output of a call without a shell ID, or of a stopped one: kept apart from [`Call`], so an update that
+    /// changes nothing compares it instead of copying it.
+    printed: RefCell<Option<String>>,
     expanded: Switch,
     output: RefCell<Output>,
     was_running: Cell<bool>,
@@ -38,8 +43,6 @@ struct Call {
     workdir: String,
     status: Status,
     background: bool,
-    /// The output of a call without a shell ID.
-    output: Option<String>,
     permission: bool,
     error: Option<String>,
     width: i64,
@@ -72,6 +75,7 @@ impl Shell {
             paints: Paints::default(),
             body,
             call: RefCell::default(),
+            printed: RefCell::default(),
             expanded: cx.toggles.switch(),
             output: RefCell::default(),
             was_running: Cell::new(false),
@@ -109,12 +113,20 @@ impl Shell {
             .and_then(|id| cx.state.shell(&ShellID(id.clone())).map(|shell| shell.location.directory.clone()))
             .or(cx.directory.map(str::to_owned));
         let stopped = stopped(props);
+        let printed = || match stopped {
+            Some((output, _)) => Some(Cow::Borrowed(output)),
+            None if shell.is_some() => None,
+            None => props.output(),
+        };
+        // A sibling's update or a refit changes none of the output: compare it with what shows before copying it.
+        let same = match stopped {
+            None if shell.is_none() => props.output_is(self.0.printed.borrow().as_deref()),
+            _ => self.0.printed.borrow().as_deref() == printed().as_deref(),
+        };
+        if !same {
+            *self.0.printed.borrow_mut() = printed().map(Cow::into_owned);
+        }
         let call = Call {
-            output: match &stopped {
-                Some((output, _)) => Some(output.clone()),
-                None if shell.is_some() => None,
-                None => props.output.clone(),
-            },
             shell,
             command: ShellInput(props.input).command().str().map(str::to_owned),
             workdir: format_path(cx, ShellInput(props.input).workdir().str()),
@@ -122,11 +134,12 @@ impl Shell {
             background: status == Status::Completed
                 && props.metadata.get("status").and_then(serde_json::Value::as_str) == Some("running"),
             permission: props.permission,
-            error: stopped.map(|(_, notice)| notice).or_else(|| props.error().map(str::to_owned)),
+            error: stopped.map(|(_, notice)| notice).or(props.error()).map(str::to_owned),
             width: content_width(cx),
             directory,
         };
-        self.0.listed.set(call.shell.as_ref().is_some_and(|id| cx.state.shell(&ShellID(id.clone())).is_some()));
+        let listed = call.shell.as_ref().is_some_and(|id| cx.state.shell(&ShellID(id.clone())).is_some());
+        let unchanged = self.0.listed.replace(listed) == listed && same && self.0.call.borrow().as_ref() == Some(&call);
         let first = self.0.call.replace(Some(call)).is_none();
         self.0.expanded.key(format!("shell {}", props.part.id));
         // A row built again for a call the reader opened reads its output, as the click that opened it did.
@@ -134,21 +147,24 @@ impl Shell {
             self.0.load(!self.0.background_running());
         }
         self.0.watch();
-        self.0.paint();
+        // A change to another part of the message updates this row too: nothing it shows changed.
+        if !unchanged {
+            self.0.paint();
+        }
     }
 }
 
 /// `stoppedShell`: a call the user stopped fails with its output followed by a notice, which its metadata names. Its
 /// output shows like a finished call's and only the notice as the error. A plugin that rewrote the error gets it shown
 /// as is.
-fn stopped(props: &Props<'_>) -> Option<(String, String)> {
+fn stopped<'a>(props: &'a Props<'_>) -> Option<(&'a str, &'a str)> {
     if props.status() != Status::Error || props.metadata.get("interrupted") != Some(&serde_json::Value::Bool(true)) {
         return None;
     }
     let notice =
         props.metadata.get("notice").and_then(serde_json::Value::as_str).filter(|notice| !notice.is_empty())?;
     let output = props.error()?.strip_suffix(notice)?;
-    Some((output.trim_end_matches('\n').to_owned(), notice.to_owned()))
+    Some((output.trim_end_matches('\n'), notice))
 }
 
 impl Drop for Shell {
@@ -210,22 +226,29 @@ impl Inner {
     }
 
     fn load(self: &Rc<Self>, drain: bool) {
-        let call = self.call.borrow().clone();
-        let Some(call) = call else { return };
-        if call.status == Status::Completed && call.output.is_some() {
-            return;
-        }
-        let Some(id) = call.shell else { return };
+        let (id, directory) = {
+            let call = self.call.borrow();
+            let Some(call) = call.as_ref() else { return };
+            if call.status == Status::Completed && self.printed.borrow().is_some() {
+                return;
+            }
+            let Some(id) = &call.shell else { return };
+            (ShellID(id.clone()), call.directory.clone())
+        };
         let Some(tui) = self.tui.upgrade() else { return };
-        let pages = self.output.borrow_mut().start(tui.data.client(), ShellID(id), call.directory, drain);
+        let pages = self.output.borrow_mut().start(tui.data.client(), id, directory, drain);
         let Some(pages) = pages else { return };
         tui.app.spawn(
             pages,
             bind!(self, |inner, _, pages| {
-                if inner.output.borrow_mut().finish(pages) {
+                let read = inner.output.borrow_mut().finish(pages);
+                if read.again {
                     inner.load(true);
                 }
-                inner.paint();
+                // A poll of a running shell that read nothing shows nothing new.
+                if read.changed {
+                    inner.paint();
+                }
             }),
         );
     }
@@ -325,20 +348,20 @@ impl Inner {
         if call.status == Status::Streaming {
             return String::new();
         }
+        let printed = self.printed.borrow();
         if call.shell.is_none() {
-            return strip_ansi_sequences(call.output.as_deref().unwrap_or_default().trim());
+            return strip_ansi_sequences(printed.as_deref().unwrap_or_default().trim());
         }
         if call.background && !expanded {
             return String::new();
         }
         if call.status == Status::Completed
-            && let Some(output) = &call.output
+            && let Some(output) = printed.as_deref()
         {
             return strip_ansi_sequences(output.trim());
         }
         let loaded = self.output.borrow();
-        let source =
-            if loaded.text.is_empty() { call.output.as_deref().unwrap_or_default() } else { loaded.text.as_str() };
+        let source = if loaded.text.is_empty() { printed.as_deref().unwrap_or_default() } else { loaded.text.as_str() };
         let text = strip_ansi_sequences(source.trim());
         if loaded.truncated {
             return format!("[earlier output omitted]\n{text}");

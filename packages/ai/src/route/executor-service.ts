@@ -34,7 +34,7 @@ export const CurrentTls = Context.Reference<ClientTls | undefined>("@opencode/AI
 })
 
 /**
- * Per-phase HTTP timeouts for requests executed while it is set. Transports set it from `request.timeout`;
+ * Per-phase HTTP timeouts for requests executed while it is set. Transports set it from `request.http.timeout`;
  * `RequestExecutor` applies defaults (`DEFAULT_HTTP_TIMEOUT_MS` for headers, `DEFAULT_CHUNK_TIMEOUT_MS` between
  * response chunks) whenever a phase is left unset.
  */
@@ -54,6 +54,15 @@ export const CurrentMiddleware = Context.Reference<HttpMiddleware | undefined>(
   { defaultValue: () => undefined },
 )
 
+/**
+ * Middleware for every request made while it is set, provider requests and `url` asset downloads alike. `AI.middleware`
+ * sets it; it wraps scoped middleware and an asset's own.
+ */
+export const ClientMiddleware = Context.Reference<HttpMiddleware | undefined>(
+  "@opencode/AI/RequestExecutor/ClientMiddleware",
+  { defaultValue: () => undefined },
+)
+
 /** `outer` wraps `inner`: it sees the request first and the response last. */
 export const composeMiddleware = (
   outer: HttpMiddleware | undefined,
@@ -66,7 +75,7 @@ export const composeMiddleware = (
 
 /**
  * Runs `fn` on every provider request `self` makes, an Effect or a Stream. Inside an outer `withMiddleware`, the outer
- * one wraps this one. Executor-wide middleware (`RequestExecutor.middleware`) wraps both.
+ * one wraps this one. Client middleware (`AI.middleware`) wraps both.
  */
 export const withMiddleware =
   (fn: HttpMiddleware) =>
@@ -121,6 +130,13 @@ export const rootCause = (error: unknown): unknown =>
 
 const CONNECTION_LOST = "Connection lost while reading the response"
 
+/** One of the executor's body limits elapsed while reading the response; `scope` names which. */
+export class BodyTimeoutError extends Cause.TimeoutError {
+  constructor(readonly scope: "chunk" | "total") {
+    super(scope === "chunk" ? "Timed out waiting for response data" : "Timed out waiting for the response to complete")
+  }
+}
+
 export const httpError = (input: {
   readonly error: unknown
   readonly request: HttpClientRequest.HttpClientRequest
@@ -128,7 +144,11 @@ export const httpError = (input: {
   readonly http?: HttpContext
 }) => {
   const request = HttpClientError.isHttpClientError(input.error) ? input.error.request : input.request
-  const transportError = (failure: { readonly message: string; readonly code?: string | undefined }) =>
+  const transportError = (failure: {
+    readonly message: string
+    readonly code?: string | undefined
+    readonly timeout?: "chunk" | "total" | undefined
+  }) =>
     new AIError({
       reason: new TransportError({
         message: failure.message,
@@ -137,6 +157,7 @@ export const httpError = (input: {
         transport: "http",
         operation: input.operation,
         code: failure.code,
+        timeout: failure.timeout,
         url: request.url,
       }),
     })
@@ -149,7 +170,11 @@ export const httpError = (input: {
   const message = detail ?? (input.error instanceof Error ? input.error.message : undefined)
 
   if (Cause.isTimeoutError(input.error) || Cause.isTimeoutError(source))
-    return transportError({ message: message ?? "HTTP transport timed out", code: code ?? "Timeout" })
+    return transportError({
+      message: message ?? "HTTP transport timed out",
+      code: code ?? "Timeout",
+      timeout: source instanceof BodyTimeoutError ? source.scope : undefined,
+    })
   if (!HttpClientError.isHttpClientError(input.error))
     return transportError({ message: message ?? "HTTP transport failed", code })
   // Effect reports every response body read failure as a DecodeError, but the raw byte stream decodes

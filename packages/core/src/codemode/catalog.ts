@@ -6,7 +6,7 @@ export type Tool = {
   readonly type: "tool"
   readonly name: string
   readonly description: string
-  /** Read only for the tools the catalog shows. */
+  /** Read only when the tool can still fit in the remaining inline budget or is looked up. */
   readonly signature: string
   readonly pinned?: boolean
 }
@@ -49,26 +49,21 @@ export type Options = {
 
 const DESCRIPTION_LIMIT = 2_000
 const CHARACTERS_PER_TOKEN = 4
-const INLINE_BUDGET = 2_000
+// Unpinned tools are found with `search` unless a caller passes a budget for inline listings.
+const INLINE_BUDGET = 0
 
-// Keep every namespace visible, then select full listings one per namespace per round, in path order, until the
-// inline budget is exhausted. The selection depends only on the tools, and only selected signatures are rendered.
+const compareText = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
+
+// Keep every namespace visible, then select full listings one per namespace per round, in path order, skipping
+// candidates that exceed the remaining inline budget until the budget is exhausted or no candidates remain.
 export function summarize(inventory: Inventory, options: Options = {}): Summary {
   const budget = options.budget ?? INLINE_BUDGET
   const flattened = flatten(inventory.tools)
   const namespaces = [...Map.groupBy(flattened.tools, (tool) => tool.path.split(".", 1)[0] ?? tool.path)]
-    .sort(([left], [right]) => {
-      if (left < right) return -1
-      if (left > right) return 1
-      return 0
-    })
+    .sort(([left], [right]) => compareText(left, right))
     .map(([name, namespaceEntries]) => {
       const description = flattened.namespaces.get(name)?.description
-      const sorted = namespaceEntries.toSorted((left, right) => {
-        if (left.path < right.path) return -1
-        if (left.path > right.path) return 1
-        return 0
-      })
+      const sorted = namespaceEntries.toSorted((left, right) => compareText(left.path, right.path))
       return {
         name,
         ...(description === undefined ? {} : { description }),
@@ -83,34 +78,27 @@ export function summarize(inventory: Inventory, options: Options = {}): Summary 
   // TODO: Bound namespace discovery once large namespace inventories and descriptions can no longer stay inline.
   let remaining =
     budget -
-    namespaces.reduce(
-      (total, namespace) =>
-        total +
-        cost(
-          namespaceLine({
-            name: namespace.name,
-            ...(namespace.description === undefined ? {} : { description: namespace.description }),
-            tools: namespace.tools,
-            entries: [],
-          }),
-        ),
-      0,
-    ) -
+    namespaces.reduce((total, namespace) => total + cost(namespaceLine(namespace)), 0) -
     namespaces
       .flatMap((namespace) => namespace.selectedListings)
       .reduce((total, listing) => total + cost(listing.line), 0)
-  while (active.size > 0) {
+  while (remaining > 0 && active.size > 0) {
     for (const namespace of active) {
+      if (remaining <= 0) break
       const entry = namespace.selectionOrder[namespace.selectionIndex]
-      const candidate = entry && listing(entry)
-      if (!candidate || cost(candidate.line) > remaining) {
+      if (!entry) {
         active.delete(namespace)
         continue
       }
-      namespace.selectedListings.push(candidate)
       namespace.selectionIndex += 1
-      remaining -= cost(candidate.line)
       if (namespace.selectionIndex === namespace.selectionOrder.length) active.delete(namespace)
+      const suffix = unpinnedSuffix(entry.tool.description)
+      if (cost(`  - ${suffix}`) > remaining) continue
+      const candidate = { path: entry.path, line: `  - ${entry.tool.signature}${suffix}` }
+      const candidateCost = cost(candidate.line)
+      if (candidateCost > remaining) continue
+      namespace.selectedListings.push(candidate)
+      remaining -= candidateCost
     }
   }
 
@@ -141,11 +129,13 @@ function listing(entry: { readonly path: string; readonly tool: Tool }) {
     const continuation = rest.map((line) => `    // ${line}`.trimEnd())
     return { path: entry.path, line: [`  - ${entry.tool.signature}${suffix}`, ...continuation].join("\n") }
   }
-  const firstLine = entry.tool.description.split("\n", 1)[0]?.trim() ?? ""
-  const description =
-    firstLine.length > DESCRIPTION_LIMIT ? firstLine.slice(0, DESCRIPTION_LIMIT - 3) + "..." : firstLine
-  const suffix = description.length === 0 ? "" : ` // ${description}`
-  return { path: entry.path, line: `  - ${entry.tool.signature}${suffix}` }
+  return { path: entry.path, line: `  - ${entry.tool.signature}${unpinnedSuffix(entry.tool.description)}` }
+}
+
+function unpinnedSuffix(description: string) {
+  const firstLine = description.split("\n", 1)[0]?.trim() ?? ""
+  const text = firstLine.length > DESCRIPTION_LIMIT ? firstLine.slice(0, DESCRIPTION_LIMIT - 3) + "..." : firstLine
+  return text.length === 0 ? "" : ` // ${text}`
 }
 
 function flatten(entries: ReadonlyArray<Tool | Namespace>, path: ReadonlyArray<string> = []) {
@@ -165,7 +155,12 @@ function flatten(entries: ReadonlyArray<Tool | Namespace>, path: ReadonlyArray<s
   return { tools, namespaces }
 }
 
-export function namespaceLine(namespace: NamespaceSummary, shown = namespace.entries.length) {
+export function namespaceLine(
+  namespace: Pick<NamespaceSummary, "name" | "description" | "tools"> & {
+    readonly entries?: NamespaceSummary["entries"]
+  },
+) {
+  const shown = namespace.entries?.length ?? 0
   const count = namespace.tools.length === 1 ? "1 tool" : `${namespace.tools.length} tools`
   const label =
     shown === namespace.tools.length ? count : shown === 0 ? `${count}, none shown` : `${count}, ${shown} shown`

@@ -102,7 +102,6 @@ fn clickable_elements_show_the_hand_and_everything_else_the_default() {
             ("user message", pointer_over(app, "Run the tools")),
             ("subagent row", pointer_over(app, "Check the docs")),
             ("link", pointer_over(app, "the docs site")),
-            ("working directory", pointer_over(app, "/project")),
         ];
         let (prompt, _) = find(app, "╹");
         let defaults = [
@@ -139,7 +138,9 @@ fn clickable_elements_show_the_hand_and_everything_else_the_default() {
         let resize: Vec<u16> =
             (0..140).filter(|&x| pointer_at(app, x, HEIGHT / 2) == MousePointer::EW_RESIZE).collect();
         let (prompt, _) = find(app, "╹");
-        assert!(resize.len() == 2 && resize[1] == resize[0] + 1 && resize[1] < prompt, "{resize:?}\n{}", app.text());
+        // The rail's bar, then the hidden sidebar's at the right edge.
+        let rail = resize[1] == resize[0] + 1 && resize[1] < prompt;
+        assert!(resize.len() == 4 && rail && resize[2..] == [138, 139], "{resize:?}\n{}", app.text());
     });
 }
 

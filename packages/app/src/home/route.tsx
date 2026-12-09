@@ -1,5 +1,6 @@
 import { ScrollView } from "@opencode/ui/scroll-view"
 import { createMediaQuery } from "@solid-primitives/media"
+import { useNavigate } from "@solidjs/router"
 import { createMemo, onMount, Show } from "solid-js"
 import { useLayout } from "@/shell/state/layout"
 import { useSettings } from "@/settings/model"
@@ -35,13 +36,18 @@ function HomeOverview() {
   const layout = useLayout()
   const settings = useSettings()
   const home = createHomeController()
-  const projects = createHomeProjectsController(home)
+  const navigate = useNavigate()
+
+  const projects = createHomeProjectsController(home, {
+    automations: { open: () => navigate("/automations") },
+  })
+
   const sessions = createHomeSessionsController(home)
-  const search = createHomeSessionSearchController(home, sessions, settings.appearance.navigationPrototype)
+  const search = createHomeSessionSearchController(home, sessions, settings.appearance.homeSearch)
 
   onMount(() => {
-    // The navigation prototype has no search dialog, so Home's search field starts focused.
-    if (layout.home.searchFocus.take() || settings.appearance.navigationPrototype()) search.query.focus()
+    // Without a search dialog, Home's search field starts focused.
+    if (layout.home.searchFocus.take() || settings.appearance.homeSearch()) search.query.focus()
   })
 
   return (
@@ -49,10 +55,10 @@ function HomeOverview() {
       projects={projects}
       sessions={sessions}
       search={search}
-      searchInline={settings.appearance.navigationPrototype()}
-      // The sidebar already lists sessions in side tabs and List, so Home drops its project column there and picks
+      searchInline={settings.appearance.homeSearch()}
+      // The sidebar already lists sessions in side tabs, List and Sessions, so Home drops its project column and picks
       // the project from the search field instead. Top tabs have no sidebar and keep Home's column.
-      projectScope={settings.appearance.navigationPrototype() && settings.appearance.tabLayout() === "vertical"}
+      projectScope={settings.appearance.homeSearch() && settings.appearance.tabLayout() === "vertical"}
       providerTip
     />
   )
@@ -138,6 +144,7 @@ export function HomeView(props: {
           class="flex"
           onOpenSettings={props.projects.utility.settings}
           onOpenHelp={props.projects.utility.help}
+          automations={props.projects.utility.automations}
           language={props.projects.copy.language}
         />
       </div>

@@ -31,6 +31,16 @@ describe("CodeMode.scanTools", () => {
     expect(scanned).toEqual(Result.succeed([]))
   })
 
+  test("ignores tools shadowed by a block-scoped loop variable", () => {
+    for (const code of [
+      "for (const tools of [[]]) tools[dynamicKey]()\nreturn []",
+      "for (const tools in {}) tools[dynamicKey]()\nreturn []",
+      "for (let tools = 0; tools < 1; tools += 1) { tools[dynamicKey]() }\nreturn []",
+    ]) {
+      expect(CodeMode.scanTools(code)).toEqual(Result.succeed([]))
+    }
+  })
+
   test("rejects empty code, syntax errors, dynamic bracket access, and aliasing tools", () => {
     expect(Result.isFailure(CodeMode.scanTools("   "))).toBe(true)
     expect(Result.isFailure(CodeMode.scanTools("const x = {"))).toBe(true)

@@ -1,10 +1,11 @@
 export * as SessionStep from "./step.js"
 
 import {
+  AI,
   AIError,
+  ContentPolicyError,
   InvalidProviderOutputError,
-  LLMClient,
-  isContextOverflowFailure,
+  type LLMRequest,
   type ToolCall,
 } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
@@ -24,7 +25,7 @@ import { SessionSchema } from "../schema.js"
 import { toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
-import { createLLMEventPublisher } from "./publish-llm-event.js"
+import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
 
 export type Outcome = Data.TaggedEnum<{
@@ -36,6 +37,8 @@ export type Outcome = Data.TaggedEnum<{
   }
   RecoverFull: {}
   Compacted: {}
+  TrimMedia: {}
+  RequireSignature: {}
   OutputLimit: { readonly needsContinuation: boolean }
 }>
 export const Outcome = Data.taggedEnum<Outcome>()
@@ -44,7 +47,9 @@ interface Input {
   readonly isLocationClosed: () => boolean
   /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
   readonly interruption?: () => "user" | "shutdown" | undefined
-  /** Whether this server is handing its process daemon over to the next one (see `PersistentPty.handoffPrepared`). */
+  /** Records that the step is about to stop the execution itself, so it settles as that stop rather than teardown. */
+  readonly stopReason?: (reason: "user") => Effect.Effect<void>
+  /** Whether a daemon ticket or, with `full_codemode`, a Code Mode handoff is in flight. */
   readonly handoffPrepared?: () => boolean
   readonly sessionID: SessionSchema.ID
   readonly assistantMessageID: SessionMessage.ID
@@ -59,8 +64,14 @@ interface Input {
     retry: boolean,
   ) => Effect.Effect<{ readonly retry: false } | SessionRunnerRetry.Decision>
   readonly recoverContinuation: boolean
+  /** A tool whose successful call ends this turn without another model step. */
+  readonly endsTurnTool?: string
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
+  /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
+  readonly recoverMedia?: (failure: AIError, request: LLMRequest) => Effect.Effect<boolean>
+  /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
+  readonly recoverSignature: Effect.Effect<boolean>
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
@@ -70,7 +81,7 @@ const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not
 /** Captures Location-scoped dependencies without introducing another service or execution loop. */
 export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
-  const llm = yield* LLMClient.Service
+  const llm = yield* AI.Service
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
 
@@ -89,15 +100,17 @@ export const make = Effect.gen(function* () {
       "gen_ai.agent.name": input.agent,
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
-    const publisher = createLLMEventPublisher(bus, {
+    const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
+    const publisher = createStreamEventPublisher(bus, {
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
       model: input.model.ref,
-      providerMetadataKey: input.model.model.route.providerMetadataKey ?? input.model.model.provider,
+      metadataKey,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })
+    let endsTurn = false
     const toolRuns: Array<{
       readonly call: ToolCall
       readonly fiber: Fiber.Fiber<void, Permission.DeclinedError | QuestionTool.CancelledError>
@@ -115,6 +128,9 @@ export const make = Effect.gen(function* () {
         Effect.flatMap((settled) => (Option.isSome(settled) ? Effect.void : interruptTools)),
       )
     })
+    // A daemon ticket, or with full_codemode a planned Code Mode handoff that issued no ticket: either leaves the
+    // interrupted step as a crash would for the next server to settle.
+    const handingOff = () => input.handoffPrepared?.() === true
     const executeTool = (call: ToolCall, cancel: Cancel) => {
       if (input.prepared.request.toolChoice?.type === "none")
         return new Tool.Error({ message: "Tools are disabled after the maximum agent steps" })
@@ -136,12 +152,11 @@ export const make = Effect.gen(function* () {
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
-          if (publisher.record().providerFailed) return
+          if (publisher.providerFailed()) return
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
           yield* publisher.publish(event)
-          if (firstOutputAt === undefined && publisher.record().outputStarted)
-            firstOutputAt = yield* Clock.currentTimeMillis
+          if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return
           const cancel = makeCancel()
           toolRuns.push({
@@ -150,7 +165,10 @@ export const make = Effect.gen(function* () {
             fiber: yield* Effect.uninterruptibleMask((restore) =>
               restore(executeTool(event, cancel)).pipe(
                 Effect.flatMap(toolOutput.truncate),
-                Effect.flatMap((outcome) => publisher.toolExecution(event.id, event.name, outcome)),
+                Effect.flatMap((outcome) => {
+                  if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
+                  return publisher.toolExecution(event.id, event.name, outcome)
+                }),
                 Effect.catchTag("Tool.Error", (error) =>
                   publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
                 ),
@@ -167,6 +185,8 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const stream = yield* restore(providerStream).pipe(Effect.exit)
         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
+        const streamDefect =
+          Exit.isFailure(stream) && Cause.hasDies(stream.cause) ? Cause.squash(stream.cause) : undefined
         const streamInterrupted = Exit.hasInterrupts(stream)
         // Cancelled before the start snapshot existed: record nothing, as when the capture preceded the request.
         if (
@@ -179,36 +199,94 @@ export const make = Effect.gen(function* () {
         if (publisher.hasStarted()) yield* publisher.streamed()
         if (streamInterrupted) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
-        const joined = yield* restore(Fiber.awaitAll(fibers)).pipe(Effect.exit)
-        if (!streamInterrupted && Exit.isFailure(joined)) yield* stopTools
+        // Waiting for every tool hides a failure behind a sibling that keeps running, so a decline would leave the
+        // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest. During a
+        // handoff an interrupt-only exit is not a failure: a tool that already saved its work ends that way, and
+        // stopping its siblings would take them down mid-save. Outside one, it fails the step as it always has.
+        const joined =
+          fibers.length === 0
+            ? yield* restore(
+                Effect.succeed<Array<Exit.Exit<void, Permission.DeclinedError | QuestionTool.CancelledError>>>([]),
+              ).pipe(Effect.exit)
+            : yield* restore(
+                Effect.raceAll([
+                  Fiber.awaitAll(fibers),
+                  Effect.raceAll(
+                    fibers.map((fiber) =>
+                      Fiber.await(fiber).pipe(
+                        Effect.flatMap((exit) =>
+                          Exit.isFailure(exit) && !(handingOff() && Cause.hasInterruptsOnly(exit.cause))
+                            ? Effect.void
+                            : Effect.never,
+                        ),
+                      ),
+                    ),
+                  ).pipe(Effect.andThen(stopTools), Effect.andThen(Fiber.awaitAll(fibers))),
+                ]),
+              ).pipe(Effect.exit)
+        if (!streamInterrupted && Exit.isFailure(joined) && fibers.length > 0) yield* stopTools
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
-        const exits = Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
+        const exits = fibers.length === 0 ? [] : Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
         const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined))
-        // A server handing its process daemon over leaves the step as a crash would: unsettled calls and no step end.
-        // The next server settles them when the Session resumes, and takes over the shell commands still running for
-        // them. Any other interrupt settles the calls here.
+        // A server handing its process daemon or Code Mode scripts over leaves the step as a crash would: unsettled
+        // calls and no step end. The next server settles them when the Session resumes, and takes over the shell
+        // commands still running for them. Any other interrupt settles the calls here.
         if (
           (streamInterrupted || tools.interrupted) &&
           tools.declines.length === 0 &&
           input.interruption?.() !== "user" &&
-          input.handoffPrepared?.() === true
+          handingOff()
         )
           return yield* Effect.interrupt
 
+        const recorded = publisher.record()
         if (
-          !publisher.record().outputStarted &&
-          isContextOverflowFailure(streamFailure) &&
+          !recorded.outputStarted &&
+          streamFailure instanceof AIError &&
+          (streamFailure.details.kind === "media-limit" || streamFailure.details.kind === "payload-too-large") &&
+          input.recoverMedia !== undefined &&
+          (yield* restore(input.recoverMedia(streamFailure, input.prepared.request)))
+        ) {
+          yield* Effect.logWarning("provider rejected request media; trimming older media and retrying", {
+            sessionID: input.sessionID,
+            model: input.model.ref,
+            kind: streamFailure.details.kind,
+            message: streamFailure.message,
+          })
+          return Outcome.TrimMedia()
+        }
+
+        if (
+          !recorded.outputStarted &&
+          streamFailure instanceof AIError &&
+          (streamFailure.details.kind === "context-overflow" || streamFailure.details.kind === "payload-too-large") &&
           (yield* restore(input.recoverOverflow))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
             sessionID: input.sessionID,
             model: input.model.ref,
+            kind: streamFailure.details.kind,
             message: streamFailure?.message,
           })
           return Outcome.Compacted()
         }
 
-        const recorded = publisher.record()
+        if (
+          !recorded.outputStarted &&
+          streamFailure instanceof AIError &&
+          streamFailure.details.kind === "invalid-reasoning" &&
+          sendsEmptySignature(input.prepared.request, metadataKey) &&
+          (yield* restore(input.recoverSignature))
+        ) {
+          yield* Effect.logWarning("provider rejected thinking with an empty signature; requiring signatures", {
+            sessionID: input.sessionID,
+            provider: input.model.ref.providerID,
+            model: input.model.ref.id,
+          })
+          return Outcome.RequireSignature()
+        }
+        const contentFiltered =
+          Exit.isSuccess(stream) && recorded.finish?.finish === "content-filter" ? recorded.failure : undefined
         const unknownFinish =
           Exit.isSuccess(stream) && recorded.finish?.finish === "unknown"
             ? new AIError({
@@ -218,8 +296,17 @@ export const make = Effect.gen(function* () {
                 }),
               })
             : undefined
-        const llmFailure = streamFailure instanceof AIError ? streamFailure : unknownFinish
-        const llmError = llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined
+        const contentFilterFailure = contentFiltered
+          ? new AIError({ reason: new ContentPolicyError({ message: contentFiltered.message }) })
+          : undefined
+        const llmFailure =
+          (streamFailure instanceof AIError ? streamFailure : undefined) ?? unknownFinish ?? contentFilterFailure
+        const llmError =
+          contentFiltered ??
+          (llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined) ??
+          // The publisher dies on an invariant violation in provider data, such as a repeated tool call id.
+          // Settle the assistant and its tools with that defect before the cause leaves the step.
+          (streamDefect !== undefined && recorded.outputStarted ? toSessionError(streamDefect) : undefined)
         const tokens = recorded.finish?.usage
         yield* Effect.annotateCurrentSpan({
           ...(firstOutputAt === undefined ? {} : { "opencode.llm.first_output_ms": firstOutputAt - started }),
@@ -242,13 +329,16 @@ export const make = Effect.gen(function* () {
         )
           return Outcome.RecoverFull()
         const retry =
-          llmFailure && llmError && !isContextOverflowFailure(llmFailure)
+          llmFailure &&
+          llmError &&
+          llmFailure.details.kind !== "context-overflow" &&
+          llmFailure.details.kind !== "payload-too-large" &&
+          llmFailure.details.kind !== "media-limit"
             ? yield* restore(
                 input.retry(
                   llmFailure,
                   llmError,
-                  SessionRunnerRetry.isRetryable(llmFailure) ||
-                    (recorded.outputStarted && isInterruptedStream(llmFailure)),
+                  llmFailure.isRetryable || (recorded.outputStarted && isInterruptedStream(llmFailure)),
                 ),
               )
             : undefined
@@ -279,8 +369,9 @@ export const make = Effect.gen(function* () {
         if (toolFailure) yield* publisher.failUnsettledTools(toolFailure)
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
 
-        // Parsers may leave unfinished calls without an execution event.
-        if (llmError || (Exit.isSuccess(stream) && !recorded.providerFailed)) {
+        // Parsers may leave unfinished calls without an execution event. Skip when the provider already
+        // failed the step (e.g. content-filter, which also sets llmError), since tools were settled above.
+        if (!recorded.providerFailed && (llmError || Exit.isSuccess(stream))) {
           const missing = yield* publisher.failUnsettledTools(RESULT_MISSING, "hosted")
           if (missing && !llmError && !recorded.finish) yield* publisher.failAssistant(RESULT_MISSING)
           yield* publisher.failIncompleteTools()
@@ -320,12 +411,15 @@ export const make = Effect.gen(function* () {
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
         if (tools.declines.length > 0) {
           if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
+          // A decline is the user stopping the turn, not a shutdown: it must release the claim, not resume on restart.
+          if (input.stopReason) yield* input.stopReason("user")
           return yield* Effect.interrupt
         }
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)
         if (tools.interrupted && Exit.isFailure(joined)) return yield* Effect.failCause(joined.cause)
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
-        const needsContinuation = input.prepared.request.toolChoice?.type !== "none" && record.needsContinuation
+        const needsContinuation =
+          !endsTurn && input.prepared.request.toolChoice?.type !== "none" && record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
         return Outcome.Completed({ needsContinuation })
       }),
@@ -334,6 +428,17 @@ export const make = Effect.gen(function* () {
 
   return { attempt }
 })
+
+// Thinking the route streamed with an empty signature goes back the same way unless config requires signatures.
+const sendsEmptySignature = (request: LLMRequest, key: string) =>
+  request.model.compatibility?.requireSignature === undefined &&
+  request.messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some(
+        (part) => part.type === "reasoning" && part.text.trim() !== "" && part.native?.[key]?.signature === "",
+      ),
+  )
 
 const isInterruptedStream = (failure: AIError) => {
   if (failure.reason._tag === "InvalidProviderOutput") return failure.reason.classification === "incomplete-stream"

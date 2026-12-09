@@ -10,7 +10,7 @@ use opencode_api::generated::{
     IntegrationCommandMethod, IntegrationCommandStatusInput, IntegrationConnectExternalInput,
     IntegrationConnectKeyInput, IntegrationExternalMethod, IntegrationID, IntegrationInfo, IntegrationKeyMethod,
     IntegrationMethod, IntegrationOAuthMethod, IntegrationOauthCancelInput, IntegrationOauthCompleteInput,
-    IntegrationOauthConnectInput, IntegrationOauthStatusInput, LocationQueryInput, ModelInfoStatus,
+    IntegrationOauthConnectInput, IntegrationOauthStatusInput, LocationQueryInput,
 };
 use opencode_api::js::locale_compare;
 use opencode_store::Catalog;
@@ -23,11 +23,12 @@ use crate::local::Local;
 use crate::prelude::*;
 
 /// `INTEGRATION_PRIORITY`: these come first, as "Popular".
-const PRIORITY: [&str; 6] = ["opencode", "opencode-go", "openai", "github-copilot", "anthropic", "google"];
+const PRIORITY: [&str; 8] =
+    ["opencode", "opencode-go", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
 const SIGN_IN: &str = "Sign in required →";
 const POLL: Duration = Duration::from_millis(500);
 
-/// What runs after a connect, with the provider whose models to show (`onConnected`).
+/// What runs after a connect, with the integration whose providers' models to show (`onConnected`).
 pub type OnConnected = Rc<dyn Fn(&Rc<Local>, Option<String>)>;
 
 pub fn install(tui: &Rc<Tui>) {
@@ -46,7 +47,7 @@ pub fn install(tui: &Rc<Tui>) {
 }
 
 pub fn show_models() -> OnConnected {
-    Rc::new(crate::dialogs::model::show)
+    Rc::new(crate::dialogs::model::show_after_sign_in)
 }
 
 /// Opens `DialogIntegration`. Without `on_connected`, a connect closes the dialog.
@@ -300,8 +301,10 @@ fn list_options(
         .map(|integration| {
             let methods = connect_methods(&integration);
             let status = integration.connections.first().is_some_and(signed_out);
+            // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key".
             let mut option = SelectOption::new(integration.name.clone(), integration.id.clone())
-                .category(if PRIORITY.contains(&integration.id.0.as_str()) { "Popular" } else { "Services" });
+                .category(if PRIORITY.contains(&integration.id.0.as_str()) { "Popular" } else { "Services" })
+                .search_text(integration.id.0.clone());
             if methods.is_empty() {
                 option.description = Some("Environment only".into());
             }
@@ -1334,33 +1337,19 @@ fn connected(flow: &Flow, integration: &IntegrationInfo) {
         }
         local.toasts.show(ToastOptions::new(Variant::Success, format!("Connected {}", integration.name)));
         match &flow.on_connected {
-            Some(on_connected) => on_connected(local, provider_id(local, &integration.id)),
+            Some(on_connected) => {
+                // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so
+                // the model picker that follows lists all of them rather than the first.
+                let has_provider = local.providers(|providers| {
+                    providers.iter().any(|provider| {
+                        provider.integration_id.as_ref() == Some(&integration.id) || provider.id.0 == integration.id.0
+                    })
+                });
+                on_connected(local, has_provider.then(|| integration.id.0.clone()));
+            }
             None => local.dialogs.clear(),
         }
     });
-}
-
-/// `providerID`: the integration's provider that has a model in use, else its first.
-fn provider_id(local: &Local, integration: &IntegrationID) -> Option<String> {
-    local.models(|models| {
-        local.providers(|providers| {
-            let matches: Vec<_> = providers
-                .iter()
-                .filter(|provider| {
-                    provider.integration_id.as_ref() == Some(integration) || provider.id.0 == integration.0
-                })
-                .collect();
-            matches
-                .iter()
-                .find(|provider| {
-                    models.iter().any(|model| {
-                        model.provider_id == provider.id && !matches!(model.status, ModelInfoStatus::Deprecated)
-                    })
-                })
-                .or(matches.first())
-                .map(|provider| provider.id.0.clone())
-        })
-    })
 }
 
 #[cfg(test)]
@@ -1382,13 +1371,28 @@ mod tests {
         assert_eq!(
             ids(vec![
                 integration("mistral", "Mistral", ""),
+                integration("github-copilot", "GitHub Copilot", ""),
                 integration("openai", "OpenAI", ""),
                 integration("custom-z", "Zebra", ""),
+                integration("claude-agent", "Claude Agent", ""),
                 integration("anthropic", "Anthropic", ""),
+                integration("google", "Google", ""),
+                integration("google-ai-plan", "Google AI Ultra plan", ""),
                 integration("opencode", "OpenCode Zen", ""),
                 integration("opencode-go", "OpenCode Go", go),
             ]),
-            ["opencode", "opencode-go", "openai", "anthropic", "mistral", "custom-z"]
+            [
+                "opencode",
+                "opencode-go",
+                "google-ai-plan",
+                "openai",
+                "anthropic",
+                "claude-agent",
+                "github-copilot",
+                "google",
+                "mistral",
+                "custom-z",
+            ]
         );
     }
 

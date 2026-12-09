@@ -38,6 +38,16 @@ export const makeAutomation = Effect.gen(function* () {
     get: (id: Automation.ID) => managed(automations.get(id).pipe(Effect.map((data) => ({ data })))),
     pause: (id: Automation.ID) => managed(automations.pause(id).pipe(Effect.map((data) => ({ data })))),
     resume: (id: Automation.ID) => managed(automations.resume(id).pipe(Effect.map((data) => ({ data })))),
+    run: (id: Automation.ID) =>
+      automations.runNow(id).pipe(
+        Effect.map((data) => ({ data })),
+        Effect.catchTags({
+          "Automation.InvalidError": (error) =>
+            Effect.fail(new InvalidRequestError({ message: error.message, kind: "automation" })),
+          "Automation.NotFoundError": (error) => Effect.fail(missingAutomation(error)),
+          "Automation.DisabledError": () => Effect.fail(disabled()),
+        }),
+      ),
     remove: (id: Automation.ID) => managed(automations.remove(id).pipe(Effect.as(HttpApiSchema.NoContent.make()))),
   }
 })

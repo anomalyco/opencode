@@ -1,7 +1,8 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
-import { Arbitrary, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
+import { Duration, Arbitrary, Clock, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
+import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
 import { ConfigIntegration } from "@opencode/core/config/integration"
@@ -33,6 +34,7 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { withEnv } from "../fixture/env"
 import { location } from "../fixture/location"
 import { tmpdir, withTempDir } from "../fixture/tmpdir"
+import { advance, trackSleeps } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(Layer.empty)
@@ -72,7 +74,7 @@ function testLayer(
     ),
   )
   const built = AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
-    Config.node.replace(Config.configured({ system: false, ...options })),
+    Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5), ...options })),
     Location.node.replace(locationLayer),
     Global.node.replace(Global.layerWith({ config: globalDirectory, home: path.join(globalDirectory, "home") })),
     Credential.node.replace(credentialNode),
@@ -106,14 +108,18 @@ describe("Config", () => {
             fs.mkdir(project, { recursive: true }),
             fs.mkdir(path.join(home, ".claude"), { recursive: true }),
             fs.mkdir(path.join(home, ".agents"), { recursive: true }),
+            fs.mkdir(path.join(tmp.path, ".agents"), { recursive: true }),
           ]),
         ).pipe(
           Effect.andThen(
             Effect.gen(function* () {
-              // The fixture is real: with global enabled the walk finds both.
+              // Discovery also sees ancestors above the fixture, which may have host config.
               const config = yield* Config.Service
               const compatibility = yield* config.compatibility!()
-              expect([...compatibility.claude, ...compatibility.agents]).toHaveLength(2)
+              expect(
+                [...compatibility.claude, ...compatibility.agents].filter((directory) => inFixture(home, directory)),
+              ).toHaveLength(2)
+              expect(compatibility.agents).toContain(AbsolutePath.make(path.join(tmp.path, ".agents")))
             }).pipe(Effect.provide(testLayer(project, global))),
           ),
           Effect.andThen(
@@ -122,7 +128,11 @@ describe("Config", () => {
             // project walk enabled.
             Effect.gen(function* () {
               const config = yield* Config.Service
-              expect(yield* config.compatibility!()).toEqual({ claude: [], agents: [] })
+              const compatibility = yield* config.compatibility!()
+              expect(
+                [...compatibility.claude, ...compatibility.agents].filter((directory) => inFixture(home, directory)),
+              ).toEqual([])
+              expect(compatibility.agents).toContain(AbsolutePath.make(path.join(tmp.path, ".agents")))
               const watcher = yield* Watcher.Test
               expect(
                 (yield* watcher.subscriptions()).filter((watch) => watch.type === "entries" && watch.path === home),
@@ -249,6 +259,39 @@ describe("Config", () => {
     ),
   )
 
+  it.live("loads the project .opencode inside the global config directory when it is the location", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = AbsolutePath.make(path.join(tmp.path, "global"))
+        const project = AbsolutePath.make(path.join(global, ".opencode"))
+        return Effect.promise(async () => {
+          await fs.mkdir(project, { recursive: true })
+          await fs.mkdir(path.join(tmp.path, ".opencode"), { recursive: true })
+          await fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ shell: "global" }))
+          await fs.writeFile(path.join(project, "opencode.json"), JSON.stringify({ shell: "project" }))
+          // The global dir is also the server's base configuration, so its ancestors stay out.
+          await fs.writeFile(path.join(tmp.path, "opencode.json"), JSON.stringify({ shell: "ancestor" }))
+          await fs.writeFile(path.join(tmp.path, ".opencode", "opencode.json"), JSON.stringify({ shell: "ancestor" }))
+        }).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              const entries = yield* config.entries()
+              expect(entries.flatMap((entry) => (entry.type === "directory" ? [entry.path] : []))).toEqual([
+                global,
+                project,
+              ])
+              expect(entries.flatMap((entry) => (entry.type === "document" ? [entry.info.shell] : []))).toEqual([
+                "global",
+                "project",
+              ])
+            }).pipe(Effect.provide(testLayer(global, global))),
+          ),
+        )
+      }),
+    ),
+  )
+
   it.live("discovers the global config directory once when the project walk reaches it", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {
@@ -352,17 +395,45 @@ describe("Config", () => {
   )
 
   test("resolves the system configuration directory per platform", () => {
-    expect(ConfigDiscovery.systemDirectory("darwin", {})).toBe(
-      AbsolutePath.make("/Library/Application Support/opencode"),
-    )
-    expect(ConfigDiscovery.systemDirectory("linux", {})).toBe(AbsolutePath.make("/etc/opencode"))
-    expect(ConfigDiscovery.systemDirectory("win32", { ProgramData: "D:\\ProgramData" })).toBe(
-      AbsolutePath.make(path.join("D:\\ProgramData", "opencode")),
-    )
-    expect(ConfigDiscovery.systemDirectory("win32", {})).toBe(
-      AbsolutePath.make(path.join("C:\\ProgramData", "opencode")),
-    )
+    expect(ConfigDiscovery.systemDirectory("darwin")).toBe(AbsolutePath.make("/Library/Application Support/opencode"))
+    expect(ConfigDiscovery.systemDirectory("linux")).toBe(AbsolutePath.make("/etc/opencode"))
   })
+
+  it.effect("resolves the Windows system directory from the Windows directory, never the environment", () =>
+    withEnv({ ProgramData: "D:\\Redirected", ALLUSERSPROFILE: "D:\\Redirected", SystemDrive: "D:" }, () =>
+      Effect.sync(() =>
+        expect(ConfigDiscovery.systemDirectory("win32", () => "E:\\WINDOWS")).toBe(
+          AbsolutePath.make("E:\\ProgramData\\opencode"),
+        ),
+      ),
+    ),
+  )
+
+  test("checks per-user managed preferences only for a name that is one path segment", () => {
+    const machine = AbsolutePath.make("/Library/Managed Preferences/ai.opencode.managed.plist")
+    expect(ConfigDiscovery.preferencePaths("alex")).toEqual([
+      AbsolutePath.make("/Library/Managed Preferences/alex/ai.opencode.managed.plist"),
+      machine,
+    ])
+    for (const user of ["", ".", "..", "../../tmp/evil", "a/b", "a\0b"]) {
+      expect(ConfigDiscovery.preferencePaths(user)).toEqual([machine])
+    }
+  })
+
+  // Only macOS reads the account, from its user database. Bun reads $USER at launch, so a child process gets a forged one.
+  ;(process.platform === "darwin" ? test : test.skip)(
+    "reads the managed preferences account from the effective user, never $USER",
+    async () => {
+      const script = `const { ConfigHost } = await import("#config-host"); console.log(ConfigHost.userName())`
+      const forged = { ...process.env, USER: "../../tmp/evil", LOGNAME: "../../tmp/evil" }
+      expect(
+        await Bun.$`${process.execPath} -e ${script}`
+          .cwd(path.join(import.meta.dirname, "../.."))
+          .env(forged)
+          .text(),
+      ).toBe(await Bun.$`/usr/bin/id -un`.text())
+    },
+  )
 
   test("strips MDM payload metadata from managed preferences", () => {
     expect(
@@ -630,7 +701,7 @@ describe("Config", () => {
           Effect.andThen(
             Effect.gen(function* () {
               const config = yield* Config.Service
-              const install = () =>
+              const install = (policiesOnly = false) =>
                 config.integration!(
                   opencode,
                   ConfigIntegration.make({
@@ -638,20 +709,25 @@ describe("Config", () => {
                     connection: { type: "credential", id: credentialID, label: "Console", method: "key" },
                     organization: org,
                     info: decodeInfo({
-                      mcp: { servers: { docs: { type: "remote", url: "https://docs.acme.com/mcp" } } },
+                      ...(policiesOnly
+                        ? {}
+                        : { mcp: { servers: { docs: { type: "remote", url: "https://docs.acme.com/mcp" } } } }),
                       policies: [{ action: "mcp.use", resource: "github", effect: "deny" }],
                     }),
                   }),
                 )
-              yield* install()
+              expect((yield* install())._tag).toBe("Withheld")
               // The personal account's servers and the denied well-known origin's config are gone; their policies stay.
               expect(supplied(yield* config.entries())).toEqual([
                 { servers: [], policies: 1 },
                 { servers: [], policies: 1 },
               ])
+              const withheld = yield* install(true)
+              expect(withheld._tag).toBe("Withheld")
+              expect(yield* install(true)).toEqual(withheld)
               org = allowed
-              yield* config.integration!(opencode, undefined)
-              yield* install()
+              expect(yield* config.integration!(opencode, undefined)).toEqual({ _tag: "Cleared" })
+              expect((yield* install())._tag).toBe("Applied")
               expect(supplied(yield* config.entries())).toEqual([
                 { servers: ["docs"], policies: 1 },
                 { servers: [], policies: 1 },
@@ -843,8 +919,8 @@ describe("Config", () => {
               path.join(global, "skills", "demo", "SKILL.md"),
               path.join(global, "opencode.json.bak"),
             ])
-            // Outlasts the 100 ms reload debounce; proving no reload needs a wait.
-            yield* Effect.sleep("250 millis")
+            // Outlasts the 5 ms reload debounce; proving no reload needs a wait.
+            yield* Effect.sleep("50 millis")
             expect(counter.reloads).toBe(before)
             expect(Config.latest(yield* config.entries(), "shell")).toBe("one")
           }).pipe(
@@ -979,7 +1055,7 @@ describe("Config", () => {
           }).pipe(
             Effect.provide(
               AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
-                Config.node.replace(Config.configured({ system: false })),
+                Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5) })),
                 Location.node.replace(
                   Layer.succeed(
                     Location.Service,
@@ -2107,6 +2183,88 @@ describe("Config", () => {
             ),
           )
         })
+      }),
+    ),
+  )
+
+  it.effect("polls wellknown config every 10 minutes only while sources exist", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const sleeps = yield* trackSleeps
+        let entries: WellKnown.Entry[] = []
+        let refreshes = 0
+        const entry: WellKnown.Entry = {
+          origin: "https://wellknown.example.com",
+          integrationID: Integration.ID.make("https://wellknown.example.com"),
+          manifest: { auth: { command: ["login"], env: "TOKEN" } },
+        }
+        const wellknownNode = makeGlobalNode({
+          service: WellKnown.Service,
+          layer: Layer.succeed(
+            WellKnown.Service,
+            WellKnown.Service.of({
+              entries: () => Effect.sync(() => [...entries]),
+              snapshot: () => [...entries],
+              refresh: () =>
+                Effect.sync(() => {
+                  refreshes++
+                  return false
+                }),
+              add: () => Effect.die("unused WellKnown.add"),
+              remove: () => Effect.void,
+              resolve: () => Effect.succeed([]),
+              cached: () => Effect.succeed([]),
+              clearCached: () => Effect.void,
+            }),
+          ),
+          deps: [],
+        })
+        const layer = testLayer(
+          tmp.path,
+          path.join(tmp.path, "global"),
+          tmp.path,
+          undefined,
+          Watcher.testLayer,
+          emptyCredentialNode,
+          wellknownNode,
+          { project: false, global: false, claude: false },
+        )
+
+        yield* Effect.gen(function* () {
+          yield* Config.Service
+          const bus = yield* Bus.Service
+          yield* Effect.yieldNow
+          expect(sleeps.pending()).toBe(0)
+          expect(sleeps.total()).toBe(0)
+
+          yield* TestClock.adjust("30 minutes")
+          expect(sleeps.pending()).toBe(0)
+          expect(sleeps.total()).toBe(0)
+          expect(refreshes).toBe(0)
+
+          // Adding a wellknown source arms the 10-minute refresh loop.
+          entries = [entry]
+          yield* bus.publish(WellKnown.Event.Updated, {}, { global: true })
+          yield* advance(() => sleeps.pending() === 1)
+          expect(sleeps.pending()).toBe(1)
+
+          yield* TestClock.adjust("10 minutes")
+          yield* advance(() => refreshes === 1 && sleeps.pending() === 1)
+          expect(refreshes).toBe(1)
+          expect(sleeps.pending()).toBe(1)
+
+          // Removing the last source immediately clears the timer.
+          entries = []
+          yield* bus.publish(WellKnown.Event.Updated, {}, { global: true })
+          yield* advance(() => sleeps.pending() === 0)
+          expect(sleeps.pending()).toBe(0)
+
+          const before = sleeps.total()
+          yield* TestClock.adjust("30 minutes")
+          expect(sleeps.pending()).toBe(0)
+          expect(sleeps.total()).toBe(before)
+          expect(refreshes).toBe(1)
+        }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
       }),
     ),
   )
