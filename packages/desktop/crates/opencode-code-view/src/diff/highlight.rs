@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rune_kit::diff::Side;
 
-use super::state::{DiffDocState, hunk_end, hunk_first};
+use super::state::{DiffDocState, hunk_end};
 use crate::highlight::{
     ChunkQuery, RefreshOutcome, SessionKey, has_any_diff_job, has_job_for, next_content_id,
     prewarm_diff_chunk, queue_has_capacity, remove_diff_doc, request_recovery, request_settle,
@@ -69,7 +69,7 @@ impl DiffDocState {
             Side::Old => h.old_count > 0,
             Side::New => h.new_count > 0,
         };
-        let first_hunk = file.hunks.iter().find(non_empty).map(|h| hunk_first(h, side));
+        let first_hunk = file.hunks.iter().find(non_empty).map(|h| h.first(side));
         let last_hunk = file
             .hunks
             .iter()

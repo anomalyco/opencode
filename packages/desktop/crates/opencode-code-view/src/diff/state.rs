@@ -6,9 +6,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// UI-thread shared file-diff slice (`FileDiff` holds `Rc<Source>` so it is `!Send`).
+/// UI-thread shared file-diff slice.
 /// Wrapping `Vec<FileDiff>` instead of `[FileDiff]` lets the final owner unwrap with
-/// [`Rc::try_unwrap`] and move hunks into [`crate::prepared::SentFileDiff`] for off-UI drop.
+/// [`Rc::try_unwrap`] and send the `Vec<FileDiff>` directly for off-UI drop.
 pub type SharedFileDiffs = Rc<Vec<FileDiff>>;
 /// UI-thread shared per-file sole-side cache paired with [`SharedFileDiffs`].
 pub type SharedSoleSides = Rc<[Option<Side>]>;
@@ -71,16 +71,8 @@ pub(crate) struct FileUi {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<FileUi>() == 32);
 
-pub(super) fn hunk_first(h: &Hunk, side: Side) -> u32 {
-    let (start, count) = match side {
-        Side::Old => (h.old_start, h.old_count),
-        Side::New => (h.new_start, h.new_count),
-    };
-    if count == 0 { start.saturating_add(1) } else { start.max(1) }
-}
-
 pub(super) fn hunk_end(h: &Hunk, side: Side) -> u32 {
-    hunk_first(h, side).saturating_add(if side == Side::Old { h.old_count } else { h.new_count })
+    h.first(side).saturating_add(if side == Side::Old { h.old_count } else { h.new_count })
 }
 
 fn compute_gaps(file: &FileDiff, full: Option<&SourceLines>) -> Vec<GapSpan> {
@@ -88,8 +80,8 @@ fn compute_gaps(file: &FileDiff, full: Option<&SourceLines>) -> Vec<GapSpan> {
     let mut old_cur = 1u32;
     let mut new_cur = 1u32;
     for h in &file.hunks {
-        let old_next = hunk_first(h, Side::Old);
-        let new_next = hunk_first(h, Side::New);
+        let old_next = h.first(Side::Old);
+        let new_next = h.first(Side::New);
         let len = new_next.saturating_sub(new_cur).max(old_next.saturating_sub(old_cur));
         out.push(GapSpan { old: old_cur, new: new_cur, len: Some(len) });
         old_cur = hunk_end(h, Side::Old);
@@ -275,13 +267,12 @@ impl DiffDocState {
     /// clones only when another viewer or cache snapshot still shares the `Rc` (bounded by the
     /// review cache cap: 4 MiB / 20k lines).
     pub fn take_files(&mut self) -> Vec<FileDiff> {
+        self.sole_sides = empty_shared_sole_sides();
         Rc::unwrap_or_clone(std::mem::replace(&mut self.files, empty_shared_files()))
     }
 
-    pub fn set_files(&mut self, mut files: Vec<FileDiff>) {
-        files.shrink_to_fit();
-        let shared = if files.is_empty() { empty_shared_files() } else { Rc::new(files) };
-        self.install_shared_files(shared, None, None);
+    pub fn set_files(&mut self, files: Vec<FileDiff>) {
+        self.install_files(files, None);
     }
 
     /// Installs already-shared file diffs (and optional precomputed sole sides) without cloning hunks.
@@ -297,7 +288,7 @@ impl DiffDocState {
 
     fn install_shared_files(
         &mut self,
-        files: SharedFileDiffs,
+        mut files: SharedFileDiffs,
         sole_sides: Option<SharedSoleSides>,
         active_path: Option<&str>,
     ) {
@@ -323,7 +314,9 @@ impl DiffDocState {
             })
             .collect();
         // A folded full-context diff carries its whole new text, so its unchanged ranges expand
-        // without a fetch, within `MAX_FULL_TEXT_BYTES` (`active_path` kept first).
+        // without a fetch, within `MAX_FULL_TEXT_BYTES` (`active_path` kept first). Capture
+        // `sole_side` before stripping both `Arc<Source>` buffers so no unbounded old-side or
+        // duplicate new-side texts survive past handoff or bypass `clear_full_texts()` rest sweeps.
         self.full_texts.sync_files(&files, active_path);
         self.sole_sides = sole_sides
             .filter(|s| s.len() == files.len())
@@ -334,6 +327,11 @@ impl DiffDocState {
                     files.iter().map(FileDiff::sole_side).collect::<Rc<[_]>>()
                 }
             });
+        if let Some(owned) = Rc::get_mut(&mut files) {
+            for f in owned {
+                f.strip_sources();
+            }
+        }
         self.files = files;
         self.only = active_path.and_then(|p| self.file_index(p));
         self.recompute_metrics();
@@ -663,8 +661,8 @@ impl DiffDocState {
         let file = &self.files[f];
         let hunks = &file.hunks;
         let h = hunks.partition_point(|hk| hunk_end(hk, side) <= n);
-        if let Some(hunk) = hunks.get(h).filter(|hk| hunk_first(hk, side) <= n) {
-            let i = self.side_lines[f][h][side as usize].get((n - hunk_first(hk_ref(hunk), side)) as usize)?;
+        if let Some(hunk) = hunks.get(h).filter(|hk| hk.first(side) <= n) {
+            let i = self.side_lines[f][h][side as usize].get((n - hunk.first(side)) as usize)?;
             return Some(&hunk.lines[*i as usize].text);
         }
         let g = *self.gaps.get(f)?.get(h)?;
@@ -773,8 +771,4 @@ pub(super) fn row_line_in(files: &[FileDiff], r: DiffRow, side: Side) -> Option<
         }
         _ => None,
     }
-}
-
-fn hk_ref(h: &Hunk) -> &Hunk {
-    h
 }

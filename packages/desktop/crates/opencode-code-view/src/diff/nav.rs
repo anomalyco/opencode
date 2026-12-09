@@ -9,7 +9,7 @@ use rune::{Key, KeyEvent, Tx};
 use rune_kit::diff::{DiffLine, DiffMode, Expand, FileDiff, LineKind, LineRange, LineRef, Side};
 use rune_kit::line_selection::{Column, LineEvent};
 
-use super::state::{DiffDocState, DiffRow, FileUi, GapSpan, hunk_end, hunk_first, row_line_in};
+use super::state::{DiffDocState, DiffRow, FileUi, GapSpan, hunk_end, row_line_in};
 use crate::{HEADER_H, KeyMatch};
 
 /// Allocation-free structured row key matching `df{f}[.note|.g{gap}|.c{old}|.o{old}|.n{new}]`.
@@ -86,7 +86,7 @@ fn parse_u32_canon(s: &str) -> Option<u32> {
 pub(super) fn is_file_monotonic(file: &FileDiff, side_lines: &[[Box<[u32]>; 2]]) -> bool {
     let (mut old_cur, mut new_cur) = (1u32, 1u32);
     for (hi, h) in file.hunks.iter().enumerate() {
-        let (of, nf) = (hunk_first(h, Side::Old), hunk_first(h, Side::New));
+        let (of, nf) = (h.first(Side::Old), h.first(Side::New));
         if of < old_cur || nf < new_cur || (of - old_cur) != (nf - new_cur) {
             return false;
         }
@@ -152,14 +152,14 @@ fn row_of_line_in(
             .map(|off| (range.start + off) as u32);
     }
     let h = f.hunks.partition_point(|hk| hunk_end(hk, side) <= line);
-    if let Some(hunk) = f.hunks.get(h).filter(|hk| hunk_first(hk, side) <= line) {
-        let j = *side_lines[file][h][side as usize].get((line - hunk_first(hunk, side)) as usize)? as usize;
+    if let Some(hunk) = f.hunks.get(h).filter(|hk| hk.first(side) <= line) {
+        let j = *side_lines[file][h][side as usize].get((line - hunk.first(side)) as usize)? as usize;
         let want_i = match (mode, hunk.lines[j].kind, hunk.lines[j].pair) {
             (DiffMode::Split, LineKind::Added, Some(del)) if del < hunk.lines.len() => del as u32,
             _ => j as u32,
         };
         let hu = h as u32;
-        let h_old_first = hunk_first(hunk, Side::Old);
+        let h_old_first = hunk.first(Side::Old);
         let off = slice
             .binary_search_by(|&r| match r {
                 DiffRow::File(_) | DiffRow::Note(_) => Ordering::Less,
@@ -554,7 +554,8 @@ impl DiffDocState {
         for f in self.files.iter() {
             total = total
                 .saturating_add(f.old_path.as_ref().map_or(0, String::capacity))
-                .saturating_add(f.new_path.as_ref().map_or(0, String::capacity));
+                .saturating_add(f.new_path.as_ref().map_or(0, String::capacity))
+                .saturating_add(f.source_bytes());
             if let Some(first) = f.hunks.first() {
                 total = total.saturating_add(f.hunks.capacity().saturating_mul(std::mem::size_of_val(first)));
             }

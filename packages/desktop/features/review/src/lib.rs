@@ -358,8 +358,8 @@ impl SessionReview {
         let old_tree = std::mem::replace(&mut self.tree, next_tree);
         self.add_folder_nodes();
         self.diffs.set_mode(diff_mode);
+        let next_narrow = mobile::NarrowReview::from_paths(&self.narrow.open_paths(), &files);
         self.diffs.set_shared_files(files, sole_sides);
-        let next_narrow = mobile::NarrowReview::from_paths(&self.narrow.open_paths(), self.diffs.files());
         let old_narrow = std::mem::replace(&mut self.narrow, next_narrow);
         self.narrow.set_wrap(wrap);
         self.diffs.set_expand_mode(expand_mode);
@@ -536,7 +536,7 @@ pub(crate) fn diff_bytes(files: &[FileDiff]) -> usize {
             let base = a.saturating_add(std::mem::size_of_val(hk)).saturating_add(hk.section.len());
             hk.lines.iter().fold(base, |b, l| b.saturating_add(std::mem::size_of_val(l)).saturating_add(l.text.len()))
         });
-        acc.saturating_add(std::mem::size_of_val(f)).saturating_add(h).saturating_add(f.old_path.as_ref().map_or(0, String::len)).saturating_add(f.new_path.as_ref().map_or(0, String::len))
+        acc.saturating_add(std::mem::size_of_val(f)).saturating_add(h).saturating_add(f.old_path.as_ref().map_or(0, String::len)).saturating_add(f.new_path.as_ref().map_or(0, String::len)).saturating_add(f.source_bytes())
     })
 }
 

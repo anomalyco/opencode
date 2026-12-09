@@ -365,76 +365,17 @@ fn build_band_keys(
     vec.into()
 }
 
-/// `Send` representation of [`rune_kit::diff::FileDiff`] after [`DiffDocState`]
-/// has extracted `full_texts`, so a [`PreparedDiffDoc`] built on a worker crosses to the UI
-/// thread without copying hunks.
-#[derive(Clone, PartialEq)]
-pub struct SentFileDiff {
-    old_path: Option<String>,
-    new_path: Option<String>,
-    status: rune_kit::diff::FileStatus,
-    similarity: Option<u8>,
-    old_mode: Option<String>,
-    new_mode: Option<String>,
-    binary: bool,
-    hunks: Vec<rune_kit::diff::Hunk>,
-    sole: Option<rune_kit::diff::Side>,
-}
-
-impl SentFileDiff {
-    fn from_diff(mut f: rune_kit::diff::FileDiff) -> Self {
-        let sole = f.sole_side();
-        Self {
-            old_path: f.old_path.take(),
-            new_path: f.new_path.take(),
-            status: f.status,
-            similarity: f.similarity,
-            old_mode: f.old_mode.take(),
-            new_mode: f.new_mode.take(),
-            binary: f.binary,
-            hunks: std::mem::take(&mut f.hunks),
-            sole,
-        }
-    }
-
-    pub fn into_diff(self) -> (rune_kit::diff::FileDiff, Option<rune_kit::diff::Side>) {
-        let mut f = rune_kit::diff::FileDiff::between(self.old_path, self.new_path, "", "");
-        f.status = self.status;
-        f.similarity = self.similarity;
-        f.old_mode = self.old_mode;
-        f.new_mode = self.new_mode;
-        f.binary = self.binary;
-        f.hunks = self.hunks;
-        (f, self.sole)
-    }
-
-    fn matches_diff(&self, other: &rune_kit::diff::FileDiff) -> bool {
-        self.old_path == other.old_path
-            && self.new_path == other.new_path
-            && self.status == other.status
-            && self.similarity == other.similarity
-            && self.old_mode == other.old_mode
-            && self.new_mode == other.new_mode
-            && self.binary == other.binary
-            && other.text(rune_kit::diff::Side::Old).is_none_or(str::is_empty)
-            && other.text(rune_kit::diff::Side::New).is_none_or(str::is_empty)
-            && self.hunks == other.hunks
-    }
-}
-
 /// Unwraps `files` for off-UI disposal when this handle is the sole remaining owner; when another
 /// viewer or cache entry still shares the `Rc`, decrements the refcount in O(1) and returns `None`
 /// without cloning hunks.
-pub fn into_send_files(files: SharedFileDiffs) -> Option<Vec<SentFileDiff>> {
-    Rc::try_unwrap(files)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(|v| v.into_iter().map(SentFileDiff::from_diff).collect())
+pub fn into_send_files(files: SharedFileDiffs) -> Option<Vec<rune_kit::diff::FileDiff>> {
+    Rc::try_unwrap(files).ok().filter(|v| !v.is_empty())
 }
 
-/// A [`DiffDocState`] built off the UI thread (`Send`), ready to install in O(files).
+/// A [`DiffDocState`] built off the UI thread (`Send`), ready to install in O(1).
 pub struct PreparedDiffDoc {
-    files: Vec<SentFileDiff>,
+    files: Vec<rune_kit::diff::FileDiff>,
+    sole_sides: Vec<Option<rune_kit::diff::Side>>,
     full_texts: FullTextCache,
     ui: Vec<FileUi>,
     mode: rune_kit::diff::DiffMode,
@@ -462,10 +403,7 @@ pub struct PreparedDiffDoc {
 
 impl PreparedDiffDoc {
     fn files_match(&self, files: &[rune_kit::diff::FileDiff], sole_sides: &[Option<rune_kit::diff::Side>]) -> bool {
-        self.files.len() == files.len()
-            && self.files.len() == sole_sides.len()
-            && self.files.iter().zip(sole_sides).all(|(a, &sole)| a.sole == sole)
-            && self.files.iter().zip(files).all(|(a, b)| a.matches_diff(b))
+        self.sole_sides.as_slice() == sole_sides && self.files.as_slice() == files
     }
 
     /// Whether `self` carries the same diff files, sole sides, full texts, and view modes as
@@ -483,9 +421,14 @@ impl PreparedDiffDoc {
             && self.full_texts.matches(&current.full_texts)
     }
 
-    fn from_state_with_files(s: DiffDocState, files: Vec<SentFileDiff>) -> Self {
+    fn from_state_with_files(
+        s: DiffDocState,
+        files: Vec<rune_kit::diff::FileDiff>,
+        sole_sides: Vec<Option<rune_kit::diff::Side>>,
+    ) -> Self {
         Self {
             files,
+            sole_sides,
             full_texts: s.full_texts,
             ui: s.ui,
             mode: s.mode,
@@ -514,17 +457,15 @@ impl PreparedDiffDoc {
 
     pub(crate) fn from_state(mut s: DiffDocState) -> Self {
         let raw = std::mem::replace(&mut s.files, empty_shared_files());
-        let files = Rc::unwrap_or_clone(raw)
-            .into_iter()
-            .map(SentFileDiff::from_diff)
-            .collect();
-        Self::from_state_with_files(s, files)
+        let files = Rc::unwrap_or_clone(raw);
+        let sole_sides = std::mem::replace(&mut s.sole_sides, empty_shared_sole_sides()).to_vec();
+        Self::from_state_with_files(s, files, sole_sides)
     }
 
     pub(crate) fn from_state_drop(mut s: DiffDocState) -> impl Send + 'static {
         let raw = std::mem::replace(&mut s.files, empty_shared_files());
         let files = into_send_files(raw).unwrap_or_default();
-        Self::from_state_with_files(s, files)
+        Self::from_state_with_files(s, files, Vec::new())
     }
 
     pub fn into_state(self) -> DiffDocState {
@@ -532,7 +473,7 @@ impl PreparedDiffDoc {
     }
 
     /// Converts into a live [`DiffDocState`], reusing an already-resident shared `Rc<Vec<FileDiff>>`
-    /// when `shared` matches `self.files` bit-for-bit (dropping the duplicate `Vec<SentFileDiff>`
+    /// when `shared` matches `self.files` bit-for-bit (dropping the duplicate `Vec<FileDiff>`
     /// off the UI thread).
     pub fn into_state_reusing(
         self,
@@ -548,14 +489,7 @@ impl PreparedDiffDoc {
         } else if self.files.is_empty() {
             (empty_shared_files(), empty_shared_sole_sides())
         } else {
-            let mut files = Vec::with_capacity(self.files.len());
-            let mut sole_sides = Vec::with_capacity(self.files.len());
-            for sf in self.files {
-                let (f, sole) = sf.into_diff();
-                files.push(f);
-                sole_sides.push(sole);
-            }
-            (Rc::new(files), Rc::from(sole_sides))
+            (Rc::new(self.files), Rc::from(self.sole_sides))
         };
         DiffDocState {
             files,

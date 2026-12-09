@@ -124,7 +124,6 @@ impl NarrowReview {
             let Some(f) = files.iter().find(|f| f.path() == m.path) else { continue };
             let est = m.path.len()
                 .saturating_add(crate::diff_bytes(std::slice::from_ref(f)))
-                .saturating_add(f.text(rune_kit::diff::Side::New).map_or(0, str::len))
                 .saturating_add(NARROW_DOC_BASE_BYTES);
             if !self.open.is_empty() && used.saturating_add(est) > NARROW_OPEN_MAX_BYTES {
                 continue;
