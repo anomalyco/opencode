@@ -295,13 +295,6 @@ pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Opt
         ))
 }
 
-fn auth_notice(c: &Conn, p: &Pal) -> Option<El> {
-    conn::authorization(c)
-        .and_then(|a| a.notice.as_deref())
-        .filter(|n| !n.is_empty())
-        .map(|n| step_text(p, n.to_owned()).key("connect-notice"))
-}
-
 pub(super) fn code<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let name = crate::provider_name(s, &provider_id(s));
@@ -312,7 +305,6 @@ pub(super) fn code<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .px(8.0)
         .gap(20.0)
         .child(step_text(p, opencode_i18n::t!("provider.connect.oauth.code.description", provider = name)))
-        .children(auth_notice(c, p))
         .child(entry_form(
             s,
             p,
@@ -333,8 +325,7 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .key("connect-browser")
         .px(8.0)
         .gap(20.0)
-        .child(step_text(p, opencode_i18n::t!("provider.connect.oauth.auto.description", provider = name)))
-        .children(auth_notice(c, p));
+        .child(step_text(p, opencode_i18n::t!("provider.connect.oauth.auto.description", provider = name)));
     if let Some(code) = confirmation_code(c) {
         e = e.child(copy_field::<H>(p, "connect-confirmation", Some(opencode_i18n::t!("provider.connect.oauth.auto.confirmationCode")), None, None, code));
     }

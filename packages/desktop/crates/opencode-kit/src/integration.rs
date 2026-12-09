@@ -116,8 +116,6 @@ pub struct Authorization {
     pub code: bool,
     /// The sign-in also takes the redirect URL pasted from the browser.
     pub paste: bool,
-    /// A note the provider wants shown while the user signs in, such as terms that apply.
-    pub notice: Option<String>,
     pub created: i64,
     pub expires: i64,
 }
@@ -277,7 +275,6 @@ pub fn parse_authorization(v: &Value) -> Authorization {
         instructions: s(d, "instructions").unwrap_or_default(),
         code: d["mode"].as_str() == Some("code"),
         paste: d["paste"].as_bool().unwrap_or(false),
-        notice: s(d, "notice").filter(|n| !n.is_empty()),
         created: d["time"]["created"].as_i64().unwrap_or(0),
         expires: d["time"]["expires"].as_i64().unwrap_or(0),
     }

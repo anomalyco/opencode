@@ -535,7 +535,6 @@ mod scenes {
                 instructions: "Confirm this code in your browser: ABCD-1234".into(),
                 code: false,
                 paste: false,
-                notice: None,
                 created: 0,
                 expires: 0,
             };
@@ -574,7 +573,6 @@ mod scenes {
                 instructions: "Complete authorization in your browser. This window will close automatically.".into(),
                 code: false,
                 paste: false,
-                notice: None,
                 created: 0,
                 expires: 0,
             };
@@ -582,29 +580,6 @@ mod scenes {
                 s,
                 "poe",
                 connect(State::Waiting(sel(method.clone()), Signin::Browser { method, auth, failed: false, paste: Paste::Unsupported })),
-            );
-        }),
-        ("connect-signin-notice", |s| {
-            let method = oauth("google", "Sign in with Google (AI Ultra)");
-            let auth = Authorization {
-                attempt: "con_notice".into(),
-                url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
-                instructions: "Complete Google sign-in in your browser.".into(),
-                code: false,
-                paste: true,
-                notice: Some(
-                    "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review. https://ai.google.dev/gemini-api/terms#unpaid-services".into(),
-                ),
-                created: 0,
-                expires: 0,
-            };
-            super::preview_step(
-                s,
-                "google-ai-plan",
-                connect(State::Waiting(
-                    sel(method.clone()),
-                    Signin::Browser { method, auth, failed: false, paste: Paste::Editing { open: None, error: None } },
-                )),
             );
         }),
         ("chatgpt-usage-limit", |s| {
