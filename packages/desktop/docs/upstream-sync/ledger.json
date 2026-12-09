@@ -5,7 +5,7 @@
   "upstream_head": "65482b93e67aafc6b360623ff8eebb999ae7cb27",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "efdbb8a01f",
+  "rune_desktop_head": "27b98f42bc",
   "post_1114_commit_count": 1674,
   "post_1114_in_ledger": 518,
   "post_1114_skipped": 1156,
@@ -14324,7 +14324,7 @@
       "size": "XS",
       "status": "not applicable",
       "rune_files": [],
-      "status_evidence": "SolidJS reactive-owner JSX quirk only (packages/app/src/shell/navigation/tabs.tsx:121-136 + e2e regression test): upstream evaluated <PinnedArea orientation=\"vertical\" divider /> inside the leading() accessor read from DOM key handlers outside any SolidJS owner. Rune native Rust desktop keeps keyboard shortcuts purely data-driven: App::select_nth / App::select_adjacent (apps/desktop/src/shell/tabs/navigation.rs:155-169) read App::nav_order() -> NavSurface::NewNavTabs -> shell::navigation::tabs::visible_uids (apps/desktop/src/shell/navigation/tabs.rs:21-56), which already lists pins::visible_uids(s) first and opens pinned sessions via resolve_session_uid (apps/desktop/src/shell/tabs/navigation.rs:106-109), while titlebar top tabs only build pinned_area::horizontal (apps/desktop/src/shell/view/titlebar.rs:69).",
+      "status_evidence": "[verified-hunks] SolidJS reactive-owner JSX quirk only (packages/app/src/shell/navigation/tabs.tsx:121-136 + packages/app/e2e/regression/new-navigation.spec.ts:104-122): upstream evaluated <PinnedArea orientation=\"vertical\" divider /> inside the leading() accessor read from TitlebarTabStrip DOM key handlers (packages/app/src/shell/titlebar/tab-strip.tsx:897-931) outside any SolidJS owner. Rune native Rust desktop keeps keyboard shortcuts purely data-driven: Bind::TabPrev/TabNext and Bind::Tab1..Tab9 (apps/desktop/src/shell/input/shortcuts.rs:97-104,136-171) invoke App::select_adjacent / App::select_nth (apps/desktop/src/shell/tabs/navigation.rs:155-169), reading App::nav_order() -> NavSurface::NewNavTabs (apps/desktop/src/shell/tabs/actions.rs:580-585,612-652; top and side positions map via effective_tab_layout in features/settings/src/lib.rs:468-474) -> shell::navigation::tabs::visible_uids (apps/desktop/src/shell/navigation/tabs.rs:21-56), which prepends pins::visible_uids(s) (apps/desktop/src/shell/tabs/pins.rs:497-510) ahead of unpinned tabs and resolves closed pinned sessions via resolve_session_uid (apps/desktop/src/shell/tabs/navigation.rs:106-110,142-150), while titlebar top tabs only build pinned_area::horizontal (apps/desktop/src/shell/view/titlebar.rs:69, apps/desktop/src/shell/view/sidebar/pinned_area.rs:141-166) and side tabs build pinned_area::vertical (apps/desktop/src/shell/navigation/tabs.rs:71-73). Independently verified against dev 27b98f42bc.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
