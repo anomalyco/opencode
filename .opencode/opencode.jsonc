@@ -7,6 +7,7 @@
   "model": "google/gemini-3.8-flash",
   "plugin": ["jenslys/opencode-gemini-auth"],
   "instructions": [".opencode/rules/speed.md"],
+  "warming": true,
   "small_model": "google/gemini-3.8-flash",
   "share": "disabled",
   "autoupdate": true,
