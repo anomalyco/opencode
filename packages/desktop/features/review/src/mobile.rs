@@ -65,6 +65,14 @@ impl NarrowReview {
         self.open.iter_mut().fold(false, |cleared, (_, d)| cleared | d.clear_full_texts())
     }
 
+    pub(crate) fn has_pending_highlights(&self) -> bool {
+        self.open.iter().any(|(_, d)| d.has_pending_highlights())
+    }
+
+    pub(crate) fn poll_highlights(&mut self) -> bool {
+        self.open.iter_mut().fold(false, |any, (_, d)| any | d.poll_highlights())
+    }
+
     fn shrink_slack(&mut self) {
         if self.open.is_empty() {
             self.open.shrink_to_fit();
@@ -557,4 +565,35 @@ fn diff<H: ReviewHost + 'static>(
         if d.wraps() { view } else { view.h(d.rows_height()) }
     });
     diff_container(p, last, body)
+}
+
+/// Refreshes any `Pending` incremental syntax highlight chunks across open review diffs.
+pub(crate) fn poll_syntax(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if opencode_code_view::step_wasm_slice() {
+        tx.wake_after(std::time::Duration::from_millis(4));
+    }
+    let any = host
+        .review()
+        .sessions
+        .values()
+        .any(|sr| sr.diffs.has_pending_highlights() || sr.narrow.has_pending_highlights());
+    if !any {
+        return false;
+    }
+    let mut changed_sids = Vec::new();
+    for (sid, sr) in &mut host.review_mut().sessions {
+        if sr.diffs.poll_highlights() | sr.narrow.poll_highlights() {
+            sr.stamp += 1;
+            changed_sids.push(sid.clone());
+        }
+    }
+    if changed_sids.is_empty() {
+        return false;
+    }
+    for sid in changed_sids {
+        host.on_review_changed(&sid);
+    }
+    tx.instant();
+    true
 }

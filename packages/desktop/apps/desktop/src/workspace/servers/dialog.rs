@@ -9,11 +9,13 @@
 
 use std::time::Duration;
 
-use rune::{El, TextEdit, Tx, col, el, icon, row, text};
+use rune::{El, SecretInput, TextEdit, Tx, col, el, icon, row, secret_input, text};
 use rune_kit::{ButtonVariant, TextInput};
 use session_view::palette::Elevate;
 
-use super::machine::{self, Effect, Error, Event, Field, Method, Original, Save, Secret, State, Target};
+use super::machine::{
+    self, Effect, Error, Event, Field, Method, Original, Save, SecretString, State, Target,
+};
 use super::pairing;
 use crate::App;
 use crate::jobs::Apply;
@@ -55,11 +57,17 @@ impl Session {
         }
     }
 
-    fn redeemed(&self) -> Option<&(String, pairing::Pairing)> {
-        match self {
-            Self::Closed => None,
-            Self::Open(open) => open.redeemed.as_ref(),
+    /// Builds a redacted, zeroizing `SecretString` copy of the cached pairing token for `code`
+    /// while retaining `open.redeemed` so a retry after a 75 s timeout (or sleep) does not lose a
+    /// spent single-use pairing code while an earlier request is still blocked.
+    fn redeemed_for(&self, code: &str) -> Option<(String, pairing::Pairing)> {
+        let Self::Open(open) = self else { return None };
+        let (saved, paired) = open.redeemed.as_ref()?;
+        if saved.as_str() != code {
+            return None;
         }
+        let password = paired.password.expose_secret(|pw| SecretString::new(pw));
+        Some((saved.clone(), pairing::Pairing { url: paired.url.clone(), password }))
     }
 
     fn step(&mut self, event: SessionEvent) -> Option<Vec<Effect>> {
@@ -95,7 +103,7 @@ pub struct Dialog {
     pub link: TextEdit,
     pub url: TextEdit,
     pub name: TextEdit,
-    pub password: TextEdit,
+    pub password: SecretInput,
 }
 
 impl Default for Dialog {
@@ -105,17 +113,18 @@ impl Default for Dialog {
             link: TextEdit::default(),
             url: TextEdit::default(),
             name: TextEdit::default(),
-            password: TextEdit::default().secure(),
+            password: SecretInput::empty(),
         }
     }
 }
 
 impl Dialog {
-    /// Drops the active session (wiping original password and redeemed token) and replaces the
-    /// password `TextEdit` so its prior heap buffer is volatile-wiped on drop.
+    /// Drops the active session (wiping original password and redeemed token) and wipes + hides
+    /// the non-`Clone` `SecretInput` buffer in place.
     fn close_session(&mut self) {
         self.session.step(SessionEvent::Close);
-        self.password = TextEdit::default().secure();
+        self.password.clear_and_hide();
+        self.password.set_focused(false);
     }
 }
 
@@ -146,11 +155,12 @@ pub fn open(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
     d.link = TextEdit::new(&state.draft.link);
     d.url = TextEdit::new(&state.draft.url);
     d.name = TextEdit::new(&state.draft.name);
-    let initial_password = match &state.target {
-        Target::Edit(o) => o.password.as_deref().unwrap_or(""),
-        Target::Add => "",
-    };
-    d.password = TextEdit::new(initial_password).secure();
+    d.password.clear_and_hide();
+    if let Target::Edit(o) = &state.target
+        && let Some(pw) = o.password.as_ref()
+    {
+        pw.expose_secret(|text| d.password.replace_str(text));
+    }
     focus_primary(d, state.method);
     d.session.step(SessionEvent::Open(state));
     opencode_kernel::AppOverlays::on_overlay_opened(s, OVERLAY_ID, None);
@@ -160,7 +170,7 @@ fn original(server: &super::Server, health: Option<super::Health>) -> Original {
     Original {
         url: server.url.clone(),
         name: server.name.clone(),
-        password: server.password.as_deref().map(Secret::new),
+        password: server.password.as_deref().map(SecretString::new),
         unauthorized: health == Some(super::Health::Unauthorized),
     }
 }
@@ -169,7 +179,7 @@ fn focus_primary(d: &mut Dialog, method: Method) {
     d.link.focused = method == Method::Link;
     d.url.focused = method == Method::Password;
     d.name.focused = false;
-    d.password.focused = false;
+    d.password.set_focused(false);
 }
 
 /// The list changed elsewhere: an edit follows its server, and closes once it's gone.
@@ -189,7 +199,7 @@ fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
 }
 
 fn submit_form(s: &mut App, tx: &mut Tx) {
-    step_dialog(s, tx, |d| d.session.submit(&d.password.text));
+    step_dialog(s, tx, |d| d.password.expose_secret(|pw| d.session.submit(pw)));
 }
 
 fn step_dialog(s: &mut App, tx: &mut Tx, step: impl FnOnce(&mut Dialog) -> Option<Vec<Effect>>) {
@@ -227,7 +237,10 @@ fn run(s: &mut App, effect: Effect) {
         Effect::ConnectHttp { attempt, http } => {
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run(move || {
-                let healthy = super::check(&http.url, http.password.as_deref(), Duration::from_secs(30)) == super::Health::Healthy;
+                let healthy = match http.password.as_ref() {
+                    Some(pw) => pw.expose_secret(|p| super::check(&http.url, Some(p), Duration::from_secs(30))),
+                    None => super::check(&http.url, None, Duration::from_secs(30)),
+                } == super::Health::Healthy;
                 let event = if healthy {
                     Event::SubmitSucceeded { attempt, http }
                 } else {
@@ -240,14 +253,40 @@ fn run(s: &mut App, effect: Effect) {
             });
         }
         Effect::ConnectLink { attempt, link, preferred } => {
-            let last = s.kernel.slots.untracked(&DIALOG).session.redeemed().cloned();
+            let retry_code = pairing::pairing_link(&link).map(|l| l.code);
+            let last = retry_code
+                .as_deref()
+                .and_then(|c| s.kernel.slots.untracked(&DIALOG).session.redeemed_for(c));
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run(move || {
                 let (event, redeemed) = pair(attempt, &link, preferred, last);
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
-                    if let Some((code, paired)) = redeemed {
-                        s.kernel.slots.get_mut(&DIALOG).session.step(SessionEvent::Redeemed(code, paired));
-                    }
+                    let event = match (redeemed, retry_code, event) {
+                        (Some((code, paired)), _, ev) => {
+                            s.kernel.slots.get_mut(&DIALOG).session.step(SessionEvent::Redeemed(code, paired));
+                            ev
+                        }
+                        (None, Some(code), Event::SubmitSucceeded { attempt: done, http }) => {
+                            let matching = s
+                                .kernel
+                                .slots
+                                .untracked(&DIALOG)
+                                .session
+                                .state()
+                                .is_some_and(|st| st.status == machine::Status::Submitting { attempt: done });
+                            if !matching {
+                                // Late success after a 75 s timeout / sleep: save the spent code's
+                                // token so the user's next retry reuses it without cloning.
+                                if let Some(password) = http.password {
+                                    let paired = pairing::Pairing { url: http.url, password };
+                                    s.kernel.slots.get_mut(&DIALOG).session.step(SessionEvent::Redeemed(code, paired));
+                                }
+                                return;
+                            }
+                            Event::SubmitSucceeded { attempt: done, http }
+                        }
+                        (None, _, ev) => ev,
+                    };
                     dispatch(s, event, tx);
                 }) as Apply);
             });
@@ -315,17 +354,28 @@ fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(Stri
             pairing::Redeemed::Unreachable => return failed(Error::Redeem(opencode_i18n::t!("server.connect.link.unreachable", url = link.urls.join(", ")).to_owned())),
         },
     };
-    let redeemed = Some((link.code.clone(), paired.clone()));
-    let healthy = |url: &str| super::check(url, Some(paired.password.as_str()), Duration::from_secs(30)) == super::Health::Healthy;
     if let Some(url) = preferred.filter(|u| *u != paired.url)
-        && healthy(&url)
+        && check_paired(&url, &paired.password)
     {
-        return (Event::SubmitSucceeded { attempt, http: machine::Http { url, password: Some(paired.password.clone()) } }, redeemed);
+        return (
+            Event::SubmitSucceeded { attempt, http: machine::Http { url, password: Some(paired.password) } },
+            None,
+        );
     }
-    if healthy(&paired.url) {
-        return (Event::SubmitSucceeded { attempt, http: machine::Http { url: paired.url.clone(), password: Some(paired.password.clone()) } }, redeemed);
+    if check_paired(&paired.url, &paired.password) {
+        return (
+            Event::SubmitSucceeded {
+                attempt,
+                http: machine::Http { url: paired.url, password: Some(paired.password) },
+            },
+            None,
+        );
     }
-    (Event::SubmitFailed { attempt, error: Error::ConnectionFailed }, redeemed)
+    (Event::SubmitFailed { attempt, error: Error::ConnectionFailed }, Some((link.code, paired)))
+}
+
+fn check_paired(url: &str, password: &SecretString) -> bool {
+    password.expose_secret(|pw| super::check(url, Some(pw), Duration::from_secs(30))) == super::Health::Healthy
 }
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {
@@ -387,14 +437,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     }
     body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
     if state.method == Method::Password {
-        let placeholder = t!("dialog.server.add.passwordPlaceholder");
-        let password_field = TextInput::new(&d.password).large().width(None).placeholder(placeholder.to_owned()).label(placeholder.to_owned()).disabled(v.disabled)
-            .on_edit(|s: &mut App| &mut s.kernel.slots.get_mut(&DIALOG).password)
-            .on_change(|s: &mut App, tx: &mut Tx| dispatch(s, Event::PasswordChanged, tx))
-            .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx))
-            .secure()
-            .build(k)
-            .key("dialog-server-password".to_owned());
+        let password_field = secret_field(k, &d.password, t!("dialog.server.add.passwordPlaceholder"), v.disabled);
         body = body.child(group(vec![
             label(t!("dialog.server.add.password")),
             password_field,
@@ -437,4 +480,71 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         close(s, tx);
     }).child(card);
     crate::widgets::modal("dialog-server-modal", p, card, None)
+}
+
+/// Single-line always-secure password input matching `rune_kit::TextInput::large().width(None)`
+/// chrome while binding directly to the non-`Clone` `SecretInput` via `rune::secret_input` and
+/// `El::on_secret_edit`.
+fn secret_field(k: &rune_kit::Kit, secret: &SecretInput, placeholder: &str, disabled: bool) -> El {
+    let c = &k.c;
+    let style = k.ty.ui_compact;
+    let m = k.metrics.field.unwrap_or_else(|| rune_kit::FieldMetrics::kit(k));
+    let height = m.large_height.max(style.line_px() + 12.0);
+    let focused = secret.is_focused() && !disabled;
+    let mut raw = secret_input(secret, style)
+        .key("input")
+        .color(c.text_base)
+        .placeholder(placeholder.to_owned(), c.text_faint)
+        .caret(c.text_base, k.selection())
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
+    if !disabled {
+        raw = raw.on_secret_edit(|s: &mut App| &mut s.kernel.slots.get_mut(&DIALOG).password);
+    }
+    let field = rune_kit::headless::TextField::wrap(raw)
+        .single_line()
+        .label(placeholder.to_owned())
+        .placeholder_text(placeholder.to_owned())
+        .disabled(disabled)
+        .invalid(false)
+        .read_only(false)
+        .secure(true)
+        .on_change(|s: &mut App, tx: &mut Tx| dispatch(s, Event::PasswordChanged, tx))
+        .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx))
+        .build();
+    let value = row()
+        .key("value")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(6.0)
+        .center_y()
+        .clip_rounded(0.0)
+        .child(el().w((m.padding_x - 6.0).max(0.0)))
+        .child(field);
+    let box_el = rune_kit::headless::TextField::textbox_container(row())
+        .h(height)
+        .w_full()
+        .pr(m.padding_x)
+        .gap(8.0)
+        .child(value);
+    let surface = k.hover_surface(
+        box_el.radius(m.radius).token_motion(k.motion.control),
+        c.bg_base,
+        c.hover,
+        false,
+        !disabled && !focused,
+    );
+    let styled = if disabled {
+        k.disabled_dim(k.elevate(surface, k.elevation.input()), true)
+    } else if let Some(highlight) = k.forced {
+        let b = surface.border(1.0, c.text_base);
+        if focused { b.outline(2.0, 2.0, highlight) } else { b }
+    } else if focused {
+        surface.outline(m.focus_width, m.focus_offset, c.border_focus)
+    } else {
+        k.elevate(surface, k.elevation.input())
+    };
+    styled.key("dialog-server-password".to_owned())
 }

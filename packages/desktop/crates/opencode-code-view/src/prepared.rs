@@ -12,6 +12,10 @@ use crate::diff::find::DiffFind;
 use crate::diff::full_texts::FullTextCache;
 use crate::diff::state::{DiffDocState, DiffRow, FileUi, GapSpan};
 use crate::file::state::Slab;
+use crate::highlight::{
+    DiffDocGuard, FilePrewarm, PendingFlag, SessionLease, next_content_id, next_doc_id,
+    prewarm_file_chunks,
+};
 use crate::{CHUNK_LINES, ChunkMap, ExpandMode, HighlightChunk, RowHeights, SourceLines, lang_for_path};
 
 pub const BAND_LINES: u32 = 18;
@@ -93,6 +97,8 @@ pub struct Prior {
     pub line_ids: Arc<[u64]>,
     pub lang: Option<&'static str>,
     pub mounted: (u32, u32),
+    pub(crate) doc_id: Option<u64>,
+    pub(crate) content_id: u64,
 }
 
 impl Prior {
@@ -103,6 +109,8 @@ impl Prior {
             line_ids: Arc::from([]),
             lang: lang_for_path(path),
             mounted: (1, CHUNK_LINES * 2),
+            doc_id: None,
+            content_id: 0,
         }
     }
 }
@@ -124,6 +132,9 @@ pub struct Prepared {
     pub(crate) prefix_content: u32,
     pub(crate) prefix_rows: u32,
     pub(crate) same_content_len: bool,
+    pub(crate) doc_id: u64,
+    pub(crate) content_id: u64,
+    pub(crate) session_guard: Option<SessionLease>,
     pub(crate) chunks: Vec<(u32, Arc<HighlightChunk>)>,
     pub(crate) find: Option<PreparedFind>,
 }
@@ -158,25 +169,32 @@ impl Prepared {
             &line_ids,
         );
 
-        let mut chunks = Vec::new();
-        if let Some(lang) = prior.lang
+        let doc_id = prior.doc_id.unwrap_or_else(next_doc_id);
+        let unchanged = prior.doc_id.is_some() && prior.source.text() == source.text();
+        let content_id = if unchanged { prior.content_id } else { next_content_id() };
+        let (mut chunks, session_guard) = if let Some(lang) = prior.lang
             && new_content > 0
         {
             let lo = prior.mounted.0.clamp(1, new_content);
             let hi = prior.mounted.1.max(lo).clamp(1, new_content);
             let c0 = (lo - 1) / CHUNK_LINES;
             let c1 = ((hi - 1) / CHUNK_LINES).min(c0 + 5);
-            for c in c0..=c1 {
-                if !chunk_kept(c, new_content, prefix_content, same_content_len) {
-                    let first = c * CHUNK_LINES + 1;
-                    let last = ((c + 1) * CHUNK_LINES).min(new_content);
-                    let built = HighlightChunk::lines_worker(Some(lang), first, last, |m| {
-                        source.line(m).unwrap_or("")
-                    });
-                    chunks.push((c, built));
-                }
-            }
-        }
+            let need: Vec<u32> = (c0..=c1)
+                .filter(|&c| !chunk_kept(c, new_content, prefix_content, same_content_len))
+                .collect();
+            prewarm_file_chunks(FilePrewarm {
+                doc_id,
+                prior_content_id: prior.doc_id.map(|_| prior.content_id),
+                new_content_id: content_id,
+                lang,
+                old_src: prior.source.text(),
+                new_src: source.text(),
+                chunk_indices: &need,
+                total_lines: new_content,
+            })
+        } else {
+            (Vec::new(), None)
+        };
 
         let find = find.map(|query| {
             let slab = Slab::build(&source);
@@ -202,6 +220,9 @@ impl Prepared {
             prefix_content,
             prefix_rows,
             same_content_len,
+            doc_id,
+            content_id,
+            session_guard,
             chunks,
             find,
         }
@@ -387,6 +408,10 @@ pub struct PreparedDiffDoc {
     wrap: bool,
     hide_file_headers: bool,
     only: Option<usize>,
+    syntax_doc: DiffDocGuard,
+    content_id: u64,
+    has_pending: PendingFlag,
+    last_hl_epoch: u64,
     chunks: ChunkMap<(u32, rune_kit::diff::Side, u32)>,
     side_lines: Vec<Vec<[Box<[u32]>; 2]>>,
     gaps: Vec<Vec<GapSpan>>,
@@ -440,6 +465,10 @@ impl PreparedDiffDoc {
             wrap: s.wrap,
             hide_file_headers: s.hide_file_headers,
             only: s.only,
+            syntax_doc: s.syntax_doc,
+            content_id: s.content_id,
+            has_pending: s.has_pending,
+            last_hl_epoch: s.last_hl_epoch.get(),
             chunks: s.chunks.into_inner(),
             side_lines: s.side_lines,
             gaps: s.gaps,
@@ -477,6 +506,10 @@ impl PreparedDiffDoc {
             only: self.only,
             lines: rune_kit::line_selection::LineSelection::default(),
             copy_side: rune_kit::diff::Side::New,
+            syntax_doc: self.syntax_doc,
+            content_id: self.content_id,
+            has_pending: self.has_pending,
+            last_hl_epoch: std::cell::Cell::new(self.last_hl_epoch),
             chunks: std::cell::RefCell::new(self.chunks),
             side_lines: self.side_lines,
             gaps: self.gaps,

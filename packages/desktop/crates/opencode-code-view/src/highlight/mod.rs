@@ -1,0 +1,371 @@
+//! Bounded incremental syntax-highlighting pool backed by
+//! `rune_kit::syntax::{SyntaxSession, SyntaxSessionPool}`.
+//!
+//! Replaces the legacy `120 KiB` prefix-copy chunking workaround (which collided with
+//! `rune_kit::syntax`'s one-shot `128 KiB` / `32,768`-token ceilings and missed incremental
+//! lexing past `120 KiB`). Whole-file sessions carry exact multiline lexical state with no
+//! document-size cutoff, stay bounded by explicit entry and byte caps, and settle large
+//! viewport jumps off the UI thread so visible text and copy stay responsive while `Pending`
+//! lines render preserved or plain spans.
+
+mod pool;
+mod queue;
+mod worker;
+
+use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+use rune_kit::diff::Side;
+use rune_kit::syntax::{Highlight, LineStatus, Paint, SyntaxSession};
+
+pub use pool::{
+    SYNTAX_POOL_ACTIVE_SWEEP_BYTES, SYNTAX_POOL_MAX_BYTES, SYNTAX_POOL_MAX_SESSIONS,
+    sweep_syntax_pool, syntax_pool_overhead_bytes,
+};
+pub use queue::register_syntax_waker;
+#[cfg(target_arch = "wasm32")]
+pub use worker::step_wasm_slice;
+pub(crate) use pool::{remove_diff_doc, remove_file_doc, remove_if_content};
+pub(crate) use queue::{
+    has_any_diff_job, has_job_for, queue_has_capacity, settled_epoch, worker_available,
+};
+pub(crate) use worker::{
+    ChunkQuery, FilePrewarm, RefreshOutcome, prewarm_diff_chunk, prewarm_file_chunks,
+    request_recovery, request_settle, try_refresh_chunk, ui_chunk,
+};
+
+static NEXT_DOC_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CONTENT_ID: AtomicU64 = AtomicU64::new(1);
+static PENDING_DOCS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn next_doc_id() -> u64 {
+    NEXT_DOC_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) fn next_content_id() -> u64 {
+    NEXT_CONTENT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Whether any open [`CodeDocState`](crate::CodeDocState) or [`DiffDocState`](crate::DiffDocState)
+/// currently holds a `Pending` highlight chunk awaiting background settlement.
+pub fn any_pending_docs() -> bool {
+    PENDING_DOCS.load(Ordering::Relaxed) > 0
+}
+
+/// RAII per-document pending-highlight flag maintaining the exact global [`PENDING_DOCS`] count
+/// without requiring `impl Drop` on outer state structs (preserving partial-move ergonomics).
+#[derive(Default)]
+pub(crate) struct PendingFlag(AtomicBool);
+
+impl PendingFlag {
+    pub(crate) fn get(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set(&self, pending: bool) {
+        let prev = self.0.swap(pending, Ordering::Relaxed);
+        if !prev && pending {
+            PENDING_DOCS.fetch_add(1, Ordering::Relaxed);
+        } else if prev && !pending {
+            PENDING_DOCS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for PendingFlag {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+/// Unique key for a pooled [`SyntaxSession`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SessionKey {
+    File(u64),
+    Diff { doc: u64, file: u32, side: Side },
+}
+
+/// RAII ownership handle for a `CodeDocState`'s pooled syntax session.
+pub(crate) struct FileDocGuard(u64);
+
+impl FileDocGuard {
+    pub(crate) fn new() -> Self { Self(next_doc_id()) }
+    pub(crate) fn from_id(id: u64) -> Self { Self(id) }
+    pub(crate) fn id(&self) -> u64 { self.0 }
+}
+
+impl Drop for FileDocGuard {
+    fn drop(&mut self) { remove_file_doc(self.0); }
+}
+
+/// RAII ownership handle for all `(file, side)` pooled syntax sessions of one `DiffDocState` or
+/// `PreparedDiffDoc`. Moving the guard transfers ownership without triggering eviction.
+pub(crate) struct DiffDocGuard(u64);
+
+impl DiffDocGuard {
+    pub(crate) fn new() -> Self { Self(next_doc_id()) }
+    pub(crate) fn id(&self) -> u64 { self.0 }
+}
+
+impl Drop for DiffDocGuard {
+    fn drop(&mut self) { remove_diff_doc(self.0); }
+}
+
+/// RAII lease held by an unapplied [`Prepared`](crate::Prepared) so discarded background reads
+/// remove only the exact `(key, content_id)` session they created.
+pub(crate) struct SessionLease {
+    key: SessionKey,
+    content_id: u64,
+    armed: bool,
+}
+
+impl SessionLease {
+    pub(super) fn new(key: SessionKey, content_id: u64) -> Self {
+        Self { key, content_id, armed: true }
+    }
+    pub(crate) fn disarm(&mut self) { self.armed = false; }
+}
+
+impl Drop for SessionLease {
+    fn drop(&mut self) {
+        if self.armed {
+            remove_if_content(self.key, self.content_id);
+        }
+    }
+}
+
+/// Cached highlight chunk (128 lines for viewers, or a full inline snippet) extracted from a
+/// [`SyntaxSession`].
+///
+/// Spans in `hl` are already line-relative `(Range<usize>, Paint)` runs ordered and adjacent-merged
+/// by `SyntaxSession::line_highlights_into`; `starts` holds `line_count + 1` slice indices into
+/// `hl` for O(1) lookup without binary search or byte-offset shifting.
+pub struct HighlightChunk {
+    starts: Box<[u32]>,
+    hl: Box<[Highlight]>,
+    line_hashes: Box<[u64]>,
+    pending: bool,
+}
+
+fn hash_paint(paint: Paint, h: &mut impl Hasher) {
+    match paint {
+        Paint::Kind(k) => {
+            0u8.hash(h);
+            k.hash(h);
+        }
+        Paint::Color(c) => {
+            1u8.hash(h);
+            [c.r, c.g, c.b, c.a].map(f32::to_bits).hash(h);
+        }
+    }
+}
+
+fn hash_line_runs(runs: &[Highlight]) -> u64 {
+    let mut h = DefaultHasher::new();
+    for (r, paint) in runs {
+        if r.start < r.end {
+            (r.start, r.end).hash(&mut h);
+            hash_paint(*paint, &mut h);
+        }
+    }
+    h.finish()
+}
+
+impl HighlightChunk {
+    /// Returns an empty (uncolored) chunk covering `line_count` lines.
+    pub fn empty(line_count: usize, pending: bool) -> Arc<Self> {
+        let blank_hash = DefaultHasher::new().finish();
+        Arc::new(Self {
+            starts: vec![0u32; line_count.saturating_add(1)].into_boxed_slice(),
+            hl: Box::new([]),
+            line_hashes: vec![blank_hash; line_count].into_boxed_slice(),
+            pending,
+        })
+    }
+
+    /// Extracts 1-based lines `first..=last` from `session` (0-based line `0` = 1-based line `1`).
+    /// Preserves any pre-edit spans exposed on [`LineStatus::Pending`] lines.
+    pub fn from_session(session: &mut SyntaxSession, first: u32, last: u32) -> Arc<Self> {
+        Self::from_session_offset(session, 1, first, last)
+    }
+
+    /// Extracts 1-based lines `first..=last` from `session`, where 0-based line `0` of `session`
+    /// corresponds to 1-based line `base_line`.
+    pub(crate) fn from_session_offset(
+        session: &mut SyntaxSession,
+        base_line: u32,
+        first: u32,
+        last: u32,
+    ) -> Arc<Self> {
+        Self::from_session_with_fallback(session, base_line, first, last, None)
+    }
+
+    /// Like [`Self::from_session_offset`], preserving colored spans from `fallback` on lines that
+    /// are still [`LineStatus::Pending`] with empty freshly-decoded tokens (preventing plain-text
+    /// flashes across `attach_file_text` and partial worker progress on deep hunks).
+    pub(crate) fn from_session_with_fallback(
+        session: &mut SyntaxSession,
+        base_line: u32,
+        first: u32,
+        last: u32,
+        fallback: Option<&Self>,
+    ) -> Arc<Self> {
+        if last < first {
+            return Self::empty(0, false);
+        }
+        let count = (last - first) as usize + 1;
+        let mut starts = Vec::with_capacity(count + 1);
+        let mut hl = Vec::new();
+        let mut line_hashes = Vec::with_capacity(count);
+        let mut scratch = Vec::new();
+        let mut pending = false;
+        for (offset, m) in (first..=last).enumerate() {
+            starts.push(u32::try_from(hl.len()).unwrap_or(u32::MAX));
+            scratch.clear();
+            let mut use_fallback = false;
+            if let Some(rel) = m.checked_sub(base_line)
+                && let Some(status) = session.line_highlights_into(rel as usize, &mut scratch)
+                && status == LineStatus::Pending
+            {
+                pending = true;
+                use_fallback = scratch.is_empty();
+            }
+            if use_fallback && let Some(prev) = fallback {
+                let prev_runs = prev.line_slice(offset);
+                if !prev_runs.is_empty() {
+                    hl.extend_from_slice(prev_runs);
+                    line_hashes.push(prev.line_hash(offset));
+                    continue;
+                }
+            }
+            if !scratch.is_empty() {
+                hl.extend_from_slice(&scratch);
+            }
+            line_hashes.push(hash_line_runs(&scratch));
+        }
+        starts.push(u32::try_from(hl.len()).unwrap_or(u32::MAX));
+        Arc::new(Self {
+            starts: starts.into_boxed_slice(),
+            hl: hl.into_boxed_slice(),
+            line_hashes: line_hashes.into_boxed_slice(),
+            pending,
+        })
+    }
+
+    fn line_slice(&self, offset: usize) -> &[Highlight] {
+        let (Some(&a), Some(&b)) = (self.starts.get(offset), self.starts.get(offset + 1)) else {
+            return &[];
+        };
+        self.hl.get(a as usize..b as usize).unwrap_or(&[])
+    }
+
+    /// One-shot synchronous highlighting of 1-based lines `first..=last` of `src` using a transient
+    /// [`SyntaxSession`] (no `128 KiB` or `32,768`-token ceiling; session drops immediately after
+    /// extraction). Intended for bounded inline snippets (`ui.code`).
+    pub fn from_source(lang: Option<&str>, src: &str, first: u32, last: u32) -> Arc<Self> {
+        if last < first {
+            return Self::empty(0, false);
+        }
+        let count = (last - first) as usize + 1;
+        if lang.is_none() || src.is_empty() {
+            return Self::empty(count, false);
+        }
+        let clean = sanitize_bare_cr(src);
+        let mut session = SyntaxSession::new(lang, &clean);
+        let _ = session.flush_through(last as usize);
+        Self::from_session(&mut session, first, last)
+    }
+
+    /// Clones this chunk's spans and line hashes marked `pending = true` so callers keep prior
+    /// colors visible while replacement full-text highlighting settles.
+    pub(crate) fn as_pending(&self) -> Arc<Self> {
+        Arc::new(Self {
+            starts: self.starts.clone(),
+            hl: self.hl.clone(),
+            line_hashes: self.line_hashes.clone(),
+            pending: true,
+        })
+    }
+
+    /// Whether at least one line in this chunk was still [`LineStatus::Pending`] when built.
+    pub fn is_pending(&self) -> bool { self.pending }
+
+    pub(crate) fn same_hashes(&self, other: &Self) -> bool {
+        self.line_hashes == other.line_hashes
+    }
+
+    pub fn line_hash(&self, offset: usize) -> u64 {
+        self.line_hashes.get(offset).copied().unwrap_or(0)
+    }
+
+    /// Approximate heap bytes owned by this highlight chunk.
+    pub fn estimated_bytes(&self) -> usize {
+        self.starts.len() * std::mem::size_of::<u32>()
+            + self.hl.len() * std::mem::size_of::<Highlight>()
+            + self.line_hashes.len() * std::mem::size_of::<u64>()
+    }
+
+    /// Token highlights within `offset` (`0..CHUNK_LINES`), already at line-local byte offsets.
+    pub fn line_highlights(&self, offset: usize) -> Vec<Highlight> {
+        self.line_slice(offset).to_vec()
+    }
+}
+
+/// Replaces standalone `\r` (not followed by `\n`) with `' '` (and strips a lone trailing `\r` at
+/// EOF) so `HighlightSession`'s line indices match `SourceLines` (which splits strictly on `\n`)
+/// 1:1 while keeping identical UTF-8 byte offsets within every line.
+pub(super) fn sanitize_bare_cr(src: &str) -> Cow<'_, str> {
+    let bytes = src.as_bytes();
+    let has_bare = bytes
+        .iter()
+        .enumerate()
+        .any(|(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'));
+    if !has_bare {
+        return Cow::Borrowed(src);
+    }
+    let mut out = bytes.to_vec();
+    if out.last() == Some(&b'\r') {
+        out.pop();
+    }
+    for i in 0..out.len() {
+        if out[i] == b'\r' && out.get(i + 1) != Some(&b'\n') {
+            out[i] = b' ';
+        }
+    }
+    // ASCII 0x0D never appears inside a multi-byte UTF-8 sequence, so replacing with 0x20 or
+    // popping a trailing 0x0D preserves valid UTF-8.
+    Cow::Owned(String::from_utf8(out).unwrap_or_default())
+}
+
+/// Computes the minimal UTF-8 char-boundary replacement mapping `old` into `new`.
+pub(super) fn diff_byte_range<'a>(old: &str, new: &'a str) -> Option<(Range<usize>, &'a str)> {
+    if old == new {
+        return None;
+    }
+    let ob = old.as_bytes();
+    let nb = new.as_bytes();
+    let min_len = ob.len().min(nb.len());
+    let mut start = 0usize;
+    while start < min_len && ob[start] == nb[start] {
+        start += 1;
+    }
+    while start > 0 && (!old.is_char_boundary(start) || !new.is_char_boundary(start)) {
+        start -= 1;
+    }
+    let mut old_end = ob.len();
+    let mut new_end = nb.len();
+    while old_end > start && new_end > start && ob[old_end - 1] == nb[new_end - 1] {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    while (old_end < ob.len() && !old.is_char_boundary(old_end))
+        || (new_end < nb.len() && !new.is_char_boundary(new_end))
+    {
+        old_end += 1;
+        new_end += 1;
+    }
+    Some((start..old_end, &new[start..new_end]))
+}

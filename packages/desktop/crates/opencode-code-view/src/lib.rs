@@ -1,15 +1,18 @@
 //! Shared virtualized code & diff rendering primitives for the Review panel, inline tool-step
 //! diffs, and the Files / `⌘P` viewer.
 //!
-//! Uses `rune_kit::syntax` in 128-line chunks so 50,000-line diffs and source files stay smooth
-//! at 120 Hz, `.truncate_fade()` on clipped paths (never `"…"`), and `Anim::INSTANT` on hovers.
+//! Uses incremental `rune_kit::syntax::{SyntaxSession, SyntaxSessionPool}` in 128-line chunks so
+//! 50,000-line diffs and source files stay smooth at 120 Hz with whole-file multiline state,
+//! `.truncate_fade()` on clipped paths (never `"…"`), and `Anim::INSTANT` on hovers.
+
+#![forbid(unsafe_code)]
 
 pub mod data;
 pub mod diff;
 pub mod file;
 pub mod find_bar;
 pub mod fold;
-mod highlight;
+pub mod highlight;
 pub mod notes;
 pub mod prepared;
 mod tabs;
@@ -24,13 +27,19 @@ use rune_kit::syntax::{Paint, Syntax, SyntaxTheme};
 use opencode_ui::palette::{Pal, kit};
 
 pub use diff::{DiffDocState, DiffFind, DiffViewer, PreparedDiffDoc, default_file_header};
-pub use highlight::{ChunkMap, HighlightChunk};
 pub use file::{
     CodeDocState, CodeViewer, Content, ContentEffect, ContentEvent, DocFind, DocFindEvent,
     FileLineSelection,
 };
 pub use find_bar::{FindBar, find_bar, over};
 pub use fold::{ExpandMode, Fold, FoldEffect, FoldEvent, GapFacts, Reveal};
+#[cfg(target_arch = "wasm32")]
+pub use highlight::step_wasm_slice;
+pub use highlight::{
+    HighlightChunk, SYNTAX_POOL_ACTIVE_SWEEP_BYTES, SYNTAX_POOL_MAX_BYTES,
+    SYNTAX_POOL_MAX_SESSIONS, any_pending_docs, register_syntax_waker, sweep_syntax_pool,
+    syntax_pool_overhead_bytes,
+};
 pub use notes::{Handoff, LineNotes, LineRange, diff_range};
 pub use prepared::{BAND_LINES, Prepared, Prior, band_keys, drop_off_ui, ensure_band_keys, fresh_line_ids};
 pub use tabs::{expand_tabs, visual_columns};
@@ -490,12 +499,18 @@ impl SourceLines {
         &self.text
     }
 
+    pub(crate) fn text_arc(&self) -> std::sync::Arc<String> {
+        std::sync::Arc::clone(&self.text)
+    }
+
     /// 1-based line slice without its trailing newline.
     pub fn line(&self, n: u32) -> Option<&str> {
         let &(a, b) = self.lines.get((n as usize).checked_sub(1)?)?;
         Some(&self.text[a as usize..b as usize])
     }
 }
+
+pub type ChunkMap<K> = HashMap<K, std::sync::Arc<HighlightChunk>>;
 
 /// The rows' laid-out heights by row key, as their layouts report them: what a drag down the
 /// line numbers walks, since a wrapped line or one with comments under it is taller than its

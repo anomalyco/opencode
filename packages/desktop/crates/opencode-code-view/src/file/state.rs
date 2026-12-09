@@ -103,7 +103,7 @@ impl FileLineSelection {
 
 /// Shared code-document state rendered by [`CodeViewer`](super::CodeViewer).
 pub struct CodeDocState {
-    path: String,
+    pub(super) path: String,
     pub(super) source: SourceLines,
     pub(super) content: Content,
     wrap: bool,
@@ -117,6 +117,10 @@ pub struct CodeDocState {
     mounted_prev: Cell<(u32, u32)>,
     /// The selected lines and the gesture on the line numbers making them (rune-kit's shared machine).
     lines: LineSelection<u32>,
+    pub(super) syntax_doc: crate::highlight::FileDocGuard,
+    pub(super) content_id: u64,
+    pub(super) has_pending: crate::highlight::PendingFlag,
+    pub(super) last_hl_epoch: Cell<u64>,
     pub(super) chunks: RefCell<ChunkMap<u32>>,
     pub find_input: TextEdit,
     find: DocFind,
@@ -169,6 +173,10 @@ impl CodeDocState {
             mounted_cur: Cell::new((u32::MAX, 0)),
             mounted_prev: Cell::new((0, 0)),
             lines: LineSelection::default(),
+            syntax_doc: crate::highlight::FileDocGuard::new(),
+            content_id: crate::highlight::next_content_id(),
+            has_pending: crate::highlight::PendingFlag::default(),
+            last_hl_epoch: Cell::new(0),
             chunks: RefCell::new(HashMap::new()),
             find_input: TextEdit::new(""),
             find: DocFind::Closed,
@@ -212,7 +220,7 @@ impl CodeDocState {
         self.row_keys = if binary { std::sync::Arc::from([]) } else { band_keys(count) };
         crate::prepared::register_band_keys_rest(self.row_keys.len());
         self.digits = (count.max(1).ilog10() + 1).max(3);
-        crate::clear_shrink_map(&mut self.chunks.borrow_mut(), 16);
+        self.reset_syntax_state(16);
         self.heights.clear();
         self.slab = Slab::Absent;
         self.prepare_slab();
@@ -229,6 +237,8 @@ impl CodeDocState {
             line_ids: self.line_ids.clone(),
             lang: lang_for_path(&self.path),
             mounted: self.mounted_range(),
+            doc_id: Some(self.syntax_doc.id()),
+            content_id: self.content_id,
         }
     }
 
@@ -237,29 +247,27 @@ impl CodeDocState {
     /// lines and the scroll stay, Find keeps its query and lights the first match again
     /// (`pierre/file-find-machine.ts`, `refresh.requested` with `reset`), without scrolling, and
     /// unchanged highlight chunks and row identities carry across.
-    pub fn refresh(&mut self, prepared: Prepared) {
+    pub fn refresh(&mut self, mut prepared: Prepared) {
         let _ = self.content.step(ContentEvent::LoadedText { size: prepared.source.text().len() });
         self.trailing = prepared.trailing;
+        self.adopt_prepared_session(&mut prepared);
         let mut stale_chunks = Vec::new();
-        {
+        let max_pending_c = {
             let mut cache = self.chunks.borrow_mut();
             cache.retain(|&c, chunk| {
-                if prepared.keeps_chunk(c) {
-                    true
-                } else {
-                    stale_chunks.push(chunk.clone());
-                    false
-                }
+                if prepared.keeps_chunk(c) { true } else { stale_chunks.push(chunk.clone()); false }
             });
             for (c, chunk) in prepared.chunks {
                 cache.insert(c, chunk);
             }
-        }
+            cache.iter().filter_map(|(&c, ch)| ch.is_pending().then_some(c)).max()
+        };
         self.heights.retain_prefix(prepared.prefix_rows);
         // The old text, its folded copy, matches and evicted chunks are let go on a worker when
         // large: freeing a big file's is itself proportional to its size.
         let large = self.source.len() > 512 || !stale_chunks.is_empty();
         let old_source = std::mem::replace(&mut self.source, prepared.source);
+        self.sync_pending_after_refresh(max_pending_c);
         let old_ids = std::mem::replace(&mut self.line_ids, prepared.line_ids);
         crate::prepared::register_band_keys_rest(prepared.row_keys.len());
         self.row_keys = prepared.row_keys;
@@ -336,7 +344,7 @@ impl CodeDocState {
         if self.content.step(event) == ContentEffect::ClearText {
             (self.slab, self.source, self.trailing) = (Slab::Absent, SourceLines::default(), false);
             (self.line_ids, self.row_keys) = (std::sync::Arc::from([]), std::sync::Arc::from([]));
-            crate::clear_shrink_map(&mut self.chunks.borrow_mut(), 0);
+            self.reset_syntax_state(0);
             self.heights.clear();
             (self.matches, self.by_line_matches) = (Vec::new(), HashMap::new());
             self.bump_keys();
@@ -600,16 +608,7 @@ impl CodeDocState {
     }
 
     fn chunk_of(&self, line: u32) -> Option<std::sync::Arc<HighlightChunk>> {
-        let lang = lang_for_path(&self.path)?;
-        let c = line.saturating_sub(1) / CHUNK_LINES;
-        if let Some(cached) = self.chunks.borrow().get(&c).cloned() {
-            return Some(cached);
-        }
-        let first_n = c * CHUNK_LINES + 1;
-        let last_n = ((c + 1) * CHUNK_LINES).min(self.source.len().max(1));
-        let built = HighlightChunk::lines(Some(lang), first_n, last_n, |m| self.source.line(m).unwrap_or(""));
-        crate::insert_chunk(&mut self.chunks.borrow_mut(), c, built.clone(), |&k| k.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS);
-        Some(built)
+        self.chunk_of_pooled(line)
     }
 
     pub(crate) fn highlight_hash(&self, line: u32) -> u64 {

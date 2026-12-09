@@ -23,6 +23,9 @@ pub fn poll_reply_links(host: &dyn FilesHost, tx: &mut Tx) -> bool {
 /// Lands the folder listings, file loads and finds the panel asked for.
 pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let mut changed = false;
+    if opencode_code_view::any_pending_docs() {
+        changed |= poll_syntax_highlights(host, tx);
+    }
     if host.files().any_paths_building() {
         changed |= host.files_mut().poll_paths();
     }
@@ -262,6 +265,31 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         host.files_mut().spoken_match = None;
     }
     changed
+}
+
+fn poll_syntax_highlights(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if opencode_code_view::step_wasm_slice() {
+        tx.wake_after(std::time::Duration::from_millis(4));
+    }
+    let has_pending = host
+        .files()
+        .sessions
+        .values()
+        .any(|ws| ws.docs.values().any(opencode_code_view::CodeDocState::has_pending_highlights));
+    if !has_pending {
+        return false;
+    }
+    let mut updated = false;
+    for ws in host.files_mut().sessions.values_mut() {
+        for doc in ws.docs.values_mut() {
+            updated |= doc.poll_highlights();
+        }
+    }
+    if updated {
+        tx.instant();
+    }
+    updated
 }
 
 /// Fires due scheduled trailing refreshes and automatic root-load retries without mutating

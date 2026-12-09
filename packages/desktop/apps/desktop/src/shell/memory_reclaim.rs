@@ -693,6 +693,7 @@ fn sweep_all(s: &mut App, full_rest: bool, input_waiting: bool) {
         s.turn_diffs.retain(&|id| acc.kept_ids.contains(id));
         s.timeline_fx.ends.retain_bounded(&|id| acc.kept_ids.contains(id), 50);
     }
+    opencode_code_view::sweep_syntax_pool(full_rest);
     run_user_retain(s, acc.transcript_hashes, acc.removed_any, full_rest, other_unreported, input_waiting);
     // Keep `diagram.rest()` / `MATH.rest()` gated on empty tabs until Files markdown preview,
     // question dock, and plugin `ui.markdown` surfaces participate in `MATH.hold()`.

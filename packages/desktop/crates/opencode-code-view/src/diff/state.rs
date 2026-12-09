@@ -14,7 +14,7 @@ use crate::fold::{ExpandMode, Fold, FoldEffect, FoldEvent, GapFacts, Reveal};
 pub use crate::prepared::PreparedDiffDoc;
 use crate::{
     CHUNK_LINES, ChunkMap, GAP_H, HEADER_H, HighlightChunk, LINE_H, NOTE_H, RowHeights, SourceLines,
-    lang_for_path, visual_columns,
+    visual_columns,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +54,7 @@ pub(crate) struct FileUi {
     pub(crate) folds: Vec<Fold>,
 }
 
-fn hunk_first(h: &Hunk, side: Side) -> u32 {
+pub(super) fn hunk_first(h: &Hunk, side: Side) -> u32 {
     let (start, count) = match side {
         Side::Old => (h.old_start, h.old_count),
         Side::New => (h.new_start, h.new_count),
@@ -62,7 +62,7 @@ fn hunk_first(h: &Hunk, side: Side) -> u32 {
     if count == 0 { start.saturating_add(1) } else { start.max(1) }
 }
 
-fn hunk_end(h: &Hunk, side: Side) -> u32 {
+pub(super) fn hunk_end(h: &Hunk, side: Side) -> u32 {
     hunk_first(h, side).saturating_add(if side == Side::Old { h.old_count } else { h.new_count })
 }
 
@@ -98,6 +98,10 @@ pub struct DiffDocState {
     /// The selected lines and the gesture on the line numbers making them (rune-kit's shared machine).
     pub(crate) lines: LineSelection<DiffLine>,
     pub(crate) copy_side: Side,
+    pub(crate) syntax_doc: crate::highlight::DiffDocGuard,
+    pub(crate) content_id: u64,
+    pub(crate) has_pending: crate::highlight::PendingFlag,
+    pub(crate) last_hl_epoch: Cell<u64>,
     pub(crate) chunks: RefCell<ChunkMap<(u32, Side, u32)>>,
     pub(crate) side_lines: Vec<Vec<[Box<[u32]>; 2]>>,
     pub(crate) gaps: Vec<Vec<GapSpan>>,
@@ -149,7 +153,12 @@ impl DiffDocState {
             // Desktop's review wraps long lines (`overflow={props.overflow ?? "wrap"}`,
             // session-ui `session-review.tsx:691`); only the narrow review lets them scroll.
             wrap: true, hide_file_headers: false, only: None, lines: LineSelection::default(),
-            copy_side: Side::New, chunks: RefCell::new(HashMap::new()), side_lines: Vec::new(),
+            copy_side: Side::New,
+            syntax_doc: crate::highlight::DiffDocGuard::new(),
+            content_id: crate::highlight::next_content_id(),
+            has_pending: crate::highlight::PendingFlag::default(),
+            last_hl_epoch: Cell::new(0),
+            chunks: RefCell::new(HashMap::new()), side_lines: Vec::new(),
             gaps: Vec::new(), digits: Vec::new(), columns: 0, rows: Vec::new(), keys: Vec::new(),
             row_of: HashMap::new(), file_rows: Vec::new(), hunk_rows: Vec::new(), rev: 0, keys_rev: 0,
             visible_rows: 0..0, view_w: Cell::new(0.0), scroll: Default::default(),
@@ -268,7 +277,7 @@ impl DiffDocState {
             self.step_file_folds(None, event);
         }
         self.set_selection(None);
-        crate::clear_shrink_map(&mut self.chunks.borrow_mut(), 16);
+        self.reset_syntax_state(16);
         self.heights.clear();
         self.visible = self.only.unwrap_or(0);
         self.reported = None;
@@ -277,30 +286,7 @@ impl DiffDocState {
     }
 
     fn prewarm_visible_chunks(&mut self) {
-        let mut seen = Vec::new();
-        for &r in self.rows.iter().take(96) {
-            let f = r.file();
-            let Some(lang) = lang_for_path(self.files[f].path()) else {
-                continue;
-            };
-            for side in [Side::Old, Side::New] {
-                let Some(n) = self.row_line(r, side) else {
-                    continue;
-                };
-                let c = n.saturating_sub(1) / CHUNK_LINES;
-                let key = (f as u32, side, c);
-                if seen.contains(&key) {
-                    continue;
-                }
-                seen.push(key);
-                let first_n = c * CHUNK_LINES + 1;
-                let last_n = (c + 1) * CHUNK_LINES;
-                let built = HighlightChunk::lines_worker(Some(lang), first_n, last_n, |m| {
-                    self.side_line(f, side, m).unwrap_or("")
-                });
-                self.chunks.borrow_mut().insert(key, built);
-            }
-        }
+        self.prewarm_visible_chunks_pooled();
     }
 
     fn recompute_metrics(&mut self) {
@@ -368,7 +354,7 @@ impl DiffDocState {
         self.full_texts.insert(path.to_owned(), SourceLines::new(text));
         let evicted = self.full_texts.evict_over_budget(|p| p == path || active.as_deref() == Some(p));
         self.recompute_metrics();
-        crate::clear_shrink_map(&mut self.chunks.borrow_mut(), 16);
+        self.invalidate_syntax_for_paths(path, &evicted);
         for f in 0..self.files.len() {
             let fp = self.files[f].path();
             if evicted.iter().any(|e| e == fp) {
@@ -388,7 +374,7 @@ impl DiffDocState {
     pub fn clear_full_texts(&mut self) -> bool {
         if self.full_texts.is_empty() { return false; }
         self.full_texts.clear(); self.recompute_metrics(); self.step_file_folds(None, FoldEvent::Fold);
-        crate::clear_shrink_map(&mut self.chunks.borrow_mut(), 16); self.heights.clear(); self.rebuild(); true
+        self.reset_syntax_state(16); self.heights.clear(); self.rebuild(); true
     }
 
     /// The text of `path` can't be had: ranges waiting on it fold again.
@@ -614,17 +600,7 @@ impl DiffDocState {
     }
 
     fn chunk_of(&self, f: usize, side: Side, n: u32) -> Option<std::sync::Arc<HighlightChunk>> {
-        let lang = lang_for_path(self.files[f].path())?;
-        let c = n.saturating_sub(1) / CHUNK_LINES;
-        let key = (f as u32, side, c);
-        if let Some(cached) = self.chunks.borrow().get(&key).cloned() {
-            return Some(cached);
-        }
-        let first_n = c * CHUNK_LINES + 1;
-        let last_n = (c + 1) * CHUNK_LINES;
-        let built = HighlightChunk::lines(Some(lang), first_n, last_n, |m| self.side_line(f, side, m).unwrap_or(""));
-        crate::insert_chunk(&mut self.chunks.borrow_mut(), key, built.clone(), |&(kf, _, kc)| kf == f as u32 && kc.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS);
-        Some(built)
+        self.chunk_of_pooled(f, side, n)
     }
 
     pub(crate) fn highlight_hash(&self, f: usize, side: Side, n: u32) -> u64 {

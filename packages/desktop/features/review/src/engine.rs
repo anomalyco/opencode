@@ -42,7 +42,7 @@ pub fn apply_reply(host: &mut dyn ReviewHost, reply: ReviewReply, tx: &mut Tx) {
 
 /// Lands the reads in flight; reads again after file events while the changes show.
 pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = if opencode_code_view::any_pending_docs() { crate::mobile::poll_syntax(host, tx) } else { false };
     if let Some((server_base, dkey, vcs)) = host.review().vcs_fetch.take()
         && apply_fetched_vcs(host, server_base, dkey, vcs)
     {

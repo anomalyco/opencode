@@ -29,7 +29,7 @@ use crate::App;
 
 /// Collects disjoint, non-zero `("app.*", bytes)` rows for `CaptureExport::with_memory_breakdown`.
 pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
-    let mut out = Vec::with_capacity(23);
+    let mut out = Vec::with_capacity(24);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -63,6 +63,9 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     if let Some(review) = app.kernel.slots.try_untracked(&crate::review::REVIEW) {
         push("app.review", review.estimated_bytes());
     }
+    // Strictly disjoint wrapper metadata + exclusively owned queued diff-side buffers;
+    // `SyntaxSession` lexer arenas and raw-token scratch are reported under `rune.kit.syntax`.
+    push("app.code_view.syntax_pool_meta", opencode_code_view::syntax_pool_overhead_bytes());
 
     #[cfg(not(target_arch = "wasm32"))]
     {

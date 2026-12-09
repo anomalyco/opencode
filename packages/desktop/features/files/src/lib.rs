@@ -783,6 +783,7 @@ impl FilesPane {
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
+        opencode_code_view::register_syntax_waker(waker.clone());
         self.reads.set_waker(waker.clone());
         self.find_fetch.set_waker(waker.clone());
         self.waker = Some(waker);

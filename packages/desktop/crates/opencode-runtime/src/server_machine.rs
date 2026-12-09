@@ -5,9 +5,8 @@
 //! the form closes at most once. Desktop has no camera, so the scanner never shows.
 
 use std::fmt;
-use std::ops::Deref;
 
-use rune::edit::Wiped;
+pub use rune::SecretString;
 
 use crate::pairing;
 
@@ -15,52 +14,9 @@ use crate::pairing;
 /// two 30 s health checks).
 pub const CONNECT_TIMEOUT_MS: u64 = 75_000;
 
-/// A heap-allocated password or pairing token whose full capacity is overwritten with volatile
-/// zeros on drop via `rune::edit::Wiped` and redacted in `Debug` output.
-#[derive(Clone, Default)]
-pub struct Secret(Wiped);
-
-impl Secret {
-    /// Wraps `value` so its allocation (including spare capacity) is wiped on drop.
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(Wiped(value.into()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        self.0.0.as_str()
-    }
-
-    /// Transfers the underlying `String` to a non-zeroizing boundary without cloning a second copy.
-    pub fn into_unprotected_string(mut self) -> String {
-        std::mem::take(&mut self.0.0)
-    }
-}
-
-impl Deref for Secret {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl PartialEq for Secret {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl Eq for Secret {}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
-}
-
 /// Overwrites every byte (including spare capacity) of `s` with volatile zeros and empties it.
 pub fn wipe_string(s: &mut String) {
-    drop(Wiped(std::mem::take(s)));
+    drop(SecretString::from(std::mem::take(s)));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,11 +33,11 @@ pub enum Field {
 }
 
 /// The saved server an edit started from, as it is now.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct Original {
     pub url: String,
     pub name: Option<String>,
-    pub password: Option<Secret>,
+    pub password: Option<SecretString>,
     pub unauthorized: bool,
 }
 
@@ -96,13 +52,13 @@ impl fmt::Debug for Original {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Target {
     Add,
     Edit(Original),
 }
 
-/// Non-secret form fields; the password stays solely in the host's secure `TextEdit` until submit.
+/// Non-secret form fields; the password stays solely in the host's non-`Clone` `SecretInput` until submit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Draft {
     pub link: String,
@@ -121,10 +77,10 @@ pub enum Error {
 }
 
 /// Where a server lives.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct Http {
     pub url: String,
-    pub password: Option<Secret>,
+    pub password: Option<SecretString>,
 }
 
 impl fmt::Debug for Http {
@@ -137,13 +93,13 @@ impl fmt::Debug for Http {
 }
 
 /// A saved server.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Saved {
     pub http: Http,
     pub name: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Save {
     Add(Saved),
     /// The edit moved the server to another address.
@@ -157,7 +113,7 @@ pub enum Status {
     Closed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct State {
     pub attempt: u64,
     pub target: Target,
@@ -179,7 +135,7 @@ pub enum Event {
     Disposed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     /// Redeem the link, then check the server: the edited address first, since the token works on
     /// every address of its server.
@@ -274,8 +230,8 @@ impl State {
     }
 
     /// Where the form points: a pasted pairing link wins, in either field; else the address and
-    /// password. Reads `password` by borrow and allocates a zeroizing `Secret` only when actually
-    /// starting an HTTP check.
+    /// password. Reads `password` by borrow (from `SecretInput::expose_secret`) and allocates a
+    /// non-`Clone`, capacity-zeroizing `SecretString` only when starting an HTTP check.
     pub fn submit(&mut self, password: &str) -> Vec<Effect> {
         if self.status == Status::Closed || matches!(self.status, Status::Submitting { .. }) {
             return Vec::new();
@@ -318,14 +274,21 @@ impl State {
             && !o.unauthorized
             && url == o.url
             && name == o.name
-            && password == o.password.as_deref()
+            && match (password, o.password.as_ref()) {
+                (None, None) => true,
+                (Some(pw), Some(orig)) => orig.ct_eq_str(pw),
+                _ => false,
+            }
         {
             self.close();
             return vec![Effect::Close { saved: false }];
         }
         self.attempt = attempt;
         self.status = Status::Submitting { attempt };
-        vec![Effect::ConnectHttp { attempt, http: Http { url, password: password.map(Secret::new) } }, Effect::TimerStart { attempt }]
+        vec![
+            Effect::ConnectHttp { attempt, http: Http { url, password: password.map(SecretString::new) } },
+            Effect::TimerStart { attempt },
+        ]
     }
 
     fn saved(&mut self, http: Http) -> Vec<Effect> {

@@ -583,9 +583,35 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
     .ok_or_else(|| "ui.codeView draws only in a render".to_owned())?
 }
 
-/// Lands what the file engine read.
+/// Lands what the file engine read (plus any settled `ui.diffView` highlight chunks).
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    crate::files::poll_files(app, tx)
+    let mut changed = crate::files::poll_files(app, tx);
+    if opencode_code_view::any_pending_docs() {
+        changed |= poll_custom_diff_highlights(app, tx);
+    }
+    changed
+}
+
+fn poll_custom_diff_highlights(app: &mut App, tx: &mut Tx) -> bool {
+    let has_pending = app
+        .kernel
+        .slots
+        .try_untracked(&super::custom_diff::CUSTOM_DIFFS)
+        .is_some_and(|st| st.entries.values().any(|e| e.diffs.has_pending_highlights()));
+    if !has_pending {
+        return false;
+    }
+    let mut updated = false;
+    for entry in app.kernel.slots.get_mut(&super::custom_diff::CUSTOM_DIFFS).entries.values_mut() {
+        if entry.diffs.poll_highlights() {
+            entry.stamp = entry.stamp.wrapping_add(1);
+            updated = true;
+        }
+    }
+    if updated {
+        tx.instant();
+    }
+    updated
 }
 
 /// The open file's keys.

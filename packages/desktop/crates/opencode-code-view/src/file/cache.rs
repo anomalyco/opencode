@@ -9,7 +9,12 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::state::{CodeDocState, Content, Slab};
-use crate::HighlightChunk;
+use crate::highlight::{
+    ChunkQuery, FileDocGuard, RefreshOutcome, SessionKey, has_job_for, next_content_id,
+    queue_has_capacity, remove_file_doc, request_recovery, request_settle, settled_epoch,
+    try_refresh_chunk, ui_chunk, worker_available,
+};
+use crate::{CHUNK_LINES, HighlightChunk, Prepared, lang_for_path};
 
 /// Minimum estimated heap bytes before handing dropped buffers to the off-UI drop worker.
 const OFF_UI_MIN_BYTES: usize = 64 * 1024;
@@ -74,6 +79,8 @@ impl CodeDocState {
     /// this tab stays instant (only the visible viewport re-lexes lazily). Returns `true` if
     /// anything was freed.
     pub fn clear_highlights_off_ui(&mut self) -> bool {
+        self.has_pending.set(false);
+        remove_file_doc(self.syntax_doc.id());
         let mut cache = self.chunks.borrow_mut();
         if cache.is_empty() && cache.capacity() == 0 {
             return false;
@@ -107,6 +114,8 @@ impl CodeDocState {
     /// Find matches) onto the background drop worker when large, resetting this doc to empty
     /// `Loading` state before removal.
     pub fn release_buffers_off_ui(&mut self) {
+        self.has_pending.set(false);
+        remove_file_doc(self.syntax_doc.id());
         let large = self.source.text().len() >= OFF_UI_MIN_BYTES
             || self.source.len() > 512
             || !self.chunks.borrow().is_empty()
@@ -130,5 +139,188 @@ impl CodeDocState {
         if large {
             crate::prepared::drop_off_ui((old_source, old_ids, old_keys, old_slab, old_matches, chunks));
         }
+    }
+
+    pub(super) fn reset_syntax_state(&mut self, floor: usize) {
+        self.has_pending.set(false);
+        remove_file_doc(self.syntax_doc.id());
+        self.content_id = next_content_id();
+        crate::clear_shrink_map(&mut self.chunks.borrow_mut(), floor);
+    }
+
+    pub(super) fn adopt_prepared_session(&mut self, prepared: &mut Prepared) {
+        if self.syntax_doc.id() != prepared.doc_id {
+            self.syntax_doc = FileDocGuard::from_id(prepared.doc_id);
+        } else if prepared.session_guard.is_none() && self.content_id != prepared.content_id {
+            remove_file_doc(self.syntax_doc.id());
+        }
+        if let Some(mut lease) = prepared.session_guard.take() {
+            lease.disarm();
+        }
+        self.content_id = prepared.content_id;
+    }
+
+    pub(super) fn sync_pending_after_refresh(&mut self, max_pending_c: Option<u32>) {
+        let Some(max_c) = max_pending_c else {
+            self.has_pending.set(false);
+            return;
+        };
+        let Some(lang) = lang_for_path(&self.path) else {
+            self.has_pending.set(false);
+            return;
+        };
+        // Record epoch before enqueueing so a fast worker completion cannot be missed.
+        self.last_hl_epoch.set(settled_epoch());
+        self.has_pending.set(true);
+        let last_line = ((max_c + 1) * CHUNK_LINES).min(self.source.len().max(1));
+        request_settle(
+            SessionKey::File(self.syntax_doc.id()),
+            lang,
+            self.content_id,
+            1,
+            Some(self.source.text_arc()),
+            last_line,
+        );
+    }
+
+    /// Whether any cached chunk in this document still holds `LineStatus::Pending` lines.
+    pub fn has_pending_highlights(&self) -> bool {
+        self.has_pending.get()
+    }
+
+    pub(super) fn chunk_of_pooled(&self, line: u32) -> Option<Arc<HighlightChunk>> {
+        let lang = lang_for_path(&self.path)?;
+        let c = line.saturating_sub(1) / CHUNK_LINES;
+        let epoch_before = settled_epoch();
+        let existing = self.chunks.borrow().get(&c).cloned();
+        if let Some(cached) = &existing
+            && (!cached.is_pending() || self.last_hl_epoch.get() == epoch_before)
+        {
+            return Some(Arc::clone(cached));
+        }
+        let first_n = c * CHUNK_LINES + 1;
+        let last_n = ((c + 1) * CHUNK_LINES).min(self.source.len().max(1));
+        let built = ui_chunk(
+            ChunkQuery {
+                key: SessionKey::File(self.syntax_doc.id()),
+                lang,
+                content_id: self.content_id,
+                base_line: 1,
+                first: first_n,
+                last: last_n,
+                source_bytes_hint: self.source.text().len(),
+                fallback: existing.as_ref(),
+            },
+            || self.source.text_arc(),
+        );
+        if built.is_pending() {
+            self.last_hl_epoch.set(epoch_before);
+            self.has_pending.set(true);
+        }
+        let mut cache = self.chunks.borrow_mut();
+        crate::insert_chunk(&mut cache, c, Arc::clone(&built), |&k| {
+            k.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS
+        });
+        if !built.is_pending() && self.has_pending.get() {
+            self.has_pending.set(cache.values().any(|ch| ch.is_pending()));
+        }
+        Some(built)
+    }
+
+    /// Refreshes cached `Pending` chunks whose lines settled in the background syntax worker.
+    /// Returns `true` when at least one chunk changed (bumping `self.rev`).
+    pub fn poll_highlights(&mut self) -> bool {
+        if !self.has_pending.get() {
+            return false;
+        }
+        let key = SessionKey::File(self.syntax_doc.id());
+        let epoch = settled_epoch();
+        let job_live = has_job_for(key, self.content_id);
+        let can_recover = !job_live && queue_has_capacity();
+        if epoch == self.last_hl_epoch.get() && !can_recover {
+            return false;
+        }
+        let Some(lang) = lang_for_path(&self.path) else {
+            self.has_pending.set(false);
+            return false;
+        };
+        let total = self.source.len().max(1);
+        let (vis_lo, vis_hi) = self.mounted_range();
+        let vis_c0 = vis_lo.saturating_sub(1) / CHUNK_LINES;
+        let vis_c1 = vis_hi.saturating_sub(1) / CHUNK_LINES;
+
+        let mut cache = self.chunks.borrow_mut();
+        let pending_keys: Vec<u32> =
+            cache.iter().filter_map(|(&c, ch)| ch.is_pending().then_some(c)).collect();
+        if pending_keys.is_empty() {
+            self.has_pending.set(false);
+            self.last_hl_epoch.set(epoch);
+            return false;
+        }
+        let mut changed = false;
+        let mut still_pending = false;
+        let mut any_busy = false;
+        let mut re_enqueue_last: Option<u32> = None;
+        for c in pending_keys {
+            let first_n = c * CHUNK_LINES + 1;
+            let last_n = ((c + 1) * CHUNK_LINES).min(total);
+            let prev = cache.get(&c).map(Arc::as_ref);
+            match try_refresh_chunk(key, lang, self.content_id, 1, first_n, last_n, prev) {
+                RefreshOutcome::Chunk(fresh) => {
+                    let next_pending = fresh.is_pending();
+                    if next_pending && !job_live {
+                        if (vis_c0..=vis_c1).contains(&c) && worker_available() {
+                            if cache.get(&c).is_none_or(|old| !old.same_hashes(&fresh)) {
+                                cache.insert(c, fresh);
+                                changed = true;
+                            }
+                            if can_recover {
+                                re_enqueue_last = Some(re_enqueue_last.map_or(last_n, |m| m.max(last_n)));
+                            }
+                            still_pending = true;
+                        } else {
+                            cache.remove(&c);
+                        }
+                    } else {
+                        let differs = cache.get(&c).is_none_or(|old| {
+                            !old.same_hashes(&fresh) || old.is_pending() != next_pending
+                        });
+                        if differs {
+                            cache.insert(c, fresh);
+                            changed = true;
+                        }
+                        still_pending |= next_pending;
+                    }
+                }
+                RefreshOutcome::Busy => {
+                    any_busy = true;
+                    still_pending = true;
+                }
+                RefreshOutcome::Evicted => {
+                    if job_live {
+                        still_pending = true;
+                    } else if (vis_c0..=vis_c1).contains(&c) && worker_available() {
+                        if can_recover {
+                            re_enqueue_last = Some(re_enqueue_last.map_or(last_n, |m| m.max(last_n)));
+                        }
+                        still_pending = true;
+                    } else {
+                        cache.remove(&c);
+                    }
+                }
+            }
+        }
+        drop(cache);
+        if !any_busy {
+            self.last_hl_epoch.set(epoch);
+        }
+        if let Some(last_line) = re_enqueue_last {
+            request_recovery(key, lang, self.content_id, 1, Some(self.source.text_arc()), last_line);
+        }
+        self.has_pending.set(still_pending);
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+        }
+        changed
     }
 }

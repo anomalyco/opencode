@@ -54,9 +54,8 @@ impl SnippetCache {
         }
         let source = SourceLines::new(content);
         let total = source.len().clamp(1, MAX_SNIPPET_LINES);
-        let chunk = HighlightChunk::lines(lang, 1, total, |n| source.line(n).unwrap_or(""));
-        // Estimate source + highlight span storage conservatively (~3x source length).
-        let approx_bytes = content.len().saturating_mul(3).max(256);
+        let chunk = HighlightChunk::from_source(lang, source.text(), 1, total);
+        let approx_bytes = content.len().saturating_add(chunk.estimated_bytes()).max(256);
         if content.len() <= MAX_CACHE_ITEM_BYTES {
             if let Some(old) = self.map.remove(&key) {
                 self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);

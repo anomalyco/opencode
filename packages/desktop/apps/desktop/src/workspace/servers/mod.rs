@@ -174,7 +174,7 @@ pub fn add(s: &mut App, server: machine::Saved) {
     let Some(url) = pairing::normalize(&server.http.url) else { return };
     let entry = Server {
         url: url.clone(),
-        password: server.http.password.map(machine::Secret::into_unprotected_string),
+        password: server.http.password.as_ref().map(|pw| pw.expose_secret(str::to_owned)),
         name: server.name,
     };
     with(|r| {
