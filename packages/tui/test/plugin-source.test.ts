@@ -857,6 +857,93 @@ test.each(["ts", "tsx"])("%s wildcard package barrels retain live exports", asyn
   expect(loaded).toMatchObject({ count: 1 })
 })
 
+test("loads and reloads a symlinked TUI plugin directory targeting a # path", async () => {
+  await using sources = await fixture()
+  const root = fileURLToPath(sources.url)
+  const realPlugins = path.join(root, "plugins##c.Home")
+  const directDir = path.join(realPlugins, "session-sidebar")
+  const linkedPlugins = path.join(root, "plugins")
+  const linkedDir = path.join(linkedPlugins, "session-sidebar")
+  const helper = path.join(directDir, "helper.ts")
+  const queryHelper = path.join(directDir, "data.ts")
+  await mkdir(directDir, { recursive: true })
+  await symlink(realPlugins, linkedPlugins, process.platform === "win32" ? "junction" : "dir")
+  await Bun.write(
+    helper,
+    'import { createSignal } from "solid-js"; export const label = "before"; export { createSignal }',
+  )
+  await Bun.write(queryHelper, 'export const tag = "v1"')
+  await Bun.write(
+    path.join(directDir, "tui.tsx"),
+    [
+      'import { Plugin } from "@opencode/plugin/tui"',
+      'import { createSignal, label } from "./helper.ts"',
+      'import { tag } from "./data.ts?v=1"',
+      "export const Panel = () => <text>{label}</text>",
+      "export { createSignal, label, tag }",
+      'export default Plugin.define({ id: "session-sidebar", setup() {} })',
+    ].join("\n"),
+  )
+
+  const entry = Host.resolve({ directory: linkedDir }).tui
+  expect(entry).toBeDefined()
+  const before = (await sources.read(entry!)).module as Record<string, unknown>
+  expect(before.createSignal).toBe(createSignal)
+  expect(before.label).toBe("before")
+  expect(before.tag).toBe("v1")
+  expect(before.default).toMatchObject({ id: "session-sidebar" })
+
+  await Bun.write(
+    helper,
+    'import { createSignal } from "solid-js"; export const label = "after"; export { createSignal }',
+  )
+  const after = (await sources.read(entry!)).module as Record<string, unknown>
+  expect(after.label).toBe("after")
+})
+
+test("loads a TUI plugin directory directly inside a # path", async () => {
+  await using sources = await fixture()
+  const directDir = path.join(fileURLToPath(sources.url), "plugins##c.Home", "session-sidebar")
+  await mkdir(directDir, { recursive: true })
+  await Bun.write(
+    path.join(directDir, "tui.tsx"),
+    [
+      'import { createSignal } from "solid-js"',
+      'import { Plugin } from "@opencode/plugin/tui"',
+      "export const Panel = () => <text>ok</text>",
+      "export { createSignal }",
+      'export default Plugin.define({ id: "session-sidebar", setup() {} })',
+    ].join("\n"),
+  )
+
+  const entry = Host.resolve({ directory: directDir }).tui
+  expect(entry).toBeDefined()
+  const loaded = (await sources.read(entry!)).module as Record<string, unknown>
+  expect(loaded.createSignal).toBe(createSignal)
+  expect(loaded.default).toMatchObject({ id: "session-sidebar" })
+})
+
+test("loads a .ts TUI plugin under a # directory with host runtime modules", async () => {
+  await using sources = await fixture()
+  const pluginDir = path.join(fileURLToPath(sources.url), "plugins##c.Home", "ts-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await Bun.write(
+    path.join(pluginDir, "tui.ts"),
+    [
+      'import { createSignal } from "solid-js"',
+      'import { Plugin } from "@opencode/plugin/tui"',
+      "export { createSignal, Plugin }",
+      'export default Plugin.define({ id: "ts-plugin", setup() {} })',
+    ].join("\n"),
+  )
+  const entry = Host.resolve({ directory: pluginDir }).tui
+  expect(entry).toBeDefined()
+  const loaded = (await sources.read(entry!)).module as Record<string, unknown>
+  expect(loaded.createSignal).toBe(createSignal)
+  expect(loaded.Plugin).toBe(Plugin)
+  expect(loaded.default).toMatchObject({ id: "ts-plugin" })
+})
+
 async function fixture(watch: (file: string) => Promise<void> = async () => {}) {
   const dir = await tmpdir()
   const sources = createPluginSources(watch)
