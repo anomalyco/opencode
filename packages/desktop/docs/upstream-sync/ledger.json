@@ -1,13 +1,13 @@
 {
-  "generated_at": "2026-12-09",
+  "generated_at": "2026-12-10",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
   "upstream_head": "278c16f01bc6b88034239e19b3c8f4eafa0a22c2",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "e980948bfe",
-  "post_1114_commit_count": 1682,
-  "post_1114_in_ledger": 520,
+  "rune_desktop_head": "c5a8528321",
+  "post_1114_commit_count": 1684,
+  "post_1114_in_ledger": 522,
   "post_1114_skipped": 1162,
   "post_1114_skipped_breakdown": {
     "test-only": 90,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 677
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 541,
+  "total_ledger_rows": 543,
   "status_counts": {
     "have it": 385,
-    "not applicable": 149,
+    "not applicable": 151,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -14409,6 +14409,63 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "SETTINGS"
+    },
+    {
+      "id": "UP-521",
+      "window": "post-1120",
+      "pr": 69307,
+      "sha": "724b2daecf",
+      "title": "feat(core): turn on the Google AI Ultra plan sign-in",
+      "merged": "2026-12-09",
+      "packages": [
+        "core",
+        "schema",
+        "protocol",
+        "client",
+        "cli-rs"
+      ],
+      "main_files": [
+        "packages/core/src/plugin/provider/google-ai-plan.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Re-removes the server-side localOnly google_ai_plan feature flag gate around Google AI Ultra plan sign-in and regenerates OpenAPI / TypeScript / cli-rs flag types.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side provider plugin flag removal and generated API flag types only (inverse of UP-517 #69304; matches UP-510 #69179; not a UI flag); Rune desktop connects providers dynamically from the server's /api/provider auth methods with no client-side google_ai_plan gate.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-522",
+      "window": "post-1120",
+      "pr": 69411,
+      "sha": "14adab7035",
+      "title": "fix(app): eliminate quadratic per-tab work in titlebar tab strip",
+      "merged": "2026-12-09",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/layout/project-avatar-state.ts",
+        "packages/app/src/shell/tabs/tabs.tsx",
+        "packages/app/src/shell/titlebar/auto-tab-sections.tsx",
+        "packages/app/src/shell/titlebar/inbox-model.ts",
+        "packages/app/src/shell/titlebar/tab-load-machine.ts",
+        "packages/app/src/shell/titlebar/tab-strip-model.ts",
+        "packages/app/src/shell/titlebar/tab-strip.tsx"
+      ],
+      "summary": "Extracts SolidJS createTabStripModel with per-tab memos, createSelector active/server-block isolation, cached tab keys/visible positions, and family-scoped session status/request lookups to eliminate O(N^2) per-tab SolidJS reactive fanout in TitlebarTabStrip.",
+      "size": "M",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "SolidJS reactive-graph and per-tab memoization optimization only with zero UI/UX behavior changes: Rune native Rust desktop already avoids every quadratic scan addressed here. App::family_busy (apps/desktop/src/session/meta/status.rs:329-333) and App::family_requests (:352-374) scan only active running/inboxes/pending/requests collections rather than all sessions, backed by O(1) session_catalog::CATALOG lookup in App::session (apps/desktop/src/app.rs:592-601); App::tab_status_of (apps/desktop/src/shell/tabs/actions.rs:170-175) branches directly on active server vs O(1) checkout.snap; auto_groups::mark (apps/desktop/src/shell/tabs/auto_groups.rs:199-201) short-circuits when !g.collapsed; tab_strip::strip (apps/desktop/src/shell/view/tab_strip.rs:102-135) precomputes tab UIDs once, maps 1..=9 shortcuts in O(N), and virtualizes rows via TabStrip::lazy_tabs while context menus build on demand; titlebar auto-group dividers (apps/desktop/src/shell/view/titlebar.rs:78-84) and New navigation horizontal dividers (apps/desktop/src/shell/navigation/tabs.rs:189-227) fold in a single linear pass; status::poll (:506-594) and taskbar::poll_taskbar (apps/desktop/src/workspace/windows/taskbar.rs:153-222) short-circuit on monotonic version stamps; and crates/opencode-servers/src/tab_load.rs already derives PartialEq/Eq on Snapshot and View.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
