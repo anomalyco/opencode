@@ -707,7 +707,18 @@ const layer = Layer.effect(
               const context: Tool.Context = { ...call, tool: calls(reachable, call) }
               const initialName = input.definitions?.get(input.call.name)?.name ?? input.call.name
               const initial = initialName === "execute" && codemode ? codemode.tool : direct.get(initialName)
-              const event = yield* beforeExecute(input.call.name, initial, input.call.input, context)
+              let executeOffered: boolean | undefined
+              const offersExecute = () =>
+                (executeOffered ??=
+                  !input.definitions || Array.from(input.definitions.values()).some((item) => item.name === "execute"))
+              const initialCodemode =
+                codemode !== undefined && initialName !== "execute" && !direct.has(initialName) && offersExecute()
+              const event = yield* beforeExecute(
+                input.call.name,
+                initial,
+                input.call.input,
+                initialCodemode ? { ...context, codemode: true } : context,
+              )
               const requested = input.definitions?.get(event.tool)
               // Preserve session context removal and alias resolution, now after the repair hook.
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
@@ -716,10 +727,7 @@ const layer = Layer.effect(
               // A tool this request only offers inside Code Mode, called by the model at the top level or renamed there by
               // a plugin, runs as a Code Mode call when the request offered execute.
               const found =
-                codemode &&
-                name !== "execute" &&
-                !direct.has(name) &&
-                (!input.definitions || Array.from(input.definitions.values()).some((item) => item.name === "execute"))
+                codemode && name !== "execute" && !direct.has(name) && offersExecute()
                   ? CodeModeTool.find(codemode.inventory, name)
                   : undefined
               if (codemode && (name === "execute" || found)) {
