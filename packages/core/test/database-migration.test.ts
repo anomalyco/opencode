@@ -871,6 +871,7 @@ describe("DatabaseMigration", () => {
       }),
     )
   })
+
   test("rolls back a failed migration without recording it", async () => {
     await run(
       Effect.gen(function* () {

@@ -34,19 +34,16 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
   status: ClaudeStatus.Interface,
   login: Login,
 ) {
-  // Registered with core directly: the plugin API has no check for external methods.
   const integrations = yield* Integration.Service
   yield* integrations.transform((editor) => {
     editor.method.update({
       integrationID: Integration.ID.make(ClaudeProvider.ID),
       method: { id: Integration.MethodID.make(METHOD_ID), type: "external", label: "Claude Agent" },
-      // Checked before the login is saved, so a failed check leaves the account that was active alone.
-      check: () =>
-        Effect.gen(function* () {
-          yield* status.refresh()
-          const found = problem(yield* SubscriptionRef.get(status.state))
-          if (found) return yield* Effect.fail(new Error(found.message))
-        }),
+      check: Effect.gen(function* () {
+        yield* status.refresh()
+        const found = problem(yield* SubscriptionRef.get(status.state))
+        if (found) return yield* Effect.fail(new Error(found.message))
+      }),
     })
   })
 

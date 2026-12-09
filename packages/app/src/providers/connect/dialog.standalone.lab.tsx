@@ -58,7 +58,6 @@ const REMOTE_SERVER: ServerConnection.Http = {
   http: { url: "http://devbox.local:4096" },
 }
 
-// Anthropic with Claude Agent as its second sign-in method.
 const anthropicWithClaude = (connections: IntegrationInfo["connections"]): IntegrationInfo[] => [
   {
     id: "anthropic",

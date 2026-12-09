@@ -93,7 +93,7 @@ export interface ExternalImplementation {
   readonly integrationID: ID
   readonly method: ExternalMethod
   /** Runs before the connection is saved; a failure rejects the connection with its message. */
-  readonly check?: (answer: Form.Answer) => Effect.Effect<void, unknown>
+  readonly check?: Effect.Effect<void, unknown>
 }
 
 export interface CommandImplementation {
@@ -766,7 +766,7 @@ const layer = Layer.effect(
           const invalid = answerError(method.form, answer, "External")
           if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
           const check = state.get().integrations.get(input.integrationID)?.checks.get(method.id)
-          if (check) yield* authorize(check(answer))
+          if (check) yield* authorize(check)
           yield* createCredential({
             integrationID: input.integrationID,
             label: input.label,

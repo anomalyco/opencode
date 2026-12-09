@@ -349,7 +349,6 @@ export type ProviderDialogBody =
     }
   | {
       readonly kind: "claude"
-      /** Whether the setup is on screen; otherwise only the running check is shown. */
       readonly setup: boolean
       readonly checking: boolean
       readonly canCheck: boolean
@@ -469,7 +468,6 @@ function entry(fromPicker: boolean, accounts: ProviderAccounts, connect: Provide
   return fresh(accounts, "picker", connect)
 }
 
-// A Claude Agent login that broke goes straight to its setup; anything else starts from the sign-in methods.
 function fresh(
   accounts: ProviderAccounts,
   returnTo: ProviderReturnTarget,
