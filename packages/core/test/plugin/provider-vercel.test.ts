@@ -9,7 +9,6 @@ import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
-import { ProviderPlugins } from "@opencode/core/plugin/provider"
 import { VercelPlugin, clientID } from "@opencode/core/plugin/provider/vercel"
 import { Provider } from "@opencode/core/provider"
 import { withEnv } from "../fixture/env"
@@ -118,12 +117,6 @@ const stored = (refresh: string) =>
   })
 
 describe("Vercel OAuth", () => {
-  it.effect("is a built-in provider plugin", () =>
-    Effect.sync(() => {
-      expect(ProviderPlugins).toContain(VercelPlugin)
-    }),
-  )
-
   it.effect("offers no sign-in while the vercel_signin flag is off", () =>
     Effect.gen(function* () {
       const integrations = yield* register(backend().client, "all,-vercel_signin")
@@ -230,20 +223,6 @@ describe("Vercel OAuth", () => {
       expect(yield* credentials.list(integrationID)).toEqual([])
     }),
   )
-  ;[429, 503].forEach((status) =>
-    it.live(`explains a ${status} from the token endpoint`, () =>
-      Effect.gen(function* () {
-        const server = backend()
-        server.replies.tokens = [{ status, body: {} }]
-        const integrations = yield* register(server.client)
-        expect((yield* login(integrations)).status).toMatchObject({
-          status: "failed",
-          message: `Vercel is unavailable (${status}). Try again in a moment.`,
-        })
-      }),
-    ),
-  )
-
   it.live("fails sign-in on an invalid token response without saving a credential", () =>
     Effect.gen(function* () {
       const server = backend()

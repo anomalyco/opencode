@@ -28,6 +28,7 @@ const Token = Schema.Struct({
   expires_in: PositiveSeconds,
 })
 const OAuthError = Schema.Struct({ error: Schema.String })
+const decodeMetadata = Schema.decodeUnknownOption(Schema.Struct({ teamName: Schema.String }))
 const Introspection = Schema.Struct({
   team: Schema.Struct({
     id: Schema.NonEmptyString,
@@ -46,9 +47,8 @@ export const VercelPlugin = define({
       editor.method.update({
         integrationID,
         method: { id: methodID, type: "oauth", label: "Sign in with Vercel" },
-        authorize: () => authorize(http, clientID),
-        // Sign-in always stores the team name.
-        label: (value) => String(value.metadata?.teamName),
+        authorize: () => authorize(http),
+        label: (value) => Option.getOrUndefined(decodeMetadata(value.metadata))?.teamName,
         refresh: (value) =>
           token(http, { client_id: clientID, grant_type: "refresh_token", refresh_token: value.refresh }).pipe(
             Effect.flatMap((token) => credential(token, value.metadata)),
@@ -77,16 +77,15 @@ export const VercelPlugin = define({
   }),
 } satisfies PluginInternal.InternalPlugin)
 
-function authorize(http: HttpClient.HttpClient, clientID: string) {
+function authorize(http: HttpClient.HttpClient) {
   return Effect.gen(function* () {
-    // The app registers http://127.0.0.1/oauth/callback without a port, and Vercel accepts any loopback port for it,
-    // so the flow listens on an ephemeral port.
+    // The app registers http://127.0.0.1/oauth/callback without a port. Vercel matches loopback redirects on
+    // everything but the port (RFC 8252 section 7.3), so the flow listens on an ephemeral port.
     const flow = yield* OauthLoopback.codeFlow({
       provider: "Vercel",
       path: "/oauth/callback",
       // A stray request (a stale tab, a prefetch) must not end the sign-in, so only a matching state settles it.
       ignoreStateMismatch: true,
-      error: callbackError,
     })
     return {
       mode: "auto" as const,
@@ -125,20 +124,15 @@ function authorize(http: HttpClient.HttpClient, clientID: string) {
   })
 }
 
-function callbackError(params: URLSearchParams) {
-  if (params.get("error") === "access_denied") return "Vercel sign-in was cancelled. Start sign-in again when ready."
-  if (params.has("error")) return `Vercel sign-in failed: ${params.get("error_description") || params.get("error")}`
-  return params.get("code")?.trim() ? undefined : "Vercel did not return an authorization code. Start sign-in again."
-}
-
-// Exchanges an authorization code or a refresh token. Sign-in and refresh report the same failures.
+// Exchanges an authorization code or a refresh token.
 function token(http: HttpClient.HttpClient, params: Record<string, string>) {
   return Effect.gen(function* () {
     const response = yield* post(http, tokenURL, params)
     if (ok(response)) return yield* decode(response, Token)
     // Only the error code is read: an error body that isn't OAuth JSON still fails with the status below.
     const error = yield* HttpClientResponse.schemaBodyJson(OAuthError)(response).pipe(Effect.option)
-    if (Option.getOrUndefined(error)?.error === "invalid_grant")
+    // invalid_grant on refresh means the session ended; on a code exchange it is an ordinary sign-in failure.
+    if (params.grant_type === "refresh_token" && Option.getOrUndefined(error)?.error === "invalid_grant")
       return yield* Effect.fail(new Error("Vercel sign-in expired or was revoked. Sign in with Vercel again."))
     return yield* failure(response)
   })
