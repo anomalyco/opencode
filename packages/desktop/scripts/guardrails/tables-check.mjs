@@ -23,6 +23,15 @@ function readText(relPath) {
   return readFileSync(join(root, relPath), "utf8");
 }
 
+function readOptionalText(relPath) {
+  try {
+    return readText(relPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 function unescapeRustString(raw) {
   return raw
     .replace(/\\n/g, "\n")
@@ -47,7 +56,8 @@ const desktopRs = gitLsFiles(root, "apps/desktop/src/*.rs");
     const registered = [];
 
     for (const f of desktopRs) {
-      const raw = readText(f);
+      const raw = readOptionalText(f);
+      if (raw === null) continue;
       if (!raw.includes("STORY_LIST")) continue;
       const clean = stripRust(raw);
       const regRe = /\bregister!\s*\([^;]*?\bSTORY_LIST\b[^=]*=\s*\[/g;
@@ -154,7 +164,8 @@ const desktopRs = gitLsFiles(root, "apps/desktop/src/*.rs");
   let registeredCmds = 0;
 
   for (const f of desktopRs) {
-    const raw = readText(f);
+    const raw = readOptionalText(f);
+    if (raw === null) continue;
     if (!raw.includes("CommandEntry")) continue;
     const clean = stripRust(raw);
     const re = /\bCommandEntry(?:::<[^>]+>)?::(from_key|new)\s*\(/g;

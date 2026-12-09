@@ -94,6 +94,15 @@ function readText(relPath) {
   return readFileSync(join(root, relPath), "utf8");
 }
 
+function readOptionalText(relPath) {
+  try {
+    return readText(relPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 function tierOf(relDir) {
   if (relDir.startsWith("crates/")) return { tier: "crate", rank: 1 };
   if (relDir.startsWith("features/")) return { tier: "feature", rank: 2 };
@@ -355,7 +364,8 @@ let appFieldStats = { direct: 0, wrappers: 0, wrapperSubfields: 0, effective: 0 
 
     for (const f of trackedRs) {
       if (!f.startsWith("apps/desktop/src/") || f === appRs || f === appStateRs) continue;
-      const raw = readText(f);
+      const raw = readOptionalText(f);
+      if (raw === null) continue;
       if (!raw.includes("Tracked<")) continue;
       const clean = stripRust(raw, { blankStrings: true });
       for (const [name, body] of extractBraceStructs(clean)) {
@@ -470,8 +480,8 @@ const TEST_ATTR_RE = /#\[\s*(?:test\b|cfg\s*\([^)]*\btest\b)/;
 const CRATE_WILDCARD_RE = /(?:^|[;\n{}])\s*(?:pub(?:\([^)]*\))?\s+)?use\s+crate\s*::\s*\*\s*;/;
 
 for (const f of trackedRs) {
-  if (!existsSync(join(root, f))) continue;
-  const raw = readText(f);
+  const raw = readOptionalText(f);
+  if (raw === null) continue;
 
   // Rule 7: Zero automated tests (attributes outside comments/strings AND test filenames)
   if (TEST_PATH_RE.test(f)) {
@@ -507,8 +517,10 @@ for (const f of trackedRs) {
 const featureLibs = trackedRs.filter((f) => /^features\/[^/]+\/src\/lib\.rs$/.test(f)).sort();
 const seenAllowlistedFeatures = new Set();
 for (const lib of featureLibs) {
+  const raw = readOptionalText(lib);
+  if (raw === null) continue;
   const feat = lib.split("/")[1];
-  const clean = stripRust(readText(lib), { blankStrings: true });
+  const clean = stripRust(raw, { blankStrings: true });
   const forbids = FORBID_UNSAFE_RE.test(clean);
   if (FEATURE_UNSAFE_ALLOWLIST.has(feat)) {
     seenAllowlistedFeatures.add(feat);
@@ -595,7 +607,9 @@ for (const m of allTracked.filter((f) => /^(apps|crates|features)\/[^/]+\/Cargo\
   for (const f of allTracked.filter((p) => /^plugins\/[^/]+\/.*\.js$/.test(p))) {
     const dir = f.split("/")[1];
     if (!pluginDirs.has(dir)) continue;
-    const text = readText(f).replace(/^\uFEFF/, "");
+    const raw = readOptionalText(f);
+    if (raw === null) continue;
+    const text = raw.replace(/^\uFEFF/, "");
     const code = stripJsCommentsAndStrings(text);
     const m = esmStmt.exec(code);
     if (m) {
@@ -608,8 +622,10 @@ for (const m of allTracked.filter((f) => /^(apps|crates|features)\/[^/]+\/Cargo\
 // ── Prevent hand-rolled linear rune::Color -> #RRGGBB[AA] hex formatting ──────
 {
   const rawHexColor = /format!\(\s*"#\{:02[xX]\}\{:02[xX]\}\{:02[xX]\}(?:\{:02[xX]\})?"[^;\n]*\.[rgb]\b/g;
-  for (const f of allTracked.filter((p) => p.endsWith(".rs") && /^(apps|crates|features)\//.test(p))) {
-    const code = stripRust(readText(f));
+  for (const f of trackedRs) {
+    const raw = readOptionalText(f);
+    if (raw === null) continue;
+    const code = stripRust(raw);
     let m;
     while ((m = rawHexColor.exec(code)) !== null) {
       if (m[0].includes("srgb_encode")) continue;
