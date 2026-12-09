@@ -207,6 +207,10 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
           .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, task({ status })))))),
       )
       expect(unknown.map((error) => error.reason._tag)).toEqual(["InvalidProviderOutput", "InvalidProviderOutput"])
+      const missing = yield* ai.video
+        .status(h3, raw)
+        .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, task({}))))))
+      expect(missing.message).toBe("MiniMax Video returned a task without a status")
     }),
   )
 
