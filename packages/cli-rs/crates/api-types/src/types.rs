@@ -6753,6 +6753,12 @@ pub struct ProviderCompatibility {
     pub media_input: Option<ModelMediaInput>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProviderInfoExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderInfo {
     pub id: ProviderID,
@@ -6771,6 +6777,8 @@ pub struct ProviderInfo {
     pub headers: Option<IndexMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<IndexMap<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ProviderInfoExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -6933,6 +6941,8 @@ pub struct ConnectionCredentialInfo {
     pub method: ConnectionCredentialInfoMethod,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ConnectionStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ProviderInfoExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -7613,6 +7623,8 @@ pub struct ExperimentalMcpAddInputConfigRemote {
     pub headers: Option<IndexMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<ExperimentalMcpAddInputConfigRemoteOauth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14136,7 +14148,87 @@ pub struct ConfigEntryDocumentInfoProvidersValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<IndexMap<String, serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<IndexMap<String, ConfigEntryDocumentInfoProvidersValueModelsValue>>,
+}
+
+literal_enum! {
+/// `Config.Identity.Token`
+ConfigIdentityToken {
+    Access => "access",
+    Id => "id",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoIdentitiesValueOidc {
+    pub r#type: tag::Oidc,
+    pub name: String,
+    pub issuer: String,
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<ConfigIdentityToken>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_port: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoIdentitiesValueCommand {
+    pub r#type: tag::Command,
+    pub name: String,
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoIdentitiesValue {
+    Oidc(ConfigEntryDocumentInfoIdentitiesValueOidc),
+    Command(ConfigEntryDocumentInfoIdentitiesValueCommand),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoIdentitiesValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoIdentitiesValue {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("oidc") => raw.variant().map(Self::Oidc),
+            Some("command") => raw.variant().map(Self::Command),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl ConfigEntryDocumentInfoIdentitiesValue {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Oidc(value) => value.r#type.as_str(),
+            Self::Command(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `name` field, also of an unknown member.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Oidc(value) => value.name.as_str(),
+            Self::Command(value) => value.name.as_str(),
+            Self::Unknown(value) => value.get("name").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -14242,6 +14334,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_stream_tunnel: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identities: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_apps: Option<bool>,
@@ -14323,6 +14417,8 @@ pub struct ConfigEntryDocumentInfo {
     pub warming: Option<ConfigEntryDocumentInfoWarming>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<IndexMap<String, ConfigEntryDocumentInfoProvidersValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identities: Option<IndexMap<String, ConfigEntryDocumentInfoIdentitiesValue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experimental: Option<ConfigEntryDocumentInfoExperimental>,
 }
@@ -15237,7 +15333,7 @@ pub mod tag {
         LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
         McpStatusChanged = "mcp.status.changed", ModelSwitched = "model-switched", ModelUpdated = "model.updated",
         ModelsDevRefreshed = "models-dev.refreshed", Move = "move", Multiselect = "multiselect", Native = "native",
-        NeedsAuth = "needs_auth", None = "none", Number = "number", Oauth = "oauth", Offline = "offline",
+        NeedsAuth = "needs_auth", None = "none", Number = "number", Oauth = "oauth", Offline = "offline", Oidc = "oidc",
         Online = "online", Package = "package", Pending = "pending", PermissionAsked = "permission.asked",
         PermissionReplied = "permission.replied", PersistentPtyAdded = "persistent-pty.added",
         PersistentPtyRemoved = "persistent-pty.removed", PersistentPtyUpdated = "persistent-pty.updated",

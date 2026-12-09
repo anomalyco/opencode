@@ -19,6 +19,7 @@ pub const FLAGS: &[&str] = &[
     "google_ai_plan",
     "litellm",
     "browser_stream_tunnel",
+    "identities",
     "rich_media",
     "mcp_apps",
 ];

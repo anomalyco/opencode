@@ -20558,6 +20558,73 @@
         },
         "additionalProperties": false
       },
+      "Config.Identity.CommandEncoded": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["command"]
+          },
+          "name": {
+            "type": "string",
+            "description": "Name shown in messages, such as Acme SSO."
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Program and arguments that print a token: either the bare token, or JSON with \"token\" and an optional \"expires_at\" (ISO 8601 or Unix seconds). Runs on the machine running the opencode server."
+          }
+        },
+        "required": ["type", "name", "command"],
+        "additionalProperties": false
+      },
+      "Config.Identity.OidcEncoded": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["oidc"]
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the sign-in, such as Acme SSO. Providers offer it as \"Sign in with <name>\" in /connect."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "OpenID Connect issuer URL. Its endpoints are discovered from /.well-known/openid-configuration."
+          },
+          "client_id": {
+            "type": "string",
+            "description": "Client ID registered with the identity provider."
+          },
+          "client_secret": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "token": {
+            "$ref": "#/components/schemas/Config.Identity.Token"
+          },
+          "callback_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "redirect_uri": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "name", "issuer", "client_id"],
+        "additionalProperties": false
+      },
+      "Config.Identity.Token": {
+        "type": "string",
+        "enum": ["access", "id"],
+        "description": "Which token to send: \"access\" (default), the access token, or \"id\", the OpenID Connect ID token, for gateways that validate ID tokens."
+      },
       "Config.InfoEncoded": {
         "type": "object",
         "properties": {
@@ -20918,6 +20985,19 @@
               "$ref": "#/components/schemas/Config.ProviderEncoded"
             }
           },
+          "identities": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Config.Identity.OidcEncoded"
+                },
+                {
+                  "$ref": "#/components/schemas/Config.Identity.CommandEncoded"
+                }
+              ]
+            }
+          },
           "experimental": {
             "type": "object",
             "properties": {
@@ -20979,6 +21059,9 @@
                 "type": "boolean"
               },
               "browser_stream_tunnel": {
+                "type": "boolean"
+              },
+              "identities": {
                 "type": "boolean"
               },
               "rich_media": {
@@ -21620,6 +21703,9 @@
           "body": {
             "type": "object"
           },
+          "identity": {
+            "type": "string"
+          },
           "models": {
             "type": "object",
             "additionalProperties": {
@@ -21775,6 +21861,15 @@
           },
           "status": {
             "$ref": "#/components/schemas/Connection.Status"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "identity": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["type", "id", "label", "method"],
@@ -25291,6 +25386,9 @@
               }
             ]
           },
+          "identity": {
+            "type": "string"
+          },
           "disabled": {
             "type": "boolean"
           },
@@ -27038,6 +27136,15 @@
           },
           "body": {
             "type": "object"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "identity": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["id", "name", "activation", "package"],
