@@ -19,8 +19,8 @@ import {
   AIError,
   StreamEvent,
   AssistantMessage,
-  type LLMResponse,
   type TextResponse,
+  type ToolInputError,
   ResponseFold,
   Message,
   LanguageModel,
@@ -320,7 +320,9 @@ const runnableTools = (tools: LoopTools, messages: ReadonlyArray<Message | Messa
 export { collect, type Collected, type CollectResult } from "./loop.js"
 
 interface Step {
-  readonly response: LLMResponse
+  readonly response: TextResponse
+  /** Calls whose input was not valid JSON, which the loop answers with an error. */
+  readonly invalid: ReadonlyArray<ToolInputError>
   readonly finish: Finish
 }
 
@@ -357,7 +359,8 @@ const stepStream = (
         Stream.suspend(() => {
           const response = ResponseFold.complete(state)
           if (!response || !finish) return Stream.empty
-          const next = after({ response, finish })
+          const invalid = state.events.filter((event) => event.type === "tool-input-error")
+          const next = after({ response, invalid, finish })
           if (index === undefined) return next
           const stepFinish = StreamEvent.stepFinish({
             ...ResponseFold.finish(finish),
@@ -382,7 +385,7 @@ const finishStep = (
 ): Effect.Effect<StreamEvent, AIError> => {
   const event: Finish = { ...step.finish, usage, message: step.response.message }
   if (output === undefined) return Effect.succeed(event)
-  return decodeObject(output, stepResult(step.response)).pipe(
+  return decodeObject(output, step.response).pipe(
     Effect.map((object) => ({ ...event, message: answerAsText(step.response.message), object })),
   )
 }
@@ -402,14 +405,14 @@ const driveLoop = (
 ): Stream.Stream<StreamEvent, AIError, AI.Service> =>
   stepStream(request, steps.length, context.options, (step) => {
     const total = addUsage(usage, step.response.usage)
-    const calls = pendingCalls(step.response, context.output && OBJECT_TOOL)
-    const done = [...steps, stepResult(step.response)]
+    const calls = pendingCalls(step.response, step.invalid, context.output && OBJECT_TOOL)
+    const done = [...steps, step.response]
     const output = context.output
     // An answer alongside other calls ends the loop too, once every call in the step has its result. An answer with
     // invalid JSON input has an error instead of a result, and the model retries it.
     if (output !== undefined && calls.some((item) => item.call.name === OBJECT_TOOL && item.result !== undefined))
       return Stream.unwrap(
-        decodeObject(output, stepResult(step.response)).pipe(
+        decodeObject(output, step.response).pipe(
           Effect.flatMap((object) =>
             runTools(context.tools, calls).pipe(
               Effect.map((results) => {
@@ -468,8 +471,6 @@ const prepare = (input: Input) => {
     return { request: built, output }
   })
 }
-
-const stepResult = (response: LLMResponse) => ResponseFold.result(response.message, response.usage, response.finish)
 
 // The answer tool's call becomes the JSON text a native JSON mode would have written, in the same place, so the
 // history holds the answer without a tool call that never gets a result.

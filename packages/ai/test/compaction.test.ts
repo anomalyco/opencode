@@ -1,17 +1,11 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
-import {
-  CompactionPart,
-  CompactionResponse,
-  StreamEvent,
-  LLMResponse,
-  Message,
-  ProviderID,
-} from "../src/schema/index.js"
+import { CompactionPart, CompactionResponse, StreamEvent, Message, ProviderID } from "../src/schema/index.js"
 import { ai, LanguageModel } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { testEffect } from "./lib/effect.js"
+import { responseOf } from "./lib/response.js"
 import { fixedResponse } from "./lib/http.js"
 
 test("runtime capability checks follow model and route updates", () => {
@@ -52,7 +46,7 @@ test("compaction survives event assembly and message serialization without becom
     id: "cmp_1",
     encrypted: "opaque",
   })
-  const response = LLMResponse.fromEvents([
+  const response = responseOf([
     StreamEvent.textStart({ id: "before" }),
     StreamEvent.textDelta({ id: "before", text: "Before" }),
     StreamEvent.textEnd({ id: "before" }),

@@ -33,7 +33,6 @@ export type { AwaitOptions as GenerationAwaitOptions, Poll } from "./generation.
 export { ToolFailure, tool } from "./tool.js"
 export type { ToolExecute } from "./tool.js"
 export { ToolRuntime } from "./tool-runtime.js"
-export type { ToolSettlement } from "./tool-runtime.js"
 export type { HttpHandler, HttpMiddleware } from "./route/executor-service.js"
 export type { StreamOptions } from "./route/client.js"
 export * from "./public.js"

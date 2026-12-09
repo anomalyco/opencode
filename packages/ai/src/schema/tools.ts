@@ -1,8 +1,7 @@
-import { Option, Schema } from "effect"
+import { Schema } from "effect"
 import { withStatics } from "@opencode/schema/schema"
 import { Tool } from "@opencode/schema/tool"
 import { CacheHint, JsonSchema } from "./options.js"
-import { Json } from "../utils/json.js"
 
 const toolResultValueSchema = Schema.Union([
   Schema.Struct({
@@ -34,46 +33,6 @@ export const ToolResultValue = withStatics(toolResultValueSchema, {
     return { type, value }
   },
 })
-
-export interface ToolOutput {
-  readonly structured: unknown
-  readonly content: ReadonlyArray<Tool.Content>
-}
-
-export const ToolOutput = withStatics(
-  Schema.Struct({
-    structured: Schema.Unknown,
-    content: Schema.Array(Tool.Content),
-  }).annotate({ identifier: "AI.ToolOutput" }),
-  {
-    make: (structured: unknown, content: ReadonlyArray<Tool.Content> = []): ToolOutput => ({ structured, content }),
-    fromResultValue: (result: ToolResultValue): ToolOutput | undefined => {
-      switch (result.type) {
-        case "json":
-          return { structured: result.value, content: [] }
-        case "text":
-          return { structured: {}, content: [{ type: "text", text: toolResultText(result.value) }] }
-        case "content":
-          return { structured: {}, content: result.value }
-        case "error":
-          return undefined
-      }
-    },
-    toResultValue: (output: ToolOutput): ToolResultValue => {
-      if (output.content.length === 0) return { type: "json", value: output.structured }
-      if (output.content.length === 1 && output.content[0]?.type === "text")
-        return { type: "text", value: output.content[0].text }
-      return { type: "content", value: output.content }
-    },
-  },
-)
-
-const encodeJsonOption = Schema.encodeUnknownOption(Json)
-
-const toolResultText = (value: unknown) => {
-  if (typeof value === "string") return value
-  return Option.getOrElse(encodeJsonOption(value), () => String(value))
-}
 
 /**
  * Raw-text wire encoding for a tool with exactly one required string parameter, or the one its `field` names among
