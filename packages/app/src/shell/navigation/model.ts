@@ -314,7 +314,9 @@ export type Section = {
   /** Rows held back by the limit; show "Show more" when above zero. */
   more: number
   /** What a collapsed section hides: a request outranks unread. */
-  hiddenMark: "attention" | "unread" | undefined
+  hiddenMark: "attention" | "unread" | "working" | undefined
+  /** Running sessions a collapsed section hides; the Running tray's header counts them. */
+  hiddenRunning: number
 }
 
 export type ListView = {

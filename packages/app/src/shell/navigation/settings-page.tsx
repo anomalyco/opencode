@@ -189,42 +189,41 @@ function SessionListRows() {
       <SettingsRow
         title={language.t("navigation.setting.show.title")}
         description={language.t("navigation.setting.show.description")}
-        nested={navigation().show === "custom" ? "parent" : undefined}
       >
-        <Select
-          data-action="settings-navigation-show"
-          options={[...SHOW_WINDOWS]}
-          current={navigation().show}
-          label={(value) => language.t(`navigation.setting.show.${value}`)}
-          onSelect={(value) => value && settings.navigation.set({ show: value })}
-          placement="bottom-end"
-          gutter={6}
-        />
-      </SettingsRow>
-      <Show when={navigation().show === "custom"}>
-        <SettingsRow
-          title={language.t("navigation.setting.show.days.title")}
-          description={language.t("navigation.setting.show.days.description")}
-          nested="child"
-        >
-          <TextInput
-            data-action="settings-navigation-show-days"
-            type="number"
-            numeric
-            min={SHOW_DAYS.min}
-            max={SHOW_DAYS.max}
-            class="w-20"
-            aria-label={language.t("navigation.setting.show.days.title")}
-            value={navigation().showDays}
-            onChange={(event) => {
-              const days = Math.round(event.currentTarget.valueAsNumber)
+        <div class="flex items-center gap-2">
+          <Show when={navigation().show === "custom"}>
+            <TextInput
+              data-action="settings-navigation-show-days"
+              type="number"
+              numeric
+              min={SHOW_DAYS.min}
+              max={SHOW_DAYS.max}
+              appearance="small"
+              class="!w-24 shrink-0"
+              trailing={
+                <span class="pe-2 text-v2-text-text-faint">{language.t("navigation.setting.show.days.unit")}</span>
+              }
+              aria-label={language.t("navigation.setting.show.days.title")}
+              value={navigation().showDays}
+              onChange={(event) => {
+                const days = Math.round(event.currentTarget.valueAsNumber)
 
-              if (!Number.isFinite(days)) return
-              settings.navigation.set({ showDays: Math.min(SHOW_DAYS.max, Math.max(SHOW_DAYS.min, days)) })
-            }}
+                if (!Number.isFinite(days)) return
+                settings.navigation.set({ showDays: Math.min(SHOW_DAYS.max, Math.max(SHOW_DAYS.min, days)) })
+              }}
+            />
+          </Show>
+          <Select
+            data-action="settings-navigation-show"
+            options={[...SHOW_WINDOWS]}
+            current={navigation().show}
+            label={(value) => language.t(`navigation.setting.show.${value}`)}
+            onSelect={(value) => value && settings.navigation.set({ show: value })}
+            placement="bottom-end"
+            gutter={6}
           />
-        </SettingsRow>
-      </Show>
+        </div>
+      </SettingsRow>
       <SettingsRow
         title={language.t("navigation.setting.rowActions.title")}
         description={language.t("navigation.setting.rowActions.description")}

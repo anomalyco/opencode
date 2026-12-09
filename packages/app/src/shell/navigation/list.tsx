@@ -10,6 +10,7 @@ import {
   Switch,
   type JSX,
 } from "solid-js"
+import { ActivityRing } from "@opencode/ui/activity-ring"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
@@ -493,6 +494,8 @@ function SectionView(props: {
               collapsible={props.section.collapsible}
               collapsed={props.section.collapsed}
               mark={props.section.collapsed ? props.section.hiddenMark : undefined}
+              tray={props.section.heading?.type === "running"}
+              count={props.section.hiddenRunning > 0 ? props.section.hiddenRunning : undefined}
               menu={hasMenu() ? groupMenu : undefined}
               renaming={renaming()}
               onToggle={props.onToggle}
@@ -581,7 +584,14 @@ function SectionHeader(props: {
   leading: JSX.Element
   collapsible: boolean
   collapsed: boolean
-  mark: "attention" | "unread" | undefined
+  mark: "attention" | "unread" | "working" | undefined
+  /**
+   * The Running tray at the bottom: a chevron at the end that points up while collapsed, and, while collapsed, the
+   * activity ring and the count of running sessions beside its label.
+   */
+  tray?: boolean
+  /** How many sessions a collapsed Running tray holds. */
+  count?: number
   /** The header's menu items, for its options button and its context menu. */
   menu?: () => JSX.Element
   /** Keeps focus off the header while its rename field takes over. */
@@ -621,21 +631,41 @@ function SectionHeader(props: {
           type="button"
           id={props.id}
           aria-expanded={!props.collapsed}
-          class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 pe-8 text-start text-[13px] leading-4 font-medium text-v2-text-text-faint hover:text-v2-text-text-base focus-visible:-outline-offset-2"
+          class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 text-start text-[13px] leading-4 font-medium text-v2-text-text-faint hover:text-v2-text-text-base focus-visible:-outline-offset-2"
+          classList={{ "pe-8": !props.tray, "pe-1.5": !!props.tray }}
           onClick={() => props.onToggle()}
         >
           {leading()}
           <span class="min-w-0 truncate" classList={{ "ms-1": !!props.leading }}>
             {props.label}
           </span>
-          <Icon
-            name="fill-triangle-down"
-            class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
-            classList={{ "-rotate-90 rtl:rotate-90": props.collapsed }}
-          />
+          <Show
+            when={props.tray}
+            fallback={
+              <Icon
+                name="fill-triangle-down"
+                class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
+                classList={{ "-rotate-90 rtl:rotate-90": props.collapsed }}
+              />
+            }
+          >
+            <Show when={props.mark === "working"}>
+              <ActivityRing class="ms-1 shrink-0 text-v2-icon-icon-muted" />
+            </Show>
+            <Show when={props.count}>
+              {(count) => <span class="shrink-0 font-normal text-v2-text-text-faint tabular-nums">{count()}</span>}
+            </Show>
+            <span class="min-w-0 flex-1" />
+            <Icon
+              name="chevron-down"
+              size="small"
+              class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
+              classList={{ "rotate-180": props.collapsed }}
+            />
+          </Show>
         </button>
       </Show>
-      <Show when={props.mark}>
+      <Show when={!props.tray && props.mark}>
         {(value) => (
           <span
             aria-hidden="true"
@@ -646,13 +676,15 @@ function SectionHeader(props: {
                 !!props.menu,
             }}
           >
-            <span
-              class="size-[7px] rounded-full"
-              classList={{
-                "bg-v2-background-bg-accent": value() === "unread",
-                "bg-v2-state-fg-warning": value() === "attention",
-              }}
-            />
+            <Show when={value() !== "working"} fallback={<ActivityRing class="shrink-0 text-v2-icon-icon-muted" />}>
+              <span
+                class="size-[7px] rounded-full"
+                classList={{
+                  "bg-v2-background-bg-accent": value() === "unread",
+                  "bg-v2-state-fg-warning": value() === "attention",
+                }}
+              />
+            </Show>
           </span>
         )}
       </Show>

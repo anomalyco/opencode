@@ -472,6 +472,7 @@ function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Sec
     rows,
     more: collapsed ? 0 : hidden.length,
     hiddenMark: collapsed ? hiddenMark(hidden) : undefined,
+    hiddenRunning: collapsed ? hidden.filter((row) => row.kind === "session" && row.status === "working").length : 0,
   }
 }
 
@@ -534,6 +535,8 @@ function hiddenMark(rows: Row[]): Section["hiddenMark"] {
   if (sessions.some((row) => row.request !== undefined)) return "attention"
 
   if (sessions.some((row) => row.status === "unread" || row.status === "failed")) return "unread"
+
+  if (sessions.some((row) => row.status === "working")) return "working"
 
   return undefined
 }

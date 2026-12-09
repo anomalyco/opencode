@@ -1117,7 +1117,7 @@ export const dict = {
   "navigation.setting.show.custom": "Custom",
   "navigation.setting.show.days": "Last {{count}} days",
   "navigation.setting.show.days.title": "Days",
-  "navigation.setting.show.days.description": "Show sessions active in this many days",
+  "navigation.setting.show.days.unit": "days",
   "navigation.setting.rowActions.title": "Row actions",
   "navigation.setting.rowActions.description": "Choose which actions appear when you hover a session",
   "navigation.setting.rowActions.none": "None",
