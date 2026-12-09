@@ -345,7 +345,7 @@ function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: 
   if (funding) {
     if (refusal.source === undefined || (links.length === 0 && refusal.workspace === undefined)) return
     const title = refusal.source === "go_balance" ? "OpenCode Go limit used up" : "Your balance is empty"
-    const empty = refusal.source === "go_balance" ? "Use balance is on, but the balance is empty. " : ""
+    const empty = refusal.source === "go_balance" ? "Your balance has run out. " : ""
     return {
       title,
       body: `${empty}${admin("An owner or admin can add balance.")}Switch to a free model with`,

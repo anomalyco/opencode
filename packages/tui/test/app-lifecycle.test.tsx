@@ -2884,7 +2884,7 @@ test("an empty balance behind Use balance links Add balance", async () => {
     { goNotices: true, until: "Add balance:" },
   )
   expect(frame).toContain("OpenCode Go limit used up")
-  expect(frame).toContain("Use balance is on, but the balance is empty.")
+  expect(frame).toContain("Your balance has run out.")
   expect(frame).toContain(billing)
   expect(frame).not.toContain("Error:")
 })
