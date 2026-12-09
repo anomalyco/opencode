@@ -51,7 +51,7 @@
 - Model: Google Gemini 3.8 Flash everywhere (default, small model, background tasks, all agents and commands)
 - Price: fully free and unlimited, no fork-side usage caps (your Google account's own Gemini quotas still apply)
 - Auth: keyless, Google sign-in on first run, no API key to paste (via the `jenslys/opencode-gemini-auth` plugin)
-- Extras: share links disabled, auto-update on, no Safety Mark 58 plugin
+- Extras: built-in Luau copilot agent, `/luau` review, `/poke` status command and a ship-systems skill for the Cruise Ship Simulator; share links disabled, auto-update on, no Safety Mark 58 plugin
 - Sync: `main` tracks the latest upstream `dev`
 
 ### Quick start

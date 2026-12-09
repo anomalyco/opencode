@@ -4,6 +4,7 @@ Changes from upstream opencode, newest first.
 
 ## December 9, 2026
 
+- Major upgrades with improvements: the one-format spec block and config header now list every built-in extra (Luau copilot agent, /luau, /poke, ship-systems skill, pokecode theme), so the whole fork reads in one place.
 - Improvements: a Quick start block in the README (install, Google sign-in, pokecode theme, /poke and /luau pointers).
 - Upgrades: a `/poke` command that reports the fork's state in one format, and the translator now keeps "Poke Code" and "Tableboard Studios" untranslated in every locale.
 - New features: a `ship-systems` skill (Cruise Ship Simulator alarm and safety-system architecture for the Spirit class).
