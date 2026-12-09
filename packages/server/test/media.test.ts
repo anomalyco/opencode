@@ -179,17 +179,25 @@ it.live("serves stored media as refs only to clients that opt in while experimen
           expect(response.headers.get("content-security-policy")).toBe(ContentHeaders.CONTENT_SECURITY_POLICY)
           expect(Buffer.from(await response.arrayBuffer()).toString("base64")).toBe(unsafe)
         }
-        const cached = await handler(new Request(route(png), { headers: { "If-None-Match": `W/"${hash(png)}"` } }))
-        expect(cached.status).toBe(304)
-        expect(cached.headers.get("etag")).toBe(`"${hash(png)}"`)
-        expect((await cached.arrayBuffer()).byteLength).toBe(0)
+        for (const tag of [`W/"${hash(png)}"`, `"${hash(png)}"`, "*"]) {
+          const cached = await handler(new Request(route(png), { headers: { "If-None-Match": tag } }))
+          expect(cached.status).toBe(304)
+          expect(cached.headers.get("etag")).toBe(`"${hash(png)}"`)
+          expect((await cached.arrayBuffer()).byteLength).toBe(0)
+        }
+        const mismatched = await handler(new Request(route(png), { headers: { "If-None-Match": `"${"0".repeat(64)}"` } }))
+        expect(mismatched.status).toBe(200)
+        expect(Buffer.from(await mismatched.arrayBuffer()).toString("base64")).toBe(png)
         for (const invalid of ["deadbeef", "A".repeat(64), "g".repeat(64)])
           expect((await handler(new Request(`http://opencode.local/api/experimental/media/${invalid}`))).status).toBe(
             400,
           )
-        expect(
-          (await handler(new Request(`http://opencode.local/api/experimental/media/${"0".repeat(64)}`))).status,
-        ).toBe(404)
+        const missingUrl = `http://opencode.local/api/experimental/media/${"0".repeat(64)}`
+        expect((await handler(new Request(missingUrl))).status).toBe(404)
+        expect((await handler(new Request(missingUrl, { headers: { "If-None-Match": `"${"0".repeat(64)}"` } }))).status).toBe(
+          404,
+        )
+        expect((await handler(new Request(missingUrl, { headers: { "If-None-Match": "*" } }))).status).toBe(404)
         expect(Buffer.from(await opted.experimental.media.get({ hash: hash(png) })).toString("base64")).toBe(png)
 
         // A `media:` ref a client received can be sent back as an attachment; pending input keeps it a ref.
@@ -261,6 +269,10 @@ it.live("serves stored media as refs only to clients that opt in while experimen
         })
         // A stored blob nothing references is not served by the route, so it is not offered as a ref either.
         expect((await handler(new Request(route(orphan)))).status).toBe(404)
+        const orphanUrl = `http://opencode.local/api/experimental/media/${orphan}`
+        expect((await handler(new Request(orphanUrl))).status).toBe(404)
+        expect((await handler(new Request(orphanUrl, { headers: { "If-None-Match": `"${orphan}"` } }))).status).toBe(404)
+        expect((await handler(new Request(orphanUrl, { headers: { "If-None-Match": "*" } }))).status).toBe(404)
         expect(await opted.session.message.get({ sessionID, messageID: "msg_orphan_media" })).toMatchObject({
           files: [placeholder],
         })
