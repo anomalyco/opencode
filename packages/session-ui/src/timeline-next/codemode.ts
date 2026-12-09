@@ -17,7 +17,6 @@ type SyntheticMetadata = {
   sourceCallID: string
   repeatCount?: number
   status?: "completed"
-  mcpApp?: JsonValue
 }
 
 /** Maximum distinct (post-dedup) inner calls to flatten into normal timeline rows. Above this stays a Script row. */
@@ -32,8 +31,8 @@ export type CollapsedExecuteCall = {
   status: "running" | "completed" | "error"
   input: Record<string, JsonValue>
   count: number
-  /** The view an MCP tool attached to the call (`mcpApp`), shown under its row. */
-  mcpApp?: JsonValue
+  /** The call's own metadata, which its row shows as it would the call made directly. */
+  metadata?: Record<string, JsonValue>
 }
 
 export type FlattenedExecutePart = {
@@ -86,7 +85,7 @@ export function collapseExecuteCallsFromMetadata(metadata: ExecuteCallsMetadata)
     if (previous && key === previousKey) {
       previous.count += 1
       previous.status = previous.status === "running" || normalized.status === "running" ? "running" : normalized.status
-      previous.mcpApp = normalized.mcpApp ?? previous.mcpApp
+      previous.metadata = normalized.metadata ?? previous.metadata
       continue
     }
 
@@ -249,16 +248,17 @@ export function scriptRuntimeError(tool: Tool): string | undefined {
 }
 
 function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall, errorText?: string): Tool {
-  const metadata: SyntheticMetadata = {
+  const synthetic: SyntheticMetadata = {
     fromExecute: true,
     sourceCallID: parent.id,
   }
 
-  if (call.count > 1) metadata.repeatCount = call.count
+  if (call.count > 1) synthetic.repeatCount = call.count
 
-  if (call.tool === "subagent" && call.status === "completed") metadata.status = "completed"
+  if (call.tool === "subagent" && call.status === "completed") synthetic.status = "completed"
 
-  if (call.mcpApp !== undefined && call.status === "completed") metadata.mcpApp = call.mcpApp
+  // A completed call's own metadata, so the row shows as the call made directly would (an MCP App view, say).
+  const metadata = { ...(call.status === "completed" ? call.metadata : undefined), ...synthetic }
 
   const state = Match.value(call.status).pipe(
     Match.when("running", (): Tool["state"] => ({ status: "running", input: call.input, metadata })),
@@ -332,7 +332,7 @@ function normalizeExecuteCall(raw: JsonValue): Omit<CollapsedExecuteCall, "count
 
   if (raw.tool === "llm") return { tool: CODEMODE_LLM_TOOL, status, input }
 
-  return { tool: toolName(raw.tool), status, input, mcpApp: raw.mcpApp }
+  return { tool: toolName(raw.tool), status, input, metadata: isJsonObject(raw.metadata) ? raw.metadata : undefined }
 }
 
 function isEditTool(name: string): boolean {

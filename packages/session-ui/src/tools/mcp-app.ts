@@ -36,7 +36,11 @@ const decodeCall = Schema.decodeUnknownOption(Schema.Struct({ mcpApp: Call }))
 const decodeScriptCalls = Schema.decodeUnknownOption(Schema.Struct({ toolCalls: Schema.Array(Schema.Unknown) }))
 
 const decodeScriptCall = Schema.decodeUnknownOption(
-  Schema.Struct({ status: Schema.Literal("completed"), mcpApp: Call, input: lenient(JsonRecord) }),
+  Schema.Struct({
+    status: Schema.Literal("completed"),
+    metadata: Schema.Struct({ mcpApp: Call }),
+    input: lenient(JsonRecord),
+  }),
 )
 
 const Domains = lenient(Schema.Array(Schema.String))
@@ -158,7 +162,7 @@ export function mcpAppViews(
     rows.flatMap((row, index) =>
       Option.match(decodeScriptCall(row), {
         onNone: () => [],
-        onSome: (call) => [[index, { call: call.mcpApp, input: call.input ?? {} }] as const],
+        onSome: (call) => [[index, { call: call.metadata.mcpApp, input: call.input ?? {} }] as const],
       }),
     ),
   )

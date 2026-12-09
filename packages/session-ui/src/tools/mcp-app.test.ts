@@ -48,9 +48,9 @@ describe("MCP App documents", () => {
         metadata: {
           toolCalls: [
             { tool: "shell", status: "completed", input: { command: "ls" } },
-            { tool: "charts.chart", status: "completed", input: { range: "week" }, mcpApp: call },
-            { tool: "charts.chart", status: "running", mcpApp: call },
-            { tool: "charts.chart", status: "completed", mcpApp: { server: "charts" } },
+            { tool: "charts.chart", status: "completed", input: { range: "week" }, metadata: { mcpApp: call } },
+            { tool: "charts.chart", status: "running", metadata: { mcpApp: call } },
+            { tool: "charts.chart", status: "completed", metadata: { mcpApp: { server: "charts" } } },
           ],
         },
       }),

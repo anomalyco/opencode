@@ -59,8 +59,8 @@ const ExecuteCall = Schema.Struct({
   tool: Schema.String,
   status: Schema.Literals(["running", "completed", "error"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
-  // The MCP App view the call's tool attached (`mcpApp` in its metadata), so the app can show it under the call's row.
-  mcpApp: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  // The call's own metadata, so the app shows the row as it would the call made directly (an MCP App view, say).
+  metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
 
 type ExecuteCall = typeof ExecuteCall.Type
@@ -776,18 +776,19 @@ export const create = (options: {
                   }),
                 )
                 yield* collect(index, executed)
-                const view = executed.metadata?.mcpApp
-                if (view !== undefined)
+                const metadata = rowMetadata(executed.metadata)
+                if (metadata !== undefined)
                   yield* record((items) => {
                     const row = keys.get(key)
                     if (row === undefined || row >= items.length) return
-                    // The view reads the call's own input rather than the row's capped copy. Both count toward the
-                    // rows' budget, since every update resends them; past it, the row shows no view.
+                    // What the metadata drives, such as an MCP App view, reads the call's own input rather than the
+                    // row's capped copy. Both count toward the rows' budget, since every update resends them; past
+                    // it, the row keeps no metadata.
                     const args = displayInput(input)
-                    const size = JSON.stringify(view).length + JSON.stringify(args ?? {}).length
+                    const size = JSON.stringify(metadata).length + JSON.stringify(args ?? {}).length
                     if (shown.chars + size > ROW_BUDGET_CHARS) return
                     shown.chars += size
-                    const entry = { ...items[row], mcpApp: view }
+                    const entry = { ...items[row], metadata }
                     items[row] = args === undefined ? entry : { ...entry, input: args }
                   })
                 return resultValue(executed)
@@ -856,8 +857,8 @@ export const create = (options: {
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
           output: formatResult(executed, toolCalls),
-          // A view's copy of the result is for the app, which reads it from the metadata.
-          toolCalls: toolCalls.map(({ mcpApp: _, ...call }) => call),
+          // A call's metadata is for the app, which reads it from the execute call's metadata.
+          toolCalls: toolCalls.map(({ metadata: _, ...call }) => call),
           files: collected,
           ...(executed.ok ? {} : { error: true }),
         }
@@ -1418,6 +1419,14 @@ function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> |
   if (typeof input !== "object" || Array.isArray(input)) return { input: input as typeof Schema.Json.Type }
   if (Object.keys(input).length === 0) return
   return input as Record<string, typeof Schema.Json.Type>
+}
+
+// A call's metadata as its row keeps it. Edits leave out their diffs, which the execute call lists in its own `files`.
+function rowMetadata(metadata: Metadata | undefined) {
+  const { files: _, ...rest } = metadata ?? {}
+  if (Object.keys(rest).length === 0) return
+  // An object stays one through the JSON round trip, so the cast is a boundary fact.
+  return jsonValue(rest) as Record<string, typeof Schema.Json.Type> | undefined
 }
 
 // Rows are display only, since the tools already got the full input: each string keeps a head, and once one script's

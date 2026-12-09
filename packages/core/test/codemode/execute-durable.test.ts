@@ -517,6 +517,20 @@ describe("execute as a durable tool", () => {
     ])
   })
 
+  test("a call's row keeps its metadata for the app, without the diffs the execute call lists", async () => {
+    const store = CodeModeSnapshots.memory()
+    const artifact = { id: "art_a", title: "Report" }
+    const { created } = executeTool(registration("publish", unreached), {
+      executeTool: () =>
+        Effect.succeed({ output: "Published", metadata: { artifact, files: [{ file: "a.txt", status: "added" }] } }),
+    })
+    const result = await run(created.execute({ code: "return await tools.publish({ value: 1 })" }, context), store)
+    expect(result.metadata.toolCalls).toMatchObject([{ status: "completed", metadata: { artifact } }])
+    expect(result.metadata.toolCalls[0]?.metadata).not.toHaveProperty("files")
+    // The model reads the output's rows, which leave the metadata out.
+    expect(result.output.toolCalls[0]).not.toHaveProperty("metadata")
+  })
+
   test("a script that ends before its wait, or doesn't compile, still settles on wait", async () => {
     const store = CodeModeSnapshots.memory()
     const { phases } = executeTool(registration("sh", durableTool), {})
