@@ -20,6 +20,7 @@ pub mod jobs;
 pub mod pages;
 mod rows;
 pub use rows::*;
+pub mod preferences;
 pub mod prefs;
 pub mod search;
 pub mod shell;
@@ -36,6 +37,7 @@ pub use host::{
     build_version, configure,
 };
 pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute_request};
+pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, Navigation, Organize, QuestionSubmitKey, SOUNDS, Sounds, StartIn, TabGrouping, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
     CODE_FONTS, DockPlacement, Font, NotifyKind, NotifyKinds, ReduceMotion, Scheme, TERMINAL_FONTS, TabLayout, TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN,
@@ -683,10 +685,6 @@ pub fn set_show_agent(host: &mut dyn SettingsHost, on: bool) {
 
 pub fn set_fold_user(host: &mut dyn SettingsHost, on: bool) {
     change_settings(host, |s| s.fold_user = on);
-}
-
-pub fn set_notify(host: &mut dyn SettingsHost, kind: NotifyKind, on: bool) {
-    change_settings(host, |s| s.notify.set(kind, on));
 }
 
 pub fn set_scheme(host: &mut dyn SettingsHost, scheme: Scheme, tx: &mut Tx) {

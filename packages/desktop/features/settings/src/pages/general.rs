@@ -3,108 +3,64 @@
 //! with, Pinch to zoom and Spellcheck, this app's own rows (Terminal placement, macOS Option-as-Meta, Windows shell
 //! prompt marks), and the sections plugins put on the page (`PluginSettingsSections page="general"`).
 
-use opencode_i18n::t;
+use std::borrow::Cow;
+
+use opencode_i18n::{key, t};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::keymap::Bind;
-use opencode_ui::popup::PopupHost;
-use rune::{Color, El, Tx, col, row, text};
 use opencode_ui::palette::Pal;
+use opencode_ui::popup::PopupHost;
 use opencode_ui::style::UI;
+use rune::{Color, El, Tx, col, row, text};
 
-use super::{choice, header_with, page_with, select};
+use super::{header_with, page_with};
 use crate::host::SettingsHost;
-use crate::types::{DockPlacement, TerminalMarkShell};
-use crate::{Choice as _, FollowUp, QuestionSubmitKey, StartIn, TitlebarPosition, Worktree, change_settings, list, set_show_agent, set_terminal_placement, setting, setting_at, switch};
+use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
+use crate::types::{DockPlacement, TabLayout, TerminalMarkShell};
+use crate::{Choice as _, FollowUp, Navigation, QuestionSubmitKey, Settings, StartIn, TabGrouping, TitlebarPosition, Worktree, change_settings, list, set_terminal_placement, setting, setting_at, switch};
 
-fn toggle_shared_side_panel(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.shared_side_panel = !x.shared_side_panel);
+fn proto_tabs(st: &Settings, _: &dyn SettingsHost) -> bool {
+    st.navigation_prototype() && st.navigation() == Navigation::Tabs
 }
 
-fn pick_language(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    s.set_language(id);
+fn is_macos(_: &Settings, _: &dyn SettingsHost) -> bool {
+    cfg!(target_os = "macos")
 }
 
-fn pick_start_in(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    change_settings(s, |x| x.start_in = StartIn::parse(Some(id)));
+fn current_locale(_: &dyn SettingsHost) -> &str {
+    opencode_i18n::locale().id()
 }
 
-fn pick_worktree(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    change_settings(s, |x| x.worktree = Worktree::parse(Some(id)));
-}
-
-/// New sessions start in, and under Current project the Worktree it uses. Default directory
-/// names the folder the server reports for itself (`GET /api/location`) once it's known.
-fn start_rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec<(&'static str, El)> {
-    let st = s.settings();
-    let title = t!("rune.settings.newSession.startIn.title");
-    let about = match (st.start_in, s.server_directory()) {
-        (StartIn::Directory, Some(dir)) => t!("rune.settings.newSession.startIn.directoryDescription", directory = dir).to_string(),
-        (StartIn::Directory, None) => t!("rune.settings.newSession.startIn.directoryUnknown").to_owned(),
-        (StartIn::Project, _) => t!("rune.settings.newSession.startIn.description").to_owned(),
-    };
-    let mut rows = vec![("settings-new-session-start", setting(p, "settings-new-session-start", title, &about, choice(s, p, "settings-new-session-start-select", title, st.start_in, pick_start_in)))];
-    if st.start_in == StartIn::Project {
-        let title = t!("rune.settings.newSession.worktree.title");
-        let about = match st.worktree {
-            Worktree::Default => t!("rune.settings.newSession.worktree.defaultDescription"),
-            Worktree::New => t!("rune.settings.newSession.worktree.newDescription"),
-            Worktree::LastUsed => t!("rune.settings.newSession.worktree.lastUsedDescription"),
-        };
-        rows.push(("settings-new-session-worktree", setting(p, "settings-new-session-worktree", title, about, choice(s, p, "settings-new-session-worktree-select", title, st.worktree, pick_worktree))));
+/// New sessions start in: Default directory names the folder the server reports (`GET /api/location`).
+fn start_in_description(st: &Settings, s: &dyn SettingsHost) -> Cow<'static, str> {
+    match (st.start_in, s.server_directory()) {
+        (StartIn::Directory, Some(dir)) => Cow::Owned(t!("rune.settings.newSession.startIn.directoryDescription", directory = dir)),
+        (StartIn::Directory, None) => Cow::Borrowed(t!("rune.settings.newSession.startIn.directoryUnknown")),
+        (StartIn::Project, _) => Cow::Borrowed(t!("rune.settings.newSession.startIn.description")),
     }
-    rows
 }
 
-fn toggle_auto_accept(s: &mut dyn SettingsHost) {
-    let on = !s.settings().auto_accept;
-    s.set_auto_accept(on);
+fn worktree_description(st: &Settings, _: &dyn SettingsHost) -> Cow<'static, str> {
+    Cow::Borrowed(match st.worktree {
+        Worktree::Default => t!("rune.settings.newSession.worktree.defaultDescription"),
+        Worktree::New => t!("rune.settings.newSession.worktree.newDescription"),
+        Worktree::LastUsed => t!("rune.settings.newSession.worktree.lastUsedDescription"),
+    })
 }
 
-fn toggle_show_agent(s: &mut dyn SettingsHost) {
-    let on = !s.settings().show_agent;
-    set_show_agent(s, on);
+fn follow_up_description(_: &Settings, _: &dyn SettingsHost) -> Cow<'static, str> {
+    let alternate = Bind::SubmitAlternate.chord().map_or_else(String::new, opencode_ui::keymap::base::sentence);
+    Cow::Owned(t!("settings.general.row.followUpBehavior.description", keybind = alternate))
 }
 
-fn pick_follow_up(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    change_settings(s, |x| x.follow_up = FollowUp::parse(Some(id)));
-}
-
-fn pick_question_submit(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    change_settings(s, |x| x.question_submit = QuestionSubmitKey::parse(Some(id)));
+fn question_submit_description(st: &Settings, _: &dyn SettingsHost) -> Cow<'static, str> {
+    let other_enter = key_words(st.question_submit.other());
+    Cow::Owned(t!("settings.general.row.questionSubmitKey.description", keybind = other_enter))
 }
 
 /// A chord as Desktop's `formatKeybind` writes it in a sentence ("Enter", "Ctrl+Enter").
 fn key_words(chord: &str) -> String {
     rune::Keybind::new(chord).chords().first().map_or_else(String::new, |c| opencode_ui::keymap::base::sentence(*c))
-}
-
-fn toggle_pinch_zoom(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    let on = !s.settings().pinch_zoom;
-    s.set_pinch_zoom(on, tx);
-}
-
-fn toggle_spellcheck(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.spellcheck = !x.spellcheck);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn toggle_keep_service_running(s: &mut dyn SettingsHost) {
-    let next = !s.settings().keep_service_running;
-    s.set_keep_service_running(next);
-}
-
-fn toggle_mobile_diff_wrap(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.mobile_diff_wrap = !x.mobile_diff_wrap);
-}
-
-fn toggle_mobile_titlebar(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| {
-        x.mobile_titlebar = if x.mobile_titlebar == TitlebarPosition::Bottom { TitlebarPosition::Top } else { TitlebarPosition::Bottom };
-    });
-}
-
-fn toggle_terminal_option_meta(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.terminal_option_meta = !x.terminal_option_meta);
 }
 
 fn toggle_terminal_mark(s: &mut dyn SettingsHost, id: &'static str) {
@@ -116,6 +72,184 @@ fn toggle_terminal_mark(s: &mut dyn SettingsHost, id: &'static str) {
         }
     });
 }
+
+/// Legacy Consolidated navigation prototype select rows (`interface-mode.tsx:42-52`).
+pub(crate) const PROTO_PREFERENCES: &[PreferenceRow] = &[
+    PreferenceRow::select(
+        PreferencePage::General,
+        PreferenceKey::new("settings-tab-position", "settings-tab-position"),
+        key!("settings.general.row.tabPosition.title"),
+        RowDescription::None,
+        |_| map_options(&[TabLayout::Horizontal, TabLayout::Vertical], TabLayout::name, TabLayout::label),
+        ChoiceCurrent::Static(|s| s.tab_position().name()),
+        ChoiceWrite::Host(|s, id, tx| s.set_tab_layout(TabLayout::parse(Some(id)), tx)),
+    )
+    .keywords("top side tabs position vertical horizontal")
+    .visible(proto_tabs),
+    PreferenceRow::choice::<TabGrouping>(
+        PreferencePage::General,
+        PreferenceKey::new("settings-tab-grouping", "settings-tab-grouping"),
+        key!("settings.general.row.tabGrouping.title"),
+        RowDescription::None,
+        |s| s.tab_grouping().name(),
+        |x, id| x.tab_grouping = TabGrouping::parse(Some(id)),
+    )
+    .keywords("group tabs project server none")
+    .visible(proto_tabs),
+];
+
+/// Primary General section switch and choice rows in rendered order.
+pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
+    PreferenceRow::select(
+        PreferencePage::General,
+        PreferenceKey::new("settings-language", "settings-language-select"),
+        key!("settings.general.row.language.title"),
+        RowDescription::Static(key!("settings.general.row.language.description")),
+        |_| opencode_i18n::locales().iter().map(|l| (l.id().to_owned(), l.label().to_owned())).collect(),
+        ChoiceCurrent::Borrowed(current_locale),
+        ChoiceWrite::Host(|s, id, _| s.set_language(id)),
+    )
+    .omit_search_description(),
+    PreferenceRow::choice::<StartIn>(
+        PreferencePage::General,
+        PreferenceKey::new("settings-new-session-start", "settings-new-session-start-select"),
+        key!("rune.settings.newSession.startIn.title"),
+        RowDescription::Dynamic(start_in_description),
+        |s| s.start_in.name(),
+        |x, id| x.start_in = StartIn::parse(Some(id)),
+    )
+    .search_description(key!("rune.settings.newSession.startIn.description"))
+    .keywords("new session start project default directory folder"),
+    PreferenceRow::choice::<Worktree>(
+        PreferencePage::General,
+        PreferenceKey::new("settings-new-session-worktree", "settings-new-session-worktree-select"),
+        key!("rune.settings.newSession.worktree.title"),
+        RowDescription::Dynamic(worktree_description),
+        |s| s.worktree.name(),
+        |x, id| x.worktree = Worktree::parse(Some(id)),
+    )
+    .search_description(key!("rune.settings.newSession.worktree.defaultDescription"))
+    .keywords("worktree workspace checkout new last used")
+    .visible(|st, _| st.start_in == StartIn::Project),
+    PreferenceRow::switch_host(
+        PreferencePage::General,
+        PreferenceKey::new("settings-auto-accept-permissions", "auto-accept-switch"),
+        key!("command.permissions.autoaccept.enable"),
+        key!("settings.permissions.autoAccept.default.description"),
+        |s| s.auto_accept,
+        |s, on| s.set_auto_accept(on),
+    )
+    .keywords("permissions approve allow auto accept default"),
+    PreferenceRow::switch(
+        PreferencePage::General,
+        PreferenceKey::new("settings-show-custom-agents", "show-agent"),
+        key!("settings.general.row.showCustomAgents.title"),
+        key!("settings.general.row.showCustomAgents.description"),
+        |s| s.show_agent,
+        |x, on| x.show_agent = on,
+    )
+    .omit_search_description(),
+    PreferenceRow::choice::<FollowUp>(
+        PreferencePage::General,
+        PreferenceKey::new("settings-follow-up-behavior", "settings-follow-up-behavior-select"),
+        key!("settings.general.row.followUpBehavior.title"),
+        RowDescription::Dynamic(follow_up_description),
+        |s| s.follow_up.name(),
+        |x, id| x.follow_up = FollowUp::parse(Some(id)),
+    )
+    .keywords("queue steer follow up")
+    .omit_search_description(),
+    // Moved below Follow-up behavior (`packages/app/src/settings/general/general.tsx:327-337`, `opencode#67951`).
+    PreferenceRow::switch(
+        PreferencePage::General,
+        PreferenceKey::new("settings-shared-side-panel", "shared-side-panel-switch"),
+        key!("settings.general.row.sharedSidePanel.title"),
+        key!("settings.general.row.sharedSidePanel.description"),
+        |s| s.shared_side_panel,
+        |x, on| x.shared_side_panel = on,
+    )
+    .keywords("right side panel review sidebar persist keep open sessions switch"),
+    // `QuestionSubmitKeySetting` (`settings/general/general.tsx:140-168`): only shown for Classic
+    // question UI; the New question UI always sends with Enter (`general.tsx:339-341`, `opencode#68047`).
+    PreferenceRow::select(
+        PreferencePage::General,
+        PreferenceKey::new("settings-question-submit-key", "settings-question-submit-key-select"),
+        key!("settings.general.row.questionSubmitKey.title"),
+        RowDescription::Dynamic(question_submit_description),
+        |_| QuestionSubmitKey::ALL.into_iter().map(|k| (k.name().to_owned(), key_words(k.name()))).collect(),
+        ChoiceCurrent::Static(|s| s.question_submit.name()),
+        ChoiceWrite::Setting(|x, id| x.question_submit = QuestionSubmitKey::parse(Some(id))),
+    )
+    .keywords("question answer enter shift submit send keyboard newline multiline custom")
+    .visible(|st, _| !st.question_composer())
+    .omit_search_description(),
+    PreferenceRow::switch_host_tx(
+        PreferencePage::General,
+        PreferenceKey::new("settings-pinch-zoom", "pinch-zoom-switch"),
+        key!("settings.general.row.pinchZoom.title"),
+        key!("settings.general.row.pinchZoom.description"),
+        |s| s.pinch_zoom,
+        |s, on, tx| s.set_pinch_zoom(on, tx),
+    )
+    .omit_search_description(),
+    PreferenceRow::switch(
+        PreferencePage::General,
+        PreferenceKey::new("settings-spellcheck", "spellcheck-switch"),
+        key!("settings.general.row.spellcheck.title"),
+        key!("settings.general.row.spellcheck.description"),
+        |s| s.spellcheck,
+        |x, on| x.spellcheck = on,
+    )
+    .keywords("spelling spell check dictionary")
+    .omit_search_description(),
+    // Official Settings > General (`settings/general/general.tsx:354-361`, opencode#66499).
+    #[cfg(not(target_arch = "wasm32"))]
+    PreferenceRow::switch_host(
+        PreferencePage::General,
+        PreferenceKey::new("settings-keep-service-running", "keep-service-running-switch"),
+        key!("settings.general.row.keepServiceRunning.title"),
+        key!("settings.general.row.keepServiceRunning.description"),
+        |s| s.keep_service_running,
+        |s, on| s.set_keep_service_running(on),
+    )
+    .keywords("background service server quit exit close tray stop")
+    .omit_search_description(),
+    PreferenceRow::switch(
+        PreferencePage::General,
+        PreferenceKey::new("settings-mobile-diff-wrap", "mobile-diff-wrap-switch"),
+        key!("plugin.review.settings.wrapLines.title"),
+        key!("plugin.review.settings.wrapLines.description"),
+        |s| s.mobile_diff_wrap,
+        |x, on| x.mobile_diff_wrap = on,
+    )
+    .keywords("diff wrap lines")
+    .omit_search_description(),
+    PreferenceRow::switch(
+        PreferencePage::General,
+        PreferenceKey::new("settings-mobile-titlebar-bottom", "mobile-titlebar-bottom-switch"),
+        key!("settings.general.row.mobileTitlebarBottom.title"),
+        key!("settings.general.row.mobileTitlebarBottom.description"),
+        |s| s.mobile_titlebar == TitlebarPosition::Bottom,
+        |x, on| x.mobile_titlebar = if on { TitlebarPosition::Bottom } else { TitlebarPosition::Top },
+    )
+    .visible(|_, s| s.narrow())
+    .unindexed(),
+];
+
+/// Platform-specific terminal switch rendered below the segmented `terminal-placement` row.
+pub(crate) const TAIL_PREFERENCES: &[PreferenceRow] = &[
+    PreferenceRow::switch(
+        PreferencePage::General,
+        PreferenceKey::new("terminal-option-meta", "terminal-option-meta-switch"),
+        key!("rune.settings.general.row.terminalOptionMeta.title"),
+        key!("rune.settings.general.row.terminalOptionMeta.description"),
+        |s| s.terminal_option_meta,
+        |x, on| x.terminal_option_meta = on,
+    )
+    .keywords("terminal option alt meta esc keyboard")
+    .visible(is_macos)
+    .omit_search_description(),
+];
 
 fn interface_rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec<(&'static str, El)> {
     let st = s.settings();
@@ -132,159 +266,13 @@ fn interface_rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec<
         "settings-navigation",
         setting_at(p, "settings-navigation", t!("settings.general.row.navigation.title"), t!("settings.general.row.navigation.description"), control, false),
     )];
-    if st.navigation() == crate::Navigation::Tabs {
-        let title = t!("settings.general.row.tabPosition.title");
-        let control = select(s, p, "settings-tab-position", title, crate::navigation_mode::positions(), st.tab_position().name(), crate::navigation_mode::pick_position);
-        rows.push(("settings-tab-position", setting(p, "settings-tab-position", title, "", control)));
-        let title = t!("settings.general.row.tabGrouping.title");
-        let control = select(s, p, "settings-tab-grouping", title, crate::navigation_mode::groupings(), st.tab_grouping().name(), crate::navigation_mode::pick_grouping);
-        rows.push(("settings-tab-grouping", setting(p, "settings-tab-grouping", title, "", control)));
-    }
+    preferences::push_rows(s, p, PROTO_PREFERENCES, &mut rows);
     rows
 }
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let st = s.settings();
-    let alternate = Bind::SubmitAlternate.chord().map_or_else(String::new, opencode_ui::keymap::base::sentence);
-    let other_enter = key_words(st.question_submit.other());
     let mut rows = interface_rows(s, p);
-    rows.push((
-        "settings-language",
-        setting(
-            p,
-            "settings-language",
-            t!("settings.general.row.language.title"),
-            t!("settings.general.row.language.description"),
-            select(
-                s,
-                p,
-                "settings-language-select",
-                t!("settings.general.row.language.title"),
-                opencode_i18n::locales().iter().map(|l| (l.id().to_owned(), l.label().to_owned())).collect(),
-                opencode_i18n::locale().id(),
-                pick_language,
-            ),
-        ),
-    ));
-    rows.extend(start_rows(s, p));
-    rows.extend([
-        (
-            "settings-auto-accept-permissions",
-            setting(
-                p,
-                "settings-auto-accept-permissions",
-                t!("command.permissions.autoaccept.enable"),
-                t!("settings.permissions.autoAccept.default.description"),
-                switch(p, "auto-accept-switch", st.auto_accept).on_press(|s: &mut H| toggle_auto_accept(s)),
-            ),
-        ),
-        (
-            "settings-show-custom-agents",
-            setting(
-                p,
-                "settings-show-custom-agents",
-                t!("settings.general.row.showCustomAgents.title"),
-                t!("settings.general.row.showCustomAgents.description"),
-                switch(p, "show-agent", st.show_agent).on_press(|s: &mut H| toggle_show_agent(s)),
-            ),
-        ),
-        (
-            "settings-follow-up-behavior",
-            setting(
-                p,
-                "settings-follow-up-behavior",
-                t!("settings.general.row.followUpBehavior.title"),
-                &t!("settings.general.row.followUpBehavior.description", keybind = alternate),
-                choice(s, p, "settings-follow-up-behavior-select", t!("settings.general.row.followUpBehavior.title"), st.follow_up, pick_follow_up),
-            ),
-        ),
-        // Moved below Follow-up behavior (`packages/app/src/settings/general/general.tsx:327-337`, `opencode#67951`).
-        (
-            "settings-shared-side-panel",
-            setting(
-                p,
-                "settings-shared-side-panel",
-                t!("settings.general.row.sharedSidePanel.title"),
-                t!("settings.general.row.sharedSidePanel.description"),
-                switch(p, "shared-side-panel-switch", st.shared_side_panel).on_press(|s: &mut H| toggle_shared_side_panel(s)),
-            ),
-        ),
-        // `QuestionSubmitKeySetting` (`settings/general/general.tsx:140-168`): each choice is
-        // named by its key, and the description names the Enter that does the other thing.
-        (
-            "settings-question-submit-key",
-            setting(
-                p,
-                "settings-question-submit-key",
-                t!("settings.general.row.questionSubmitKey.title"),
-                &t!("settings.general.row.questionSubmitKey.description", keybind = other_enter),
-                select(
-                    s,
-                    p,
-                    "settings-question-submit-key-select",
-                    t!("settings.general.row.questionSubmitKey.title"),
-                    QuestionSubmitKey::ALL.into_iter().map(|k| (k.name().to_owned(), key_words(k.name()))).collect(),
-                    st.question_submit.name(),
-                    pick_question_submit,
-                ),
-            ),
-        ),
-        (
-            "settings-pinch-zoom",
-            setting(
-                p,
-                "settings-pinch-zoom",
-                t!("settings.general.row.pinchZoom.title"),
-                t!("settings.general.row.pinchZoom.description"),
-                switch(p, "pinch-zoom-switch", st.pinch_zoom).on_press_tx(|s: &mut H, tx: &mut Tx| toggle_pinch_zoom(s, tx)),
-            ),
-        ),
-        (
-            "settings-spellcheck",
-            setting(
-                p,
-                "settings-spellcheck",
-                t!("settings.general.row.spellcheck.title"),
-                t!("settings.general.row.spellcheck.description"),
-                switch(p, "spellcheck-switch", st.spellcheck).on_press(|s: &mut H| toggle_spellcheck(s)),
-            ),
-        ),
-        // Official Settings > General (`settings/general/general.tsx:354-361`, opencode#66499).
-        #[cfg(not(target_arch = "wasm32"))]
-        (
-            "settings-keep-service-running",
-            setting(
-                p,
-                "settings-keep-service-running",
-                t!("settings.general.row.keepServiceRunning.title"),
-                t!("settings.general.row.keepServiceRunning.description"),
-                switch(p, "keep-service-running-switch", st.keep_service_running).on_press(|s: &mut H| toggle_keep_service_running(s)),
-            ),
-        ),
-        (
-            "settings-mobile-diff-wrap",
-            setting(
-                p,
-                "settings-mobile-diff-wrap",
-                t!("plugin.review.settings.wrapLines.title"),
-                t!("plugin.review.settings.wrapLines.description"),
-                switch(p, "mobile-diff-wrap-switch", st.mobile_diff_wrap).on_press(|s: &mut H| toggle_mobile_diff_wrap(s)),
-            ),
-        ),
-    ]);
-    // The New question UI always sends with Enter; the submit key setting applies only to Classic
-    // (`packages/app/src/settings/general/general.tsx:339-341`, `opencode#68047`).
-    if st.question_composer() {
-        rows.retain(|(id, _)| *id != "settings-question-submit-key");
-    }
-    if s.narrow() {
-        let bottom = st.mobile_titlebar == TitlebarPosition::Bottom;
-        let control = switch(p, "mobile-titlebar-bottom-switch", bottom).on_press(|s: &mut H| toggle_mobile_titlebar(s));
-        rows.push((
-            "settings-mobile-titlebar-bottom",
-            setting(p, "settings-mobile-titlebar-bottom", t!("settings.general.row.mobileTitlebarBottom.title"), t!("settings.general.row.mobileTitlebarBottom.description"), control),
-        ));
-    }
+    preferences::push_rows(s, p, MAIN_PREFERENCES, &mut rows);
     let placement_help = t!("rune.settings.general.row.terminalPlacement.description");
     let placement_help = if cfg!(windows) {
         format!("{placement_help} {}", t!("rune.settings.general.row.terminalPlacement.wslFolder"))
@@ -292,11 +280,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         placement_help.to_owned()
     };
     rows.push(("terminal-placement", setting(p, "terminal-placement", t!("rune.settings.general.row.terminalPlacement.title"), &placement_help, placement(s, p))));
-    if cfg!(target_os = "macos") {
-        let control = switch(p, "terminal-option-meta-switch", st.terminal_option_meta).on_press(|s: &mut H| toggle_terminal_option_meta(s));
-        rows.push(("terminal-option-meta", setting(p, "terminal-option-meta", t!("rune.settings.general.row.terminalOptionMeta.title"), t!("rune.settings.general.row.terminalOptionMeta.description"), control)));
-    }
+    preferences::push_rows(s, p, TAIL_PREFERENCES, &mut rows);
     if cfg!(windows) {
+        let st = s.settings();
         for shell in TerminalMarkShell::ALL {
             let id = shell.id();
             let on = st.terminal_marks.iter().any(|m| m == id);

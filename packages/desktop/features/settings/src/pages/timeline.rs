@@ -3,7 +3,7 @@
 //! presets with what the chosen one does, and Advanced, each activity's visibility, Group and
 //! Collapse; Timeline width; Background activity; and Changed files.
 
-use opencode_i18n::t;
+use opencode_i18n::{key, t};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::PopupHost;
 use rune::{Color, Drag, El, Key, KeyEvent, Phase, Span, TextStyle, Tx, col, el, icon, row, text};
@@ -11,9 +11,9 @@ use rune_theme_opencode::icons as ic;
 use opencode_runtime::detail::{Activity, Category, Detail, PRESETS, Placement, preset_description};
 use opencode_ui::palette::{Elevate as _, Pal};
 
-use super::choice;
 use crate::host::SettingsHost;
-use crate::{BackgroundActivity, Choice as _, FileLinks, TimelineWidth, change_settings, list, neutral_lift, set_fold_user, setting, switch};
+use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow, RowDescription};
+use crate::{BackgroundActivity, Choice as _, TimelineWidth, change_settings, list, neutral_lift, switch};
 
 const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 const LINE: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
@@ -51,34 +51,85 @@ impl Advanced {
     }
 }
 
-fn pick_width(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    change_settings(s, |x| x.timeline_width = TimelineWidth::parse(Some(id)));
-}
+const TIMELINE: opencode_i18n::Key = key!("settings.timeline.title");
 
-fn pick_background_activity(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    change_settings(s, |x| x.background_activity = BackgroundActivity::parse(Some(id)));
-}
-
-fn pick_file_links(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    change_settings(s, |x| x.file_links = FileLinks::parse(Some(id)));
-}
-
-fn toggle_fold_user(s: &mut dyn SettingsHost) {
-    let next = !s.settings().fold_user;
-    set_fold_user(s, next);
-}
-
-fn toggle_turn_diffs(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.turn_diffs = !x.turn_diffs);
-}
-
-fn toggle_wrap_code_blocks(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.wrap_code_blocks = !x.wrap_code_blocks);
-}
-
-fn toggle_scroll_to_bottom_on_submit(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.scroll_to_bottom_on_submit = !x.scroll_to_bottom_on_submit);
-}
+/// Static descriptors for the Timeline section's choice and switch rows (shared with `search::index`).
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[
+    PreferenceRow::choice::<TimelineWidth>(
+        PreferencePage::General,
+        PreferenceKey::new("settings-timeline-width", "settings-timeline-width-select"),
+        key!("settings.timeline.row.width.title"),
+        RowDescription::Static(key!("settings.timeline.row.width.description")),
+        |s| s.timeline_width.name(),
+        |x, id| x.timeline_width = TimelineWidth::parse(Some(id)),
+    )
+    .section(TIMELINE)
+    .keywords("column line length measure narrow focused comfortable wide readability"),
+    PreferenceRow::choice::<BackgroundActivity>(
+        PreferencePage::General,
+        PreferenceKey::new("settings-background-activity", "settings-background-activity-select"),
+        key!("settings.timeline.row.backgroundActivity.title"),
+        RowDescription::Static(key!("settings.timeline.row.backgroundActivity.description")),
+        |s| s.background_activity.name(),
+        |x, id| x.background_activity = BackgroundActivity::parse(Some(id)),
+    )
+    .section(TIMELINE)
+    .keywords("capsule panel subagent shell background activity position alignment hidden left center right"),
+    PreferenceRow::switch(
+        PreferencePage::General,
+        PreferenceKey::new("settings-fold-user-messages", "fold-user-switch"),
+        key!("settings.timeline.row.foldUserMessages.title"),
+        key!("settings.timeline.row.foldUserMessages.description"),
+        |s| s.fold_user,
+        |x, on| x.fold_user = on,
+    )
+    .section(TIMELINE)
+    .keywords("fold collapse long messages prompts read more")
+    .label_static(),
+    PreferenceRow::switch(
+        PreferencePage::General,
+        PreferenceKey::new("settings-show-turn-diffs", "turn-diffs-switch"),
+        key!("settings.timeline.row.turnDiffs.title"),
+        key!("settings.timeline.row.turnDiffs.description"),
+        |s| s.turn_diffs,
+        |x, on| x.turn_diffs = on,
+    )
+    .section(TIMELINE),
+    PreferenceRow::switch(
+        PreferencePage::General,
+        PreferenceKey::new("settings-wrap-code-blocks", "wrap-code-blocks-switch"),
+        key!("settings.timeline.row.wrapCodeBlocks.title"),
+        key!("settings.timeline.row.wrapCodeBlocks.description"),
+        |s| s.wrap_code_blocks,
+        |x, on| x.wrap_code_blocks = on,
+    )
+    .section(TIMELINE)
+    .keywords("code wrap lines horizontal scroll")
+    .label_static(),
+    PreferenceRow::switch(
+        PreferencePage::General,
+        PreferenceKey::new("settings-scroll-to-bottom-on-submit", "scroll-to-bottom-on-submit-switch"),
+        key!("rune.settings.timeline.row.scrollToBottomOnSubmit.title"),
+        key!("rune.settings.timeline.row.scrollToBottomOnSubmit.description"),
+        |s| s.scroll_to_bottom_on_submit,
+        |x, on| x.scroll_to_bottom_on_submit = on,
+    )
+    .section(TIMELINE)
+    .keywords("scroll bottom jump submit send stay in place")
+    .label_static(),
+    // A reveal needs this machine's file manager: the browser build has none.
+    #[cfg(not(target_arch = "wasm32"))]
+    PreferenceRow::choice::<crate::FileLinks>(
+        PreferencePage::General,
+        PreferenceKey::new("settings-file-links", "settings-file-links-select"),
+        key!("rune.settings.timeline.row.fileLinks.title"),
+        RowDescription::Static(key!("rune.settings.timeline.row.fileLinks.description")),
+        |s| s.file_links.name(),
+        |x, id| x.file_links = crate::FileLinks::parse(Some(id)),
+    )
+    .section(TIMELINE)
+    .keywords("file link click open reveal finder explorer folder side panel viewer"),
+];
 
 fn drag_scale(s: &mut dyn SettingsHost, g: &Drag, tx: &mut Tx) {
     if !matches!(g.phase, Phase::Down | Phase::Move) {
@@ -137,87 +188,8 @@ fn toggle_category_collapsed(s: &mut dyn SettingsHost, c: Category) {
 
 /// The section: its title over the preference rows.
 pub fn section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let st = s.settings();
-    let mut rows = vec![
-        ("settings-timeline-detail", col().key("setting-settings-timeline-detail").w_full().py(20.0).child(detail(s, p))),
-        (
-            "settings-timeline-width",
-            setting(
-                p,
-                "settings-timeline-width",
-                t!("settings.timeline.row.width.title"),
-                t!("settings.timeline.row.width.description"),
-                choice(s, p, "settings-timeline-width-select", t!("settings.timeline.row.width.title"), st.timeline_width, pick_width),
-            ),
-        ),
-        (
-            "settings-background-activity",
-            setting(
-                p,
-                "settings-background-activity",
-                t!("settings.timeline.row.backgroundActivity.title"),
-                t!("settings.timeline.row.backgroundActivity.description"),
-                choice(s, p, "settings-background-activity-select", t!("settings.timeline.row.backgroundActivity.title"), st.background_activity, pick_background_activity),
-            ),
-        ),
-        (
-            "settings-fold-user-messages",
-            setting(
-                p,
-                "settings-fold-user-messages",
-                t!("settings.timeline.row.foldUserMessages.title"),
-                t!("settings.timeline.row.foldUserMessages.description"),
-                switch(p, "fold-user-switch", st.fold_user).label_static(t!("settings.timeline.row.foldUserMessages.title")).on_press(|s: &mut H| toggle_fold_user(s)),
-            ),
-        ),
-        (
-            "settings-show-turn-diffs",
-            setting(
-                p,
-                "settings-show-turn-diffs",
-                t!("settings.timeline.row.turnDiffs.title"),
-                t!("settings.timeline.row.turnDiffs.description"),
-                switch(p, "turn-diffs-switch", st.turn_diffs).on_press(|s: &mut H| toggle_turn_diffs(s)),
-            ),
-        ),
-        (
-            "settings-wrap-code-blocks",
-            setting(
-                p,
-                "settings-wrap-code-blocks",
-                t!("settings.timeline.row.wrapCodeBlocks.title"),
-                t!("settings.timeline.row.wrapCodeBlocks.description"),
-                switch(p, "wrap-code-blocks-switch", st.wrap_code_blocks)
-                    .label_static(t!("settings.timeline.row.wrapCodeBlocks.title"))
-                    .on_press(|s: &mut H| toggle_wrap_code_blocks(s)),
-            ),
-        ),
-        (
-            "settings-scroll-to-bottom-on-submit",
-            setting(
-                p,
-                "settings-scroll-to-bottom-on-submit",
-                t!("rune.settings.timeline.row.scrollToBottomOnSubmit.title"),
-                t!("rune.settings.timeline.row.scrollToBottomOnSubmit.description"),
-                switch(p, "scroll-to-bottom-on-submit-switch", st.scroll_to_bottom_on_submit)
-                    .label_static(t!("rune.settings.timeline.row.scrollToBottomOnSubmit.title"))
-                    .on_press(|s: &mut H| toggle_scroll_to_bottom_on_submit(s)),
-            ),
-        ),
-    ];
-    // A reveal needs this machine's file manager: the browser build has none.
-    if cfg!(not(target_arch = "wasm32")) {
-        rows.push((
-            "settings-file-links",
-            setting(
-                p,
-                "settings-file-links",
-                t!("rune.settings.timeline.row.fileLinks.title"),
-                t!("rune.settings.timeline.row.fileLinks.description"),
-                choice(s, p, "settings-file-links-select", t!("rune.settings.timeline.row.fileLinks.title"), st.file_links, pick_file_links),
-            ),
-        ));
-    }
+    let mut rows = vec![("settings-timeline-detail", col().key("setting-settings-timeline-detail").w_full().py(20.0).child(detail(s, p)))];
+    preferences::push_rows(s, p, PREFERENCES, &mut rows);
     let rows = super::rows(s, p, 20.0, rows);
     super::section(p, "settings-timeline-section", Some(t!("settings.timeline.title")), list(p, "settings-timeline-list", rows))
 }

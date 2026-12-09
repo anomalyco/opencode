@@ -1,7 +1,7 @@
 //! Settings > Preferences > Navigation section while the New navigation experiment is enabled
 //! (`packages/app/src/shell/navigation/settings-page.tsx`, `opencode#67793`, `opencode#67795`).
 
-use opencode_i18n::t;
+use opencode_i18n::{key, t};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
@@ -15,7 +15,36 @@ use crate::mode_card::{GAP, Sketch, card};
 use crate::new_navigation::{
     AutoArchive, GroupBy, NavMode, RowAction, RowDetails, ShowCount, TabPosition, toggle_row_action,
 };
-use crate::{change_settings, setting, setting_at, switch};
+use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
+use crate::{Settings, change_settings, setting, setting_at};
+
+const NAV_SECTION: opencode_i18n::Key = key!("navigation.page.title");
+
+fn nav_tabs(st: &Settings, _: &dyn SettingsHost) -> bool {
+    st.new_navigation_enabled() && st.new_navigation.mode == NavMode::Tabs
+}
+
+fn nav_sessions(st: &Settings, _: &dyn SettingsHost) -> bool {
+    st.new_navigation_enabled() && st.new_navigation.mode == NavMode::Sessions
+}
+
+fn visible_server_count(s: &dyn SettingsHost) -> usize {
+    s.servers_inventory().into_iter().filter(|e| !s.server_is_hidden(&e.key)).count()
+}
+
+fn group_by_options(s: &dyn SettingsHost) -> Vec<(String, String)> {
+    let servers = visible_server_count(s);
+    map_options(&GroupBy::for_servers(servers), GroupBy::name, GroupBy::label)
+}
+
+fn current_group_by(s: &dyn SettingsHost) -> &str {
+    let current = s.settings().new_navigation.group_by;
+    if current == GroupBy::Server {
+        current.effective(visible_server_count(s)).name()
+    } else {
+        current.name()
+    }
+}
 
 fn pick_mode(host: &mut dyn SettingsHost, mode: NavMode, tx: &mut Tx) {
     change_settings(host, |x| x.new_navigation.mode = mode);
@@ -28,11 +57,6 @@ fn pick_tab_position(host: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     host.sync_tab_layout(tx);
 }
 
-fn pick_group_by(host: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    let g = GroupBy::parse(Some(id));
-    change_settings(host, |x| x.new_navigation.group_by = g);
-}
-
 fn pick_row_details(host: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     let d = RowDetails::parse(Some(id));
     if d == RowDetails::Custom {
@@ -42,15 +66,97 @@ fn pick_row_details(host: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     change_settings(host, |x| x.new_navigation.row_details = d);
 }
 
-fn pick_show(host: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    let v = ShowCount::parse(Some(id));
-    change_settings(host, |x| x.new_navigation.show = v);
-}
+const TAB_POSITION: PreferenceRow = PreferenceRow::select(
+    PreferencePage::General,
+    PreferenceKey::new("settings-navigation-tab-position", "settings-navigation-tab-position"),
+    key!("navigation.setting.tabPosition.title"),
+    RowDescription::Static(key!("navigation.setting.tabPosition.description")),
+    |_| map_options(&TabPosition::ALL, TabPosition::name, TabPosition::label),
+    ChoiceCurrent::Static(|s| s.new_navigation.tab_position.name()),
+    ChoiceWrite::Host(pick_tab_position),
+)
+.section(NAV_SECTION)
+.keywords("top side tabs position")
+.visible(nav_tabs);
 
-fn pick_auto_archive(host: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    let v = AutoArchive::parse(Some(id));
-    change_settings(host, |x| x.new_navigation.auto_archive = v);
-}
+const GROUP_BY: PreferenceRow = PreferenceRow::select(
+    PreferencePage::General,
+    PreferenceKey::new("settings-navigation-group-by", "settings-navigation-group-by"),
+    key!("navigation.setting.groupBy.title"),
+    RowDescription::Static(key!("navigation.setting.groupBy.description")),
+    group_by_options,
+    ChoiceCurrent::Borrowed(current_group_by),
+    ChoiceWrite::Setting(|x, id| x.new_navigation.group_by = GroupBy::parse(Some(id))),
+)
+.section(NAV_SECTION)
+.keywords("group status project server")
+.visible(nav_sessions);
+
+const SHOW: PreferenceRow = PreferenceRow::select(
+    PreferencePage::General,
+    PreferenceKey::new("settings-navigation-show", "settings-navigation-show"),
+    key!("navigation.setting.show.title"),
+    RowDescription::Static(key!("navigation.setting.show.description")),
+    |_| map_options(&ShowCount::ALL, ShowCount::name, ShowCount::label),
+    ChoiceCurrent::Static(|s| s.new_navigation.show.name()),
+    ChoiceWrite::Setting(|x, id| x.new_navigation.show = ShowCount::parse(Some(id))),
+)
+.section(NAV_SECTION)
+.keywords("show count sessions week all")
+.visible(nav_sessions);
+
+const SUBAGENTS: PreferenceRow = PreferenceRow::switch(
+    PreferencePage::General,
+    PreferenceKey::new("settings-navigation-subagents", "navigation-subagents-switch"),
+    key!("navigation.setting.subagents.title"),
+    key!("navigation.setting.subagents.description"),
+    |s| s.new_navigation.subagents,
+    |x, on| x.new_navigation.subagents = on,
+)
+.section(NAV_SECTION)
+.keywords("subagents children nested")
+.visible(nav_sessions);
+
+const ARCHIVED: PreferenceRow = PreferenceRow::switch(
+    PreferencePage::General,
+    PreferenceKey::new("settings-navigation-archived", "navigation-archived-switch"),
+    key!("navigation.setting.archived.title"),
+    key!("navigation.setting.archived.description"),
+    |s| s.new_navigation.archived,
+    |x, on| x.new_navigation.archived = on,
+)
+.section(NAV_SECTION)
+.keywords("archived hidden sessions")
+.visible(nav_sessions);
+
+const RUNNING_AT_BOTTOM: PreferenceRow = PreferenceRow::switch(
+    PreferencePage::General,
+    PreferenceKey::new("settings-navigation-runningAtBottom", "navigation-running-bottom-switch"),
+    key!("navigation.setting.runningAtBottom.title"),
+    key!("navigation.setting.runningAtBottom.description"),
+    |s| s.new_navigation.running_at_bottom,
+    |x, on| x.new_navigation.running_at_bottom = on,
+)
+.section(NAV_SECTION)
+.keywords("running working bottom shelf")
+.visible(nav_sessions);
+
+const AUTO_ARCHIVE: PreferenceRow = PreferenceRow::select(
+    PreferencePage::General,
+    PreferenceKey::new("settings-navigation-auto-archive", "settings-navigation-auto-archive"),
+    key!("navigation.setting.autoArchive.title"),
+    RowDescription::Static(key!("navigation.setting.autoArchive.description")),
+    |_| map_options(&AutoArchive::ALL, AutoArchive::name, AutoArchive::label),
+    ChoiceCurrent::Static(|s| s.new_navigation.auto_archive.name()),
+    ChoiceWrite::Setting(|x, id| x.new_navigation.auto_archive = AutoArchive::parse(Some(id))),
+)
+.section(NAV_SECTION)
+.keywords("auto archive days inactive")
+.visible(nav_sessions);
+
+const SESSIONS_TAIL: &[PreferenceRow] = &[SUBAGENTS, ARCHIVED, RUNNING_AT_BOTTOM, AUTO_ARCHIVE];
+
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[TAB_POSITION, GROUP_BY, SHOW, SUBAGENTS, ARCHIVED, RUNNING_AT_BOTTOM, AUTO_ARCHIVE];
 
 fn row_actions_picker<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     const ANCHOR: &str = "settings-navigation-row-actions";
@@ -130,24 +236,11 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
         ),
     )];
     if nav.mode == NavMode::Tabs {
-        let title = t!("navigation.setting.tabPosition.title");
-        let opts = TabPosition::ALL.iter().map(|v| (v.name().to_owned(), v.label().to_owned())).collect();
-        let ctrl = select(s, p, "settings-navigation-tab-position", title, opts, nav.tab_position.name(), pick_tab_position);
-        out.push((
-            "settings-navigation-tab-position",
-            setting(p, "settings-navigation-tab-position", title, t!("navigation.setting.tabPosition.description"), ctrl),
-        ));
+        preferences::push_row(s, p, &TAB_POSITION, &mut out);
     } else {
-        let servers = s.servers_inventory().into_iter().filter(|e| !s.server_is_hidden(&e.key)).count();
-        let g_title = t!("navigation.setting.groupBy.title");
-        let g_opts = GroupBy::for_servers(servers).into_iter().map(|v| (v.name().to_owned(), v.label().to_owned())).collect();
-        let g_ctrl = select(s, p, "settings-navigation-group-by", g_title, g_opts, nav.group_by.effective(servers).name(), pick_group_by);
-        out.push((
-            "settings-navigation-group-by",
-            setting(p, "settings-navigation-group-by", g_title, t!("navigation.setting.groupBy.description"), g_ctrl),
-        ));
+        preferences::push_row(s, p, &GROUP_BY, &mut out);
         let d_title = t!("navigation.setting.rowDetails.title");
-        let d_opts = RowDetails::ALL.iter().map(|v| (v.name().to_owned(), v.label().to_owned())).collect();
+        let d_opts = map_options(&RowDetails::ALL, RowDetails::name, RowDetails::label);
         let d_select = select(s, p, "settings-navigation-row-details", d_title, d_opts, nav.row_details.name(), pick_row_details);
         let edit_btn = (nav.row_details == RowDetails::Custom).then(|| {
             row()
@@ -170,13 +263,7 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
             "settings-navigation-row-details",
             setting(p, "settings-navigation-row-details", d_title, t!("navigation.setting.rowDetails.description"), d_ctrl),
         ));
-        let s_title = t!("navigation.setting.show.title");
-        let s_opts = ShowCount::ALL.iter().map(|v| (v.name().to_owned(), v.label().to_owned())).collect();
-        let s_ctrl = select(s, p, "settings-navigation-show", s_title, s_opts, nav.show.name(), pick_show);
-        out.push((
-            "settings-navigation-show",
-            setting(p, "settings-navigation-show", s_title, t!("navigation.setting.show.description"), s_ctrl),
-        ));
+        preferences::push_row(s, p, &SHOW, &mut out);
         out.push((
             "settings-navigation-row-actions",
             setting(
@@ -187,46 +274,7 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
                 row_actions_picker(s, p),
             ),
         ));
-        out.push((
-            "settings-navigation-subagents",
-            setting(
-                p,
-                "settings-navigation-subagents",
-                t!("navigation.setting.subagents.title"),
-                t!("navigation.setting.subagents.description"),
-                switch(p, "navigation-subagents-switch", nav.subagents)
-                    .on_press(|s: &mut H| change_settings(s, |x| x.new_navigation.subagents = !x.new_navigation.subagents)),
-            ),
-        ));
-        out.push((
-            "settings-navigation-archived",
-            setting(
-                p,
-                "settings-navigation-archived",
-                t!("navigation.setting.archived.title"),
-                t!("navigation.setting.archived.description"),
-                switch(p, "navigation-archived-switch", nav.archived)
-                    .on_press(|s: &mut H| change_settings(s, |x| x.new_navigation.archived = !x.new_navigation.archived)),
-            ),
-        ));
-        out.push((
-            "settings-navigation-runningAtBottom",
-            setting(
-                p,
-                "settings-navigation-runningAtBottom",
-                t!("navigation.setting.runningAtBottom.title"),
-                t!("navigation.setting.runningAtBottom.description"),
-                switch(p, "navigation-running-bottom-switch", nav.running_at_bottom)
-                    .on_press(|s: &mut H| change_settings(s, |x| x.new_navigation.running_at_bottom = !x.new_navigation.running_at_bottom)),
-            ),
-        ));
-        let a_title = t!("navigation.setting.autoArchive.title");
-        let a_opts = AutoArchive::ALL.iter().map(|v| (v.name().to_owned(), v.label().to_owned())).collect();
-        let a_ctrl = select(s, p, "settings-navigation-auto-archive", a_title, a_opts, nav.auto_archive.name(), pick_auto_archive);
-        out.push((
-            "settings-navigation-auto-archive",
-            setting(p, "settings-navigation-auto-archive", a_title, t!("navigation.setting.autoArchive.description"), a_ctrl),
-        ));
+        preferences::push_rows(s, p, SESSIONS_TAIL, &mut out);
     }
     out
 }

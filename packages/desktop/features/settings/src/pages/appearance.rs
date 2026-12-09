@@ -5,15 +5,16 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use opencode_i18n::t;
+use opencode_i18n::{key, t};
 use opencode_ui::popup::PopupHost;
 use rune::{El, Family, Link, LinkPaint, Span, TextEdit, TextStyle, Tx, text};
 use opencode_ui::palette::Pal;
 
 use super::{BODY, header, page, select, select_some, text_field};
 use crate::host::SettingsHost;
+use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{CODE_FONTS, ReduceMotion, Scheme, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS};
-use crate::{Settings, change_settings, list, setting, setting_with, switch};
+use crate::{Settings, list, setting, setting_with};
 
 /// Desktop's defaults, shown as each field's placeholder (`sansDefault`, `monoDefault`,
 /// `terminalDefault`, `packages/app/src/settings/model.tsx:41-45`, `opencode#64797`).
@@ -112,24 +113,46 @@ fn terminal_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     }
 }
 
-fn pick_scheme(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
-    s.set_scheme(Scheme::parse(id), tx);
-}
-
-
-
 fn pick_zoom(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     tx.instant();
     s.set_zoom_level(id.parse::<f32>().unwrap_or(100.0) / 100.0);
 }
 
-fn pick_reduce_motion(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    s.set_reduce_motion(ReduceMotion::parse(Some(id)));
-}
+const COLOR_SCHEME: PreferenceRow = PreferenceRow::select(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-color-scheme", "settings-color-scheme-select"),
+    key!("settings.general.row.colorScheme.title"),
+    RowDescription::Static(key!("settings.general.row.colorScheme.description")),
+    |_| map_options(&Scheme::ALL, Scheme::name, Scheme::label),
+    ChoiceCurrent::Static(|s| s.scheme.name()),
+    ChoiceWrite::Host(|s, id, tx| s.set_scheme(Scheme::parse(id), tx)),
+)
+.keywords("dark mode light mode system")
+.omit_search_description();
 
-fn toggle_smooth_timeline(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.smooth_timeline = Some(!x.smooth_timeline()));
-}
+const REDUCE_MOTION: PreferenceRow = PreferenceRow::select(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-reduce-motion", "settings-reduce-motion-select"),
+    key!("settings.appearance.row.reduceMotion.title"),
+    RowDescription::Static(key!("settings.appearance.row.reduceMotion.description")),
+    |_| map_options(&ReduceMotion::ALL, ReduceMotion::name, ReduceMotion::label),
+    ChoiceCurrent::Static(|s| s.reduce_motion.name()),
+    ChoiceWrite::Host(|s, id, _| s.set_reduce_motion(ReduceMotion::parse(Some(id)))),
+)
+.keywords("animation accessibility")
+.omit_search_description();
+
+const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-smooth-timeline", "smooth-timeline-switch"),
+    key!("rune.settings.experimental.row.smoothTimeline.title"),
+    key!("rune.settings.experimental.row.smoothTimeline.description"),
+    Settings::smooth_timeline,
+    |x, on| x.smooth_timeline = Some(on),
+)
+.keywords("motion animation pending working queue steer tray delivery");
+
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SMOOTH_TIMELINE];
 
 fn pick_text_renderer(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
     s.set_text_renderer(TextRenderer::parse(Some(id)));
@@ -170,24 +193,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         t
     };
     let rows = vec![
-        (
-            "settings-color-scheme",
-            setting(
-                p,
-                "settings-color-scheme",
-                t!("settings.general.row.colorScheme.title"),
-                t!("settings.general.row.colorScheme.description"),
-                select(
-                    s,
-                    p,
-                    "settings-color-scheme-select",
-                    t!("settings.general.row.colorScheme.title"),
-                    Scheme::ALL.iter().map(|c| (c.name().to_owned(), c.label().to_owned())).collect(),
-                    st.scheme.name(),
-                    pick_scheme,
-                ),
-            ),
-        ),
+        preferences::render_row(s, p, &COLOR_SCHEME),
         (
             "settings-theme",
             setting_with(
@@ -248,34 +254,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 select(s, p, "settings-zoom-select", t!("settings.appearance.row.zoom.title"), levels, &zoom_pct, pick_zoom),
             ),
         ),
-        (
-            "settings-reduce-motion",
-            setting(
-                p,
-                "settings-reduce-motion",
-                t!("settings.appearance.row.reduceMotion.title"),
-                t!("settings.appearance.row.reduceMotion.description"),
-                select(
-                    s,
-                    p,
-                    "settings-reduce-motion-select",
-                    t!("settings.appearance.row.reduceMotion.title"),
-                    ReduceMotion::ALL.iter().map(|m| (m.name().to_owned(), m.label().to_owned())).collect(),
-                    st.reduce_motion.name(),
-                    pick_reduce_motion,
-                ),
-            ),
-        ),
-        (
-            "settings-smooth-timeline",
-            setting(
-                p,
-                "settings-smooth-timeline",
-                t!("rune.settings.experimental.row.smoothTimeline.title"),
-                t!("rune.settings.experimental.row.smoothTimeline.description"),
-                switch(p, "smooth-timeline-switch", st.smooth_timeline()).on_press(|s: &mut H| toggle_smooth_timeline(s)),
-            ),
-        ),
+        preferences::render_row(s, p, &REDUCE_MOTION),
+        preferences::render_row(s, p, &SMOOTH_TIMELINE),
         (
             "settings-text-renderer",
             setting(

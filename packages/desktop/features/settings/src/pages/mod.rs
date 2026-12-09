@@ -433,20 +433,16 @@ pub fn select_some<H: SettingsHost + PopupHost + 'static>(
     select_with_highlight(s, p, key, label, options, current, pick, None)
 }
 
-/// [`select`] that also calls `highlight` when a choice becomes highlighted in the drawn menu
-/// (hover or arrow keys), matching official `Select`'s `onHighlight` (`notifications.tsx:53`).
-#[allow(clippy::too_many_arguments)]
-pub fn select_preview<H: SettingsHost + PopupHost + 'static>(
+pub(crate) fn select_choice<H: SettingsHost + PopupHost + 'static>(
     s: &H,
     p: &Pal,
     key: &str,
     label: &str,
-    options: Vec<(String, String)>,
-    current: &str,
-    pick: fn(&mut dyn SettingsHost, &str, &mut Tx),
-    highlight: fn(&mut dyn SettingsHost, &str),
+    ch: &crate::preferences::ChoiceControl,
 ) -> El {
-    select_with_highlight(s, p, key, label, options.into_iter().map(|(id, title)| (id, title, true)).collect(), current, pick, Some(highlight))
+    let options = (ch.options)(s).into_iter().map(|(id, title)| (id, title, true)).collect();
+    let write = ch.set;
+    select_with_highlight(s, p, key, label, options, ch.current(s), move |host, id, tx| write.apply(host, id, tx), ch.preview)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -457,7 +453,7 @@ fn select_with_highlight<H: SettingsHost + PopupHost + 'static>(
     label: &str,
     options: Vec<(String, String, bool)>,
     current: &str,
-    pick: fn(&mut dyn SettingsHost, &str, &mut Tx),
+    pick: impl Fn(&mut dyn SettingsHost, &str, &mut Tx) + Copy + 'static,
     highlight: Option<fn(&mut dyn SettingsHost, &str)>,
 ) -> El {
     let shown = options.iter().find(|(id, _, _)| id == current).map_or_else(String::new, |(_, l, _)| l.clone());
@@ -483,18 +479,6 @@ fn select_with_highlight<H: SettingsHost + PopupHost + 'static>(
                 popup::set_highlight(s, move |s: &mut H, id: &str| cb(s, id));
             }
         })
-}
-
-/// A select over a closed choice (`prefs::Choice`).
-pub fn choice<H: SettingsHost + PopupHost + 'static, C: crate::Choice>(
-    s: &H,
-    p: &Pal,
-    key: &str,
-    label: &str,
-    current: C,
-    pick: fn(&mut dyn SettingsHost, &str, &mut Tx),
-) -> El {
-    select(s, p, key, label, C::ALL.iter().map(|c| (c.name().to_owned(), c.label().to_owned())).collect(), current.name(), pick)
 }
 
 fn clear_filter_field(s: &mut dyn SettingsHost, field: fn(&mut State) -> &mut TextEdit, tx: &mut Tx) {

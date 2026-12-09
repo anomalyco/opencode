@@ -1,50 +1,30 @@
 //! Settings › Experimental (`settings/experimental/experimental.tsx`): Organize vertical sidebar,
 //! New question UI, and Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
 
-use opencode_i18n::t;
+use opencode_i18n::{key, t};
+use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
 use rune::{El, Tx, col};
-use opencode_ui::palette::Pal;
 
-use super::{header, page, select};
+use super::{header, page};
 use crate::host::SettingsHost;
-use crate::{Choice as _, Organize, change_settings, list, setting, switch};
+use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
+use crate::{Choice as _, Organize, Settings, change_settings, list};
 
-fn toggle_question_composer(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.question_composer = Some(!x.question_composer()));
+fn legacy_sidebar(st: &Settings, _: &dyn SettingsHost) -> bool {
+    !st.new_navigation_enabled()
 }
 
-fn toggle_tab_groups(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.tab_groups = Some(!x.tab_groups()));
+fn new_navigation_available(_: &Settings, _: &dyn SettingsHost) -> bool {
+    crate::new_navigation::available()
 }
 
-fn toggle_sidebar_sections(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.sidebar_sections = Some(!x.sidebar_sections()));
+fn question_composer_visible(_: &Settings, _: &dyn SettingsHost) -> bool {
+    crate::question_composer_available()
 }
 
-#[cfg(target_os = "macos")]
-fn toggle_styled_menus(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.styled_menus = Some(!x.styled_menus()));
-}
-
-fn toggle_readability(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.readability = Some(!x.readability()));
-}
-
-fn toggle_snooze_tabs(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.snooze_tabs = Some(!x.snooze_tabs()));
-}
-
-fn toggle_new_code_mode_timeline(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.new_code_mode_timeline = Some(!x.new_code_mode_timeline()));
-}
-
-fn toggle_timeline_tiles(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.timeline_tiles = Some(!x.timeline_tiles()));
-}
-
-fn toggle_new_navigation(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    let enable = !s.settings().new_navigation.enabled;
+/// Handwritten one-time migration and seeding for the New navigation experiment (`opencode#67793`).
+fn set_new_navigation(s: &mut dyn SettingsHost, enable: bool, tx: &mut Tx) {
     if enable && !s.settings().new_navigation.seeded {
         s.migrate_new_navigation();
     }
@@ -69,123 +49,109 @@ fn pick_organize(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     s.sync_tab_layout(tx);
 }
 
-pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let st = s.settings();
-    let new_nav_on = st.new_navigation_enabled();
-    let mut rows = Vec::new();
-    if crate::new_navigation::available() {
-        rows.push((
-            "settings-new-navigation",
-            setting(
-                p,
-                "settings-new-navigation",
-                t!("navigation.experiment.title"),
-                t!("navigation.experiment.description"),
-                switch(p, "new-navigation-switch", st.new_navigation.enabled)
-                    .on_press_tx(|s: &mut H, tx: &mut Tx| toggle_new_navigation(s, tx)),
-            ),
-        ));
-    }
-    if !new_nav_on {
-        rows.extend([
-        (
-            "settings-tab-groups",
-            setting(
-                p,
-                "settings-tab-groups",
-                t!("settings.experimental.row.tabGroups.title"),
-                t!("settings.experimental.row.tabGroups.description"),
-                switch(p, "tab-groups-switch", st.tab_groups()).on_press(|s: &mut H| toggle_tab_groups(s)),
-            ),
-        ),
-        (
-            "settings-sidebar-sections",
-            setting(
-                p,
-                "settings-sidebar-sections",
-                t!("rune.settings.experimental.row.sidebarSections.title"),
-                t!("rune.settings.experimental.row.sidebarSections.description"),
-                switch(p, "sidebar-sections-switch", st.sidebar_sections()).on_press(|s: &mut H| toggle_sidebar_sections(s)),
-            ),
-        ),
-        (
-            "settings-sidebar-organize",
-            setting(
-                p,
-                "settings-sidebar-organize",
-                t!("settings.experimental.row.sidebarOrganize.title"),
-                t!("settings.experimental.row.sidebarOrganize.description"),
-                organize(s, p),
-            ),
-        ),
-        ]);
-    }
-    rows.extend([
-        (
-            "settings-question-composer",
-            setting(
-                p,
-                "settings-question-composer",
-                t!("settings.experimental.row.questionComposer.title"),
-                t!("settings.experimental.row.questionComposer.description"),
-                switch(p, "question-composer-switch", st.question_composer()).on_press(|s: &mut H| toggle_question_composer(s)),
-            ),
-        ),
-        (
-            "settings-new-code-mode-timeline",
-            setting(
-                p,
-                "settings-new-code-mode-timeline",
-                t!("settings.experimental.row.newCodeModeTimeline.title"),
-                t!("settings.experimental.row.newCodeModeTimeline.description"),
-                switch(p, "new-code-mode-timeline-switch", st.new_code_mode_timeline()).on_press(|s: &mut H| toggle_new_code_mode_timeline(s)),
-            ),
-        ),
-        (
-            "settings-timeline-tiles",
-            setting(
-                p,
-                "settings-timeline-tiles",
-                t!("rune.settings.experimental.row.timelineTiles.title"),
-                t!("rune.settings.experimental.row.timelineTiles.description"),
-                switch(p, "timeline-tiles-switch", st.timeline_tiles()).on_press(|s: &mut H| toggle_timeline_tiles(s)),
-            ),
-        ),
-        (
-            "settings-readability",
-            setting(
-                p,
-                "settings-readability",
-                t!("rune.settings.experimental.row.readability.title"),
-                t!("rune.settings.experimental.row.readability.description"),
-                switch(p, "readability-switch", st.readability()).on_press(|s: &mut H| toggle_readability(s)),
-            ),
-        ),
-        (
-            "settings-snooze-tabs",
-            setting(
-                p,
-                "settings-snooze-tabs",
-                t!("rune.settings.experimental.row.snoozeTabs.title"),
-                t!("rune.settings.experimental.row.snoozeTabs.description"),
-                switch(p, "snooze-tabs-switch", st.snooze_tabs()).on_press(|s: &mut H| toggle_snooze_tabs(s)),
-            ),
-        ),
-    ]);
+/// Static descriptors shared between the Experimental page and Settings search (`search::index`).
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[
+    PreferenceRow::switch_host_tx(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-new-navigation", "new-navigation-switch"),
+        key!("navigation.experiment.title"),
+        key!("navigation.experiment.description"),
+        |s| s.new_navigation.enabled,
+        set_new_navigation,
+    )
+    .keywords("new navigation sidebar tabs sessions experiment")
+    .visible(new_navigation_available),
+    PreferenceRow::switch(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-tab-groups", "tab-groups-switch"),
+        key!("settings.experimental.row.tabGroups.title"),
+        key!("settings.experimental.row.tabGroups.description"),
+        Settings::tab_groups,
+        |x, on| x.tab_groups = Some(on),
+    )
+    .keywords("tab groups server project colors drag organize search sessions")
+    .visible(legacy_sidebar),
+    PreferenceRow::switch(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-sidebar-sections", "sidebar-sections-switch"),
+        key!("rune.settings.experimental.row.sidebarSections.title"),
+        key!("rune.settings.experimental.row.sidebarSections.description"),
+        Settings::sidebar_sections,
+        |x, on| x.sidebar_sections = Some(on),
+    )
+    .keywords("sections select multiple batch group headers collapse side tabs")
+    .visible(legacy_sidebar),
+    PreferenceRow::select(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-sidebar-organize", "settings-sidebar-organize-select"),
+        key!("settings.experimental.row.sidebarOrganize.title"),
+        RowDescription::Static(key!("settings.experimental.row.sidebarOrganize.description")),
+        |_| map_options(Organize::options(), Organize::name, Organize::label),
+        ChoiceCurrent::Static(|s| s.sidebar_organize.effective().name()),
+        ChoiceWrite::Host(pick_organize),
+    )
+    .keywords("vertical side tabs projects recents organize sidebar")
+    .visible(legacy_sidebar),
+    PreferenceRow::switch(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-question-composer", "question-composer-switch"),
+        key!("settings.experimental.row.questionComposer.title"),
+        key!("settings.experimental.row.questionComposer.description"),
+        Settings::question_composer,
+        |x, on| x.question_composer = Some(on),
+    )
+    .keywords("question answers composer dock redesign")
+    .visible(question_composer_visible),
+    PreferenceRow::switch(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-new-code-mode-timeline", "new-code-mode-timeline-switch"),
+        key!("settings.experimental.row.newCodeModeTimeline.title"),
+        key!("settings.experimental.row.newCodeModeTimeline.description"),
+        Settings::new_code_mode_timeline,
+        |x, on| x.new_code_mode_timeline = Some(on),
+    )
+    .keywords("new code mode timeline flatten execute scripts tools"),
+    PreferenceRow::switch(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-timeline-tiles", "timeline-tiles-switch"),
+        key!("rune.settings.experimental.row.timelineTiles.title"),
+        key!("rune.settings.experimental.row.timelineTiles.description"),
+        Settings::timeline_tiles,
+        |x, on| x.timeline_tiles = Some(on),
+    )
+    .keywords("timeline icon tiles squircle pip subagent script shell notice"),
+    PreferenceRow::switch(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-readability", "readability-switch"),
+        key!("rune.settings.experimental.row.readability.title"),
+        key!("rune.settings.experimental.row.readability.description"),
+        Settings::readability,
+        |x, on| x.readability = Some(on),
+    )
+    .keywords("readability contrast line width measure typography halation font"),
+    PreferenceRow::switch(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-snooze-tabs", "snooze-tabs-switch"),
+        key!("rune.settings.experimental.row.snoozeTabs.title"),
+        key!("rune.settings.experimental.row.snoozeTabs.description"),
+        Settings::snooze_tabs,
+        |x, on| x.snooze_tabs = Some(on),
+    )
+    .keywords("snooze later remind hide tabs away come back timer"),
     #[cfg(target_os = "macos")]
-    rows.push((
-        "settings-styled-menus",
-        setting(
-            p,
-            "settings-styled-menus",
-            t!("rune.settings.experimental.row.styledMenus.title"),
-            t!("rune.settings.experimental.row.styledMenus.description"),
-            switch(p, "styled-menus-switch", st.styled_menus()).on_press(|s: &mut H| toggle_styled_menus(s)),
-        ),
-    ));
-    if !crate::question_composer_available() {
-        rows.retain(|(id, _)| *id != "settings-question-composer");
-    }
+    PreferenceRow::switch(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-styled-menus", "styled-menus-switch"),
+        key!("rune.settings.experimental.row.styledMenus.title"),
+        key!("rune.settings.experimental.row.styledMenus.description"),
+        Settings::styled_menus,
+        |x, on| x.styled_menus = Some(on),
+    )
+    .keywords("styled menus drawn popover native nsmenu context menu"),
+];
+
+pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    let rows = preferences::render_rows(s, p, PREFERENCES);
     let developer = s.developer_section(p).map(|section| super::revealable(s, p, "record-glitches", 0.0, section));
     let body = col()
         .w_full()
@@ -193,11 +159,4 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         .child(list(p, "experimental-list", super::rows(s, p, 20.0, rows)))
         .children(developer);
     page(p, "settings-experimental-page", header(p, t!("settings.tab.experimental"), t!("settings.experimental.description")), body)
-}
-
-/// Organize vertical sidebar's select (`experimental.tsx:32-45`): the choices this build offers.
-fn organize<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let options = Organize::options().iter().map(|o| (o.name().to_owned(), o.label().to_owned())).collect();
-    let current = s.settings().sidebar_organize.effective().name();
-    select(s, p, "settings-sidebar-organize-select", t!("settings.experimental.row.sidebarOrganize.title"), options, current, pick_organize)
 }

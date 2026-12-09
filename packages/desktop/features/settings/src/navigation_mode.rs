@@ -37,24 +37,3 @@ fn pick(host: &mut dyn SettingsHost, mode: Navigation, tx: &mut Tx) {
     crate::change_settings(host, |x| x.navigation = mode);
     host.sync_tab_layout(tx);
 }
-
-/// Tab position choices (`settings-tab-position`): Top tabs or Side tabs.
-pub(crate) fn positions() -> Vec<(String, String)> {
-    [TabLayout::Horizontal, TabLayout::Vertical].into_iter().map(|l| (l.name().to_owned(), l.label().to_owned())).collect()
-}
-
-pub(crate) fn pick_position(host: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
-    host.set_tab_layout(TabLayout::parse(Some(id)), tx);
-}
-
-/// Group tabs choices (`settings-tab-grouping`, `interface-mode.tsx:42-52`): None, By project,
-/// By server.
-pub(crate) fn groupings() -> Vec<(String, String)> {
-    crate::TabGrouping::ALL.iter().map(|g| (g.name().to_owned(), g.label().to_owned())).collect()
-}
-
-pub(crate) fn pick_grouping(host: &mut dyn SettingsHost, id: &str, _: &mut Tx) {
-    let grouping = crate::TabGrouping::parse(Some(id));
-    crate::change_settings(host, |x| x.tab_grouping = grouping);
-}
-
