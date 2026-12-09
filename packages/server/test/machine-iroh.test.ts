@@ -19,6 +19,7 @@ import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, S
 import { HttpRouter, HttpServer, type HttpServerRequest, type HttpServerResponse } from "effect/http"
 import { randomBytes } from "node:crypto"
 import { createServer } from "node:http"
+import { withEnv } from "../../core/test/fixture/env"
 import { makeWorker } from "../../core/test/fixture/machine-worker"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -617,5 +618,42 @@ it.effect("validates experimental.machine_relays and Machine.InviteReach relay U
       expect(Option.isNone(decodeConfig({ machine_relays: [url] }))).toBe(true)
       expect(Option.isNone(decodeReach({ type: "iroh", relays: [url] }))).toBe(true)
     }
+  }),
+)
+
+it.live("skips loading and binding Iroh when OPENCODE_DISABLE_IROH is set", () =>
+  Effect.gen(function* () {
+    const urlReach = [{ type: "url" as const, url: "wss://home.example/api/experimental/machine/link" }]
+    for (const flag of ["1", "true", "TRUE"]) {
+      yield* withEnv({ OPENCODE_DISABLE_IROH: flag }, () =>
+        Effect.gen(function* () {
+          const calls: string[] = []
+          const server = yield* home(true, {
+            testing: { offline: false, load: async () => recordingBinding(calls) },
+          })
+          const added = yield* Effect.promise(() =>
+            server.api.experimental.machine.add({ name: "gpu", reach: urlReach }),
+          )
+          const decoded = Option.getOrThrow(Join.decode(added.join))
+          expect(added.reach).toEqual(urlReach)
+          expect(decoded.reach).toEqual(urlReach)
+          expect(server.state.loads).toBe(0)
+          expect(calls).toEqual([])
+        }),
+      )
+    }
+
+    yield* withEnv({ OPENCODE_DISABLE_IROH: "0" }, () =>
+      Effect.gen(function* () {
+        const calls: string[] = []
+        const server = yield* home(true, {
+          testing: { offline: false, load: async () => recordingBinding(calls) },
+        })
+        const added = yield* Effect.promise(() => server.api.experimental.machine.add({ name: "gpu", reach: urlReach }))
+        expect(added.reach).toEqual([...urlReach, { type: "iroh" }])
+        expect(server.state.loads).toBe(1)
+        expect(calls).toContain("bind")
+      }),
+    )
   }),
 )
