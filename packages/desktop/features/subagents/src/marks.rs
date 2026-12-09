@@ -1,8 +1,9 @@
-//! The mark that leads each row of the activity list: what kind of work it is, the glyph of the
-//! timeline's icon tiles (`session_view::activity::tiles`) without its tile, which would crowd a
-//! 28 pt row. Running work stays monochrome; only a subagent that needs you (`p.warning`) or
-//! whose latest step failed or is retrying (`p.danger`) carries a corner status dot. The model a
-//! subagent runs moves to the row's tooltip.
+//! The mark that leads each row of the activity list: subagent rows show their model's provider
+//! logo (`activity-chips.tsx:373-387`, `opencode#68460`) when known, falling back to the
+//! subagent kind glyph; background scripts and shells show the glyph of the timeline's icon tiles
+//! (`session_view::activity::tiles`) without its tile, which would crowd a 28 pt row. Running work
+//! stays monochrome; only a subagent that needs you (`p.warning`) or whose latest step failed or
+//! is retrying (`p.danger`) carries a corner status dot.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -222,19 +223,12 @@ pub fn note_transcript(host: &mut dyn SubagentsHost, id: &str) -> bool {
     })
 }
 
-/// Row `kind`'s `16 pt` leading mark with active `p.icon` ink and an optional `6 pt` corner
-/// status dot whose `1.5 pt` halo matches both the popover surface and the hovered row fill.
-pub(crate) fn lead(p: &Pal, kind: Kind, dot: Option<Color>) -> El {
-    let kind = match kind {
-        Kind::Subagent => TileKind::Subagent,
-        Kind::Script => TileKind::Script,
-        Kind::Shell => TileKind::Shell,
-    };
+fn framed(p: &Pal, glyph: El, dot: Option<Color>) -> El {
     el().key("mark")
         .size(BOX, BOX)
         .center()
         .transition(Transition::none())
-        .child(icon(tiles::glyph_of(kind), GLYPH).key("glyph").color(p.icon))
+        .child(glyph)
         .children(dot.map(|fill| {
             let r = DOT / 2.0 + HALO;
             let disc = |c: Color| el().size(2.0 * r, 2.0 * r).radius(r).fill(c);
@@ -246,6 +240,27 @@ pub(crate) fn lead(p: &Pal, kind: Kind, dot: Option<Color>) -> El {
                 .child(disc(p.row_active).key("pip-hover").absolute(0.0, 0.0).group_opacity(0.0, 1.0))
                 .child(el().size(DOT, DOT).radius(DOT / 2.0).fill(fill))
         }))
+}
+
+/// Row `kind`'s `16 pt` leading mark with active `p.icon` ink and an optional `6 pt` corner
+/// status dot whose `1.5 pt` halo matches both the popover surface and the hovered row fill.
+pub(crate) fn lead(p: &Pal, kind: Kind, dot: Option<Color>) -> El {
+    let kind = match kind {
+        Kind::Subagent => TileKind::Subagent,
+        Kind::Script => TileKind::Script,
+        Kind::Shell => TileKind::Shell,
+    };
+    framed(p, icon(tiles::glyph_of(kind), GLYPH).key("glyph").color(p.icon), dot)
+}
+
+/// Leading `16 pt` mark for a subagent row: its model's provider logo (`16 pt`, `p.icon`,
+/// matching `lead` and `activity-chips.tsx:373-387`, `opencode#68460`) when known, falling back to
+/// the subagent kind glyph, with an optional corner status dot overlaid above it.
+pub(crate) fn subagent_lead(p: &Pal, provider_icon: Option<&'static rune::Icon>, dot: Option<Color>) -> El {
+    match provider_icon {
+        Some(logo) => framed(p, icon(logo, BOX).key("glyph").color(p.icon), dot),
+        None => lead(p, Kind::Subagent, dot),
+    }
 }
 
 /// Corner dot colour for subagent `id` in the activity list: amber (`p.warning`) when it or a

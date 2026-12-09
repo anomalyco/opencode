@@ -1,11 +1,12 @@
 //! The storybook's activity list with long rows (Composer › Activity list, long rows): six
 //! subagents with titles too long for the list, one waiting on a permission and one whose step
 //! failed, a background script, and two background shells, the list open over the composer.
-//! Its rows show each kind's glyph (with a corner dot only where a subagent needs you or failed),
-//! and how a cut title fades into the run time (or Stop, under the pointer). O opens and closes
-//! it, R replays.
+//! Subagent rows show their model's provider logo (falling back to the subagent glyph when none is
+//! known), scripts and shells show their kind glyphs, a corner dot marks only subagents that need
+//! you or failed, and cut titles fade into the run time (or Stop, under the pointer). O opens and
+//! closes it, R replays.
 
-use opencode_kit::model::{Assistant, Message, Pending, Retry, SessionInfo, Transcript};
+use opencode_kit::model::{Assistant, Message, ModelRef, Pending, Retry, SessionInfo, Transcript};
 use rune::Play;
 
 use crate::App;
@@ -13,14 +14,14 @@ use crate::stories::{Trigger, replay, sid};
 
 pub const KEYS: &[Trigger] = &[replay(open), Trigger { key: 'o', label: "Open or close the list", run: |s, _| { let next = !s.kernel.slots.get(&crate::subagents::SHELLS).activity.is_open(); crate::subagents::shells::set_open(s, next); } }];
 
-/// Agent, title, and how long ago it started.
-const TASKS: &[(&str, &str, i64)] = &[
-    ("general", "Fix the parser's error recovery after an unclosed brace in nested match arms", 3_306_000),
-    ("general", "Approved: also drop the legacy env override in this cleanup pass and update the docs", 3_148_000),
-    ("explore", "Move the diff helpers into their own crate and delete the old walker module", 3_061_000),
-    ("general", "Vectorize the byte scanner with a 64-lane mask and keep a scalar fallback", 1_742_000),
-    ("general", "Replace the hand-rolled JSON concatenation with the streaming writer", 1_160_000),
-    ("general", "Evict test-only fakes from production files in the terminal package", 762_000),
+/// Agent, provider, model id, variant, title, and how long ago it started.
+const TASKS: &[(&str, &str, &str, &str, &str, i64)] = &[
+    ("general", "anthropic", "claude-opus-5-5", "high", "Fix the parser's error recovery after an unclosed brace in nested match arms", 3_306_000),
+    ("general", "google", "gemini-3-pro", "", "Approved: also drop the legacy env override in this cleanup pass and update the docs", 3_148_000),
+    ("explore", "deepseek", "deepseek-v3", "", "Move the diff helpers into their own crate and delete the old walker module", 3_061_000),
+    ("general", "openai", "gpt-5.4", "high", "Vectorize the byte scanner with a 64-lane mask and keep a scalar fallback", 1_742_000),
+    ("general", "anthropic", "claude-sonnet-4-6", "", "Replace the hand-rolled JSON concatenation with the streaming writer", 1_160_000),
+    ("general", "", "", "", "Evict test-only fakes from production files in the terminal package", 762_000),
 ];
 
 /// The row that waits on a permission, and the one whose latest step failed.
@@ -43,7 +44,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
     let now = *s.now_ms;
     let from = s.session(&parent).cloned().unwrap_or_default();
     s.sessions.retain(|i| !i.id.starts_with("ses_story_rows_"));
-    for (k, (agent, title, ago)) in TASKS.iter().enumerate() {
+    for (k, (agent, provider, model, variant, title, ago)) in TASKS.iter().enumerate() {
         s.sessions.push(SessionInfo {
             id: child(k),
             parent: Some(parent.clone()),
@@ -51,6 +52,11 @@ fn open(s: &mut App, _: &mut Play<App>) {
             directory: from.directory.clone(),
             title: (*title).into(),
             agent: (*agent).into(),
+            model: ModelRef {
+                provider: (*provider).into(),
+                id: (*model).into(),
+                variant: (*variant).into(),
+            },
             created: now - ago,
             updated: now,
             ..Default::default()

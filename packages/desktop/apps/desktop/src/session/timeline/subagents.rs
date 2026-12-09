@@ -144,9 +144,10 @@ impl SubagentsHost for App {
             })?
         };
         let provider = self.composer_ext.pickers.provider_label(&m);
+        let provider_icon = session_view::pickers::mark::icon_for(&m.provider, None, Some(&m.id));
         let name = self.composer_ext.pickers.model_name(&m);
         let variant = (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone());
-        Some(SubagentModel { provider, name, variant })
+        Some(SubagentModel { provider, provider_icon, name, variant })
     }
 
     fn subagent_waiting(&self, id: &str) -> bool {

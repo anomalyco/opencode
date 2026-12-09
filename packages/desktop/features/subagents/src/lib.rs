@@ -54,11 +54,12 @@ pub struct Running {
     pub started: i64,
 }
 
-/// Display labels for a subagent's model in `SubagentBar` and activity-row tooltips
+/// Display labels and provider logo for a subagent's model in `SubagentBar` and activity rows
 /// (`subagent-bar.tsx:16`, `activity-chips.tsx:22`, `opencode#68460`).
 #[derive(Clone, Debug)]
 pub struct SubagentModel {
     pub provider: Option<String>,
+    pub provider_icon: Option<&'static rune::Icon>,
     pub name: String,
     pub variant: Option<String>,
 }
@@ -460,7 +461,7 @@ pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: b
 }
 
 /// The capsule's list (`session-activity-panel`): a floating menu above the capsule, start
-/// edges aligned, one 28pt row per running subagent with its kind mark (`marks`), a named agent's badge
+/// edges aligned, one 28pt row per running subagent with its model's provider logo (or fallback kind mark, `marks`), a named agent's badge
 /// (none for the default `general`), its task in muted text, and its run time in a shared
 /// right-aligned 11pt trailing column, then one per background script or shell with its mark
 /// and command. The task fills the space before the trailing column and fades out where it's
@@ -487,7 +488,8 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
         let model = host.subagent_model(&it.session);
         let ms = (it.started > 0).then(|| clock - it.started);
         let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms, layout.time_w);
-        let lead = marks::lead(p, activity::Kind::Subagent, marks::subagent_dot(host, p, &it.session));
+        let provider_icon = model.as_ref().and_then(|m| m.provider_icon);
+        let lead = marks::subagent_lead(p, provider_icon, marks::subagent_dot(host, p, &it.session));
         list = list.child(
             build_subagent_row_shell(p, it, name, model.as_ref(), lead, end_el)
                 .on_visible(move |s: &mut H, on, tx: &mut Tx| prefetch_on_visible(s, &visible, on, tx))
@@ -564,9 +566,9 @@ fn subagent_name(it: &Running) -> String {
 }
 
 fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&SubagentModel>, leading: El, end_el: El) -> El {
-    // Desktop leads with the model's provider logo (`activity-chips.tsx:373-387`, `opencode#68460`),
-    // nearly always the same mark; the subagent tile says what the row is, and the model (with
-    // its provider) moves to the tooltip.
+    // Leading 16x16 glyph is the model's provider logo when known (falling back to the subagent
+    // kind glyph), matching Desktop (`activity-chips.tsx:373-387`, `opencode#68460`), with an
+    // optional corner status dot for waiting or failed steps.
     let mut r = row()
         .key(format!("sub-{}", it.session))
         .role("menuitem")
