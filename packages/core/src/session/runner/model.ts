@@ -30,8 +30,6 @@ export class ModelUnavailableError extends Schema.TaggedError<ModelUnavailableEr
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use azure/${this.modelID} instead.`
     if (this.providerID === "google-vertex-anthropic")
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use google-vertex/${this.modelID} instead.`
-    if (this.providerID === Provider.ID.claudeAgent)
-      return `Model unavailable: ${this.providerID}/${this.modelID}. Claude Agent is now part of Anthropic; use anthropic/${this.modelID} instead.`
     return `Model unavailable: ${this.providerID}/${this.modelID}`
   }
 }
