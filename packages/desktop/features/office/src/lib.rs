@@ -28,7 +28,11 @@ pub use registry::{Bitmap, BitmapPixels, SheetFrame};
 pub const MAX_BYTES: usize = office_protocol::MAX_BIN_BYTES;
 
 /// Host hooks the Office viewer needs from its embedding Rune app.
-pub trait OfficeHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {}
+pub trait OfficeHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
+    /// Checks for desktop app updates (for example, when the published office engine requires a
+    /// newer desktop build).
+    fn check_for_updates(&mut self) {}
+}
 
 /// Process-wide configuration set by the host app at startup.
 #[derive(Clone, Copy)]

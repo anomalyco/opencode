@@ -7,7 +7,7 @@ use std::io::Read;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
@@ -18,6 +18,15 @@ use super::installer::{Distrust, Fault, OFFICE_ENGINE_REVISION, TRUST_MARKER, Ve
 /// Maximum accepted archive byte size (512 MiB).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Maximum number of prior immutable history manifests checked when the live index serves a newer
+/// revision than this build accepts.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_HISTORY_LOOKBACK: u64 = 16;
+
+/// Total wall-clock budget for scanning immutable history manifests.
+#[cfg(not(target_arch = "wasm32"))]
+const HISTORY_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The index's URL: `https://`, `http://` (loopback only, unless the trust rule is a publisher or
 /// hashes), or `file:`. Set when the app is built (`OPENCODE_OFFICE_ENGINE_SOURCE`).
@@ -134,9 +143,23 @@ pub(crate) fn latest() -> Result<Release, Fault> {
     if !allowed_url(source, &trust) {
         return Err(Fault::Untrusted(Distrust::Rule));
     }
-    let index: Value = serde_json::from_slice(&fetch_small(source)?).map_err(|_| Fault::Unexpected { host: Fault::host(source) })?;
+    let index: Value = serde_json::from_slice(&fetch_small(source, Duration::from_secs(15))?)
+        .map_err(|_| Fault::Unexpected { host: Fault::host(source) })?;
     let release = &index["release"];
     let version = release["version"].as_str().and_then(Version::parse).ok_or(Fault::NotPublished)?;
+    if !version.accepted() {
+        if version.revision > OFFICE_ENGINE_REVISION
+            && let Some(compatible) = find_compatible_in_history(&index, source, &trust)
+        {
+            return Ok(compatible);
+        }
+        return Err(Fault::Incompatible { expected: OFFICE_ENGINE_REVISION, served: version });
+    }
+    parse_release(release, version, source, &trust)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_release(release: &Value, version: Version, source: &str, trust: &Trust) -> Result<Release, Fault> {
     let target = &release["targets"][TARGET];
     let (Some(url), Some(size), Some(sha256)) = (target["url"].as_str(), target["size"].as_u64(), target["sha256"].as_str()) else {
         return Err(Fault::NotPublished);
@@ -144,14 +167,11 @@ pub(crate) fn latest() -> Result<Release, Fault> {
     if size == 0 || size > MAX_ARCHIVE_BYTES {
         return Err(Fault::Corrupt);
     }
-    if !version.accepted() {
-        return Err(Fault::Incompatible { expected: OFFICE_ENGINE_REVISION, served: version });
-    }
     let sha256 = sha256.to_ascii_lowercase();
     if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Fault::Untrusted(Distrust::Rule));
     }
-    if let Trust::Sha256(allowed) = &trust
+    if let Trust::Sha256(allowed) = trust
         && !allowed.contains(&sha256)
     {
         return Err(Fault::Untrusted(Distrust::Rule));
@@ -162,10 +182,119 @@ pub(crate) fn latest() -> Result<Release, Fault> {
     if (resolved.starts_with("file:") && !source.starts_with("file:")) || (!is_local(source) && is_local(&resolved)) {
         return Err(Fault::Untrusted(Distrust::Rule));
     }
-    if !allowed_url(&resolved, &trust) {
+    if !allowed_url(&resolved, trust) {
         return Err(Fault::Untrusted(Distrust::Rule));
     }
-    Ok(Release { version, url: resolved, size, sha256, trust })
+    Ok(Release { version, url: resolved, size, sha256, trust: trust.clone() })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn history_spec<'a>(source: &'a str, index: &Value) -> Option<(&'a str, &'a str, &'a str, &'a str, u64)> {
+    if source.contains('?') || source.contains('#') {
+        return None;
+    }
+    let without_ext = source.strip_suffix(".json")?;
+    let (before_channel, channel) = without_ext.rsplit_once('/')?;
+    let (app_prefix, artifact) = before_channel.rsplit_once('/')?;
+    let (before_app, app) = app_prefix.rsplit_once('/')?;
+    if before_app.is_empty() || before_app.ends_with('/') {
+        return None;
+    }
+    let valid_seg = |s: &str| !s.is_empty() && s != "." && s != "..";
+    if !valid_seg(app) || !valid_seg(artifact) || !valid_seg(channel) {
+        return None;
+    }
+    if index["app"].as_str() != Some(app)
+        || index["artifact"].as_str() != Some(artifact)
+        || index["channel"].as_str() != Some(channel)
+    {
+        return None;
+    }
+    let seq = index["sequence"].as_u64()?;
+    (seq > 1).then_some((app_prefix, app, artifact, channel, seq))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_revoked(revoked: &[String], raw_version: &str, version: Version) -> bool {
+    revoked.iter().any(|entry| entry == raw_version || Version::parse(entry) == Some(version))
+}
+
+/// Extracts the explicit revocation list from the live channel manifest. Fails closed (`None`)
+/// unless at least one of `index["release"]["revoked_versions"]` or `index["revoked_versions"]`
+/// is an explicit JSON array of strings (unioning both if both are present), and rejects any
+/// non-array value or non-string entry so malformed manifests never fail open.
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_revoked_versions(index: &Value) -> Option<Vec<String>> {
+    let mut revoked = Vec::new();
+    let mut has_array = false;
+    for slot in [index["release"].get("revoked_versions"), index.get("revoked_versions")] {
+        match slot {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(arr)) => {
+                has_array = true;
+                for entry in arr {
+                    revoked.push(entry.as_str()?.to_owned());
+                }
+            }
+            Some(_) => return None,
+        }
+    }
+    has_array.then_some(revoked)
+}
+
+/// Walks back through the release service's immutable history manifests
+/// (`<app_prefix>/history/<artifact>/<channel>/<seq>.json`) when the live channel has already
+/// advanced to a newer `OFFICE_ENGINE_REVISION`, selecting the newest non-revoked compatible
+/// engine that still satisfies this build's trust rule. Fails closed when the live manifest does
+/// not explicitly publish a `revoked_versions` array.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Option<Release> {
+    let (app_prefix, app, artifact, channel, latest_seq) = history_spec(source, index)?;
+    let revoked = parse_revoked_versions(index)?;
+    let min_seq = latest_seq.saturating_sub(MAX_HISTORY_LOOKBACK).max(1);
+    let started = Instant::now();
+
+    for seq in (min_seq..latest_seq).rev() {
+        let Some(remaining) = HISTORY_DEADLINE.checked_sub(started.elapsed()).filter(|d| !d.is_zero()) else {
+            break;
+        };
+        let history_url = format!("{app_prefix}/history/{artifact}/{channel}/{seq}.json");
+        if !allowed_url(&history_url, trust) {
+            break;
+        }
+        let bytes = match fetch_small(&history_url, remaining.min(Duration::from_secs(5))) {
+            Ok(bytes) => bytes,
+            Err(Fault::Unreachable { .. } | Fault::Blocked { .. }) => break,
+            Err(_) => continue,
+        };
+        let Ok(hist) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if hist["app"].as_str() != Some(app)
+            || hist["artifact"].as_str() != Some(artifact)
+            || hist["channel"].as_str() != Some(channel)
+            || hist["sequence"].as_u64() != Some(seq)
+        {
+            continue;
+        }
+        let release = &hist["release"];
+        let Some(raw_version) = release["version"].as_str() else {
+            continue;
+        };
+        let Some(version) = Version::parse(raw_version) else {
+            continue;
+        };
+        if version.revision < OFFICE_ENGINE_REVISION {
+            break;
+        }
+        if !version.accepted() || is_revoked(&revoked, raw_version, version) {
+            continue;
+        }
+        if let Ok(found) = parse_release(release, version, source, trust) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -264,13 +393,13 @@ fn percent_decode(s: &str) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_small(url: &str) -> Result<Vec<u8>, Fault> {
+fn fetch_small(url: &str, timeout: Duration) -> Result<Vec<u8>, Fault> {
     let mut body = Vec::new();
     if let Some(path) = file_path(url) {
         std::fs::File::open(path).and_then(|f| f.take(1 << 20).read_to_end(&mut body)).map_err(|_| Fault::NotPublished)?;
         return Ok(body);
     }
-    let agent = super::download::small_agent(Duration::from_secs(15));
+    let agent = super::download::small_agent(timeout);
     let mut resp = agent.get(url).call().map_err(|e| super::download::request_fault(url, e))?;
     resp.body_mut().as_reader().take(1 << 20).read_to_end(&mut body).map_err(|e| super::download::io_fault(url, &e))?;
     Ok(body)

@@ -507,6 +507,7 @@
   "rune.office.engine.downloadedOnce": "Downloaded once and kept across updates.",
   "rune.office.engine.verifying": "Verifying Office viewer…",
   "rune.office.engine.verifyingDetail": "Checking package integrity and signature.",
+  "rune.office.engine.fault.incompatible": "No compatible Office viewer engine is available for this build (needs revision {{expected}}, manifest serves {{served}}). Update OpenCode to use the Office viewer.",
   "rune.office.engine.unavailable": "Office viewer unavailable",
   "rune.office.engine.retry": "Retry",
   "rune.office.engine.opening": "Opening document…",

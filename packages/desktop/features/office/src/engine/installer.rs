@@ -149,7 +149,10 @@ impl std::fmt::Display for Fault {
         let mb = |b: &u64| b.div_ceil(1_000_000);
         match self {
             Self::NotPublished => write!(f, "This build has no Office viewer engine download for its platform."),
-            Self::Incompatible { expected, served } => write!(f, "No compatible Office viewer engine is published (expected revision {expected}, manifest served {served})."),
+            Self::Incompatible { expected, served } => write!(
+                f,
+                "No compatible Office viewer engine is available for this build (needs revision {expected}, manifest serves {served}). Update OpenCode to use the Office viewer."
+            ),
             Self::Unreachable { host, why } => write!(f, "Couldn't reach {host} ({why:?}). Check your connection and try again."),
             Self::Blocked { host, status } | Self::Server { host, status } => write!(f, "{host} answered HTTP {status}."),
             Self::Unexpected { host } => write!(f, "{host} answered with a page that isn't the Office engine index."),

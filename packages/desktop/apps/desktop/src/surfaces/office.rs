@@ -52,7 +52,13 @@ pub mod registry {
     }
 }
 
-impl opencode_feature_office::OfficeHost for App {}
+impl opencode_feature_office::OfficeHost for App {
+    fn check_for_updates(&mut self) {
+        if crate::updater::shared_enabled() {
+            crate::updater::check_with_dialog(self);
+        }
+    }
+}
 
 /// Whether any Office document currently retains document bytes or decoded RGBA bitmaps.
 pub fn is_open() -> bool {

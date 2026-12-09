@@ -271,6 +271,7 @@
   "rune.office.engine.downloadedOnce": "仅需下载一次，更新后也会保留。",
   "rune.office.engine.downloading": "正在下载 Office 查看器…",
   "rune.office.engine.downloadingProgress": "正在下载 Office 查看器（{{downloaded}} / {{total}} MB）…",
+  "rune.office.engine.fault.incompatible": "此版本没有可用的兼容 Office 查看器引擎（需要修订版本 {{expected}}，清单提供的是 {{served}}）。请更新 OpenCode 以使用 Office 查看器。",
   "rune.office.engine.opening": "正在打开文档…",
   "rune.office.engine.retry": "重试",
   "rune.office.engine.starting": "正在启动 Office 查看器…",

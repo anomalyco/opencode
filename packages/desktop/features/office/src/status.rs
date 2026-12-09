@@ -4,14 +4,14 @@
 use opencode_ui::palette::Pal;
 use rune::{El, TextStyle, Tx, col, el, row, text};
 
-use super::engine::EngineStatus;
+use super::engine::{EngineStatus, Fault};
 
 const TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(20.0);
 const SUBTITLE: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0);
 const BUTTON: TextStyle = TextStyle::new(12.0, 500.0).lh(18.0);
 
-/// Renders the lazy office engine status (download progress bar, verifying, starting, or fault + Retry).
-pub fn view<H: 'static>(p: &Pal, status: &EngineStatus) -> El {
+/// Renders the lazy office engine status (download progress bar, verifying, starting, or fault + actions).
+pub fn view<H: crate::OfficeHost + 'static>(p: &Pal, status: &EngineStatus, can_update: bool) -> El {
     let mut body = col().key("office-engine-status").role("status").w_full().grow(1.0).min_h(0.0).padding(24.0).gap(12.0).center().fill(p.layer1);
 
     match status {
@@ -50,12 +50,37 @@ pub fn view<H: 'static>(p: &Pal, status: &EngineStatus) -> El {
                 .child(text(opencode_i18n::t!("rune.office.engine.verifyingDetail").to_owned()).font(SUBTITLE).color(p.muted));
         }
         EngineStatus::Failed(fault) => {
+            let detail = match fault {
+                Fault::Incompatible { expected, served } => {
+                    opencode_i18n::t!("rune.office.engine.fault.incompatible", expected = expected, served = served)
+                }
+                _ => fault.to_string(),
+            };
             body = body
                 .child(text(opencode_i18n::t!("rune.office.engine.unavailable").to_owned()).font(TITLE).color(p.text))
-                .child(text(fault.to_string()).font(SUBTITLE).color(p.muted).wrap().wrap_anywhere().max_w(460.0));
-            if fault.retryable() {
+                .child(text(detail).font(SUBTITLE).color(p.muted).wrap().wrap_anywhere().max_w(460.0));
+            let update_btn = (can_update && matches!(fault, Fault::Incompatible { .. })).then(|| {
+                let label = opencode_i18n::t!("error.page.action.checkUpdates").to_owned();
+                row()
+                    .key("office-engine-update")
+                    .role("button")
+                    .label(label.clone())
+                    .px(12.0)
+                    .py(6.0)
+                    .radius(6.0)
+                    .fill(p.bg_base)
+                    .border(1.0, p.border)
+                    .hover(p.hover)
+                    .press(p.pressed)
+                    .on_press(|app: &mut H, tx: &mut Tx| {
+                        tx.instant();
+                        app.check_for_updates();
+                    })
+                    .child(text(label).font(BUTTON).color(p.text))
+            });
+            let retry_btn = fault.retryable().then(|| {
                 let retry_label = opencode_i18n::t!("rune.office.engine.retry").to_owned();
-                let retry = row()
+                row()
                     .key("office-engine-retry")
                     .role("button")
                     .label(retry_label.clone())
@@ -70,8 +95,10 @@ pub fn view<H: 'static>(p: &Pal, status: &EngineStatus) -> El {
                         tx.instant();
                         super::registry::retry_engine();
                     })
-                    .child(text(retry_label).font(BUTTON).color(p.text));
-                body = body.child(retry);
+                    .child(text(retry_label).font(BUTTON).color(p.text))
+            });
+            if update_btn.is_some() || retry_btn.is_some() {
+                body = body.child(row().key("office-engine-actions").gap(8.0).center_y().children(update_btn).children(retry_btn));
             }
         }
         EngineStatus::Ready => {
