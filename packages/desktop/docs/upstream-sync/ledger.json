@@ -5,7 +5,7 @@
   "upstream_head": "bab170512e3e98a90b84f0afb916dc11ce78d699",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "e519e326ef",
+  "rune_desktop_head": "23576b22ad",
   "post_1114_commit_count": 1655,
   "post_1114_in_ledger": 514,
   "post_1114_skipped": 1141,
@@ -14174,7 +14174,7 @@
       "size": "S",
       "status": "not applicable",
       "rune_files": [],
-      "status_evidence": "Server-side core session instruction-state and prompt-cache tracking only (packages/core/src/session/{instruction-state,message-updater,projector}.ts, packages/core/src/session.ts); matched only because message-updater.ts contains 'updater'. instructionDelta is written in message-updater.ts:165 and read exclusively by InstructionState.at in instruction-state.ts:200; Rune desktop's notice parser (crates/opencode-kit/src/model/notice.rs:188-190) only reads instructionSources and notice='instructions' with no client-side instructionDelta usage.",
+      "status_evidence": "[verified-hunks] Server-side core session instruction-state and prompt-cache tracking only (packages/core/src/session/{instruction-state.ts:106-211,message-updater.ts:157-169,projector.ts:341-354}, packages/core/src/session.ts:395-396 + core tests); matched only because message-updater.ts contains 'updater'. instructionDelta is written exclusively in message-updater.ts:165 and read exclusively by InstructionState.at in instruction-state.ts:200. Rune desktop delegates fork/revert via HTTP (crates/opencode-kit/src/session_ops.rs:82-101,204-213), parses only instructionSources/notice='instructions' and session.instructions.updated delta keys into NoticeKind::Instructions (crates/opencode-kit/src/model/notice.rs:187-196,258-262; rendered in crates/session-view/src/turn_errors.rs:362-375,447-454), and has zero references to instructionDelta or InstructionState. Independently verified against dev 23576b22ad.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
