@@ -16,7 +16,8 @@ export const METHOD_ID = "claude-login"
 export type Login = { source: Effect.Success<ReturnType<Context["integration"]["connection"]["active"]>> }
 
 export const login = Effect.fn("ClaudeIntegration.login")(function* (ctx: Context) {
-  return { source: yield* active(ctx) } satisfies Login
+  const result: Login = { source: yield* active(ctx) }
+  return result
 })
 
 const active = Effect.fn("ClaudeIntegration.active")(function* (ctx: Context) {
