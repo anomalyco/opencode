@@ -172,7 +172,7 @@ function occupy(port: number, cancel = false) {
 const isolated = Effect.gen(function* () {
   const config = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-openai-oauth-")))
   return yield* ServerFetch.make({ ...options, config: { ...options.config, directory: config.path } }).pipe(
-    Effect.provideService(CallbackBindRetryDelay, 5),
+    Effect.provideService(CallbackBindRetryDelay, 0),
   )
 })
 
@@ -469,25 +469,21 @@ it.live("falls back to port 1457 when OpenAI OAuth port 1455 remains busy", () =
   }),
 )
 
-it.live(
-  "explains how to recover when both OpenAI OAuth callback ports are busy",
-  () =>
-    Effect.gen(function* () {
-      yield* occupy(1455)
-      yield* occupy(1457)
-      const handler = yield* isolated
-      const response = yield* connectOpenAI(handler)
+it.live("explains how to recover when both OpenAI OAuth callback ports are busy", () =>
+  Effect.gen(function* () {
+    yield* occupy(1455)
+    yield* occupy(1457)
+    const handler = yield* isolated
+    const response = yield* connectOpenAI(handler)
 
-      expect(response.status).toBe(400)
-      expect(yield* Effect.promise(() => response.json())).toEqual({
-        _tag: "InvalidRequestError",
-        message:
-          "OpenAI browser login needs local port 1455 or 1457, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.",
-        kind: "integration_authorization",
-      })
-    }),
-  // Real retries wait 18 * 200 ms; startup and scoped cleanup also count toward the deadline.
-  { timeout: 10_000 },
+    expect(response.status).toBe(400)
+    expect(yield* Effect.promise(() => response.json())).toEqual({
+      _tag: "InvalidRequestError",
+      message:
+        "OpenAI browser login needs local port 1455 or 1457, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.",
+      kind: "integration_authorization",
+    })
+  }),
 )
 
 it.live("serves the session view operation and missing-session error", () =>
