@@ -554,7 +554,22 @@ const make = Effect.gen(function* () {
             }),
           )
         }
-        if (method === "brew") return yield* runUpgrade({ method, command: ["brew", "upgrade", packageName] })
+        if (method === "brew") {
+          yield* runUpgrade({ method, command: ["brew", "upgrade", packageName] })
+          // A stale tap can report success without changing the active keg. Old kegs can also remain installed.
+          const prefix = yield* runUpgrade({ method, command: ["brew", "--prefix", "--installed", packageName] })
+          const keg = yield* fs.realPath(prefix.stdout.trim())
+          const installed = path.basename(keg).replace(/_\d+$/, "")
+          if (installed !== version)
+            return yield* Effect.fail(
+              new UpgradeError({
+                title: "Homebrew did not install the requested update",
+                detail: `Expected ${packageName} ${version}, but Homebrew has ${installed} active.`,
+                retry: "Run brew update to refresh the formula, then run opencode upgrade again.",
+              }),
+            )
+          return
+        }
         if (method === "winget")
           return yield* retaining(
             method,

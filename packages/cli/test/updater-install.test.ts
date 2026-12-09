@@ -6,6 +6,7 @@ import { AppProcess } from "@opencode/util/process"
 import { expect, spyOn, test } from "bun:test"
 import { Effect, FileSystem, Layer, PlatformError, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
+import { symlink } from "node:fs/promises"
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { Updater } from "../src/services/updater"
@@ -469,13 +470,36 @@ it.live("vp detection ignores no-match output that repeats the package name", ()
   }),
 )
 
+const brewInstall = (formula: string, activeVersion: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-brew-" })
+    const rack = path.join(root, "Cellar", formula)
+    const prefix = path.join(root, "opt", formula)
+    yield* fs.makeDirectory(path.dirname(prefix), { recursive: true })
+    yield* fs.makeDirectory(path.join(rack, "2.3.4"), { recursive: true })
+    const activeKeg = path.join(rack, activeVersion)
+    yield* fs.makeDirectory(activeKeg, { recursive: true })
+    yield* Effect.promise(() => symlink(activeKeg, prefix, "junction"))
+    return yield* fixture(
+      ({ args }) => (args[0] === "--prefix" ? { stdout: Buffer.from(prefix + "\n") } : {}),
+      "@opencode/cli",
+      false,
+      `anomalyco/tap/${formula}`,
+      formula,
+    )
+  })
+
 it.live("Homebrew Core installs check and upgrade the Core formula", () =>
   Effect.gen(function* () {
-    const test = yield* fixture(() => ({}), "@opencode/cli", false, "anomalyco/tap/opencode-v2", "opencode")
+    const test = yield* brewInstall("opencode", "2.0.21")
     expect(yield* test.updater.method()).toBe("brew")
     expect(yield* test.updater.latest()).toBe("2.0.21")
     yield* test.updater.upgrade("brew", "2.0.21")
-    expect(test.commands).toEqual([["brew", "upgrade", "opencode"]])
+    expect(test.commands).toEqual([
+      ["brew", "upgrade", "opencode"],
+      ["brew", "--prefix", "--installed", "opencode"],
+    ])
     // An explicitly selected method keeps its own release source.
     expect(yield* test.updater.latest("npm")).toBe("2.3.4")
     expect(test.requests).toEqual([
@@ -487,11 +511,14 @@ it.live("Homebrew Core installs check and upgrade the Core formula", () =>
 ;["opencode-v2", "opencode-beta"].forEach((formula) => {
   it.live(`Homebrew tap installs of ${formula} use the published tap formula`, () =>
     Effect.gen(function* () {
-      const test = yield* fixture(() => ({}), "@opencode/cli", false, `anomalyco/tap/${formula}`, formula)
+      const test = yield* brewInstall(formula, "2.3.4_1")
       expect(yield* test.updater.method()).toBe("brew")
       expect(yield* test.updater.latest()).toBe("2.3.4")
       yield* test.updater.upgrade("brew", "2.3.4")
-      expect(test.commands).toEqual([["brew", "upgrade", `anomalyco/tap/${formula}`]])
+      expect(test.commands).toEqual([
+        ["brew", "upgrade", `anomalyco/tap/${formula}`],
+        ["brew", "--prefix", "--installed", `anomalyco/tap/${formula}`],
+      ])
       expect(test.requests).toEqual([
         "https://opencode.ai/update/api/local/cli/homebrew?current=local",
         "https://opencode.ai/update/api/local/cli/homebrew?current=local",
@@ -499,6 +526,16 @@ it.live("Homebrew Core installs check and upgrade the Core formula", () =>
     }),
   )
 })
+
+it.live("rejects a stale active Homebrew keg even when the target keg also exists", () =>
+  Effect.gen(function* () {
+    const test = yield* brewInstall("opencode-v2", "2.0.20")
+    const error = yield* test.updater.upgrade("brew", "2.3.4").pipe(Effect.flip)
+    expect(error.message).toContain("2.0.20")
+    expect(error.message).toContain("2.3.4")
+    expect(error).toMatchObject({ retry: expect.stringContaining("brew update") })
+  }),
+)
 
 const winget = (search: Partial<AppProcess.RunResult>) =>
   fixture(
