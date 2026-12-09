@@ -68,7 +68,7 @@ pub use surfaces::{
     settings_page_title, settings_pages, sidebar_header_slots, sidebar_items, sidebar_section_slots, slot_with, titlebar_items,
     invalidate_perf_window_slots, window_overlay_slots, window_slot,
 };
-pub(crate) use surfaces::{WINDOW_SLOT_REGIONS, finish_window_slots};
+pub(crate) use surfaces::WINDOW_SLOT_REGIONS;
 pub use trust::dialog as trust_dialog;
 pub use ui::view::settings_section;
 

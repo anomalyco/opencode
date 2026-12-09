@@ -1,526 +1,482 @@
-//! Shared process-wide memory sampler and history built directly on `rune_perf_monitor`.
+//! Shared process-wide memory feed built on [`rune_perf_monitor::ui::PerfProcessFeed`].
 //!
-//! One [`ProcessSampler`] + [`ProcessHistory`] serves every window in the process:
-//! - Staggered windows share a single 1 Hz request cadence (no double OS polling).
-//! - Each completed [`MemorySample`] acquisition timestamp is ingested exactly once.
+//! One shared feed serves every open window in the process:
+//! - Staggered windows share a single 1 Hz request cadence via `PerfProcessFeed`.
 //! - Rest reclaim is bracketed asynchronously through an explicit [`RestReclaimState`] machine;
-//!   `procwatch::usage()` is never called synchronously on the UI thread inside `rest_all`.
-//! - Dropping the last active [`ProcessLease`] resets [`ProcessHistory`] so reopening the monitor
-//!   hours later never fits an OLS slope across an idle gap.
-//! - On `wasm32`, no OS worker is started and snapshots report `status = "unsupported"`.
+//!   `procwatch::usage()` is never called synchronously on the UI thread inside `on_rest`.
+//! - Conditional `mimalloc` arena counters (Linux builds using patched mimalloc v3.3) are read
+//!   outside the shared mutex at `<= 1 Hz` and exposed as [`PerfByteGauge`] rows via
+//!   [`rune_perf_monitor::ui::PerfAttribution`] (Windows/macOS use `std::alloc::System`, where
+//!   arena counters remain `None` — missing is never coerced to zero).
+//! - Dropping the last active [`rune_perf_monitor::SamplingLease`] clears retained history and
+//!   releases export memory so reopening hours later never fits an OLS slope across an idle gap.
 
-use std::sync::OnceLock;
+use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, OnceLock};
 
 use rune::time::Instant;
-use rune_perf_monitor::ProcessHistory;
+use rune_perf_monitor::ui::{PerfByteGauge, PerfProcessFeed, launch_origin};
 
-use super::snapshot::{PerfMemoryPoint, PerfProcess, ProcessStatus};
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_REST_BEFORE_AGE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Common monotonic launch origin shared across frame `atMs` and memory `atMs`.
-pub fn launch_origin() -> Instant {
-    static ORIGIN: OnceLock<Instant> = OnceLock::new();
-    *ORIGIN.get_or_init(rune::time::now)
+/// Optional allocator arena counters sampled alongside the latest OS memory sample.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AllocatorStats {
+    /// Live allocator committed arena bytes (`None` on Unix mimalloc release builds where
+    /// `madvise` purges leave `committed.current` undecremented, `System` allocators, and web).
+    pub committed_bytes: Option<u64>,
+    /// Live allocator reserved arena bytes (`Some` on native mimalloc builds; `None` otherwise).
+    pub reserved_bytes: Option<u64>,
+}
+
+/// Fixed-capacity stack buffer of optional allocator [`PerfByteGauge`] rows (zero heap alloc).
+#[derive(Clone, Copy, Debug)]
+pub struct AllocatorGauges {
+    items: [PerfByteGauge<'static>; 3],
+    len: usize,
+}
+
+impl AllocatorGauges {
+    const EMPTY_ITEM: PerfByteGauge<'static> = PerfByteGauge::new("", 0);
+
+    /// Returns the empty gauge list.
+    #[inline]
+    pub const fn empty() -> Self {
+        Self { items: [Self::EMPTY_ITEM; 3], len: 0 }
+    }
+
+    #[inline]
+    fn push(&mut self, gauge: PerfByteGauge<'static>) {
+        if self.len < self.items.len() {
+            self.items[self.len] = gauge;
+            self.len += 1;
+        }
+    }
+
+    /// Borrowed slice passed to [`rune_perf_monitor::ui::PerfAttribution::gauges`].
+    #[inline]
+    pub fn as_slice(&self) -> &[PerfByteGauge<'static>] {
+        &self.items[..self.len]
+    }
+
+    /// Stable hash digest for `rune::region_with` invalidation.
+    pub fn digest(&self) -> u64 {
+        let mut h = std::hash::DefaultHasher::new();
+        self.len.hash(&mut h);
+        for g in self.as_slice() {
+            (g.name, g.bytes, g.detail).hash(&mut h);
+        }
+        h.finish()
+    }
+}
+
+/// Converts optional allocator arena counters and live heap bytes into honest byte gauges.
+///
+/// Estimated slack (`committed - heap_live`) is emitted strictly when both counters are present,
+/// non-negative, and ordered (`committed >= heap_live`). Reserved-only readings still appear.
+pub fn allocator_gauges(alloc: Option<AllocatorStats>, heap_live: Option<i64>) -> AllocatorGauges {
+    let mut out = AllocatorGauges::empty();
+    let Some(stats) = alloc else {
+        return out;
+    };
+    if let Some(committed) = stats.committed_bytes {
+        out.push(
+            PerfByteGauge::new("allocator.committed", committed)
+                .with_detail("Allocator committed arena bytes"),
+        );
+        if let Some(live) = heap_live.and_then(|b| u64::try_from(b).ok())
+            && committed >= live
+        {
+            out.push(
+                PerfByteGauge::new("allocator.slack", committed - live)
+                    .with_detail("Estimated slack (allocator committed - heap live)"),
+            );
+        }
+    }
+    if let Some(reserved) = stats.reserved_bytes {
+        out.push(
+            PerfByteGauge::new("allocator.reserved", reserved)
+                .with_detail("mimalloc reserved arena bytes"),
+        );
+    }
+    out
+}
+
+/// Explicit state machine pairing a pre-rest resident reading with an asynchronous post-rest read.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RestReclaimState {
+    #[default]
+    Idle,
+    AwaitingAfter {
+        before_rss: u64,
+        rest_at: Instant,
+    },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-mod native {
-    use std::sync::{Mutex, OnceLock};
-    use std::time::Duration;
+#[derive(Clone, Copy, Debug)]
+enum RestEvent {
+    Arm {
+        before_rss: u64,
+        rest_at: Instant,
+    },
+    Sample {
+        at: Instant,
+        after_rss: Option<u64>,
+    },
+    Reset,
+}
 
-    use rune::time::Instant;
-    use rune_perf_monitor::{MemorySample, ProcessHistory, ProcessSampler, SamplingLease};
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestEffect {
+    None,
+    Record {
+        rest_at: Instant,
+        before_rss: u64,
+        after_rss: u64,
+    },
+}
 
-    use super::launch_origin;
-    use crate::shell::perf::snapshot::{PerfMemoryPoint, PerfProcess, ProcessStatus};
-
-    /// Minimum interval between process-wide OS memory read requests across all open windows.
-    const REQUEST_CADENCE: Duration = Duration::from_secs(1);
-
-    /// Maximum age of a pre-rest sample still eligible to pair with a post-rest reading.
-    /// Generous `30 s` window avoids racing Rune's `REST_AFTER = 10 s` threshold.
-    const MAX_REST_BEFORE_AGE: Duration = Duration::from_secs(30);
-
-    /// Explicit state machine for pairing a pre-rest resident reading with an asynchronous
-    /// post-rest reading from the `rune-perf-memory` worker thread.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    enum RestReclaimState {
-        #[default]
-        Idle,
-        AwaitingAfter {
-            before_rss: u64,
-            rest_at: Instant,
-        },
-    }
-
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    struct AllocatorStats {
-        committed_bytes: Option<u64>,
-        reserved_bytes: Option<u64>,
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    mod mimalloc_stats {
-        use super::AllocatorStats;
-
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct MiStatCount {
-            total: i64,
-            peak: i64,
-            current: i64,
+#[cfg(not(target_arch = "wasm32"))]
+fn step_rest_reclaim(state: &mut RestReclaimState, event: RestEvent) -> RestEffect {
+    match (*state, event) {
+        (_, RestEvent::Reset) => {
+            *state = RestReclaimState::Idle;
+            RestEffect::None
         }
-
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct MiStatCounter {
-            total: i64,
+        (_, RestEvent::Arm { before_rss, rest_at }) => {
+            *state = RestReclaimState::AwaitingAfter { before_rss, rest_at };
+            RestEffect::None
         }
-
-        const ZERO_COUNT: MiStatCount = MiStatCount { total: 0, peak: 0, current: 0 };
-        const ZERO_COUNTER: MiStatCounter = MiStatCounter { total: 0 };
-        const MI_STAT_VERSION: usize = 5;
-
-        /// Exact mirror of `mi_stats_t` in
-        /// `vendor/libmimalloc-sys/c_src/mimalloc/v3/include/mimalloc-stats.h`
-        /// (`MI_STAT_VERSION = 5`, `MI_BIN_HUGE = 73`, `MI_CBIN_COUNT = 6`).
-        ///
-        /// `mi_stats_get` validates `size == sizeof(mi_stats_t)` and `version == MI_STAT_VERSION`
-        /// before copying (`v3/src/stats.c:588`), returning `false` on any ABI mismatch without writing.
-        #[repr(C, align(8))]
-        #[allow(dead_code)]
-        struct MiStats {
-            size: usize,
-            version: usize,
-            // `MI_STAT_FIELDS()` (`mimalloc-stats.h:41-82`).
-            pages: MiStatCount,
-            reserved: MiStatCount,
-            committed: MiStatCount,
-            reset: MiStatCounter,
-            purged: MiStatCounter,
-            page_committed: MiStatCount,
-            pages_abandoned: MiStatCount,
-            threads: MiStatCount,
-            malloc_normal: MiStatCount,
-            malloc_huge: MiStatCount,
-            malloc_requested: MiStatCount,
-            mmap_calls: MiStatCounter,
-            commit_calls: MiStatCounter,
-            reset_calls: MiStatCounter,
-            purge_calls: MiStatCounter,
-            arena_count: MiStatCounter,
-            malloc_normal_count: MiStatCounter,
-            malloc_huge_count: MiStatCounter,
-            malloc_guarded_count: MiStatCounter,
-            arena_rollback_count: MiStatCounter,
-            arena_purges: MiStatCounter,
-            pages_extended: MiStatCounter,
-            pages_retire: MiStatCounter,
-            page_searches: MiStatCounter,
-            page_searches_count: MiStatCounter,
-            segments: MiStatCount,
-            segments_abandoned: MiStatCount,
-            segments_cache: MiStatCount,
-            _segments_reserved: MiStatCount,
-            heaps: MiStatCount,
-            theaps: MiStatCount,
-            pages_reclaim_on_alloc: MiStatCounter,
-            pages_reclaim_on_free: MiStatCounter,
-            pages_reabandon_full: MiStatCounter,
-            pages_unabandon_busy_wait: MiStatCounter,
-            heaps_delete_wait: MiStatCounter,
-            _stat_reserved: [MiStatCount; 4],
-            _stat_counter_reserved: [MiStatCounter; 4],
-            malloc_bins: [MiStatCount; 74],
-            page_bins: [MiStatCount; 74],
-            chunk_bins: [MiStatCount; 6],
-        }
-
-        const _: () = assert!(std::mem::align_of::<MiStats>() >= 8);
-        const _: () = assert!(
-            std::mem::size_of::<MiStats>() == 2 * std::mem::size_of::<usize>() + 173 * 24 + 25 * 8
-        );
-        const _: () =
-            assert!(std::mem::offset_of!(MiStats, reserved) == 2 * std::mem::size_of::<usize>() + 24);
-        const _: () =
-            assert!(std::mem::offset_of!(MiStats, committed) == 2 * std::mem::size_of::<usize>() + 48);
-
-        impl MiStats {
-            fn new_header() -> Self {
-                Self {
-                    size: std::mem::size_of::<Self>(),
-                    version: MI_STAT_VERSION,
-                    pages: ZERO_COUNT,
-                    reserved: ZERO_COUNT,
-                    committed: ZERO_COUNT,
-                    reset: ZERO_COUNTER,
-                    purged: ZERO_COUNTER,
-                    page_committed: ZERO_COUNT,
-                    pages_abandoned: ZERO_COUNT,
-                    threads: ZERO_COUNT,
-                    malloc_normal: ZERO_COUNT,
-                    malloc_huge: ZERO_COUNT,
-                    malloc_requested: ZERO_COUNT,
-                    mmap_calls: ZERO_COUNTER,
-                    commit_calls: ZERO_COUNTER,
-                    reset_calls: ZERO_COUNTER,
-                    purge_calls: ZERO_COUNTER,
-                    arena_count: ZERO_COUNTER,
-                    malloc_normal_count: ZERO_COUNTER,
-                    malloc_huge_count: ZERO_COUNTER,
-                    malloc_guarded_count: ZERO_COUNTER,
-                    arena_rollback_count: ZERO_COUNTER,
-                    arena_purges: ZERO_COUNTER,
-                    pages_extended: ZERO_COUNTER,
-                    pages_retire: ZERO_COUNTER,
-                    page_searches: ZERO_COUNTER,
-                    page_searches_count: ZERO_COUNTER,
-                    segments: ZERO_COUNT,
-                    segments_abandoned: ZERO_COUNT,
-                    segments_cache: ZERO_COUNT,
-                    _segments_reserved: ZERO_COUNT,
-                    heaps: ZERO_COUNT,
-                    theaps: ZERO_COUNT,
-                    pages_reclaim_on_alloc: ZERO_COUNTER,
-                    pages_reclaim_on_free: ZERO_COUNTER,
-                    pages_reabandon_full: ZERO_COUNTER,
-                    pages_unabandon_busy_wait: ZERO_COUNTER,
-                    heaps_delete_wait: ZERO_COUNTER,
-                    _stat_reserved: [ZERO_COUNT; 4],
-                    _stat_counter_reserved: [ZERO_COUNTER; 4],
-                    malloc_bins: [ZERO_COUNT; 74],
-                    page_bins: [ZERO_COUNT; 74],
-                    chunk_bins: [ZERO_COUNT; 6],
-                }
+        (
+            RestReclaimState::AwaitingAfter { before_rss, rest_at },
+            RestEvent::Sample { at, after_rss },
+        ) if at > rest_at => {
+            *state = RestReclaimState::Idle;
+            match after_rss {
+                Some(after_rss) => RestEffect::Record { rest_at, before_rss, after_rss },
+                None => RestEffect::None,
             }
         }
+        (RestReclaimState::Idle | RestReclaimState::AwaitingAfter { .. }, RestEvent::Sample { .. }) => {
+            RestEffect::None
+        }
+    }
+}
 
-        /// Samples live `mimalloc` arena stats once per 1 Hz OS sample via `mi_stats_get`.
-        ///
-        /// `mi_stats_get` (`v3/src/stats.c:611-622`) copies `subproc->stats`, acquires mimalloc's
-        /// `subproc->heaps_lock`, and merges the calling thread's heap stats (`v3/src/stats.c:445-449`),
-        /// so callers invoke it outside `SharedProcess::inner`. On Unix release builds
-        /// (`!MI_DEBUG && MI_SECURE<=2`), `_mi_prim_decommit` sets `*needs_recommit = false`
-        /// (`v3/src/prim/unix/prim.c:514-515`), so `committed.current` is not decremented on
-        /// `madvise` purges (`v3/src/os.c:590`) and `committed_bytes` stays `None`.
-        #[allow(unsafe_code)]
-        pub(super) fn sample() -> Option<AllocatorStats> {
-            unsafe extern "C" {
-                fn mi_version() -> std::ffi::c_int;
-                fn mi_stats_get(stats: *mut MiStats) -> bool;
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_arch = "wasm32")))]
+mod mimalloc_stats {
+    use super::AllocatorStats;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MiStatCount {
+        total: i64,
+        peak: i64,
+        current: i64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MiStatCounter {
+        total: i64,
+    }
+
+    const ZERO_COUNT: MiStatCount = MiStatCount { total: 0, peak: 0, current: 0 };
+    const ZERO_COUNTER: MiStatCounter = MiStatCounter { total: 0 };
+    const MI_STAT_VERSION: usize = 5;
+
+    /// Exact mirror of `mi_stats_t` in
+    /// `vendor/libmimalloc-sys/c_src/mimalloc/v3/include/mimalloc-stats.h`
+    /// (`MI_STAT_VERSION = 5`, `MI_BIN_HUGE = 73`, `MI_CBIN_COUNT = 6`).
+    ///
+    /// `mi_stats_get` validates `size == sizeof(mi_stats_t)` and `version == MI_STAT_VERSION`
+    /// before copying (`v3/src/stats.c:588`), returning `false` on any ABI mismatch without writing.
+    #[repr(C, align(8))]
+    #[allow(dead_code)]
+    struct MiStats {
+        size: usize,
+        version: usize,
+        pages: MiStatCount,
+        reserved: MiStatCount,
+        committed: MiStatCount,
+        reset: MiStatCounter,
+        purged: MiStatCounter,
+        page_committed: MiStatCount,
+        pages_abandoned: MiStatCount,
+        threads: MiStatCount,
+        malloc_normal: MiStatCount,
+        malloc_huge: MiStatCount,
+        malloc_requested: MiStatCount,
+        mmap_calls: MiStatCounter,
+        commit_calls: MiStatCounter,
+        reset_calls: MiStatCounter,
+        purge_calls: MiStatCounter,
+        arena_count: MiStatCounter,
+        malloc_normal_count: MiStatCounter,
+        malloc_huge_count: MiStatCounter,
+        malloc_guarded_count: MiStatCounter,
+        arena_rollback_count: MiStatCounter,
+        arena_purges: MiStatCounter,
+        pages_extended: MiStatCounter,
+        pages_retire: MiStatCounter,
+        page_searches: MiStatCounter,
+        page_searches_count: MiStatCounter,
+        segments: MiStatCount,
+        segments_abandoned: MiStatCount,
+        segments_cache: MiStatCount,
+        _segments_reserved: MiStatCount,
+        heaps: MiStatCount,
+        theaps: MiStatCount,
+        pages_reclaim_on_alloc: MiStatCounter,
+        pages_reclaim_on_free: MiStatCounter,
+        pages_reabandon_full: MiStatCounter,
+        pages_unabandon_busy_wait: MiStatCounter,
+        heaps_delete_wait: MiStatCounter,
+        _stat_reserved: [MiStatCount; 4],
+        _stat_counter_reserved: [MiStatCounter; 4],
+        malloc_bins: [MiStatCount; 74],
+        page_bins: [MiStatCount; 74],
+        chunk_bins: [MiStatCount; 6],
+    }
+
+    const _: () = assert!(std::mem::align_of::<MiStats>() >= 8);
+    const _: () = assert!(
+        std::mem::size_of::<MiStats>() == 2 * std::mem::size_of::<usize>() + 173 * 24 + 25 * 8
+    );
+    const _: () =
+        assert!(std::mem::offset_of!(MiStats, reserved) == 2 * std::mem::size_of::<usize>() + 24);
+    const _: () =
+        assert!(std::mem::offset_of!(MiStats, committed) == 2 * std::mem::size_of::<usize>() + 48);
+
+    impl MiStats {
+        fn new_header() -> Self {
+            Self {
+                size: std::mem::size_of::<Self>(),
+                version: MI_STAT_VERSION,
+                pages: ZERO_COUNT,
+                reserved: ZERO_COUNT,
+                committed: ZERO_COUNT,
+                reset: ZERO_COUNTER,
+                purged: ZERO_COUNTER,
+                page_committed: ZERO_COUNT,
+                pages_abandoned: ZERO_COUNT,
+                threads: ZERO_COUNT,
+                malloc_normal: ZERO_COUNT,
+                malloc_huge: ZERO_COUNT,
+                malloc_requested: ZERO_COUNT,
+                mmap_calls: ZERO_COUNTER,
+                commit_calls: ZERO_COUNTER,
+                reset_calls: ZERO_COUNTER,
+                purge_calls: ZERO_COUNTER,
+                arena_count: ZERO_COUNTER,
+                malloc_normal_count: ZERO_COUNTER,
+                malloc_huge_count: ZERO_COUNTER,
+                malloc_guarded_count: ZERO_COUNTER,
+                arena_rollback_count: ZERO_COUNTER,
+                arena_purges: ZERO_COUNTER,
+                pages_extended: ZERO_COUNTER,
+                pages_retire: ZERO_COUNTER,
+                page_searches: ZERO_COUNTER,
+                page_searches_count: ZERO_COUNTER,
+                segments: ZERO_COUNT,
+                segments_abandoned: ZERO_COUNT,
+                segments_cache: ZERO_COUNT,
+                _segments_reserved: ZERO_COUNT,
+                heaps: ZERO_COUNT,
+                theaps: ZERO_COUNT,
+                pages_reclaim_on_alloc: ZERO_COUNTER,
+                pages_reclaim_on_free: ZERO_COUNTER,
+                pages_reabandon_full: ZERO_COUNTER,
+                pages_unabandon_busy_wait: ZERO_COUNTER,
+                heaps_delete_wait: ZERO_COUNTER,
+                _stat_reserved: [ZERO_COUNT; 4],
+                _stat_counter_reserved: [ZERO_COUNTER; 4],
+                malloc_bins: [ZERO_COUNT; 74],
+                page_bins: [ZERO_COUNT; 74],
+                chunk_bins: [ZERO_COUNT; 6],
             }
-            // Guard on mimalloc 3.3.x (`MI_MALLOC_VERSION = 30302`, matching `apps/desktop/src/lib.rs`).
-            // SAFETY: `mi_version` is a pure read of the compile-time constant in linked mimalloc.
-            if unsafe { mi_version() } / 100 != 303 {
-                return None;
-            }
-            let mut stats = MiStats::new_header();
-            // SAFETY: `stats` carries exact `size = size_of::<MiStats>()` and `version = 5`;
-            // `mi_stats_copy` (`v3/src/stats.c:588`) validates both before copying into `stats`.
-            if !unsafe { mi_stats_get(&raw mut stats) } {
-                return None;
-            }
-            // Relaxed-atomic cross-thread commit/decommit skew can momentarily read negative; map to
-            // `None` rather than clamping to a misleading `0`.
-            u64::try_from(stats.reserved.current).ok().map(|reserved| AllocatorStats {
-                committed_bytes: None,
-                reserved_bytes: Some(reserved),
-            })
         }
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    fn sample_mimalloc_stats() -> Option<AllocatorStats> {
-        mimalloc_stats::sample()
-    }
-
-    /// Windows (`SegmentHeap`) and macOS (`libmalloc` / `xzone_malloc`) use `std::alloc::System`
-    /// rather than `mimalloc`, so arena stats are omitted (`plugins/perf/view.js` renders the
-    /// 2-segment `Heap live | Non-heap private` hairline automatically when
-    /// `allocatorCommittedBytes` is `None`).
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    fn sample_mimalloc_stats() -> Option<AllocatorStats> {
-        None
-    }
-
-    #[derive(Default)]
-    struct SharedInner {
-        history: ProcessHistory,
-        revision: u64,
-        active_leases: usize,
-        last_requested_at: Option<Instant>,
-        last_ingested_at: Option<Instant>,
-        rest_reclaim: RestReclaimState,
-        latest_allocator: Option<(Instant, AllocatorStats)>,
-    }
-
-    struct SharedProcess {
-        sampler: ProcessSampler,
-        inner: Mutex<SharedInner>,
-    }
-
-    fn shared() -> &'static SharedProcess {
-        static INSTANCE: OnceLock<SharedProcess> = OnceLock::new();
-        INSTANCE.get_or_init(|| SharedProcess {
-            sampler: ProcessSampler::default(),
-            inner: Mutex::new(SharedInner::default()),
+    /// Samples live `mimalloc` arena stats once per 1 Hz OS sample via `mi_stats_get`.
+    ///
+    /// Called strictly outside the shared process mutex so our lock never nests with mimalloc's
+    /// `subproc->heaps_lock`. On Unix release builds (`!MI_DEBUG && MI_SECURE<=2`), `madvise`
+    /// purges leave `committed.current` undecremented, so `committed_bytes` remains `None`.
+    #[allow(unsafe_code)]
+    pub(super) fn sample() -> Option<AllocatorStats> {
+        unsafe extern "C" {
+            fn mi_version() -> std::ffi::c_int;
+            fn mi_stats_get(stats: *mut MiStats) -> bool;
+        }
+        // SAFETY: `mi_version` reads the compile-time version constant in linked mimalloc 3.3.x.
+        if unsafe { mi_version() } / 100 != 303 {
+            return None;
+        }
+        let mut stats = MiStats::new_header();
+        // SAFETY: `stats` carries exact `size = size_of::<MiStats>()` and `version = 5`;
+        // `mi_stats_copy` (`v3/src/stats.c:588`) validates both before copying into `stats`.
+        if !unsafe { mi_stats_get(&raw mut stats) } {
+            return None;
+        }
+        u64::try_from(stats.reserved.current).ok().map(|reserved| AllocatorStats {
+            committed_bytes: None,
+            reserved_bytes: Some(reserved),
         })
     }
+}
 
-    /// Reference-counted sampling lease that resets `ProcessHistory` when the last visible,
-    /// live monitor drops it.
-    pub struct ProcessLease {
-        inner: SamplingLease,
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_arch = "wasm32")))]
+fn sample_mimalloc_stats() -> Option<AllocatorStats> {
+    mimalloc_stats::sample()
+}
+
+/// Windows (`SegmentHeap`) and macOS (`libmalloc` / `xzone_malloc`) use `std::alloc::System`,
+/// so mimalloc arena counters are omitted (`None`, never fabricated as zero).
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+const fn sample_mimalloc_stats() -> Option<AllocatorStats> {
+    None
+}
+
+/// Process-wide multiplexer combining [`PerfProcessFeed`] with rest-reclaim bracketing and
+/// timestamped optional allocator arena stats.
+pub(super) struct SharedFeed {
+    pub(super) feed: PerfProcessFeed,
+    had_lease: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    last_ingested_at: Option<Instant>,
+    latest_allocator: Option<(Instant, AllocatorStats)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    rest_reclaim: RestReclaimState,
+}
+
+impl Default for SharedFeed {
+    fn default() -> Self {
+        Self {
+            feed: PerfProcessFeed::new().with_origin(launch_origin()),
+            had_lease: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            last_ingested_at: None,
+            latest_allocator: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            rest_reclaim: RestReclaimState::Idle,
+        }
     }
+}
 
-    impl Drop for ProcessLease {
-        fn drop(&mut self) {
-            let mut st = shared().inner.lock().unwrap_or_else(|e| e.into_inner());
-            st.active_leases = st.active_leases.saturating_sub(1);
-            if st.active_leases == 0 {
-                st.history.clear();
-                st.history.release_export_history();
-                st.rest_reclaim = RestReclaimState::Idle;
-                st.last_requested_at = None;
-                st.last_ingested_at = None;
-                st.latest_allocator = None;
-                st.revision = st.revision.wrapping_add(1);
+impl SharedFeed {
+    /// Synchronizes export history recording and resets retained history when the final active
+    /// sampling lease drops across all open windows.
+    pub(super) fn sync_lease_state(&mut self) {
+        if self.feed.active_leases() > 0 {
+            if !self.had_lease {
+                self.had_lease = true;
+                self.feed.history_mut().set_export_recording(true);
             }
+        } else if self.had_lease {
+            self.had_lease = false;
+            self.feed.clear();
+            self.feed.history_mut().release_export_history();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.last_ingested_at = None;
+                let _ = step_rest_reclaim(&mut self.rest_reclaim, RestEvent::Reset);
+            }
+            self.latest_allocator = None;
         }
     }
 
-    fn at_ms(at: Instant) -> f64 {
-        at.saturating_duration_since(launch_origin()).as_secs_f64() * 1000.0
+    /// Returns allocator stats matching the newest retained OS memory sample, if any.
+    pub(super) fn latest_allocator_for_history(&self) -> Option<AllocatorStats> {
+        let (alloc_at, stats) = self.latest_allocator?;
+        let last_at = self.feed.history().samples().last().map(|s| s.at)?;
+        (last_at == alloc_at).then_some(stats)
     }
+}
 
-    pub fn subscribe() -> ProcessLease {
-        let sp = shared();
-        let inner = sp.sampler.subscribe();
-        let mut st = sp.inner.lock().unwrap_or_else(|e| e.into_inner());
-        st.active_leases = st.active_leases.saturating_add(1);
-        st.history.set_export_recording(true);
-        ProcessLease { inner }
-    }
+fn shared() -> &'static Mutex<SharedFeed> {
+    static INSTANCE: OnceLock<Mutex<SharedFeed>> = OnceLock::new();
+    INSTANCE.get_or_init(|| Mutex::new(SharedFeed::default()))
+}
 
-    /// Locks `sp.inner`, ingesting any unrecorded `MemorySample` while calling
-    /// `sample_mimalloc_stats()` outside the mutex so `sp.inner` is never held across mimalloc's
-    /// `subproc->heaps_lock`.
-    fn lock_and_ingest(sp: &SharedProcess) -> std::sync::MutexGuard<'_, SharedInner> {
-        let Some(sample) = sp.sampler.latest() else {
-            return sp.inner.lock().unwrap_or_else(|e| e.into_inner());
+/// Runs `f` with exclusive access to the process-wide [`SharedFeed`].
+pub(super) fn with_feed<R>(f: impl FnOnce(&mut SharedFeed) -> R) -> R {
+    let mut guard = shared().lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard)
+}
+
+/// Returns allocator stats matching the latest retained OS sample without starting collection.
+pub(super) fn latest_allocator() -> Option<AllocatorStats> {
+    with_feed(|st| st.latest_allocator_for_history())
+}
+
+/// Ingests any newly completed OS sample while reading conditional `mimalloc` arena counters
+/// strictly outside the shared mutex so `subproc->heaps_lock` never nests under our lock.
+pub(super) fn ingest_outside_lock() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let pending = {
+            let st = shared().lock().unwrap_or_else(|e| e.into_inner());
+            let Some(sample) = st.feed.sampler().latest() else {
+                return;
+            };
+            if st.last_ingested_at.is_some_and(|prev| sample.at <= prev) {
+                return;
+            }
+            sample
         };
-        let st = sp.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if st.last_ingested_at.is_some_and(|prev| sample.at <= prev) {
-            return st;
-        }
-        drop(st);
         let alloc = sample_mimalloc_stats();
-        let mut st = sp.inner.lock().unwrap_or_else(|e| e.into_inner());
-        ingest_locked(&mut st, sample, alloc);
-        st
-    }
-
-    pub fn poll_sample(lease: &ProcessLease, now: Instant) -> u64 {
-        let sp = shared();
-        let (should_request, rev) = {
-            let mut st = lock_and_ingest(sp);
-            let due = st
-                .last_requested_at
-                .is_none_or(|prev| now.saturating_duration_since(prev) >= REQUEST_CADENCE);
-            if due {
-                st.last_requested_at = Some(now);
-            }
-            (due, st.revision)
-        };
-        if should_request {
-            lease.inner.request();
+        let mut st = shared().lock().unwrap_or_else(|e| e.into_inner());
+        if st.last_ingested_at.is_some_and(|prev| pending.at <= prev) {
+            return;
         }
-        rev
+        st.last_ingested_at = Some(pending.at);
+        st.latest_allocator = alloc.map(|a| (pending.at, a));
+        let _ = st.feed.push_sample(pending);
+        if let RestEffect::Record { rest_at, before_rss, after_rss } = step_rest_reclaim(
+            &mut st.rest_reclaim,
+            RestEvent::Sample { at: pending.at, after_rss: pending.usage.resident },
+        ) {
+            st.feed.record_rest_reclaim(rest_at, before_rss, after_rss);
+        }
     }
+}
 
-    pub fn note_rest(lease: Option<&ProcessLease>, now: Instant) {
-        let Some(lease) = lease else { return };
-        let sp = shared();
-        let armed = {
-            let mut st = lock_and_ingest(sp);
-            let before = st.history.samples().last().copied().and_then(|s| {
+/// Brackets an asynchronous post-rest OS memory read when `has_lease` is `true`.
+/// Never spawns a worker or reads OS memory synchronously when zero windows hold a lease.
+pub(super) fn note_rest(has_lease: bool, now: Instant) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !has_lease {
+            return;
+        }
+        ingest_outside_lock();
+        let temp_lease = {
+            let mut st = shared().lock().unwrap_or_else(|e| e.into_inner());
+            let before = st.feed.history().samples().last().copied().and_then(|s| {
                 let fresh = now.saturating_duration_since(s.at) <= MAX_REST_BEFORE_AGE;
                 fresh.then_some(s.usage.resident).flatten()
             });
-            if let Some(before_rss) = before {
-                st.rest_reclaim = RestReclaimState::AwaitingAfter { before_rss, rest_at: now };
-                st.last_requested_at = Some(now);
-                true
-            } else {
-                false
-            }
+            let Some(before_rss) = before else {
+                return;
+            };
+            let _ = step_rest_reclaim(
+                &mut st.rest_reclaim,
+                RestEvent::Arm { before_rss, rest_at: now },
+            );
+            // Caller already owns an active lease (`subscribers >= 1`), so this brief borrow
+            // moves the refcount `n -> n + 1 -> n` without starting or stopping the worker.
+            st.feed.sampler().subscribe()
         };
-        if armed {
-            lease.inner.request();
-        }
+        temp_lease.request();
+        drop(temp_lease);
     }
-
-    fn ingest_locked(st: &mut SharedInner, sample: MemorySample, alloc: Option<AllocatorStats>) {
-        if st.last_ingested_at.is_some_and(|prev| sample.at <= prev) {
-            return;
-        }
-        st.last_ingested_at = Some(sample.at);
-        st.latest_allocator = alloc.map(|a| (sample.at, a));
-        st.history.push(sample);
-        if let RestReclaimState::AwaitingAfter { before_rss, rest_at } = st.rest_reclaim
-            && sample.at > rest_at
-        {
-            if let Some(after_rss) = sample.usage.resident {
-                st.history.record_rest_reclaim(rest_at, before_rss, after_rss);
-            }
-            st.rest_reclaim = RestReclaimState::Idle;
-        }
-        st.revision = st.revision.wrapping_add(1);
-    }
-
-    fn project_snapshot_locked(st: &SharedInner) -> PerfProcess {
-        let latest_alloc = st.latest_allocator;
-        let samples: Vec<PerfMemoryPoint> = st
-            .history
-            .samples()
-            .map(|s| {
-                let alloc = latest_alloc.and_then(|(at, a)| (at == s.at).then_some(a));
-                project_sample(s, alloc)
-            })
-            .collect();
-        let status = if samples.is_empty() { ProcessStatus::Waiting } else { ProcessStatus::Available };
-        let last_rest = st.history.last_rest_reclaim();
-        PerfProcess {
-            revision: st.revision,
-            status,
-            samples,
-            rss_bytes_per_second: st.history.rss_bytes_per_second(),
-            last_rest_rss_drop_bytes: last_rest.and_then(|r| i64::try_from(r.delta_bytes).ok()),
-            last_rest_reclaim_at_ms: last_rest.map(|r| at_ms(r.at)),
-        }
-    }
-
-    pub fn snapshot() -> PerfProcess {
-        let st = lock_and_ingest(shared());
-        project_snapshot_locked(&st)
-    }
-
-    /// Projects a fresh [`PerfProcess`] only when the shared history revision differs from
-    /// `prev_rev`, skipping history iteration and OLS slope math on window-only publishes.
-    pub fn snapshot_if_changed(prev_rev: u64) -> Option<PerfProcess> {
-        let st = lock_and_ingest(shared());
-        (st.revision != prev_rev).then(|| project_snapshot_locked(&st))
-    }
-
-    pub fn clone_history() -> Option<ProcessHistory> {
-        let sp = shared();
-        let st = lock_and_ingest(sp);
-        Some(st.history.clone())
-    }
-
-    pub fn with_history<R>(f: impl FnOnce(Option<&ProcessHistory>, &'static str) -> R) -> R {
-        let sp = shared();
-        let st = lock_and_ingest(sp);
-        let status = if st.history.export_sample_count() == 0
-            && st.history.samples().next().is_none()
-        {
-            ProcessStatus::Waiting.as_str()
-        } else {
-            ProcessStatus::Available.as_str()
-        };
-        f(Some(&st.history), status)
-    }
-
-    fn project_sample(s: &MemorySample, alloc: Option<AllocatorStats>) -> PerfMemoryPoint {
-        PerfMemoryPoint {
-            at_ms: at_ms(s.at),
-            resident_bytes: s.usage.resident,
-            resident_peak_bytes: s.usage.resident_peak,
-            private_commit_bytes: s.usage.private_commit,
-            anonymous_resident_bytes: s.usage.anonymous_resident,
-            footprint_bytes: s.usage.footprint,
-            footprint_peak_bytes: s.usage.footprint_peak,
-            heap_live_bytes: s.heap_live_bytes,
-            allocator_committed_bytes: alloc.and_then(|a| a.committed_bytes),
-            allocator_reserved_bytes: alloc.and_then(|a| a.reserved_bytes),
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod web {
-    use rune::time::Instant;
-
-    use crate::shell::perf::snapshot::PerfProcess;
-
-    /// Zero-sized lease placeholder on `wasm32` (no OS memory sampler worker).
-    pub struct ProcessLease;
-
-    pub fn subscribe() -> ProcessLease {
-        ProcessLease
-    }
-
-    pub fn poll_sample(_lease: &ProcessLease, _now: Instant) -> u64 {
-        0
-    }
-
-    pub fn note_rest(_lease: Option<&ProcessLease>, _now: Instant) {}
-
-    pub fn snapshot() -> PerfProcess {
-        PerfProcess::unsupported()
-    }
-
-    pub fn snapshot_if_changed(prev_rev: u64) -> Option<PerfProcess> {
-        (prev_rev != 0).then(PerfProcess::unsupported)
-    }
-
-    pub fn clone_history() -> Option<rune_perf_monitor::ProcessHistory> {
-        None
-    }
-
-    pub fn with_history<R>(
-        f: impl FnOnce(Option<&rune_perf_monitor::ProcessHistory>, &'static str) -> R,
-    ) -> R {
-        f(None, crate::shell::perf::snapshot::ProcessStatus::Unsupported.as_str())
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::{
-    ProcessLease, clone_history, note_rest, poll_sample, snapshot, snapshot_if_changed, subscribe,
-    with_history,
-};
-#[cfg(target_arch = "wasm32")]
-pub use web::{
-    ProcessLease, clone_history, note_rest, poll_sample, snapshot, snapshot_if_changed, subscribe,
-    with_history,
-};
-
-/// Projects an arbitrary `ProcessHistory` with an explicit origin (used by headless scenes).
-pub fn project_history(history: &ProcessHistory, origin: Instant, revision: u64) -> PerfProcess {
-    let samples: Vec<PerfMemoryPoint> = history
-        .samples()
-        .map(|s| PerfMemoryPoint {
-            at_ms: s.at.saturating_duration_since(origin).as_secs_f64() * 1000.0,
-            resident_bytes: s.usage.resident,
-            resident_peak_bytes: s.usage.resident_peak,
-            private_commit_bytes: s.usage.private_commit,
-            anonymous_resident_bytes: s.usage.anonymous_resident,
-            footprint_bytes: s.usage.footprint,
-            footprint_peak_bytes: s.usage.footprint_peak,
-            heap_live_bytes: s.heap_live_bytes,
-            allocator_committed_bytes: None,
-            allocator_reserved_bytes: None,
-        })
-        .collect();
-    let status = if samples.is_empty() { ProcessStatus::Waiting } else { ProcessStatus::Available };
-    let last_rest = history.last_rest_reclaim();
-    PerfProcess {
-        revision,
-        status,
-        samples,
-        rss_bytes_per_second: history.rss_bytes_per_second(),
-        last_rest_rss_drop_bytes: last_rest.and_then(|r| i64::try_from(r.delta_bytes).ok()),
-        last_rest_reclaim_at_ms: last_rest
-            .map(|r| r.at.saturating_duration_since(origin).as_secs_f64() * 1000.0),
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (has_lease, now);
     }
 }

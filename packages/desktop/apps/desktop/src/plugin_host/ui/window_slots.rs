@@ -4,11 +4,10 @@
 //! Both slots sit as top-level siblings of `window-body` / `window-main` in `view::shell` and
 //! `settings_window::shell` — completely outside the cached page and sidebar `region_with` scopes
 //! (avoiding `has_retained` propagation onto `session`, `timeline-fade`, or `sidebar`). During
-//! isolated `Dep::Perf` updates (steady telemetry publishes or `perf`-only async SVG decodes),
-//! [`invalidate_perf_window_slots`] routes the refresh through [`Tx::invalidate_region`] so Rune
-//! splices only the active edge strip (`CommitKind::Retained`) without running root `view::app()`,
-//! automatically falling back to a full rebuild if outer dimensions change or a plugin renders an
-//! unsupported subtree (`scroll`, `text_input`, `portal`, `above`, `modal`).
+//! isolated `Dep::Perf` updates (steady telemetry publishes), [`invalidate_perf_window_slots`]
+//! routes the refresh through [`Tx::invalidate_region`] for mounted plugin edge slots and the
+//! native `PerfPanel`'s [`RetainedRegion`], so Rune splices only the active edge strip
+//! (`CommitKind::Retained`) without running root `view::app()`.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -35,19 +34,14 @@ enum EdgeState {
     Unresolved,
     /// Last render returned no visible elements for this full `inputs` hash (including `dims`).
     Empty { inputs: u64 },
-    /// Last render returned at least one visible element (`perf`: bundled `perf` rendered).
-    Shown { perf: bool },
+    /// Last render returned at least one visible element.
+    Shown,
 }
 
 impl EdgeState {
     #[inline]
     fn is_shown(self) -> bool {
-        matches!(self, Self::Shown { .. })
-    }
-
-    #[inline]
-    fn perf(self) -> bool {
-        matches!(self, Self::Shown { perf: true })
+        matches!(self, Self::Shown)
     }
 
     #[inline]
@@ -59,7 +53,7 @@ impl EdgeState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EdgeEvent {
     NoLive,
-    Resolved { visible: bool, perf: bool, inputs: u64 },
+    Resolved { visible: bool, inputs: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,8 +65,8 @@ enum EdgeEffect {
 fn step_edge(state: &mut EdgeState, event: EdgeEvent) -> EdgeEffect {
     let next = match event {
         EdgeEvent::NoLive => EdgeState::Unresolved,
-        EdgeEvent::Resolved { visible: true, perf, .. } => EdgeState::Shown { perf },
-        EdgeEvent::Resolved { visible: false, inputs, .. } => EdgeState::Empty { inputs },
+        EdgeEvent::Resolved { visible: true, .. } => EdgeState::Shown,
+        EdgeEvent::Resolved { visible: false, inputs } => EdgeState::Empty { inputs },
     };
     if *state == next {
         return EdgeEffect::Unchanged;
@@ -89,58 +83,6 @@ fn apply_edge(cell: &Cell<EdgeState>, event: EdgeEvent) {
     }
 }
 
-/// Tracks which mounted edge builders still need to expand in the current full rebuild so
-/// `shell::perf::note_slot_display` flushes once both edges report, preventing a transient
-/// `SlotDisplay::Hidden` dip when switching `perf` between `window.right` and `window.bottom`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum PendingEdges {
-    #[default]
-    None,
-    Bottom,
-    Right,
-    Both,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PendingEvent {
-    BeginFrame { bottom_mounted: bool, right_mounted: bool },
-    Expanded(SlotName),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PendingEffect {
-    Defer,
-    FlushDisplay,
-}
-
-fn step_pending(state: &mut PendingEdges, event: PendingEvent) -> PendingEffect {
-    *state = match (*state, event) {
-        (_, PendingEvent::BeginFrame { bottom_mounted: true, right_mounted: true }) => {
-            PendingEdges::Both
-        }
-        (_, PendingEvent::BeginFrame { bottom_mounted: true, right_mounted: false }) => {
-            PendingEdges::Bottom
-        }
-        (_, PendingEvent::BeginFrame { bottom_mounted: false, right_mounted: true }) => {
-            PendingEdges::Right
-        }
-        (_, PendingEvent::BeginFrame { bottom_mounted: false, right_mounted: false }) => {
-            PendingEdges::None
-        }
-        (PendingEdges::Both, PendingEvent::Expanded(SlotName::WindowBottom)) => PendingEdges::Right,
-        (PendingEdges::Both, PendingEvent::Expanded(SlotName::WindowRight)) => PendingEdges::Bottom,
-        (PendingEdges::Bottom, PendingEvent::Expanded(SlotName::WindowBottom))
-        | (PendingEdges::Right, PendingEvent::Expanded(SlotName::WindowRight))
-        | (PendingEdges::None, PendingEvent::Expanded(_)) => PendingEdges::None,
-        (other, PendingEvent::Expanded(_)) => other,
-    };
-    if *state == PendingEdges::None {
-        PendingEffect::FlushDisplay
-    } else {
-        PendingEffect::Defer
-    }
-}
-
 /// Per-window [`RetainedRegion`] owners and explicit [`EdgeState`] machines for `window.bottom`
 /// and `window.right`, stored in [`opencode_kernel::StateSlots`] so `struct App` gains zero fields.
 #[derive(Default)]
@@ -149,8 +91,6 @@ pub(crate) struct WindowSlotRegions {
     right: RetainedRegion,
     bottom_state: Cell<EdgeState>,
     right_state: Cell<EdgeState>,
-    pending: Cell<PendingEdges>,
-    viewport: Cell<Option<[f32; 2]>>,
 }
 
 impl WindowSlotRegions {
@@ -169,32 +109,23 @@ pub(crate) static WINDOW_SLOT_REGIONS: Slot<WindowSlotRegions> = Slot::new();
 /// Output of resolving a global window edge slot (`window.bottom` or `window.right`).
 pub struct WindowSlotRender {
     pub elements: Vec<El>,
-    /// True strictly when the edge's resolved [`EdgeState`] is `Shown`, keeping speculative empty
-    /// host mounts from suppressing `wasm32` mobile safe-area bleed.
+    /// True strictly when a plugin edge resolved to `Shown` or the native `PerfPanel` occupies
+    /// this edge, keeping speculative empty host mounts from suppressing `wasm32` mobile bleed.
     pub visible: bool,
 }
 
 struct SlotScan {
     any_live: bool,
     any_visible: bool,
-    perf_visible: bool,
     needs_context: bool,
     vh: u64,
-}
-
-/// Bundled `perf` renders window-global telemetry using only `props.width` / `props.height`;
-/// skipping `(server, directory, sessionId)` keeps tab switches from rebuilding `plugin:perf`.
-#[inline]
-fn window_slot_needs_context(pl: &Plugin) -> bool {
-    !(pl.tier == Tier::Bundled && pl.manifest.id == "perf")
 }
 
 /// Bundled `debug` returns `null` before reading `props.sessionId` while hidden (`empty`), so
 /// once its deps are recorded it does not need session-context hashing until shown again.
 #[inline]
 fn window_slot_hashes_context(pl: &Plugin, is_empty: bool, has_deps: bool) -> bool {
-    window_slot_needs_context(pl)
-        && !(pl.tier == Tier::Bundled && pl.manifest.id == "debug" && is_empty && has_deps)
+    !(pl.tier == Tier::Bundled && pl.manifest.id == "debug" && is_empty && has_deps)
 }
 
 fn window_slot_context<'a>(
@@ -229,8 +160,7 @@ fn scan_window_slot(app: &App, at: SlotName) -> SlotScan {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let name = at.as_str();
     let mut vh = std::hash::DefaultHasher::new();
-    let (mut any_live, mut any_visible, mut perf_visible, mut needs_context) =
-        (false, false, false, false);
+    let (mut any_live, mut any_visible, mut needs_context) = (false, false, false);
     for (_, pl) in plugins.listed() {
         let c = pl.half.contribs.borrow();
         let mut matched = false;
@@ -263,9 +193,6 @@ fn scan_window_slot(app: &App, at: SlotName) -> SlotScan {
                 }
                 if !is_empty && !failed.contains(&surf) {
                     any_visible = true;
-                    if pl.tier == Tier::Bundled && pl.manifest.id == "perf" {
-                        perf_visible = true;
-                    }
                 }
             }
         }
@@ -287,7 +214,7 @@ fn scan_window_slot(app: &App, at: SlotName) -> SlotScan {
         )
             .hash(&mut vh);
     }
-    SlotScan { any_live, any_visible, perf_visible, needs_context, vh: vh.finish() }
+    SlotScan { any_live, any_visible, needs_context, vh: vh.finish() }
 }
 
 fn norm_dims(dims: Option<[f32; 2]>) -> Option<(Option<u64>, Option<u64>)> {
@@ -319,7 +246,7 @@ fn render_window_slot_inner(
     session_id: Option<&str>,
     dims: Option<[f32; 2]>,
     scan: &SlotScan,
-) -> (El, u64, bool, bool) {
+) -> (El, u64, bool) {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let name = at.as_str();
     let region_key = region_key_for(at);
@@ -327,20 +254,18 @@ fn render_window_slot_inner(
     let ctx = scan.needs_context.then(|| window_slot_context(app, session_id));
     let ctx_refs = ctx.as_ref().map(|(s, d, id)| (*s, d.as_deref(), *id));
     let inputs_hash = slot_inputs_hash(p, ctx_refs, dims_key, scan.vh);
-    let (mut any_visible, mut perf_visible) = (scan.any_visible, scan.perf_visible);
+    let mut any_visible = scan.any_visible;
     let built = rune::region_with(region_key, inputs_hash, || {
         let found = find_slots(app, name);
         let is_bottom = at == SlotName::WindowBottom;
         let base_ph = hash_of(&(is_bottom, dims_key));
         let ctx_ph =
             ctx_refs.map(|(srv, dir_ref, sid)| hash_of(&(srv, dir_ref, sid, is_bottom, dims_key)));
-        let mut perf_hit = false;
         let mut all = found
             .into_iter()
             .filter_map(|(i, order, id, f)| {
                 let key = format!("slot:{name}:{id}");
                 let plugin = &plugins.list[i];
-                let slot_ctx = window_slot_needs_context(plugin);
                 let hash_ctx = window_slot_hashes_context(
                     plugin,
                     plugin.half.empty.borrow().contains(&key),
@@ -355,13 +280,7 @@ fn render_window_slot_inner(
                     base_ph
                 };
                 let built = render_opt_lazy(app, p, i, &key, &f?, ph, || {
-                    let mut props = if !slot_ctx {
-                        map([
-                            ("server", Data::Nil),
-                            ("directory", Data::Nil),
-                            ("sessionId", Data::Nil),
-                        ])
-                    } else if let Some((srv, dir_ref, sid)) = ctx_refs {
+                    let mut props = if let Some((srv, dir_ref, sid)) = ctx_refs {
                         map([
                             ("server", opt_str(srv)),
                             ("directory", opt_str(dir_ref)),
@@ -390,9 +309,6 @@ fn render_window_slot_inner(
                     }
                     props
                 })?;
-                if plugin.tier == Tier::Bundled && plugin.manifest.id == "perf" {
-                    perf_hit = true;
-                }
                 Some((order, built))
             })
             .collect::<Vec<_>>();
@@ -400,67 +316,10 @@ fn render_window_slot_inner(
             all.sort_by_key(|(order, _)| *order);
         }
         any_visible = !all.is_empty();
-        perf_visible = perf_hit;
         let box_el = if is_bottom { col().w_full() } else { row().h_full() };
         box_el.key(region_key).children(all.into_iter().map(|(_, el)| el))
     });
-    (built, inputs_hash, any_visible, perf_visible)
-}
-
-fn sync_perf_slot_display(app: &App) {
-    let Some(regions) = app.kernel.slots.try_untracked(&WINDOW_SLOT_REGIONS) else {
-        return;
-    };
-    let display = match (regions.bottom_state.get().perf(), regions.right_state.get().perf()) {
-        (true, _) => crate::shell::perf::SlotDisplay::Bottom,
-        (false, true) => crate::shell::perf::SlotDisplay::Right,
-        (false, false) => crate::shell::perf::SlotDisplay::Hidden,
-    };
-    crate::shell::perf::note_slot_display(app, display, regions.viewport.get());
-}
-
-fn note_edge_expanded(app: &App, at: SlotName) {
-    let Some(regions) = app.kernel.slots.try_untracked(&WINDOW_SLOT_REGIONS) else {
-        return;
-    };
-    let mut pending = regions.pending.get();
-    let effect = step_pending(&mut pending, PendingEvent::Expanded(at));
-    regions.pending.set(pending);
-    if effect == PendingEffect::FlushDisplay {
-        sync_perf_slot_display(app);
-    }
-}
-
-/// Records the latest window viewport and arms deferred display publishing for the edges mounted
-/// on this full rebuild, flushing `SlotDisplay::Hidden` immediately when neither edge is mounted.
-pub(crate) fn finish_window_slots(
-    app: &App,
-    viewport: Option<[f32; 2]>,
-    bottom_mounted: bool,
-    right_mounted: bool,
-) {
-    let Some(regions) = app.kernel.slots.try_untracked(&WINDOW_SLOT_REGIONS) else {
-        crate::shell::perf::note_slot_display(
-            app,
-            crate::shell::perf::SlotDisplay::Hidden,
-            viewport,
-        );
-        return;
-    };
-    regions.viewport.set(viewport);
-    if !bottom_mounted && regions.bottom_state.get().is_shown() {
-        apply_edge(&regions.bottom_state, EdgeEvent::NoLive);
-    }
-    if !right_mounted && regions.right_state.get().is_shown() {
-        apply_edge(&regions.right_state, EdgeEvent::NoLive);
-    }
-    let mut pending = regions.pending.get();
-    let effect =
-        step_pending(&mut pending, PendingEvent::BeginFrame { bottom_mounted, right_mounted });
-    regions.pending.set(pending);
-    if effect == PendingEffect::FlushDisplay {
-        sync_perf_slot_display(app);
-    }
+    (built, inputs_hash, any_visible)
 }
 
 /// Mounts a window-level edge slot (`window.bottom` or `window.right`) onto `host` as a
@@ -485,7 +344,7 @@ pub fn window_slot(
         return WindowSlotRender { elements: Vec::new(), visible: false };
     }
     let Some((region, state)) = edge else {
-        let (built, _, any_visible, _) =
+        let (built, _, any_visible) =
             render_window_slot_inner(app, p, at, session_id, dims, &scan);
         return WindowSlotRender {
             elements: if any_visible { vec![host.child(built)] } else { Vec::new() },
@@ -511,37 +370,44 @@ pub fn window_slot(
             {
                 apply_edge(state, EdgeEvent::NoLive);
             }
-            note_edge_expanded(s, at);
             let box_el = if at == SlotName::WindowBottom { col().w_full() } else { row().h_full() };
             return box_el.key(region_key);
         }
-        let (built, inputs, any_visible, perf_visible) =
-            render_window_slot_inner(s, p, at, sid, dims, &scan);
+        let (built, inputs, any_visible) = render_window_slot_inner(s, p, at, sid, dims, &scan);
         if let Some((_, state)) =
             s.kernel.slots.try_untracked(&WINDOW_SLOT_REGIONS).and_then(|r| r.edge(at))
         {
-            apply_edge(state, EdgeEvent::Resolved { visible: any_visible, perf: perf_visible, inputs });
+            apply_edge(state, EdgeEvent::Resolved { visible: any_visible, inputs });
         }
-        note_edge_expanded(s, at);
         built
     });
     WindowSlotRender { elements: vec![mounted], visible }
 }
 
-/// Routes an isolated `Dep::Perf` refresh (telemetry publish or `perf`-only SVG decode) to the
-/// mounted `window.bottom` / `window.right` [`RetainedRegion`] handle(s), returning `true` when
-/// every live `Dep::Perf` reader sits inside a currently mounted edge slot so the caller can skip
-/// a full root `view::app()` rebuild (`CommitKind::Retained`).
+/// Routes an isolated telemetry publish to the mounted `window.bottom` / `window.right` plugin
+/// [`RetainedRegion`] handle(s) and/or the native `PerfPanel`'s [`RetainedRegion`], returning
+/// `true` when every live `Dep::Perf` reader (and the active native panel) sits inside a currently
+/// mounted edge region so the caller can skip root `view::app()` (`CommitKind::Retained`).
 ///
 /// Returns `false` (triggering a normal full rebuild) whenever an auxiliary window is open, any
-/// surface outside `window.bottom` / `window.right` reads `Dep::Perf`, no slot has recorded
-/// `Dep::Perf` yet, or a targeted edge region is not currently mounted.
+/// plugin surface outside `window.bottom` / `window.right` reads `Dep::Perf`, the native panel
+/// pushed a root-overlay toast or is not yet mounted on its active edge, or nothing matched.
 pub fn invalidate_perf_window_slots(app: &App, tx: &mut Tx) -> bool {
     if crate::plugin_host::aux_windows::has_open(app) {
         return false;
     }
-    let Some(regions) = app.kernel.slots.try_untracked(&WINDOW_SLOT_REGIONS) else {
-        return false;
+    let native_edge = crate::shell::perf::active_edge(app);
+    let native_region = match native_edge {
+        Some(edge) => match crate::shell::perf::try_mounted_region(app, edge) {
+            Some(region) => Some(region),
+            None => return false,
+        },
+        None => {
+            if crate::shell::perf::take_needs_root_rebuild(app) {
+                return false;
+            }
+            None
+        }
     };
     let plugins = rune::Tracked::untracked(&app.plugins);
     let (mut need_bottom, mut need_right) = (false, false);
@@ -560,18 +426,30 @@ pub fn invalidate_perf_window_slots(app: &App, tx: &mut Tx) -> bool {
             }
         }
     }
-    if !need_bottom && !need_right {
+    if !need_bottom && !need_right && native_region.is_none() {
         return false;
     }
-    if (need_bottom && !regions.bottom.is_mounted()) || (need_right && !regions.right.is_mounted())
-    {
-        return false;
+    let regions = if need_bottom || need_right {
+        let Some(r) = app.kernel.slots.try_untracked(&WINDOW_SLOT_REGIONS) else {
+            return false;
+        };
+        if (need_bottom && !r.bottom.is_mounted()) || (need_right && !r.right.is_mounted()) {
+            return false;
+        }
+        Some(r)
+    } else {
+        None
+    };
+    if let Some(r) = regions {
+        if need_bottom {
+            tx.invalidate_region(r.bottom.token());
+        }
+        if need_right {
+            tx.invalidate_region(r.right.token());
+        }
     }
-    if need_bottom {
-        tx.invalidate_region(regions.bottom.token());
-    }
-    if need_right {
-        tx.invalidate_region(regions.right.token());
+    if let Some(region) = native_region {
+        tx.invalidate_region(region.token());
     }
     true
 }

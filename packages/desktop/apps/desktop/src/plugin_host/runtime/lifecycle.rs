@@ -24,10 +24,6 @@ pub fn drive(app: &mut App, i: usize, event: LifeEvent) {
             LifeEffect::Report(e) => console::push(&app.plugins.list[i].manifest.id, LogLevel::Error, &e),
         }
     }
-    let plugin = &app.plugins.list[i];
-    if plugin.tier == crate::plugin_host::Tier::Bundled && plugin.manifest.id == "perf" && !matches!(plugin.life, Life::Running(_)) {
-        crate::shell::perf::on_close(app);
-    }
     crate::plugin_host::contrib::bump();
     bump();
 }
@@ -484,11 +480,11 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
     }
     // Images, videos, and audio clips that landed or settled: dependent surfaces read them again.
     let changed_before_images = changed;
-    let (img_changed, only_perf_img, media_changed, post_img_changed, audio_levels, video_changes, embed_messages) =
+    let (img_changed, media_changed, post_img_changed, audio_levels, video_changes, embed_messages) =
         crate::shell::perf::spans::record_opt(
             perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.media"),
             || {
-                let (img_c, only_perf) = app.plugins.shared.images.borrow_mut().poll_checking_only("perf");
+                let img_c = app.plugins.shared.images.borrow_mut().poll();
                 let media_c = app.plugins.shared.videos.borrow_mut().poll()
                     | app.plugins.shared.audio.borrow_mut().poll();
                 let audio_lv = app.plugins.shared.audio.borrow_mut().take_level_updates();
@@ -524,11 +520,9 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
                         post_c = true;
                     }
                 }
-                (img_c, only_perf, media_c, post_c, audio_lv, video_c, embed_m)
+                (img_c, media_c, post_c, audio_lv, video_c, embed_m)
             },
         );
-    let perf_img_candidate = img_changed && only_perf_img && !changed_before_images;
-    let mut non_perf_changed = changed_before_images | media_changed | post_img_changed;
     changed |= img_changed | media_changed | post_img_changed;
     const MAX_DRAIN_PER_POLL: usize = 64;
     let bounded = !crate::headless() || crate::harness_writes();
@@ -629,9 +623,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
             perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_VM, label,
             || cx::enter(app, || script.poll(now, tx)),
         );
-        let plugin_changed = half.epoch.get() != before || (!half.owns_redraw && ran);
-        changed |= plugin_changed;
-        non_perf_changed |= plugin_changed;
+        changed |= half.epoch.get() != before || (!half.owns_redraw && ran);
     }
     if services::store::generation() != loop_entry_store_gen {
         tx.wake_after(std::time::Duration::ZERO);
@@ -651,15 +643,9 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
     let store_changed = app.plugins.last_store_gen.replace(exit_store_gen) != exit_store_gen;
     let tail_changed = slept || sync_changed || entry_epoch != epoch() || store_changed;
     changed |= tail_changed;
-    let only_perf_self_img = perf_img_candidate && !non_perf_changed && !tail_changed && !asked;
-    if only_perf_self_img {
-        crate::shell::perf::note_self_image_decode(app);
-    }
     // What a plugin shows lives in its VM, which `Tracked` can't see: a poll that changed what
     // plugins draw marks the host written, so the regions that show plugin surfaces build again.
-    // Skip the global touch when only `perf` SVG images settled: `note_self_image_decode` bumps
-    // `perf`'s scoped revision (`Dep::Perf`) so unrelated shell regions stay cached.
-    if changed && !only_perf_self_img {
+    if changed {
         rune::Tracked::touch(&app.plugins);
     }
     app.plugins.clock.set(now);
@@ -671,7 +657,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
             || crate::plugin_host::contrib::sync(app),
         );
     }
-    (changed || asked) && !(only_perf_self_img && crate::plugin_host::invalidate_perf_window_slots(app, tx))
+    changed || asked
 }
 
 /// Fires `signal` of plugin `i`'s running VM with `args` (a list is spread).

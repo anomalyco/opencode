@@ -20,7 +20,6 @@ import { extractBalanced, gitLsFiles, splitTopLevel, stripRust } from "./rust-sc
 const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 
 const SKIP = [
-  "plugins/perf/",
   "apps/desktop/src/shell/perf/",
   "apps/desktop/src/plugin_host/native/perf.rs",
   "apps/browser-engine/",

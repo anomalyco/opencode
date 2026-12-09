@@ -398,4 +398,15 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
         order::LOGS_EXPORT,
         |s, _| s.export_logs(),
     ));
+    b.add_command(
+        CommandEntry::<App>::new(
+            "perf.toggle",
+            "Toggle Performance",
+            order::PERF_TOGGLE,
+            crate::shell::perf::toggle,
+        )
+        .describe("Show or hide the live Performance monitor")
+        .section("general")
+        .keybind("mod+shift+f3"),
+    );
 }

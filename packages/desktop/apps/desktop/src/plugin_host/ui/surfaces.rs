@@ -305,7 +305,7 @@ pub use super::slots::{
     sidebar_header_slots, sidebar_items, sidebar_section_slots, slot_with, titlebar_items,
     window_overlay_slots,
 };
-pub(crate) use super::window_slots::{WINDOW_SLOT_REGIONS, finish_window_slots};
+pub(crate) use super::window_slots::WINDOW_SLOT_REGIONS;
 pub use super::window_slots::{WindowSlotRender, invalidate_perf_window_slots, window_slot};
 
 // ---- Popovers and dialogs ----------------------------------------------------------------------

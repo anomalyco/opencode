@@ -390,7 +390,7 @@ fn shown_in_window(app: &App, i: usize, id: &str, record: &Record) -> bool {
         return true;
     }
     let slots = record.window.get("slots").map(Vec::as_slice).unwrap_or(&[]);
-    let own_slot = id != "perf" && id != "debug";
+    let own_slot = id != "debug";
     if own_slot
         && slots.iter().any(|e| {
             matches!(
@@ -517,7 +517,6 @@ fn busy(app: &App, i: usize, id: &str) -> bool {
         || half.has_in_flight_async()
         || app_half_busy
         || plugins.shared.audio.borrow().is_busy_for(id)
-        || (id == "perf" && crate::shell::perf::is_slot_open(app))
         || (id == "debug" && crate::plugin_host::services::diag::memory_log_active())
         || has_native_browser_tabs(app, id)
         || plugins.dialog.as_ref().is_some_and(|d| &*d.plugin == id)

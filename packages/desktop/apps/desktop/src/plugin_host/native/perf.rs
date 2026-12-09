@@ -1,25 +1,26 @@
-//! `ui.perfChart`: native GPU vector charts over the current window's live ring or published snapshot.
+//! `ui.perfChart`: public plugin chart contract backed directly by `rune_perf_monitor::ui`.
 //!
-//! Live charts mount via `El::shape_with_rev` with `paint_contained_self()` and skip
-//! `cx::read(Dep::Perf)` so neither frame-synced bar charts (`histogram`, `alloc`, `tapeH`, `tapeV`)
-//! nor published-snapshot charts (`stageRing`, `memorySpark`, `memorySparkMini`) trigger 1 Hz view
-//! invalidations or JS node remounts. Only `Seeded` scenes (and pre-install fallbacks) subscribe to
-//! `Dep::Perf` and use static `.shape_with`.
+//! Keeps one shared GPU vector chart renderer for both the native `PerfPanel` and third-party
+//! plugins calling `ui.perfChart(props)`. Live bar charts (`histogram`, `alloc`, `tapeH`, `tapeV`)
+//! paint into recycled `Shape` buffers via `El::shape_with_rev` and `build_live_shape`; static
+//! snapshots, `stageRing`, and memory sparklines call `build_shape`.
 
 #![forbid(unsafe_code)]
 
-use opencode_plugin_spec::PerfChartKind;
+use std::rc::Rc;
+
+use opencode_plugin_spec::PerfChartKind as SpecChartKind;
 use rune::{El, el};
+use rune_perf_monitor::ui::{ChartOpts, PerfChartKind, StageMode, build_shape};
 use rune_psychoscript::NodeArgs;
 
 use crate::plugin_host::cx::{self, Dep};
-use crate::shell::perf::LiveChartSource;
-use crate::shell::perf::charts::{ChartOpts, StageMode, build_shape};
 
 pub fn view(a: &mut NodeArgs) -> Result<El, String> {
     let raw_kind = a.string("kind").ok_or_else(|| "requires a string `kind` prop".to_owned())?;
-    let kind = PerfChartKind::parse(raw_kind)
+    let spec_kind = SpecChartKind::parse(raw_kind)
         .ok_or_else(|| format!("unknown `kind` \"{raw_kind}\""))?;
+    let kind = map_kind(spec_kind);
     let stage_mode = match a.string("stageMode") {
         None | Some("avg") => StageMode::Avg,
         Some("spike") => StageMode::Spike,
@@ -29,41 +30,30 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         stage_mode,
         ceil_ms: a.number("ceilMs").map(|v| v as f32).filter(|v| v.is_finite() && *v > 0.0),
         stroke_width: a.number("strokeWidth").map(|v| v as f32).filter(|v| v.is_finite() && *v > 0.0),
-        culprit_key: a.string("culpritKey").filter(|s| !s.is_empty()).map(str::to_owned),
+        culprit_key: a.string("culpritKey").and_then(static_stage_key),
     };
-    let dark = a.dark();
-    let label = kind_label(kind);
+    let theme = crate::shell::perf::perf_theme(crate::palette::pal(a.dark()));
 
-    // Live charts repaint strictly via passive `shape_with_rev` cells (`drawn_gen`, `stage_gen`,
-    // `mem_gen`), so check `live_chart_source` BEFORE `cx::read(Dep::Perf)` to avoid subscribing
-    // live chart subtrees to 1 Hz snapshot invalidations. Keeping `memorySpark*` passive is
-    // intentional so quiet sub-MB noise (identical rounded labels) preserves idle-paint skips and
-    // `App::on_rest`; any label change or real draw repaints it immediately. (`work_budget` is
-    // immutable; `Live -> Seeded` flips the monotonic `seeded` rev key in JS.)
-    if let Some(src) = cx::with_app(|app| crate::shell::perf::live_chart_source(app, kind)).flatten() {
-        let base = el().role("img").label(label).w_full().h_full().paint_contained_self();
-        return Ok(match src {
-            LiveChartSource::Bar { drawn_gen, handle, budget_ms } => {
-                base.shape_with_rev(drawn_gen, move |sz, scale, shape| {
-                    handle.build_live_chart(kind, budget_ms, dark, sz, scale, &opts, shape)
-                })
-            }
-            LiveChartSource::Snap { rev, snap } => {
-                base.shape_with_rev(rev, move |sz, scale, shape| {
-                    let Ok(guard) = snap.try_borrow() else {
-                        return shape;
-                    };
-                    let Some(s) = guard.as_ref() else {
-                        return shape;
-                    };
-                    build_shape(kind, s, dark, sz, scale, &opts)
-                })
-            }
-        });
+    let label = kind.accessible_label();
+
+    // Live bar charts repaint via passive `shape_with_rev`, skipping `Dep::Perf` subscription
+    // so 1 Hz snapshot ticks never force JS node remounts.
+    if let Some(live) = cx::with_app(|app| crate::shell::perf::live_chart_source(app, kind)).flatten() {
+        let rev = Rc::clone(&live.drawn_gen);
+        return Ok(el()
+            .role("img")
+            .label(label)
+            .w_full()
+            .h_full()
+            .paint_contained_self()
+            .shape_with_rev(rev, move |sz, scale, shape| {
+                live.build_shape(kind, &theme, sz, scale, &opts, shape)
+            }));
     }
 
     cx::read(Dep::Perf);
-    let Some(snap) = cx::with_app(crate::shell::perf::snapshot_for_window) else {
+    let Some(panel_snap) = cx::with_app(|app| crate::shell::perf::snapshot_for_window(app).panel())
+    else {
         return Ok(el().role("img").label(label).w_full().h_full());
     };
 
@@ -72,15 +62,33 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         .label(label)
         .w_full()
         .h_full()
-        .shape_with(move |sz, scale| build_shape(kind, &snap, dark, sz, scale, &opts)))
+        .shape_with(move |sz, scale| build_shape(kind, &panel_snap, &theme, sz, scale, &opts)))
 }
 
-fn kind_label(kind: PerfChartKind) -> &'static str {
+fn map_kind(kind: SpecChartKind) -> PerfChartKind {
     match kind {
-        PerfChartKind::Histogram => "Frame time histogram",
-        PerfChartKind::Alloc => "UI allocations lane",
-        PerfChartKind::TapeH | PerfChartKind::TapeV => "Frame time tape",
-        PerfChartKind::StageRing => "Stage attribution ring",
-        PerfChartKind::MemorySpark | PerfChartKind::MemorySparkMini => "Process memory sparkline",
+        SpecChartKind::Histogram => PerfChartKind::Histogram,
+        SpecChartKind::Alloc => PerfChartKind::Alloc,
+        SpecChartKind::TapeH => PerfChartKind::TapeH,
+        SpecChartKind::TapeV => PerfChartKind::TapeV,
+        SpecChartKind::StageRing => PerfChartKind::StageRing,
+        SpecChartKind::MemorySpark => PerfChartKind::MemorySpark,
+        SpecChartKind::MemorySparkMini => PerfChartKind::MemorySparkMini,
+    }
+}
+
+/// Maps dynamic plugin `culpritKey` strings to known static donut slice keys without interning.
+fn static_stage_key(raw: &str) -> Option<&'static str> {
+    match raw {
+        "host" => Some("host"),
+        "text" => Some("text"),
+        "layout" => Some("layout"),
+        "paint" => Some("paint"),
+        "view" => Some("view"),
+        "encodeSubmit" => Some("encodeSubmit"),
+        "pacing" => Some("pacing"),
+        "other" => Some("other"),
+        "unattributed" => Some("unattributed"),
+        _ => None,
     }
 }

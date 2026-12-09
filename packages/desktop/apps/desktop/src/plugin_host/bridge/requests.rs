@@ -196,7 +196,7 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
         }
         Request::PerfControl(control) => {
             if app.plugins.is_builtin_plugin(plugin) {
-                crate::shell::perf::apply_control(app, control);
+                crate::shell::perf::apply_control(app, control, tx);
             }
         }
         Request::ClosePanel { panel, instance } => {

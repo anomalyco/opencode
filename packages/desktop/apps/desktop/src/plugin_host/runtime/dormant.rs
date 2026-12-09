@@ -505,10 +505,6 @@ fn wants(app: &App, id: &str, to: Wait) -> bool {
     if id == "debug" && !super::first_screen::debug_bar_shown() {
         return false;
     }
-    // The perf plugin always starts closed on launch and wakes only when `perf.toggle` runs.
-    if id == "perf" {
-        return false;
-    }
     app.plugins.dormant.asleep.get(id).is_some_and(|a| a.wait < to)
 }
 
@@ -559,7 +555,7 @@ fn for_session(app: &App, session: &str) -> Vec<String> {
         .iter()
         .filter(|(id, a)| {
             let non_new_tab_slot = a.record.window.get("slots").is_some_and(|es| es.iter().any(|e| !is_new_tab_slot(e)));
-            let slot = non_new_tab_slot && id.as_str() != "perf" && (id.as_str() != "debug" || super::first_screen::debug_bar_shown());
+            let slot = non_new_tab_slot && (id.as_str() != "debug" || super::first_screen::debug_bar_shown());
             let launcher = on_new_tab && launcher_needs(&a.record);
             slot || has(a, "composer_pills") || with_tabs.contains(&id.as_str()) || needs_file_viewer(&a.record, &file_instances) || launcher
         })
