@@ -199,6 +199,67 @@ fn footer_indices(s: &App, rows: &[Row], items: &[Item<'_>], by_key: &HashMap<&s
     (indices, limit, step, top.len() > limit)
 }
 
+/// One visible row in `Organize::Customize` in rendered top-to-bottom order (for sidebar multi-select).
+pub(super) struct VisibleEntry {
+    pub key: String,
+    pub server: opencode_kit::servers::ServerKey,
+    pub session_id: Option<String>,
+    pub tab_uid: Option<String>,
+    pub active: bool,
+}
+
+/// Visible entries for `Organize::Customize` in exact top-to-bottom rendered order.
+pub(super) fn visible_entries(s: &App) -> Vec<VisibleEntry> {
+    let servers = crate::servers::registry::visible(s);
+    let (rows, items, groups) = build_view(s, servers.len());
+    let listed: Vec<usize> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().copied()).collect();
+    let by_key: HashMap<&str, usize> = listed.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
+    let plans = plans(&rows, &items, &groups);
+    let current = if s.settings_open() { None } else { s.current_tab() };
+    let mut out = Vec::new();
+    let push_row = |out: &mut Vec<VisibleEntry>, i: usize| {
+        if let Some(info) = items[i].session {
+            out.push(VisibleEntry {
+                key: format!("row:{}", rows[i].key),
+                server: items[i].server.clone(),
+                session_id: Some(info.id.to_string()),
+                tab_uid: None,
+                active: rows[i].active,
+            });
+        }
+    };
+    for plan in &plans {
+        for &tab_idx in &plan.tabs {
+            if let Some(tab) = s.tabs.get(tab_idx) {
+                let uid = tab.uid();
+                out.push(VisibleEntry {
+                    key: format!("tab:{uid}"),
+                    server: tab.server.clone(),
+                    session_id: (!tab.is_draft()).then(|| tab.id.clone()),
+                    active: current.as_deref() == Some(uid.as_str()),
+                    tab_uid: Some(uid),
+                });
+            }
+        }
+        if !plan.tabs.is_empty() {
+            for i in tab_child_indices(&rows, &items, &by_key, plan) {
+                push_row(&mut out, i);
+            }
+        }
+        match plan.footer {
+            Some(Footer::Group(g)) => {
+                let (indices, ..) = footer_indices(s, &rows, &items, &by_key, g);
+                for i in indices {
+                    push_row(&mut out, i);
+                }
+            }
+            Some(Footer::Row(i)) => push_row(&mut out, i),
+            None => {}
+        }
+    }
+    out
+}
+
 /// Visible session and draft UIDs for `Organize::Customize` in exact top-to-bottom rendered order
 /// (shared with `customized()` and `App::nav_order()`).
 pub(crate) fn visible_uids(s: &App) -> Vec<String> {
@@ -453,6 +514,6 @@ impl Ctx<'_, '_> {
         // Rows outside a project group carry their project's avatar; subagents follow their parent.
         let project = it.project.filter(|_| group.is_none_or(|g| g.kind != Kind::Project) && row.parent.is_none());
         let depth = if flat { 0 } else { anchor(self.rows, self.by_key, i).1 };
-        Some(session_row(self.s, self.p, format!("cz-row-{}", row.key), SessionRow { server: &it.server, session: info, active: row.active, open_tab: false, label, depth, project }))
+        Some(session_row(self.s, self.p, format!("cz-row-{}", row.key), SessionRow { server: &it.server, session: info, active: row.active, open_tab: false, label, depth, project, selection_key: Some(format!("row:{}", row.key)) }))
     }
 }

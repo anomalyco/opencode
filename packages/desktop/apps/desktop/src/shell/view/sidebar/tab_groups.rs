@@ -324,9 +324,12 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
             _ => None,
         }
     };
+    let sel_key = format!("tab:{uid}");
+    let multi_selected = super::selection::is_selected(s, &sel_key);
+    let highlighted = active || multi_selected;
     let editing = crate::session_menu_view::field(s, p, &target, UI_MED);
     let is_editing = editing.is_some();
-    let ink = if active || (!muted && mark.is_some()) { p.text } else { p.muted };
+    let ink = if highlighted || (!muted && mark.is_some()) { p.text } else { p.muted };
     let make_title = || text(face.title.clone()).font(UI).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
     let title_el = match editing {
         Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).child(field),
@@ -403,6 +406,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
     let combine = drag_st.combine_tab(&tkey);
     let dragging = drag_st.dragging_tab(&tkey);
 
+    let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
     let mut slot = row()
         .key(anchor_key)
         .role("tab")
@@ -415,8 +419,8 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
         .center_y()
         .radius(6.0)
         .focus_inset(p)
-        .fill(if active || dragging.is_some() { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
-        .hover(if active || dragging.is_some() || marked { Color::TRANSPARENT } else { p.hover })
+        .fill(if highlighted || dragging.is_some() { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
+        .hover(if highlighted || dragging.is_some() || marked { Color::TRANSPARENT } else { p.hover })
         .hover_group()
         .hover_motion(INSTANT, INSTANT)
         .matched(format!("{}-{uid}", crate::view::tab_strip::MATCHED))
@@ -424,7 +428,12 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
             tx.live_only();
             s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow_mut().insert(layout_key.clone(), r);
         })
-        .on_press(move |s: &mut App, tx: &mut Tx| tg::tab_press(s, &press_uid, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if super::selection::handle_press(s, &sel_press, tx) {
+                return;
+            }
+            tg::tab_press(s, &press_uid, tx);
+        })
         .closable_tab(move |s: &mut App, tx: &mut Tx| s.close_tab(&middle_uid, tx))
         .on_double_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
@@ -463,7 +472,12 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
     if muted {
         slot = slot.description(super::pins::muted_description(mark));
     }
-    crate::session_menu::on(slot, target)
+    slot.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
+        if super::selection::handle_context_menu(s, &sel_ctx, press, tx) {
+            return;
+        }
+        crate::session_menu::open(s, target.clone(), press, tx);
+    })
 }
 
 fn open_group_menu(s: &mut App, key: &str, at: rune::PopupAnchor, tx: &mut Tx) {
@@ -561,6 +575,9 @@ fn tab_drag(
     d: &mut Drag,
     tx: &mut Tx,
 ) {
+    if d.phase == Phase::Down && super::selection::enabled(s) && super::selection::is_modifier(tx.mods()) {
+        return;
+    }
     // Mouse-down selects tabs immediately on desktop (`ours.md` §5.8), before any drag starts.
     if d.phase == Phase::Down && !session_view::style::touch_controls() && s.current_tab().as_deref() != Some(uid) {
         s.select_tab(uid, tx);

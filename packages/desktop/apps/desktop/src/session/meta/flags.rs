@@ -124,6 +124,18 @@ impl LocationFlags {
         (key, reopened, plan)
     }
 
+    /// What `Event::EnsureDefault` would do for `server`'s default location, without touching `shown`.
+    fn plan_default(&self, server: &ServerKey, now: f64) -> (Key, Plan) {
+        let key = self.resolve_key(server, None);
+        let plan = match self.entries.get(&key) {
+            None => Plan::Fetch(0),
+            Some(FlagEntry::Retry { due, attempt, .. }) if now >= *due => Plan::Fetch(*attempt),
+            Some(FlagEntry::Dormant(_)) => Plan::Fetch(0),
+            Some(_) => Plan::Nothing,
+        };
+        (key, plan)
+    }
+
     /// Whether `event` would change anything, so callers only take the tracked slot then.
     fn touches(&self, event: &Event, now: f64) -> bool {
         let pending = |e: &FlagEntry| matches!(e, FlagEntry::Pending { .. });
@@ -133,6 +145,7 @@ impl LocationFlags {
                 let (_, reopened, plan) = self.plan(server, raw_dir.as_deref(), now);
                 reopened || plan != Plan::Nothing
             }
+            Event::EnsureDefault(server) => self.plan_default(server, now).1 != Plan::Nothing,
             Event::Hidden(server) => self.shown.contains_key(server),
             Event::Answered { .. } => true,
             Event::ConfigUpdated { server, raw_dir: Some(raw) } => {
@@ -160,6 +173,8 @@ enum Plan {
 
 enum Event {
     Ensure { server: ServerKey, raw_dir: Option<String> },
+    /// Ensures `server`'s default-location flags are loaded without changing `shown`.
+    EnsureDefault(ServerKey),
     /// The window shows no location on `server` (Home, Automations, a tab not known yet).
     Hidden(ServerKey),
     Answered { server: ServerKey, req: u64, raw_dir: Option<String>, outcome: FlagsOutcome },
@@ -196,6 +211,17 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
                     }
                     let dir = raw_dir.or_else(|| state.raw_dirs.get(&key).cloned());
                     vec![state.fetch(key, dir, attempt, previous, Vec::new())]
+                }
+            }
+        }
+        Event::EnsureDefault(server) => {
+            let (key, plan) = state.plan_default(&server, now);
+            match plan {
+                Plan::Nothing => Vec::new(),
+                Plan::Wake(due) => vec![Effect::WakeAt(due)],
+                Plan::Fetch(attempt) => {
+                    let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
+                    vec![state.fetch(key, None, attempt, previous, Vec::new())]
                 }
             }
         }
@@ -380,6 +406,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         return false;
     }
     let server = crate::servers::runtime::active(s).clone();
+    if s.shows_sidebar() {
+        // Sidebar multi-select reads default-location flags (`createSidebarMultiSelectEnabled`).
+        apply(s, Event::EnsureDefault(server.clone()), Some(tx));
+    }
     if s.settings_open() {
         // Settings > Secrets is gated on the server's default-location `env_secrets` flag.
         apply(s, Event::Ensure { server, raw_dir: None }, Some(tx));
@@ -491,6 +521,23 @@ pub(crate) fn server_flag_state(s: &App, server: &ServerKey, name: &str) -> Opti
     let key = store.resolve_key(server, None);
     let map = store.entries.get(&key).and_then(FlagEntry::map)?;
     Some(map.get(name).copied().unwrap_or(false))
+}
+
+/// Whether any listed server (or the active server) reports boolean flag `name` at its default
+/// location (`createSidebarMultiSelectEnabled`, `sidebar-selection.tsx:167-175`).
+pub(crate) fn any_server_flag(s: &App, name: &str) -> bool {
+    let store = s.kernel.slots.get(&FLAGS);
+    if store.entries.is_empty() {
+        return false;
+    }
+    let check = |server: &ServerKey| {
+        let key = store.resolve_key(server, None);
+        store.entries.get(&key).and_then(FlagEntry::map).and_then(|m| m.get(name).copied()).unwrap_or(false)
+    };
+    if check(crate::servers::runtime::active(s)) {
+        return true;
+    }
+    crate::servers::registry::list(s).iter().any(|e| check(&e.key()))
 }
 
 /// The server's opt-in `env_secrets` flag at the active composer's workspace directory

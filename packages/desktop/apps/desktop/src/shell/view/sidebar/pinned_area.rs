@@ -213,7 +213,10 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_hin
         Some(TabItemStatus::Failed) if !d.active => Some(status_dot(p, Dot::Failed, DOT)),
         _ => None,
     };
-    let ink = if d.active || d.status.is_some() { p.text } else { p.muted };
+    let sel_key = format!("pinned:{}", r.key());
+    let multi_selected = super::selection::is_selected(s, &sel_key);
+    let highlighted = d.active || multi_selected;
+    let ink = if highlighted || d.status.is_some() { p.text } else { p.muted };
     let editing_field = crate::session_menu_view::field(s, p, &target, UI_MED);
     let title_el = match editing_field {
         Some(field) => field,
@@ -222,6 +225,8 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_hin
     let pin_click = r.clone();
     let pin_ctx = r.clone();
     let pin_close = r.clone();
+    let sel_press = sel_key.clone();
+    let sel_ctx = sel_key;
     let mut item = row()
         .key(format!("pin-{}", r.key()))
         .role("tab")
@@ -235,13 +240,23 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_hin
         .center_y()
         .radius(6.0)
         .focus_inset(p)
-        .fill(if d.active { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
-        .hover(if d.active || marked { Color::TRANSPARENT } else { p.hover })
+        .fill(if highlighted { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
+        .hover(if highlighted || marked { Color::TRANSPARENT } else { p.hover })
         .hover_motion(INSTANT, INSTANT)
-        .on_press(move |s: &mut App, tx: &mut Tx| pins::open_pin(s, &pin_click, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if super::selection::handle_press(s, &sel_press, tx) {
+                return;
+            }
+            pins::open_pin(s, &pin_click, tx);
+        })
         // A middle click unpins it and closes its tab (`onMiddleClick`, opencode#66265).
         .closable_tab(move |s: &mut App, tx: &mut Tx| pins::close(s, &pin_close, tx))
-        .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_pin_menu(s, &pin_ctx, press, tx))
+        .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
+            if super::selection::handle_context_menu(s, &sel_ctx, press, tx) {
+                return;
+            }
+            open_pin_menu(s, &pin_ctx, press, tx);
+        })
         .child(el().size(16.0, 16.0).center().child(avatar))
         .child(title_el);
     if d.muted {

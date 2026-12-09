@@ -512,7 +512,8 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
     } else if let Some(label) = age(e.status, e.since, s.now_minute_ms()) {
         end = end.child(text(label).key("age").font(AGE).color(p.faint));
     }
-    let (id, menu_id) = (key.clone(), key.clone());
+    let (id, menu_id, sel_press, sel_ctx) = (key.clone(), key.clone(), format!("inbox:{key}"), format!("inbox:{key}"));
+    let highlighted = selected || super::sidebar::selection::is_selected(s, &sel_press);
     let archived = info.archived.is_some();
     // `inbox.tsx` `InboxSessionCard`: a pinned session's pin after its title, muted.
     let pin = pins::state(s).doc.is_pinned(&PinRef::new(e.server.clone(), info.id.clone())).then(|| icon(&PIN, 16.0).key("pin").color(p.icon_muted).label_static(t!("sidebar.recent.pinned")));
@@ -593,11 +594,11 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
         })
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if !tx.by_keys() { s.inbox_focus.note_pointer(); }
-            s.open_inbox_session(&id, tx);
+            if !super::sidebar::selection::handle_press(s, &sel_press, tx) { s.open_inbox_session(&id, tx); }
         })
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
             s.inbox_focus.note_pointer();
-            open_menu(s, &menu_id, archived, press, tx);
+            if !super::sidebar::selection::handle_context_menu(s, &sel_ctx, press, tx) { open_menu(s, &menu_id, archived, press, tx); }
         })
         .child(
             row()
@@ -620,14 +621,14 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
             card = card.motion(spring);
         }
     }
-    if selected {
+    if highlighted {
         card = card.fill(p.pressed);
     } else {
         card = card.hover(p.hover);
     }
     // An archived session is dimmed, but not while it waits on a person: it stands in Needs
     // attention then (`inbox.tsx` `InboxSessionCard`, opencode#66327).
-    if archived && !selected && !e.waiting() {
+    if archived && !highlighted && !e.waiting() {
         card = card.opacity(0.5);
     }
     card

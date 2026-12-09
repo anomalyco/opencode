@@ -497,6 +497,96 @@ impl App {
         self.save_tabs();
     }
 
+    /// Closes several tabs at once (`tabs.tsx`'s `closeTabs(keys)`): records closed tabs
+    /// right-to-left so successive ⇧⌘T reopens restore original positions, removes them in one
+    /// pass, and navigates once to a surviving tab (or Home) if the active tab was among them.
+    pub fn close_tabs_bulk(&mut self, keys: &[String], tx: &mut Tx) {
+        if keys.is_empty() {
+            return;
+        }
+        tx.instant();
+        let removed: std::collections::HashSet<&str> = keys.iter().map(String::as_str).collect();
+        let indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| removed.contains(t.uid().as_str()))
+            .map(|(i, _)| i)
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        crate::tabs::groups::remember_auto(self);
+        let first_idx = indices[0];
+        let current = self.current_tab();
+        let shown = current.as_deref().is_some_and(|c| indices.iter().any(|&i| self.tabs[i].uid() == c));
+        let remaining_uids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| !removed.contains(t.uid().as_str()))
+            .map(Tab::uid)
+            .collect();
+        let next = (!remaining_uids.is_empty())
+            .then(|| remaining_uids[first_idx.min(remaining_uids.len() - 1)].clone());
+
+        let mut closed_sessions: Vec<(opencode_kit::servers::ServerKey, String)> = Vec::new();
+        for i in indices.into_iter().rev() {
+            let tab = self.tabs.remove(i);
+            let uid = tab.uid();
+            let was_shown = current.as_deref() == Some(uid.as_str());
+            let (id, server) = (tab.id.clone(), tab.server.clone());
+            match tab.kind {
+                TabKind::Session => {
+                    crate::servers::runtime::with_server(self, &server, |s| s.forget_history(|s, x| s.root_of(x) == id));
+                    let prompted = crate::servers::runtime::with_server(self, &server, |s| s.prompted(&id)).unwrap_or(false);
+                    self.gestures.closed.push(ClosedTab { tab, index: i, prompted });
+                    *self.gestures.tab_closed_ms = Some(*self.now_ms);
+                    closed_sessions.push((server, id));
+                }
+                TabKind::Draft if self.draft_has_content(&id) => {
+                    self.forget_draft_history(&id);
+                    if was_shown {
+                        self.park_shown_draft();
+                    }
+                    let now = *self.now_ms;
+                    self.gestures.closed.push_draft(ClosedTab { tab, index: i, prompted: false }, now);
+                    *self.gestures.tab_closed_ms = Some(now);
+                    crate::undo::offer(self, opencode_i18n::t!("rune.undo.draftClosed"), crate::undo::Undoable::DraftTab { draft: id });
+                }
+                TabKind::Draft => {
+                    self.forget_draft_history(&id);
+                    let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
+                    r.drafts.remove(&id);
+                    r.parked.remove(&id);
+                    self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(id, session_view::composer::mode::Mode::Normal);
+                    if was_shown {
+                        self.drop_shown_draft();
+                    }
+                }
+            }
+        }
+        if shown {
+            match next {
+                Some(next) => self.select_tab(&next, tx),
+                None => {
+                    self.close_picker(false);
+                    self.go_home(tx);
+                    tx.blur();
+                }
+            }
+        }
+        for (server, id) in closed_sessions {
+            crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, shown);
+            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
+                || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
+            if !still_open {
+                self.leave_session_queue_edit(&id);
+                self.hibernate_browser_tabs_for_session(&id);
+            }
+        }
+        self.save_tabs();
+    }
+
     /// ⇧⌘T: the newest closed tab back in its place.
     pub(crate) fn reopen_tab(&mut self, tx: &mut Tx) {
         // The side panel's tab when it closed since the last titlebar tab (`reopensSideTab`,

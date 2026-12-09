@@ -123,13 +123,29 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
     let order: Vec<usize> = indices.to_vec();
     let bare = sections.bare;
     let labels = sections.labels;
+    let sel_on = vertical && super::sidebar::selection::enabled(s);
+    let sel_mod = vertical && super::sidebar::selection::mod_held(s);
+    let sel_active = vertical && super::sidebar::selection::is_active(s);
     let mut strip = TabStrip::new(key, orientation)
         .words(tab_words())
         .lazy_tabs(slots, move |index| {
             let label = vertical
                 .then(|| labels.get(index).and_then(Option::as_deref).filter(|l| !l.is_empty()).map(str::to_owned))
                 .flatten();
-            item(s, p, built_tabs[index], built_uids[index].clone(), index, nav_ids.clone(), hide_avatars || bare.get(index).copied().unwrap_or(false), label, shortcuts[index], show_hints)
+            item(
+                s,
+                p,
+                built_tabs[index],
+                built_uids[index].clone(),
+                index,
+                nav_ids.clone(),
+                hide_avatars || bare.get(index).copied().unwrap_or(false),
+                label,
+                shortcuts[index],
+                show_hints,
+                sel_on,
+                sel_mod,
+            )
         })
         .active(current.as_deref())
         .viewport_width(viewport)
@@ -141,14 +157,19 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
         .matched_prefix(Some(MATCHED))
         .label(if vertical { opencode_i18n::t!("settings.general.row.interfaceMode.side") } else { opencode_i18n::t!("titlebar.tabs") })
         .breaks(sections.breaks)
-        .drag_state(&s.gestures.tab_drag, |s: &mut App| &mut s.gestures.tab_drag)
         // A mouse selects a tab as its button goes down, top or side, as Desktop's do
         // (`tab-nav.tsx`'s `onMouseDown`); a finger only on a tap, so a long press opens the
-        // tab's menu and selects nothing.
-        .select_on_drag_start(!session_view::style::touch_controls())
+        // tab's menu and selects nothing. While a multi-selection is active, releasing the early
+        // press lets a plain click on the active tab clear the selection too.
+        .select_on_drag_start(!session_view::style::touch_controls() && !sel_active)
         // `tab-nav.css`'s `(hover: none)`: every tab shows its close button, its mark beside it.
         .hover_none(session_view::style::hover_none())
-        .on_select(|s: &mut App, id, tx| s.select_tab(id, tx))
+        .on_select(move |s: &mut App, id, tx| {
+            if vertical && super::sidebar::selection::handle_press(s, &format!("tab:{id}"), tx) {
+                return;
+            }
+            s.select_tab(id, tx);
+        })
         .on_close(|s: &mut App, id, tx| s.close_tab(id, tx))
         .on_double_click(|s: &mut App, id, tx| {
             tx.instant();
@@ -166,10 +187,13 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
         .on_reorder(move |s: &mut App, r, _| {
             s.reorder_visible_tabs(&order, r.from, r.to);
         });
+    if !sel_mod {
+        strip = strip.drag_state(&s.gestures.tab_drag, |s: &mut App| &mut s.gestures.tab_drag);
+    }
     // A tab pulled off the strip opens in a window of its own (`windows::tear`): 36 across a
     // horizontal strip, 48 out of a vertical one. The only tab goes too while another window can
     // take it.
-    if s.can_tear() {
+    if s.can_tear() && !sel_mod {
         let detach_distance = if vertical { 48.0 } else { 36.0 };
         strip = strip
             .tear_out(Some(TearOutSpec { detach_distance, lone: true, ..TearOutSpec::default() }))
@@ -255,11 +279,15 @@ fn item<'a>(
     label: Option<String>,
     shortcut: Option<usize>,
     show_hints: bool,
+    sel_on: bool,
+    sel_mod: bool,
 ) -> TabItem<'a, App> {
     let draft = t.is_draft();
     let face = face(s, t);
     let target = target(s, t);
-    let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
+    let sel_key = format!("tab:{uid}");
+    let multi_selected = sel_on && super::sidebar::selection::is_selected(s, &sel_key);
+    let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target) || multi_selected;
     // Ordinary strips omit server badges (only previews name the server, `tab-nav.tsx:158-164`);
     // vertical strips like Customize supply an optional faint trailing `label` (`tab-nav.tsx:585`).
     let id = uid.clone();
@@ -326,7 +354,17 @@ fn item<'a>(
             (Some(flight), None) => slot.matched(flight),
             (None, _) => slot,
         };
-        crate::session_menu::on(slot, target)
+        let slot = if sel_mod { slot.press_on_down() } else { slot };
+        if sel_on {
+            slot.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
+                if super::sidebar::selection::handle_context_menu(s, &sel_key, press, tx) {
+                    return;
+                }
+                crate::session_menu::open(s, target.clone(), press, tx);
+            })
+        } else {
+            crate::session_menu::on(slot, target)
+        }
     })
 }
 

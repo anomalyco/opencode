@@ -183,6 +183,7 @@ impl App {
             || crate::tabs::sections::state(self).drag.is_gesture()
             || crate::tabs::sections::state(self).naming.editing().is_some()
             || !crate::tabs::sections::state(self).selection.is_empty()
+            || crate::view::sidebar::selection::count(self) > 1
             || self.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some_and(|t| self.names(&t, id))
             || self.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref().is_some_and(|t| self.names(t, id))
     }

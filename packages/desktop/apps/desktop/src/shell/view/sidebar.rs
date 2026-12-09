@@ -19,6 +19,7 @@ pub(crate) mod recent_view;
 pub(crate) mod pins;
 pub(super) mod rows;
 pub(crate) mod sections;
+pub(crate) mod selection;
 pub(crate) mod tab_groups;
 pub(crate) mod state;
 
@@ -374,6 +375,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
             // crossfade and different scrollers never share a node or scroll offset.
             col().key("sidebar-list").w_full().grow(1.0).shrink().min_h(0.0).child(list(s, p))
         }))
+        .children(selection::bar(s, p))
         .children(crate::plugin_host::sidebar_items(s, p))
 }
 
@@ -500,6 +502,7 @@ fn can_peek(s: &App) -> bool {
         && !crate::tabs::sections::state(s).drag.is_gesture()
         && matches!(*s.gestures.sidebar_drag, Resize::Idle)
         && s.kernel.slots.get(&crate::session_menu::MENUS).confirming().is_none()
+        && !selection::confirming_delete(s)
 }
 
 /// Coarse tracked drag phase paired with untracked `SIDEBAR_LIVE.drag: Cell<SplitDragState>`

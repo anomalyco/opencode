@@ -500,8 +500,9 @@ pub(crate) fn home_modifiers(s: &mut App, mods: rune::Mods, tx: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
     let browser_comment = false;
     let hints = crate::tab_hints::modifiers(s, mods, tx);
+    let sidebar_sel = super::sidebar::selection::on_modifiers(s, mods);
     if s.kernel.slots.get(&crate::home_search::HOME_SEARCH).alt_held == mods.alt {
-        if quote || line_comment || browser_comment || hints {
+        if quote || line_comment || browser_comment || hints || sidebar_sel {
             return;
         }
         return tx.live_only();

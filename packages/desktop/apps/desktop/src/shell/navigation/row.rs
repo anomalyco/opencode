@@ -630,6 +630,10 @@ fn render_session_row(
         }
     }).flatten();
 
+    let sel_key = format!("nav:{}", sr.session.key);
+    let multi_selected = crate::view::sidebar::selection::is_selected(s, &sel_key);
+    let highlighted = sr.selected || multi_selected;
+    let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
     let row_el = row()
         .key(format!("nav-row-{}", sr.uid()))
         .role("button")
@@ -647,10 +651,13 @@ fn render_session_row(
         .focus_inset(p)
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
-        .fill(if sr.selected || marked { p.pressed } else { Color::TRANSPARENT })
-        .hover(if sr.selected { p.pressed } else { p.hover })
+        .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
+        .hover(if highlighted { p.pressed } else { p.hover })
         .press(p.pressed)
         .on_press(move |s: &mut App, tx: &mut Tx| {
+            if crate::view::sidebar::selection::handle_press(s, &sel_press, tx) {
+                return;
+            }
             use crate::session_menu::SessionMenuHost as _;
             s.open_session(&srv_open, &id_open, tx);
         })
@@ -661,6 +668,9 @@ fn render_session_row(
             }
         })
         .on_secondary_press(move |s: &mut App, press, tx| {
+            if crate::view::sidebar::selection::handle_context_menu(s, &sel_ctx, press, tx) {
+                return;
+            }
             open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, press, tx);
         })
         .child(body)
