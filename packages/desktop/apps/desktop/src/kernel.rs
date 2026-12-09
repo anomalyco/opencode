@@ -387,9 +387,13 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
             false
         }
     });
+    b.schedule(stage::INGEST_LOCAL, "knobs.sync", |s, _, tx| {
+        crate::knobs::sync(s, tx)
+    });
     b.schedule(stage::INGEST_LOCAL, "glitch.poll", |s, _, tx| {
         crate::glitch::poll(s, tx)
-    });
+    })
+    .after("knobs.sync");
     // Precaution: `egg.poll` reads `reduced_motion`, which `appearance.poll` updates.
     b.schedule(stage::INGEST_LOCAL, "appearance.poll", |s, _, _| {
         crate::appearance::poll(s)

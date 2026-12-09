@@ -327,6 +327,7 @@ impl App {
             *app.layout = layout_state::Shell::at_rest(app.settings.effective_tab_layout());
         }
         app.apply_appearance();
+        knobs::pull_settings(&mut app);
         if let Some(name) = arg("--preset") {
             knobs::apply_preset(&mut app, &name);
         }

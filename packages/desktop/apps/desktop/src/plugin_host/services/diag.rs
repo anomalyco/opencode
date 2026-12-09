@@ -270,7 +270,9 @@ pub fn apply(app: &mut App, name: &str, value: Data, tx: &mut rune::Tx) {
         ("speed", Data::Number(x)) => app.diag.knobs.set(&crate::knobs::SPEED, x as f32),
         ("speed", Data::Integer(x)) => app.diag.knobs.set(&crate::knobs::SPEED, x as f32),
         ("slow", Data::Bool(on)) => app.diag.knobs.set(&crate::knobs::SLOW, if on { 1.0 } else { 0.0 }),
-        ("knobs", Data::Bool(open)) if open != app.diag.knobs.open => app.diag.knobs.toggle(),
+        ("knobs", Data::Bool(open)) if open != app.diag.knobs.open => {
+            crate::knobs::toggle(app, tx);
+        }
         ("components", _) => tx.open_playground(),
         ("direction", Data::String(d)) => opencode_i18n::set_direction(if d == "rtl" {
             opencode_i18n::Direction::Rtl

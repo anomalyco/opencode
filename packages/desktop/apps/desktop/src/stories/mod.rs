@@ -311,6 +311,7 @@ fn fresh(real: &App) -> App {
 /// What the stories tuned stays in the app.
 fn keep(stage: &App, real: &mut App) {
     real.diag.knobs = stage.diag.knobs.clone();
+    crate::knobs::reseed_mirrors(real);
 }
 
 /// Sets up a story's stage: `view` alone on it.

@@ -50,7 +50,7 @@ fn pick_organize(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
 }
 
 /// Static descriptors shared between the Experimental page and Settings search (`search::index`).
-pub(crate) const PREFERENCES: &[PreferenceRow] = &[
+pub const PREFERENCES: &[PreferenceRow] = &[
     PreferenceRow::switch_host_tx(
         PreferencePage::Experimental,
         PreferenceKey::new("settings-new-navigation", "new-navigation-switch"),
