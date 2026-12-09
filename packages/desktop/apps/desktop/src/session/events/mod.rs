@@ -115,7 +115,7 @@ pub struct Done {
     /// The session's agent or model, archive or metadata.
     pub info: bool,
     /// Selection confirmed by this event, before later events in the batch change it.
-    pub selected: Option<Box<pickers::Selection>>,
+    pub selected: Option<Box<pickers::SelectedEvent>>,
     /// The session's transcript.
     pub transcript: bool,
     /// Whether the transcript edit may change a child session's parent-visible card summary.
@@ -329,7 +329,7 @@ impl App {
             (done.revert, done.reread_inbox) = self.apply_revert(ty, data, &sid);
         }
         done.selected = self.apply_selected(ty, data, &sid);
-        done.info = done.selected.is_some() | self.apply_created(ty, data, &sid, now) | self.apply_archive(ty, data, &sid);
+        done.info = done.selected.as_ref().is_some_and(|s| s.has_durable) | self.apply_created(ty, data, &sid, now) | self.apply_archive(ty, data, &sid);
         if ty == "session.deleted" && !sid.is_empty() {
             let (removed, deleted) = self.apply_deleted(&sid);
             (done.info, done.deleted) = (done.info | removed, deleted);

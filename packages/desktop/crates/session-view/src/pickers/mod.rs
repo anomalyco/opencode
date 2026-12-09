@@ -42,7 +42,7 @@ use serde_json::Value;
 
 use crate::popover::Highlight;
 
-pub use choices::{Choice, DRAFT};
+pub use choices::{Choice, CommitTarget, DRAFT, SelectedEvent, SelectedKind, Selection, Selections};
 pub use effort::Effort;
 pub use flyout::EffortFlyout;
 pub use go_meter::{GoMeterStatus, GoRow, GoUsage, GoWindow, GoWindowKind};
@@ -102,58 +102,6 @@ pub fn normalized_variant(variant: &str) -> &str {
 /// (`packages/core/src/session/session.ts` `switchModel`: `variant ?? "default"`).
 pub fn same_model(a: &ModelRef, b: &ModelRef) -> bool {
     a.id == b.id && a.provider == b.provider && normalized_variant(&a.variant) == normalized_variant(&b.variant)
-}
-
-/// An agent and its model. `effort` says whether the model's `variant` was chosen or is the one
-/// the model inherits.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Selection { pub model: ModelRef, pub agent: String, pub effort: Effort }
-
-/// Picks by session ("draft" for a new one), each installed as its own edit: picking again
-/// starts a new one even when it revisits the same model and effort, so a send can release the
-/// edit it carried and leave a later pick, or the same pick again, alone.
-#[derive(Default)]
-pub struct Selections(HashMap<String, Arc<Selection>>);
-
-impl Selections {
-    pub fn insert(&mut self, scope: String, pick: Selection) {
-        self.0.insert(scope, Arc::new(pick));
-    }
-
-    pub fn get(&self, scope: &str) -> Option<&Selection> {
-        self.0.get(scope).map(Arc::as_ref)
-    }
-
-    pub fn remove(&mut self, scope: &str) {
-        self.0.remove(scope);
-    }
-
-    /// The edit a prompt carries, for its admission to release: only when the prompt names the
-    /// agent or model this session's pick holds. A pick that chose no effort holds its model at
-    /// whichever effort the prompt went out with.
-    pub fn submitted(&self, scope: &str, agent: Option<&str>, model: Option<&ModelRef>) -> Option<Arc<Selection>> {
-        let pick = self.0.get(scope)?;
-        let holds = |m: &ModelRef| {
-            m.id == pick.model.id
-                && m.provider == pick.model.provider
-                && (pick.effort == Effort::Inherited || normalized_variant(&m.variant) == normalized_variant(&pick.model.variant))
-        };
-        ((agent.is_some() || model.is_some())
-            && agent.is_none_or(|a| a == pick.agent)
-            && model.is_none_or(holds))
-            .then(|| Arc::clone(pick))
-    }
-
-    /// The edit `edit` is still the one held: the server runs with it, so it goes and the
-    /// session follows changes made elsewhere. A later pick stays, even one that chose the same
-    /// model again.
-    pub fn admitted(&mut self, scope: &str, edit: &Arc<Selection>) -> bool {
-        if !self.0.get(scope).is_some_and(|held| Arc::ptr_eq(held, edit)) {
-            return false;
-        }
-        self.0.remove(scope);
-        true
-    }
 }
 
 #[derive(Clone, Default)]
@@ -296,9 +244,10 @@ impl Pickers {
         self.last_switched.insert(session.to_owned(), model);
     }
 
-    /// Clears `last_switched` for `session` once the server echoes that same model.
-    pub fn confirm_switched(&mut self, session: &str, model: &ModelRef) {
-        if self.last_switched.get(session).is_some_and(|last| same_model(last, model)) {
+    /// Clears the cached local switch for `session` once the server reports its durable model
+    /// (`packages/app/src/composer/submit.ts` `clearSwitchedModel`).
+    pub fn clear_switched(&mut self, session: &str) {
+        if Tracked::untracked(&self.state).last_switched.contains_key(session) {
             self.last_switched.remove(session);
         }
     }
@@ -724,7 +673,7 @@ fn parse_agents_parts(agents: &Value) -> (Vec<String>, HashMap<String, ModelRef>
     let agent_models = agents.iter().filter_map(|a| {
         let id = id_of(a)?;
         let m = &a["model"];
-        let model = ModelRef { id: s(m, "id"), provider: s(m, "providerID"), variant: s(m, "variant") };
+        let model = ModelRef { id: s(m, "id"), provider: s(m, "providerID"), variant: normalized_variant(m["variant"].as_str().unwrap_or("")).to_owned() };
         (!model.id.is_empty()).then(|| (id.to_owned(), model))
     }).collect();
     (list, agent_models, has_custom)
@@ -738,7 +687,7 @@ fn parse_config_value(config: &Value) -> Option<ModelRef> {
         None => Some(ModelRef {
             id: m["model"].as_str().unwrap_or("").to_owned(),
             provider: m["providerID"].as_str().unwrap_or("").to_owned(),
-            variant: m["variant"].as_str().unwrap_or("").to_owned(),
+            variant: normalized_variant(m["variant"].as_str().unwrap_or("")).to_owned(),
         }),
     })
 }
