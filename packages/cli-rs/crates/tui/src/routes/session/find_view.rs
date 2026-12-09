@@ -1,6 +1,7 @@
 //! Find-in-session bar, key mode, match navigation, and Markdown highlight attachment.
 
 use std::collections::VecDeque;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::sync::Arc;
 
 use opencode_ui::markdown::{
@@ -10,7 +11,7 @@ use opentui::syntax::SyntaxTheme;
 use opentui::widget::{CodeBlock, InlineContext, InlineSpan, Input, Markdown, MarkdownColors, WeakWidget};
 
 use super::find::{
-    FindMatch, FindPart, FindPartId, FindPartKey, FindPattern, PLAIN_FENCE_LANG, find_matches, find_pattern,
+    FindList, FindMatch, FindPart, FindPartId, FindPartKey, FindPattern, PLAIN_FENCE_LANG, find_matches, find_pattern,
     find_ranges, paint_inline_spans, paint_spans, wrapped_row,
 };
 use super::messages::list::{Context, Transcript};
@@ -23,9 +24,11 @@ pub const FIND_MODE: &str = "find";
 type RowLocator = Box<dyn Fn() -> Option<f64>>;
 type OnVisibility = Box<dyn Fn(&Tui, bool)>;
 
+/// What a mounted row counted. `text` is a hash of the part's source, which the store already holds.
 struct ShownEntry {
     pattern_key: String,
-    text: String,
+    text: u64,
+    linked: bool,
     conceal: bool,
     hyperlinks: bool,
     has_claimed: bool,
@@ -37,11 +40,24 @@ struct CachedBlock {
     claimed: bool,
 }
 
+/// An unmounted part's shown blocks, for the source whose hash is `text`. `linked` parts mention a session, whose
+/// title can change; `sized` ones have a fence a renderer classified at the terminal's width.
 struct CachedBlocks {
-    text: String,
+    text: u64,
+    linked: bool,
+    sized: bool,
     conceal: bool,
     hyperlinks: bool,
     blocks: Vec<CachedBlock>,
+}
+
+fn digest(text: &str) -> u64 {
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(text)
+}
+
+/// Session links draw a mentioned session's title, so another session's change can change what such a part shows.
+fn linked(text: &str) -> bool {
+    text.contains("ses_")
 }
 
 struct FindSpot {
@@ -75,7 +91,7 @@ impl FindSnapshot {
     /// Reports how many matches a rendered part shows for the current pattern.
     pub fn counted(&self, key: FindPartKey, text: &str, conceal: bool, links: bool, has_claimed: bool, count: usize) {
         if let Some(inner) = self.handle.upgrade() {
-            inner.counted(key, &self.pattern.key, text, conceal, links, has_claimed, count);
+            inner.counted(key, &self.pattern, text, conceal, links, has_claimed, count);
         }
     }
 
@@ -123,7 +139,7 @@ pub(super) struct FindInner {
     pattern: RefCell<Option<FindPattern>>,
     selected: RefCell<Option<FindMatch>>,
     shown: RefCell<HashMap<FindPartKey, ShownEntry>>,
-    list: RefCell<Vec<FindMatch>>,
+    list: RefCell<FindList>,
     index: Cell<usize>,
     seek: RefCell<Option<FindMatch>>,
     spot: RefCell<Option<FindSpot>>,
@@ -271,7 +287,7 @@ impl Find {
             pattern: RefCell::new(None),
             selected: RefCell::new(None),
             shown: RefCell::new(HashMap::new()),
-            list: RefCell::new(Vec::new()),
+            list: RefCell::default(),
             index: Cell::new(0),
             seek: RefCell::new(None),
             spot: RefCell::new(None),
@@ -308,9 +324,13 @@ impl Find {
             return;
         }
         if sessions_changed {
-            self.0.parsed_cache.borrow_mut().clear();
-            self.0.shown.borrow_mut().clear();
-            self.0.parse_epoch.set(self.0.parse_epoch.get().wrapping_add(1));
+            let (mut cache, mut shown) = (self.0.parsed_cache.borrow_mut(), self.0.shown.borrow_mut());
+            let before = cache.len() + shown.len();
+            cache.retain(|_, entry| !entry.linked);
+            shown.retain(|_, entry| !entry.linked);
+            if cache.len() + shown.len() != before {
+                self.0.parse_epoch.set(self.0.parse_epoch.get().wrapping_add(1));
+            }
         }
         if self.0.pattern.borrow().is_some() {
             self.0.reconcile(tui);
@@ -322,7 +342,7 @@ impl Find {
         self.0.parse_epoch.set(self.0.parse_epoch.get().wrapping_add(1));
         if let Some(bar) = self.0.bar.borrow().as_ref() {
             let theme = tui.page();
-            bar.paint(&theme, &self.0.query.borrow(), self.0.index.get(), self.0.list.borrow().len());
+            bar.paint(&theme, &self.0.query.borrow(), self.0.index.get(), self.0.list.borrow().total());
         }
     }
 
@@ -357,7 +377,7 @@ impl FindInner {
             let bar = FindBar::new(tui, &this);
             *self.bar.borrow_mut() = Some(bar);
             self.resize.set(Some(tui.app.on_resize(bind!(self.this, |inner, _, width, _| {
-                inner.parsed_cache.borrow_mut().clear();
+                inner.parsed_cache.borrow_mut().retain(|_, entry| !entry.sized);
                 inner.parse_epoch.set(inner.parse_epoch.get().wrapping_add(1));
                 if let Some(bar) = inner.bar.borrow().as_ref() {
                     bar.layout_for_width(width);
@@ -438,10 +458,11 @@ impl FindInner {
         self.query.borrow_mut().clear();
         *self.pattern.borrow_mut() = None;
         *self.selected.borrow_mut() = None;
-        self.shown.borrow_mut().clear();
-        self.parsed_cache.borrow_mut().clear();
+        // Taken rather than cleared, so their capacity goes as well.
+        drop(std::mem::take(&mut *self.shown.borrow_mut()));
+        drop(std::mem::take(&mut *self.parsed_cache.borrow_mut()));
         *self.parser.borrow_mut() = None;
-        self.list.borrow_mut().clear();
+        drop(std::mem::take(&mut *self.list.borrow_mut()));
         self.index.set(0);
         let layers = std::mem::take(&mut *self.layers.borrow_mut());
         if !layers.is_empty() {
@@ -453,6 +474,7 @@ impl FindInner {
         self.root.visible(false);
         self.transcript.clear_find_pinned(tui);
         self.transcript.refresh_find(tui);
+        crate::features::release::freed(&tui.app);
         if restore_prompt {
             (self.on_visibility)(tui, false);
         }
@@ -480,6 +502,7 @@ impl FindInner {
         &self,
         tui: &Tui,
         part: &FindPart,
+        text: u64,
         pattern: &FindPattern,
         conceal: bool,
         links: bool,
@@ -488,13 +511,21 @@ impl FindInner {
             let cache = self.parsed_cache.borrow();
             cache
                 .get(&part.key)
-                .filter(|entry| entry.text == part.text && entry.conceal == conceal && entry.hyperlinks == links)
+                .filter(|entry| entry.text == text && entry.conceal == conceal && entry.hyperlinks == links)
                 .map(|entry| scan_cached_blocks(&entry.blocks, pattern))
         };
         if let Some(result) = hit {
             return result;
         }
         let parsed = self.parse_markdown(tui, &part.text, conceal);
+        let renderers = self.transcript.renderers();
+        let sized = parsed.blocks.iter().any(|block| match block {
+            ShownBlock::Code { kind: CodeBlockKind::Drawn, .. } => true,
+            ShownBlock::Code { kind: CodeBlockKind::Code, language: Some(language), .. } => {
+                renderers.get(language).is_some()
+            }
+            _ => false,
+        });
         let blocks: Vec<CachedBlock> = parsed
             .blocks
             .into_iter()
@@ -509,9 +540,8 @@ impl FindInner {
             })
             .collect();
         let result = scan_cached_blocks(&blocks, pattern);
-        self.parsed_cache
-            .borrow_mut()
-            .insert(part.key.clone(), CachedBlocks { text: part.text.clone(), conceal, hyperlinks: links, blocks });
+        let entry = CachedBlocks { text, linked: linked(&part.text), sized, conceal, hyperlinks: links, blocks };
+        self.parsed_cache.borrow_mut().insert(part.key.clone(), entry);
         result
     }
 
@@ -539,12 +569,12 @@ impl FindInner {
     }
 
     fn move_match(&self, tui: &Tui, delta: isize) {
-        let len = self.list.borrow().len();
+        let len = self.list.borrow().total();
         if len == 0 {
             return;
         }
         let next_index = (self.index.get() as isize + delta).rem_euclid(len as isize) as usize;
-        let next = self.list.borrow()[next_index].clone();
+        let Some(next) = self.list.borrow().get(next_index) else { return };
         *self.selected.borrow_mut() = Some(next.clone());
         self.index.set(next_index);
         *self.spot.borrow_mut() = None;
@@ -554,7 +584,7 @@ impl FindInner {
     }
 
     fn current(&self) -> Option<FindMatch> {
-        self.list.borrow().get(self.index.get()).cloned()
+        self.list.borrow().get(self.index.get())
     }
 
     fn recompute(&self, tui: &Tui) {
@@ -573,6 +603,7 @@ impl FindInner {
                         counts.push(Some(find_ranges(&part.text, Some(pattern)).len()));
                         continue;
                     }
+                    let text = digest(&part.text);
                     let shown = self
                         .shown
                         .borrow()
@@ -580,7 +611,7 @@ impl FindInner {
                         .filter(|entry| {
                             !entry.has_claimed
                                 && entry.pattern_key == pattern.key
-                                && entry.text == part.text
+                                && entry.text == text
                                 && entry.conceal == conceal
                                 && entry.hyperlinks == links
                         })
@@ -590,7 +621,7 @@ impl FindInner {
                         continue;
                     }
                     let (has_claimed_match, unmounted_count) =
-                        self.inspect_unmounted(tui, part, pattern, conceal, links);
+                        self.inspect_unmounted(tui, part, text, pattern, conceal, links);
                     if has_claimed_match {
                         pinned.push(part.key.clone());
                         counts.push(None);
@@ -609,7 +640,7 @@ impl FindInner {
                             .get(&part.key)
                             .filter(|entry| {
                                 entry.pattern_key == pattern.key
-                                    && entry.text == part.text
+                                    && entry.text == digest(&part.text)
                                     && entry.conceal == conceal
                                     && entry.hyperlinks == links
                             })
@@ -621,19 +652,18 @@ impl FindInner {
             }
             None => {
                 self.transcript.clear_find_pinned(tui);
-                Vec::new()
+                FindList::default()
             }
         };
         let selected = self.selected.borrow().clone();
-        let next_index =
-            selected.as_ref().and_then(|wanted| next_list.iter().position(|item| item == wanted)).unwrap_or(0);
+        let next_index = selected.as_ref().and_then(|wanted| next_list.position(wanted)).unwrap_or(0);
         *self.list.borrow_mut() = next_list;
         self.index.set(next_index);
     }
 
     fn paint_counter(&self, tui: &Tui) {
         if let Some(bar) = self.bar.borrow().as_ref() {
-            bar.paint_counter(&tui.page(), &self.query.borrow(), self.index.get(), self.list.borrow().len());
+            bar.paint_counter(&tui.page(), &self.query.borrow(), self.index.get(), self.list.borrow().total());
         }
     }
 
@@ -701,29 +731,38 @@ impl FindInner {
     fn counted(
         &self,
         key: FindPartKey,
-        pattern_key: &str,
-        text: &str,
+        pattern: &FindPattern,
+        source: &str,
         conceal: bool,
         links: bool,
         has_claimed: bool,
         count: usize,
     ) {
+        let text = digest(source);
         let mut shown = self.shown.borrow_mut();
-        if shown.get(&key).is_some_and(|entry| {
-            entry.pattern_key == pattern_key
-                && entry.text == text
-                && entry.conceal == conceal
-                && entry.hyperlinks == links
-                && entry.has_claimed == has_claimed
-                && entry.count == count
-        }) {
+        let before = shown
+            .get(&key)
+            .filter(|entry| {
+                entry.pattern_key == pattern.key
+                    && (entry.text, entry.conceal, entry.hyperlinks) == (text, conceal, links)
+            })
+            .map(|entry| (entry.has_claimed, entry.count));
+        if before == Some((has_claimed, count)) {
             return;
         }
+        // A part first counted mounted that the last recompute counted unmounted, to the same total, changes nothing.
+        let agrees = before.is_none()
+            && !has_claimed
+            && self.parsed_cache.borrow().get(&key).is_some_and(|entry| {
+                (entry.text, entry.conceal, entry.hyperlinks) == (text, conceal, links)
+                    && scan_cached_blocks(&entry.blocks, pattern) == (false, count)
+            });
         shown.insert(
             key,
             ShownEntry {
-                pattern_key: pattern_key.to_owned(),
-                text: text.to_owned(),
+                pattern_key: pattern.key.clone(),
+                text,
+                linked: linked(source),
                 conceal,
                 hyperlinks: links,
                 has_claimed,
@@ -731,15 +770,17 @@ impl FindInner {
             },
         );
         drop(shown);
-        if self.pinning.get() {
+        if self.pinning.get() || agrees {
             return;
         }
         if !self.reconcile_due.replace(true)
             && let Some(tui) = self.tui.upgrade()
         {
             tui.app.defer(bind!(self.this, |inner, _| {
-                inner.reconcile_due.set(false);
-                if let Some(tui) = inner.tui.upgrade() {
+                // A reconcile since the count was reported already took it in.
+                if inner.reconcile_due.get()
+                    && let Some(tui) = inner.tui.upgrade()
+                {
                     inner.reconcile(&tui);
                 }
             }));
@@ -747,6 +788,7 @@ impl FindInner {
     }
 
     fn reconcile(&self, tui: &Tui) {
+        self.reconcile_due.set(false);
         if !self.open.get() {
             return;
         }
@@ -788,6 +830,8 @@ impl FindInner {
 pub struct FindMarkdown {
     active: Cell<bool>,
     tagged_plain: Cell<bool>,
+    /// The row has no inline hook of its own, so closing Find leaves it without one.
+    hook_free: Cell<bool>,
     inner: RefCell<Option<Rc<RefCell<FindMarkdownInner>>>>,
 }
 
@@ -847,6 +891,19 @@ fn feed_raw(markdown: &Markdown, text: &str) {
 }
 
 impl FindMarkdown {
+    /// For a row that adds its own inline hook only once its text needs one, then calls [`Self::hooked`].
+    pub fn hook_free() -> Self {
+        Self { hook_free: Cell::new(true), ..Self::default() }
+    }
+
+    pub fn is_hook_free(&self) -> bool {
+        self.hook_free.get()
+    }
+
+    pub fn hooked(&self) {
+        self.hook_free.set(false);
+    }
+
     /// Feeds Markdown content into `markdown`. When Find is closed, keeps the exact streaming fast
     /// path with zero extra work; when Find is open and untagged code blocks are tagged, defers to
     /// `sync` to feed the updated tagged text once.
@@ -1031,6 +1088,11 @@ impl FindMarkdown {
                 Some(container.as_any())
             });
             state.borrow_mut().registered_langs.push(lang);
+        }
+        // Replacing a hook builds every block again, but OpenTUI keeps unchanged code blocks when a first hook arrives:
+        // a row without one gets a pass-through hook, so the counting hook below replaces it and reaches its fences.
+        if !was_active && self.hook_free.get() && !fresh_empty {
+            markdown.inline_hook(|spans, _| spans);
         }
         let (assumed_drawn, in_place, nested_code_with_inline) = {
             let mut inner = state.borrow_mut();
@@ -1272,6 +1334,10 @@ impl FindMarkdown {
         }
         if tagged_plain {
             markdown.set_markdown(source);
+        }
+        if self.hook_free.get() {
+            markdown.remove_inline_hook();
+            return;
         }
         let weak_tui = tui.weak();
         let weak_links = Rc::downgrade(links);

@@ -66,7 +66,10 @@ export const cloudflareAIGateway = ({
     auth: Provider.apiKey(CloudflareShared.gatewayAuthEnvVars),
     apis: {
       language: [
-        OpenAIChat.api.with<OpenAINativeOptionsInput>({ options: { http: { headers: gatewayHeader } } }),
+        OpenAIChat.api.with<OpenAINativeOptionsInput>({
+          options: { http: { headers: gatewayHeader } },
+          compatibility: CloudflareShared.gatewayCompatibility,
+        }),
         OpenAIResponses.api
           .with<OpenAINativeOptionsInput>({ options: statelessResponses })
           .with(

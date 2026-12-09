@@ -202,11 +202,19 @@ const decodeStart = route.decodeStarted(StartResponse, (value) => ({
 
 const decodeTask = route.decodeJson(Task)
 
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeTask>>) =>
+  output.status(STATUS, output.value.status, () => {
+    const code = output.value.error?.code ?? undefined
+    const detail = output.value.error?.message ?? undefined
+    const message = `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
+    if (moderated(code)) return output.contentPolicy(message)
+    return output.failed(message, MediaProtocol.failure(FAILURE, code?.split(".")[0]))
+  })
+
 const decodeStatus = Effect.fn("SeedanceVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
-  const output = yield* decodeTask(response)
-  return MediaProtocol.status(STATUS, output.value.status)
+  return yield* jobStatus(yield* decodeTask(response))
 })
 
 const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
@@ -215,18 +223,8 @@ const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
 ) {
   const output = yield* decodeTask(response)
   const task = output.value
-  const status = MediaProtocol.state(STATUS, task.status)
-  if (status === "running") return yield* output.pending(context.token)
-  if (status === "failed") {
-    const code = task.error?.code ?? undefined
-    const detail = task.error?.message ?? undefined
-    const message = `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
-    if (moderated(code)) return yield* output.contentPolicy(message)
-    return yield* output.ended("failed", message, MediaProtocol.failure(FAILURE, code?.split(".")[0]))
-  }
-  if (status === "cancelled")
-    return yield* output.ended("cancelled", `${route.name} task ${context.token} was cancelled`)
-  if (status === "expired") return yield* output.ended("expired", `${route.name} task ${context.token} expired`)
+  const status = yield* jobStatus(output)
+  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
   const videoURL = task.content?.video_url ?? undefined
   if (videoURL === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
   const duration = durationSeconds(task)

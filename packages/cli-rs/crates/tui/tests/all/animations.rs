@@ -5,7 +5,9 @@ use crate::support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use opencode_api::generated::SessionID;
 use opencode_api::memory::{Memory, Route as MemoryRoute};
+use opencode_store::SessionStatus;
 use opencode_tui::Deps;
 use opencode_tui::dialogs::settings;
 use opencode_ui::motion::{SPINNER_FRAMES, SPINNER_INTERVAL};
@@ -23,7 +25,7 @@ fn tool(id: &str, name: &str, input: Value, metadata: Value) -> Value {
     })
 }
 
-fn routes(active: &Value) -> Vec<MemoryRoute> {
+fn routes() -> Vec<MemoryRoute> {
     // Newest first, as the server pages them.
     let messages = json!([
         {
@@ -53,29 +55,31 @@ fn routes(active: &Value) -> Vec<MemoryRoute> {
         ),
         MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [], "cursor": {} })),
         MemoryRoute::json("GET", "/api/experimental/migration/v1", 200, &json!({ "status": "completed" })),
-        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": active })),
     ]);
     routes
 }
 
-fn mount(layout: &str, animations: bool) -> (support::Harness, Memory) {
-    let tabs = json!({ "layout": layout });
-    mount_with(tabs, animations, &json!({ "ses_a": { "type": "running" }, "ses_b": { "type": "running" } }))
+fn mount(layout: &str, animations: bool) -> support::Harness {
+    mount_with(json!({ "layout": layout }), animations, &["ses_a", "ses_b"])
 }
 
-fn mount_with(tabs: Value, animations: bool, active: &Value) -> (support::Harness, Memory) {
+/// Mounts `ses_a` with the sessions `running`. Frames are counted here, so nothing may cost one by the real clock: the
+/// plugin monitor's clock stands still, as a frame whose plugin calls take over 1 ms wants one more, and there is no
+/// event connection, so every task the app starts ends ([`rest`]).
+fn mount_with(tabs: Value, animations: bool, running: &[&str]) -> support::Harness {
     let config = json!({
         "animations": animations,
         "tabs": tabs,
         "session": { "sidebar": "hide", "verbosity": "medium" },
     });
-    let memory = Memory::new(routes(active));
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),
-        events: true,
-        ..support::deps(Arc::new(memory.clone()))
+        ..support::deps(Arc::new(Memory::new(routes())))
     };
-    let h = support::mount(120, 30, deps);
+    let h = support::mount_still(120, 30, deps);
+    for id in running {
+        h.tui.data.set_status(&SessionID((*id).into()), SessionStatus::Running);
+    }
     if tabs["enabled"] != false {
         h.tui.navigate(support::session_route("ses_b"));
         h.wait_for("Write docs");
@@ -83,10 +87,8 @@ fn mount_with(tabs: Value, animations: bool, active: &Value) -> (support::Harnes
     h.tui.navigate(support::session_route("ses_a"));
     h.wait_for("Survey the views");
     h.wait_for("npm test");
-    // The running status comes from the `session.active` read after the event stream connects, which may land after
-    // the messages.
     h.wait_for("esc interrupt");
-    (h, memory)
+    h
 }
 
 /// Detect an advancing spinner; a busy tab also shows its first glyph when animation is off.
@@ -108,10 +110,24 @@ fn frames(h: &support::Harness, span: Duration) -> usize {
         .count()
 }
 
-/// Drain startup timers and reads before measuring idle frames.
-fn settle(h: &support::Harness, memory: &Memory) {
+/// Waits until every task the app started has ended, so each has handed this thread what it had, and a frame has drawn
+/// that and left nothing to draw. The server's in-flight count is not enough: it drops before the hand-over.
+fn rest(h: &support::Harness) {
+    let tasks = h.app.runtime().metrics();
+    h.wait("the app to rest", || {
+        if tasks.num_alive_tasks() != 0 {
+            return false;
+        }
+        h.app.render();
+        tasks.num_alive_tasks() == 0 && !h.app.needs_frame()
+    });
+}
+
+/// Drain startup reads and the timers they set before measuring idle frames.
+fn settle(h: &support::Harness) {
+    rest(h);
     frames(h, Duration::from_secs(2));
-    h.wait("the startup polls to end", || memory.in_flight() == 0 && frames(h, Duration::from_millis(400)) == 0);
+    rest(h);
 }
 
 /// The glyph before the running shell's command.
@@ -130,14 +146,14 @@ fn backgrounds(h: &support::Harness) -> Vec<Color> {
 #[test]
 fn off_draws_still_glyphs_and_asks_for_no_frames() {
     for layout in ["horizontal", "vertical"] {
-        let (h, memory) = mount(layout, false);
+        let h = mount(layout, false);
         let screen = h.app.text();
         assert!(screen.contains("⋯ npm test"), "{layout}:\n{screen}");
         assert!(screen.contains("⋯ Explore Subagent — Survey the views"), "{layout}:\n{screen}");
         assert!(screen.contains("⠋ Fix the parser") && screen.contains("⠋ Write docs"), "{layout}:\n{screen}");
         assert!(screen.contains("[⋯] esc interrupt"), "{layout}:\n{screen}");
         assert!(!moving(&screen), "{layout}: a spinner frame shows:\n{screen}");
-        settle(&h, &memory);
+        settle(&h);
         let still = backgrounds(&h);
         assert_eq!(frames(&h, Duration::from_secs(3)), 0, "{layout}: frames with animations off");
         assert_eq!(h.app.text(), screen);
@@ -148,7 +164,7 @@ fn off_draws_still_glyphs_and_asks_for_no_frames() {
 #[test]
 fn turning_animations_off_and_on_takes_effect_at_once() {
     for layout in ["horizontal", "vertical"] {
-        let (h, memory) = mount(layout, true);
+        let h = mount(layout, true);
         let before = backgrounds(&h);
         assert!(frames(&h, Duration::from_secs(1)) > 0, "{layout}: no frames with animations on");
         assert!(backgrounds(&h) != before, "{layout}: the tab pulse did not move");
@@ -160,7 +176,7 @@ fn turning_animations_off_and_on_takes_effect_at_once() {
         assert!(screen.contains("⋯ npm test"), "{layout}:\n{screen}");
         assert!(screen.contains("⋯ Explore Subagent — Survey the views"), "{layout}:\n{screen}");
         assert!(!moving(&screen), "{layout}: a spinner frame shows:\n{screen}");
-        settle(&h, &memory);
+        settle(&h);
         assert_eq!(frames(&h, Duration::from_secs(3)), 0, "{layout}: frames after turning animations off");
 
         settings::update(&h.tui, |draft| settings::set_path(draft, &["animations"], json!(true)));
@@ -179,20 +195,22 @@ fn turning_animations_off_and_on_takes_effect_at_once() {
 
 // A spinner out of sight costs no frames and no wakeups, after at most two. `TestApp::idle` sleeps as `App::run`
 // does. Tabs are off: a busy tab's indicator animates by design (`tabs.rs`). Only `ses_a` runs, so `ses_b` shows
-// no spinner. The devtools sampler wakes the app every 2 s whatever shows, without a frame.
+// no spinner. The devtools sampler wakes the app every 2 s whatever shows, without a frame, and leaving a session
+// frees its rows, which wakes it once more for the release (`features/release.rs`).
 #[test]
 fn a_spinner_out_of_sight_costs_no_frames_and_no_wakeups() {
     for case in ["another session", "animations off", "a dialog beside it"] {
-        let (h, memory) = mount_with(json!({ "enabled": false }), true, &json!({ "ses_a": { "type": "running" } }));
-        // The startup polls, as `settle` waits for them; the spinners keep asking for frames meanwhile.
-        frames(&h, Duration::from_secs(2));
-        h.wait("the startup reads to end", || memory.in_flight() == 0);
+        let h = mount_with(json!({ "enabled": false }), true, &["ses_a"]);
+        settle(&h);
+        // The footer asks the terminal for its cell size for three seconds.
+        h.app.advance(Duration::from_secs(3));
         let shown = h.app.idle(Duration::from_secs(1));
         assert!((25..=26).contains(&shown.frames) && shown.wakeups <= shown.frames + 1, "{case}: shown {shown:?}");
         match case {
             "another session" => {
                 h.tui.navigate(support::session_route("ses_b"));
                 h.wait_gone("npm test");
+                rest(&h);
             }
             "animations off" => h.dispatch("app.toggle.animations"),
             _ => h.dispatch("command.palette.show"),
@@ -205,6 +223,7 @@ fn a_spinner_out_of_sight_costs_no_frames_and_no_wakeups() {
             continue;
         }
         assert!(hiding.frames <= 2 && hiding.wakeups <= 3, "{case}: hiding {hiding:?}");
-        assert!(hidden.frames == 0 && hidden.wakeups <= 2, "{case}: hidden {hidden:?}");
+        let release = u64::from(case == "another session");
+        assert!(hidden.frames == 0 && hidden.wakeups <= 2 + release, "{case}: hidden {hidden:?}");
     }
 }

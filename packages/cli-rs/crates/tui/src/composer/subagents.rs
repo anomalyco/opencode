@@ -80,10 +80,11 @@ pub(super) fn update(inner: &Rc<Inner>, tui: &Tui) {
         .read(|state| {
             let sessions = state.sessions();
             let jobs = state.jobs(&SessionID::from(state.root(&inner.session)));
+            let owned = state.owned_jobs(&jobs);
             family(&sessions, &inner.session)
                 .into_iter()
                 .map(|(session, prefix)| Entry {
-                    jobs: state.owned_jobs(&jobs, &session.id).iter().map(|job| job.id().to_owned()).collect(),
+                    jobs: owned.get(session.id.as_str()).into_iter().flatten().map(|job| job.id().to_owned()).collect(),
                     ..entry(session, prefix, &inner.session, state.status(&session.id))
                 })
                 .collect::<Vec<_>>()

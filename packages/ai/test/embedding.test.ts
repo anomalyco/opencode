@@ -313,12 +313,11 @@ describe("Embedding", () => {
   )
 
   it.effect("rejects Vertex Express Mode keys for embedContent", () =>
-    Effect.gen(function* () {
-      const error = yield* ai.embedding
-        .generate({ model: model("gemini-embedding-2", { apiKey: "vertex-key" }), values: ["text"] })
-        .pipe(Effect.flip)
-      expect(error.message).toContain("does not support Express Mode API keys")
-    }).pipe(Effect.provide(offline)),
+    Effect.sync(() => {
+      expect(() => model("gemini-embedding-2", { apiKey: "vertex-key" })).toThrow(
+        "does not support Express Mode API keys",
+      )
+    }),
   )
 
   it.effect("sends Vertex text embedding models through :predict with instances and parameters", () =>

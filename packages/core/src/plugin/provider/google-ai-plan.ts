@@ -1,16 +1,12 @@
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Model } from "@opencode/schema/model"
-import { Clock, Deferred, Effect, Exit, Option, Schema } from "effect"
+import { Clock, Effect, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
-import type { ServerResponse } from "node:http"
 import { Credential } from "../../credential.js"
-import { Flag } from "../../flag.js"
 import { Integration } from "../../integration.js"
 import { OauthDPoP } from "../../oauth/dpop.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
-import { OauthCallbackPage } from "../../oauth/page.js"
-import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
@@ -24,7 +20,9 @@ const methodID = Integration.MethodID.make("google")
 const plan = "Google AI Ultra"
 const name = `${plan} plan`
 const label = "Sign in with Google (AI Ultra)"
-const plansURL = "https://one.google.com/ai"
+const plansURL = "https://ai.dev/ultra"
+// Google's guide to using the plan in other apps.
+const guideURL = "https://ai.dev/connect"
 // Google's allowlisted Desktop app client. Desktop client secrets are not confidential (RFC 8252), but /token needs it.
 const clientID = "680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com"
 const clientSecret = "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"
@@ -56,7 +54,28 @@ const decodeTokens = Schema.decodeUnknownOption(Schema.fromJsonString(Tokens))
 const decodeError = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      error: Schema.Union([Schema.String, Schema.Struct({ message: Schema.optional(Schema.String) })]),
+      error: Schema.Union([
+        Schema.String,
+        Schema.Struct({
+          message: Schema.optional(Schema.String),
+          details: Schema.optional(
+            Schema.Array(
+              Schema.Struct({
+                "@type": Schema.optional(Schema.String),
+                retryDelay: Schema.optional(Schema.String),
+                violations: Schema.optional(
+                  Schema.Array(
+                    Schema.Struct({
+                      quotaId: Schema.optional(Schema.String),
+                      quotaValue: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
+                    }),
+                  ),
+                ),
+              }),
+            ),
+          ),
+        }),
+      ]),
     }),
   ),
 )
@@ -83,7 +102,6 @@ const decodeMetadata = Schema.decodeUnknownOption(Metadata)
 export const GoogleAIPlanPlugin = define({
   id: "opencode.provider.google-ai-plan",
   effect: Effect.fn(function* (ctx) {
-    if (!(yield* Flag.enabled("google_ai_plan"))) return
     const http = yield* HttpClient.HttpClient
     const integrations = yield* Integration.Service
     const credentials = yield* Credential.Service
@@ -181,14 +199,20 @@ export const GoogleAIPlanPlugin = define({
         const error = Option.getOrUndefined(decodeError(text))?.error
         if (!error) return
         const message = typeof error === "string" ? error : (error.message ?? "")
-        const wait = retryAfter(event.response.headers.get("retry-after")) || retryIn(message)
-        const unavailable = unsupported(status, message, wait)
-        const copy = unavailable ?? describe(status, message, text, wait)
+        const details = typeof error === "string" ? [] : (error.details ?? [])
+        const violations = details.flatMap((detail) =>
+          detail["@type"]?.endsWith("google.rpc.QuotaFailure") ? (detail.violations ?? []) : [],
+        )
+        const wait =
+          retryAfter(event.response.headers.get("retry-after")) ||
+          retryIn(details.find((detail) => detail["@type"]?.endsWith("google.rpc.RetryInfo"))?.retryDelay ?? "") ||
+          retryIn(message)
+        const copy = status === 429 ? describeLimit(message, violations, wait) : describe(status, message, text)
         if (!copy) return
         yield* Effect.promise(() => event.response.body?.cancel() ?? Promise.resolve())
-        // 402 and a "usage limit" 429 are quota errors, which OpenCode shows once and doesn't retry. Any other 429 is
-        // a per-minute limit and keeps its headers, so OpenCode waits Retry-After and retries.
-        const keep = status === 429 && !unavailable
+        // 402 is a quota error, which OpenCode shows once and doesn't retry. A per-minute 429 keeps its headers, so
+        // OpenCode waits Retry-After and retries.
+        const keep = copy === burst
         const headers = keep ? new Headers(event.response.headers) : undefined
         // Google's guidance: without a Retry-After, wait 15 seconds (or the time the message gives).
         if (headers && !headers.has("retry-after")) headers.set("retry-after", String(Math.ceil(wait) || 15))
@@ -234,80 +258,35 @@ export const GoogleAIPlanPlugin = define({
 const authorize = (http: HttpClient.HttpClient, storage: Context["storage"]) =>
   Effect.gen(function* () {
     const reconsent = (yield* storage.get(reconsentKey)) === true
-    const { verifier, challenge } = yield* OauthLoopback.pkce()
-    const state = random()
-    const nonce = random()
+    const nonce = OauthLoopback.random()
     const key = yield* Effect.promise(OauthDPoP.key)
-    // `response` is the browser's pending callback request; a pasted redirect has none.
-    const callback = yield* Deferred.make<{ code: string; response?: ServerResponse }, Error>()
-    const { port } = yield* OauthLoopback.listenLoopback({
-      port: 0,
-      closeConnections: true,
-      handler: (request, response) => {
-        const url = new URL(request.url ?? "/", "http://127.0.0.1")
-        if (request.method !== "GET" || url.pathname !== "/oauth2callback") {
-          response.writeHead(404).end()
-          return
-        }
-        // A stray request (a stale tab, a prefetch) must not end the sign-in, so only a matching state settles it.
-        if (url.searchParams.get("state") !== state) {
-          response.writeHead(400).end("Invalid OAuth state")
-          return
-        }
-        const error = callbackError(url.searchParams)
-        if (error) {
-          response
-            .writeHead(400, { "Content-Type": "text/html" })
-            .end(
-              url.searchParams.get("error") === "access_denied"
-                ? OauthCallbackPage.cancelled({ provider: name })
-                : OauthCallbackPage.error(error, { provider: name }),
-            )
-          Deferred.doneUnsafe(callback, Exit.fail(new Error(error)))
-          return
-        }
-        if (!Deferred.doneUnsafe(callback, Exit.succeed({ code: url.searchParams.get("code") ?? "", response })))
-          response.writeHead(409).end("OAuth callback already received")
-      },
+    const flow = yield* OauthLoopback.codeFlow({
+      provider: name,
+      path: "/oauth2callback",
+      // A stray request (a stale tab, a prefetch) must not end the sign-in, so only a matching state settles it.
+      ignoreStateMismatch: true,
+      error: callbackError,
     })
-    const redirect = `http://127.0.0.1:${port}/oauth2callback`
     return {
       mode: "auto" as const,
       url: `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
         client_id: clientID,
-        redirect_uri: redirect,
+        redirect_uri: flow.redirect,
         response_type: "code",
         scope: `openid email profile ${quotaScope}`,
         access_type: "offline",
-        code_challenge: challenge,
+        code_challenge: flow.challenge,
         code_challenge_method: "S256",
-        state,
+        state: flow.state,
         nonce,
         // Google's guidance: omit prompt, unless the last sign-in came back without a refresh token.
         ...(reconsent ? { prompt: "consent" } : {}),
       }).toString()}`,
       instructions: "Complete Google sign-in in your browser.",
-      callback: Effect.gen(function* () {
-        const request = yield* Deferred.await(callback)
-        const respond = (error?: string) => OauthLoopback.answer(request.response, name, error)
-        return yield* signIn(http, storage, { code: request.code, redirect, verifier, nonce, key }).pipe(
-          Effect.tap(() => respond()),
-          Effect.tapError((error) => respond(error.message)),
-          // Bun's server.closeAllConnections() leaves an unanswered callback response pending.
-          Effect.onInterrupt(() => Effect.sync(() => request.response?.destroy())),
-        )
-      }),
-      // Not `OauthRedirect.submit`: a pasted cancellation gets the same neutral message as the browser's.
-      submit: (pasted: string) =>
-        OauthRedirect.pasted(pasted, state).pipe(
-          Effect.flatMap((result) => {
-            const error = callbackError(result.params)
-            return error
-              ? Deferred.fail(callback, new Error(error))
-              : Deferred.succeed(callback, { code: result.params.get("code") ?? "" })
-          }),
-          Effect.asVoid,
-        ),
+      callback: flow.callback((received) =>
+        signIn(http, storage, { code: received.code, redirect: flow.redirect, verifier: flow.verifier, nonce, key }),
+      ),
+      submit: flow.submit,
     }
   })
 
@@ -376,7 +355,7 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
       key: metadata.dpopKey,
       nonce: metadata.dpopNonce,
     }
-    let result = yield* post(http, form, { ...proof, jti: random(24) })
+    let result = yield* post(http, form, { ...proof, jti: OauthLoopback.random(24) })
     // Two rejections are fixed by retrying once each, in either order. A stale nonce (and none at all after sign-in,
     // since sign-in and refresh use separate nonces) gets `use_dpop_nonce` with a fresh nonce. A clock more than 10s
     // ahead of Google's gets `invalid_dpop_proof`; the retry takes the proof time from the response's `Date` header.
@@ -385,10 +364,10 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
       else if (result.error === "invalid_dpop_proof" && proof.iat === undefined && result.serverTime)
         proof.iat = result.serverTime
       else break
-      result = yield* post(http, form, { ...proof, jti: random(24) })
+      result = yield* post(http, form, { ...proof, jti: OauthLoopback.random(24) })
     }
     if (result.error === "invalid_grant" || result.error === "unauthorized_client")
-      return yield* Effect.fail(new Error(`Your ${name} sign-in expired. Sign in with Google again.`))
+      return yield* Effect.fail(new Error(`Your ${name} sign-in expired. Run /connect to sign in with Google again.`))
     const tokens = result.tokens
     if (!tokens)
       return yield* Effect.fail(new Error(`Google sign-in failed: ${result.error ?? `HTTP ${result.status}`}`))
@@ -446,36 +425,46 @@ function callbackError(params: URLSearchParams) {
   return params.get("code")?.trim() ? undefined : "Missing authorization code"
 }
 
-// Copy from Google's partner guide: no upgrade link on daily limits, an upgrade link on plan errors.
-// A model or feature the plan doesn't include: a 400 naming per-user quota, or a daily-limit 429 that asks to upgrade the
-// tier with no retry time or a zero limit. Retrying never helps.
-function unsupported(status: number, message: string, retryAfter: number) {
-  const copy = `This model or feature isn't available on the ${name}. Switch to another Gemini model or use a Gemini API key.`
-  if (status === 400)
-    return /not supported for per-user quota|(?:isn't|aren't) supported for this request/i.test(message)
-      ? copy
-      : undefined
-  if (status !== 429 || !/per day|today's .*limit|daily limit/i.test(message)) return
-  if ((/please upgrade your tier/i.test(message) && retryAfter <= 0) || /limit: 0\b/i.test(message)) return copy
+// Copy from Google's partner guide. The monthly allowance is shared by every model, so its message never suggests
+// switching models or upgrading.
+const burst = "Google is limiting requests right now. Retrying shortly."
+const unavailable = `This model or feature isn't available on the ${name}. Switch to another Gemini model or use a Gemini API key.`
+
+// Google's three 429s: a model or feature the plan doesn't include (zero quota, or an upgrade request with no retry
+// time), the monthly allowance (its message, a non-minute quota, or a reset 5+ minutes away) and a per-minute burst.
+// Google may send a short default Retry-After with the allowance, so only 5+ minutes counts as a reset time.
+function describeLimit(
+  message: string,
+  violations: ReadonlyArray<{ quotaId?: string; quotaValue?: string | number }>,
+  wait: number,
+) {
+  const allowanceID = (id = "") => /Month|Per30Days|Week|PerDay/.test(id)
+  const allowance = /reached (?:your monthly|today's) .*?(?:allowance|limit)/i.test(message)
+  const sanitized =
+    /rate limit exceeded(?: for model \S+)? \((?:limit: (\d+) )?(?:tokens|requests|usage|allowance) per (?:month|day)\)/i.exec(
+      message,
+    )
+  const violation = violations.find((item) => allowanceID(item.quotaId)) ?? violations[0]
+  const upgradeOnly = /please upgrade your tier/i.test(message) && !/please retry in/i.test(message) && wait <= 0
+  if (sanitized?.[1] === "0" || (!allowance && (String(violation?.quotaValue) === "0" || upgradeOnly)))
+    return unavailable
+  if (!allowance && !sanitized && !allowanceID(violation?.quotaId) && wait < 300) return burst
+  const reset = wait >= 300 ? ` It resets in ${duration(wait)}.` : ""
+  return `You've reached your monthly ${plan} allowance in third-party apps.${reset} Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset. Learn more: ${guideURL}`
 }
 
-function describe(status: number, message: string, body: string, retryAfter: number) {
-  if (status === 400)
+function describe(status: number, message: string, body: string) {
+  if (status === 400) {
+    if (/not supported for per-user quota|(?:isn't|aren't) supported for this request/i.test(message))
+      return unavailable
     return /location is not supported|not available in your current location/i.test(message)
       ? "Gemini API access isn't available in your region. See https://ai.google.dev/gemini-api/docs/available-regions."
       : undefined
-  if (status === 429) {
-    // A neutral message, so wording such as "quota exceeded" can't make OpenCode treat it as a quota error.
-    if (!/today's .*limit|per day|daily limit/i.test(message))
-      return "Google is limiting requests right now. Retrying shortly."
-    const reset = retryAfter > 0 ? ` It resets in ${duration(retryAfter)}.` : ""
-    return `You've reached today's ${name} usage limit for this model.${reset} Switch to another Gemini model or use a Gemini API key.`
   }
   // Scope, disabled-API and client errors are configuration problems, not plan eligibility.
   // The reason can sit in error.details, so check the whole body.
   if (/scope|SERVICE_DISABLED|serviceusage|oauth client is not authorized/i.test(body)) return
-  const link = /https:\/\/one\.google\.com\/\S+/.exec(message)?.[0].replace(/[.,)]+$/, "") ?? plansURL
-  return `Your Google account doesn't have an eligible ${name}. Upgrade to ${plan} at ${link} or use a Gemini API key.`
+  return `Your Google account doesn't have an eligible ${name}. Upgrade to ${plan} at ${plansURL} or use a Gemini API key.`
 }
 
 // Retry-After is seconds or an HTTP date.
@@ -487,12 +476,13 @@ function retryAfter(value: string | null) {
   return Number.isNaN(date) ? 0 : Math.max(0, (date - Date.now()) / 1000)
 }
 
-// Google can put the reset time in the message instead ("Please retry in 5h18m24s").
-function retryIn(message: string) {
-  const match = /retry in ((?:\d+(?:\.\d+)?[hms])+)/i.exec(message)?.[1]
-  if (!match) return 0
+// Google can put the reset time in RetryInfo ("19104s") or the message ("Please retry in 5h18m24s").
+function retryIn(text: string) {
+  const match = /^((?:\d+(?:\.\d+)?[hms])+)$|retry in ((?:\d+(?:\.\d+)?[hms])+)/i.exec(text.trim())
+  const value = match?.[1] ?? match?.[2]
+  if (!value) return 0
   const unit = { h: 3600, m: 60, s: 1 }
-  return [...match.matchAll(/(\d+(?:\.\d+)?)([hms])/gi)].reduce(
+  return [...value.matchAll(/(\d+(?:\.\d+)?)([hms])/gi)].reduce(
     (sum, part) => sum + Number(part[1]) * unit[part[2]!.toLowerCase() as keyof typeof unit],
     0,
   )
@@ -500,11 +490,8 @@ function retryIn(message: string) {
 
 function duration(seconds: number) {
   const total = Math.max(1, Math.round(seconds / 60))
+  if (total >= 1440) return `${Math.floor(total / 1440)}d ${Math.floor((total % 1440) / 60)}h`
   return total >= 60 ? `${Math.floor(total / 60)}h ${total % 60}m` : `${total}m`
-}
-
-function random(bytes = 32) {
-  return Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString("base64url")
 }
 
 async function sha256(text: string) {

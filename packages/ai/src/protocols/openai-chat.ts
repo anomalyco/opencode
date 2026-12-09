@@ -341,6 +341,7 @@ interface LoweringOptions {
 
 type MessageLoweringOptions = LoweringOptions & {
   readonly metadataKey: string
+  readonly requireAssistantContent?: boolean
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
 }
 
@@ -528,7 +529,7 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     role: "assistant" as const,
     content: (() => {
       if (content.some((part) => part.cache_control !== undefined)) return content
-      if (content.length === 0 && toolCalls.length > 0) return null
+      if (content.length === 0 && toolCalls.length > 0) return options.requireAssistantContent ? "" : null
       return content.map((part) => part.text).join("")
     })(),
     ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
@@ -615,6 +616,7 @@ const lowerMessages = Effect.fnUntraced(function* (
   const lowering = {
     ...options,
     metadataKey: request.model.api.metadataKey ?? request.model.provider,
+    requireAssistantContent: request.model.compatibility?.requireAssistantContent,
     toolCallID: (id: string) => {
       if (mistral)
         return id
@@ -1149,7 +1151,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     // and `finishEvents` closes it once with the complete metadata.
     if (delta?.content) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", delta.content)
 
-    if (delta?.refusal) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal)
+    if (delta?.refusal) lifecycle = Lifecycle.refused(Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal))
 
     // Compatible providers may omit indexes. Prefer durable identity, then use
     // batch position for parallel deltas or the latest call for sparse chunks.

@@ -3,8 +3,16 @@ import { ProgressEvent } from "./generation.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
-import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
-import { AI } from "./ai.js"
+import {
+  AIError,
+  InvalidProviderOutputError,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
+  type OpenString,
+  type BaseRequest,
+} from "./schema/index.js"
+import { AIService } from "./ai-service.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -104,10 +112,17 @@ export const SpeechEvent = Schema.Union([
 export type SpeechEvent = Schema.Schema.Type<typeof SpeechEvent>
 
 /** Folds a finished speech stream into its response. */
-export const collectSpeechResponse = (events: ReadonlyArray<SpeechEvent>): Effect.Effect<SpeechResponse> => {
+export const collectSpeechResponse = (events: ReadonlyArray<SpeechEvent>): Effect.Effect<SpeechResponse, AIError> => {
   const finish = events.find((event) => event.type === "finish")
-  // Every speech protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
-  if (finish === undefined) return Effect.die(new Error("The speech stream completed without a finish event"))
+  if (finish === undefined)
+    return Effect.fail(
+      new AIError({
+        reason: new InvalidProviderOutputError({
+          message: "The speech stream completed without a finish event",
+          classification: "incomplete-stream",
+        }),
+      }),
+    )
   const timestamps = events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)
   return Effect.succeed(
     new SpeechResponse({
@@ -134,17 +149,17 @@ const requestEffect = (input: SpeechRequestInput) => parseRequest(() => request(
 
 export function generate<const Model extends SpeechModel>(
   input: SpeechRequestInput<Model>,
-): Effect.Effect<SpeechResponse, AIError, AI.Service>
+): Effect.Effect<SpeechResponse, AIError, AIService>
 export function generate(input: SpeechRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.speech.generate(request))))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.speech.generate(request))))
 }
 
 export function stream<const Model extends SpeechModel>(
   input: SpeechRequestInput<Model>,
-): Stream.Stream<SpeechEvent, AIError, AI.Service>
+): Stream.Stream<SpeechEvent, AIError, AIService>
 export function stream(input: SpeechRequestInput) {
   return Stream.unwrap(
-    requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.useSync((ai) => ai.speech.stream(request)))),
+    requestEffect(input).pipe(Effect.flatMap((request) => AIService.useSync((ai) => ai.speech.stream(request)))),
   )
 }
 

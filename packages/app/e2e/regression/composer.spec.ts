@@ -1013,6 +1013,9 @@ test.describe("touch keyboard", () => {
 
     const bar = page.locator('[data-slot="composer-touch-bar"]')
 
+    // Opening the session focuses the editor without a keyboard; the touch bar waits for a press into the editor.
+    await expect(bar).toHaveCount(0)
+    await view.editor.tap()
     await expect(bar).toBeVisible()
     await expect(page.locator('[data-action="composer-attach"]')).toHaveCount(0)
     await expect(view.editor).toHaveAttribute("enterkeyhint", "enter")
@@ -1047,6 +1050,7 @@ test.describe("touch keyboard", () => {
     const suggestions = page.locator('[data-component="composer-suggestions"]')
     const slash = page.locator('[data-slot="composer-touch-bar"] [data-action="composer-commands"]')
 
+    await view.editor.tap()
     await slash.tap()
     await expect(suggestions).toBeVisible()
     await expect(view.editor).toHaveText("/")
@@ -1087,6 +1091,16 @@ test.describe("touch keyboard", () => {
     await at.tap()
     await expect(suggestions).toBeHidden()
     await expect(view.editor).toHaveText("keep me now ")
+  })
+
+  test("a new draft focuses the editor but waits for a tap to show the touch bar", async ({ page }) => {
+    const view = await openDraft(page, { name: "ComposerTouchDraft" })
+    const bar = page.locator('[data-slot="composer-touch-bar"]')
+
+    await expect(view.editor).toBeFocused()
+    await expect(bar).toHaveCount(0)
+    await view.editor.tap()
+    await expect(bar).toBeVisible()
   })
 })
 
@@ -1402,11 +1416,24 @@ test("lists slash commands in their built-in order", async ({ page }) => {
     "/terminal",
     "/mcp",
     "/model",
+    "/usage",
     "/connect",
     "/reload",
     "/agent",
     "/btw",
   ])
+})
+
+test("/usage opens the Usage dialog", async ({ page }) => {
+  const { editor } = await openSession(page, { name: "ComposerUsage", provider: NO_PROVIDER })
+
+  await editor.fill("/usage")
+  await expect(page.locator('[data-suggestion-id="usage.view"]')).toHaveAttribute("data-active", "")
+  await editor.press("Enter")
+  // The mock server reports no Console sign-in, so the dialog says so.
+  const usage = page.getByRole("dialog", { name: "Usage", exact: true })
+  await expect(usage.getByText("Not signed in to OpenCode Console", { exact: true })).toBeVisible()
+  await expect(editor).toBeEmpty()
 })
 
 test("/reload reloads the server's configuration once and reports it", async ({ page }) => {

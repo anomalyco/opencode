@@ -2,18 +2,20 @@ import { describe, expect } from "bun:test"
 import { Effect, Fiber, Ref, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { AIError, InvalidProviderOutputError } from "../src/effect.js"
-import { resultEvents, wait, type Reason, type Route, type Status } from "../src/generation.js"
+import { resultEvents, wait, type Route, type Status } from "../src/generation.js"
 import { it } from "./lib/effect.js"
 
-/** In-memory generation route whose status advances through `statuses` on every poll; `error` carries `reason`. */
-const scriptedRoute = (statuses: ReadonlyArray<Status["status"]>, result: string, reason: Reason = "failed") =>
+const jobFailed = new AIError({ reason: new InvalidProviderOutputError({ message: "Generation ended failed" }) })
+
+/** In-memory generation route whose status advances through `statuses` on every poll. */
+const scriptedRoute = (statuses: ReadonlyArray<Status["status"]>, result: string) =>
   Effect.gen(function* () {
     const polls = yield* Ref.make(0)
     // `count` is the number of polls so far; the first poll observes `statuses[0]`.
     const status = (count: number): Status => {
       const current = statuses[Math.min(Math.max(count - 1, 0), statuses.length - 1)]
-      if (current === "error") return { status: "error", reason }
-      if (current === "completed") return { status: "completed" }
+      if (current === "failed") return { status: "failed", error: jobFailed }
+      if (current === "completed" || current === "cancelled" || current === "expired") return { status: current }
       return { status: "running", progress: count / statuses.length }
     }
     const route: Route<string> = {
@@ -21,10 +23,9 @@ const scriptedRoute = (statuses: ReadonlyArray<Status["status"]>, result: string
       result: Effect.gen(function* () {
         const current = status(yield* Ref.get(polls))
         if (current.status === "completed") return result
+        if (current.status === "failed") return yield* current.error
         return yield* new AIError({
-          reason: new InvalidProviderOutputError({
-            message: `Generation ended ${current.status === "error" ? current.reason : current.status}`,
-          }),
+          reason: new InvalidProviderOutputError({ message: `Generation ended ${current.status}` }),
         })
       }),
     }
@@ -118,7 +119,7 @@ describe("generation polling", () => {
 
   it.effect("surfaces the route failure body for failed generations", () =>
     Effect.gen(function* () {
-      const scripted = yield* scriptedRoute(["running", "error"], "unused", "failed")
+      const scripted = yield* scriptedRoute(["running", "failed"], "unused")
       const fiber = yield* Effect.forkChild(
         wait({ id: "gen_1", status: running, route: scripted.route }, { poll: { interval: "1 second" } }).pipe(
           Effect.flip,

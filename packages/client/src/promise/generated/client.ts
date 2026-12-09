@@ -95,6 +95,10 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionContextUsageInput,
+  ExperimentalSessionContextUsageOutput,
+  ExperimentalSessionContextRawInput,
+  ExperimentalSessionContextRawOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -162,6 +166,10 @@ import type {
   ExperimentalMcpConnectOutput,
   ExperimentalMcpDisconnectInput,
   ExperimentalMcpDisconnectOutput,
+  ExperimentalMcpAppResourceInput,
+  ExperimentalMcpAppResourceOutput,
+  ExperimentalMcpAppCallInput,
+  ExperimentalMcpAppCallOutput,
   ExperimentalMcpClientTokenInput,
   ExperimentalMcpClientTokenOutput,
   CredentialListOutput,
@@ -290,6 +298,12 @@ import type {
   ExperimentalArtifactsDeleteOutput,
   ExperimentalArtifactsViewInput,
   ExperimentalArtifactsViewOutput,
+  ExperimentalSecretListInput,
+  ExperimentalSecretListOutput,
+  ExperimentalSecretSetInput,
+  ExperimentalSecretSetOutput,
+  ExperimentalSecretRemoveInput,
+  ExperimentalSecretRemoveOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
@@ -545,7 +559,7 @@ export function make(options: ClientOptions) {
         ),
       pair: (requestOptions?: RequestOptions) =>
         request<ServerPairOutput>(
-          { method: "POST", path: `/api/pair`, successStatus: 200, declaredStatuses: [400, 401], empty: false },
+          { method: "POST", path: `/api/pair`, successStatus: 200, declaredStatuses: [400, 401, 403], empty: false },
           requestOptions,
         ),
       connect: (input: ServerConnectInput, requestOptions?: RequestOptions) =>
@@ -554,7 +568,7 @@ export function make(options: ClientOptions) {
             method: "GET",
             path: `/auth/connect/${encodeURIComponent(input.code)}`,
             successStatus: 200,
-            declaredStatuses: [400, 401],
+            declaredStatuses: [400, 401, 403],
             empty: false,
           },
           requestOptions,
@@ -1183,6 +1197,30 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        contextUsage: (input: ExperimentalSessionContextUsageInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionContextUsageOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/context/usage`,
+              query: { topItems: input["topItems"], includeText: input["includeText"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        contextRaw: (input: ExperimentalSessionContextRawInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionContextRawOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/context/raw`,
+              query: { includePrompt: input["includePrompt"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
         instructions: {
           entry: {
             list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>
@@ -1409,6 +1447,34 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        app: {
+          resource: (input: ExperimentalMcpAppResourceInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalMcpAppResourceOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/mcp/${encodeURIComponent(input.server)}/app/resource`,
+                query: { location: input["location"] },
+                body: { sessionID: input["sessionID"], uri: input["uri"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          call: (input: ExperimentalMcpAppCallInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalMcpAppCallOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/mcp/${encodeURIComponent(input.server)}/app/call`,
+                query: { location: input["location"] },
+                body: { sessionID: input["sessionID"], name: input["name"], arguments: input["arguments"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
         client: {
           token: (input: ExperimentalMcpClientTokenInput, requestOptions?: RequestOptions) =>
             request<ExperimentalMcpClientTokenOutput>(
@@ -1835,6 +1901,7 @@ export function make(options: ClientOptions) {
                 files: input["files"],
                 entry: input["entry"],
                 provider: input["provider"],
+                visibility: input["visibility"],
                 sessionID: input["sessionID"],
               },
               successStatus: 200,
@@ -1895,6 +1962,49 @@ export function make(options: ClientOptions) {
               declaredStatuses: [400, 401, 403, 404, 503],
               empty: false,
               binary: true,
+            },
+            requestOptions,
+          ),
+      },
+      secret: {
+        list: (input?: ExperimentalSecretListInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSecretListOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/secret`,
+              query: { projectID: input?.["projectID"], scope: input?.["scope"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        set: (input: ExperimentalSecretSetInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSecretSetOutput }>(
+            {
+              method: "PUT",
+              path: `/api/experimental/secret`,
+              body: {
+                name: input["name"],
+                value: input["value"],
+                scope: input["scope"],
+                projectID: input["projectID"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        remove: (input: ExperimentalSecretRemoveInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSecretRemoveOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/secret`,
+              query: { name: input["name"], scope: input["scope"], projectID: input["projectID"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 403],
+              empty: true,
             },
             requestOptions,
           ),
@@ -2247,7 +2357,7 @@ export function make(options: ClientOptions) {
             {
               method: "PATCH",
               path: `/api/experimental/config`,
-              body: { shell: input?.["shell"], agents: input?.["agents"] },
+              body: { shell: input?.["shell"], agents: input?.["agents"], experimental: input?.["experimental"] },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,

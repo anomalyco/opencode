@@ -15,6 +15,12 @@ import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useUsageFormat } from "@/usage/format"
 import type { ModelBadge } from "@/usage/limits"
+import { composerSecrets, secretScopeKey } from "@/secrets/composer-secret-state"
+import { InlineSecretBar } from "@/secrets/inline-secret-bar"
+import { useSessionLayout } from "@/session/session-layout"
+import { createEnvSecretsEnabled } from "@/secrets/enabled"
+import { useData } from "@/runtime/server/current"
+import { useWorkspaceLocation } from "@/workspaces/location"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
 import {
@@ -34,14 +40,23 @@ export function Composer(props: {
   const dialog = useDialog()
   const command = useCommand()
   const language = useLanguage()
+  const data = useData()
+  const workspace = useWorkspaceLocation()
+
+  const envSecrets = createEnvSecretsEnabled(
+    () => data,
+    () => workspace().directory,
+  )
+
+  const layout = useSessionLayout()
+  const secretScope = () => secretScopeKey(layout.params.id, workspace().directory)
 
   const modelName = () => {
     const preview = props.model.model.preview
 
     if (preview) return preview.model
     const selection = props.model.model.selection
-    // The speed shows beside the name, so the name is the model's own.
-    const model = selection.standard?.() ?? selection.current()
+    const model = selection.current()
 
     if (model) return model.name
     const key = selection.key()
@@ -75,6 +90,42 @@ export function Composer(props: {
         queueFirstLabel={language.t("session.queue.first")}
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
+        secrets={envSecrets() ? composerSecrets.attached(secretScope()) : undefined}
+        secretLabel={language.t("settings.secrets.action.add")}
+        onAddSecret={envSecrets() ? () => composerSecrets.open(secretScope()) : undefined}
+        onSecretClick={(secret) =>
+          composerSecrets.open(secretScope(), {
+            mode: "rotate",
+            name: secret.name,
+            scope: secret.scope,
+            projectID: secret.projectID,
+          })
+        }
+        onSecretRemove={(name) => composerSecrets.detach(secretScope(), name)}
+        secretEditor={
+          // Only while a draft is open: the editor wraps whatever it gets in padding, so an empty element would still show.
+          envSecrets() && composerSecrets.draft(secretScope()) ? (
+            <Show when={composerSecrets.draft(secretScope())} keyed>
+              {(draft) => (
+                <InlineSecretBar
+                  mode={draft.mode}
+                  initialName={draft.name}
+                  initialScope={draft.scope}
+                  projectID={draft.mode === "rotate" ? draft.projectID : workspace().current?.project.id}
+                  onSaved={(saved) => {
+                    composerSecrets.attach(secretScope(), saved)
+                    composerSecrets.close(secretScope())
+                    props.model.restoreFocus()
+                  }}
+                  onCancel={() => {
+                    composerSecrets.close(secretScope())
+                    props.model.restoreFocus()
+                  }}
+                />
+              )}
+            </Show>
+          ) : undefined
+        }
         modelControl={
           <ComposerModelControl
             loading={props.model.model.loading}

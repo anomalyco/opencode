@@ -15,6 +15,7 @@ const provider = openai({ apiKey: process.env.OPENAI_API_KEY })
 
 const input = { model: provider.model("gpt-4o-mini"), prompt: "Say hello." }
 console.log(await ai.text(input)) // just the answer's text
+// ai.text fails with an AIError (details.kind "output-limit" or "content-filter", details.partial) when the answer is cut off
 const response = await ai.generate(input) // { message, usage?, finish }
 console.log(Message.text(response.message), response.usage?.totalTokens, response.finish.reason)
 // also Message.reasoning(response.message), Message.toolCalls(response.message)
@@ -65,7 +66,7 @@ const program = Effect.gen(function* () {
   console.log(Message.text(response.message))
 })
 
-// Every client plus the HTTP request executor; `AI.layerWith(executor)` swaps the executor.
+// Every client over `fetch`; `AI.layerWith(http)` runs them on another `HttpClient`.
 await Effect.runPromise(program.pipe(Effect.provide(AI.fetchLayer)))
 ```
 
@@ -96,11 +97,12 @@ calls, which may be cut off. `toolChoice` takes a mode (`"auto"`, `"none"` or `"
 values the name is checked at compile time, and a name that none of the request's tools has fails before sending. A
 forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
 a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
-loop is interrupted.
+loop is interrupted, which ends the loop with the abort rather than an error result.
 `input` is an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...) that
 validates and types the arguments, or a raw JSON Schema object, such as an MCP tool's, whose arguments arrive as
 `unknown`. An optional `output` describes the result: an Effect Schema or Standard Schema next to a typed `input`,
-which also validates it, or a JSON Schema next to a raw one. `tool` from `@opencode/ai/effect` takes the same options
+which also validates it, or a JSON Schema next to a raw one. A result that doesn't match `output` is a bug in the tool,
+not something the model can fix, so it fails the loop with an `AIError` instead of going back to the model. `tool` from `@opencode/ai/effect` takes the same options
 with an Effect execute:
 
 ```ts
@@ -144,7 +146,9 @@ const weather = tool({
 
 The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
 `length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
-content filter blocked the response, and the provider's `raw` finish reason. To skip the events, `ai.collect` folds a
+content filter blocked the response, and the provider's `raw` finish reason. A provider's structured refusal (OpenAI's
+`refusal` field, Anthropic's `refusal` stop reason) finishes as `content-filter` with `raw: "refusal"`, its text kept
+as ordinary text; a model that just writes "I can't help with that" as its answer finishes with `stop`. To skip the events, `ai.collect` folds a
 stream from `stream` or `loop` into one result: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
 `usage`, `finish` (`{ reason, detail?, raw? }`), and `object` with `schema`.
@@ -193,7 +197,9 @@ const res = await ai.generate({ model, prompt: "Pick a city.", schema: City }) /
 res.object.city
 ```
 
-`stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. When a
+`stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. Without
+`until`, a `loop` finish always has `object`; with `until`, `object` is optional, since `until` can end the loop before
+the model answers. When a
 `loop` step calls the hidden tool alongside other tools, those tools still run and the loop ends with that step's
 answer, without another model call. The hidden call then stays in `message` with a plain success result, so every call
 in the history has a result. A decode failure is an `AIError` whose `partial` holds the response; in that case the
@@ -202,7 +208,8 @@ step's other tools don't run.
 ### Errors
 
 Every failure is an `AIError`. `error.details` says what went wrong as plain data: narrow on `details.kind` to read the
-fields that kind carries. `error.isRetryable` says whether the same request may succeed when sent again.
+fields that kind carries. `error.isRetryable` says whether the same request may succeed when sent again. `isRetryable(error)` and
+`isContextOverflow(error)` answer the same for any caught value, `false` when it isn't an `AIError`.
 
 ```ts
 try {
@@ -234,14 +241,17 @@ try {
 | `quota-exceeded`    | Out of credits or plan limits; waiting rarely helps                                    | `status`, `code`, `retryAfterMs` |
 | `context-overflow`  | The request is longer than the model's context window                                  | `status`, `code`                 |
 | `payload-too-large` | The request body is over the provider's size limit                                     | `status`, `code`                 |
+| `media-limit`       | The request carries more images, PDFs, audio or video than the provider allows         | `status`, `code`                 |
 | `invalid-reasoning` | The provider rejected reasoning state sent back to it, such as a thinking signature    | `status`, `code`                 |
 | `invalid-request`   | The provider rejected the request as sent, such as an unknown model or a bad parameter | `status`, `code`, `parameter`    |
 | `auth`              | Missing, invalid or unauthorized credentials                                           | `status`, `code`                 |
 | `content-filter`    | Blocked by the provider's content policy                                               | `status`, `code`                 |
-| `provider`          | The provider failed: a server error, an overload, malformed output or an unknown error | `status`, `code`, `retryAfterMs` |
-| `timeout`           | A request, response or caller-supplied deadline elapsed                                | `timeoutMs`                      |
+| `provider`          | A server error, an overload, a stream that ended early or an unknown failure           | `status`, `code`, `retryAfterMs` |
+| `invalid-output`    | The provider's output doesn't decode; sending again won't help                         | `status`, `code`, `route`        |
+| `timeout`           | A deadline elapsed: the `headers`, `chunk` or `total` HTTP limit, or a job's `poll`    | `scope`, `timeoutMs`             |
 | `network`           | The connection failed                                                                  | `code`, such as `"ECONNRESET"`   |
 | `unsupported`       | The model's route does not implement the operation; detected before any request        | `operation`                      |
+| `job-incomplete`    | `result` read a queued job that is still running, or was cancelled or expired          | `state`, `jobId`                 |
 
 `status` is absent when the provider reported the failure mid-stream rather than in a failed response. `error.status`,
 `error.code` and `error.retryAfterMs` read the same values without narrowing. `error.message` is the provider's or
@@ -332,24 +342,24 @@ const image = Effect.gen(function* () {
 await Effect.runPromise(image.pipe(Effect.provide(AI.fetchLayer), Effect.provide(NodeFileSystem.layer)))
 ```
 
-Advanced: `AI.layer` requires `RequestExecutor.Service`. Compose it with
-`Layer.provideMerge`, not `Layer.provide`: `asset.bytes()`, `Media.write`, and Gemini's `media` output parts need the
-executor too, and hiding it fails type-checking with `RequestExecutorService` left in the requirements.
+Advanced: `AI.layer` requires Effect's standard `HttpClient.HttpClient`; `AI.layerWith(http)` provides `AI` over
+`http` and keeps the client in its output. Compose your own with `Layer.provideMerge`, not `Layer.provide`:
+`asset.bytes()`, `Media.write`, Realtime, and Gemini's `media` output parts need the client too, and hiding it fails
+type-checking with `HttpClient` left in the requirements. A client that presents client certificates reads the
+request's `http.tls` from `AI.CurrentTls`.
 
-To share a policy such as logging across every client, wrap the executor once with `RequestExecutor.middleware`:
+To share a policy such as logging across every client, wrap the clients once with `AI.middleware`:
 
 ```ts
-import { RequestExecutor } from "@opencode/ai/internal"
-
-const logged = RequestExecutor.middleware((request, next) =>
+const logged = AI.middleware((request, next) =>
   Effect.log(`${request.method} ${request.url}`).pipe(Effect.andThen(next(request))),
-)
+) // over AI.fetchLayer, or pass another layer such as AI.layerWith(http)
 
-const everything = AI.layerWith(logged) // or, from `@opencode/ai`, AI.make({ middleware }) with a FetchMiddleware
+// or, from `@opencode/ai`, AI.make({ middleware }) with a FetchMiddleware
 ```
 
 To hook only some calls, such as adding a per-user header, scope middleware to them. It runs on every provider request
-they make, whatever the modality: submits, polls, results and cancels. Executor-wide middleware wraps it.
+they make, whatever the modality: submits, polls, results and cancels. `AI.middleware` wraps it.
 
 ```ts
 // Effect: an Effect or a Stream
@@ -360,7 +370,7 @@ const video =
   Effect.gen(function* () {
     const job = yield* ai.video.start({ model, prompt: "A red balloon floats up" })
     return yield* ai.video.result(model, job.id)
-  }).pipe(RequestExecutor.withMiddleware(signed))
+  }).pipe(AI.withMiddleware(signed))
 ```
 
 The Promise API takes the same hook with standard fetch types as `middleware` on any call's options; a handle the call
@@ -507,8 +517,8 @@ const [refund, department] = response.answers
 `input` is a JSON object or an ordered list of `text`, `json` and `media` parts. Answers come back in question order.
 A `predicate` can say what counts as true and as false with `criteria: { true, false }`; hosts without a criteria field
 read them appended to the instructions.
-A question the host declines is `{ name, type: "error", reason, message? }`, with `reason` such as `"refusal"`; the
-other answers still come back.
+A question the host declines is `{ name, type: "error", reason, raw?, message? }`, with `reason` `"refusal"`, or
+`"unknown"` with the host's own reason in `raw`; the other answers still come back.
 `response.usage` has `inputTokens`, `outputTokens`, `totalTokens` and the host's reported `cost` when it sends one;
 the host's raw usage stays in `native`.
 Media goes wherever the host reads it, and a kind the host has no place for fails the call. Host-specific fields go in
@@ -1223,7 +1233,7 @@ The hosted result is represented as a provider-executed tool call and a tool res
 `ai.image.generate` and `ai.image.stream` poll a queued image route for you. To manage the job yourself, use the same
 calls as video: `start` submits it and returns `{ id }` at once, the provider's job ID as a string you can store and
 read back from another process, and `status`, `result` and `cancel` take the model and that `id`. `status` is one read;
-`result` fails with an `InvalidRequest` reason while the job is still running; `cancel` fails with an
+`result` fails with a `job-incomplete` error while the job is still running; `cancel` fails with an
 `UnsupportedOperation` reason when the provider has no cancel endpoint. No shipped image route is queued yet, so on
 every image model today all four fail with an `UnsupportedOperation` reason before sending anything.
 
@@ -1271,8 +1281,8 @@ const program = Effect.gen(function* () {
   job.id // the provider's job ID: store it with the provider and model ID
 
   const status = yield* ai.video.status(model, job.id)
-  status.status // "running" | "completed" | "error"
-  if (status.status === "error") status.reason // "failed" | "cancelled" | "expired"
+  status.status // "running" | "completed" | "failed" | "cancelled" | "expired"
+  if (status.status === "failed") status.error // the AIError `result` fails with
   if (status.status === "running") status.progress // 0..1, only when the provider reports it
 
   const response = yield* ai.video.result(model, job.id)
@@ -1291,8 +1301,10 @@ may reject, like an unsupported duration or too many references, go to the provi
 `Media.image(...)`, which rejects assets known to be video, audio or documents; URLs and provider file references
 whose type isn't stated are sent and checked by the provider. `references` take any kind.
 
-`status` is one read; `result` fails with an `InvalidRequest` reason when the job hasn't finished, and with the
-provider's reason (and terminal document on `reason.body`) when it failed, was cancelled or expired. Moderation
+`status` is one read, and fails with an `InvalidProviderOutput` reason on a job state the provider never documented
+rather than reporting it as running. `result` fails with a `job-incomplete` error (`details.state` is `running`,
+`cancelled` or `expired`) when the job has no output, and with the provider's reason (and terminal document on
+`reason.body`) when it failed, the same error a `failed` status carries. Moderation
 outcomes (xAI `respect_moderation`) fail with a `ContentPolicy` reason when no video comes back. Status and result reads
 retry transient failures (rate limits, provider 5xx, network errors) with backoff that honors `retry-after`; `start`
 and `cancel` never retry. `cancel` fails with an `UnsupportedOperation` reason on providers without a cancel endpoint,
@@ -1533,7 +1545,7 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`Media`** — the shared asset type (`Media.Asset`, `Media.Source`) and constructors used by messages, tool results, and media requests.
 - **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input.
 - **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`.
-- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires `RequestExecutor.Service`; `AI.layerWith(executor)` and `AI.fetchLayer` provide `AI` and the executor in one layer.
+- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires Effect's `HttpClient.HttpClient`; `AI.layerWith(http)` and `AI.fetchLayer` provide `AI` and the client in one layer. `AI.middleware` and `AI.withMiddleware` hook HTTP for every call or for one Effect or Stream, and `AI.CurrentTls` carries a request's client certificate to the `HttpClient`.
 - **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `stream`, `loop`, `compact`, `canCompact`) at the top level plus `image`, `video`, `speech`, `transcription`, `decision` and `embedding` as Promise / `AsyncIterable` APIs, plus `file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize` for assets. `AI.make({ fetch?, middleware? })` builds a client with its own `fetch` and client-wide `middleware`. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
 - **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Extraction` and `Realtime`. See [Experimental](#experimental).
 
@@ -1575,7 +1587,7 @@ response.answers.total.value // 1080, or null when the input does not say
 
 Value answers carry `guess`, `nullProbability` and `confidence`; text answers carry a `span` into `input`. Estimates and
 forecasts return `median`, `p10` and `p90`. Field options other than `type`, `instructions` and `nullThreshold` go to
-Clairic as written. Extraction is Effect-only: provide `AI.fetchLayer` (or `RequestExecutor.fetchLayer`). Images are
+Clairic as written. Extraction is Effect-only: provide `AI.fetchLayer` (or any `HttpClient`). Images are
 not supported yet.
 
 ## Testing
@@ -1648,7 +1660,7 @@ const layer = TestAI.layer({
 `TestAI.make(implementation)` returns the same service value without a layer.
 
 Other modalities and the Promise client have no scripted test double. Test them with a `fetch` that answers the HTTP
-requests: `AI.layerWith(executor)` for the Effect API, `AI.make({ fetch })` for the Promise API.
+requests: `AI.layerWith(http)` for the Effect API, `AI.make({ fetch })` for the Promise API.
 
 ## Provider compaction
 
@@ -1858,7 +1870,7 @@ Normalized cache usage is read back into `response.usage.cacheReadInputTokens` a
 
 ## Providers
 
-A provider is a function from settings to a provider value. Settings are the connection keys (`apiKey`, `baseURL`, `headers`, `body`), the provider's own settings and its default API's provider options; any other key is a type error, and other provider options go in `native` (`openai({ native: { custom: true } })`). `Provider.SettingsOf<typeof openai>` is that type, derived from the provider. A package path's `model(modelID, settings)` takes settings as config files write them: every key it doesn't read is sent as a provider option. `provider.model(id)` returns a model on the provider's first language API, and `provider.model(id, { api })` picks another language API by name. `provider.image(id)`, `video`, `speech`, `transcription`, `decision` and `embedding` return a model on that kind's first API (or the one `{ api }` names). Each accessor, `model` included, exists only for the kinds the provider serves, and naming an API of another kind is a type error (an `AIError` with an `UnsupportedOperation` reason for untyped callers). The model holds its API with the host's base URL, auth and the key its `native` metadata goes under. Making a provider reads nothing: API keys and other environment fallbacks (`AWS_REGION`, Google Vertex's project and location) are read when a request is sent, and bad settings fail that request with a typed error.
+A provider is a function from settings to a provider value. Settings are the connection keys (`apiKey`, `baseURL`, `headers`, `body`), the provider's own settings and its default API's provider options; any other key is a type error, and other provider options go in `native` (`openai({ native: { custom: true } })`). `Provider.SettingsOf<typeof openai>` is that type, derived from the provider. A package path's `model(modelID, settings)` takes settings as config files write them: every key it doesn't read is sent as a provider option. `provider.model(id)` returns a model on the provider's first language API, and `provider.model(id, { api })` picks another language API by name. `provider.image(id)`, `video`, `speech`, `transcription`, `decision` and `embedding` return a model on that kind's first API (or the one `{ api }` names). Each accessor, `model` included, exists only for the kinds the provider serves, and naming an API of another kind is a type error (an `AIError` with an `UnsupportedOperation` reason for untyped callers). The model holds its API with the host's base URL, auth and the key its `native` metadata goes under. URL settings (Amazon Bedrock's region, Google Vertex's project and location, Azure's resource) are read when the model is created, from the settings passed in or `process.env`, and a missing or invalid one throws a `ProviderConfigurationError` then. A `ConfigProvider` supplied to a request doesn't change them, and Bedrock signs with the region its URL uses. API keys and other credentials are read when each request is sent.
 
 ```ts
 import { openai, cloudflareAIGateway } from "@opencode/ai/providers"
@@ -1995,7 +2007,7 @@ ai.request({
 
 ## Providers and APIs
 
-`Provider.make({ id, baseURL, auth, metadataKey, apis })` from `@opencode/ai` (or `@opencode/ai/effect`) builds a provider from plain data, with its APIs grouped by kind (`language`, `image`, `speech`, `transcription`, `video`, `embedding`, `decision`); the first API of each kind is that kind's default. `requireBaseURL: true` makes every model fail without a `baseURL` setting, and `name` is how such errors name the provider. `Provider.apiKey(env, { header, prefix, authToken })` is API key auth as data; with `authToken: true` a bearer `authToken` setting replaces the key. `@opencode/ai/apis` exports the built-in wire APIs by name: `ChatCompletions`, `Responses`, `OpenResponses`, `Messages`, `Gemini`, `Interactions`, `Converse`, `CohereChat`, `MistralChat`, `OpenAIImages`, `OpenAIEmbeddings` and `SystemOne`. `api.with({ baseURL, metadataKey, query, auth, options, compatibility, capabilities })` returns a copy with what one host changes. A provider's `apis` show each API's `name`, `kind` and `with`; how an API encodes requests and reaches its host is internal. Every model is a plain record: its `kind` (`language`, `image`, …), `id`, `provider` and the `api` it is reached through, so a spread copies one. Unsupported request shapes fail during protocol lowering.
+`Provider.make({ id, baseURL, auth, metadataKey, apis })` from `@opencode/ai` (or `@opencode/ai/effect`) builds a provider from plain data, with its APIs grouped by kind (`language`, `image`, `speech`, `transcription`, `video`, `embedding`, `decision`); the first API of each kind is that kind's default. `requireBaseURL: true` makes every model fail without a `baseURL` setting, and `name` is how such errors name the provider. `Provider.apiKey(env, { header, prefix, authToken })` is API key auth as data; with `authToken: true` a bearer `authToken` setting replaces the key. `@opencode/ai/apis` exports the built-in wire APIs by name: `ChatCompletions`, `Responses`, `Messages`, `Gemini`, `Interactions`, `Converse`, `CohereChat`, `MistralChat`, `OpenAIImages`, `OpenAIEmbeddings` and `SystemOne`. `Responses` is the provider-neutral Responses format; for OpenAI's own Responses API against another host, use `openai({ baseURL })`. `api.with({ baseURL, metadataKey, query, auth, options, compatibility, capabilities })` returns a copy with what one host changes. A provider's `apis` show each API's `name`, `kind` and `with`; how an API encodes requests and reaches its host is internal. Every model is a plain record: its `kind` (`language`, `image`, …), `id`, `provider` and the `api` it is reached through, so a spread copies one. Unsupported request shapes fail during protocol lowering.
 
 ```ts
 import { ai, Provider } from "@opencode/ai"
@@ -2035,7 +2047,7 @@ await ai.text({ model: custom().model("v1"), prompt: "hi" })
 
 ## Effect
 
-This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.fetchLayer` (or `AI.layerWith(executor)`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.
+This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.fetchLayer` (or `AI.layerWith(http)`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.
 
 ## See also
 

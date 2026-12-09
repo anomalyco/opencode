@@ -66,6 +66,9 @@ mod plugin_timers;
 #[cfg(script)]
 mod plugin_twins;
 mod plugins;
+// ConPTY may not pass the reports on.
+#[cfg(unix)]
+mod program_resume;
 mod prompt;
 mod prompt_footer;
 mod pump;

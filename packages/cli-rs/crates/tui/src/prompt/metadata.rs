@@ -1,4 +1,4 @@
-//! Agent, model, variant, speed, and usage labels below the prompt.
+//! Agent, model, variant, and usage labels below the prompt.
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -97,21 +97,10 @@ impl Catalog {
             .iter()
             .find(|provider| provider.id.as_str() == choice.provider_id)
             .map_or_else(|| choice.provider_id.clone(), |provider| provider.name.clone());
-        // The speed shows beside the name, so the name is the model's own.
-        let standard = crate::local::standard_of(&self.models, &self.model(choice));
         let model = self
-            .info(&standard.provider_id, &standard.model_id)
+            .info(&choice.provider_id, &choice.model_id)
             .map_or_else(|| format!("{} (unavailable)", choice.model_id), |info| info.name.clone());
         (model, provider)
-    }
-
-    /// The speed `choice` runs at, `None` at its model's standard speed.
-    pub fn speed(&self, choice: &Choice) -> Option<String> {
-        crate::local::speed_of(&self.models, &self.model(choice))
-    }
-
-    fn model(&self, choice: &Choice) -> opencode_local::model_pref::Model {
-        opencode_local::model_pref::Model::new(&choice.provider_id, &choice.model_id)
     }
 
     pub fn color(&self, theme: &Theme, id: &str) -> Option<Color> {
@@ -160,8 +149,6 @@ pub struct Display {
     pub model: String,
     pub provider: String,
     pub variant: Option<String>,
-    /// The model's selected speed; `None` at its standard speed.
-    pub speed: Option<String>,
     /// Remaining workspace allowance and its warning severity for the selected model.
     pub limit: Option<(String, bool)>,
 }
@@ -217,10 +204,6 @@ impl Row {
                         spans.extend([gap(), "·".fg(theme.text.muted), gap()]);
                         spans.push(variant.fg(theme.text.feedback.warning.base).bold());
                     }
-                    if let Some(speed) = layout.speed {
-                        spans.extend([gap(), "·".fg(theme.text.muted), gap()]);
-                        spans.push(speed.fg(theme.text.base));
-                    }
                     if let Some((limit, danger)) = layout.limit {
                         let color = if danger { theme.text.feedback.error.base } else { theme.text.muted };
                         spans.extend([gap(), gap(), limit.fg(color)]);
@@ -248,7 +231,6 @@ fn layout(width: usize, terminal_width: u16, display: &Display) -> Display {
     }
     let prefix = agent.as_ref().map_or(0, |agent| format!("{agent} · ").width());
     let suffix = display.variant.as_ref().map_or(0, |variant| format!(" · {variant}").width())
-        + display.speed.as_ref().map_or(0, |speed| format!(" · {speed}").width())
         + display.limit.as_ref().map_or(0, |(limit, _)| format!("  {limit}").width());
     Display {
         agent,
@@ -256,7 +238,6 @@ fn layout(width: usize, terminal_width: u16, display: &Display) -> Display {
         model: truncate(&display.model, width.saturating_sub(prefix + suffix).max(9)),
         provider: String::new(),
         variant: display.variant.clone(),
-        speed: display.speed.clone(),
         limit: display.limit.clone(),
     }
 }
@@ -281,10 +262,6 @@ fn flat(layout: &Display) -> String {
     if let Some(variant) = &layout.variant {
         parts.push("·");
         parts.push(variant);
-    }
-    if let Some(speed) = &layout.speed {
-        parts.push("·");
-        parts.push(speed);
     }
     let mut text = parts.join(" ");
     if let Some((limit, _)) = &layout.limit {
@@ -319,7 +296,6 @@ mod tests {
             model: model.into(),
             provider: provider.into(),
             variant: variant.map(str::to_owned),
-            speed: None,
             limit: None,
         }
     }
@@ -357,14 +333,5 @@ mod tests {
         let narrow = layout(30, 100, &full);
         assert_eq!(narrow.model, "Claude S…");
         assert_eq!(narrow.limit, full.limit);
-    }
-
-    #[test]
-    fn layout_keeps_the_speed_after_the_variant() {
-        let full = Display { speed: Some("fast".into()), ..display("Claude Sonnet", "Anthropic", Some("high")) };
-        assert_eq!(flat(&full), "Build · Claude Sonnet Anthropic · high · fast");
-        let narrow = layout(30, 100, &full);
-        assert_eq!(narrow.speed.as_deref(), Some("fast"));
-        assert_eq!(flat(&narrow), "Build · Claude S… · high · fast");
     }
 }

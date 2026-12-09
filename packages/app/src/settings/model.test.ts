@@ -281,12 +281,25 @@ describe("New navigation settings", () => {
       rowLayout: {
         line1: ["title"],
         line2: [],
-        hidden: ["projectIcon", "time", "projectName", "branch", "worktree", "server", "subagents"],
-        forms: { branch: "icon", server: "name" },
+        line3: [],
+        hidden: ["time", "projectName", "branch", "worktree", "server", "subagents"],
+        forms: { branch: "icon", worktree: "icon", server: "name", projectName: "name" },
       },
     })
     expect(settings.navigation).not.toHaveProperty("rowsPerGroup")
     expect(decode(encode(settings))).toEqual(settings)
+  })
+
+  test("reads the old 5, 10 and 30 counts as Last 7 days, and keeps custom days in range", () => {
+    expect((["5", "10", "30"] as const).map((show) => resolveNavigation({ show }).show)).toEqual([
+      "week",
+      "week",
+      "week",
+    ])
+    expect(resolveNavigation({ show: "custom", showDays: 3 })).toMatchObject({ show: "custom", showDays: 3 })
+    expect(resolveNavigation({ showDays: 0 }).showDays).toBe(1)
+    expect(resolveNavigation({ showDays: 9999 }).showDays).toBe(365)
+    expect(resolveNavigation({}).showDays).toBe(14)
   })
 
   test("normalizes a stored row layout", () => {
@@ -295,15 +308,17 @@ describe("New navigation settings", () => {
         rowLayout: {
           line1: ["time", "time"],
           line2: ["branch"],
-          hidden: ["title", "projectIcon", "projectName", "worktree", "server", "subagents"],
+          line3: [],
+          hidden: ["title", "projectName", "worktree", "server", "subagents"],
           forms: { branch: "icon", server: "name" },
         },
       }).rowLayout,
     ).toEqual({
       line1: ["time", "title"],
       line2: ["branch"],
-      hidden: ["projectIcon", "projectName", "worktree", "server", "subagents"],
-      forms: { branch: "icon", server: "name" },
+      line3: [],
+      hidden: ["projectName", "worktree", "server", "subagents"],
+      forms: { branch: "icon", worktree: "icon", server: "name", projectName: "name" },
     })
   })
 
