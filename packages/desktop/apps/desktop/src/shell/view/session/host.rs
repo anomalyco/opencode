@@ -259,11 +259,20 @@ impl session_view::TimelineHost for App {
     fn reply_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
         crate::files::reply::menu(self, url, press, tx)
     }
+    fn transcript_media(&self) -> bool {
+        self.settings.transcript_media()
+    }
     fn reply_video_source(&self, url: &str) -> Option<String> {
         crate::files::reply::video(self, url)
     }
     fn load_reply_video(&mut self, url: &str, _tx: &mut Tx) -> Option<String> {
         crate::files::reply::load_video(self, url)
+    }
+    fn reply_media_source(&self, path: &str, folder: Option<&str>, lookup: bool) -> Option<String> {
+        crate::files::reply::media_source(self, path, folder, lookup)
+    }
+    fn load_reply_media(&mut self, path: &str, folder: Option<&str>, lookup: bool, _tx: &mut Tx) -> Option<String> {
+        crate::files::reply::load_media(self, path, folder, lookup)
     }
     fn context_menu(&mut self, at: session_view::images::menu::MenuAt, press: rune::PointerPress, tx: &mut Tx) {
         popup::context::open(self, at, press, tx);

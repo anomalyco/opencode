@@ -36,9 +36,12 @@ features/settings/src/pages/project.rs | Pointer | 1 | Retry after a failed save
 features/settings/src/pages/providers.rs | Pointer | 2 | Console's provider toggle and items: packages/app/src/settings/settings.css:1138 and :1185
 features/office/src/sheet/mod.rs | Pointer | 1 | a link in a cell: packages/gui-plugins/src/microsoft-office/spreadsheet.tsx:870
 crates/session-view/src/images/mod.rs | Pointer | 1 | a failed tool-result image retry tile: packages/session-ui/src/components/message-part.css:821 pointer
+crates/session-view/src/media/tools.rs | Pointer | 1 | a failed tool-result image retry tile (gallery_for_tool): packages/session-ui/src/components/message-part.css:821 pointer
 
 # Other cursors official has
 crates/session-view/src/images/mod.rs | ZoomIn | 2 | a Markdown image and a tool's image: packages/session-ui/src/components/markdown.css:604 and message-part.css:772 zoom-in
+crates/session-view/src/media/gallery.rs | ZoomIn | 1 | reply and turn media gallery image tiles: packages/session-ui/src/media/media-gallery.css:23 zoom-in
+crates/session-view/src/media/tools.rs | ZoomIn | 1 | promoted tool-result image tiles (gallery_for_tool): packages/session-ui/src/components/message-part.css:772 zoom-in
 features/inbox/src/queue/view.rs | Text | 1 | a queued message's words: packages/app/src/session/composer/queue-panel.tsx:229 cursor-text
 features/inbox/src/queue/view.rs | Progress | 1 | a queued message's words while it is being sent: packages/app/src/session/composer/queue-panel.tsx:228 cursor-progress
 features/office/src/sheet/mod.rs | Cell | 1 | the sheet's cells: packages/gui-plugins/src/microsoft-office/spreadsheet.tsx:870 cell

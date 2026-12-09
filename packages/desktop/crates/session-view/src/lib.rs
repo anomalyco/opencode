@@ -28,6 +28,7 @@ pub mod fold;
 pub mod follow;
 pub mod genui;
 pub mod images;
+pub mod media;
 mod video;
 pub mod jump;
 pub mod knobs;
@@ -323,8 +324,14 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// Desktop supplies contextual actions and resolves media on the session's own machine.
     fn reply_link_menu(&mut self, _url: &str, _press: rune::PointerPress, _tx: &mut Tx) -> bool { false }
+    /// Settings › Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`).
+    fn transcript_media(&self) -> bool { false }
     fn reply_video_source(&self, _url: &str) -> Option<String> { None }
     fn load_reply_video(&mut self, _url: &str, _tx: &mut Tx) -> Option<String> { None }
+    /// Lexical pre-check for a video or audio file named in reply inline code (zero disk/network I/O).
+    fn reply_media_source(&self, _path: &str, _folder: Option<&str>, _lookup: bool) -> Option<String> { None }
+    /// Verifies and resolves a video or audio file strictly on an explicit user click on Play.
+    fn load_reply_media(&mut self, _path: &str, _folder: Option<&str>, _lookup: bool, _tx: &mut Tx) -> Option<String> { None }
 
     fn open_link(&mut self, _url: &str, _tx: &mut Tx) {}
     /// A right-click in the timeline on `at`: a message, an image, or an image in a message.

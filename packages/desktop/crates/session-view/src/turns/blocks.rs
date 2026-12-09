@@ -251,8 +251,31 @@ pub fn calls<S: TimelineHost>(
         Calls::Files => col(),
         Calls::One => {
             let files = steps[0].tool_ref().map_or(&[][..], |t| t.files);
+            let gal = if s.transcript_media() && !files.is_empty() {
+                let cfg = crate::media::Config::read(true, s.knobs());
+                let turn_named = if cfg.dedupe == crate::media::Dedupe::Reply || cfg.strip == crate::media::Strip::Named {
+                    s.with_transcript(session, |t| {
+                        let idx = t.messages.iter().position(|m| match m {
+                            opencode_kit::model::Message::Assistant(a) => a.parts.iter().any(|part| matches!(part, opencode_kit::model::Part::Tool(tp) if &*tp.id == first.id)),
+                            opencode_kit::model::Message::Note { step, .. } => step.parts.iter().any(|part| matches!(part, opencode_kit::model::Part::Tool(tp) if &*tp.id == first.id)),
+                            _ => false,
+                        })?;
+                        let range = crate::media::turn::turn_range(t, idx);
+                        Some(crate::media::turn::turn_media(&t.messages[range], "", &[]))
+                    })
+                    .flatten()
+                    .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let named = if cfg.dedupe == crate::media::Dedupe::Reply { turn_named.as_slice() } else { &[] };
+                let promoted = if cfg.strip == crate::media::Strip::Named { turn_named.as_slice() } else { &[] };
+                crate::media::tools::gallery_for_tool(s, p, &format!("step-images-{}", first.id), files, named, promoted, cfg.strip)
+            } else {
+                crate::images::gallery(s, p, &format!("step-images-{}", first.id), files, false, 0.0, None)
+            };
             col().key(format!("step-{}", first.id)).w_full().child(crate::tools::view_with(s, p, cx, first, after_changes))
-                .children(crate::images::gallery(s, p, &format!("step-images-{}", first.id), files, false, 0.0, None).map(|g| g.pt(SCRIPT_CHANGE_GAP)))
+                .children(gal.map(|g| g.pt(SCRIPT_CHANGE_GAP)))
         }
     }
 }

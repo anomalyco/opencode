@@ -54,6 +54,8 @@ pub(crate) static OUTLINE_PHOTO: rune::Icon = rune::Icon {
 /// Decoded image cache, `media:` ref fetcher, and active image lightbox state.
 pub struct MediaStore {
     pub(crate) videos: crate::video::Clips,
+    pub(crate) audio: crate::media::audio::AudioClips,
+    pub(crate) media_ui: crate::media::UiState,
     /// The image open in the viewer (decoded at full resolution on demand).
     pub viewing: Option<Viewing>,
     /// The open image's zoom and pan.
@@ -73,7 +75,7 @@ impl Default for MediaStore {
         let media = Media::default();
         let markdown = Rc::new(markdown::MdStore::default());
         let slot = StoreSlot::new(media.state.clone(), markdown.clone());
-        Self { videos: Default::default(), viewing: None, zoom: Default::default(), waker: None, cache: RefCell::default(), media, markdown, slot }
+        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, zoom: Default::default(), waker: None, cache: RefCell::default(), media, markdown, slot }
     }
 }
 

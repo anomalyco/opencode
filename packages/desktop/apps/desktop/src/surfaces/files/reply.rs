@@ -76,18 +76,24 @@ fn display_local_path(clean: String) -> String {
     }
 }
 
-/// Decides on reply display whether a standalone video link shows a click-to-load play control.
-/// **No video in a reply ever loads without a user click** (neither inside-workspace nor
-/// outside-workspace), keeping cloned-repo bytes out of in-process OS demuxers/decoders until
-/// clicked. Returns the real sanitized display path shown on the control with zero disk or
-/// network I/O on display. `http(s)` video links stay ordinary links and open in the browser pane.
-pub(crate) fn video(app: &App, href: &str) -> Option<String> {
+fn is_audio_file(path: &str) -> bool {
+    const AUDIO: [&str; 7] = ["mp3", "wav", "ogg", "opus", "m4a", "aac", "flac"];
+    opencode_kit::path::basename(path)
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && AUDIO.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
+fn is_playable_media(path: &str, allow_audio: bool) -> bool {
+    video::is_video(path) || (allow_audio && is_audio_file(path))
+}
+
+fn media_preview(app: &App, href: &str, allow_audio: bool) -> Option<String> {
     if !cfg!(any(target_os = "macos", target_os = "windows")) { return None; }
     let (dir, link) = target(app, href)?;
     let remote = is_remote_session(app);
     match link {
         // A machine's file streams through the server as a remote session's does.
-        Link::Inside { path, .. } | Link::Machine { path, .. } if video::is_video(&path) => {
+        Link::Inside { path, .. } | Link::Machine { path, .. } if is_playable_media(&path, allow_audio) => {
             if remote || crate::files::data::is_machine_file(&path) {
                 let unsafe_char = path.chars().any(|c| {
                     let n = c as u32;
@@ -101,19 +107,40 @@ pub(crate) fn video(app: &App, href: &str) -> Option<String> {
             } else {
                 // A workspace whose aliased root was refused at start-up (`pinned_local_root`)
                 // shows no Play control. Pure lexical pre-check on display; full
-                // `verify_within_root` runs in `load_video` only when the user clicks Play.
+                // `verify_within_root` runs in `load_video` / `load_media` only when clicked.
                 let root = app.pinned_local_root(&dir)?;
                 let abs = opencode_kit::path::absolute(&root, &path);
                 browser_policy::safe_local_reveal_path(&abs).map(display_local_path)
             }
         }
-        Link::Outside { path } if app.can_open_in() && !remote && video::is_video(&path) => {
+        Link::Outside { path } if app.can_open_in() && !remote && is_playable_media(&path, allow_audio) => {
             // Pure lexical pre-check on display (zero disk/SMB/autofs I/O); full
-            // `verify_local_path` runs in `load_video` only when the user clicks Play.
+            // `verify_local_path` runs in `load_video` / `load_media` only when clicked.
             browser_policy::safe_local_reveal_path(&path).map(display_local_path)
         }
         _ => None,
     }
+}
+
+/// Decides on reply display whether a standalone video link shows a click-to-load play control.
+/// **No video in a reply ever loads without a user click** (neither inside-workspace nor
+/// outside-workspace), keeping cloned-repo bytes out of in-process OS demuxers/decoders until
+/// clicked. Returns the real sanitized display path shown on the control with zero disk or
+/// network I/O on display. `http(s)` video links stay ordinary links and open in the browser pane.
+pub(crate) fn video(app: &App, href: &str) -> Option<String> {
+    media_preview(app, href, false)
+}
+
+/// Pure lexical pre-check for a video or audio file named in inline code (`opencode#68464`),
+/// trying `folder` and project-lookup candidate paths without touching disk or network.
+pub(crate) fn media_source(app: &App, path: &str, folder: Option<&str>, lookup: bool) -> Option<String> {
+    let dir = app.active_session_id().map(|id| links::link_directory(app, id));
+    for cand in session_view::media::parse::candidate_paths(dir.as_deref(), path, folder, lookup) {
+        if let Some(shown) = media_preview(app, &cand, true) {
+            return Some(shown);
+        }
+    }
+    None
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -140,15 +167,16 @@ fn keep_reply_temp_media(temp: opencode_kit::client::TempMediaFile) -> Option<St
 /// - `Link::Outside` (local sessions only): verifies via `browser_policy::verify_local_path`
 ///   (fixed drive / `MNT_LOCAL`, no UNC, mapped/`subst`-to-UNC, symlinks/junctions, or autofs;
 ///   regular file only).
-pub(crate) fn load_video(app: &mut App, href: &str) -> Option<String> {
-    if !cfg!(any(target_os = "macos", target_os = "windows")) { return None; }
+fn try_load_media(app: &App, href: &str, allow_audio: bool) -> Result<String, String> {
+    if !cfg!(any(target_os = "macos", target_os = "windows")) {
+        return Err(t!("rune.files.link.outside").to_owned());
+    }
     let Some((dir, link)) = target(app, href) else {
-        crate::status_toast::fail(app, t!("rune.openIn.failed"), t!("rune.files.link.outside"));
-        return None;
+        return Err(t!("rune.files.link.outside").to_owned());
     };
     let remote = is_remote_session(app);
     match link {
-        Link::Inside { path, .. } | Link::Machine { path, .. } if video::is_video(&path) => {
+        Link::Inside { path, .. } | Link::Machine { path, .. } if is_playable_media(&path, allow_audio) => {
             let src = if remote || crate::files::data::is_machine_file(&path) {
                 match app.live_server() {
                     Some(srv) if srv.has_auth() => {
@@ -167,26 +195,46 @@ pub(crate) fn load_video(app: &mut App, href: &str) -> Option<String> {
             } else {
                 app.pinned_local_root(&dir).and_then(|root| video::source(app.live_server(), &root, &path))
             };
-            if src.is_none() {
-                crate::status_toast::fail(app, t!("rune.openIn.failed"), t!("rune.files.link.outside"));
-            }
-            src
+            src.ok_or_else(|| t!("rune.files.link.outside").to_owned())
         }
-        Link::Outside { path } if app.can_open_in() && !remote && video::is_video(&path) => {
+        Link::Outside { path } if app.can_open_in() && !remote && is_playable_media(&path, allow_audio) => {
             match browser_policy::verify_local_path(&path) {
-                Ok(verified) if verified.is_file => Some(verified.path),
-                Ok(_) => {
-                    crate::status_toast::fail(app, t!("rune.openIn.failed"), t!("rune.files.link.outside"));
-                    None
-                }
-                Err(e) => {
-                    crate::status_toast::fail(app, t!("rune.openIn.failed"), e.to_string());
-                    None
-                }
+                Ok(verified) if verified.is_file => Ok(verified.path),
+                Ok(_) => Err(t!("rune.files.link.outside").to_owned()),
+                Err(e) => Err(e.to_string()),
             }
         }
-        _ => None,
+        _ => Err(t!("rune.files.link.outside").to_owned()),
     }
+}
+
+pub(crate) fn load_video(app: &mut App, href: &str) -> Option<String> {
+    if !cfg!(any(target_os = "macos", target_os = "windows")) { return None; }
+    match try_load_media(app, href, false) {
+        Ok(src) => Some(src),
+        Err(reason) => {
+            crate::status_toast::fail(app, t!("rune.openIn.failed"), reason);
+            None
+        }
+    }
+}
+
+/// Verifies and resolves an inline-code video or audio target strictly on explicit user click
+/// (`opencode#68464`), trying `folder` and project-lookup candidates in order.
+pub(crate) fn load_media(app: &mut App, path: &str, folder: Option<&str>, lookup: bool) -> Option<String> {
+    if !cfg!(any(target_os = "macos", target_os = "windows")) { return None; }
+    let dir = app.active_session_id().map(|id| links::link_directory(app, id));
+    let mut last_err: Option<String> = None;
+    for cand in session_view::media::parse::candidate_paths(dir.as_deref(), path, folder, lookup) {
+        match try_load_media(app, &cand, true) {
+            Ok(src) => return Some(src),
+            Err(reason) => last_err = Some(reason),
+        }
+    }
+    if let Some(reason) = last_err {
+        crate::status_toast::fail(app, t!("rune.openIn.failed"), reason);
+    }
+    None
 }
 
 pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) -> bool {

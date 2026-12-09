@@ -247,7 +247,7 @@ impl MdStore {
 
     /// Queries or starts a full-resolution lightbox load without inserting into the thumbnail LRU.
     /// Drains already-completed background reads first and kicks off a refetch if bytes were evicted.
-    pub(super) fn full_load(&self, directory: Option<&str>, src: &str) -> FullLoad {
+    pub(crate) fn full_load(&self, directory: Option<&str>, src: &str) -> FullLoad {
         let _ = self.land_no_trim();
         if let Some(bytes) = self.bytes(directory, src) {
             return self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes)));
@@ -270,7 +270,7 @@ impl MdStore {
     }
 
     /// Header natural dimensions of markdown image `src`, if known.
-    pub(super) fn natural_size(&self, directory: Option<&str>, src: &str) -> Option<[u32; 2]> {
+    pub(crate) fn natural_size(&self, directory: Option<&str>, src: &str) -> Option<[u32; 2]> {
         match self.slots.borrow().get(&image_source(directory, src)?)? {
             Slot::Decoding { size, .. } | Slot::Held { size, .. } => *size,
             Slot::Fetching | Slot::Failed(_) => None,
@@ -285,7 +285,8 @@ impl MdStore {
         }
     }
 
-    pub(super) fn read_image(&self, directory: Option<&str>, src: &str) -> Result<Option<Image>, String> {
+    pub(crate) fn accepts_image(&self, d: Option<&str>, s: &str) -> bool { image_source(d, s).is_some() }
+    pub(crate) fn read_image(&self, directory: Option<&str>, src: &str) -> Result<Option<Image>, String> {
         let Some(source) = image_source(directory, src) else { return Ok(None) };
         let image = self.get(source.clone(), MD_MAX_PT);
         match self.failure(&source) {
@@ -296,7 +297,7 @@ impl MdStore {
 
     /// Returns a retention token cloned into a rendered/memoized image element so active rest
     /// never drops encoded Copy/Save/Reveal/drag bytes while that row stays mounted.
-    pub(super) fn retain_pin(&self, directory: Option<&str>, src: &str) -> Option<Arc<()>> {
+    pub(crate) fn retain_pin(&self, directory: Option<&str>, src: &str) -> Option<Arc<()>> {
         match self.slots.borrow().get(&image_source(directory, src)?)? {
             Slot::Decoding { live, .. } | Slot::Held { live, .. } => Some(live.clone()),
             Slot::Fetching | Slot::Failed(_) => None,

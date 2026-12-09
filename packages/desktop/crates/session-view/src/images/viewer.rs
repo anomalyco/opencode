@@ -253,13 +253,95 @@ pub(crate) fn reply_strip<S: TimelineHost>(s: &S, target_id: &str) -> Option<Gal
                             .map_or(body.as_str(), |n| &body[..n]);
                         let chips = crate::session_chips::chips(s, body);
                         let src = chips.as_deref().unwrap_or(body);
-                        if !src.contains("![") {
-                            continue;
-                        }
                         let before = reply_items.len();
-                        markdown_images(&row.key, directory.as_deref(), src, &mut reply_items);
+                        if src.contains("![") {
+                            markdown_images(&row.key, directory.as_deref(), src, &mut reply_items);
+                        }
+                        if s.transcript_media() && src.contains('`') {
+                            let cfg = crate::media::Config::read(true, s.knobs());
+                            let skip = if cfg.dedupe == crate::media::Dedupe::Tools {
+                                let range = crate::media::turn::turn_range(t, *message);
+                                crate::media::turn::turn_tool_media(&t.messages[range], s.timeline_detail())
+                            } else {
+                                Vec::new()
+                            };
+                            let (groups, folders) = crate::media::parse::extract_line_groups(src, &skip);
+                            let md = &s.media_store().markdown;
+                            let mut push_path = |gkey: &str, path: &str| {
+                                if crate::media::parse::inline_media_tag(path) != Some(crate::media::parse::MediaTag::Image) {
+                                    return;
+                                }
+                                let hint = folders.get(path).map(String::as_str);
+                                if let crate::media::gallery::MediaImageState::Ready { resolved_src, .. } =
+                                    crate::media::gallery::resolve_media_image(md, directory.as_deref(), path, hint, cfg.lookup)
+                                {
+                                    reply_items.push(GalleryItem::Markdown {
+                                        id: crate::media::gallery::tile_id(gkey, path),
+                                        name: opencode_kit::path::basename(path).to_owned(),
+                                        directory: directory.clone(),
+                                        src: resolved_src,
+                                    });
+                                }
+                            };
+                            if cfg.placement == crate::media::Placement::Reply {
+                                let gkey = format!("{}-media-end", row.key);
+                                for g in &groups {
+                                    for path in &g.paths {
+                                        push_path(&gkey, path);
+                                    }
+                                }
+                            } else {
+                                for (idx, g) in groups.iter().enumerate() {
+                                    let gkey = format!("{}-media-{idx}", row.key);
+                                    for path in &g.paths {
+                                        push_path(&gkey, path);
+                                    }
+                                }
+                            }
+                        }
                         if found.is_none() {
                             found = reply_items[before..].iter().position(|it| it.id() == target_id).map(|i| before + i);
+                        }
+                    }
+                }
+                crate::timeline::RowContent::TurnFooter { reply: Some(reply), interrupted: false, .. }
+                    if s.transcript_media() =>
+                {
+                    let cfg = crate::media::Config::read(true, s.knobs());
+                    if cfg.turn {
+                        let idx = *reply as usize;
+                        let range = crate::media::turn::turn_range(t, idx);
+                        let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).unwrap_or("");
+                        let tid = crate::media::turn::turn_id(t, idx);
+                        if let Some(media) = crate::media::turn::turn_gallery_media(
+                            tid,
+                            &t.messages[range],
+                            last_text,
+                            &cfg,
+                            s.timeline_detail(),
+                        ) {
+                            let before = reply_items.len();
+                            let gkey = format!("turn-media-{}", media.id);
+                            let md = &s.media_store().markdown;
+                            for path in &media.paths {
+                                if crate::media::parse::inline_media_tag(path) != Some(crate::media::parse::MediaTag::Image) {
+                                    continue;
+                                }
+                                let hint = media.folders.get(path).map(String::as_str);
+                                if let crate::media::gallery::MediaImageState::Ready { resolved_src, .. } =
+                                    crate::media::gallery::resolve_media_image(md, directory.as_deref(), path, hint, cfg.lookup)
+                                {
+                                    reply_items.push(GalleryItem::Markdown {
+                                        id: crate::media::gallery::tile_id(&gkey, path),
+                                        name: opencode_kit::path::basename(path).to_owned(),
+                                        directory: directory.clone(),
+                                        src: resolved_src,
+                                    });
+                                }
+                            }
+                            if found.is_none() {
+                                found = reply_items[before..].iter().position(|it| it.id() == target_id).map(|i| before + i);
+                            }
                         }
                     }
                 }
@@ -455,7 +537,8 @@ fn natural_of(v: &Viewing) -> Option<[u32; 2]> {
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     // Touch the tracked host store only when a clip changes, a full-res lightbox fetch/decode
     // transitions state, or a zoom glide is running.
-    let clips = s.media_store().videos.poll(s.active_session_id(), tx);
+    let active = s.active_session_id();
+    let clips = s.media_store().videos.poll(active, tx) | s.media_store().audio.poll(active, tx);
     if clips { let _ = s.media_store_mut(); }
     let event = {
         let store = s.media_store();

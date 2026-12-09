@@ -1,0 +1,484 @@
+//! Inline-code media mention scanning, folder inheritance, path deduplication, and fallback
+//! lookup targets (`markdown-image.ts`, `runtime/server/image.ts`, `opencode#68464`).
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use opencode_kit::machine_path::is_machine_path;
+use opencode_kit::path::{basename, infer_home};
+use pulldown_cmark::{Event, Options, Parser, Tag};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MediaTag {
+    Image,
+    Video,
+    Audio,
+}
+
+const IMAGE_EXTS: [&str; 9] = ["png", "jpeg", "jpg", "gif", "webp", "svg", "avif", "bmp", "ico"];
+const VIDEO_EXTS: [&str; 5] = ["mp4", "m4v", "mov", "webm", "ogv"];
+const AUDIO_EXTS: [&str; 7] = ["mp3", "wav", "ogg", "opus", "m4a", "aac", "flac"];
+
+/// Extension of `path` after its final `.` in the filename, lowercased.
+pub fn file_extension(path: &str) -> Option<String> {
+    let name = basename(path);
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem.is_empty() || ext.is_empty() {
+        return None;
+    }
+    Some(ext.to_ascii_lowercase())
+}
+
+/// The media kind a file named in inline code represents, chosen by its extension.
+pub fn inline_media_tag(path: &str) -> Option<MediaTag> {
+    let ext = file_extension(path)?;
+    if IMAGE_EXTS.contains(&ext.as_str()) {
+        Some(MediaTag::Image)
+    } else if VIDEO_EXTS.contains(&ext.as_str()) {
+        Some(MediaTag::Video)
+    } else if AUDIO_EXTS.contains(&ext.as_str()) {
+        Some(MediaTag::Audio)
+    } else {
+        None
+    }
+}
+
+/// `scheme://` at the start (`/^[a-z][a-z0-9+.-]*:\/\//i`).
+fn has_scheme(text: &str) -> bool {
+    let Some((head, _)) = text.split_once("://") else { return false };
+    let mut chars = head.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+}
+
+/// Whether inline code reads as a path (`inlineCodeKind(text) === "path"`).
+pub fn inline_code_reads_as_path(text: &str) -> bool {
+    if text.is_empty() || text.contains(char::is_whitespace) || has_scheme(text) {
+        return false;
+    }
+    if text.contains(['{', '}', '<', '>', '"', '\'', '`', ';', '=', '|', '&', '*', ',']) {
+        return false;
+    }
+    if browser_policy::is_raw_unc_href(text) || text.starts_with("//") || text.starts_with("\\\\") {
+        return false;
+    }
+    text.contains(['.', '/', '\\']) && text.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// The path a piece of inline code names when it reads as a media file, with forward slashes.
+/// `@shot.png` is a mention and `-o.mp4` is a flag, not paths.
+pub fn media_mention_path(code: &str) -> Option<String> {
+    let text = code.trim();
+    if text.starts_with('@') || text.starts_with('-') || !inline_code_reads_as_path(text) {
+        return None;
+    }
+    inline_media_tag(text)?;
+    Some(text.replace('\\', "/"))
+}
+
+fn is_rooted_or_home(path: &str) -> bool {
+    path.starts_with('/')
+        || path.starts_with("~/")
+        || (path.len() >= 3
+            && path.as_bytes()[0].is_ascii_alphabetic()
+            && path.as_bytes()[1] == b':'
+            && path.as_bytes()[2] == b'/')
+}
+
+/// The folder a piece of inline code names: an absolute or home path ending in a slash.
+pub fn media_folder_path(code: &str) -> Option<String> {
+    let text = code.trim().replace('\\', "/");
+    if text.contains(char::is_whitespace)
+        || text.starts_with("//")
+        || !is_rooted_or_home(&text)
+        || !text.ends_with('/')
+    {
+        return None;
+    }
+    Some(text)
+}
+
+/// Whether two paths name the same file across absolute, relative, and bare-name forms.
+pub fn same_media_file(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        let replaced = s.replace('\\', "/");
+        replaced.strip_prefix("./").unwrap_or(&replaced).to_owned()
+    };
+    let left = norm(a);
+    let right = norm(b);
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    left == right
+        || (left.len() > right.len()
+            && left.ends_with(&right)
+            && left.as_bytes()[left.len() - right.len() - 1] == b'/')
+        || (right.len() > left.len()
+            && right.ends_with(&left)
+            && right.as_bytes()[right.len() - left.len() - 1] == b'/')
+}
+
+/// Where each relative media file is looked for first: in the folder named last before it.
+pub fn media_folders(codes: &[(&str, Option<&str>)]) -> HashMap<String, String> {
+    let mut folders = HashMap::new();
+    let mut current: Option<String> = None;
+    for &(text, media) in codes {
+        match media {
+            None => {
+                if let Some(folder) = media_folder_path(text) {
+                    current = Some(folder);
+                }
+            }
+            Some(path) => {
+                if let Some(folder) = &current
+                    && !is_rooted_or_home(path)
+                    && !folders.contains_key(path)
+                {
+                    folders.insert(path.to_owned(), format!("{folder}{path}"));
+                }
+            }
+        }
+    }
+    folders
+}
+
+fn md_options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
+/// Collects non-fenced, non-link inline code spans from Markdown in document order.
+fn inline_code_spans(markdown: &str) -> Vec<String> {
+    if !markdown.contains('`') {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut link_depth = 0usize;
+    let mut code_block_depth = 0usize;
+    let mut tag_stack: Vec<u8> = Vec::new();
+    for event in Parser::new_ext(markdown, md_options()) {
+        match event {
+            Event::Start(tag) => {
+                let kind = match tag {
+                    Tag::Link { .. } => {
+                        link_depth += 1;
+                        1
+                    }
+                    Tag::CodeBlock(_) => {
+                        code_block_depth += 1;
+                        2
+                    }
+                    _ => 0,
+                };
+                tag_stack.push(kind);
+            }
+            Event::End(_) => {
+                if let Some(kind) = tag_stack.pop() {
+                    if kind == 1 {
+                        link_depth = link_depth.saturating_sub(1);
+                    } else if kind == 2 {
+                        code_block_depth = code_block_depth.saturating_sub(1);
+                    }
+                }
+            }
+            Event::Code(text) if link_depth == 0 && code_block_depth == 0 => {
+                out.push(text.into_string());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// All media files a Markdown source names in inline code, each once, in order.
+pub fn media_mentions(markdown: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for code in inline_code_spans(markdown) {
+        if let Some(path) = media_mention_path(&code)
+            && seen.insert(path.clone())
+        {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Folder hints for each relative media mention in `markdown`.
+pub fn media_mention_folders(markdown: &str) -> HashMap<String, String> {
+    let spans = inline_code_spans(markdown);
+    let pairs: Vec<(&str, Option<String>)> = spans
+        .iter()
+        .map(|text| (text.as_str(), media_mention_path(text)))
+        .collect();
+    let refs: Vec<(&str, Option<&str>)> = pairs.iter().map(|(t, m)| (*t, m.as_deref())).collect();
+    media_folders(&refs)
+}
+
+/// Candidate paths to try for `path` given session `directory`, optional `folder_hint`, and
+/// `lookup` (`readLocalImage` + `readTargets` in `packages/app/src/runtime/server/image.ts`).
+pub fn candidate_paths(
+    directory: Option<&str>,
+    path: &str,
+    folder_hint: Option<&str>,
+    lookup: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |cand: String| {
+        if !cand.is_empty() && !out.iter().any(|existing: &String| existing == &cand) {
+            out.push(cand);
+        }
+    };
+    if let Some(hint) = folder_hint {
+        push_unique(hint.to_owned());
+    }
+    if is_machine_path(path) {
+        push_unique(path.to_owned());
+        return out;
+    }
+    if !lookup {
+        push_unique(path.to_owned());
+        return out;
+    }
+    let dir = directory.unwrap_or("");
+    let home = if dir.is_empty() { String::new() } else { infer_home(dir).replace('\\', "/") };
+    let written = if !home.is_empty() && (path.starts_with("~/") || path.starts_with("~\\")) {
+        format!("{home}{}", &path[1..])
+    } else {
+        path.to_owned()
+    };
+    let normalized = written.replace('\\', "/");
+    let rooted = normalized.starts_with('/')
+        || (normalized.len() >= 3
+            && normalized.as_bytes()[0].is_ascii_alphabetic()
+            && normalized.as_bytes()[1] == b':'
+            && normalized.as_bytes()[2] == b'/');
+    push_unique(written.clone());
+    let without_drive = if normalized.len() >= 2
+        && normalized.as_bytes()[0].is_ascii_alphabetic()
+        && normalized.as_bytes()[1] == b':'
+    {
+        &normalized[2..]
+    } else {
+        normalized.as_str()
+    };
+    let parts: Vec<&str> = without_drive
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    if rooted && !parts.is_empty() {
+        push_unique(parts.join("/"));
+    }
+    let project_name = basename(dir);
+    if !project_name.is_empty()
+        && parts.len() > 1
+        && let Some(pos) = parts[..parts.len() - 1].iter().rposition(|&p| p == project_name)
+    {
+        let tail = parts[pos + 1..].join("/");
+        if !tail.is_empty() {
+            push_unique(tail);
+        }
+    }
+    out
+}
+
+/// One Markdown block (paragraph, list item, heading, or table) and the inline-code media files
+/// it names in order, along with the byte offset where the gallery should be inserted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineGroup {
+    /// Byte offset in `src` immediately after the block (or before a nested list inside `li`).
+    pub insert_at: usize,
+    /// All media files this line names (including any skipped ones, for fold-key stability).
+    pub mentioned: Vec<String>,
+    /// Media files this line actually displays (excluding already-seen and skipped files).
+    pub paths: Vec<String>,
+}
+
+/// Extracts per-line media galleries from `markdown` in document order, deduplicating against
+/// explicit `![...](path)` Markdown images, earlier lines in the same reply, and `skip`.
+pub fn extract_line_groups(markdown: &str, skip: &[String]) -> (Vec<LineGroup>, HashMap<String, String>) {
+    if !markdown.contains('`') {
+        return (Vec::new(), HashMap::new());
+    }
+    // Collect explicit Markdown image sources first so mentions never duplicate them.
+    let mut seen: Vec<String> = Vec::new();
+    let mut spans: Vec<(&str, Option<String>)> = Vec::new();
+    let mut link_depth = 0usize;
+    let mut code_block_depth = 0usize;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TagKind {
+        Other,
+        Link,
+        CodeBlock,
+        Block,
+        Item,
+        List,
+    }
+
+    struct ActiveBlock {
+        insert_at: usize,
+        has_nested_list: bool,
+        is_item: bool,
+        mentions: Vec<String>,
+    }
+
+    let mut tag_stack: Vec<TagKind> = Vec::new();
+    let mut block_stack: Vec<ActiveBlock> = Vec::new();
+    let mut raw_blocks: Vec<(usize, Vec<String>)> = Vec::new();
+
+    for (event, range) in Parser::new_ext(markdown, md_options()).into_offset_iter() {
+        match event {
+            Event::Start(tag) => match tag {
+                Tag::Image { dest_url, .. } => {
+                    seen.push(dest_url.replace('\\', "/"));
+                    tag_stack.push(TagKind::Other);
+                }
+                Tag::Link { .. } => {
+                    link_depth += 1;
+                    tag_stack.push(TagKind::Link);
+                }
+                Tag::CodeBlock(_) => {
+                    code_block_depth += 1;
+                    tag_stack.push(TagKind::CodeBlock);
+                }
+                Tag::Item => {
+                    block_stack.push(ActiveBlock {
+                        insert_at: range.end,
+                        has_nested_list: false,
+                        is_item: true,
+                        mentions: Vec::new(),
+                    });
+                    tag_stack.push(TagKind::Item);
+                }
+                Tag::List(_) => {
+                    // Place an item's gallery before its first nested list.
+                    if let Some(top) = block_stack.last_mut()
+                        && top.is_item
+                        && !top.has_nested_list
+                    {
+                        top.has_nested_list = true;
+                        top.insert_at = range.start;
+                    }
+                    tag_stack.push(TagKind::List);
+                }
+                Tag::Paragraph | Tag::Heading { .. } | Tag::Table(_) => {
+                    // Inside a list item, attach mentions to the list item so nested lists stay under.
+                    if block_stack.last().is_some_and(|b| b.is_item) {
+                        tag_stack.push(TagKind::Other);
+                    } else {
+                        block_stack.push(ActiveBlock {
+                            insert_at: range.end,
+                            has_nested_list: false,
+                            is_item: false,
+                            mentions: Vec::new(),
+                        });
+                        tag_stack.push(TagKind::Block);
+                    }
+                }
+                _ => tag_stack.push(TagKind::Other),
+            },
+            Event::End(_) => match tag_stack.pop() {
+                Some(TagKind::Link) => link_depth = link_depth.saturating_sub(1),
+                Some(TagKind::CodeBlock) => code_block_depth = code_block_depth.saturating_sub(1),
+                Some(TagKind::Block | TagKind::Item) => {
+                    if let Some(done) = block_stack.pop()
+                        && !done.mentions.is_empty()
+                    {
+                        raw_blocks.push((done.insert_at, done.mentions));
+                    }
+                }
+                _ => {}
+            },
+            Event::Code(text) if link_depth == 0 && code_block_depth == 0 => {
+                let raw = &markdown[range.clone()];
+                let trimmed = raw.trim_matches('`');
+                let media = media_mention_path(&text);
+                if let Some(ref m) = media
+                    && let Some(block) = block_stack.last_mut()
+                {
+                    block.mentions.push(m.clone());
+                }
+                spans.push((trimmed, media));
+            }
+            _ => {}
+        }
+    }
+
+    let span_refs: Vec<(&str, Option<&str>)> = spans.iter().map(|(t, m)| (*t, m.as_deref())).collect();
+    let folders = media_folders(&span_refs);
+
+    raw_blocks.sort_by_key(|(at, _)| *at);
+    let mut groups = Vec::new();
+    for (insert_at, block_mentions) in raw_blocks {
+        let mut mentioned = Vec::new();
+        let mut paths = Vec::new();
+        for path in block_mentions {
+            if seen.iter().any(|other| same_media_file(other, &path)) {
+                continue;
+            }
+            seen.push(path.clone());
+            mentioned.push(path.clone());
+            if !skip.iter().any(|other| same_media_file(other, &path)) {
+                paths.push(path);
+            }
+        }
+        if !paths.is_empty() {
+            groups.push(LineGroup { insert_at, mentioned, paths });
+        }
+    }
+    (groups, folders)
+}
+
+/// Formats Markdown reference definitions so split slices keep link targets intact.
+pub fn reference_definitions(src: &str) -> String {
+    let parser = Parser::new_ext(src, md_options());
+    let mut out = String::new();
+    for (label, def) in parser.reference_definitions().iter() {
+        let dest = def.dest.replace(['\r', '\n'], "");
+        if dest.contains(['<', '>']) {
+            continue;
+        }
+        out.push_str("\n\n[");
+        out.push_str(label.as_ref());
+        out.push_str("]: <");
+        out.push_str(&dest);
+        out.push('>');
+        if let Some(title) = &def.title {
+            let clean_title = title.replace(['\r', '\n'], " ").replace('"', "\\\"");
+            out.push_str(" \"");
+            out.push_str(&clean_title);
+            out.push('"');
+        }
+    }
+    out
+}
+
+/// Whether `slice` produces visible Markdown when rendered with `ref_defs`.
+pub fn has_visible_markdown(slice: &str, ref_defs: &str) -> bool {
+    if slice.trim().is_empty() {
+        return false;
+    }
+    if ref_defs.is_empty() {
+        return true;
+    }
+    let full = format!("{slice}{ref_defs}");
+    Parser::new_ext(&full, md_options()).next().is_some()
+}
+
+/// Range helper for splitting a document at `LineGroup::insert_at` offsets.
+pub fn split_ranges(len: usize, groups: &[LineGroup]) -> Vec<(Range<usize>, Option<usize>)> {
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    for (idx, g) in groups.iter().enumerate() {
+        let end = g.insert_at.min(len);
+        if end >= from {
+            out.push((from..end, Some(idx)));
+            from = end;
+        }
+    }
+    if from < len {
+        out.push((from..len, None));
+    }
+    out
+}
+

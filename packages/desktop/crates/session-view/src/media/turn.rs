@@ -1,0 +1,259 @@
+//! Turn-level media aggregation and tool-result image deduplication/sizing
+//! (`packages/session-ui/src/media/turn-media.ts`, `tool-images.ts`, `opencode#68464`).
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use opencode_kit::model::{Attachment, Message, Part, Transcript};
+
+use crate::detail::{self, Detail, Placement as DetailPlacement};
+use crate::media::knobs::{Config, Dedupe, Strip};
+use crate::media::parse::{media_mention_folders, media_mentions, same_media_file};
+
+/// The media a finished turn named, for its gallery above the footer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnMediaFiles {
+    pub id: String,
+    pub paths: Vec<String>,
+    pub folders: HashMap<String, String>,
+}
+
+/// Tile size for a tool call's image when the media experiment is enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolImageSize {
+    Small,
+    Large,
+    Named,
+}
+
+/// Finds the assistant message slice belonging to the turn that contains message index `idx`.
+pub fn turn_range(t: &Transcript, idx: usize) -> Range<usize> {
+    if idx >= t.messages.len() {
+        return 0..0;
+    }
+    let prompt = t.messages[..idx]
+        .iter()
+        .rposition(|m| matches!(m, Message::User { .. } | Message::Note { .. }));
+    let from = prompt.map_or(0, |i| i + 1);
+    let end = t.messages[idx..]
+        .iter()
+        .position(|m| matches!(m, Message::User { .. } | Message::Note { .. }))
+        .map_or(t.messages.len(), |n| idx + n);
+    from..end
+}
+
+/// Stable turn identifier (the user prompt message id, or first assistant message id).
+pub fn turn_id(t: &Transcript, idx: usize) -> &str {
+    if idx >= t.messages.len() {
+        return "";
+    }
+    t.messages[..=idx]
+        .iter()
+        .rev()
+        .find(|m| matches!(m, Message::User { .. } | Message::Note { .. }))
+        .or_else(|| t.messages.get(idx))
+        .map_or("", Message::id)
+}
+
+fn assistant_texts<'a>(messages: &'a [Message]) -> impl Iterator<Item = &'a str> {
+    messages.iter().flat_map(|m| match m {
+        Message::Assistant(a) => &*a.parts,
+        _ => &[],
+    })
+    .filter_map(|part| match part {
+        Part::Text { text } => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// The media files a turn's replies name in inline code, each once, in order, excluding those
+/// already named in `shown` or `skip`.
+pub fn turn_media(messages: &[Message], shown: &str, skip: &[String]) -> Vec<String> {
+    let mut hidden: Vec<String> = media_mentions(shown);
+    hidden.extend(skip.iter().cloned());
+
+    let mut out: Vec<String> = Vec::new();
+    for text in assistant_texts(messages) {
+        for path in media_mentions(text) {
+            if hidden.iter().any(|other| same_media_file(other, &path)) {
+                continue;
+            }
+            if out.iter().any(|other| same_media_file(other, &path)) {
+                continue;
+            }
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Where each relative file named by a turn's replies is looked for first: in the folder its
+/// first naming reply mentioned before it.
+pub fn turn_media_folders(messages: &[Message]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for text in assistant_texts(messages) {
+        for (file, folder_path) in media_mention_folders(text) {
+            out.entry(file).or_insert(folder_path);
+        }
+    }
+    out
+}
+
+/// Whether tool call `t` has a visible row under timeline detail `detail`.
+fn tool_shows(t: &opencode_kit::model::ToolPart, detail: Detail) -> bool {
+    let cat = detail::tool_category(&t.name);
+    detail.placement(cat) != DetailPlacement::Hidden
+        || detail::failed_summary(&t.name, &t.status, t.payload.summary())
+}
+
+/// The named images returned by visible tool calls in `messages`.
+pub fn turn_tool_media(messages: &[Message], detail: Detail) -> Vec<String> {
+    let mut out = Vec::new();
+    for m in messages {
+        let step = match m {
+            Message::Assistant(a) => Some(a),
+            Message::Note { step, .. } => Some(&**step),
+            _ => None,
+        };
+        let Some(a) = step else { continue };
+        for part in &a.parts {
+            if let Part::Tool(t) = part
+                && tool_shows(t, detail)
+            {
+                for f in t.files() {
+                    if f.is_image() && !f.name.is_empty() {
+                        out.push(f.name.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What a finished turn's gallery gathers: files named by the turn's replies that aren't already
+/// shown by the last reply or by visible tool calls (as `cfg.dedupe` decides).
+pub fn turn_gallery_media(
+    id: &str,
+    messages: &[Message],
+    last_text: &str,
+    cfg: &Config,
+    detail: Detail,
+) -> Option<TurnMediaFiles> {
+    if !cfg.enabled || !cfg.turn {
+        return None;
+    }
+    let shown = if cfg.dedupe == Dedupe::Off { "" } else { last_text };
+    let skip = if cfg.dedupe == Dedupe::Tools {
+        turn_tool_media(messages, detail)
+    } else {
+        Vec::new()
+    };
+    let paths = turn_media(messages, shown, &skip);
+    if paths.is_empty() {
+        return None;
+    }
+    Some(TurnMediaFiles {
+        id: id.to_owned(),
+        paths,
+        folders: turn_media_folders(messages),
+    })
+}
+
+/// Tool call images without those already claimed by a reply of the turn (`named`).
+pub fn shown_tool_images<'a>(images: &'a [Attachment], named: &[String]) -> Vec<&'a Attachment> {
+    if named.is_empty() {
+        return images.iter().collect();
+    }
+    images
+        .iter()
+        .filter(|img| img.name.is_empty() || !named.iter().any(|file| same_media_file(file, &img.name)))
+        .collect()
+}
+
+/// How large a tool image's tile stands under `strip` and the turn's `promoted` reply mentions.
+pub fn tool_image_size(name: &str, strip: Strip, promoted: &[String]) -> ToolImageSize {
+    match strip {
+        Strip::Small => ToolImageSize::Small,
+        Strip::Large => ToolImageSize::Large,
+        Strip::Named => {
+            if !name.is_empty() && promoted.iter().any(|other| same_media_file(other, name)) {
+                ToolImageSize::Named
+            } else {
+                ToolImageSize::Small
+            }
+        }
+    }
+}
+
+/// Memo stamp for reply-inline media galleries on `RowContent::TurnText`.
+pub(crate) fn text_media_stamp<S: crate::TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    message: usize,
+    media_cfg: u64,
+    detail: Detail,
+) -> u64 {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let m = s.media_store();
+    let dir = s.active_session_id().and_then(|id| s.session_directory(id));
+    let cfg = Config::read(true, s.knobs());
+    let skip_len = if cfg.dedupe == Dedupe::Tools {
+        turn_tool_media(&t.messages[turn_range(t, message)], detail).len()
+    } else {
+        0
+    };
+    let mut h = DefaultHasher::new();
+    (
+        media_cfg,
+        m.markdown.version(),
+        m.videos.version(),
+        m.audio.version(),
+        m.media_ui.version(),
+        m.viewing.as_ref().map(|v| v.id.as_str()),
+        dir,
+        skip_len,
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+/// Memo stamp for turn-end media galleries on `RowContent::TurnFooter` / `TurnTail`.
+pub(crate) fn turn_media_stamp<S: crate::TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    idx: usize,
+    media_cfg: u64,
+    detail: Detail,
+) -> u64 {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let m = s.media_store();
+    let dir = s.active_session_id().and_then(|id| s.session_directory(id));
+    let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).unwrap_or("");
+    let cfg = Config::read(true, s.knobs());
+    let paths = turn_gallery_media(turn_id(t, idx), &t.messages[turn_range(t, idx)], last_text, &cfg, detail)
+        .map(|g| g.paths);
+    let mut h = DefaultHasher::new();
+    (
+        media_cfg,
+        m.markdown.version(),
+        m.videos.version(),
+        m.audio.version(),
+        m.media_ui.version(),
+        m.viewing.as_ref().map(|v| v.id.as_str()),
+        dir,
+        paths,
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+/// Memo stamp for tool-image deduplication/promotion on `TurnRowKind::Calls`.
+pub(crate) fn tool_media_stamp(t: &Transcript, start: usize, media_cfg: u64) -> u64 {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let named = turn_media(&t.messages[turn_range(t, start)], "", &[]);
+    let mut h = DefaultHasher::new();
+    (media_cfg, named).hash(&mut h);
+    h.finish()
+}
+

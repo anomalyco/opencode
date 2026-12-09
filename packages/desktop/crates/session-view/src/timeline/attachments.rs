@@ -159,6 +159,17 @@ pub(super) fn tool_images<S: TimelineHost>(s: &S, p: &Pal, messages: &[Message],
         Cow::Owned(combined)
     };
     let key = tools.first().map_or_else(|| "tool-images".to_owned(), |id| format!("tool-images-{id}"));
-    crate::images::gallery(s, p, &key, &files, false, 0.0, None)
+    let cfg = crate::media::Config::read(s.transcript_media(), s.knobs());
+    let named = if cfg.enabled && cfg.dedupe == crate::media::Dedupe::Reply {
+        crate::media::turn::turn_media(messages, "", &[])
+    } else {
+        Vec::new()
+    };
+    let promoted = if cfg.enabled && cfg.strip == crate::media::Strip::Named {
+        if !named.is_empty() { named.clone() } else { crate::media::turn::turn_media(messages, "", &[]) }
+    } else {
+        Vec::new()
+    };
+    crate::media::tools::gallery_for_tool(s, p, &key, &files, &named, &promoted, cfg.strip)
         .map_or_else(col, |g| g.pt(super::rhythm::S - super::rhythm::LINE_INSET))
 }

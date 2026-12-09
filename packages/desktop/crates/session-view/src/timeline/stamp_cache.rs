@@ -109,6 +109,7 @@ pub(super) struct TimelineRowCtx {
     pub(super) springing: bool,
     pub(super) sources_enabled: bool,
     pub(super) sources_icons: bool,
+    pub(super) media_cfg: u64,
     pub(super) narrow: bool,
     pub(super) divider_gap_bits: u32,
     pub(super) fade: f32,
@@ -170,6 +171,7 @@ impl TimelineRowCtx {
         let springing = crate::disclosure::springing(s);
         let sources_enabled = k.get(&crate::knobs::SOURCES_ENABLED) > 0.5;
         let sources_icons = k.get(&crate::knobs::SOURCES_ICONS) > 0.5;
+        let media_cfg = crate::media::Config::read(s.transcript_media(), k).stamp();
         let narrow = crate::style::narrow();
         let divider_gap_bits = k.get(&crate::compaction::DIVIDER_GAP).to_bits();
         let last_text_part = t.and_then(super::parts::last_text_part);
@@ -189,7 +191,7 @@ impl TimelineRowCtx {
             experiments_ver,
             [fold_user, assistive, springing, sources_enabled, sources_icons, narrow, has_more_above],
             [divider_gap_bits, fade.to_bits()],
-            (latest_copy, last_text_part, dynamic_hash),
+            (latest_copy, last_text_part, dynamic_hash, media_cfg),
         )
             .hash(&mut h);
         Self {
@@ -212,6 +214,7 @@ impl TimelineRowCtx {
             springing,
             sources_enabled,
             sources_icons,
+            media_cfg,
             narrow,
             divider_gap_bits,
             fade,
@@ -260,7 +263,14 @@ fn compute_dynamic_hash<S: TimelineHost>(s: &S, session: &str) -> u64 {
     crate::copied::stamp(s).hash(&mut h);
     (crate::diagram::shown_id(), s.diagrams().open_id()).hash(&mut h);
     let m = s.media_store();
-    (m.markdown.version(), m.videos.version(), m.viewing.as_ref().map(|v| v.id.as_str())).hash(&mut h);
+    (
+        m.markdown.version(),
+        m.videos.version(),
+        m.audio.version(),
+        m.media_ui.version(),
+        m.viewing.as_ref().map(|v| v.id.as_str()),
+    )
+        .hash(&mut h);
     super::row_height::math_version_tracked().hash(&mut h);
     let session_dir = s.session_directory(session);
     session_dir.hash(&mut h);

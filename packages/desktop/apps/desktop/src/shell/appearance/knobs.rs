@@ -86,6 +86,7 @@ fn pref_knob(row: &PreferenceRow) -> Knob {
         }
         "settings-question-composer" => exp_switch("New question UI", "Answer questions inline inside the composer"),
         "settings-new-code-mode-timeline" => exp_switch("New Code Mode timeline", "Flatten Code Mode scripts into timeline rows"),
+        "settings-transcript-media" => exp_switch("Media in the timeline", "Show the images, video and audio a reply names"),
         "settings-timeline-tiles" => exp_switch("Timeline icon tiles", "Show 22 pt outline timeline icon tiles"),
         "settings-readability" => exp_switch("High-readability timeline", "Narrower prose measure and tuned typography"),
         "settings-snooze-tabs" => exp_switch("Snooze tabs", "Temporarily hide tabs from their menu"),
@@ -258,6 +259,7 @@ const GROUPS: &[Group] = &[
     crate::plugin_host::ui::titlebar_pill::GROUP,
     crate::location_missing::faces::GROUP,
     crate::quote::place::GROUP,
+    session_view::media::knobs::GROUP,
     session_view::experiments::GROUP,
     crate::icons::GROUP,
     crate::view::sidebar::PEEK_KNOBS,

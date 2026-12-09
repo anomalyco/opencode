@@ -1,0 +1,519 @@
+//! Reply and turn media gallery views (`markdown-image.ts`, `turn-gallery.tsx`,
+//! `media-gallery.css`, `opencode#68464`): aspect-aware bento for images and video, audio
+//! players below it, `+N` overflow scrim button, and per-line fold toggle.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use opencode_kit::path::basename;
+use rune::{Color, El, Image, SurfaceFit, TextStyle, Tx, col, el, row, text};
+
+use super::bento::{Options as BentoOptions, layout_media_bento, media_bento_fits};
+use super::knobs::{Config, Placement};
+use super::parse::{
+    MediaTag, extract_line_groups, has_visible_markdown, inline_media_tag, reference_definitions,
+    split_ranges,
+};
+use super::turn::TurnMediaFiles;
+use crate::TimelineHost;
+use crate::focus::FocusExt as _;
+use crate::images::markdown::MdStore;
+use crate::images::{Dragged, Viewing, draggable, menu, viewer};
+
+/// Resolution state of an inline-code media image with fallback lookup (`opencode#68464`).
+pub(crate) enum MediaImageState {
+    Loading,
+    Ready { image: Image, size: [u32; 2], resolved_src: String },
+    Missing,
+}
+
+/// Reads an inline-code media image via `md`, trying `folder_hint` and project-lookup candidates
+/// sequentially so each fallback runs only after the previous candidate fails.
+pub(crate) fn resolve_media_image(
+    md: &MdStore,
+    directory: Option<&str>,
+    path: &str,
+    folder_hint: Option<&str>,
+    lookup: bool,
+) -> MediaImageState {
+    for cand in super::parse::candidate_paths(directory, path, folder_hint, lookup) {
+        if !md.accepts_image(directory, &cand) {
+            continue;
+        }
+        match md.read_image(directory, &cand) {
+            Ok(Some(img)) => {
+                if img.error().is_some() {
+                    continue;
+                }
+                if let Some(size) = md.natural_size(directory, &cand).or_else(|| img.size())
+                    && size[0] > 0
+                    && size[1] > 0
+                {
+                    return MediaImageState::Ready { image: img, size, resolved_src: cand };
+                }
+                return MediaImageState::Loading;
+            }
+            Ok(None) => return MediaImageState::Loading,
+            Err(_) => continue,
+        }
+    }
+    MediaImageState::Missing
+}
+use crate::palette::Pal;
+use crate::style::{INSTANT, UI_SMALL, arrow};
+
+const MORE_FONT: TextStyle = TextStyle::new(24.0, 500.0).lh(28.0);
+const TILE_RADIUS: f32 = 4.0;
+const GALLERY_GAP: f32 = 12.0;
+
+enum VisualItem {
+    Image {
+        path: String,
+        resolved_src: String,
+        image: Image,
+        aspect: f32,
+        size: [u32; 2],
+    },
+    Video {
+        path: String,
+        display_path: String,
+        folder_hint: Option<String>,
+        aspect: f32,
+    },
+}
+
+struct AudioItem {
+    path: String,
+    display_path: String,
+    folder_hint: Option<String>,
+}
+
+/// Stable shared-element / lightbox id for an image in a media gallery.
+pub(crate) fn tile_id(gallery_key: &str, path: &str) -> String {
+    format!("media-gallery:{gallery_key}:{path}")
+}
+
+/// Renders one media gallery (images + video in a bento, audio players under it), with optional
+/// fold toggle button (`show_toggle`) and `+N` overflow scrim when `cfg.limit` is exceeded.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_gallery<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    gallery_key: &str,
+    scope: &str,
+    paths: &[String],
+    mentioned: &[String],
+    folders: &HashMap<String, String>,
+    cfg: &Config,
+    width: f32,
+    show_toggle: bool,
+    message: Option<&str>,
+) -> Option<El> {
+    if paths.is_empty() || !(width > 0.0) {
+        return None;
+    }
+    let store = s.media_store();
+    let dir = s.active_session_id().and_then(|id| s.session_directory(id));
+    let mut visuals: Vec<VisualItem> = Vec::new();
+    let mut audios: Vec<AudioItem> = Vec::new();
+    let mut any_loading = false;
+
+    for path in paths {
+        let folder_hint = folders.get(path).map(String::as_str);
+        match inline_media_tag(path) {
+            Some(MediaTag::Image) => match resolve_media_image(&store.markdown, dir, path, folder_hint, cfg.lookup) {
+                MediaImageState::Ready { image, size, resolved_src } => {
+                    let aspect = size[0] as f32 / size[1].max(1) as f32;
+                    visuals.push(VisualItem::Image {
+                        path: path.clone(),
+                        resolved_src,
+                        image,
+                        aspect,
+                        size,
+                    });
+                }
+                MediaImageState::Loading => {
+                    any_loading = true;
+                }
+                MediaImageState::Missing => {}
+            },
+            Some(MediaTag::Video) => {
+                if let Some(display_path) = s.reply_media_source(path, folder_hint, cfg.lookup) {
+                    let aspect = store
+                        .videos
+                        .natural_aspect(s.active_session_id(), gallery_key, visuals.len())
+                        .unwrap_or(16.0 / 9.0);
+                    visuals.push(VisualItem::Video {
+                        path: path.clone(),
+                        display_path,
+                        folder_hint: folder_hint.map(str::to_owned),
+                        aspect,
+                    });
+                }
+            }
+            Some(MediaTag::Audio) => {
+                if let Some(display_path) = s.reply_media_source(path, folder_hint, cfg.lookup) {
+                    audios.push(AudioItem {
+                        path: path.clone(),
+                        display_path,
+                        folder_hint: folder_hint.map(str::to_owned),
+                    });
+                }
+            }
+            None => {}
+        }
+    }
+
+    // Wait until every image read in this gallery settles so the gallery opens once at its true size.
+    if any_loading || (visuals.is_empty() && audios.is_empty()) {
+        return None;
+    }
+
+    let fold_list = if mentioned.is_empty() { paths } else { mentioned };
+    let mut fold_key = String::with_capacity(scope.len() + 64);
+    fold_key.push_str(scope);
+    for m in fold_list {
+        fold_key.push('\n');
+        fold_key.push_str(m);
+    }
+
+    let folded = show_toggle && store.media_ui.is_folded(&fold_key);
+    let expanded = store.media_ui.is_expanded(&fold_key);
+
+    let mut out = col().key(gallery_key.to_owned()).w_full().gap(6.0);
+
+    if show_toggle {
+        let names: Vec<&str> = paths.iter().map(|path| basename(path)).collect();
+        let files_joined = names.join(", ");
+        let toggle_label = opencode_i18n::t!("ui.markdownMedia.toggle", files = files_joined);
+        let fk = fold_key.clone();
+        let gk = gallery_key.to_owned();
+        let toggle_btn = row()
+            .key("toggle")
+            .self_start()
+            .h(24.0)
+            .px(4.0)
+            .gap(4.0)
+            .center_y()
+            .radius(4.0)
+            .hover(p.layer2)
+            .hover_motion(INSTANT, INSTANT)
+            .role("button")
+            .expanded(!folded)
+            .label(toggle_label)
+            .focusable(true)
+            .focus_default(p)
+            .child(arrow(p, !folded))
+            .child(
+                text(files_joined)
+                    .font(UI_SMALL)
+                    .color(p.muted)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate_fade(),
+            )
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                let sid = s.active_session_id().map(str::to_owned);
+                let store = s.media_store_mut();
+                let now_folded = store.media_ui.toggle_fold(&fk);
+                if now_folded {
+                    store.videos.pause_prefix(sid.as_deref(), &gk);
+                    store.audio.pause_prefix(sid.as_deref(), &gk);
+                }
+                tx.instant();
+            });
+        out = out.child(toggle_btn);
+    }
+
+    if folded {
+        return Some(out);
+    }
+
+    let mut content = col().key("content").w_full().gap(GALLERY_GAP);
+
+    if !visuals.is_empty() {
+        let shown_count = if expanded {
+            visuals.len()
+        } else {
+            cfg.limit.map_or(visuals.len(), |l| visuals.len().min(l))
+        };
+        let hidden_count = visuals.len().saturating_sub(shown_count);
+        let ratios: Vec<f32> = visuals[..shown_count]
+            .iter()
+            .map(|v| match v {
+                VisualItem::Image { aspect, .. } | VisualItem::Video { aspect, .. } => *aspect,
+            })
+            .collect();
+        let bento = layout_media_bento(
+            &ratios,
+            width,
+            BentoOptions { spacing: cfg.gap, lone_max_height: cfg.lone_height },
+        );
+        let mut block = el().key("bento").w(width).h(bento.height);
+        let dir_owned = dir.map(str::to_owned);
+        let viewing_id = store.viewing.as_ref().map(|v| v.id.as_str());
+        let flight = viewer::flight(s);
+
+        for (i, (item, frame)) in visuals[..shown_count].iter().zip(bento.frames.iter()).enumerate() {
+            match item {
+                VisualItem::Image { path, resolved_src, image, aspect, size } => {
+                    let id = tile_id(gallery_key, path);
+                    if viewing_id == Some(id.as_str()) {
+                        block = block.child(
+                            el().key(viewer::HELD)
+                                .absolute(frame.x, frame.y)
+                                .size(frame.width, frame.height),
+                        );
+                        continue;
+                    }
+                    let fit = if media_bento_fits(frame.width, frame.height, *aspect) {
+                        SurfaceFit::Fit
+                    } else {
+                        SurfaceFit::Fill
+                    };
+                    let name = basename(path).to_owned();
+                    let retain = store.markdown.retain_pin(dir, resolved_src);
+                    let dragged = Dragged::Markdown {
+                        directory: dir_owned.clone(),
+                        src: resolved_src.clone(),
+                    };
+                    let tile = el()
+                        .key(format!("img-{i}"))
+                        .absolute(frame.x, frame.y)
+                        .size(frame.width, frame.height)
+                        .radius(TILE_RADIUS)
+                        .clip_rounded(TILE_RADIUS)
+                        .fill(p.layer2)
+                        .pixels_fit(image.pixels(), fit)
+                        .role("button")
+                        .label(name.clone())
+                        .focusable(true)
+                        .focus_default(p)
+                        .cursor(rune::Cursor::ZoomIn);
+                    let tile = menu::on_image::<S>(draggable::<S>(tile, dragged.clone()), dragged.clone(), message);
+                    let open_dir = dir_owned.clone();
+                    let open_src = resolved_src.clone();
+                    let open_fallback = image.clone();
+                    let open_nat = Some(*size);
+                    let open_id = id.clone();
+                    block = block.child(
+                        tile.matched(id)
+                            .token_motion(flight)
+                            .on_press(move |s: &mut S, tx: &mut Tx| {
+                                let _ = &retain;
+                                let strip = viewer::reply_strip(s, &open_id);
+                                let md = &s.media_store().markdown;
+                                let load = md.full_load(open_dir.as_deref(), &open_src);
+                                let natural = md.natural_size(open_dir.as_deref(), &open_src).or(open_nat);
+                                viewer::open(
+                                    s,
+                                    Viewing {
+                                        id: open_id.clone(),
+                                        name: name.clone(),
+                                        resolution: viewer::Resolution::from_load(load, open_fallback.clone()),
+                                        natural,
+                                        dragged: dragged.clone(),
+                                        strip,
+                                    },
+                                    tx,
+                                );
+                            }),
+                    );
+                }
+                VisualItem::Video { path, display_path, folder_hint, .. } => {
+                    let tile = store.videos.view_in_gallery(
+                        s,
+                        p,
+                        gallery_key,
+                        i,
+                        display_path,
+                        path,
+                        folder_hint.as_deref(),
+                        cfg.lookup,
+                        (frame.width, frame.height),
+                    );
+                    block = block.child(
+                        el().key(format!("vid-{i}"))
+                            .absolute(frame.x, frame.y)
+                            .size(frame.width, frame.height)
+                            .radius(TILE_RADIUS)
+                            .clip_rounded(TILE_RADIUS)
+                            .child(tile),
+                    );
+                }
+            }
+        }
+
+        if hidden_count > 0
+            && let Some(last) = bento.frames.last()
+        {
+            let more_label = opencode_i18n::t!("ui.markdownMedia.more", count = hidden_count);
+            let fk = fold_key.clone();
+            let badge = el()
+                .key("more")
+                .absolute(last.x, last.y)
+                .size(last.width, last.height)
+                .radius(TILE_RADIUS)
+                .fill(Color::BLACK.alpha(0.60))
+                .hover(Color::BLACK.alpha(0.50))
+                .hover_motion(INSTANT, INSTANT)
+                .center()
+                .role("button")
+                .label(more_label)
+                .focusable(true)
+                .focus_default(p)
+                .child(
+                    text(format!("+{hidden_count}"))
+                        .font(MORE_FONT.features("'tnum' 1"))
+                        .color(Color::WHITE),
+                )
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    s.media_store_mut().media_ui.expand(&fk);
+                    tx.instant();
+                });
+            block = block.child(badge);
+        }
+
+        content = content.child(block);
+    }
+
+    for (i, item) in audios.iter().enumerate() {
+        content = content.child(store.audio.view(
+            s,
+            p,
+            gallery_key,
+            i,
+            &item.display_path,
+            &item.path,
+            item.folder_hint.as_deref(),
+            cfg.lookup,
+        ));
+    }
+
+    Some(out.child(content))
+}
+
+/// Renders an assistant reply's Markdown with inline-code media galleries placed under each
+/// line (`Placement::Line`) or grouped at the end of the reply (`Placement::Reply`).
+/// Returns `None` when no media mentions are present so the caller keeps its normal single-pass
+/// Markdown path.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reply_markdown<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    row_key: &str,
+    src: &str,
+    cfg: &Config,
+    skip: &[String],
+    message: Option<&str>,
+    width: f32,
+    render_slice: impl Fn(Range<usize>, &str) -> El,
+) -> Option<El> {
+    if !cfg.enabled || !src.contains('`') {
+        return None;
+    }
+    let (groups, folders) = extract_line_groups(src, skip);
+    if groups.is_empty() {
+        return None;
+    }
+
+    if cfg.placement == Placement::Reply {
+        let mut all_paths = Vec::new();
+        let mut all_mentioned = Vec::new();
+        for g in &groups {
+            all_paths.extend(g.paths.iter().cloned());
+            all_mentioned.extend(g.mentioned.iter().cloned());
+        }
+        let gallery_key = format!("{row_key}-media-end");
+        let gallery = render_gallery(
+            s,
+            p,
+            &gallery_key,
+            row_key,
+            &all_paths,
+            &all_mentioned,
+            &folders,
+            cfg,
+            width,
+            true,
+            message,
+        )?;
+        let md = render_slice(0..src.len(), "");
+        return Some(
+            col()
+                .w_full()
+                .gap(GALLERY_GAP)
+                .child(md.key("md-0"))
+                .child(gallery.mb(8.0)),
+        );
+    }
+
+    let ref_defs = reference_definitions(src);
+    let parts = split_ranges(src.len(), &groups);
+    let mut rendered_galleries: Vec<Option<El>> = Vec::with_capacity(groups.len());
+    let mut any_gallery = false;
+    for (idx, g) in groups.iter().enumerate() {
+        let gkey = format!("{row_key}-media-{idx}");
+        let gal = render_gallery(
+            s,
+            p,
+            &gkey,
+            row_key,
+            &g.paths,
+            &g.mentioned,
+            &folders,
+            cfg,
+            width,
+            true,
+            message,
+        );
+        if gal.is_some() {
+            any_gallery = true;
+        }
+        rendered_galleries.push(gal);
+    }
+    if !any_gallery {
+        return None;
+    }
+
+    let mut out = col().w_full().gap(8.0);
+    for (range, maybe_group) in parts {
+        if has_visible_markdown(&src[range.clone()], &ref_defs) {
+            let start = range.start;
+            out.push_child(render_slice(range, &ref_defs).key(format!("md-{start}")));
+        }
+        if let Some(idx) = maybe_group
+            && let Some(gal) = rendered_galleries[idx].take()
+        {
+            out.push_child(gal.mt(4.0).mb(12.0));
+        }
+    }
+    Some(out)
+}
+
+/// Renders the finished turn's summary media gallery above the turn footer
+/// (`TurnMediaGallery`, `packages/session-ui/src/media/turn-gallery.tsx`).
+pub(crate) fn turn_gallery<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    media: &TurnMediaFiles,
+    cfg: &Config,
+    width: f32,
+) -> Option<El> {
+    let scope = format!("turn:{}", media.id);
+    let gkey = format!("turn-media-{}", media.id);
+    render_gallery(
+        s,
+        p,
+        &gkey,
+        &scope,
+        &media.paths,
+        &media.paths,
+        &media.folders,
+        cfg,
+        width,
+        false,
+        None,
+    )
+    .map(|el| el.mt(4.0).mb(12.0))
+}

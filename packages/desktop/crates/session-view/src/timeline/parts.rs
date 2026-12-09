@@ -682,16 +682,16 @@ fn table_bleed_style<S: TimelineHost>(s: &S, p: &Pal, body: &str, allow_bleed: b
 // Public markdown row helper kept stable for callers across apps and features.
 #[allow(clippy::too_many_arguments)]
 pub fn markdown_view_find<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>) -> El {
-    markdown_view_inner(s, p, row_key, src, fade, streaming, message, prompt, false, None).0
+    markdown_view_inner(s, p, row_key, src, fade, streaming, message, prompt, false, None, &[]).0
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn markdown_view_top<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, scan: Option<super::row_height::TextScan>) -> (El, f32, f32) {
-    markdown_view_inner(s, p, row_key, src, fade, streaming, message, prompt, true, scan)
+pub(super) fn markdown_view_top<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, scan: Option<super::row_height::TextScan>, media_skip: &[String]) -> (El, f32, f32) {
+    markdown_view_inner(s, p, row_key, src, fade, streaming, message, prompt, true, scan, media_skip)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, allow_bleed: bool, scan: Option<super::row_height::TextScan>) -> (El, f32, f32) {
+fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, allow_bleed: bool, scan: Option<super::row_height::TextScan>, media_skip: &[String]) -> (El, f32, f32) {
     use super::row_height::{FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_PIPE, FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO};
     // Session ids read as chips, except while Find marks the text as written.
     let hits = s.find_row_hits(row_key);
@@ -754,7 +754,38 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str
     } else {
         None
     };
-    let (el, row_max_w, row_pl) = video_el.map_or_else(|| render(src, hits, s.find_markdown_highlights(p, row_key)), |v| (v, col_w, 0.0));
+    let media_el = if video_el.is_none()
+        && !streaming
+        && s.transcript_media()
+        && scan.is_none_or(|sc| sc.has(FLAG_TICK))
+    {
+        let cfg = crate::media::Config::read(true, s.knobs());
+        let media = std::cell::OnceCell::new();
+        crate::media::gallery::reply_markdown(s, p, row_key, src, &cfg, media_skip, message, col_w, |range, suffix| {
+            let marks = crate::genui::hits_in(hits, &range);
+            let active = marks.iter().position(|(_, _, on)| *on);
+            let ranges: Vec<_> = marks.iter().map(|(_, m, _)| m.clone()).collect();
+            let highlights = marks.iter().map(|(i, m, on)| (m.as_slice(), crate::style::markdown_mark(p, *i, *on))).collect();
+            let owned;
+            let segment = if suffix.is_empty() { &src[range.clone()] } else { owned = format!("{}{suffix}", &src[range.clone()]); owned.as_str() };
+            let seg_scope = format!("{row_key}-m-{}", range.start);
+            if let Some(view) = crate::genui::reply(s, p, &seg_scope, segment, fade, streaming, hits.map(|_| (ranges.as_slice(), active)), &tips, links.clone()) {
+                return view;
+            }
+            let (width, bool_code_ov) = super::group_hash::markdown_width(s, segment);
+            let wrap = crate::style::CodeWrap::of(s, &seg_scope)
+                .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
+            crate::style::markdown_styled_wrap::<S, _>(
+                p, segment, fade, streaming, markdown_style(p, p.text, width), highlights,
+                crate::copied::current(s), media.get_or_init(&make_media).clone(), &tips, prompt, links.clone(), wrap,
+            )
+        })
+    } else {
+        None
+    };
+    let (el, row_max_w, row_pl) = video_el
+        .or(media_el)
+        .map_or_else(|| render(src, hits, s.find_markdown_highlights(p, row_key)), |v| (v, col_w, 0.0));
     let el = match message {
         Some(id) => crate::images::menu::on_message::<S>(el, "", id),
         None => el,

@@ -89,7 +89,11 @@ impl RowSpec {
         let streaming = live || paced.is_some();
         let reveal = if streaming { fade } else { 0.0 };
         let trim_bottom = rhythm::prose_bottom_trim(body);
-        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &self.key, body, reveal, streaming, Some(message), prompt, body_scan);
+        let media_skip = (!streaming && s.transcript_media() && body.contains('`')
+            && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools)
+            .then(|| crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail()))
+            .unwrap_or_default();
+        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &self.key, body, reveal, streaming, Some(message), prompt, body_scan, &media_skip);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
         let row = self.wrap_at(s, max_w, pl, col().w_full().pt(pt).child(md_el));
         match reply_hover(t, mi, part, live, footer) {
@@ -170,6 +174,8 @@ impl RowSpec {
                                 s.active_session_id().and_then(|id| s.session_directory(id)),
                             )
                         });
+                        let inline_media = (!*live && s.transcript_media() && scan.has(FLAG_TICK))
+                            .then(|| crate::media::turn::text_media_stamp(s, t, *message, ctx.media_cfg, ctx.detail));
                         let reveal = if *live || line.1.is_some() { fade } else { 0.0 };
                         let ver = (
                             cx.base,
@@ -179,7 +185,7 @@ impl RowSpec {
                             dw,
                             scan.has(FLAG_FENCE).then(|| s.diagrams().hidden_in(body)).flatten(),
                             line,
-                            (copied, wrap, math_gen, pictures, chips, own, (code, videos)),
+                            (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
                         );
                         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
                         if let Some(w) = cache && !*live && !scan.has(FLAG_UI) && !scan.has(FLAG_MERMAID) && !scan.has(FLAG_SES) {
@@ -407,6 +413,7 @@ impl RowSpec {
                                     let after = flat_exec && *after_changes;
                                     let eff_script = script_loc.filter(|_| flat_exec);
                                     let aux = cx.tools_aux(s, None, &steps);
+                                    let tool_media_ver = s.transcript_media().then(|| crate::media::turn::tool_media_stamp(t, *start, ctx.media_cfg));
                                     let ver = (
                                         turn_cx,
                                         group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm),
@@ -414,6 +421,7 @@ impl RowSpec {
                                         live,
                                         pt.to_bits(),
                                         aux,
+                                        tool_media_ver,
                                     );
                                     let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_CALLS, ver);
                                     if let Some(w) = cache && !live {
@@ -460,13 +468,15 @@ impl RowSpec {
                         .then(|| super::tail::turn_footer_info(t, reply.unwrap_or(anchor), true))
                         .flatten();
                     let ids = (t.messages[anchor].id(), reply.map(|i| t.messages[i].id()));
+                    let turn_media_ver = (!*interrupted && reply.is_some() && s.transcript_media())
+                        .then(|| crate::media::turn::turn_media_stamp(s, t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
                     let ver = (
                         cx.base,
                         ids,
                         [*interrupted, *sources, keep_copy],
                         crate::copied::stamp(s),
                         (meta, chip),
-                        (favicons, footer_ver, footer_info),
+                        (favicons, footer_ver, footer_info, turn_media_ver),
                     );
                     let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_FOOTER, ver);
                     if let Some(w) = cache {
@@ -572,6 +582,8 @@ impl RowSpec {
                             s.working_state().label(),
                             is_active.then(|| s.working_state().transition_gen()),
                         );
+                        let turn_media_ver = (shown && !interrupted && s.transcript_media())
+                            .then(|| crate::media::turn::turn_media_stamp(s, t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
                         let ver = (
                             ctx.turn(cx.base),
                             &**run,
@@ -580,7 +592,7 @@ impl RowSpec {
                             (run_st, tail_state, words, fades_mask, working_ver),
                             tail_geom,
                             (live_thought_ver, launch_ver, retry_stamp, sources, favicons, meta),
-                            (s.turn_tail_extra_version(session), footer_ver, footer_info),
+                            (s.turn_tail_extra_version(session), footer_ver, footer_info, turn_media_ver),
                         );
                         return self.memo_row(p, shell, stamp_cache::TAG_TURN_TAIL, ver, || {
                             let (el, fold) = turn_tail(s, p, t, &self.key, run, reply, anchor, *busy, *tail, fade);
