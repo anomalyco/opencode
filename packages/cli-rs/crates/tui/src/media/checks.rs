@@ -77,7 +77,8 @@ pub(crate) fn note(tui: &Tui, file: String, found: bool) {
 
 /// Whether a check has answered for `file`: it exists, or the last check found it missing.
 pub(crate) fn known(tui: &Tui, file: &str) -> bool {
-    tui.media.checks.borrow().get(file).is_some_and(|check| check.found || !(check.running || check.retrying))
+    let checks = tui.media.checks.borrow();
+    checks.get(file).is_some_and(|check| check.found || !(check.running || check.retrying || check.stopped))
 }
 
 /// Whether `file` is known to exist, without asking.
@@ -133,6 +134,7 @@ fn finish(tui: &Rc<Tui>, file: String, location: LocationRef, result: Result<boo
     let waiters: Vec<_> = check.waiters.iter().filter_map(Weak::upgrade).collect();
     let found = check.found;
     drop(checks);
+    *tui.media.has_media.borrow_mut() = None;
     if found {
         for waiter in waiters {
             waiter(tui);

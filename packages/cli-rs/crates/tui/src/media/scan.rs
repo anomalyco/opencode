@@ -260,9 +260,7 @@ fn start(tui: &Rc<Tui>, session: &SessionID, open: Option<Option<MediaItem>>) {
             tui.data.read(|state| Scan::new(state, session))
         }
     };
-    if open.is_some() {
-        scan.open = open;
-    }
+    scan.open = open;
     if scan.check.is_none() {
         scan.check = check_loaded(tui, session);
     }
@@ -359,7 +357,8 @@ async fn read(
                 model::reply_media(reply, location, &model::Mentioned { home, exists: &ask });
             }
             let named = named.into_inner().unwrap_or_else(|poison| poison.into_inner());
-            check(&client, named, location, place.local).await
+            let answers = check(&client, named, location, place.local).await;
+            answers.into_iter().filter_map(|(file, found)| found.then_some(file)).collect()
         }
         None => Vec::new(),
     };
@@ -386,12 +385,12 @@ fn compact(session: &SessionID, item: MediaItem) -> MediaItem {
     }
 }
 
-/// The `files` that exist, a few checked at a time.
-async fn check(client: &Client, files: HashSet<String>, location: &LocationRef, local: bool) -> Vec<String> {
+/// Whether each of `files` exists, a few checked at a time, leaving out those the server gave no answer for.
+async fn check(client: &Client, files: HashSet<String>, location: &LocationRef, local: bool) -> Vec<(String, bool)> {
     futures_util::stream::iter(files)
         .map(|file| {
             let exists = checks::server_file_exists(client.clone(), file.clone(), location.clone(), local);
-            async move { exists.await.is_ok_and(|found| found).then_some(file) }
+            async move { exists.await.ok().map(|found| (file, found)) }
         })
         .buffer_unordered(CHECKS)
         .filter_map(std::future::ready)
@@ -424,17 +423,15 @@ fn check_loaded(tui: &Rc<Tui>, session: &SessionID) -> Option<TaskHandle> {
         return None;
     }
     let (client, local, session) = (tui.data.client().clone(), tui.startup.args.local, session.clone());
-    let files = named.clone();
     let task = tui.app.spawn(
-        async move { check(&client, files, &location, local).await },
-        bind!(tui, |tui, _, found| {
+        async move { check(&client, named, &location, local).await },
+        bind!(tui, |tui, _, answers| {
             let mut scans = tui.media.scans.borrow_mut();
             if let Some(scan) = scans.iter_mut().find(|scan| scan.session == session) {
                 scan.check = None;
             }
             drop(scans);
-            for file in named {
-                let exists = found.contains(&file);
+            for (file, exists) in answers {
                 checks::note(&tui, file, exists);
             }
             *tui.media.has_media.borrow_mut() = None;
