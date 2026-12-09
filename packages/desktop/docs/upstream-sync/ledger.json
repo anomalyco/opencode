@@ -5,9 +5,9 @@
   "upstream_head": "14adab703591a5fda3c20d8d228ac3f873e09b21",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "8f195f1a20",
-  "post_1114_commit_count": 1688,
-  "post_1114_in_ledger": 523,
+  "rune_desktop_head": "440003f2e5",
+  "post_1114_commit_count": 1689,
+  "post_1114_in_ledger": 524,
   "post_1114_skipped": 1165,
   "post_1114_skipped_breakdown": {
     "test-only": 90,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 679
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 544,
+  "total_ledger_rows": 545,
   "status_counts": {
-    "have it": 386,
+    "have it": 387,
     "not applicable": 151,
     "differs on purpose": 1,
     "partly": 2,
@@ -14520,6 +14520,42 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3045"
+    },
+    {
+      "id": "UP-524",
+      "window": "post-1120",
+      "pr": 68000,
+      "sha": "7b47262c93",
+      "title": "fix(codemode): record interrupted sub-calls separately from errors",
+      "merged": "2026-12-09",
+      "packages": [
+        "core",
+        "session-ui",
+        "cli-rs",
+        "tui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/components/message-part.css",
+        "packages/session-ui/src/message/current-tool-state.ts",
+        "packages/session-ui/src/timeline-next/codemode.ts",
+        "packages/session-ui/src/timeline/facts.ts"
+      ],
+      "summary": "Records interrupted Code Mode sub-calls with status \"interrupted\" rather than \"error\", styles interrupted call names/args in faint text, preserves prior failure status when an interrupted duplicate follows, attributes script runtime errors to the last non-interrupted failing call (or a separate script error card), and treats interrupted steps as stopped rather than failed in timeline facts.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/model/mod.rs",
+        "crates/opencode-kit/src/model/tool/codemode.rs",
+        "crates/opencode-kit/src/model/tool/mod.rs",
+        "crates/session-view/src/tools/execute.rs",
+        "crates/session-view/src/tools/mod.rs",
+        "crates/session-view/src/turns/codemode.rs"
+      ],
+      "status_evidence": "Ported in #3052 (725db84ed2): adds CollapsedCallStatus::Interrupted in crates/opencode-kit/src/model/tool/codemode.rs (preserving prior error status on interrupted duplicates and mapping to ToolStatus::Error with \"Tool execution interrupted\" wire error in ToolPayload::from_synthetic), renders interrupted sub-call names and args in p.faint (hover p.text) in crates/session-view/src/tools/execute.rs, attributes runtime errors to the last non-interrupted failing call via error_owner in crates/session-view/src/turns/codemode.rs (emitting a standalone :error part when none failed), and treats stopped calls across all tools as non-error rows in crates/session-view/src/tools/mod.rs. Server/core/cli-rs/tui hunks are N/A on Rune desktop.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3052"
     }
   ],
   "browser_security_review": {
