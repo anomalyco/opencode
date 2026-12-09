@@ -625,14 +625,17 @@ export function dateSectioner(now: number, weekStart: number) {
   }
 }
 
-/** `Intl.Locale.getWeekInfo`, which TypeScript's lib doesn't declare yet. */
-type WeekLocale = Intl.Locale & { getWeekInfo: () => { firstDay: number } }
+/**
+ * Week info, which TypeScript's lib doesn't declare yet: `getWeekInfo()` in current Chromium and Safari, a `weekInfo`
+ * getter in older ones, and neither in Firefox.
+ */
+type WeekLocale = Intl.Locale & { getWeekInfo?: () => { firstDay: number }; weekInfo?: { firstDay: number } }
 
-/** The locale's first day of the week, 0 for Sunday … 6 for Saturday. */
+/** The locale's first day of the week, 0 for Sunday … 6 for Saturday; Monday where the browser can't tell. */
 export function localeWeekStart(locale: string) {
   const value: WeekLocale = new Intl.Locale(locale)
 
-  return value.getWeekInfo().firstDay % 7
+  return ((value.getWeekInfo?.() ?? value.weekInfo)?.firstDay ?? 1) % 7
 }
 
 function sessionKeys(item: Spec, matches: (status: Status) => boolean) {
