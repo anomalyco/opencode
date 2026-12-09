@@ -136,7 +136,10 @@ impl Inner {
         *self.settings.borrow_mut() = Some(tui.settings.subscribe(bind!(weak, |inner, tui| {
             inner.configure(&tui.settings.info());
             inner.register(tui);
-            // A verbosity that folds more can leave the rows shorter than the view.
+            // A verbosity that folds more can leave the rows shorter than the view. At the tail nothing is below them.
+            if inner.transcript.at_end() {
+                return;
+            }
             after_layout(
                 &tui.app,
                 bind!(inner.this, |inner| {
