@@ -39,6 +39,57 @@ pub const TILE_STYLE: Knob = Knob::choice("Tile style", &["Whisper outline", "Bo
     .about("Frame style for 22 pt timeline icon tiles")
     .hints(&["Quiet whisper surface fill without a ring", "Hairline 1 pt border ring without a fill"]);
 
+/// Monochrome running indicator for 22 pt timeline icon tiles.
+pub const TILE_RUNNING: Knob = Knob::choice(
+    "Tile running",
+    &["Corner spinner", "Sheen sweep", "Border breath", "Soft dot", "Micro grid", "Calm"],
+    0,
+)
+.about("How running timeline icon tiles show activity")
+.hints(&[
+    "Spinning monochrome arc on the bottom-right corner",
+    "Soft light sweep across the tile face",
+    "Hairline 1 pt outline breathes in brightness",
+    "Quiet 5 pt corner dot gently breathes",
+    "Tiny 2x2 corner grid steps one dot",
+    "No tile badge; elapsed timer carries liveness",
+]);
+
+/// How running subagent elapsed times update in the trailing metadata column.
+pub const SUBAGENT_TIMER: Knob = Knob::choice(
+    "Subagent timer",
+    &["Snap", "Rolling", "Coarse", "Hidden"],
+    0,
+)
+.about("How running subagent elapsed times update")
+.hints(&[
+    "Jump directly on every whole second",
+    "Roll only changing digits with tabular odometer",
+    "Update every 10 s under a minute",
+    "Hide while running; show on hover",
+]);
+
+/// How settled and updated subagent tile lifecycle states read (monochrome; amber/red stay semantic).
+pub const TILE_STATUS: Knob = Knob::choice(
+    "Tile status",
+    &["Today", "Right label", "Inline verb", "Check pip"],
+    0,
+)
+.about("How settled subagent tile states read")
+.hints(&[
+    "Bare tile and title without extra words",
+    "Muted state label in the right column",
+    "Muted verb before the row title",
+    "Monochrome corner check or update pip",
+]);
+
+pub const TILES: Group = Group::new(
+    "Tiles",
+    "timeline",
+    &[TILE_STYLE, TILE_RUNNING, SUBAGENT_TIMER, TILE_STATUS],
+)
+.under("Timeline");
+
 /// Desktop's Sources experiment (`sources/experiment.ts`, Knobs › Experiments › Sources): a
 /// "N sources" chip under a reply that searched the web, opening the turn's searches in a tab.
 pub const SOURCES_ENABLED: Knob = Knob::choice("Sources", &["Off", "On"], 0).about("Pages a turn searched and read")
@@ -59,7 +110,7 @@ pub const USER_MARKDOWN: Knob = Knob::choice("User message Markdown", &["Off", "
 
 pub const TIMELINE: &[Knob] = &[
     USER_MARKDOWN, GLOW_LENGTH, GLOW_RISE, GLOW_DECAY, GLOW_TAIL, GLOW_FADE, ROW_GROWTH,
-    ACTIONS_TAIL, JUMP_IN, JUMP_OUT, JUMP_RISE, IMAGE_FLIGHT, TILE_STYLE,
+    ACTIONS_TAIL, JUMP_IN, JUMP_OUT, JUMP_RISE, IMAGE_FLIGHT,
 ];
 
 pub const TIMELINE_GROUP: Group = Group::new("Timeline", "timeline", TIMELINE);

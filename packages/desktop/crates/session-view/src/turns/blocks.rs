@@ -192,7 +192,7 @@ pub fn block_row<S: TimelineHost>(
     match blocks.get(block) {
         Some(super::Block::Group { key, steps, at }) => group(s, p, session, key, steps, at, turn, live, fade, &placement.after_changes).pt(pt),
         Some(super::Block::Events { key, steps, .. }) => events(s, p, session, key, steps).pt(pt),
-        Some(super::Block::Subagent { step, .. }) => subagent(s, p, session, step).pt(pt),
+        Some(super::Block::Subagent { step, .. }) => subagent(s, p, session, step, block).pt(pt),
         Some(super::Block::Question { id, status, payload, .. }) => crate::question_row::view(s, p, session, id, status, payload).pt(pt),
         Some(super::Block::Thought { steps, live: thinking, .. }) => thought_row(s, p, steps, live, *thinking, fade, pt),
         Some(super::Block::Calls { kind, steps, .. }) => {
@@ -259,9 +259,9 @@ pub fn calls<S: TimelineHost>(
 
 /// A subagent's event on its row (`timeline-subagent`): nothing while its call is still being
 /// written.
-pub fn subagent<S: TimelineHost>(s: &S, p: &Pal, session: &str, step: &Step) -> El {
+pub fn subagent<S: TimelineHost>(s: &S, p: &Pal, session: &str, step: &Step, stagger: usize) -> El {
     let call = step.tool_ref().map(|t| (t.id, t.status));
-    activity::step_event(step).map_or_else(col, |e| event_row::subagent_with(s, p, session, &e, call))
+    activity::step_event(step).map_or_else(col, |e| event_row::subagent_with(s, p, session, &e, call, stagger))
 }
 
 /// What keys a row of files: its first call's id, or its first change's.

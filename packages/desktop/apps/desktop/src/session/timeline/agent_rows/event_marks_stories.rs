@@ -24,6 +24,8 @@ pub const VARIANTS: &[(&str, usize)] = &[
     ("Scripts", 3),
     ("Scripts grouped", 4),
     ("Icon tiles", 5),
+    ("Running stack", 6),
+    ("Lifecycle & rhythm", 7),
 ];
 pub const KEYS: &[Trigger] = &[
     replay(open),
@@ -37,7 +39,16 @@ pub const KEYS: &[Trigger] = &[
         },
     },
 ];
-const KNOBS: &[Group] = &[Group::new("Tiles", "stage", &[session_view::knobs::TILE_STYLE])];
+const KNOBS: &[Group] = &[Group::new(
+    "Tiles",
+    "stage",
+    &[
+        session_view::knobs::TILE_STYLE,
+        session_view::knobs::TILE_RUNNING,
+        session_view::knobs::SUBAGENT_TIMER,
+        session_view::knobs::TILE_STATUS,
+    ],
+)];
 
 fn child(k: usize) -> String {
     format!("ses_story_mark_{k:02}")
@@ -243,6 +254,156 @@ fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
     (parts, notices)
 }
 
+fn anchor_now(s: &mut App) -> i64 {
+    let min_ms = 240_150;
+    let cur = *s.now_ms;
+    let target = if cur < min_ms {
+        min_ms
+    } else {
+        cur.div_euclid(1000) * 1000 + 150
+    };
+    let shift = target - cur;
+    *s.fixture_run.base_ms += shift;
+    *s.now_ms = target;
+    target.div_euclid(1000) * 1000
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_story_child(
+    s: &mut App,
+    parent: &str,
+    from: &SessionInfo,
+    k: usize,
+    agent: &str,
+    title: &str,
+    created: i64,
+    ended: Option<i64>,
+    now: i64,
+) {
+    s.sessions.push(SessionInfo {
+        id: child(k),
+        parent: Some(parent.into()),
+        project: from.project.clone(),
+        directory: from.directory.clone(),
+        title: title.into(),
+        agent: agent.into(),
+        created,
+        updated: ended.unwrap_or(now),
+        idle: ended,
+        ..Default::default()
+    });
+}
+
+/// Four stacked running subagent rows ticking live (`33s`, `29s`, `24s`, `23s` -> includes
+/// `29s -> 30s` two-digit carry roll), followed by settled `Done`, amber `Needs you`, and red
+/// `Failed` rows for monochrome-vs-semantic contrast.
+fn running_stack(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
+    let base = anchor_now(s);
+    let from = s.session(parent).cloned().unwrap_or_default();
+    let specs = [
+        (20, "general", "Parse manifest schemas + lockfile validation", 33_000, None),
+        (21, "general", "Audio chunk buffer + 5s pause threshold", 29_000, None),
+        (22, "explore", "Streaming frame pool + parallel WebP handoff", 24_000, None),
+        (23, "general", "Background index load + idle wakeup audit", 23_000, None),
+        (24, "general", "Draft the session-store migration", 14_200, Some(10_000)),
+        (25, "review", "Review the session lock change", 31_000, None),
+        (26, "explore", "Build the sample project", 8_000, Some(5_000)),
+    ];
+    for (k, agent, title, ago, ended_ago) in specs {
+        let ended = ended_ago.map(|e| base - e);
+        push_story_child(s, parent, &from, k, agent, title, base - ago, ended, base);
+    }
+    for k in [20, 21, 22, 23, 25] {
+        s.running.insert(child(k));
+    }
+    s.pending.push(Pending::Permission {
+        id: "perm_story_stack".into(),
+        session: child(25),
+        action: "bash".into(),
+        resources: vec!["cargo check --workspace".into()],
+        message: "Allow running cargo check --workspace?".into(),
+        input: Vec::new(),
+        can_save: true,
+        required: true,
+    });
+    let sub = |k: usize, agent: &str, title: &str, status, metadata: Value| {
+        tool(k, "subagent", status, json!({ "agent": agent, "description": title, "background": true }), metadata)
+    };
+    let parts = vec![
+        sub(20, "general", "Parse manifest schemas + lockfile validation", ToolStatus::Completed, json!({ "sessionID": child(20), "status": "running" })),
+        sub(21, "general", "Audio chunk buffer + 5s pause threshold", ToolStatus::Completed, json!({ "sessionID": child(21), "status": "running" })),
+        sub(22, "explore", "Streaming frame pool + parallel WebP handoff", ToolStatus::Completed, json!({ "sessionID": child(22), "status": "running" })),
+        sub(23, "general", "Background index load + idle wakeup audit", ToolStatus::Completed, json!({ "sessionID": child(23), "status": "running" })),
+        sub(24, "general", "Draft the session-store migration", ToolStatus::Completed, json!({ "sessionID": child(24), "status": "completed" })),
+        sub(25, "review", "Review the session lock change", ToolStatus::Completed, json!({ "sessionID": child(25), "status": "running" })),
+        sub(26, "explore", "Build the sample project", ToolStatus::Error, failed("exit 101", json!({ "sessionID": child(26) }))),
+    ];
+    (parts, Vec::new())
+}
+
+/// Prose-bullet -> subagent report -> Thought -> prose sandwich for optical rhythm inspection,
+/// plus every subagent lifecycle state (`Running`, `Updated` running, `Updated` settled,
+/// `Started`, `Completed`, `Stopped`, `Waiting`, `Failed`).
+fn lifecycle_and_rhythm(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
+    let base = anchor_now(s);
+    let from = s.session(parent).cloned().unwrap_or_default();
+    push_story_child(s, parent, &from, 30, "general", "Orchestrate simplify-review -> fix -> merge of PRs", base - 95_000, None, base);
+    push_story_child(s, parent, &from, 31, "general", "Trace reconnect backoff timers", base - 24_000, None, base);
+    push_story_child(s, parent, &from, 32, "explore", "Verify parser edge cases across fixtures", base - 41_000, None, base);
+    push_story_child(s, parent, &from, 33, "general", "Share interim benchmark numbers", base - 64_000, Some(base - 48_000), base);
+    push_story_child(s, parent, &from, 34, "general", "Migrate storage schema to v4", base - 82_000, Some(base - 10_000), base);
+    push_story_child(s, parent, &from, 35, "general", "Run full workspace lint pass", base - 28_000, Some(base - 10_000), base);
+    push_story_child(s, parent, &from, 36, "review", "Approve release notes draft", base - 31_000, None, base);
+    push_story_child(s, parent, &from, 37, "explore", "Build the sample project", base - 12_000, Some(base - 9_000), base);
+    for k in [30, 31, 32, 36] {
+        s.running.insert(child(k));
+    }
+    s.pending.push(Pending::Permission {
+        id: "perm_story_lifecycle".into(),
+        session: child(36),
+        action: "bash".into(),
+        resources: vec!["cargo check --workspace".into()],
+        message: "Allow running cargo check --workspace?".into(),
+        input: Vec::new(),
+        can_save: true,
+        required: true,
+    });
+    let sub = |k: usize, agent: &str, title: &str, status, metadata: Value| {
+        tool(k, "subagent", status, json!({ "agent": agent, "description": title, "background": true }), metadata)
+    };
+    let follow = |k: usize, agent: &str, title: &str, cid: String, status_str: &str| {
+        tool(
+            k,
+            "subagent",
+            ToolStatus::Completed,
+            json!({ "agent": agent, "description": title, "sessionID": cid }),
+            json!({ "sessionID": cid, "status": status_str }),
+        )
+    };
+    let parts = vec![
+        text(
+            "Quick wins that just landed on this build:\n\n\
+             - **#1215** (knobs panel search + one-row dropdowns) is merged.\n\
+             - **#1219** (tab drag overlay + rubber band) pushed its last 2 fixes (`4fd03ba`) and is in final review.",
+        ),
+        Part::Reasoning {
+            text: "**Reaching milestone on sidebar preview**\n\nChecking the remaining queue before starting the release cut.".into(),
+            started: base - 18_000,
+            completed: Some(base - 15_000),
+        },
+        text("**#1219** passed its third review with nothing left to change (`4fd03ba`), 4 builds left."),
+        sub(31, "general", "Trace reconnect backoff timers", ToolStatus::Completed, json!({ "sessionID": child(31), "status": "running" })),
+        follow(32, "explore", "Verify parser edge cases across fixtures", child(32), "running"),
+        follow(33, "general", "Share interim benchmark numbers", child(33), "completed"),
+        sub(38, "general", "Queue schema parity check", ToolStatus::Completed, json!({ "status": "running" })),
+        sub(34, "general", "Migrate storage schema to v4", ToolStatus::Completed, json!({ "sessionID": child(34), "status": "completed" })),
+        sub(35, "general", "Run full workspace lint pass", ToolStatus::Error, failed("Command cancelled", json!({ "sessionID": child(35) }))),
+        sub(36, "review", "Approve release notes draft", ToolStatus::Completed, json!({ "sessionID": child(36), "status": "running" })),
+        sub(37, "explore", "Build the sample project", ToolStatus::Error, failed("exit 101", json!({ "sessionID": child(37) }))),
+    ];
+    (parts, Vec::new())
+}
+
 fn open(s: &mut App, _tx: &mut Play<App>) {
     setup_open(s);
 }
@@ -251,29 +412,57 @@ fn setup_open(s: &mut App) {
     s.finish_stream();
     let parent = sid(s);
     let variant = *s.fixture_run.variant;
-    s.settings.timeline_tiles = (variant == 5).then_some(true);
+    let tiled = matches!(variant, 5..=7);
+    s.settings.timeline_tiles = tiled.then_some(true);
     s.pending.clear();
     s.running.clear();
     s.kernel.slots.get_mut(&crate::subagents::SHELLS).set_running(Vec::new());
-    // The Scripts and Icon tiles variants give each report its own row; the others keep Compact's places.
+    // The Scripts and tiled variants give each report its own row; the others keep Compact's places.
     let mut detail = session_view::detail::Detail::default();
-    if matches!(variant, 3 | 5) {
+    if matches!(variant, 3 | 5 | 6 | 7) {
         detail.set(session_view::detail::Category::Notices, session_view::detail::Activity { placement: session_view::detail::Placement::Separate, expanded: false });
     }
-    if variant == 5 {
+    if tiled {
         detail.set(session_view::detail::Category::Shell, session_view::detail::Activity { placement: session_view::detail::Placement::Separate, expanded: false });
     }
     s.settings.timeline_detail = detail;
+    if variant == 7 {
+        let (mut parts, _) = lifecycle_and_rhythm(s, &parent);
+        let first_text = parts.remove(0);
+        let done_notice = finished(
+            Some("general"),
+            Outcome::Completed,
+            "Orchestrate simplify-review -> fix -> merge of PRs",
+            None,
+            Some(child(30)),
+        );
+        let now = *s.now_ms;
+        let Some(t) = s.transcripts.get_mut(&parent) else { return };
+        t.messages = vec![
+            Message::Assistant(Assistant { id: "msg_story_life_a".into(), completed: Some(now), parts: vec![first_text].into(), ..Default::default() }),
+            Message::Notice(Notice { id: "msg_story_life_n".into(), kind: done_notice }),
+            Message::Assistant(Assistant { id: "msg_story_life_b".into(), completed: Some(now), parts: parts.into(), ..Default::default() }),
+        ];
+        return;
+    }
     let (parts, kinds) = match variant {
         0 => subagents(s, &parent),
         1 => shells(),
         3 => scripts(),
         4 => scripts_grouped(s),
         5 => icon_tiles(s, &parent),
+        6 => running_stack(s, &parent),
         _ => notices(),
     };
     let answer = Assistant { id: "msg_story_marks".into(), completed: Some(*s.now_ms), parts: parts.into(), ..Default::default() };
     let Some(t) = s.transcripts.get_mut(&parent) else { return };
+    if variant == 6 {
+        t.messages = vec![
+            Message::User { id: "msg_story_stack_u".into(), text: "Run the four wave-2 workers in parallel.".into() },
+            Message::Assistant(answer),
+        ];
+        return;
+    }
     t.messages.push(Message::Assistant(answer));
     for (k, kind) in kinds.into_iter().enumerate() {
         t.messages.push(Message::Notice(Notice { id: format!("msg_story_mark_notice_{k:02}"), kind }));

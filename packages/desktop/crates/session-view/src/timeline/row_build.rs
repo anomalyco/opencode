@@ -271,7 +271,7 @@ impl RowSpec {
                                         pt.to_bits(),
                                     );
                                     return self.memo_row(p, shell, ver, || {
-                                        self.wrap(s, turns::subagent_row(s, p, &t.session, &step).pt(*pt))
+                                        self.wrap(s, turns::subagent_row(s, p, &t.session, &step, *block).pt(*pt))
                                     });
                                 }
                             }
@@ -658,7 +658,7 @@ impl RowSpec {
                         if let Some(at) = loc
                             && let Some(step) = at.step(&t.messages[*start..end], script_diffs)
                         {
-                            return self.wrap(s, turns::subagent_row(s, p, &t.session, &step).pt(*pt));
+                            return self.wrap(s, turns::subagent_row(s, p, &t.session, &step, *block).pt(*pt));
                         }
                     }
                     TurnRowKind::Question => {

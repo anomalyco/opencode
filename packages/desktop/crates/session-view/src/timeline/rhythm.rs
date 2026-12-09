@@ -70,11 +70,24 @@ pub struct Edges {
     execute_id: u64,
     /// Non-zero hash of the script ID when this row is `Calls::Files` starting with a `Step::Change`.
     changes_script_id: u64,
+    /// Standalone `22 pt` icon tile row (`Timeline icon tiles`): measures from the tile's edges
+    /// (`TILE_INSET = 3 pt`) against prose/thoughts, while adjacent tile rows keep a crisp `14 pt`
+    /// tile-to-tile stack pitch (`20 pt` text-to-text).
+    tile: bool,
 }
 
 const fn edges(who: Who, item: Item, inset: f32) -> Edges {
-    Edges { who, item, top: inset, bottom: inset, reports: false, assistant_part: false, execute_id: 0, changes_script_id: 0 }
+    Edges { who, item, top: inset, bottom: inset, reports: false, assistant_part: false, execute_id: 0, changes_script_id: 0, tile: false }
 }
+
+const TILE_EDGES: Edges = Edges {
+    assistant_part: true,
+    tile: true,
+    ..edges(Who::Agent, Item::Line, crate::activity::tiles::TILE_INSET)
+};
+
+/// Edge-to-edge gap between two stacked `22 pt` icon tiles (`20 pt` text-to-text, `36 pt` pitch).
+const TILE_STACK: f32 = 14.0;
 
 fn script_tag(id: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -171,13 +184,20 @@ pub fn block_edges(b: &Block, tiles: bool) -> Edges {
         Block::Text { body, .. } => prose(body),
         // Work reporting back starts a block of its own, which the reply continues; with
         // Timeline icon tiles enabled, tiled shell reports stay on the unified tile pitch.
-        Block::Events { steps, .. } => Edges {
-            reports: !tiles && steps.iter().all(|s| matches!(s, turns::Step::Notice(_))),
-            assistant_part: true,
-            ..edges(Who::Agent, Item::Line, LINE_INSET)
-        },
+        Block::Events { steps, .. } => {
+            if tiles {
+                TILE_EDGES
+            } else {
+                Edges {
+                    reports: steps.iter().all(|s| matches!(s, turns::Step::Notice(_))),
+                    assistant_part: true,
+                    ..edges(Who::Agent, Item::Line, LINE_INSET)
+                }
+            }
+        }
         // A subagent's rows, its reports too, continue the reply (`spacing.ts`'s `reportsBack`
         // counts only events rows).
+        Block::Subagent { .. } if tiles => TILE_EDGES,
         Block::Subagent { .. } | Block::Group { .. } | Block::Thought { .. } => Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
         Block::Calls { kind, steps, .. } => {
             let top = if *kind == turns::Calls::Files && turns::file_run_head_is_card(steps) { 0.0 } else { LINE_INSET };
@@ -221,9 +241,7 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
     Some(match row {
         RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. } => edges(Who::User, Item::Line, 0.0),
         RowContent::Notice { message, .. } => match &t.messages[*message] {
-            Message::Notice(n) if tiles && !crate::turn_errors::is_divider(n) => {
-                Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) }
-            }
+            Message::Notice(n) if tiles && !crate::turn_errors::is_divider(n) => TILE_EDGES,
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent) => Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(_)) => Edges { reports: true, assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
             _ => edges(Who::Event, Item::Line, 0.0),
@@ -237,7 +255,9 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
         }
         RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => edges(Who::Event, Item::Line, 0.0),
         RowContent::PendingNotice(_, subagent, _) => {
-            if tiles || *subagent {
+            if tiles {
+                TILE_EDGES
+            } else if *subagent {
                 Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) }
             } else {
                 Edges { reports: true, assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) }
@@ -268,6 +288,9 @@ fn gap(above: Edges, below: Edges) -> f32 {
     if below.reports || above.who != below.who || below.who == Who::User {
         L
     } else if above.item == below.item {
+        if above.tile && below.tile {
+            return TILE_STACK;
+        }
         let before_own_changes = above.execute_id != 0 && above.execute_id == below.changes_script_id;
         if above.assistant_part && !before_own_changes { M } else { S }
     } else {

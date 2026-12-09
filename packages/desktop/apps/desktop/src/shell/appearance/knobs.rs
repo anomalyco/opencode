@@ -48,6 +48,7 @@ const GROUPS: &[Group] = &[
     session_view::knobs::CHROME,
     QUESTION_DOCK,
     TIMELINE_GROUP,
+    TILES,
     TABLES,
     crate::disclosure::GROUP,
     WORKING,

@@ -182,7 +182,18 @@ impl Feature<App> for TimelineExtrasFeature {
         builder.schedule(
             crate::tick::stage::DERIVE_TIMELINE,
             "timeline_extras.agent_rows",
-            |s, _, tx| crate::agent_rows::poll(s, tx),
+            |s, _, tx| {
+                let ticked = crate::agent_rows::poll(s, tx);
+                if ticked
+                    && s.settings.timeline_tiles()
+                    && !*s.appearance_state.reduced_motion
+                    && session_view::activity::tiles::timer_of(&s.diag.knobs)
+                        == session_view::activity::tiles::SubagentTimer::Rolling
+                {
+                    tx.animated();
+                }
+                ticked
+            },
         );
     }
 }

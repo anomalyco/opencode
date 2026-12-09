@@ -351,11 +351,10 @@ pub fn notice_with<S: TimelineHost>(
 }
 
 fn notice_tile<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
-    use crate::activity::tiles::{self, TileKind, TileState};
-    let frame = tiles::frame_of(s.knobs());
-    let rm = s.reduced_motion();
+    use crate::activity::tiles::{self, RightWord, TileKind, TileOpts, TileState};
+    let opts = TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion());
     let rule_row = |st: TileState, left: El, right: Option<El>, said: String| {
-        let slot_el = tiles::slot(p, frame, TileKind::Rule, st, rm);
+        let slot_el = tiles::slot(p, opts, TileKind::Rule, st);
         tiles::row_line("notice-tile", slot_el, left, right).role("status").label(said)
     };
     match &n.kind {
@@ -383,12 +382,12 @@ fn notice_tile<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
             let (st, word, full_label) = match outcome {
                 Outcome::Error => (
                     TileState::Failed,
-                    Some((opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)),
+                    Some(RightWord::Alert(opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)),
                     opencode_i18n::t!("ui.sessionTimeline.notice.failed", actor = "Script"),
                 ),
                 Outcome::Cancelled => (
-                    TileState::Done,
-                    Some((opencode_i18n::t!("ui.timeline.event.stopped"), p.muted)),
+                    TileState::Stopped,
+                    Some(RightWord::Status(opencode_i18n::t!("ui.timeline.event.stopped"), p.muted)),
                     opencode_i18n::t!("ui.sessionTimeline.notice.cancelled", actor = "Script"),
                 ),
                 Outcome::Completed => (
@@ -411,13 +410,13 @@ fn notice_tile<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
                 };
                 text(fallback).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0)
             };
-            let slot_el = tiles::slot(p, frame, TileKind::Script, st, rm);
+            let slot_el = tiles::slot(p, opts, TileKind::Script, st);
             let right = tiles::right_meta(p, word, None, None);
             tiles::row_line("notice-tile", slot_el, left, right).role("status").label(words)
         }
         NoticeKind::Job { description: t, script: None, required, .. } => {
             let (st, word, ink) = if *required {
-                (TileState::Failed, Some((opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)), p.text)
+                (TileState::Failed, Some(RightWord::Alert(opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)), p.text)
             } else {
                 (TileState::Done, None, p.muted)
             };
