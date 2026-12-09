@@ -46,10 +46,16 @@ export async function readLocalImage(
 
   if (!type) return
 
-  if (machine) {
-    const bytes = await api.experimental.machine.file.read({ path }, { signal })
+  // A file found nowhere is no failure then: there is nothing to read again.
+  const orMissing = <T>(reading: Promise<T>) =>
+    reading.catch((error) =>
+      options?.missingIsEmpty && Predicate.isTagged(error, "FileNotFoundError") ? undefined : Promise.reject(error),
+    )
 
-    return new Blob([new Uint8Array(bytes)], { type })
+  if (machine) {
+    const bytes = await orMissing(api.experimental.machine.file.read({ path }, { signal }))
+
+    return bytes ? new Blob([new Uint8Array(bytes)], { type }) : undefined
   }
 
   const read = (request: ReturnType<typeof readTargets>[number]) => api.file.read(request, { signal })
@@ -58,12 +64,9 @@ export async function readLocalImage(
   // A fallback runs only once the one before it failed. When none has the file, the path as written decides the error.
   const first = read(written)
 
-  const bytes = await fallbacks
-    .reduce((result, request) => result.catch(() => read(request)), first)
-    .catch(() => first)
-    .catch((error) =>
-      options?.missingIsEmpty && Predicate.isTagged(error, "FileNotFoundError") ? undefined : Promise.reject(error),
-    )
+  const bytes = await orMissing(
+    fallbacks.reduce((result, request) => result.catch(() => read(request)), first).catch(() => first),
+  )
 
   if (!bytes) return
 
@@ -76,7 +79,8 @@ export async function readLocalImage(
  * in another checkout (`/workspace/project/out/a.png`).
  */
 function readTargets(directory: string, path: string, lookup: boolean) {
-  const absolute = /^(?:[a-z]:)?[\\/]/i.test(path)
+  // As before the lookup: a drive or a leading `/` makes a path absolute, and `\\out\\a.png` is the project's.
+  const absolute = /^[a-z]:[\\/]/i.test(path) || path.startsWith("/")
 
   // Without the lookup a path is read as written: absolute files from their parent, the rest from the project.
   if (!lookup)

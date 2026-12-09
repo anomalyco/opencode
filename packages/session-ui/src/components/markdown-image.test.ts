@@ -336,14 +336,12 @@ describe("createMarkdownImages", () => {
     expect(again.gallery.hidden).toBe(true)
     expect(again.toggle.getAttribute("aria-expanded")).toBe("false")
     expect(other.gallery.hidden).toBe(false)
-
-    first.toggle.click()
     ;[first, again, other].forEach((mounted) => mounted.images.dispose())
   })
 
-  test("waits for a file's shape before it shows, opens past its limit from +N, and drops a file it cannot show", async () => {
+  test("waits for every file's shape before it shows, opens past its limit from +N, and drops a file it cannot show", async () => {
     const images = createMarkdownImages(async () => new Blob(["png"], { type: "image/png" }))
-    images.configure({ placement: "line", limit: 1, gap: 4, loneHeight: 360, labels })
+    images.configure({ placement: "line", limit: 1, gap: 4, loneHeight: 360, labels, scope: "msg_wait:0" })
     const root = document.createElement("div")
     root.innerHTML = `<div data-markdown-block><p>${mention("a.png")} ${mention("b.png")} ${mention("c.png")}</p></div>`
     document.body.replaceChildren(root)
@@ -359,24 +357,120 @@ describe("createMarkdownImages", () => {
     expect(gallery.hidden).toBe(true)
     expect(root.querySelector('[data-slot="markdown-gallery-toggle"]')).toBeNull()
 
+    // One file with its shape is not enough while another is still decoding.
     load(embed("a.png"))
     load(embed("b.png"))
+    expect(gallery.hidden).toBe(true)
+
+    // A file the browser cannot decode leaves no tile behind, and the gallery opens without it.
+    embed("c.png").dispatchEvent(new Event("error"))
+    expect(root.querySelector('img[data-markdown-embed="c.png"]')).toBeNull()
     expect(gallery.hidden).toBe(false)
     expect(root.querySelector('[data-slot="markdown-gallery-toggle"]')).not.toBeNull()
 
+    // "+N" opens the rest and hands the focus to the first file it revealed.
     const more = root.querySelector<HTMLButtonElement>('[data-slot="markdown-gallery-more"]')!
     expect(more.getAttribute("aria-label")).toBe("Show 1 more")
     expect(embed("b.png").hasAttribute("data-placed")).toBe(false)
+    const focus = jest.spyOn(embed("b.png"), "focus")
     more.click()
     expect(embed("b.png").hasAttribute("data-placed")).toBe(true)
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true })
     expect(root.querySelector('[data-slot="markdown-gallery-more"]')).toBeNull()
-
-    // A file the browser cannot decode leaves no tile behind.
-    embed("c.png").dispatchEvent(new Event("error"))
-    expect(root.querySelector('img[data-markdown-embed="c.png"]')).toBeNull()
     images.dispose()
   })
 
+  test("plays a video with no picture as audio", async () => {
+    const images = createMarkdownImages(async () => new Blob(["mp4"], { type: "video/mp4" }))
+    images.configure({ placement: "line", limit: Infinity, gap: 4, loneHeight: 360, labels, scope: "msg_voiced:0" })
+    const root = document.createElement("div")
+    root.innerHTML = `<div data-markdown-block><p>${mention("out/voice.mp4")}</p></div>`
+    document.body.replaceChildren(root)
+
+    images.update(root)
+    await settle()
+    const gallery = root.querySelector<HTMLElement>("[data-markdown-gallery]")!
+    expect(gallery.hidden).toBe(true)
+
+    // Happy DOM reports no picture, as a browser does for a recording of sound alone.
+    root.querySelector("video")!.dispatchEvent(new Event("loadedmetadata"))
+    expect(root.querySelector("video")).toBeNull()
+    expect(root.querySelector("audio")?.getAttribute("data-markdown-embed")).toBe("out/voice.mp4")
+    expect(gallery.hidden).toBe(false)
+    images.dispose()
+  })
+
+  test("keeps a gallery at the end of a reply in its last complete block while the reply streams", async () => {
+    const images = createMarkdownImages(async () => new Blob(["audio"], { type: "audio/mpeg" }))
+    images.configure({ placement: "end", limit: Infinity, gap: 4, loneHeight: 360, labels, scope: "msg_end:0" })
+    const root = document.createElement("div")
+    root.innerHTML = `<div data-markdown-block id="one"><p>${mention("out/voice.mp3")}</p></div><div data-markdown-block data-markdown-mode="live" id="two"><p>still writ</p></div>`
+    document.body.replaceChildren(root)
+
+    images.update(root)
+    await settle()
+    const gallery = root.querySelector<HTMLElement>("[data-markdown-gallery]")!
+    expect(gallery.parentElement?.id).toBe("one")
+
+    // A block that completes takes the gallery along, the same element, so what plays keeps playing.
+    root.querySelector("#two")!.removeAttribute("data-markdown-mode")
+    images.update(root)
+    expect(root.querySelector("[data-markdown-gallery]")).toBe(gallery)
+    expect(gallery.parentElement?.id).toBe("two")
+    images.dispose()
+  })
+
+  test("stands a gallery mounted again at its size before its files load", async () => {
+    const read = async () => new Blob(["png"], { type: "image/png" })
+
+    const mount = async () => {
+      const images = createMarkdownImages(read)
+      images.configure({ placement: "line", limit: Infinity, gap: 4, loneHeight: 360, labels, scope: "msg_again:0" })
+      const root = document.createElement("div")
+      root.innerHTML = `<div data-markdown-block><p>${mention("a.png")}</p></div>`
+      document.body.replaceChildren(root)
+      images.update(root)
+      await settle()
+
+      return {
+        images,
+        image: root.querySelector<HTMLImageElement>('img[data-markdown-embed="a.png"]')!,
+        gallery: root.querySelector<HTMLElement>("[data-markdown-gallery]")!,
+      }
+    }
+
+    const first = await mount()
+    expect(first.gallery.hidden).toBe(true)
+    load(first.image)
+    first.images.dispose()
+
+    // The same reader knows the file's shape, so the gallery opens without waiting for the image to decode.
+    const again = await mount()
+    expect(again.gallery.hidden).toBe(false)
+    again.images.dispose()
+  })
+
+  test("reads a video or audio file that timed out only once", async () => {
+    jest.useFakeTimers()
+    const reads: string[] = []
+
+    const images = createMarkdownImages((path) => {
+      reads.push(path)
+
+      return new Promise<Blob | undefined>(() => {})
+    })
+
+    images.configure({ placement: "line", limit: Infinity, gap: 4, loneHeight: 360, labels, scope: "msg_slow:0" })
+    const root = document.createElement("div")
+    root.innerHTML = `<div data-markdown-block><p>${mention("out/huge.mp4")}</p></div>`
+    document.body.replaceChildren(root)
+
+    images.update(root)
+    jest.advanceTimersByTime(10 * 60_000)
+    await settle()
+    expect(reads).toEqual(["out/huge.mp4"])
+    images.dispose()
+  })
   test("looks for given files in the folders their replies named", async () => {
     const reads: string[] = []
 

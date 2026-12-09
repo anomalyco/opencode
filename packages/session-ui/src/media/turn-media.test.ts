@@ -1,7 +1,14 @@
 import type { SessionMessageAssistant, SessionMessageAssistantTool } from "@opencode/client/promise"
 import { expect, test } from "bun:test"
 import { sameMediaFile } from "../components/markdown-image"
-import { sameMediaList, turnMedia, turnMediaFolders, turnToolMedia } from "./turn-media"
+import {
+  sameMediaList,
+  sameTurnMedia,
+  turnGalleryMedia,
+  turnMedia,
+  turnMediaFolders,
+  turnToolMedia,
+} from "./turn-media"
 
 const reply = (id: string, content: SessionMessageAssistant["content"]): SessionMessageAssistant => ({
   id,
@@ -83,4 +90,50 @@ test.each([
   ["screenshot.png", "shot.png", false],
 ])("%s and %s name one file: %s", (a, b, same) => {
   expect(sameMediaFile(a, b)).toBe(same)
+})
+
+test("gathers for the turn's gallery what neither its last reply nor a shown tool call shows", () => {
+  const call: SessionMessageAssistantTool = {
+    type: "tool",
+    id: "tool_1",
+    name: "execute",
+    state: {
+      status: "completed",
+      input: { code: "" },
+      content: [{ type: "file", mime: "image/png", uri: `media:${"a".repeat(64)}`, name: "/work/app/out/tool.png" }],
+    },
+    time: { created: 1 },
+  }
+
+  const messages = [
+    reply("msg_1", [
+      call,
+      { type: "text", text: "Made `out/tool.png` and `out/early.png` in `/tmp/pack/`: `clip.mp4`." },
+    ]),
+    reply("msg_2", [{ type: "text", text: "Last: `out/late.png`." }]),
+  ]
+
+  // By default a file a shown tool call returned stays with the call.
+  const media = turnGalleryMedia("msg_user", messages, "Last: `out/late.png`.", () => true)
+  expect(media?.paths).toEqual(["out/early.png", "clip.mp4"])
+  expect(media?.folders.get("clip.mp4")).toBe("/tmp/pack/clip.mp4")
+
+  // A hidden tool call shows nothing, so its file is gathered too.
+  expect(turnGalleryMedia("msg_user", messages, "", () => false)?.paths).toEqual([
+    "out/tool.png",
+    "out/early.png",
+    "clip.mp4",
+    "out/late.png",
+  ])
+  expect(turnGalleryMedia("msg_user", [], "", () => true)).toBeUndefined()
+
+  expect(
+    sameTurnMedia(
+      media,
+      turnGalleryMedia("msg_user", messages, "Last: `out/late.png`.", () => true),
+    ),
+  ).toBe(true)
+  expect(sameTurnMedia(media, { ...media!, id: "msg_other" })).toBe(false)
+  expect(sameTurnMedia(media, { ...media!, folders: new Map() })).toBe(false)
+  expect(sameTurnMedia(undefined, undefined)).toBe(true)
 })

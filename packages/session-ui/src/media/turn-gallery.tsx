@@ -4,6 +4,7 @@ import { createImagePreview } from "../components/image-preview"
 import { createMarkdownImages } from "../components/markdown-image"
 import { useMarkdown } from "../context/markdown"
 import { mediaExperiment } from "./experiment"
+import { mediaLabels } from "./labels"
 import type { TurnMediaFiles } from "./turn-media"
 
 /** The media a finished turn named, in one gallery under its last reply. */
@@ -18,10 +19,10 @@ export function TurnMediaGallery(props: { media: TurnMediaFiles }) {
 
     if (!read) return
 
-    const images = createMarkdownImages(read, preview)
-    onCleanup(() => images.dispose())
+    const created = createMarkdownImages(read, preview)
+    onCleanup(() => created.dispose())
 
-    return images
+    return created
   })
 
   createEffect(() => {
@@ -34,10 +35,8 @@ export function TurnMediaGallery(props: { media: TurnMediaFiles }) {
       gap: mediaExperiment.gap,
       loneHeight: mediaExperiment.loneHeight,
       scope: `turn:${props.media.id}`,
-      labels: {
-        toggle: (files) => i18n.t("ui.markdownMedia.toggle", { files }),
-        more: (count) => i18n.t("ui.markdownMedia.more", { count }),
-      },
+      locale: i18n.locale(),
+      labels: mediaLabels(i18n),
     })
     current.show(host, props.media.paths, props.media.folders)
   })

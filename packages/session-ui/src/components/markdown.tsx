@@ -71,6 +71,7 @@ import {
 import { createMarkdownImages, mediaMentionPath } from "./markdown-image"
 import { mediaExperiment } from "../media/experiment"
 import { useTurnShownMedia } from "../media/turn-shown"
+import { mediaLabels } from "../media/labels"
 import { createImagePreview } from "./image-preview"
 import { createDiagramPreview } from "./diagram-preview"
 import { setupFragmentLinks } from "./markdown-fragment-links"
@@ -899,11 +900,22 @@ export function Markdown(
     cacheKey?: string
     streaming?: boolean
     deferUntilReady?: boolean
+    /** Show the media the text names in inline code, as the media experiment places it. Only a reply does. */
+    media?: boolean
     class?: string
     classList?: Record<string, boolean>
   },
 ) {
-  const [local, others] = splitProps(props, ["text", "cacheKey", "streaming", "deferUntilReady", "class", "classList"])
+  const [local, others] = splitProps(props, [
+    "text",
+    "cacheKey",
+    "streaming",
+    "deferUntilReady",
+    "media",
+    "class",
+    "classList",
+  ])
+
   const i18n = useI18n()
   const markdown = useMarkdown()
   const previewImages = createImagePreview()
@@ -1189,16 +1201,15 @@ export function Markdown(
 
     // The media experiment decides whether, and where, the files a reply names show. A turn's gallery is not here.
     images?.configure({
-      placement: !mediaExperiment.enabled ? "none" : mediaExperiment.placement === "line" ? "line" : "end",
+      placement:
+        !local.media || !mediaExperiment.enabled ? "none" : mediaExperiment.placement === "line" ? "line" : "end",
       limit: mediaExperiment.limit,
       gap: mediaExperiment.gap,
       loneHeight: mediaExperiment.loneHeight,
       skip: shownMedia?.tools(),
       scope: local.cacheKey,
-      labels: {
-        toggle: (files) => i18n.t("ui.markdownMedia.toggle", { files }),
-        more: (count) => i18n.t("ui.markdownMedia.more", { count }),
-      },
+      locale: i18n.locale(),
+      labels: mediaLabels(i18n),
     })
 
     const codeBlocks = markdown?.codeBlocks

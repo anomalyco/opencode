@@ -31,8 +31,8 @@ import { useData } from "../context"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
 import { mediaExperiment } from "../media/experiment"
-import { turnMedia, turnMediaFolders, turnToolMedia } from "../media/turn-media"
-import { createTurnShownMedia, TurnShownMediaProvider } from "../media/turn-shown"
+import { sameTurnMedia, turnGalleryMedia } from "../media/turn-media"
+import { createTurnShownMediaCache, TurnShownMediaProvider } from "../media/turn-shown"
 import { TimelineSeparator } from "../components/timeline-separator"
 import {
   SessionAssistantContent,
@@ -662,27 +662,26 @@ export function createSessionTimelineRowRenderer(input: {
     })
 
     // Only the finished turn's footer part derives them, and only while the experiment shows a turn's gallery.
-    const turnMediaValue = createMemo(() => {
-      const current = ref()
+    const turnMediaValue = createMemo(
+      () => {
+        const current = ref()
 
-      if (!mediaExperiment.enabled || !mediaExperiment.turn) return undefined
+        if (!mediaExperiment.enabled || !mediaExperiment.turn) return undefined
 
-      if (!current || copyContentID(row().userMessageID) !== current.partID) return undefined
+        if (!current || copyContentID(row().userMessageID) !== current.partID) return undefined
 
-      const item = content()
-      const replies = input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages
+        const item = content()
 
-      // The last reply shows its own media and tool calls theirs, so the turn's gallery only gathers the rest.
-      const files = turnMedia(
-        replies,
-        mediaExperiment.dedupe !== "off" && item?.type === "text" ? item.text : "",
-        mediaExperiment.dedupe === "tools" ? turnToolMedia(replies, toolShows) : [],
-      )
-
-      if (files.length === 0) return undefined
-
-      return { id: row().userMessageID, paths: files, folders: turnMediaFolders(replies) }
-    })
+        return turnGalleryMedia(
+          row().userMessageID,
+          input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages,
+          item?.type === "text" ? item.text : "",
+          toolShows,
+        )
+      },
+      undefined,
+      { equals: sameTurnMedia },
+    )
 
     const turnTokensPerSecond = createMemo(() => {
       const current = ref()
@@ -1591,17 +1590,20 @@ export function createSessionTimelineRowRenderer(input: {
   const toolShows = (content: SessionMessageAssistant["content"][number]) =>
     !input.timelineDetail || placeContent(content, input.timelineDetail(), "current").placement !== "hidden"
 
+  // What each turn already shows, worked out once per turn however many of its rows are mounted.
+  const turnShownMedia = createTurnShownMediaCache(
+    (turnID) => input.projection.assistantMessagesByParent().get(turnID) ?? emptyAssistantMessages,
+    toolShows,
+  )
+
   const scriptPlacement: ScriptOutputPlacement = {
     afterChanges: (partID) => scriptOutput().afterChanges.has(partID),
     outputAfter: (fileID) => scriptOutput().outputAfter.get(fileID),
   }
 
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
-    const replies = () =>
-      input.projection.assistantMessagesByParent().get(props.row().userMessageID) ?? emptyAssistantMessages
-
     // A file a tool call shows and a reply names stays with one of the two.
-    const shown = createTurnShownMedia(replies, toolShows)
+    const shown = turnShownMedia(() => props.row().userMessageID)
 
     return (
       <TurnShownMediaProvider value={shown}>

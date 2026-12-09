@@ -108,6 +108,7 @@ export async function mountMarkdown(options: {
                 text={text()}
                 streaming={streaming()}
                 cacheKey={options.cached ? "markdown-test" : undefined}
+                media={!!options.media}
                 deferUntilReady
               />
               <Show when={options.turnMedia}>

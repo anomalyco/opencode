@@ -111,6 +111,8 @@ export type MarkdownMediaOptions = {
   readonly skip?: readonly string[]
   /** What the container belongs to, such as a message part, so its folded galleries stay folded there and only there. */
   readonly scope?: string
+  /** The language the labels are in; a new one relabels what shows. */
+  readonly locale?: string
   readonly labels: {
     /** The button that folds a gallery, by the files it holds. */
     readonly toggle: (files: string) => string
@@ -191,8 +193,7 @@ function decodePath(value: string) {
   }
 }
 
-function createEmbed(path: string, url: string) {
-  const tag = inlineMediaTag(path) ?? "img"
+function createEmbed(path: string, url: string, tag = inlineMediaTag(path) ?? "img") {
   const embed = document.createElement(tag)
   embed.dataset.markdownEmbed = path
   embed.setAttribute("src", url)
@@ -264,6 +265,23 @@ let galleryCount = 0
 /** A video or audio file may take this long to read, longer than an image. */
 const MEDIA_READ_TIMEOUT_MS = 120_000
 
+// Width over height of each file a reader has shown, so a gallery mounted again stands at its size before its files
+// load. A reader reads one directory, so its paths name one file each.
+const knownAspects = new WeakMap<ReadMarkdownImage, Map<string, number>>()
+
+// The block a gallery at the end of a container goes in: the last one that is complete, so a gallery that streaming
+// text follows is neither rebuilt nor moved down for each block that arrives.
+function endBlock(container: HTMLElement) {
+  const blocks = Array.from(container.children).filter((child) => child.hasAttribute("data-markdown-block"))
+
+  return (
+    blocks.findLast(
+      (block) =>
+        block.getAttribute("data-markdown-mode") !== "live" && block.getAttribute("data-markdown-complete") !== "false",
+    ) ?? blocks.at(-1)
+  )
+}
+
 /**
  * Reads the local images of a container and the media it names in inline code (`code[data-local-media]`). Once
  * `configure` gives a placement, the files that were read show in galleries: images and video in a bento, audio as
@@ -281,9 +299,14 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
   const galleries = new Map<Element, Gallery>()
   const pending = new Map<number, { controller?: AbortController; timer: ReturnType<typeof setTimeout> }>()
   // Width over height of each image and video, known once it has loaded. A file joins the bento when it has one.
-  const aspects = new Map<string, number>()
+  const aspects = knownAspects.get(read) ?? new Map<string, number>()
+  knownAspects.set(read, aspects)
   // Files that were read but cannot be shown, such as a corrupt image or a video in a codec the browser lacks.
   const broken = new Set<string>()
+  // Video files with no picture, such as a recording of sound alone, which play as audio.
+  const voiced = new Set<string>()
+
+  const isAudio = (path: string) => inlineMediaTag(path) === "audio" || voiced.has(path)
 
   // A Markdown image is only read as a picture: `![demo](out/demo.mp4)` keeps its alt text, as it did before video
   // and audio could be read.
@@ -324,20 +347,19 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
     return found ?? read(path, signal)
   }
 
-  // Each file to show with the element it goes under: the host for given files, else by the placement.
-  const named = (container: HTMLElement): (readonly [Element | null, string, HTMLElement?])[] => {
-    if (given) return given.map((path) => [container, path] as const)
+  // Each file to show with the element its gallery belongs to: the host for given files, the line that names it, or
+  // the container for the end. A file shown elsewhere is `skipped`: it counts towards its line's fold, not its gallery.
+  const named = (container: HTMLElement) => {
+    if (given) return given.map((path) => ({ line: container, path, code: undefined, skipped: false }))
 
     if (options.placement === "none") return []
 
-    const last = Array.from(container.children).findLast((child) => child.hasAttribute("data-markdown-block"))
+    return mentions(container).map((code) => {
+      const path = code.dataset.localMedia ?? ""
+      const line = options.placement === "line" ? lineOf(code) : container
 
-    return mentions(container)
-      .filter((code) => !options.skip?.some((file) => sameMediaFile(file, code.dataset.localMedia ?? "")))
-      .map(
-        (code) =>
-          [options.placement === "line" ? lineOf(code) : (last ?? null), code.dataset.localMedia ?? "", code] as const,
-      )
+      return { line, path, code, skipped: !!options.skip?.some((file) => sameMediaFile(file, path)) }
+    })
   }
 
   const layout = (gallery: Gallery) => {
@@ -390,9 +412,12 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
       badge.dataset.slot = "markdown-gallery-more"
       badge.setAttribute("aria-label", options.labels.more(hidden))
       badge.textContent = `+${hidden}`
+      // The button goes once it has opened the gallery, so the first file it revealed takes the focus.
+      const revealed = sized[tiles.length]
       badge.onclick = () => {
         expanded.add(gallery.key)
         layout(gallery)
+        revealed?.focus({ preventScroll: true })
       }
 
       badge.style.insetInlineStart = `${last.x}px`
@@ -414,7 +439,19 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
           ? [embed.naturalWidth, embed.naturalHeight]
           : [0, 0]
 
-    if (!(size[0] > 0 && size[1] > 0) || !embed.isConnected) return
+    if (!embed.isConnected) return
+
+    // A video with no picture plays as audio.
+    if (embed instanceof HTMLVideoElement && !(size[0] > 0 && size[1] > 0)) {
+      voiced.add(path)
+      embed.remove()
+
+      if (root) syncDom(root)
+
+      return
+    }
+
+    if (!(size[0] > 0 && size[1] > 0)) return
     aspects.set(path, size[0] / size[1])
 
     if (root) syncDom(root)
@@ -465,10 +502,12 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
     const mentioned = new Map<Element, string[]>()
     const anchors = new Map<Element, HTMLElement>()
 
-    named(container).forEach(([line, path, code]) => {
+    named(container).forEach(({ line, path, code, skipped }) => {
       if (!line || seen.some((other) => sameMediaFile(other, path))) return
       seen.push(path)
       mentioned.set(line, [...(mentioned.get(line) ?? []), path])
+
+      if (skipped) return
 
       if (code) anchors.set(line, code)
 
@@ -484,7 +523,7 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
     const added = Array.from(lines).flatMap(([line, paths]) => {
       const gallery = galleries.get(line) ?? createGallery()
       galleries.set(line, gallery)
-      placeUnder(line, gallery.element)
+      placeUnder(line === container && !given ? (endBlock(container) ?? container) : line, gallery.element)
 
       const embeds = () => Array.from(gallery.element.querySelectorAll<HTMLElement>("[data-markdown-embed]"))
       embeds().forEach((embed) => {
@@ -497,7 +536,7 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
         const url = selectMarkdownImageUrl(state, path)
 
         if (!url || embeds().some((embed) => embed.dataset.markdownEmbed === path)) return []
-        const embed = createEmbed(path, url)
+        const embed = createEmbed(path, url, voiced.has(path) ? "audio" : undefined)
         const parent = embed instanceof HTMLAudioElement ? gallery.element : gallery.bento
         // Files keep the order the line names them in, whichever was read first.
         const later = embeds().find((other) => other.parentElement === parent && index(other) > paths.indexOf(path))
@@ -511,8 +550,8 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
       gallery.bento.hidden = gallery.bento.querySelector("[data-markdown-embed]") === null
       gallery.key = [options.scope ?? "", ...(mentioned.get(line) ?? paths)].join("\n")
 
-      // Nothing shows until a file has its shape, or is audio, so the gallery opens once and at its size.
-      const ready = paths.some((path) => aspects.has(path) || inlineMediaTag(path) === "audio")
+      // Nothing shows until every file read has its shape, or is audio, so the gallery opens once and at its size.
+      const ready = paths.every((path) => aspects.has(path) || isAudio(path))
       const open = ready && !folded.has(gallery.key)
 
       // As a chat app folds a link's preview: a caret after the path hides what shows under it, and brings it back.
@@ -591,8 +630,14 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
 
     const controller = new AbortController()
     const result = { path: effect.path, attempt: effect.attempt }
-    const timeoutMs = inlineMediaTag(effect.path) === "img" ? effect.timeoutMs : MEDIA_READ_TIMEOUT_MS
-    const timer = setTimeout(() => dispatch({ type: "read.timed-out", ...result }), timeoutMs)
+    // A video or audio file that took this long is too big to read whole, so it isn't read again.
+    const media = ["video", "audio"].includes(inlineMediaTag(effect.path) ?? "")
+
+    const timer = setTimeout(
+      () => dispatch({ type: media ? "read.empty" : "read.timed-out", ...result }),
+      media ? MEDIA_READ_TIMEOUT_MS : effect.timeoutMs,
+    )
+
     pending.set(effect.attempt, { controller, timer })
     void readNamed(effect.path, controller.signal)
       .then(async (blob) => {
@@ -626,7 +671,7 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
 
     const paths = new Set([
       ...images(container).flatMap((image) => image.dataset.localImage || []),
-      ...named(container).map(([, path]) => path),
+      ...named(container).flatMap((entry) => (entry.skipped ? [] : entry.path)),
     ])
 
     dispatch({ type: "paths.synced", paths })
@@ -650,9 +695,9 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
         next.gap !== options.gap ||
         next.loneHeight !== options.loneHeight ||
         next.scope !== options.scope ||
+        next.locale !== options.locale ||
         (next.skip ?? []).join("\n") !== (options.skip ?? []).join("\n")
 
-      // New labels apply from the next sync; they alone don't need one.
       options = next
 
       if (changed && root) sync(root, given, givenFolders)

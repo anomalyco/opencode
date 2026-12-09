@@ -371,11 +371,21 @@ describe("readLocalImage", () => {
       ["/work/app", "work/app/out/demo.mp4"],
     ])
 
+    // A file missing on another machine reads as nothing too.
+    expect(await readLocalImage(api, "/work/app", "gpu:/work/out/demo.mp4", signal, options)).toBeUndefined()
+
     // Other failures still reject, so they are retried.
     const failing = setup(() => new Response("down", { status: 500 }))
     await expect(readLocalImage(failing.api, "/work/app", "out/demo.mp4", signal, options)).rejects.toMatchObject({
       reason: "UnexpectedStatus",
     })
+  })
+
+  test("without the lookup, reads a path that starts with a backslash from the project, as before", async () => {
+    const { api, requests } = setup()
+    await readLocalImage(api, "/work/app", "\\out\\a.png", new AbortController().signal)
+
+    expect(requests[0]?.url.searchParams.get("location[directory]")).toBe("/work/app")
   })
 
   test("reports the error of the path as written when no place has the file", async () => {

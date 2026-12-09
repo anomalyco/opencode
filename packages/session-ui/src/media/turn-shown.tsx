@@ -1,5 +1,5 @@
 import type { SessionMessageAssistant } from "@opencode/client/promise"
-import { createContext, createMemo, useContext, type Accessor, type ParentProps } from "solid-js"
+import { createContext, createMemo, createRoot, onCleanup, useContext, type Accessor, type ParentProps } from "solid-js"
 import { mediaExperiment } from "./experiment"
 import { sameMediaList, turnMedia, turnToolMedia } from "./turn-media"
 
@@ -32,9 +32,57 @@ export function createTurnShownMedia(
   return {
     named: list(() => (mediaExperiment.dedupe === "reply" ? turnMedia(replies()) : none)),
     tools: list(() => (mediaExperiment.dedupe === "tools" ? turnToolMedia(replies(), shows) : none)),
-    promoted: list(() =>
-      mediaExperiment.dedupe === "tools" && mediaExperiment.strip === "named" ? turnMedia(replies()) : none,
-    ),
+    promoted: list(() => (mediaExperiment.strip === "named" ? turnMedia(replies()) : none)),
+  }
+}
+
+/**
+ * {@link createTurnShownMedia} once per turn, shared by the turn's rows: `use` gives a row its turn's, and the turn's
+ * is released once none of its rows is mounted.
+ */
+export function createTurnShownMediaCache(
+  replies: (turnID: string) => readonly SessionMessageAssistant[],
+  shows: (content: Content) => boolean,
+) {
+  const turns = new Map<string, { media: TurnShownMedia; rows: number; dispose: () => void }>()
+
+  const acquire = (turnID: string) => {
+    const known = turns.get(turnID)
+
+    if (known) {
+      known.rows += 1
+
+      return known.media
+    }
+
+    return createRoot((dispose) => {
+      const media = createTurnShownMedia(() => replies(turnID), shows)
+      turns.set(turnID, { media, rows: 1, dispose })
+
+      return media
+    })
+  }
+
+  const release = (turnID: string) => {
+    const known = turns.get(turnID)
+
+    if (!known) return
+    known.rows -= 1
+
+    if (known.rows > 0) return
+    known.dispose()
+    turns.delete(turnID)
+  }
+
+  return (turnID: Accessor<string>): TurnShownMedia => {
+    const media = createMemo(() => {
+      const id = turnID()
+      onCleanup(() => release(id))
+
+      return acquire(id)
+    })
+
+    return { named: () => media().named(), tools: () => media().tools(), promoted: () => media().promoted() }
   }
 }
 

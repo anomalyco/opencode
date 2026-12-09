@@ -33,8 +33,9 @@
     padding: 0;
     border: none;
     border-radius: 4px;
-    background: rgb(0 0 0 / 0.55);
-    color: #fff;
+    /* Over a picture in either theme, so a dark scrim with light text */
+    background: var(--v2-alpha-dark-60);
+    color: var(--v2-text-text-contrast);
     font: inherit;
     font-size: 1.5rem;
     font-weight: 500;
@@ -42,7 +43,7 @@
     cursor: pointer;
 
     &:hover {
-      background: rgb(0 0 0 / 0.45);
+      background: var(--v2-alpha-dark-50);
     }
 
     &:focus-visible {
@@ -104,8 +105,13 @@
     transition: rotate 0.12s ease;
   }
 
+  /* Folded, it points along the line: to the right, or to the left in right-to-left text */
   &[aria-expanded="false"]::before {
     rotate: -90deg;
+  }
+
+  &[aria-expanded="false"]:dir(rtl)::before {
+    rotate: 90deg;
   }
 
   &:hover {
@@ -115,12 +121,12 @@
 
   &:focus-visible {
     outline: 2px solid var(--v2-border-border-focus);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
 }
 
 /* The gallery of a whole turn, between its last reply and the footer */
-[data-component="turn-media"]:not(:empty) {
+[data-component="turn-media"]:has(> [data-markdown-gallery]:not([hidden])) {
   margin-block: 0.25rem 0.75rem;
 }
 

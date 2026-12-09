@@ -8,9 +8,9 @@ import { useData } from "../context"
 import { createAttachmentMedia } from "../message/attachment-media"
 import { resolveToolImageTarget } from "../message/attachment-media-machine"
 import type { currentToolImages } from "../message/current-tool-state"
-import { sameMediaFile } from "../components/markdown-image"
 import { mediaExperiment } from "../media/experiment"
 import { useTurnShownMedia } from "../media/turn-shown"
+import { sameToolImages, shownToolImages, toolImageSize } from "../media/tool-images"
 
 export type ToolImage = ReturnType<typeof currentToolImages>[number]
 
@@ -22,18 +22,14 @@ export function ToolResultImages(props: { images: readonly ToolImage[]; onConten
   const shown = useTurnShownMedia()
 
   // An image a reply of the turn names shows there, larger, so its thumbnail here would be a second copy.
-  const images = createMemo(() => {
-    const files = shown?.named() ?? []
-
-    if (files.length === 0) return props.images
-
-    return props.images.filter((image) => !image.name || !files.some((file) => sameMediaFile(file, image.name ?? "")))
+  const images = createMemo(() => shownToolImages(props.images, shown?.named() ?? []), props.images, {
+    equals: sameToolImages,
   })
 
-  // A later reply can take a tile away or make one larger, so the row is measured again when either happens.
+  // With the media experiment on, a later reply can take a tile away or make one larger, so the row is measured again.
   createEffect(
     on(
-      () => [images(), shown?.promoted()],
+      () => (mediaExperiment.enabled ? [images(), shown?.promoted()] : undefined),
       () => props.onContentRendered?.(),
       { defer: true },
     ),
@@ -61,16 +57,10 @@ function Tile(props: { image: ToolImage }) {
   const shown = useTurnShownMedia()
   const data = useData()
 
-  // Every tile is large, or only the ones a reply of the turn names: those are the results, the rest are checks.
-  const size = () => {
-    if (!mediaExperiment.enabled) return undefined
-
-    if (mediaExperiment.strip === "large") return "large"
-
-    const file = props.image.name
-
-    return file && shown?.promoted().some((other) => sameMediaFile(other, file)) ? "named" : undefined
-  }
+  const size = () =>
+    mediaExperiment.enabled
+      ? toolImageSize(props.image.name, mediaExperiment.strip, shown?.promoted() ?? [])
+      : undefined
 
   const dialog = useDialog()
   const i18n = useI18n()
