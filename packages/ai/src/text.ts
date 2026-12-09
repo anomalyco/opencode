@@ -267,18 +267,18 @@ export function loop<
   Tools extends LoopTools = LoopTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
-  input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until: LLMLoopInput["until"] },
+  input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: undefined },
   options?: StreamOptions,
-): Stream.Stream<LoopObjectEvent<OutputType<S>>, AIError, AI.Service>
+): Stream.Stream<ObjectEvent<OutputType<S>>, AIError, AI.Service>
 export function loop<
   const Model extends LanguageModel,
   S extends OutputSchema,
   Tools extends LoopTools = LoopTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
-  input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: undefined },
+  input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: LLMLoopInput["until"] },
   options?: StreamOptions,
-): Stream.Stream<ObjectEvent<OutputType<S>>, AIError, AI.Service>
+): Stream.Stream<LoopObjectEvent<OutputType<S>>, AIError, AI.Service>
 export function loop<
   const Model extends LanguageModel,
   Tools extends LoopTools = LoopTools,

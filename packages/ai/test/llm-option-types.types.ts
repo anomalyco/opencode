@@ -122,6 +122,21 @@ void (true satisfies GenerateDynamicObjectValue)
 void (true satisfies StreamObjectValue)
 void (true satisfies LoopObjectValue)
 void (true satisfies UntilObjectValue)
+declare const loopOptions: { readonly until?: (state: { readonly steps: ReadonlyArray<unknown> }) => boolean }
+const optionalUntil = ai.loop({
+  model,
+  prompt: "Hello",
+  tools: [],
+  schema: Schema.Struct({ answer: Schema.String }),
+  ...loopOptions,
+})
+type OptionalUntilValue = Assert<
+  Equal<
+    Extract<StreamEvent<typeof optionalUntil>, { readonly type: "finish" }>,
+    Finish & { readonly object?: { readonly answer: string } }
+  >
+>
+void (true satisfies OptionalUntilValue)
 
 void PromiseAPI.ai
   .generate({ model, prompt: "Hello", schema: Schema.Struct({ answer: Schema.String }) })
