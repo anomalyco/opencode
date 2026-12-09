@@ -43,6 +43,7 @@ void app.whenReady().then(async () => {
   const fallback = { reported: new Set<string>(), log: (id: string) => reported.push(id) }
   const unconfirmed: string[] = []
   const gate = createFilterGate(signal, id => unconfirmed.push(id))
+
   // Chromium can reject the first manifest navigation even after extension-ready fires, so probe until it answers.
   // Not through the gate: its 5s budget is real time, which a loaded Windows runner overran before Chromium served the
   // rules. The gate's retries and deadline are checked below on mocked timers.
