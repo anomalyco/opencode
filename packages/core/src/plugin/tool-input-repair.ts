@@ -43,12 +43,16 @@ export const Plugin = define({
           // The outer Code Mode tool is built per snapshot rather than registered; its `{ code }`
           // input is trivial, and the tools it calls are repaired normally.
           if (event.tool === "execute") return
+          const topLevelCodeMode = event.codemode && (yield* CodeModeTool.Parent) === undefined
           const tools = event.info ? [] : yield* ctx.tool.list()
           const alias = aliases.get(event.tool)
           const aliased = alias === undefined ? undefined : tools.find((tool) => tool.id === alias)
           // A call to a Code Mode tool at the top level runs as a Code Mode call; see Tool's snapshot.execute.
           const target =
-            aliased ?? tools.find((tool) => tool.id === event.tool || CodeModeTool.qualifiedName(tool) === event.tool)
+            aliased ??
+            (topLevelCodeMode
+              ? event.info
+              : tools.find((tool) => tool.id === event.tool || CodeModeTool.qualifiedName(tool) === event.tool))
           const tool = event.info ?? target
           if (!tool) return
           const called = event.tool
@@ -61,7 +65,7 @@ export const Plugin = define({
           event.input = input
           notes.set(input, {
             called,
-            tool: target.id,
+            tool: "id" in target && typeof target.id === "string" ? target.id : target.name,
             expression: toolExpression(CodeModeTool.qualifiedName(target)),
             aliased: aliased !== undefined,
           })

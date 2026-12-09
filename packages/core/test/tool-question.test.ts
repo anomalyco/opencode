@@ -257,4 +257,54 @@ describe("QuestionTool", () => {
       }
     }),
   )
+
+  it.effect("anchors question forms to the outer execute call and propagates cancellation out of execute", () =>
+    Effect.gen(function* () {
+      captured = undefined
+      reject = false
+      deny = false
+      const registry = yield* Tool.Service
+      const snapshot = yield* registry.snapshot()
+
+      const answered = yield* snapshot.execute({
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-execute-question",
+          name: "execute",
+          input: { code: `return await tools.question(${JSON.stringify(questionInput)})` },
+        },
+      })
+      expect(capturedInput()?.metadata).toEqual({
+        kind: "question",
+        tool: { messageID: toolIdentity.messageID, id: "call-execute-question" },
+      })
+      expect(answered.output).toMatchObject({ output: JSON.stringify({ answers: [["Build"]] }) })
+      expect(answered.content[0]).toEqual({
+        type: "text",
+        text: '<tool-repair>\n"question" is a top-level tool, not a Code Mode tool. It ran this time, but call "question" directly next time instead of inside execute.\n</tool-repair>',
+      })
+
+      reject = true
+      const exit = yield* Effect.exit(
+        snapshot.execute({
+          sessionID,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-execute-question-cancel",
+            name: "execute",
+            input: {
+              code: `try { return await tools.question(${JSON.stringify(questionInput)}) } catch (e) { return "swallowed" }`,
+            },
+          },
+        }),
+      )
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) {
+        expect(Cause.squash(exit.cause)).toBeInstanceOf(QuestionTool.CancelledError)
+      }
+    }),
+  )
 })

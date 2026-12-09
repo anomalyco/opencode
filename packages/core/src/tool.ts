@@ -661,6 +661,7 @@ const layer = Layer.effect(
                 }
                 const tool = CodeModeTool.create({
                   inventory,
+                  direct,
                   mode,
                   executeTool: (name, item, input, context) =>
                     run(inventory.tools, item, name, input, context, reachable),
@@ -706,8 +707,18 @@ const layer = Layer.effect(
               }
               const context: Tool.Context = { ...call, tool: calls(reachable, call) }
               const initialName = input.definitions?.get(input.call.name)?.name ?? input.call.name
-              const initial = initialName === "execute" && codemode ? codemode.tool : direct.get(initialName)
-              const event = yield* beforeExecute(input.call.name, initial, input.call.input, context)
+              const offersExecute =
+                codemode !== undefined &&
+                (!input.definitions || Array.from(input.definitions.values()).some((item) => item.name === "execute"))
+              const initialDirect = direct.get(initialName)
+              const initialCodeMode =
+                offersExecute && initialName !== "execute" && initialDirect === undefined
+                  ? CodeModeTool.find(codemode.inventory, initialName)
+                  : undefined
+              const initial =
+                initialName === "execute" && codemode ? codemode.tool : (initialDirect ?? initialCodeMode?.registration)
+              const beforeContext = initialCodeMode === undefined ? context : { ...context, codemode: true }
+              const event = yield* beforeExecute(input.call.name, initial, input.call.input, beforeContext)
               const requested = input.definitions?.get(event.tool)
               // Preserve session context removal and alias resolution, now after the repair hook.
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
@@ -716,21 +727,24 @@ const layer = Layer.effect(
               // A tool this request only offers inside Code Mode, called by the model at the top level or renamed there by
               // a plugin, runs as a Code Mode call when the request offered execute.
               const found =
-                codemode &&
-                name !== "execute" &&
-                !direct.has(name) &&
-                (!input.definitions || Array.from(input.definitions.values()).some((item) => item.name === "execute"))
+                offersExecute && name !== "execute" && !direct.has(name)
                   ? CodeModeTool.find(codemode.inventory, name)
                   : undefined
               if (codemode && (name === "execute" || found)) {
                 // A planned handoff saves every running script and blocks new ones. Refuse this on the call, before a
                 // background receipt could start a job its script would never get to run.
                 if (mode.full && handoff.active()) return yield* new Tool.Error({ message: ServerHandoff.REFUSED })
+                const allowedDirect =
+                  input.definitions === undefined
+                    ? undefined
+                    : new Set(Array.from(input.definitions.values(), (item) => item.name))
                 // Like an execute program, it moves to the background when it runs long.
                 const run = (ctx: Tool.Context) =>
                   (found
                     ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
-                    : executeTool(codemode.tool, name, event.input, ctx, reachable)
+                    : executeTool(codemode.tool, name, event.input, ctx, reachable).pipe(
+                        Effect.provideService(CodeModeTool.AllowedDirect, allowedDirect),
+                      )
                   ).pipe(Effect.provideService(CodeModeSnapshots.Service, snapshots))
                 const background = yield* CodeModeJob.Current
                 if (!background) return yield* run(context)

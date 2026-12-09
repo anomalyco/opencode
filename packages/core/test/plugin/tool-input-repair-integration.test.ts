@@ -345,3 +345,41 @@ it.effect("keeps undeclared keys when a required key is missing so the error sho
     expect(executed).toEqual([{ path: "a.ts", oldString: "a", newString: "b" }])
   }),
 )
+
+it.effect("repairs a top-level call to a Code Mode tool against its Code Mode input schema", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const registry = yield* Tool.Service
+    const executed: unknown[] = []
+    yield* plugins.activate([{ ...ToolInputRepairPlugin.Plugin, revision: "1" }])
+    yield* registry.transform((draft) =>
+      draft.add({
+        name: "inspect",
+        description: "Inspect",
+        input: Schema.Struct({ count: Schema.Int, background: Schema.optionalKey(Schema.Boolean) }),
+        options: {
+          codemode: {
+            input: Schema.Struct({ count: Schema.Int, detail: Schema.optionalKey(Schema.Boolean) }),
+          },
+        },
+        execute: (input) => Effect.sync(() => executed.push(input)).pipe(Effect.as({ content: "ok" })),
+      }),
+    )
+
+    const snapshot = yield* registry.snapshot()
+    const result = yield* snapshot.execute({
+      ...identity,
+      call: {
+        type: "tool-call",
+        id: "call-top-level-codemode-schema",
+        name: "inspect",
+        input: { count: "3", detail: "true", background: true },
+      },
+    })
+    expect(executed).toEqual([{ count: 3, detail: true }])
+    expect(result.content[0]).toEqual({
+      type: "text",
+      text: "<tool-repair>\ninspect is a Code Mode tool, so this ran inside execute as tools.inspect(input). Call it there next time.\n</tool-repair>",
+    })
+  }),
+)

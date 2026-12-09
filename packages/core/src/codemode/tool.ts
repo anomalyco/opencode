@@ -13,6 +13,7 @@ import type {
   Result,
 } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
+import { isRecord } from "@opencode/util/record"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import {
   CallID,
@@ -22,7 +23,21 @@ import {
   Error as ToolError,
   isIdempotent,
 } from "@opencode/schema/tool"
-import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import {
+  Cause,
+  Clock,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Ref,
+  Schema,
+  Scope,
+  Semaphore,
+} from "effect"
 import { App } from "../app.js"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
@@ -132,6 +147,7 @@ class Run extends Context.Service<
       tool: Info,
       input: unknown,
       context: Tool.ToolContext,
+      codemode?: boolean,
     ) => Effect.Effect<unknown, unknown>
     readonly durable?: DurablePhases
     readonly hooks: CodeMode.Hooks
@@ -142,6 +158,37 @@ class Run extends Context.Service<
 export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeTool/Parent", {
   defaultValue: () => undefined,
 })
+
+/** Per-request direct tool IDs permitted as fallbacks inside `execute` (respecting session.context removals). */
+export const AllowedDirect = Context.Reference<ReadonlySet<string> | undefined>(
+  "@opencode/CodeModeTool/AllowedDirect",
+  {
+    defaultValue: () => undefined,
+  },
+)
+
+type FallbackResolver = (path: string) => Tool.Tool<Run> | undefined
+
+// Matches the internal Context.Reference in @opencode/codemode's ToolRuntime.globals.
+const FallbackTools = Context.Reference<FallbackResolver | undefined>("@opencode/codemode/FallbackTools", {
+  defaultValue: () => undefined,
+})
+
+const EXCLUDED_DIRECT_FALLBACKS = new Set<string>(["execute", CodeModeAgents.OUTPUT_TOOL])
+
+const isFatalDefect = (value: unknown): boolean =>
+  value instanceof Permission.DeclinedError || (isRecord(value) && value._tag === "QuestionTool.CancelledError")
+
+const findFatalDefect = (cause: Cause.Cause<unknown>): unknown =>
+  cause.reasons
+    .map((reason) =>
+      Cause.isDieReason(reason)
+        ? reason.defect
+        : Cause.isFailReason(reason) && (reason.error instanceof ToolError || reason.error instanceof ToolFailure)
+          ? reason.error.error
+          : undefined,
+    )
+    .find(isFatalDefect)
 
 /**
  * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun` globals
@@ -330,6 +377,7 @@ const RunState = Schema.Struct({
   // Each unsettled call's before-hook outcome by its key, so an idempotent call run again on resume fires the hook once.
   before: Schema.Record(Schema.String, Schema.Struct({ callID: CallID, tool: Schema.String, input: Schema.Json })),
   diffs: CodeModeDiffs.State,
+  directCalls: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 type RunState = typeof RunState.Type
 const decodeRunState = Schema.decodeUnknownOption(RunState)
@@ -626,6 +674,8 @@ const nestedPhases = (durable: Durable, context: ToolContext) => ({
 
 export const create = (options: {
   readonly inventory: Inventory
+  /** Direct/top-level tools eligible as silent fallbacks when called inside `execute`. */
+  readonly direct?: ReadonlyMap<string, Info>
   readonly mode: Mode
   readonly executeTool: (
     name: string,
@@ -663,6 +713,48 @@ export const create = (options: {
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
     Effect.gen(function* () {
+      const allowedDirect = yield* AllowedDirect
+      const directCalls = new Set<string>(restored?.directCalls ?? [])
+      const fallbackCache = new Map<string, Tool.Tool<Run>>()
+      let fatalDefect: unknown = undefined
+      // User-decline / question-cancel defects must abort the script immediately (uncatchable by JS try/catch)
+      // and resurface as a defect on the outer execute call so SessionModelRequest can halt the step.
+      const interceptFatal = <A, Err, R>(effect: Effect.Effect<A, Err, R>) =>
+        effect.pipe(
+          Effect.catchCause((cause) => {
+            const fatal = findFatalDefect(cause)
+            if (fatal === undefined) return Effect.failCause(cause)
+            if (fatalDefect === undefined) fatalDefect = fatal
+            return Effect.interrupt
+          }),
+        )
+      const resolveFallback: FallbackResolver | undefined =
+        options.direct === undefined || options.direct.size === 0
+          ? undefined
+          : (path) => {
+              const found = find({ tools: options.direct! }, path)
+              if (found === undefined) return undefined
+              if (EXCLUDED_DIRECT_FALLBACKS.has(found.id) || EXCLUDED_DIRECT_FALLBACKS.has(found.registration.name))
+                return undefined
+              if (allowedDirect !== undefined && !allowedDirect.has(found.id)) return undefined
+              const cached = fallbackCache.get(found.id)
+              if (cached !== undefined) return cached
+              const child = options.inventory.definitions?.get(found.id) ?? definition(found.registration, false)
+              const made = Tool.make<any, any, Run>({
+                description: child.description,
+                input: child.inputSchema,
+                freeform: found.registration.freeform !== undefined,
+                output: child.outputSchema ?? { type: ["string", "null"] },
+                execute: (input, callContext) => {
+                  directCalls.add(found.id)
+                  return Run.use((service) =>
+                    service.executeTool(found.id, found.registration, input, callContext, false),
+                  )
+                },
+              })
+              fallbackCache.set(found.id, made)
+              return made
+            }
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
       const nextIndex = Ref.getAndUpdate(callIndex, (index) => index + 1)
       const files = yield* Ref.make<Array<CollectedFiles>>(
@@ -733,7 +825,7 @@ export const create = (options: {
               : Effect.die(error),
           ),
           Effect.provideService(Run, {
-            executeTool: (name, tool, input, callContext) =>
+            executeTool: (name, tool, input, callContext, codemode = true) =>
               Effect.gen(function* () {
                 const index = yield* nextIndex
                 const key = callContext.key
@@ -743,29 +835,31 @@ export const create = (options: {
                 // until the program ends its permission requests show on this call's.
                 const id = recorded?.callID ?? CallID.make(`call_${Identifier.ascending()}`)
                 yield* options.permission.nested(id, context.id).pipe(Scope.provide(scope))
-                const call = nestedCall(
-                  context.id,
-                  options.executeTool(name, tool, input, {
-                    ...context,
-                    id,
-                    codemode: true,
-                    // Progress replaces the execute call's own, so an inner tool's updates would hide the call rows.
-                    progress: () => Effect.void,
-                    // A stop is the execute call's to handle: a nested call never fails it with its own error.
-                    cancel: undefined,
-                    before: {
-                      ...(recorded === undefined ? {} : { recorded: { tool: recorded.tool, input: recorded.input } }),
-                      record: (tool, input) => {
-                        // Only an idempotent call runs again after a suspend, so only its outcome is worth keeping.
-                        if (callContext.idempotent !== true) return
-                        const value = jsonValue(input)
-                        // A re-run can't restore a value JSON cannot hold, or one the round trip changes such as a
-                        // Date, so it fires the hook again instead.
-                        if (value === undefined || !isDeepStrictEqual(value, input)) return
-                        beforeCalls.set(key, { callID: id, tool, input: value })
+                const call = interceptFatal(
+                  nestedCall(
+                    context.id,
+                    options.executeTool(name, tool, input, {
+                      ...context,
+                      id,
+                      codemode,
+                      // Progress replaces the execute call's own, so an inner tool's updates would hide the call rows.
+                      progress: () => Effect.void,
+                      // A stop is the execute call's to handle: a nested call never fails it with its own error.
+                      cancel: undefined,
+                      before: {
+                        ...(recorded === undefined ? {} : { recorded: { tool: recorded.tool, input: recorded.input } }),
+                        record: (tool, input) => {
+                          // Only an idempotent call runs again after a suspend, so only its outcome is worth keeping.
+                          if (callContext.idempotent !== true) return
+                          const value = jsonValue(input)
+                          // A re-run can't restore a value JSON cannot hold, or one the round trip changes such as a
+                          // Date, so it fires the hook again instead.
+                          if (value === undefined || !isDeepStrictEqual(value, input)) return
+                          beforeCalls.set(key, { callID: id, tool, input: value })
+                        },
                       },
-                    },
-                  }),
+                    }),
+                  ),
                 )
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 const executed = yield* CodeModeDiffs.around(diffs, name, input, call).pipe(
@@ -803,7 +897,7 @@ export const create = (options: {
                         const index = yield* nextIndex
                         const call = { index, input: jsonClone(input), name }
                         durableCalls.set(key, call)
-                        return yield* phases.start(name, tool, input).pipe(
+                        return yield* interceptFatal(phases.start(name, tool, input)).pipe(
                           Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
                           Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
                         )
@@ -812,7 +906,7 @@ export const create = (options: {
                       Effect.gen(function* () {
                         const started = durableCalls.get(key)
                         const index = started?.index ?? (yield* nextIndex)
-                        const waited = yield* phases.wait(name, tool, data)
+                        const waited = yield* interceptFatal(phases.wait(name, tool, data))
                         settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
                       }),
@@ -835,6 +929,11 @@ export const create = (options: {
           Effect.onError(() =>
             lock.withPermit(Ref.get(trailing).pipe(Effect.flatMap((pending) => (pending ? publish : Effect.void)))),
           ),
+          Effect.catchCause((cause) =>
+            fatalDefect !== undefined && Cause.hasInterruptsOnly(cause)
+              ? Effect.die(fatalDefect)
+              : Effect.failCause(cause),
+          ),
           // Readers outlive the fetch call that returned them, up to the end of this program's scope.
           Effect.provide(
             yield* executionServices(
@@ -848,6 +947,7 @@ export const create = (options: {
             ),
           ),
           Effect.provideService(CodeModeDiffs.Service, diffs),
+          Effect.provideService(FallbackTools, resolveFallback),
         )
         if (executed.ok === "suspended") return undefined
         const toolCalls = calls.slice()
@@ -861,7 +961,9 @@ export const create = (options: {
           files: collected,
           ...(executed.ok ? {} : { error: true }),
         }
+        const repairNote = directRepairNote(directCalls)
         const content: Array<Content> = [
+          ...(repairNote === undefined ? [] : [{ type: "text" as const, text: repairNote }]),
           { type: "text", text: value.output },
           ...value.files.map((file) => ({
             type: "file" as const,
@@ -886,6 +988,7 @@ export const create = (options: {
         durable: Object.fromEntries(durableCalls),
         before: Object.fromEntries(beforeCalls),
         diffs: diffs.state(),
+        ...(directCalls.size === 0 ? {} : { directCalls: Array.from(directCalls) }),
       })
       // The run stays registered after it ends, until its waiter, a cancel or a suspend takes it.
       const local: LiveRun = {
@@ -1263,7 +1366,11 @@ export const check = (
     })
     .pipe(
       Effect.provideService(Run, {
-        executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
+        executeTool: (name, tool, toolInput) =>
+          executeTool(name, tool, toolInput).pipe(
+            Effect.provideService(Parent, input.context.id),
+            Effect.map(resultValue),
+          ),
         durable: phases,
         hooks: {},
       }),
@@ -1477,6 +1584,17 @@ function failedCall(calls: ReadonlyArray<ExecuteCall>) {
 }
 
 // Compact JSON: indentation adds tokens on every later step without helping the model. Clients pretty-print it.
+function directRepairNote(names: ReadonlySet<string>): string | undefined {
+  if (names.size === 0) return undefined
+  const list = Array.from(names)
+  if (list.length === 1) {
+    const [name] = list
+    return `<tool-repair>\n"${name}" is a top-level tool, not a Code Mode tool. It ran this time, but call "${name}" directly next time instead of inside execute.\n</tool-repair>`
+  }
+  const formatted = new Intl.ListFormat("en", { type: "conjunction" }).format(list.map((name) => `"${name}"`))
+  return `<tool-repair>\n${formatted} are top-level tools, not Code Mode tools. They ran this time, but call them directly next time instead of inside execute.\n</tool-repair>`
+}
+
 function formatValue(value: CodeMode.DataValue) {
   if (typeof value === "string") return value
   return JSON.stringify(value) ?? String(value)

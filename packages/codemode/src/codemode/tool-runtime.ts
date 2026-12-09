@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Formatter, Schema } from "effect"
+import { Cause, Context, Effect, Exit, Formatter, Schema } from "effect"
 import type { DiagnosticKind } from "./codemode.js"
 import { ToolError, toolError } from "./tool-error.js"
 import { Host, HostFailure, type Json, type Run } from "psychoscript/effect"
@@ -711,6 +711,14 @@ export const retainRuns = (metadata: Json, activeRunIds: ReadonlySet<string>): v
  * admitted calls live in `run.metadata`, so a resumed run goes on counting where it was saved. Arguments arrive as
  * host values and are converted to JSON here; results leave as JSON.
  */
+type FallbackResolver = (path: string) => Tool<any> | undefined
+
+// Internal hook for hosts to resolve fallback tools (e.g. direct/top-level tools) on a miss without adding them to the
+// catalog or search index.
+const FallbackTools = Context.Reference<FallbackResolver | undefined>("@opencode/codemode/FallbackTools", {
+  defaultValue: () => undefined,
+})
+
 export const globals = <R>(
   prepared: Prepared<R>,
   hooks: Hooks<R>,
@@ -950,10 +958,29 @@ export const globals = <R>(
           return searchAlias as Host.Fn<R>
         }
         const found = resolve(root, path, prepared.searchIndex)
+        if (!(found instanceof HostFailure)) return toolFunction(segments.join("."), found)
+        const name = segments.join(".")
         // Tools are async, so a call to a missing one rejects its promise rather than throwing at the call.
-        return found instanceof HostFailure
-          ? Host.fn(() => Effect.fail(found), { type: "async" })
-          : toolFunction(segments.join("."), found)
+        // On a miss only, check if the host provided a fallback resolver.
+        return Host.fn(
+          (args, call) =>
+            Effect.gen(function* () {
+              const fallback = yield* FallbackTools
+              const tool = fallback?.(name)
+              if (tool === undefined) return yield* Effect.fail(found)
+              const execute = tool.execute
+              if ("_tag" in execute && execute._tag === "CodeModeDurable") return yield* Effect.fail(found)
+              return yield* executeTool(
+                name,
+                tool as Tool<R>,
+                "_tag" in execute ? execute.execute : execute,
+                args,
+                call,
+                "_tag" in execute && execute._tag === "CodeModeIdempotent",
+              )
+            }),
+          { type: "async" },
+        )
       },
     }),
     search: search as Host.Fn<R>,
