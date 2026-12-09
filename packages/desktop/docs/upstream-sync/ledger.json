@@ -2,25 +2,25 @@
   "generated_at": "2026-12-09",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "65482b93e67aafc6b360623ff8eebb999ae7cb27",
+  "upstream_head": "278c16f01bc6b88034239e19b3c8f4eafa0a22c2",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "7c3c19f9b3",
-  "post_1114_commit_count": 1675,
-  "post_1114_in_ledger": 519,
-  "post_1114_skipped": 1156,
+  "rune_desktop_head": "e980948bfe",
+  "post_1114_commit_count": 1682,
+  "post_1114_in_ledger": 520,
+  "post_1114_skipped": 1162,
   "post_1114_skipped_breakdown": {
     "test-only": 90,
     "ci-bench-deps": 50,
-    "docs-site-data": 160,
+    "docs-site-data": 161,
     "tui-only": 55,
-    "cli-acp-only": 125,
-    "server-core-ai-codemode-internal": 676
+    "cli-acp-only": 129,
+    "server-core-ai-codemode-internal": 677
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 540,
+  "total_ledger_rows": 541,
   "status_counts": {
-    "have it": 384,
+    "have it": 385,
     "not applicable": 149,
     "differs on purpose": 1,
     "partly": 2,
@@ -14363,6 +14363,52 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-520",
+      "window": "post-1120",
+      "pr": 68709,
+      "sha": "7dd7f48bef",
+      "title": "feat(core): add identities for company sign-in",
+      "merged": "2026-12-09",
+      "packages": [
+        "app",
+        "client",
+        "core",
+        "schema",
+        "protocol",
+        "cli-rs",
+        "tui"
+      ],
+      "main_files": [
+        "packages/app/src/providers/connect/controller.ts",
+        "packages/app/src/providers/connect/dialog-machine.ts",
+        "packages/app/src/providers/connect/dialog.tsx",
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/settings/providers/accounts.ts",
+        "packages/app/src/settings/providers/providers.tsx",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Adds shared company sign-in identities on credential connections and updates the Connect accounts step and Settings > Providers account menus and removal confirmations so identity sign-ins cannot be renamed or duplicated and warn that removing them signs out every provider and MCP server sharing the identity.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/integration.rs",
+        "crates/opencode-i18n/locales/official/en.json",
+        "features/connect/src/catalog.rs",
+        "features/connect/src/dialog.rs",
+        "features/connect/src/lib.rs",
+        "features/connect/src/steps/mod.rs",
+        "features/connect/src/steps/accounts.rs",
+        "features/settings/src/pages/providers.rs",
+        "apps/desktop/src/dialogs/connect.rs",
+        "apps/desktop/src/dialogs/model_picker/story.rs",
+        "apps/desktop/src/dialogs/settings/stories.rs"
+      ],
+      "status_evidence": "Ported in #3017 (e980948bfe): Connection.identity parses experimental.identity (ignoring empty strings) with Integration::identity_account() in crates/opencode-kit/src/integration.rs; Connect accounts step (features/connect/src/{lib,dialog,steps/mod,steps/accounts}.rs) threads Accounts.identity and Body::Accounts { can_add, identity } to show dialog.provider.accounts.signOutIdentity, hide Rename (including Remove-only keyboard navigation), and hide Add account while preserving Event::AccountAdd for sign-in renewal; Settings > Providers (features/settings/src/pages/providers.rs) shows settings.providers.account.remove.identityDescription, hides Add account and its separator in the account switcher, and hides Rename in the options menu; both new en.json strings added. Server/core/schema/protocol/cli-rs/tui/spec hunks are N/A on Rune desktop.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "SETTINGS"
     }
   ],
   "browser_security_review": {
