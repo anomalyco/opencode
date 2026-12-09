@@ -2,12 +2,12 @@
   "generated_at": "2026-12-10",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "00f5fb04db98f7e37b2f16af0509eea82d618ec3",
+  "upstream_head": "2d50bdddc21a9e106e06a875cad1ee729014276c",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "3ec9875bab",
-  "post_1114_commit_count": 1742,
-  "post_1114_in_ledger": 534,
+  "rune_desktop_head": "1952d2ff1e",
+  "post_1114_commit_count": 1744,
+  "post_1114_in_ledger": 536,
   "post_1114_skipped": 1208,
   "post_1114_skipped_breakdown": {
     "test-only": 113,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 693
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 555,
+  "total_ledger_rows": 557,
   "status_counts": {
     "have it": 396,
-    "not applicable": 152,
+    "not applicable": 154,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -15114,6 +15114,78 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3095"
+    },
+    {
+      "id": "UP-535",
+      "window": "post-1120",
+      "pr": 69518,
+      "sha": "cf85e51e1f",
+      "title": "chore(release): v2.5.1",
+      "merged": "2026-12-09",
+      "packages": [
+        "app",
+        "desktop",
+        "client",
+        "ui",
+        "session-ui",
+        "gui-plugins",
+        "plugin",
+        "plugin-browser"
+      ],
+      "main_files": [
+        "CHANGELOG.md",
+        "bun.lock",
+        "package.json",
+        "packages/app/package.json",
+        "packages/desktop/package.json",
+        "packages/client/package.json",
+        "packages/plugin-browser/package.json"
+      ],
+      "summary": "Version bump release commit for official v2.5.1 updating workspace package.json manifests, bun.lock, and CHANGELOG.md with zero code changes.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Release version bump and CHANGELOG.md commit only (2.5.0 -> 2.5.1 across package.json files and bun.lock); zero runtime or UI code changed.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-536",
+      "window": "post-1120",
+      "pr": 69491,
+      "sha": "2d50bdddc2",
+      "title": "fix(ai): report blocked Gemini and xAI images, MiniMax expired videos and unrecoverable video downloads",
+      "merged": "2026-12-09",
+      "packages": [
+        "ai",
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema"
+      ],
+      "main_files": [
+        "packages/ai/src/ai.ts",
+        "packages/ai/src/image.ts",
+        "packages/ai/src/protocols/google-images.ts",
+        "packages/ai/src/protocols/minimax-video.ts",
+        "packages/ai/src/protocols/xai-images.ts",
+        "packages/core/src/generate.ts",
+        "packages/core/src/tool/plugin/image-generate.ts",
+        "packages/core/src/video-generation.ts",
+        "packages/schema/src/generate.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Surfaces provider safety/content-policy blocks and batch warnings on Google and xAI image generation, maps MiniMax expired video statuses to failed, restricts video download retries to retryable provider errors, appends image generation warnings to the server image-generate plugin tool output, and adds optional warnings?: string[] to Generate.ImageResult in schema, OpenAPI, and generated client types.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side AI provider protocols, core media generation/tool output formatting, and regenerated OpenAPI/TypeScript/cli-rs GenerateImageResult.warnings types only; zero watched desktop or UI packages touched. Rune desktop has zero callers or references to GenerateImageResult or /api/generate media endpoints and renders server tool text output verbatim.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
