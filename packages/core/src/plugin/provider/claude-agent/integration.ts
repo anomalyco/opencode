@@ -15,15 +15,11 @@ export const METHOD_ID = "claude-login"
 
 // Claude Agent is one of Anthropic's login methods, next to the API key. `source` is Anthropic's active connection
 // while that is the Claude Code login, and the plugin leaves Anthropic alone while it is not.
-export type Login = { source: Effect.Success<ReturnType<Context["integration"]["connection"]["active"]>> }
-
-export const login = Effect.fn("ClaudeIntegration.login")(function* (ctx: Context) {
-  const result: Login = { source: yield* active(ctx) }
-  return result
-})
+export type Login = { source: Effect.Success<ReturnType<typeof active>> }
 
 const active = Effect.fn("ClaudeIntegration.active")(function* (ctx: Context) {
   const stored = yield* storedCredential(ctx, ClaudeProvider.ID)
+  if (stored.connection?.type !== "credential") return undefined
   if (stored.credential?.type !== "external" || stored.credential.methodID !== METHOD_ID) return undefined
   return stored.connection
 })
@@ -33,10 +29,10 @@ const active = Effect.fn("ClaudeIntegration.active")(function* (ctx: Context) {
 export const register = Effect.fn("ClaudeIntegration.register")(function* (
   ctx: Context,
   status: ClaudeStatus.Interface,
-  login: Login,
 ) {
   const integrations = yield* Integration.Service
   const credentials = yield* Credential.Service
+  const login: Login = { source: yield* active(ctx) }
   yield* integrations.transform((editor) => {
     editor.method.update({
       integrationID: Integration.ID.make(ClaudeProvider.ID),
@@ -72,7 +68,7 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
       if (!Equal.equals(previous, login.source)) yield* Effect.andThen(ctx.provider.reload(), ctx.websearch.reload())
       // Every login is the same `claude`, so connecting again replaces the earlier ones.
       const current = login.source
-      if (current?.type === "credential")
+      if (current)
         yield* Effect.forEach(
           (yield* credentials.list(Integration.ID.make(ClaudeProvider.ID))).filter(
             (entry) => entry.id !== current.id && entry.value.type === "external" && entry.value.methodID === METHOD_ID,
@@ -82,9 +78,10 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
         )
       // Check again when the user connects. opencode keeps a problem per connection, so a new connection starts with
       // none, and the user may have just run `claude auth login`.
-      if (login.source) yield* status.refresh()
+      if (current) yield* status.refresh()
     }),
   )
+  return login
 })
 
 function problem(state: ClaudeStatus.State): IntegrationConnection.Status | undefined {

@@ -60,9 +60,8 @@ export const make = (io: ClaudeIO.Interface, registry = ClaudeSessions.registry(
           if (Option.isSome(session) && session.value.parentID) yield* sessions.retire(event.sessionID)
         }),
       )
-      const login = yield* ClaudeIntegration.login(ctx)
+      const login = yield* ClaudeIntegration.register(ctx, status)
       yield* ClaudeProvider.register(ctx, status, io, login)
-      yield* ClaudeIntegration.register(ctx, status, login)
       yield* ClaudeAISDK.register(ctx, sessions)
       yield* ClaudeSessionHooks.register(ctx, login)
       yield* ClaudeInstructions.register(ctx, login)

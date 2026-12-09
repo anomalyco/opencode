@@ -826,16 +826,14 @@ const layer = Layer.effect(
           })
         }),
         external: Effect.fn("Integration.connection.external")(function* (input) {
-          const method = state
-            .get()
-            .integrations.get(input.integrationID)
-            ?.methods.find((method) => method.type === "external" && method.id === input.methodID)
+          const entry = state.get().integrations.get(input.integrationID)
+          const method = entry?.methods.find((method) => method.type === "external" && method.id === input.methodID)
           if (method?.type !== "external")
             return yield* new AuthorizationError({ cause: new Error(`External method not found: ${input.methodID}`) })
           const answer = input.answer ?? {}
           const invalid = answerError(method.form, answer, "External")
           if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
-          const check = state.get().integrations.get(input.integrationID)?.checks.get(method.id)
+          const check = entry?.checks.get(method.id)
           if (check) yield* authorize(check)
           yield* createCredential({
             integrationID: input.integrationID,

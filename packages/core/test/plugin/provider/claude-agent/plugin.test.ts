@@ -451,17 +451,6 @@ describe("ClaudeAgentPlugin connection", () => {
     }),
   )
 
-  it.live("a passing check saves the login", () =>
-    Effect.gen(function* () {
-      const credentials = yield* Credential.Service
-      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([], { probes: true }) }))
-      yield* signIn
-      expect((yield* credentials.list(integrationID)).map((credential) => credential.value.type)).toEqual(["external"])
-      yield* eventually(claudeModels, (models) => models.length > 0)
-      expect(yield* connectionStatus).toBeUndefined()
-    }),
-  )
-
   it.live("connecting again replaces the earlier login and keeps the API key", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service

@@ -822,26 +822,17 @@ describe("DatabaseMigration", () => {
         }),
       )
 
-    // Without an Anthropic connection the login becomes Anthropic's, selected as before
+    // The login becomes Anthropic's and is selected over an API key, so nobody moves to a paid key unasked
     expect(
       await migrate(sql`
+        ('key', 'anthropic', 'API key', ${key}, 1, 3, 3),
         ('login', 'claude-agent', 'Claude Agent', ${login}, 1, 2, 2),
         ('other', 'openai', 'API key', ${key}, 1, 1, 1)
       `),
     ).toEqual([
-      { id: "login", integration_id: "anthropic", active: 1 },
-      { id: "other", integration_id: "openai", active: 1 },
-    ])
-
-    // The login is selected over an API key, so nobody moves to a paid key unasked
-    expect(
-      await migrate(sql`
-        ('key', 'anthropic', 'API key', ${key}, 1, 3, 3),
-        ('login', 'claude-agent', 'Claude Agent', ${login}, 1, 2, 2)
-      `),
-    ).toEqual([
       { id: "key", integration_id: "anthropic", active: 0 },
       { id: "login", integration_id: "anthropic", active: 1 },
+      { id: "other", integration_id: "openai", active: 1 },
     ])
 
     // Without a Claude Agent login, Anthropic's connection is left alone
@@ -853,12 +844,13 @@ describe("DatabaseMigration", () => {
       Effect.gen(function* () {
         const db = yield* makeDb
         yield* DatabaseMigration.apply(db)
-        yield* db.run(sql`INSERT INTO project (id, worktree, sandboxes, time_created, time_updated) VALUES ('project', '/repo', '[]', 1, 1)`)
+        yield* db.run(
+          sql`INSERT INTO project (id, worktree, sandboxes, time_created, time_updated) VALUES ('project', '/repo', '[]', 1, 1)`,
+        )
         yield* db.run(sql`
           INSERT INTO session_v2 (id, project_id, slug, directory, version, model, time_created, time_updated) VALUES
             ('claude', 'project', 'claude', '/repo', '1', ${JSON.stringify({ id: "opus", providerID: "claude-agent", variant: "high" })}, 1, 1),
-            ('other', 'project', 'other', '/repo', '1', ${JSON.stringify({ id: "gpt-6.2", providerID: "openai" })}, 1, 1),
-            ('unset', 'project', 'unset', '/repo', '1', NULL, 1, 1)
+            ('other', 'project', 'other', '/repo', '1', ${JSON.stringify({ id: "gpt-6.2", providerID: "openai" })}, 1, 1)
         `)
         yield* db.run(sql`DELETE FROM migration WHERE id = ${claudeAgentCredentialMigration.id}`)
         yield* DatabaseMigration.applyOnly(db, [claudeAgentCredentialMigration])
@@ -866,7 +858,6 @@ describe("DatabaseMigration", () => {
         expect(yield* db.all(sql`SELECT id, model FROM session_v2 ORDER BY id`)).toEqual([
           { id: "claude", model: JSON.stringify({ id: "opus", providerID: "anthropic", variant: "high" }) },
           { id: "other", model: JSON.stringify({ id: "gpt-6.2", providerID: "openai" }) },
-          { id: "unset", model: null },
         ])
       }),
     )

@@ -435,8 +435,11 @@ function synced(state: ProviderState, accounts: ProviderAccounts): ProviderDialo
 }
 
 // Accounts that ran out leave the accounts list for the sign-in.
-function afterAccounts(state: ProviderState, step: Extract<ProviderDialogStep, { kind: "accounts" }>) {
-  if (state.accounts.count === 0) return { kind: "connect", returnTo: "picker", connect: step.connect } as const
+function afterAccounts(
+  state: ProviderState,
+  step: Extract<ProviderDialogStep, { kind: "accounts" }>,
+): ProviderDialogStep {
+  if (state.accounts.count === 0) return { kind: "connect", returnTo: "picker", connect: step.connect }
 
   return step
 }

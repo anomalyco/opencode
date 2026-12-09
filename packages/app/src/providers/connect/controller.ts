@@ -68,7 +68,7 @@ export function createProviderDialogController(options: {
     return state.status === "provider" ? state.provider : undefined
   })
 
-  const serverAccounts = (id: string | undefined) => providerAccounts(integrations.list().find((item) => item.id === id))
+  const serverAccounts = (id: string) => providerAccounts(integrations.list().find((item) => item.id === id))
 
   // The server lists the active account first.
   const accountsOf = (id: string): ProviderAccounts => {
@@ -76,12 +76,7 @@ export function createProviderDialogController(options: {
 
     const identity = list.find((account) => account.experimental?.identity)?.experimental?.identity
 
-    return {
-      count: list.length,
-      activeID: list[0]?.id,
-      problem: !!list[0]?.status,
-      identity,
-    }
+    return { count: list.length, activeID: list[0]?.id, problem: !!list[0]?.status, identity }
   }
 
   const providerName = createMemo(() => {
