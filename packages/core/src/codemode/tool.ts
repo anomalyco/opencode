@@ -671,6 +671,8 @@ export const create = (options: {
       // Changed only under the lock; each publish and the result take a copy.
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
+      // How much of the rows' budget their inputs and views have used.
+      const shown = { chars: 0 }
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
       // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
       const beforeCalls = new Map(Object.entries(restored?.before ?? {}))
@@ -778,7 +780,15 @@ export const create = (options: {
                 if (view !== undefined)
                   yield* record((items) => {
                     const row = keys.get(key)
-                    if (row !== undefined && row < items.length) items[row] = { ...items[row], mcpApp: view }
+                    if (row === undefined || row >= items.length) return
+                    // The view reads the call's own input rather than the row's capped copy. Both count toward the
+                    // rows' budget, since every update resends them; past it, the row shows no view.
+                    const args = jsonValue(input)
+                    const size = JSON.stringify(view).length + JSON.stringify(args ?? null).length
+                    if (shown.chars + size > ROW_BUDGET_CHARS) return
+                    shown.chars += size
+                    const entry = { ...items[row], mcpApp: view }
+                    items[row] = isJsonRecord(args) ? { ...entry, input: args } : entry
                   })
                 return resultValue(executed)
               }),
@@ -808,7 +818,7 @@ export const create = (options: {
                       }),
                     cancel: phases.cancel,
                   },
-            hooks: progressHooks(record, keys, (call, result) =>
+            hooks: progressHooks(record, keys, shown, (call, result) =>
               Effect.gen(function* () {
                 const settled = settledCalls.get(call.key)
                 settledCalls.delete(call.key)
@@ -1101,10 +1111,10 @@ export function jsonClone(value: unknown): Schema.Json {
 function progressHooks(
   record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
   keys: Map<string, number>,
+  shown: { chars: number },
   // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
   settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
 ) {
-  const shown = { chars: 0 }
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
       const known = keys.get(call.key)
@@ -1403,6 +1413,10 @@ export function qualifiedName(registration: Info) {
 }
 
 // Tool inputs arrive as parsed JSON, so the JSON value cast is a boundary fact.
+function isJsonRecord(value: Schema.Json | undefined): value is Record<string, Schema.Json> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
 function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> | undefined {
   if (input === null || input === undefined) return
   if (typeof input !== "object" || Array.isArray(input)) return { input: input as typeof Schema.Json.Type }

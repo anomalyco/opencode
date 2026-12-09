@@ -99,6 +99,16 @@ describe("MCP Apps", () => {
         },
       })
       expect(JSON.stringify(result.output)).not.toContain(CHART.uri)
+
+      // The view gets the input the tool did, past the row's cap on long strings, while the rows' budget lasts.
+      const rows = (code: string) =>
+        call("execute", { code }).pipe(Effect.map((result) => result.metadata?.toolCalls as Array<Record<string, any>>))
+      const [long] = yield* rows('return await tools.charts.chart({ note: "x".repeat(20_000) })')
+      expect(long?.mcpApp).toBeDefined()
+      expect(long?.input.note).toHaveLength(20_000)
+      const [over] = yield* rows('return await tools.charts.chart({ note: "x".repeat(1_100_000) })')
+      expect(over?.status).toBe("completed")
+      expect(over?.mcpApp).toBeUndefined()
     }),
   )
 
