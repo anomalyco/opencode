@@ -63,7 +63,7 @@ impl Resolution {
             (None, ResolutionEvent::Opened { known: false, now }) => (Some(Resolution::Resolving { since: now }), Effects::one(WakeAt(now + TIMEOUT))),
             (Some(Resolution::Resolving { .. } | Resolution::Unreachable | Resolution::NotFound), ResolutionEvent::Known) => (Some(Resolution::Ready), Effects::one(Repaint)),
             (_, ResolutionEvent::Missing) => (Some(Resolution::NotFound), Effects::one(Repaint)),
-            (Some(Resolution::Unreachable), ResolutionEvent::Reconnected { now }) => (Some(Resolution::Resolving { since: now }), Effects::two(Repaint, WakeAt(now + TIMEOUT))),
+            (Some(Resolution::Resolving { .. } | Resolution::Unreachable), ResolutionEvent::Reconnected { now }) => (Some(Resolution::Resolving { since: now }), Effects::two(Repaint, WakeAt(now + TIMEOUT))),
             (Some(Resolution::Resolving { since }), ResolutionEvent::Tick { now }) if now - since >= TIMEOUT => (Some(Resolution::Unreachable), Effects::one(Repaint)),
             (state, _) => (state, Effects::none()),
         }
@@ -150,7 +150,14 @@ pub fn missing(s: &mut App, id: &str, tx: &mut Tx) -> bool {
 /// The server came back: what didn't resolve tries again.
 pub fn reconnected(s: &mut App, tx: &mut Tx) {
     let (server, now) = (server(s), *s.clock);
-    let ids: Vec<String> = s.services.session_states.0.iter().filter(|((k, _), r)| *k == server && **r == Resolution::Unreachable).map(|((_, id), _)| id.clone()).collect();
+    let ids: Vec<String> = s
+        .services
+        .session_states
+        .0
+        .iter()
+        .filter(|((k, _), r)| *k == server && matches!(r, Resolution::Resolving { .. } | Resolution::Unreachable))
+        .map(|((_, id), _)| id.clone())
+        .collect();
     for id in ids {
         let effects = s.services.session_states.apply(&server, &id, ResolutionEvent::Reconnected { now });
         run(s, effects, tx);

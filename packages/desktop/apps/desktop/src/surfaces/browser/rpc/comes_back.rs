@@ -10,16 +10,23 @@ use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 
 use super::reconcile::{session_browser_grant_on, session_directory_for, session_root_on, session_running_on};
+use super::session::SessionAttachment;
 use super::{BROWSER_RPC, BrowserRpcState, apply_batch_effects};
 use crate::App;
 
 type Key = (ServerKey, String);
 
-/// A subagent routed before stays attached while its root's tab does across both active and parked
-/// servers: official keeps a tab's refs, the routed child's too, until the tab closes
-/// (`host-apis.tsx` `sessions`).
+fn has_active_work(att: &SessionAttachment) -> bool {
+    !att.active_commands.is_empty()
+        || att.trace_recording.is_some()
+        || !att.cpu_started.is_empty()
+        || !att.heap_chunks.is_empty()
+}
+
+/// A subagent routed before (or currently running under an open tab) stays candidate-eligible
+/// while its root's tab is open across both active and parked servers (`host-apis.tsx` `sessions`).
 pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
-    let kept: Vec<Key> = app
+    let mut candidates: Vec<Key> = app
         .kernel
         .slots
         .untracked(&BROWSER_RPC)
@@ -28,16 +35,28 @@ pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
         .filter(|k| !open_dirs.contains_key(*k))
         .cloned()
         .collect();
-    for key in kept {
+    if rune::Tracked::untracked(&app.stops).active_sync.synced() {
+        let active_srv = crate::servers::runtime::active(app);
+        for sid in rune::Tracked::untracked(&app.running) {
+            let key = (active_srv.clone(), sid.clone());
+            if !open_dirs.contains_key(&key) && !candidates.contains(&key) {
+                candidates.push(key);
+            }
+        }
+    }
+    for key in candidates {
         let root = session_root_on(app, &key.0, &key.1);
-        if root != key.1 && open_dirs.contains_key(&(key.0.clone(), root)) {
+        if root != key.1 && open_dirs.contains_key(&(key.0.clone(), root.clone())) {
             let fallback = app
                 .kernel
                 .slots
                 .untracked(&BROWSER_RPC)
                 .sessions
                 .get(&key)
-                .map_or("", |att| att.location.directory.as_str());
+                .map_or_else(
+                    || open_dirs.get(&(key.0.clone(), root)).map_or("", String::as_str),
+                    |att| att.location.directory.as_str(),
+                );
             let dir = session_directory_for(app, &key.0, &key.1, fallback);
             if !dir.is_empty() {
                 open_dirs.insert(key, dir);
@@ -54,11 +73,14 @@ pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
 /// must not take the pane from the one that shows it. Details not read yet say nothing about a
 /// grant, so the session waits for them.
 pub(super) fn unopened(app: &App, open_dirs: &BTreeMap<Key, String>) -> Vec<Key> {
+    let active_srv = crate::servers::runtime::active(app);
+    let active_synced = rune::Tracked::untracked(&app.stops).active_sync.synced();
     let routed = &app.kernel.slots.untracked(&BROWSER_RPC).routed_sessions;
     open_dirs
         .keys()
         .filter(|k| {
             !routed.contains(*k)
+                && (k.0 != *active_srv || active_synced)
                 && session_running_on(app, &k.0, &k.1)
                 && session_browser_grant_on(app, &k.0, &k.1) == Some(BrowserGrant::Free)
         })
@@ -127,6 +149,87 @@ pub fn person_came(app: &mut App, session_id: &str) {
     }
 }
 
+fn dispose_keys(app: &mut App, drop_keys: Vec<Key>) {
+    if drop_keys.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let mut disposed = Vec::new();
+    {
+        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        for key in drop_keys {
+            st.routed_sessions.remove(&key);
+            if let Some(mut old) = st.sessions.remove(&key) {
+                let replaced = matches!(
+                    old.attach.state,
+                    AttachState::Blocked { reason: BlockReason::Replaced }
+                );
+                let _ = old.attach.step(AttachEvent::Dispose, now);
+                disposed.push((old, replaced));
+            }
+        }
+        st.reconcile_stamp.set(None);
+    }
+    if disposed.is_empty() {
+        return;
+    }
+    let active_srv = crate::servers::runtime::active(app).clone();
+    let clear_indices: Vec<usize> = disposed
+        .iter()
+        .filter(|(old, replaced)| !*replaced && old.server_key == active_srv)
+        .filter_map(|(old, _)| app.session_index(&old.session_id))
+        .filter(|&idx| rune::Tracked::untracked(&app.sessions)[idx].browser == BrowserGrant::Held)
+        .collect();
+    if !clear_indices.is_empty() {
+        let sessions = &mut *app.sessions;
+        for idx in clear_indices {
+            sessions[idx].browser = BrowserGrant::Free;
+        }
+        crate::windows::peer::touch(app);
+    }
+    for (mut old, _) in disposed {
+        old.dispose_cleanup(app);
+    }
+    super::suppression::sync_mcp_suppression(app);
+    super::tunnel::sync_remote_tunnels(app);
+}
+
+/// Drops genuinely idle text-only off-screen attachments on `server_key` across SSE
+/// drops/reconnects so hidden tabs do not fire `browser/attach` herds during restart drains or
+/// cold Location recovery; visible tabs, running sessions, attachments owning browser tabs or
+/// captures, and active recordings/commands stay attached, while pruned tabs re-attach lazily on
+/// focus or authoritative background execution (`unopened`).
+pub(super) fn prune_offscreen(app: &mut App, server_key: &ServerKey) {
+    let mut visible: std::collections::HashSet<String> = crate::windows::other_windows_shown(&app.window.id, server_key)
+        .into_iter()
+        .collect();
+    if let crate::Route::Session { server, id } = &*app.route
+        && server == server_key
+    {
+        visible.insert(id.clone());
+        visible.insert(session_root_on(app, server_key, id));
+    }
+    let drop_keys: Vec<Key> = app
+        .kernel
+        .slots
+        .untracked(&BROWSER_RPC)
+        .sessions
+        .iter()
+        .filter(|((k, sid), att)| {
+            let root = session_root_on(app, server_key, sid);
+            k == server_key
+                && !visible.contains(sid.as_str())
+                && !visible.contains(&root)
+                && !session_running_on(app, server_key, sid)
+                && att.host_to_wire.is_empty()
+                && att.captures.is_empty()
+                && !has_active_work(att)
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    dispose_keys(app, drop_keys);
+}
+
 /// The server evicted `directory` (`location.shutdown`): drop idle, off-screen attachments in
 /// that folder so their backoff timers do not immediately re-boot the evicted location. Returning
 /// to the tab or waking it in the background re-attaches via `reconcile_sessions`.
@@ -151,31 +254,9 @@ pub fn on_location_shutdown(app: &mut App, server_key: &ServerKey, directory: &s
                 && opencode_servers::home::same_directory_key(&att.location.directory) == dir_key
                 && routed != Some(sid.as_str())
                 && !(active_on_server && app.family_busy(sid))
-                && att.active_commands.is_empty()
+                && !has_active_work(att)
         })
         .map(|(k, _)| k.clone())
         .collect();
-    if drop_keys.is_empty() {
-        return;
-    }
-    let now = Instant::now();
-    let mut disposed = Vec::new();
-    {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-        for key in drop_keys {
-            st.routed_sessions.remove(&key);
-            if let Some(mut old) = st.sessions.remove(&key) {
-                let _ = old.attach.step(AttachEvent::Dispose, now);
-                disposed.push(old);
-            }
-        }
-    }
-    if disposed.is_empty() {
-        return;
-    }
-    for mut old in disposed {
-        old.dispose_cleanup(app);
-    }
-    super::suppression::sync_mcp_suppression(app);
-    super::tunnel::sync_remote_tunnels(app);
+    dispose_keys(app, drop_keys);
 }

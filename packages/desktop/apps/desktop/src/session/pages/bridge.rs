@@ -118,6 +118,7 @@ impl App {
                 if !cold && !stale && self.transcripts.get(&id).is_some_and(|t| apart(t, slice)) {
                     let messages = owned.unwrap_or_else(|| page.messages.clone());
                     let meta = Page {
+                        epoch: page.epoch,
                         explicit_open: page.explicit_open,
                         key: page.key.clone(),
                         messages: Vec::new(),

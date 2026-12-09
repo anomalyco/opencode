@@ -138,8 +138,11 @@ impl LocationFlags {
             Event::ConfigUpdated { server, raw_dir: Some(raw) } => {
                 self.entries.contains_key(&self.resolve_key(server, Some(raw))) || self.any(server, pending)
             }
-            Event::ConfigUpdated { server, raw_dir: None } | Event::ServerReconnected(server) | Event::ConnectionReplaced(server) => {
+            Event::ConfigUpdated { server, raw_dir: None } | Event::ConnectionReplaced(server) => {
                 self.any(server, active)
+            }
+            Event::ServerReconnected(server) => {
+                self.shown.contains_key(server) || self.any(server, active)
             }
             Event::LocationShutdown { server, raw_dir } => {
                 self.entries.contains_key(&self.resolve_key(server, Some(raw_dir))) || self.any(server, pending)
@@ -267,11 +270,32 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
             }
             keys.into_iter().map(|key| state.refresh(key)).collect()
         }
-        Event::ConfigUpdated { server, raw_dir: None } | Event::ServerReconnected(server) => {
+        Event::ConfigUpdated { server, raw_dir: None } => {
             // Refetch active entries, keeping their last values meanwhile; Dormant entries stay
             // untouched so an evicted location is not booted again (`solid-flag.test.ts:95-113`).
             let keys = state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_)));
             keys.into_iter().map(|key| state.refresh(key)).collect()
+        }
+        Event::ServerReconnected(server) => {
+            // After a server restart/reconnect, refresh the currently shown location (even if
+            // previously parked `Dormant`) and park off-screen locations into `Dormant` so
+            // background tab directories do not boot cold server Locations.
+            let shown = state.shown.get(&server).cloned();
+            let mut effects = Vec::new();
+            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_))) {
+                if shown.as_ref() != Some(&key)
+                    && let Some(entry) = state.entries.remove(&key)
+                {
+                    state.entries.insert(key, FlagEntry::Dormant(entry.take_previous()));
+                }
+            }
+            if let Some(key) = shown {
+                if let Some(FlagEntry::Pending { shut, .. }) = state.entries.get_mut(&key) {
+                    shut.clear();
+                }
+                effects.push(state.refresh(key));
+            }
+            effects
         }
         Event::LocationShutdown { server, raw_dir } => {
             let key = state.resolve_key(&server, Some(&raw_dir));

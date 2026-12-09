@@ -78,8 +78,8 @@ pub struct NewWorktree {
     /// The existing worktree a draft of each project last ran in, where Cycle session location
     /// goes after New worktree (`state.existing` in `workspace/controller.ts`).
     existing: HashMap<String, String>,
-    /// `(server, project)` keys for which `POST /api/worktree/refresh` has already been requested.
-    refreshed: HashSet<String>,
+    /// `(server, target)` pairs for which worktree refresh or draft location resolution ran.
+    refreshed: HashSet<(String, String)>,
     pub picker: BranchPicker,
 }
 
@@ -88,12 +88,17 @@ impl NewWorktree {
         self.listed.contains_key(project)
     }
 
-    pub fn mark_refreshed(&mut self, key: String) -> bool {
-        self.refreshed.insert(key)
+    pub fn has_refreshed(&self, server: &str, target: &str) -> bool {
+        self.refreshed.iter().any(|(s, t)| s == server && t == target)
     }
 
-    pub fn forget_refreshed(&mut self, server_prefix: &str) {
-        self.refreshed.retain(|k| !k.starts_with(server_prefix));
+    pub fn mark_refreshed(&mut self, server: &str, target: &str) -> bool {
+        !self.has_refreshed(server, target)
+            && self.refreshed.insert((server.to_owned(), target.to_owned()))
+    }
+
+    pub fn forget_refreshed(&mut self, server: &str) {
+        self.refreshed.retain(|(s, _)| s != server);
     }
 }
 
@@ -347,14 +352,6 @@ pub fn has_worktree_at(host: &dyn NewWorktreeHost, project: &Project, dir: &str)
 pub fn list_worktrees(host: &dyn NewWorktreeHost, project: &str) {
     let Some(root) = host.project(project).map(|p| p.directory.clone()) else { return };
     host.send_request(Request::Worktrees { project: project.to_owned(), root });
-}
-
-/// Asks for the worktrees of each Git project not listed yet, so a folder in one resolves
-/// to its project (`project_at`), as Desktop's location lookup does.
-pub fn list_unlisted_worktrees(host: &dyn NewWorktreeHost) {
-    for p in host.projects().iter().filter(|p| project_git(&p.id) && !host.new_worktree().listed.contains_key(&p.id)) {
-        list_worktrees(host, &p.id);
-    }
 }
 
 pub fn worktrees_listed(host: &mut dyn NewWorktreeHost, project: String, directories: Vec<String>, managed: Vec<String>) {

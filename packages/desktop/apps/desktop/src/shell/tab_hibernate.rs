@@ -256,6 +256,43 @@ fn update_recent_tabs(s: &mut App, recent: &mut Vec<SessionKey>) -> Option<Sessi
     Some(key)
 }
 
+/// Open non-draft session tab IDs on `server` ordered by reconnect priority:
+/// active routed tab, sessions visible in split / peer windows, recently visited (MRU), then the rest.
+pub(crate) fn ordered_tabs(s: &App, server: &ServerKey) -> Vec<String> {
+    let tabs = Tracked::untracked(&s.tabs);
+    let is_open = |id: &str| tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == id);
+    let mut out = Vec::with_capacity(tabs.len());
+    let active_srv = crate::servers::runtime::active(s);
+    let mut push = |id: &str| {
+        let root = if server == active_srv { s.root_of(id).to_owned() } else { id.to_owned() };
+        if is_open(&root) && !out.iter().any(|x| x == &root) {
+            out.push(root);
+        }
+    };
+    if let Route::Session { server: srv, id } = Tracked::untracked(&s.route) && srv == server {
+        push(id);
+    }
+    if let Some(o) = Tracked::untracked(&s.opening) {
+        push(&o.id);
+    }
+    for id in windows::other_windows_shown(&Tracked::untracked(&s.window).id, server) {
+        push(&id);
+    }
+    if let Some(h) = s.kernel.slots.try_untracked(&HIBERNATE) {
+        for (srv, id) in &h.recent_tabs {
+            if srv == server {
+                push(id);
+            }
+        }
+    }
+    for t in tabs.iter().filter(|t| !t.is_draft() && t.server == *server) {
+        if !out.iter().any(|x| x == &t.id) {
+            out.push(t.id.clone());
+        }
+    }
+    out
+}
+
 fn warm_mru_tabs(s: &App, active_tab: Option<&SessionKey>, recent: &[SessionKey]) -> HashSet<SessionKey> {
     let tabs = Tracked::untracked(&s.tabs);
     recent.iter()

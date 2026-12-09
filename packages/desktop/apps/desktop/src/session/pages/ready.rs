@@ -11,7 +11,7 @@ use opencode_kit::model::Message;
 use super::{Key, Page};
 
 /// Maximum metadata stubs (including `Loaded` + `Adopted`) retained so warm tab switches across
-/// many open tabs preserve `(key, explicit_open, cursor, stubs)` freshness without duplicating data.
+/// many open tabs preserve `(epoch, key, explicit_open, cursor, stubs)` freshness without duplicating data.
 pub(super) const META_ENTRIES: usize = 32;
 
 pub(super) enum ReadyEntry {
@@ -56,6 +56,7 @@ pub(super) fn meta_stub(page: &Page) -> Arc<Page> {
     read.prepared.clear();
     read.prepared.shrink_to_fit();
     Arc::new(Page {
+        epoch: page.epoch,
         explicit_open: page.explicit_open,
         key: page.key.clone(),
         messages: Vec::new(),
@@ -74,6 +75,7 @@ pub(super) fn should_store(ready: &VecDeque<ReadyEntry>, page: &Page) -> bool {
     ready.iter().all(|e| {
         let p = e.page();
         p.key.id != page.key.id
+            || p.epoch < page.epoch
             || (p.key.updated <= page.key.updated && (page.explicit_open || !p.explicit_open))
     })
 }
@@ -132,7 +134,7 @@ pub(super) fn adopt_arc(ready: &mut VecDeque<ReadyEntry>, page: &Arc<Page>) {
         return;
     }
     if let Some(existing) = ready.iter_mut().find(|e| e.page().key.id == page.key.id) {
-        let same_stub = matches!(existing, ReadyEntry::Adopted(s) if s.key == page.key && s.explicit_open == page.explicit_open && s.cursor == page.cursor);
+        let same_stub = matches!(existing, ReadyEntry::Adopted(s) if s.epoch == page.epoch && s.key == page.key && s.explicit_open == page.explicit_open && s.cursor == page.cursor);
         if !same_stub {
             *existing = ReadyEntry::Adopted(meta_stub(page));
         }
@@ -170,10 +172,10 @@ pub(super) fn peek(ready: &mut VecDeque<ReadyEntry>, id: &str) -> Option<Arc<Pag
     Some(page)
 }
 
-/// Only matches `Loaded` entries so after `tab_hibernate` clears a transcript, hover/WARM
-/// prefetch can re-warm it rather than skipping on a metadata-only `Adopted` stub.
-pub(super) fn has_key(ready: &VecDeque<ReadyEntry>, key: &Key) -> bool {
-    ready.iter().any(|e| matches!(e, ReadyEntry::Loaded(p) if p.key == *key))
+/// Only matches current-epoch `Loaded` entries so after `tab_hibernate` clears a transcript or a
+/// stream blip bumps `epoch`, hover/WARM prefetch can re-warm it.
+pub(super) fn has_key(ready: &VecDeque<ReadyEntry>, key: &Key, epoch: u64) -> bool {
+    ready.iter().any(|e| matches!(e, ReadyEntry::Loaded(p) if p.epoch == epoch && p.key == *key))
 }
 
 pub(super) fn user_message_ids(ready: &VecDeque<ReadyEntry>) -> Vec<String> {

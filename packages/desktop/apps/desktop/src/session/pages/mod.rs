@@ -122,6 +122,10 @@ impl State {
         self.pool.as_ref().is_some_and(|p| p.has_pending_or_ready(id))
     }
 
+    pub(crate) fn is_fetching_newest(&self, id: &str) -> bool {
+        self.pool.as_ref().is_some_and(|p| p.is_fetching_newest(id))
+    }
+
     pub(crate) fn set_active(&self, id: Option<&str>) {
         if let Some(pool) = &self.pool {
             pool.set_active(id);
@@ -182,6 +186,8 @@ impl State {
 
 #[derive(Clone)]
 pub struct Page {
+    /// Connection freshness epoch under which this page was read.
+    pub(crate) epoch: u64,
     /// Came from an explicit read, rather than a speculative prefetch.
     pub explicit_open: bool,
     pub key: Key,
@@ -257,9 +263,10 @@ struct Queue {
 }
 
 impl Queue {
-    fn reset_ready(&mut self) {
+    /// Marks warm ready pages stale-while-revalidate by advancing `epoch` instead of dropping
+    /// cached bodies, so tab switches across SSE blips stay instant while revalidating.
+    fn bump_epoch(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
-        self.ready.clear();
         self.active.clear();
         for j in &mut self.jobs { j.epoch = self.epoch; }
     }
@@ -380,13 +387,21 @@ impl Pages {
         }
     }
 
+    pub(crate) fn is_fetching_newest(&self, id: &str) -> bool {
+        let guard = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let QueueState::Running(q) = &*guard else { return false };
+        let epoch = q.epoch;
+        q.active.iter().any(|(e, k, c, exp)| *e == epoch && k.id == id && c.is_none() && *exp)
+            || q.jobs.iter().any(|j| j.key.id == id && j.cursor.is_none() && j.explicit_open())
+    }
+
     pub(crate) fn has_pending_or_ready(&self, id: &str) -> bool {
         let guard = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         let QueueState::Running(q) = &*guard else { return false };
         let epoch = q.epoch;
         q.active.iter().any(|(e, k, c, exp)| *e == epoch && k.id == id && c.is_none() && *exp)
             || q.jobs.iter().any(|j| j.key.id == id && j.cursor.is_none() && j.explicit_open())
-            || q.ready.iter().any(|e| matches!(e, ready::ReadyEntry::Loaded(p) if p.key.id == id && p.explicit_open))
+            || q.ready.iter().any(|e| matches!(e, ready::ReadyEntry::Loaded(p) if p.epoch == epoch && p.key.id == id && p.explicit_open))
     }
 
     /// How long the open lane has gone without an answer from the server, if it has.
@@ -401,12 +416,11 @@ impl Pages {
     pub fn forgive(&self) {
         let mut guard = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         guard.step(QueueEvent::Health(LaneHealthEvent::Forgiven));
-        // A gap in the stream invalidates freshness, including inactive tabs and in-flight reads.
-        if let QueueState::Running(q) = &mut *guard { q.reset_ready(); }
+        if let QueueState::Running(q) = &mut *guard { q.bump_epoch(); }
     }
 
     pub(crate) fn clear_ready(&self) {
-        if let QueueState::Running(q) = &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { q.reset_ready(); }
+        if let QueueState::Running(q) = &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { q.bump_epoch(); }
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -446,7 +460,7 @@ impl Pages {
         let speculative = !explicit;
         q.failed.retain(|_, until| *until > Instant::now());
         if speculative && q.failed.contains_key(&job.key) { return; }
-        if speculative && job.key.updated != 0 && ready::has_key(&q.ready, &job.key) { return; }
+        if speculative && job.key.updated != 0 && ready::has_key(&q.ready, &job.key, q.epoch) { return; }
         // A speculative in-flight read lacks explicit-open capabilities. It must not
         // swallow the foreground read when the reader selects its session.
         if q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), true))
@@ -531,7 +545,8 @@ impl crate::App {
     }
 
     pub(super) fn merge_joined(&mut self, page: &Page, owned: Option<Vec<Message>>, tx: &mut rune::Tx) {
-        if page.explicit_open && !page.history { self.pages.sync.server_read(&page.key.id); }
+        let cur_epoch = self.pages.pool.as_ref().map_or(0, Pages::epoch);
+        if page.explicit_open && !page.history && page.epoch == cur_epoch { self.pages.sync.server_read(&page.key.id); }
         // A page this window read goes into the server's copy, for its other windows too.
         crate::windows::peer::touch(self);
         if let Some(o) = &mut *self.opening && o.id == page.key.id && !page.history { o.step(OpenEvent::Received); }
@@ -694,7 +709,7 @@ impl crate::App {
                     }
                     changed = true;
                 }
-                Err((key, bridge::ReadOf::Newest, _, error)) if self.route == crate::Route::here(key.id.clone()) && error.status() == Some(404) => {
+                Err((key, bridge::ReadOf::Newest, _, error)) if error.status() == Some(404) && (self.route == crate::Route::here(key.id.clone()) || self.services.session_states.get(crate::servers::runtime::active(self).as_str(), &key.id).is_some()) => {
                     if !self.queue.starts.has(&key.id) { changed |= crate::session_state::missing(self, &key.id, tx); }
                 }
                 Err((key, bridge::ReadOf::Newest, _, error)) if self.route == crate::Route::here(key.id.clone()) => {

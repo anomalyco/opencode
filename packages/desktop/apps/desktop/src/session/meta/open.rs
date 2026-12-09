@@ -184,57 +184,39 @@ impl App {
     pub(crate) fn resync_shared(&mut self) {
         self.refresh_recent();
         crate::inbox_model::reset_archived(self);
-        self.forget_refreshed_worktrees();
         crate::reconnect::request_active(self, true);
-        let Source::Live { requests: Some(r), .. } = &*self.source else { return };
-        r.send(Request::Sessions).ok();
-        r.send(Request::Projects).ok();
-        r.send(Request::DefaultDirectory).ok();
-        // Requests asked while the stream was down never arrive as events: read again what shows
-        // them, as Desktop's store invalidates its syncs on a disconnect.
-        self.forget_request_reads();
-        let mut asked: Vec<(String, Option<String>)> = self
-            .pending
-            .iter()
-            .map(|p| {
-                let dir = (p.session() == "global").then(|| p.directory().map(str::to_owned)).flatten();
-                (p.session().to_owned(), dir)
-            })
-            .chain(self.requests.iter().filter(|(s, _)| s != "global").map(|(s, _)| (s.clone(), None)))
-            .collect();
-        asked.sort();
-        asked.dedup();
-        for (id, dir) in asked {
-            if id == "global" {
-                self.read_global_forms(dir.as_deref());
-            } else {
-                self.read_requests(&id);
-            }
+        crate::reconnect::request_shared(self);
+        let need_default_dir = crate::start_location::server_directory(self).is_none()
+            || !matches!(*self.route, Route::Session { .. });
+        if need_default_dir && let Source::Live { requests: Some(r), .. } = &*self.source {
+            r.send(Request::DefaultDirectory).ok();
         }
     }
 
-    /// The event stream came back, in each window: the open session's inbox, requests, shells
-    /// and latest page, and its subagents' pages.
+    /// The event stream came back, in each window: reset per-window request and worktree marks,
+    /// then re-read the open session's inbox, requests, shells, worktrees, latest page, and subagents' pages.
     pub(crate) fn resync_view(&mut self) {
+        self.forget_request_reads();
+        self.forget_refreshed_worktrees();
         crate::subagents::shells::forget_lists(self);
         crate::subagents::jobs::reset(self);
-        let dir = match &*self.route { Route::Session { id, .. } => self.session(id).map(|i| i.directory.clone()), _ => None };
-        if let Some(dir) = dir {
+        let active_srv = crate::servers::runtime::active(self).clone();
+        let open_id = match &*self.route {
+            Route::Session { id, server } if *server == active_srv && !self.queue.starts.has(id) => Some(id.clone()),
+            _ => None,
+        };
+        if let Some(dir) = open_id.as_deref().and_then(|id| self.session(id)).map(|i| i.directory.clone()) {
             crate::subagents::shells::list(self, &dir);
         }
-        if let Route::Session { id, .. } = (*self.route).clone()
-            && !self.queue.starts.has(&id)
-        {
-            crate::subagents::jobs::list(self, &id);
-        }
-        let Source::Live { requests: Some(r), .. } = &*self.source else { return };
-        if let Route::Session { id, .. } = (*self.route).clone()
-            && !self.queue.starts.has(&id)
-        {
-            r.send(Request::Inbox(id.clone())).ok();
-            self.list_children(&id);
-            self.read_open_requests(&id);
-            self.reload_session(&id);
+        if let Some(id) = &open_id {
+            crate::subagents::jobs::list(self, id);
+            if let Source::Live { requests: Some(r), .. } = &*self.source {
+                r.send(Request::Inbox(id.clone())).ok();
+            }
+            self.list_children(id);
+            self.read_open_requests(id);
+            self.ensure_session_worktrees(id, false);
+            self.reload_session(id);
         }
         crate::reconnect::catch_up(self);
     }

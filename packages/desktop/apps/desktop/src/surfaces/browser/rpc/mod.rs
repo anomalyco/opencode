@@ -214,6 +214,7 @@ pub fn on_sse_disconnected(app: &mut App, server_key: &ServerKey) {
         .get_mut(&BROWSER_RPC)
         .sse_connected
         .insert(server_key.clone(), false);
+    comes_back::prune_offscreen(app, server_key);
     tunnel::suspend_server_tunnels(app, server_key);
     drain_start_waiters(app);
 }
@@ -223,6 +224,9 @@ pub fn on_sse_connected(app: &mut App, server_key: &ServerKey) {
     let srv = resolve_server(app, server_key);
     if let Some(s) = &srv {
         mark_base_connected(&s.base);
+    }
+    if app.kernel.slots.untracked(&BROWSER_RPC).sse_connected.contains_key(server_key) {
+        comes_back::prune_offscreen(app, server_key);
     }
     let now = Instant::now();
     let mut pending_effects = Vec::new();

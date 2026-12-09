@@ -604,8 +604,8 @@ pub fn leave_server(s: &mut App) {
     if vault.at == (At::Out { token }) {
         vault.data.swap(s);
         vault.at = At::Home;
-        // Its writes still out answer no window now: a receipt check settles them.
-        if vault.data.unsent.release(token) {
+        // Its writes and shared reconnect reads still out answer no window now.
+        if vault.data.unsent.release(token) | vault.data.stops.active_sync.release_owner(token) {
             s.store.edit = Edit::Dirty;
         }
     }

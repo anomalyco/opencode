@@ -97,7 +97,8 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp
     let flags = u8::from(host.engine_caps_known())
         | (u8::from(host.engine_remote_proxy()) << 1)
         | (u8::from(host.message_waker().is_some()) << 2)
-        | (u8::from(app.persists()) << 3);
+        | (u8::from(app.persists()) << 3)
+        | (u8::from(Tracked::untracked(&app.stops).active_sync.synced()) << 4);
     ReconcileStamp {
         rpc_ver: app.kernel.slots.version(&BROWSER_RPC),
         source: cell(&app.source),

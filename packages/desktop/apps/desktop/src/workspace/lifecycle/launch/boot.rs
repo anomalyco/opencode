@@ -297,23 +297,28 @@ impl First {
         #[cfg(target_arch = "wasm32")]
         server.start_gets(&FIRST_READS);
         let [projects, paths @ ..] = FIRST_READS;
-        // A page has no threads: its fiber takes up the answers one after another, but the
-        // browser asked for them all at once.
+        let index = |r: Result<Value, opencode_kit::wire_error::WireError>| match r {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.transient() => Err(e.to_string()),
+            Err(_) => Ok(None),
+        };
         #[cfg(target_arch = "wasm32")]
         let (projects, [sessions, models, agents, providers, active, config]) = {
-            let projects = get(projects).inspect_err(|_| server.forget_gets())?;
-            (projects, paths.map(|path| get(path).ok()))
+            let projects = get(projects).map_err(|e| { server.forget_gets(); e.to_string() })?;
+            let [s, m, ag, pr, ac, cf] = paths.map(get);
+            let sessions = index(s).inspect_err(|_| server.forget_gets())?;
+            let active = index(ac).inspect_err(|_| server.forget_gets())?;
+            (projects, [sessions, m.ok(), ag.ok(), pr.ok(), active, cf.ok()])
         };
-        // All seven at once: each is its own round trip, and one after another they add up. The
-        // projects' read was asked alone first and the other six after its answer: against a
-        // server 300 ms away that was a round trip (300 ms) before the others started.
+        // All seven at once; transient 503/transport failures on `sessions` or `active` fail the
+        // probe so a mid-restart drain retries cleanly instead of committing an empty session list.
         #[cfg(not(target_arch = "wasm32"))]
         let (projects, [sessions, models, agents, providers, active, config]) = std::thread::scope(|scope| {
-            let rest = paths.map(|path| scope.spawn(move || get(path).ok()));
-            (get(projects), rest.map(|task| task.join().ok().flatten()))
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        let projects = projects?;
+            let [s, m, ag, pr, ac, cf] = paths.map(|path| scope.spawn(move || get(path)));
+            let join = |t: std::thread::ScopedJoinHandle<'_, _>| t.join().map_err(|_| "first read panicked".to_owned());
+            let projects = get(projects).map_err(|e| e.to_string())?;
+            Ok::<_, String>((projects, [index(join(s)?)?, join(m)?.ok(), join(ag)?.ok(), join(pr)?.ok(), index(join(ac)?)?, join(cf)?.ok()]))
+        })?;
         Ok(First { projects, sessions, models, agents, providers, active, config })
     }
 }
@@ -682,21 +687,19 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         }
         _ => None,
     };
+    let active_srv = crate::servers::runtime::active(s).clone();
+    let missing_tabs: Vec<String> = crate::shell::tab_hibernate::ordered_tabs(s, &active_srv)
+        .into_iter()
+        .filter(|id| !s.sessions.iter().any(|x| x.id == *id))
+        .collect();
     s.set_media_fetch();
     if let (Source::Live { server, requests, writes, .. }, Some(waker)) = (&mut *s.source, (*s.waker).clone()) {
         s.pages.set(session_pages::Pages::live(server.clone(), waker.clone(), s.launch.early_page.take(), s.composer_ext.attach.store.image_cache()));
         let inbox_wake = s.launch.inbox_wake.clone().unwrap_or(waker);
         let (r, w, inbox) = crate::windows::connect(server, inbox_wake.clone());
         *writes = Some(w);
-        // Tabs for sessions past the listed page: their info, so marks and avatars resolve.
-        for t in s.tabs.iter().filter(|t| !t.is_draft() && !s.sessions.iter().any(|x| x.id == t.id)) {
-            r.send(Request::Info(t.id.clone())).ok();
-        }
         if let Some(id) = routed_lookup {
             r.send(Request::Lookup(id)).ok();
-        }
-        for id in missing {
-            r.send(Request::Info(id)).ok();
         }
         *requests = Some(r);
         *s.inbox = Some(inbox);
@@ -711,15 +714,22 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         super::onboarding::first_launch(s, tx);
         #[cfg(not(target_arch = "wasm32"))]
         super::drive::connected(s, tx);
-        // The session open at last quit (see `restore`) subscribes like a click on its tab.
+        // The session open at last quit (see `restore`) subscribes first so its inbox, children,
+        // pending requests, and worktree land ahead of background tab metadata lookups.
         if let Route::Session { id, server } = (*s.route).clone()
-            && server == *crate::servers::runtime::active(s)
+            && server == active_srv
         {
-            // The open session's own server has answered: with tabs on several servers it can be
-            // later than `server.answered`, which is the first of them.
             rune::marks::mark("session.server.answered");
             crate::telemetry::open_restored(&id, s.transcripts.get(&id).map_or(0, |t| t.messages.len()));
             s.open(&id, tx);
+        }
+        if let Source::Live { requests: Some(r), .. } = &*s.source {
+            for id in missing_tabs {
+                r.send(Request::Info(id)).ok();
+            }
+            for id in missing {
+                r.send(Request::Info(id)).ok();
+            }
         }
     }
 
@@ -741,15 +751,6 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
             }
             s.open(&id, tx);
         }
-    }
-    // Every Git project's worktrees, one read each on the connection's one fetch thread, which
-    // answers in the order asked: after the open session's own reads (its inbox, its subagents,
-    // the permission or question it waits on), not before them. Asked first, 40 projects held
-    // those back from 111 to 214 ms after the process started (a real server, each read 1-2 ms),
-    // so a session waiting on a permission showed its dock that late.
-    s.list_unlisted_worktrees();
-    if let Route::Session { id, server } = (*s.route).clone() && server == *crate::servers::runtime::active(s) {
-        s.ensure_session_worktrees(&id, false);
     }
     // What the server lists now is kept for the next launch's first frame, after this frame
     // and the next ones have drawn it (`launch::saved_write`).

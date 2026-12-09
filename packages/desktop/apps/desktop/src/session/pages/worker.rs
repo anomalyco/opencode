@@ -94,6 +94,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
             read.thread = std::thread::current().name().unwrap_or("").to_owned();
             let wire = if read.bytes > 0 { read.bytes } else { read.inline_image_bytes + messages.len() * 1024 };
             let page = Arc::new(Page {
+                epoch: job.epoch,
                 explicit_open,
                 key: job.key.clone(), messages, stubs, asked,
                 cursor, history: job.cursor.is_some(), read_of: bridge::ReadOf::of(job.cursor.as_deref(), job.one),
@@ -219,10 +220,9 @@ fn shrink_limit(current: usize, cap: u64, length: Option<u64>) -> usize {
     }
 }
 
-/// 2 s, 4 s, then 8 s between reads.
+/// 250 ms, 500 ms, 1 s, 2 s, then 4 s between transient foreground read retries.
 fn backoff(attempt: u32) -> Duration {
-    let unit = Duration::from_secs(1);
-    unit * (2u32 << attempt.min(2))
+    Duration::from_millis(250u64 << attempt.min(4))
 }
 
 enum Pause { Waited, Obsolete, Stopped }

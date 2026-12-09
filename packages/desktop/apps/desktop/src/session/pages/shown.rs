@@ -74,9 +74,10 @@ impl crate::App {
         let has_t = self.transcripts.contains_key(id);
         let synced = has_t && self.pages.sync.live(id) && !self.launch.cold_transcripts.contains_key(id);
         let key = self.page_key(id);
+        let cur_epoch = pages.epoch();
         let cached = if synced { pages.peek(id).map_or(ready::OpenCache::Miss, ready::OpenCache::Adopted) } else { pages.take_for_open(id) };
-        let fresh = matches!(&cached, ready::OpenCache::Loaded(p) if p.key == key && p.explicit_open)
-            || (has_t && matches!(&cached, ready::OpenCache::Adopted(p) if p.key == key && p.explicit_open));
+        let fresh = matches!(&cached, ready::OpenCache::Loaded(p) if p.epoch == cur_epoch && p.key == key && p.explicit_open)
+            || (has_t && matches!(&cached, ready::OpenCache::Adopted(p) if p.epoch == cur_epoch && p.key == key && p.explicit_open));
         if !synced || key.updated == 0 || crate::reconnect::down(self) || !fresh { pages.request(key, true); }
         match cached {
             ready::OpenCache::Loaded(page) => self.show_page_arc(page, tx),
@@ -218,15 +219,12 @@ impl crate::App {
             super::bridge::ReadOf::Newest => {
                 let awaiting_open = self.opening.as_ref().is_some_and(|o| o.id == id && !o.received() && o.error().is_none());
                 let is_active = self.route == crate::Route::here(id.clone()) || awaiting_open;
-                let wanted_live = explicit_open && !crate::reconnect::down(self) && (is_active || self.transcripts.contains_key(&id));
-                if (awaiting_open || wanted_live) && !self.queue.starts.has(&id)
+                if is_active
+                    && (awaiting_open || (explicit_open && !crate::reconnect::down(self)))
+                    && !self.queue.starts.has(&id)
                     && let Some(pages) = &self.pages.pool
                 {
-                    if is_active {
-                        pages.request(self.page_key(&id), true);
-                    } else {
-                        pages.request_resident(self.page_key(&id));
-                    }
+                    pages.request(self.page_key(&id), true);
                 }
                 false
             }
@@ -234,13 +232,10 @@ impl crate::App {
                 if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(&cursor)) {
                     self.pages.remove_bridge(&id);
                     let is_active = self.route == crate::Route::here(id.clone());
-                    let wanted_live = !crate::reconnect::down(self) && (is_active || self.transcripts.contains_key(&id));
-                    if wanted_live && !self.queue.starts.has(&id) && let Some(pages) = &self.pages.pool {
-                        if is_active {
-                            pages.request(self.page_key(&id), true);
-                        } else {
-                            pages.request_resident(self.page_key(&id));
-                        }
+                    if is_active && !crate::reconnect::down(self) && !self.queue.starts.has(&id)
+                        && let Some(pages) = &self.pages.pool
+                    {
+                        pages.request(self.page_key(&id), true);
                     }
                 }
                 self.step_history(&id, super::machines::HistoryEvent::Discarded { sent: &cursor, now: rune::time::Instant::now() }, tx)

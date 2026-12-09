@@ -388,7 +388,8 @@ pub(super) fn read_events(server: &Server, idle: Duration, inbox_tx: &Sender<Inc
             match events(&server, idle, &inbox_tx, &wake, &mut state, &control).await {
                 Ok(()) => return,
                 Err(e) => {
-                    for effect in stream_step(&mut state, StreamEvent::Failed { error: e, now: Instant::now() }) {
+                    let loopback = super::http::loopback(&server.base);
+                    for effect in stream_step(&mut state, StreamEvent::Failed { error: e, loopback, now: Instant::now() }) {
                         match effect {
                             StreamEffect::ReportDown { error, wake: news } => {
                                 if inbox_tx.send(Incoming::StreamDown(error)).is_err() {
@@ -403,15 +404,16 @@ pub(super) fn read_events(server: &Server, idle: Duration, inbox_tx: &Sender<Inc
                                 if is_suspended(&control) {
                                     wait_until_resumed(&control).await;
                                 } else {
-                                    // Official `reconnectDelay = 1_000`, interruptible by
-                                    // `wake_reconnects` or page lifecycle resync.
+                                    // Official `reconnectDelay = 1_000` (150..1000 ms on loopback),
+                                    // interruptible by `wake_reconnects` or page lifecycle resync.
                                     let until = Instant::now() + Duration::from_millis(delay_ms);
                                     while Instant::now() < until
                                         && RETRY.load(Ordering::Relaxed) == generation
                                         && page_revision(&control) == revision
                                         && !is_suspended(&control)
                                     {
-                                        sleep(Duration::from_millis(100)).await;
+                                        let rem = until.saturating_duration_since(Instant::now());
+                                        sleep(rem.min(Duration::from_millis(100))).await;
                                     }
                                     if is_suspended(&control) {
                                         wait_until_resumed(&control).await;

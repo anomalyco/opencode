@@ -35,6 +35,7 @@ struct SyncInputs {
     inboxes: (u32, u64),
     pending: (u32, u64),
     launch: (u32, u64),
+    busy_live: bool,
     force_enabled: bool,
     stage: bool,
 }
@@ -43,6 +44,10 @@ struct SyncInputs {
 pub(crate) struct PollStamp(std::cell::Cell<Option<SyncInputs>>);
 
 pub(crate) static RUNE_MCP_STAMP: opencode_kernel::Slot<PollStamp> = opencode_kernel::Slot::new();
+
+fn background_busy_ready(s: &App) -> bool {
+    !crate::reconnect::down(s) && rune::Tracked::untracked(&s.stops).active_sync.synced()
+}
 
 fn sync_inputs(s: &App) -> SyncInputs {
     use rune::Tracked;
@@ -60,6 +65,7 @@ fn sync_inputs(s: &App) -> SyncInputs {
         inboxes: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
         pending: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
         launch: (Tracked::id(&s.launch), Tracked::version(&s.launch)),
+        busy_live: background_busy_ready(s),
         force_enabled: slots.untracked(&RUNE_MCP).force_enabled(),
         stage: s.fixture_run.stage.is_some(),
     }
@@ -111,11 +117,12 @@ impl RuneMcpHost for App {
 
     fn tab_at(&self, index: usize) -> Option<McpTab<'_>> {
         let active = crate::servers::runtime::active(self);
+        let busy_live = background_busy_ready(self);
         self.tabs.get(index).map(|t| McpTab {
             id: t.id.as_str(),
             directory: t.directory.as_str(),
             server: &t.server,
-            busy: !t.is_draft() && t.server == *active && self.family_busy(&t.id),
+            busy: busy_live && !t.is_draft() && t.server == *active && self.family_busy(&t.id),
         })
     }
 

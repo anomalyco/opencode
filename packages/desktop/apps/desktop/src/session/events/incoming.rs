@@ -113,7 +113,6 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             tx.animated();
             crate::connect::picker_reads::refresh(s);
             s.windows_forgotten();
-            crate::session_state::reconnected(s, tx);
             crate::location_missing::reconnected(s, tx);
             let active_server = crate::servers::runtime::active(s).clone();
             s.sidebar_inbox.branches.reconnected(&active_server);
@@ -130,6 +129,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.check_sends();
             s.reconnected_starts(tx);
             s.resync_view();
+            crate::session_state::reconnected(s, tx);
             crate::settings::pages::extensions::on_server_reconnected(s, &active_server);
             crate::session::meta::flags::reset_server(s);
             #[cfg(not(target_arch = "wasm32"))]
@@ -175,7 +175,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
 /// is the toast for a failed write (a read stays in the debug bar: the app retries those).
 fn failed(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
     reconnect::call_failed(s, &e, tx);
-    if permission::failed(s, &e) {
+    if reconnect::shared_failed(s, &e, tx) || permission::failed(s, &e) {
         return;
     }
     status_toast::from_wire(s, e);
@@ -204,6 +204,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         && reconnect::heard(s);
     match m {
         Incoming::Sessions(list) => {
+            s.stops.active_sync.sessions_landed();
             let promoted: Vec<SessionInfo> = if s.queue.starts.is_empty() {
                 Vec::new()
             } else {
@@ -218,7 +219,8 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
         }
         Incoming::Info(mut info) => {
-            let promoted = s.queue.starts.has(&info.id) && s.promote_start(&info.id, Some(info.clone()), tx);
+            let sid = info.id.clone();
+            let promoted = s.queue.starts.has(&sid) && s.promote_start(&sid, Some(info.clone()), tx);
             if rune::Tracked::untracked(&s.recent_page).would_record_info(&info) {
                 s.recent_page.record_info(&info);
             }
@@ -262,6 +264,12 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             if let Some(missing) = parent.and_then(|p| s.missing_ancestor(&p)) {
                 s.fetch_info(&missing);
+            }
+            if let crate::Route::Session { id, server } = (*s.route).clone()
+                && server == *crate::servers::runtime::active(s)
+                && (id == sid || s.root_of(&id) == root)
+            {
+                s.ensure_session_worktrees(&id, false);
             }
             crate::rewind::read_sessions(s);
             if visible_meta {
@@ -314,12 +322,16 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             // A restored or `--session` route verified via `Request::Lookup` returned 404: fall back to Home.
             let here = crate::servers::runtime::active(s);
-            if s.route == Route::here(id.clone()) && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *here && t.id == id) {
+            let has_tab = s.tabs.iter().any(|t| !t.is_draft() && t.server == *here && t.id == id);
+            if s.route == Route::here(id.clone()) && !has_tab {
                 if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&id) {
                     s.launch.cold_transcripts.remove(&id);
                 }
                 *s.route = Route::Home;
                 return true;
+            }
+            if has_tab || s.services.session_states.get(here.as_str(), &id).is_some() {
+                return crate::session_state::missing(s, &id, tx);
             }
             return false;
         }
@@ -432,17 +444,22 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             *s.running = merged.into_iter().filter(|id| !s.stops.pending(id)).collect();
         }
         Incoming::Projects(projects) => {
+            s.stops.active_sync.projects_landed();
             s.session_search.invalidate();
             tx.animated();
             *s.projects = projects;
             s.sort_projects();
-            s.list_unlisted_worktrees();
         }
         Incoming::DefaultDirectory(directory) => crate::start_location::answered(s, directory),
         Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),
         Incoming::ProjectOpened { location, projects, session } => {
+            let pid = location.project_id.clone();
             s.apply_project_opened(location, projects, session, tx);
-            s.list_unlisted_worktrees();
+            if opencode_kit::model::project_git(&pid)
+                && !s.kernel.slots.untracked(&crate::new_worktree::NEW_WORKTREE).is_listed(&pid)
+            {
+                s.list_worktrees(&pid);
+            }
         }
         Incoming::Settled { ticket, result } => settled(s, ticket, result, tx),
         #[cfg(not(target_arch = "wasm32"))]

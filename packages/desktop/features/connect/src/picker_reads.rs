@@ -315,13 +315,10 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
             }
         }
         CatalogEvent::Refresh { active_dir } => {
-            let active = active_dir.filter(|d| !d.is_empty());
-            state.retain_slots(|k| k.is_empty() || active.is_some_and(|a| k == a));
-            state.last_sent.retain(|k, _| k.is_empty() || active.is_some_and(|a| k == a));
-            effects.push(state.start_fetch("", PickerRead::Fresh));
-            if let Some(dir) = active {
-                effects.push(state.start_fetch(dir, PickerRead::Fresh));
-            }
+            let target = active_dir.filter(|d| !d.is_empty()).unwrap_or("");
+            state.retain_slots(|k| k == target);
+            state.last_sent.retain(|k, _| k == target);
+            effects.push(state.start_fetch(target, PickerRead::Fresh));
         }
         CatalogEvent::Updated { loc, active_dir, server_dir, now } => {
             let active = active_dir.filter(|d| !d.is_empty());

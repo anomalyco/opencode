@@ -74,7 +74,7 @@ pub(super) enum StreamEvent {
     Frame { connected: bool, now: rune::time::Instant },
     /// The connection attempt failed, timed out, returned an unexpected response, rejected
     /// handshake, or ended (EOF).
-    Failed { error: WireError, now: rune::time::Instant },
+    Failed { error: WireError, loopback: bool, now: rune::time::Instant },
     /// The retry sleep elapsed or was interrupted early by `wake_reconnects()`.
     WaitElapsed,
     /// The inbox closed or a newer `streams::verify` epoch took over.
@@ -124,23 +124,26 @@ pub(super) fn stream_step(state: &mut StreamState, event: StreamEvent) -> Effect
             *state = StreamState::Open { connected_at, attempt };
             Effects::one(StreamEffect::DeliverFrame)
         }
-        (StreamState::Open { connected_at, attempt }, StreamEvent::Failed { error, now }) => {
+        (StreamState::Open { connected_at, attempt }, StreamEvent::Failed { error, loopback, now }) => {
             // Reset attempt counter only when the stream stayed connected >= reconnectDelay
             // (`packages/client/src/solid/connection.ts:158-159`).
             let base = if now.duration_since(connected_at) >= Duration::from_millis(RECONNECT_DELAY_MS) { 0 } else { attempt };
             let next_attempt = base.saturating_add(1);
+            let delay_ms = reconnect_delay_ms(loopback, next_attempt, &error);
             *state = StreamState::Waiting { attempt: next_attempt, last_error: error.clone() };
-            Effects::two(StreamEffect::ReportDown { error, wake: true }, StreamEffect::Wait { delay_ms: RECONNECT_DELAY_MS })
+            Effects::two(StreamEffect::ReportDown { error, wake: true }, StreamEffect::Wait { delay_ms })
         }
-        (StreamState::Initial, StreamEvent::Failed { error, .. }) => {
+        (StreamState::Initial, StreamEvent::Failed { error, loopback, .. }) => {
+            let delay_ms = reconnect_delay_ms(loopback, 1, &error);
             *state = StreamState::Waiting { attempt: 1, last_error: error.clone() };
-            Effects::two(StreamEffect::ReportDown { error, wake: true }, StreamEffect::Wait { delay_ms: RECONNECT_DELAY_MS })
+            Effects::two(StreamEffect::ReportDown { error, wake: true }, StreamEffect::Wait { delay_ms })
         }
-        (StreamState::Reconnecting { attempt, last_error }, StreamEvent::Failed { error, .. }) => {
+        (StreamState::Reconnecting { attempt, last_error }, StreamEvent::Failed { error, loopback, .. }) => {
             let wake = last_error.as_ref() != Some(&error);
             let next_attempt = attempt.saturating_add(1);
+            let delay_ms = reconnect_delay_ms(loopback, next_attempt, &error);
             *state = StreamState::Waiting { attempt: next_attempt, last_error: error.clone() };
-            Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms: RECONNECT_DELAY_MS })
+            Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms })
         }
         (StreamState::Waiting { attempt, last_error }, StreamEvent::WaitElapsed) => {
             *state = StreamState::Reconnecting { attempt, last_error: Some(last_error) };
@@ -150,6 +153,26 @@ pub(super) fn stream_step(state: &mut StreamState, event: StreamEvent) -> Effect
             *state = prev;
             Effects::none()
         }
+    }
+}
+
+/// Loopback reconnects pick up a restarted local server within 150 ms once the socket starts
+/// listening, while backing off cleanly (250 -> 500 -> 1,000 ms) during a 503 shutdown drain.
+/// Remote servers keep official flat `RECONNECT_DELAY_MS` (`connection.ts:33`).
+fn reconnect_delay_ms(loopback: bool, attempt: u32, error: &WireError) -> u64 {
+    if !loopback {
+        return RECONNECT_DELAY_MS;
+    }
+    if error.status() == Some(503) {
+        return (250u64 << attempt.saturating_sub(1).min(2)).min(RECONNECT_DELAY_MS);
+    }
+    if matches!(error.kind, WireKind::Unreachable(_)) {
+        return 150;
+    }
+    match attempt {
+        0 | 1 => 150,
+        2 => 300,
+        _ => RECONNECT_DELAY_MS,
     }
 }
 
@@ -236,7 +259,8 @@ pub(super) fn run_stream(stream: &super::streams::Stream, epoch: u64, resumed: b
             stream_step(&mut state, StreamEvent::Closed);
             return;
         };
-        for effect in stream_step(&mut state, StreamEvent::Failed { error: e, now: rune::time::Instant::now() }) {
+        let loopback = super::http::loopback(&server.base);
+        for effect in stream_step(&mut state, StreamEvent::Failed { error: e, loopback, now: rune::time::Instant::now() }) {
             match effect {
                 StreamEffect::ReportDown { error, wake: _ } => {
                     // Sent and woken on every retry: `EventHub` drains `inbox` inside `wake`, so
