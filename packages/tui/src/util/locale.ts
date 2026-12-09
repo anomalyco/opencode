@@ -9,11 +9,18 @@ export function time(input: number): string {
   return date.toLocaleTimeString(undefined, { timeStyle: "short" })
 }
 
-export function clock(input: number): string {
+export function clock(input: number, now = Date.now()): string {
   const date = new Date(input)
-  return [date.getHours(), date.getMinutes(), date.getSeconds()]
+  const current = new Date(now)
+  const time = [date.getHours(), date.getMinutes(), date.getSeconds()]
     .map((value) => String(value).padStart(2, "0"))
     .join(":")
+  const month = String(date.getMonth() + 1).padStart(2, "0")
+  const day = String(date.getDate()).padStart(2, "0")
+  if (date.getFullYear() !== current.getFullYear())
+    return `${String(date.getFullYear()).padStart(4, "0")}-${month}-${day} ${time}`
+  if (date.getMonth() !== current.getMonth() || date.getDate() !== current.getDate()) return `${month}-${day} ${time}`
+  return time
 }
 
 export function datetime(input: number): string {
