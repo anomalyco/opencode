@@ -682,7 +682,7 @@ function SectionHeader(props: {
             }
           >
             <Show when={props.trayLabel}>
-              <ActivityRing class="ms-0.5 shrink-0 text-v2-icon-icon-muted" />
+              <ActivityRing class="ms-1 shrink-0 text-v2-icon-icon-muted" />
             </Show>
             <span class="min-w-0 flex-1" />
             <Icon
