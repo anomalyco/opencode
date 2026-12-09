@@ -193,6 +193,7 @@ pub fn index(s: &dyn SettingsHost) -> Vec<Entry> {
             Page::Providers => "connect api key credentials",
             Page::Models => "model picker visibility",
             Page::Roles => "subagents agents general explore title model",
+            Page::Secrets => "env environment api key secret token",
             _ => "",
         };
         out.push(entry(&page, &label, &label, None, keywords, "", true));

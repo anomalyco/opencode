@@ -389,6 +389,12 @@ impl ComposerHost for App {
     fn composer_quote_chips(&self, p: &Pal) -> Vec<El> {
         crate::quote_cards::chips(self, p).into_iter().chain(crate::add_selection::chips(self, p)).collect()
     }
+    fn composer_secret_chips(&self, p: &Pal) -> Vec<El> {
+        crate::session::composer::secrets::chips(self, p)
+    }
+    fn composer_secret_editor(&self, p: &Pal) -> Option<El> {
+        crate::session::composer::secrets::bar_view(self, p)
+    }
     fn composer_has_extra_payload(&self) -> bool {
         self.kernel.slots.get(&crate::quote::QUOTE).any()
     }

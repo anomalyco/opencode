@@ -28,6 +28,9 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
     if s.settings().model_roles() {
         server.push(Page::Roles);
     }
+    if s.env_secrets_flag(&s.settings_pages().server.key) == Some(true) {
+        server.push(Page::Secrets);
+    }
     server.extend([Page::Extensions, Page::Projects, Page::Worktrees, Page::Servers]);
     let mut plugins = Vec::new();
     let mut last = Vec::new();

@@ -1,10 +1,15 @@
 //! Experimental write-only environment secret metadata and name helpers
 //! (`packages/schema/src/env-secret.ts`, `packages/app/src/secrets/name.ts`, `opencode#68325`).
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Storage scope of an environment secret (`EnvSecret.Scope`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum EnvSecretScope {
     #[default]
     Global,
@@ -38,6 +43,16 @@ pub struct EnvSecretSummary {
     pub project_id: Option<String>,
     pub time_created: u64,
     pub time_updated: u64,
+}
+
+/// Write-only reference to a secret attached to a composer draft or sent user message
+/// (`AttachedSecret`, `metadata.secrets`). Never includes the secret value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedSecret {
+    pub name: String,
+    pub scope: EnvSecretScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 /// Metadata carried by a `request_secret` form (`metadata.kind == "env-secret"`).
@@ -107,3 +122,57 @@ pub fn parse_secret_summaries(v: &Value) -> Vec<EnvSecretSummary> {
     list.into_iter().flatten().filter_map(parse_secret_summary).collect()
 }
 
+/// Parses `metadata.secrets` (`[{ name, scope }]`) from a user message or inbox payload.
+pub fn parse_attached_secrets(metadata: &Value) -> Vec<AttachedSecret> {
+    metadata
+        .get("secrets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let name = item.get("name").and_then(Value::as_str)?.trim();
+            let scope = item.get("scope").and_then(Value::as_str).and_then(EnvSecretScope::parse)?;
+            if name.is_empty() {
+                return None;
+            }
+            Some(AttachedSecret {
+                name: name.to_owned(),
+                scope,
+                project_id: None,
+            })
+        })
+        .collect()
+}
+
+fn user_secrets_store() -> &'static Mutex<HashMap<String, Arc<[AttachedSecret]>>> {
+    static STORE: OnceLock<Mutex<HashMap<String, Arc<[AttachedSecret]>>>> = OnceLock::new();
+    STORE.get_or_init(Default::default)
+}
+
+/// Attached secrets recorded in `metadata.secrets` for user message `id`.
+pub fn user_secrets(id: &str) -> Arc<[AttachedSecret]> {
+    user_secrets_store()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(id)
+        .cloned()
+        .unwrap_or_else(|| Arc::from([]))
+}
+
+/// Records attached secrets for user message `id` (removing any entry when empty).
+pub fn set_user_secrets(id: &str, secrets: Vec<AttachedSecret>) {
+    let mut store = user_secrets_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if secrets.is_empty() {
+        store.remove(id);
+    } else {
+        store.insert(id.to_owned(), Arc::from(secrets));
+    }
+}
+
+pub(crate) fn retain_user_secrets(keep: &dyn Fn(&str) -> bool) {
+    let mut store = user_secrets_store().lock().unwrap_or_else(PoisonError::into_inner);
+    store.retain(|id, _| keep(id));
+    if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
+        store.shrink_to_fit();
+    }
+}

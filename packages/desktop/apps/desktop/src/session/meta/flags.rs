@@ -376,10 +376,15 @@ fn apply(s: &mut App, event: Event, tx: Option<&mut rune::Tx>) {
 
 /// Polls flag loading (and backoff retries) for the routed location on the active live server.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
-    if !matches!(&*s.source, Source::Live { requests: Some(_), .. }) || s.settings_open() {
+    if !matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
         return false;
     }
     let server = crate::servers::runtime::active(s).clone();
+    if s.settings_open() {
+        // Settings > Secrets is gated on the server's default-location `env_secrets` flag.
+        apply(s, Event::Ensure { server, raw_dir: None }, Some(tx));
+        return false;
+    }
     let raw_dir = match &*s.route {
         Route::Session { id, server: routed } => {
             if *routed != server {
@@ -477,4 +482,29 @@ pub(crate) fn flag(s: &App, session: &str, name: &str) -> bool {
 /// The server's `full_codemode` flag (`packages/app/src/session/timeline/message-timeline.tsx:126`).
 pub(crate) fn full_codemode(s: &App, session: &str) -> bool {
     flag(s, session, "full_codemode")
+}
+
+/// State of boolean flag `name` at `server`'s default location: `None` while loading,
+/// `Some(enabled)` once loaded (matches `createEnvSecretsEnabled` / `flags.list() !== undefined`).
+pub(crate) fn server_flag_state(s: &App, server: &ServerKey, name: &str) -> Option<bool> {
+    let store = s.kernel.slots.get(&FLAGS);
+    let key = store.resolve_key(server, None);
+    let map = store.entries.get(&key).and_then(FlagEntry::map)?;
+    Some(map.get(name).copied().unwrap_or(false))
+}
+
+/// The server's opt-in `env_secrets` flag at the active composer's workspace directory
+/// (`packages/app/src/secrets/enabled.ts`).
+pub(crate) fn env_secrets_for_composer(s: &App) -> bool {
+    let dir = s.composer_directory();
+    let raw = (!dir.is_empty()).then_some(dir.as_str());
+    let server = crate::servers::runtime::active(s);
+    let store = s.kernel.slots.get(&FLAGS);
+    let key = store.resolve_key(server, raw);
+    store
+        .entries
+        .get(&key)
+        .and_then(FlagEntry::map)
+        .and_then(|m| m.get("env_secrets").copied())
+        .unwrap_or(false)
 }

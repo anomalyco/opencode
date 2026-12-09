@@ -542,6 +542,9 @@ pub fn restore_draft(host: &mut dyn SendFailedHost, sent: Sent) {
             for quote in prompt.comments {
                 host.push_composer_quote(quote);
             }
+            if !prompt.secrets.is_empty() {
+                host.restore_composer_secrets(prompt.secrets);
+            }
         }
     }
 }

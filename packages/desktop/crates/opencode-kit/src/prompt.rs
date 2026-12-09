@@ -39,6 +39,9 @@ pub struct Prompt {
     /// to first (`POST …/model`, which takes them together); None leaves them as they are. Also
     /// kept in `metadata.model`.
     pub model: Option<model::ModelRef>,
+    /// Write-only environment secrets attached to this prompt (`metadata.secrets`, names + scopes only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<model::AttachedSecret>,
 }
 
 /// MIME type used by OpenCode for directory mentions and path-referenced folders
@@ -188,6 +191,14 @@ impl Prompt {
                 v["variant"] = m.variant.clone().into();
             }
             metadata.insert("model".into(), v);
+        }
+        if !self.secrets.is_empty() {
+            let list: Vec<Value> = self
+                .secrets
+                .iter()
+                .map(|s| serde_json::json!({ "name": s.name, "scope": s.scope.as_str() }))
+                .collect();
+            metadata.insert("secrets".into(), list.into());
         }
         if !metadata.is_empty() {
             body["metadata"] = Value::Object(metadata);

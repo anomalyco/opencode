@@ -35,7 +35,8 @@ pub const SHELL_PROMPT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).
 pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     let at_end = s.ends().at_end(session);
     let has_attachments = !opencode_kit::mention::user_path_attachments(local).is_empty()
-        || !opencode_kit::model::user_files(local).is_empty();
+        || !opencode_kit::model::user_files(local).is_empty()
+        || !opencode_kit::model::user_secrets(local).is_empty();
     let reserve = if has_attachments { 80.0 } else { 0.0 };
     let tail_mounted = at_end
         || (!s.ends().far(session)
@@ -324,6 +325,12 @@ pub trait ComposerHost: TimelineHost {
     fn composer_cancel_upload(&mut self, _id: &str) {}
     fn composer_quote_chips(&self, _p: &Pal) -> Vec<El> {
         Vec::new()
+    }
+    fn composer_secret_chips(&self, _p: &Pal) -> Vec<El> {
+        Vec::new()
+    }
+    fn composer_secret_editor(&self, _p: &Pal) -> Option<El> {
+        None
     }
     fn composer_has_extra_payload(&self) -> bool {
         false
@@ -657,7 +664,8 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                 }
                 tx.focus("prompt", false);
             })
-            // Shell mode sends no attachments, so it shows none (`editor.tsx:272`).
+            // Shell mode sends no attachments or secrets, so it shows none (`editor.tsx:345`).
+            .children(if s.composer_shell_mode() { None } else { s.composer_secret_editor(p) })
             .children(if s.composer_shell_mode() { None } else { attachments::chips(s, p) })
             .child(
                 col()

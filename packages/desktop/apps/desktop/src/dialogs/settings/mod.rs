@@ -158,6 +158,10 @@ impl SettingsHost for App {
         App::can_write(self)
     }
 
+    fn env_secrets_flag(&self, server: &ServerKey) -> Option<bool> {
+        crate::session::meta::flags::server_flag_state(self, server, "env_secrets")
+    }
+
     fn set_zoom_level(&mut self, level: f32) {
         App::set_zoom_level(self, level);
     }

@@ -266,7 +266,9 @@ pub(super) fn launch_prompt<S: crate::TimelineHost>(
         || s.inbox_for(session)
             .and_then(|i| i.items.iter().find(|i| i.id == local))
             .is_some_and(|i| !i.text.trim().is_empty());
-    let has_bubble = has_text || !opencode_kit::model::user_comments(local).is_empty() || (refs.is_empty() && files.is_empty());
+    let has_bubble = has_text
+        || !opencode_kit::model::user_comments(local).is_empty()
+        || (refs.is_empty() && files.is_empty() && opencode_kit::model::user_secrets(local).is_empty());
     if has_bubble {
         tx.launch_gated(from, format!("u-{local}/bubble"), gate);
     }
@@ -299,10 +301,11 @@ const THUMB: (f32, f32) = (78.0, 52.0);
 /// cards, and in-progress uploads, each with a round hover remove button.
 pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     let quotes = s.composer_quote_chips(p);
+    let secrets = s.composer_secret_chips(p);
     let files = s.composer_attachments();
     let paths = s.composer_path_attachments();
     let uploading = s.composer_uploading();
-    if quotes.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
+    if quotes.is_empty() && secrets.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
         return None;
     }
     let active_att = s.composer_active_attachment();
@@ -422,6 +425,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         let cancel = remove_button(p, &name, 160.0, move |s: &mut S| s.composer_cancel_upload(&gone)).label_static(opencode_i18n::t!("ui.promptInput.cancelUpload"));
         r = r.child(el().key(format!("uploading-{id}")).hover_group_focus().hover_motion(crate::style::INSTANT, crate::style::INSTANT).child(upload_card(p, &name, percent)).child(cancel));
     }
+    r = r.children(secrets);
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
     // fade on each side that shows while chips hide under it (`attachments.css`).
     let fade = |key: &str, side: &'static std::thread::LocalKey<Live<f32>>, angle: f32| {
@@ -518,6 +522,40 @@ pub fn path_card(p: &Pal, r: &opencode_kit::prompt::PathAttachment) -> El {
         .fill(p.hover)
         .box_shadow(Pal::ring_in(p.border))
         .child(text(r.name.clone()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
+        .child(subtitle)
+}
+
+/// Card for an attached write-only environment secret (`editor.tsx:957-983`, `message-content.tsx:539-548`).
+/// `base_surface` uses the composer's `surface="base"` fill; timeline cards use `p.hover`.
+pub fn secret_card(p: &Pal, name: &str, scope: opencode_kit::model::EnvSecretScope, base_surface: bool) -> El {
+    let label = match scope {
+        opencode_kit::model::EnvSecretScope::Project => opencode_i18n::t!("ui.secret.card.project"),
+        opencode_kit::model::EnvSecretScope::Global => opencode_i18n::t!("ui.secret.card.global"),
+    };
+    let subtitle = row()
+        .key("subtitle")
+        .w_full()
+        .min_h(16.0)
+        .gap(4.0)
+        .center_y()
+        .child(icon(&ic::LOCK, 12.0).color(p.muted))
+        .child(
+            text(label.to_owned())
+                .font(CARD_SUBTITLE)
+                .color(p.muted)
+                .truncate_fade()
+                .shrink()
+                .min_w(0.0),
+        );
+    col()
+        .key("card")
+        .w(160.0)
+        .padding(8.0)
+        .gap(6.0)
+        .radius(6.0)
+        .fill(if base_surface && !p.dark { p.bg_base } else { p.hover })
+        .box_shadow(Pal::ring_in(p.border))
+        .child(text(name.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
         .child(subtitle)
 }
 

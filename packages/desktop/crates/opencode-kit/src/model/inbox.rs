@@ -59,8 +59,12 @@ pub fn parse_inbox_item(v: &Value) -> Option<InboxItem> {
         crate::mention::set_user_path_attachments(&s(id), refs);
         set_user_comments(&s(id), comments);
     }
+    let secrets = parse_attached_secrets(&payload["metadata"]);
     let delivery = Delivery::parse(&item["delivery"])?;
     let id = s(id);
+    if !secrets.is_empty() {
+        set_user_secrets(&id, secrets);
+    }
     {
         let mut store = inbox_payload_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         store.insert(id.clone(), payload.clone());

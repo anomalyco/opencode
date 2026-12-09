@@ -140,17 +140,13 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     /// Appends a path attachment to the composer.
     fn add_composer_path(&mut self, path: PathAttachment);
     /// Appends a quote comment to the composer.
-    fn push_composer_quote(&mut self, quote: PromptComment) {
-        let _ = quote;
-    }
+    fn push_composer_quote(&mut self, _: PromptComment) {}
+    /// Restores attached environment secrets into the composer after a failed send.
+    fn restore_composer_secrets(&mut self, _: Vec<opencode_kit::model::AttachedSecret>) {}
     /// Drops any pending local mention echo entries associated with message `id`.
-    fn retain_echoes_without(&mut self, id: &str) {
-        let _ = id;
-    }
+    fn retain_echoes_without(&mut self, _: &str) {}
     /// Removes a rejected/restored prompt from recall history (`removeHistoryEntry`, `model.ts:306`).
-    fn remove_prompt_history(&mut self, entry: &Entry) {
-        let _ = entry;
-    }
+    fn remove_prompt_history(&mut self, _: &Entry) {}
     /// Restores a rejected prompt into a non-active `session`'s parked draft when empty.
     fn restore_inactive_draft(&mut self, session: &str, entry: Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) {
         let _ = (session, entry, files, paths, quotes);

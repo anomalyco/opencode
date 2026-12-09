@@ -282,6 +282,7 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::open_story::OPEN_DEMO)
         .register_slot(&crate::session_catalog::CATALOG)
         .register_slot(&crate::session::meta::flags::FLAGS)
+        .register_slot(&crate::session::composer::secrets::COMPOSER_SECRETS)
         .register_slot(&crate::shell::view::sidebar::SIDEBAR_LIVE)
         .register_slot(&crate::shell::view::sidebar::recent::HOVERED_HEADER)
         .register_slot(&crate::events::TAIL_CHANGE)

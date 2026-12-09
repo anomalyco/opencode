@@ -86,6 +86,10 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         s.settings.model_roles = Some(true);
         on(s, Page::Roles);
     }),
+    ("settings-secrets", |s| {
+        crate::session::meta::flags::set_fixture(s, None, "env_secrets", true);
+        on(s, Page::Secrets);
+    }),
     ("settings-extensions", |s| on(s, Page::Extensions)),
     // Extensions > Plugins matching official `app-dialog-settings--plugins` story (#64511).
     ("settings-extensions-plugins", |s| {

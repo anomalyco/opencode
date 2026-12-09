@@ -22,6 +22,7 @@ impl App {
                 | "reference.updated"
                 | "agent.updated"
                 | "shell-select.updated"
+                | "env_secret.updated"
         ) {
             return false;
         }
@@ -82,6 +83,10 @@ impl App {
         if ty == "config.updated" {
             crate::settings::pages::extensions::on_config_updated(self);
             crate::settings::pages::project_extensions::on_updated(self, loc);
+        }
+        if ty == "env_secret.updated" {
+            crate::settings::pages::secrets::on_updated(self);
+            changed = true;
         }
         if matches!(ty, "config.updated" | "shell-select.updated") {
             // Re-read `GET /api/config` + `GET /api/config/shell` on next terminal launch

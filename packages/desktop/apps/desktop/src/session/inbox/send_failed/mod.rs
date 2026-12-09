@@ -148,6 +148,10 @@ impl SendFailedHost for App {
         self.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote);
     }
 
+    fn restore_composer_secrets(&mut self, secrets: Vec<opencode_kit::model::AttachedSecret>) {
+        crate::session::composer::secrets::restore(self, secrets);
+    }
+
     fn retain_echoes_without(&mut self, id: &str) {
         self.composer_ext.attach.echoes.retain(|e| e.1 != id);
     }

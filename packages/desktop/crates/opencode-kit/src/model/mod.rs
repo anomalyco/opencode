@@ -50,7 +50,7 @@ pub use job::{JobInfo, JobKind, JobKindFilter, JobListQuery, JobLoadPhase, JobSt
 pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, StepError, is_notice_event, parse_inbox_notice};
 pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_message, parse_messages, parse_projects, parse_session, parse_sessions, parse_wire_page};
 pub use pending::{Field, FieldKind, FieldOption, Pending, parse_form, parse_permission};
-pub use secret::{EnvSecretScope, EnvSecretSummary, SecretRequestMeta, is_valid_secret_name, normalize_secret_name, parse_secret_command_name, parse_secret_summaries, parse_secret_summary};
+pub use secret::{AttachedSecret, EnvSecretScope, EnvSecretSummary, SecretRequestMeta, is_valid_secret_name, normalize_secret_name, parse_attached_secrets, parse_secret_command_name, parse_secret_summaries, parse_secret_summary, set_user_secrets, user_secrets};
 pub use plugin::{PluginFeatures, PluginInfo, PluginSource, PluginState, SkillInfo, parse_plugin, parse_plugins, parse_skill, parse_skills, plugin_labels};
 pub use tool::{CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary, CustomInputSummary, ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, FileChangeStatus, InputScanResult, JobIdField, ToolDiagnosticSummary, ToolFileSummary, ToolPayload, ToolSummary, current_tool_name, is_chainable_patch, normalize_codemode_tool_name, one_line_prefix, split_tool_namespace, tool_error_metadata};
 pub use transcript::{Transcript, UNSEEN};
@@ -528,6 +528,7 @@ pub fn retain_user_messages(keep: &dyn Fn(&str) -> bool) {
     }
     crate::mention::retain_user_messages(&keep_live);
     crate::quote::retain_user_comments(&keep_live);
+    secret::retain_user_secrets(&keep_live);
     dropped |= inbox::retain_inbox_payloads(&keep_live);
     prune_interners();
     if dropped {

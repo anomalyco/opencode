@@ -9,6 +9,7 @@ pub mod mentions;
 pub mod pickers;
 pub mod prompt_history;
 pub mod quote;
+pub mod secrets;
 pub mod slash;
 pub mod suggestions;
 pub mod undo;

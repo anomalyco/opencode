@@ -150,9 +150,9 @@ impl App {
         self.suggest(crate::suggestions::machine::Event::Close, tx);
         let trimmed = wire.text.trim();
         let has_slash_args = trimmed.contains(char::is_whitespace);
-        let is_cd = matches!(trimmed.split_whitespace().next(), Some("/cd"));
+        let is_local_slash = matches!(trimmed.split_whitespace().next(), Some("/cd" | "/secret"));
         if self.run_slash(&wire.text, tx) {
-            if has_slash_args && !is_cd && self.composer.text.is_empty() {
+            if has_slash_args && !is_local_slash && self.composer.text.is_empty() {
                 if session_view::TimelineHost::smooth_timeline(self)
                     && !session_view::TimelineHost::reduced_motion(self)
                 {
@@ -176,6 +176,7 @@ impl App {
                 .unwrap_or_default();
         }
         let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
+        let attached_secrets = if command.is_none() { crate::session::composer::secrets::capture(self) } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
         let directory = self.composer_directory();
         let commented = quotes.iter().filter_map(|c| c.file()).map(|f| {
@@ -213,6 +214,7 @@ impl App {
             comments: quotes,
             agent,
             model,
+            secrets: attached_secrets.clone(),
         };
         // The person's prompt goes out from this window, so its session's browser is this
         // window's (`packages/gui-plugins/src/browser/model.ts` `ready`).
@@ -239,6 +241,8 @@ impl App {
             }
             self.echo_mentions(&local);
             opencode_kit::mention::set_user_path_attachments(&local, prompt.attachments.clone());
+            opencode_kit::model::set_user_secrets(&local, attached_secrets);
+            crate::session::composer::secrets::clear_attached(self);
             self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if queue {
                 // Sent in place, the reader stays where they are.
@@ -354,6 +358,8 @@ impl App {
         crate::rewind::take_back::forget(self, &id);
         opencode_kit::model::set_user_files(&local, std::mem::take(&mut self.composer_ext.attach.files));
         opencode_kit::mention::set_user_path_attachments(&local, refs);
+        opencode_kit::model::set_user_secrets(&local, attached_secrets);
+        crate::session::composer::secrets::clear_attached(self);
         self.echo_wire_mentions(&local, wire.marks);
         opencode_kit::model::set_user_comments(&local, quotes);
         self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
@@ -401,6 +407,8 @@ impl App {
         let files = std::mem::take(&mut self.composer_ext.attach.files);
         let paths = std::mem::take(&mut self.composer_ext.attach.paths);
         let context = std::mem::take(&mut self.composer_ext.attach.context);
+        let saved_secrets = crate::session::composer::secrets::capture(self);
+        crate::session::composer::secrets::clear_attached(self);
         let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
         self.send_prompt(mode, launch_from, tx);
         if let Some((sid, list)) = saved_lc
@@ -419,6 +427,7 @@ impl App {
         self.composer_ext.attach.files = files;
         self.composer_ext.attach.paths = paths;
         self.composer_ext.attach.context = context;
+        crate::session::composer::secrets::restore(self, saved_secrets);
         went.then(|| self.newest_send(before.as_deref()))
     }
 
