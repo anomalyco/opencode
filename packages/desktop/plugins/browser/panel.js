@@ -6,11 +6,24 @@
 
 const ui = require("@opencode/ui");
 const address = require("./address");
-const failure = require("./failure");
-const find = require("./find");
-const history = require("./history");
 const hostDisplay = require("./host_display");
-const refusal = require("./refusal");
+
+let _failure = null;
+function getFailure() {
+    return _failure || (_failure = require("./failure.js"));
+}
+let _find = null;
+function getFind() {
+    return _find || (_find = require("./find.js"));
+}
+let _history = null;
+function getHistory() {
+    return _history || (_history = require("./history.js"));
+}
+let _refusal = null;
+function getRefusal() {
+    return _refusal || (_refusal = require("./refusal.js"));
+}
 
 const panel = {};
 
@@ -420,7 +433,7 @@ function bar(env, view, tab, state, width, url, canExternal, showExt, fieldBaseW
 
 // A page in the suggestions or the new tab page: its icon, title and address, matches heavier.
 function marked(content, query, color, extra) {
-    const parts = history.highlight(content, query);
+    const parts = getHistory().highlight(content, query);
     if (parts.length === 1) {
         return text(content, color, extra);
     }
@@ -441,7 +454,7 @@ function marked(content, query, color, extra) {
 
 panel.row = function (view, key, visit, query, width, suggestion, selected, open, opts) {
     const textW = Math.max(0, width - 16 - 16 - 8);
-    const detail = (opts && opts.detail != null) ? opts.detail : history.bare(visit.url);
+    const detail = (opts && opts.detail != null) ? opts.detail : getHistory().bare(visit.url);
     const fallback = (opts && opts.fallbackIcon != null && opts.fallbackIcon !== "") ? opts.fallbackIcon : "outline-globe";
     const items = [];
     if (visit.title !== "") {
@@ -519,6 +532,7 @@ function home(env, view, tab, width) {
 
 // Plain-language failed-load error page (`failure.ts`, `failure-view.tsx`, `story-browser-load-failed-dark.png`).
 function failed(env, view, tab, loadError) {
+    const failure = getFailure();
     const info = failure.load(loadError);
     const actions = [];
     if (info.reload) {
@@ -612,7 +626,7 @@ function omniboxRow(env, view, tab, n, row, query, width, selected) {
     const page = row.page;
     const textW = Math.max(0, width - 16 - 16 - 8 - 28);
     // Render IDN hosts as punycode (`xn--...`) in omnibox suggestions to prevent homograph spoofing.
-    let shownUrl = history.bare(page.url).replace(/^([^/?#]+)\/$/, "$1");
+    let shownUrl = getHistory().bare(page.url).replace(/^([^/?#]+)\/$/, "$1");
     const web = hostDisplay.parts(page.url);
     if (web != null) {
         const hostBare = web.host.replace(/^www\./, "");
@@ -710,7 +724,7 @@ function downloadFailure(env, view, tab) {
     } else {
         words = env.I18n.T("download.failed.other", { name: last.name, reason: last.error || "failed" });
     }
-    return failure.renderBar(view, env.I18n, "browser-download-error", words, null, () => {
+    return getFailure().renderBar(view, env.I18n, "browser-download-error", words, null, () => {
         env.act("dismiss.download", tab);
     });
 }
@@ -765,7 +779,7 @@ panel.render = function (env, view, props) {
     const loadErr = tab.LoadError();
     const refNotice = loadErr == null ? env.refusalNotice(tab) : null;
     if (refNotice != null) {
-        items.push(refusal.renderBar(
+        items.push(getRefusal().renderBar(
             view,
             env.I18n,
             refNotice,
@@ -784,7 +798,7 @@ panel.render = function (env, view, props) {
     // 2. Command / download failure bar, or proprietary-video codec notice
     const failNotice = env.failureNotice(tab);
     if (failNotice != null) {
-        items.push(failure.renderBar(view, env.I18n, "browser-failure-bar", failNotice.text, failNotice.retry, () => {
+        items.push(getFailure().renderBar(view, env.I18n, "browser-failure-bar", failNotice.text, failNotice.retry, () => {
             env.act("failure.dismiss", tab, failNotice.id);
         }));
         chromeH += 40;
@@ -796,7 +810,7 @@ panel.render = function (env, view, props) {
         } else if (loadErr == null && env.videoNotice != null) {
             const vNotice = env.videoNotice(tab);
             if (vNotice != null) {
-                items.push(failure.renderActionBar(
+                items.push(getFailure().renderActionBar(
                     view,
                     env.I18n,
                     "browser-video-codec-bar",
@@ -815,7 +829,7 @@ panel.render = function (env, view, props) {
     // 3. Find in page bar (`live-browser-find-dark.png`)
     const findView = (engine !== "unsupported" && loadErr == null) ? env.findView(tab) : null;
     if (findView != null) {
-        items.push(find.render(
+        items.push(getFind().render(
             view,
             env.I18n,
             env.findEditor,

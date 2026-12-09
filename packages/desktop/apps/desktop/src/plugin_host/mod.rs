@@ -51,6 +51,8 @@ pub use contrib::{
     code_block_actions, mcp_call, mcp_tools, mcp_tools_generation, menubar_items_in, open_link, run_menu_item,
     run_menubar, server_menu_items, settings_search,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use feature::notify_updater_state_changed;
 pub use flyout::{Flyout, FlyoutEvent, Overlay};
 pub use machines::{Hot, HotEffect, Life, LifeEffect, LifeEvent, Trust, TrustEffect, TrustEvent};
 pub use plugin::Half;

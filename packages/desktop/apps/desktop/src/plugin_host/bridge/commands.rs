@@ -730,6 +730,7 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     .into_iter()
     .next();
     let Some((plugin_id, f)) = found else { return false };
+    let _ = crate::plugin_host::ensure_plugin_running(app, &plugin_id);
     dormant::note_in_use(app, &plugin_id);
     if let Some(target) = app_half::find(&plugin_id) {
         cx::enter(app, || target.script.spawn_fn(&f, &[], Some(&mut *tx)).ok());

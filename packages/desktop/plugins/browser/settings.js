@@ -20,28 +20,6 @@ const ADVANCED_ENTRIES = Object.freeze({
     "settings-browser-cookies": true,
 });
 
-const DEFAULT_PREFS = Object.freeze({
-    links: true,
-    agentPages: true,
-    advanced: false,
-    welcomed: false,
-    // `profile/index.ts:118` `remote-sign-ins`: off until the person turns it on.
-    remoteSignIns: false,
-});
-
-settings.normalizePreferences = function (raw) {
-    if (raw == null || typeof raw !== "object") {
-        return { ...DEFAULT_PREFS };
-    }
-    return {
-        links: raw.links !== false,
-        agentPages: raw.agentPages !== false,
-        advanced: raw.advanced === true,
-        welcomed: raw.welcomed === true,
-        remoteSignIns: raw.remoteSignIns === true,
-    };
-};
-
 settings.advancedOpen = function (stored, target, closedOver) {
     if (stored) {
         return true;
@@ -50,57 +28,6 @@ settings.advancedOpen = function (stored, target, closedOver) {
         return true;
     }
     return false;
-};
-
-// Builds Settings search entries reflecting only the currently active capabilities.
-settings.entries = function (i18n, caps) {
-    const out = [
-        {
-            id: "settings-browser-links",
-            title: i18n.T("settings.links.title"),
-            description: i18n.T("settings.links.description"),
-            keywords: "links open system default browser opencode's browser web shift click",
-        },
-        {
-            id: "settings-browser-agent-pages",
-            title: i18n.T("settings.agentPages.title"),
-            description: i18n.T("settings.agentPages.description"),
-            keywords: "open the browser when the agent shows a page agent preview automatic browser pane tab file",
-        },
-        {
-            id: "settings-browser-sites",
-            title: i18n.T("settings.sites.title"),
-            keywords: "site permissions camera microphone location notifications clipboard",
-        },
-        {
-            id: "settings-browser-cookies",
-            title: i18n.T("settings.cookies.title"),
-            keywords: "cookies sign out browsing data history clear",
-        },
-    ];
-    if (caps.import) {
-        out.push({
-            id: "settings-browser-import",
-            title: i18n.T("settings.import.title"),
-            keywords: "import cookies history chrome edge firefox safari helium arc brave sign in",
-        });
-    }
-    if (caps.extensions) {
-        out.push({
-            id: "settings-browser-extensions",
-            title: i18n.T("settings.extensions.title"),
-            keywords: "extensions",
-        });
-    }
-    if (caps.remoteSignIns) {
-        out.push({
-            id: "settings-browser-remote",
-            title: i18n.T("settings.remote.title"),
-            description: i18n.T("settings.remote.description"),
-            keywords: "remote server sign in cookies share",
-        });
-    }
-    return out;
 };
 
 // `settings.tsx` `Note`: 12 / 16 in the faint ink, under a section's card.

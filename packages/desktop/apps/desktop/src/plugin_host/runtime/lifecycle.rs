@@ -253,6 +253,10 @@ pub fn dispose_window(app: &mut App, reason: opencode_plugin_spec::DisposeReason
         return;
     }
     *slot = WindowDisposePhase::Disposed;
+    #[cfg(target_os = "macos")]
+    if reason == opencode_plugin_spec::DisposeReason::WindowClose && !app.any_other_live_window() {
+        app_half::ensure_menubar_halves(app);
+    }
     for i in 0..app.plugins.list.len() {
         let half = app.plugins.list[i].half.clone();
         let vm = app.plugins.list[i].script().and_then(|s| s.vm_id()).or_else(|| half.adopted_vm.get());

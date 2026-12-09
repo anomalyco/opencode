@@ -402,7 +402,9 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
         }
         if !pl.running() {
             drop(c);
-            dormant::want(app, &pl.manifest.id);
+            if pl.manifest.id != "updater" || crate::updater::pending_version_untracked(app).is_some() {
+                dormant::want(app, &pl.manifest.id);
+            }
             continue;
         }
         let Some(script) = pl.adopted_script() else { continue };

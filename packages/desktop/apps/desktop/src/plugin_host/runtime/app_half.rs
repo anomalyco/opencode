@@ -103,8 +103,8 @@ thread_local! {
     static MENUBAR_SIG: Cell<u64> = const { Cell::new(0) };
     /// Process-wide shutdown phase so `App.BeforeQuit` and `ctx.Disposing("quit")` fire once.
     static QUIT_PHASE: Cell<AppQuitPhase> = const { Cell::new(AppQuitPhase::Running) };
-    /// Snapshot of (halves_len, host_epoch, updater_rev) at the last menubar check.
-    static MENUBAR_EPOCH: Cell<Option<(usize, u64, u64, u64)>> = const { Cell::new(None) };
+    /// Snapshot of (halves_len, host_epoch, store_gen, updater_rev, updater_on) at the last menubar check.
+    static MENUBAR_EPOCH: Cell<Option<(usize, u64, u64, u64, bool)>> = const { Cell::new(None) };
 }
 
 /// Starts plugin `manifest`'s app half from `sources`, unless it runs already.
@@ -437,10 +437,17 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
         })
     });
     let halves_len = HALVES.with_borrow(Vec::len);
-    let epoch = (halves_len, crate::plugin_host::epoch(), services::store::generation(), updater_rev);
+    let updater_on = crate::updater::shared_enabled();
+    let epoch = (
+        halves_len,
+        crate::plugin_host::epoch(),
+        services::store::generation(),
+        updater_rev,
+        updater_on,
+    );
     if changed || MENUBAR_EPOCH.get() != Some(epoch) {
         MENUBAR_EPOCH.set(Some(epoch));
-        let sig = menubar_sig(app);
+        let sig = menubar_sig(app, updater_on);
         if MENUBAR_SIG.get() != sig {
             MENUBAR_SIG.set(sig);
             crate::menubar::refresh_in(Some(app));
@@ -449,11 +456,10 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn menubar_sig(app: &App) -> u64 {
+fn menubar_sig(app: &App, updater_on: bool) -> u64 {
     use std::collections::HashMap;
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
-    let updater_on = crate::updater::shared_enabled();
     let halves: Vec<Rc<AppHalf>> = HALVES.with_borrow(|hs| hs.clone());
     let mut enabled_cache: HashMap<&'static str, bool> = HashMap::new();
     for a in &halves {
@@ -483,8 +489,69 @@ fn menubar_sig(app: &App) -> u64 {
             enabled.hash(&mut h);
         }
     }
+    // Include dormant app-half menubar items (matching `commands::menubar_items_in`) so
+    // `updater.check` refreshes the native macOS menubar when `shared_enabled()` flips true
+    // even while `updater` stays dormant.
+    super::dormant::each_app_half(|_, c| {
+        for item in &c.menubar_items {
+            item.key.hash(&mut h);
+            item.spec.label.hash(&mut h);
+            item.spec.order.hash(&mut h);
+            item.spec.after.hash(&mut h);
+            item.spec.bind.hash(&mut h);
+            let enabled = if item.key == "updater.check" {
+                updater_on
+            } else {
+                item.spec.enabled.unwrap_or(true)
+            };
+            enabled_cache.insert(item.key, enabled);
+            enabled.hash(&mut h);
+        }
+        None::<()>
+    });
     crate::plugin_host::commands::replace_menubar_enabled_cache(enabled_cache);
     h.finish()
+}
+
+/// Ensures every dormant or deferred bundled plugin that owns native macOS menubar items (such as
+/// `updater`'s Check for Updates…) has its process-wide `app_half` running before the last
+/// window closes, and refreshes the macOS menubar if any started.
+#[cfg(target_os = "macos")]
+pub(super) fn ensure_menubar_halves(app: &mut App) {
+    let mut started = false;
+    let asleep_ids: Vec<String> = app
+        .plugins
+        .dormant
+        .asleep
+        .iter()
+        .filter(|(_, a)| a.record.app.get("menubar_items").is_some_and(|es| !es.is_empty()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in asleep_ids {
+        started |= super::lifecycle::start_app_half(app, &id);
+    }
+    let app_ref: &App = app;
+    for found in app_ref.plugins.boot.later() {
+        let Some(entry) = found.manifest.app.as_deref() else {
+            continue;
+        };
+        let id = found.manifest.id.as_str();
+        if runs(id)
+            || app_ref.plugins.disabled.contains(id)
+            || !super::sources::contributions(id).contains(&"MenubarItem")
+            || (!found.manifest.stores.is_empty() && !crate::plugin_host::stores::answers_for(id))
+        {
+            continue;
+        }
+        let catalogs = found.origin.own_catalogs();
+        let folder = super::lifecycle::plugin_folder(&found.origin, id);
+        let sources = found.origin.own_scripts(&folder, entry);
+        ensure(app_ref, found.tier, &found.manifest, catalogs, &found.origin, sources, None);
+        started |= runs(id);
+    }
+    if started {
+        crate::menubar::refresh_in(Some(app_ref));
+    }
 }
 
 /// Finds a running app half by plugin id without holding the `HALVES` borrow across callbacks.

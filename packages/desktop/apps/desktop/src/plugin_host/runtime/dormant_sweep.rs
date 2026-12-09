@@ -225,6 +225,13 @@ pub(super) fn sleep_recorded(app: &mut App, id: &str) -> bool {
 /// bundled plugin's private window half using its recorded contributions so commands, keys, and
 /// menus stay listed. Process-wide `app_half` VMs stay alive while another live window exists or
 /// while they hold active work (`app_half_busy`).
+/// Plugins kept awake while idle even when no surface shows them (e.g. Pairing holding Keep
+/// Screen Active). Omits `updater` so a failed or timed-out What's New fetch (which leaves `seen`
+/// unchanged for the next launch) still sleeps cleanly once its async HTTP work settles.
+fn sleep_exempt(id: &str) -> bool {
+    id != "updater" && super::boot::background(id)
+}
+
 pub fn sleep_unused(app: &mut App) {
     rune::Tracked::untracked(&app.plugins).dormant.active.reset_sweep();
     if app.settings_open() {
@@ -232,11 +239,11 @@ pub fn sleep_unused(app: &mut App) {
     }
     let now = *app.clock;
     let running: Vec<(usize, String)> = app.plugins.list.iter().enumerate()
-        .filter(|(_, p)| p.tier == Tier::Bundled && matches!(p.life, Life::Running(_)) && !super::boot::background(&p.manifest.id))
+        .filter(|(_, p)| p.tier == Tier::Bundled && matches!(p.life, Life::Running(_)) && !sleep_exempt(&p.manifest.id))
         .map(|(i, p)| (i, p.manifest.id.clone()))
         .collect();
     for (i, id) in running {
-        if busy(app, i, &id) {
+        if busy(app, i, &id) || has_visible_titlebar_item(app, i, &id) {
             continue;
         }
         let p = &app.plugins.list[i];
@@ -272,7 +279,7 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
     warmth.retain(|id, _| plugins.list.iter().any(|p| p.manifest.id == *id));
     let mut coldest: Option<(usize, String, f64)> = None;
     for (i, p) in plugins.list.iter().enumerate() {
-        if p.tier != Tier::Bundled || !matches!(p.life, Life::Running(_)) || super::boot::background(&p.manifest.id) {
+        if p.tier != Tier::Bundled || !matches!(p.life, Life::Running(_)) || sleep_exempt(&p.manifest.id) {
             continue;
         }
         let id = p.manifest.id.as_str();
@@ -384,9 +391,36 @@ fn has_native_browser_tabs(app: &App, id: &str) -> bool {
     }
 }
 
+/// Whether plugin `i` currently renders a visible titlebar item.
+/// Only `updater` has a hide-aware wake gate in `slots::titlebar_pills`, so hidden (`null`)
+/// `updater` items do not pin its window VM awake while any other titlebar-item plugin stays
+/// conservatively pinned to avoid sleep/wake ping-pong with `dormant::want`.
+fn has_visible_titlebar_item(app: &App, i: usize, id: &str) -> bool {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let p = &plugins.list[i];
+    let c = p.half.contribs.borrow();
+    if c.titlebar_items.is_empty() {
+        return false;
+    }
+    if id != "updater" {
+        return true;
+    }
+    if crate::updater::pending_version_untracked(app).is_some() {
+        return true;
+    }
+    let vm = p.half.adopted_vm.get();
+    let answers = plugins.titlebar_answers.borrow();
+    c.titlebar_items.iter().any(|item| {
+        answers
+            .iter()
+            .find(|(k, e)| *k == item.key && e.vm == vm)
+            .is_some_and(|(_, e)| e.value.is_some())
+    })
+}
+
 /// Whether plugin `id` is shown on or backing the active route right now.
 fn shown_in_window(app: &App, i: usize, id: &str, record: &Record) -> bool {
-    if !rune::Tracked::untracked(&app.plugins).list[i].half.contribs.borrow().titlebar_items.is_empty() {
+    if has_visible_titlebar_item(app, i, id) {
         return true;
     }
     if id == "debug"
@@ -504,7 +538,17 @@ fn app_half_busy(app: &App, id: &str) -> bool {
     })
     .into_iter()
     .any(|b| b);
-    app_mcp_busy || (app_has_source && source_active(id)) || app_io_busy(id)
+    // Keep macOS app-half menubar owners (e.g. `updater`'s Check for Updates…) alive so
+    // zero-window app menus stay intact even while the window half sleeps.
+    #[cfg(target_os = "macos")]
+    let app_has_menubar = super::app_half::each(|a| {
+        (&*a.half.id == id).then(|| !a.half.contribs.borrow().menubar_items.is_empty())
+    })
+    .into_iter()
+    .any(|b| b);
+    #[cfg(not(target_os = "macos"))]
+    let app_has_menubar = false;
+    app_mcp_busy || app_has_menubar || (app_has_source && source_active(id)) || app_io_busy(id)
 }
 
 /// Whether plugin `id`'s running `app_half` has active processes, sockets, watchers, held refs,
@@ -538,7 +582,7 @@ fn reclaim_orphaned_app_halves(app: &App) -> bool {
         let active_in_window = plugins.find(id).is_some_and(|i| {
             matches!(plugins.list[i].life, Life::Loading | Life::Running(_) | Life::Reloading(_))
         });
-        (!active_in_window && !super::boot::background(id)).then(|| id.to_owned())
+        (!active_in_window && !sleep_exempt(id)).then(|| id.to_owned())
     });
     let mut stopped = false;
     for id in candidates {

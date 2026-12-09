@@ -719,6 +719,7 @@ pub fn closed_info(app: &App, plugin: &str, session: &str, tab: &PanelTabDesc) -
 /// Brings `tab` of `session` back from Recently closed with its panel's `restore`; false when
 /// the panel has none, so its key opens again.
 pub fn restore(app: &mut App, plugin: &str, session: &str, tab: &str, data: Option<&str>, tx: &mut Tx) -> bool {
+    let _ = crate::plugin_host::ensure_plugin_running(app, plugin);
     let Some((i, all)) = panels(app, plugin) else { return false };
     let Some(k) = owner(&all, tab) else { return false };
     let Some(f) = all[k].restore.clone() else { return false };

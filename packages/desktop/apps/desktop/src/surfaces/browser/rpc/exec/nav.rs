@@ -217,6 +217,9 @@ fn open_in_background(app: &mut App, sid: &str, open: impl FnOnce(&mut App) -> O
     };
     // `focus: false` already opens it keeping the keyboard (`attach_browser_tab_to_session`).
     let id = open(app)?;
+    if app.active_session_id().is_some_and(|active| app.panel_root(active) == strip) {
+        let _ = crate::plugin_host::ensure_plugin_running(app, crate::surfaces::browser::PLUGIN);
+    }
     let key = crate::panels::panel_key(crate::surfaces::browser::PLUGIN, &id.to_string());
     let side = app.kernel.slots.get_mut(&crate::panels::SIDE);
     side.shared_open = shared_open;

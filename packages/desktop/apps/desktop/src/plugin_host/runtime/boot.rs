@@ -351,12 +351,12 @@ pub(in crate::plugin_host) fn adopt_later_id(app: &mut App, id: &str) -> bool {
     true
 }
 
-/// Whether built-in `id` has work of its own to do from launch, without a use: the updater's check,
-/// pill and What's new, and Pairing while Keep screen active holds the display. Those start in idle
-/// time rather than waiting for a use.
+/// Whether built-in `id` has work of its own to do from launch, without a use: the updater's
+/// What's New check on a new version, and Pairing while Keep screen active holds the display.
+/// Those start in idle time rather than waiting for a use.
 pub(super) fn background(id: &str) -> bool {
     match id {
-        "updater" => true,
+        "updater" => crate::updater::needs_whats_new(),
         "pairing" => stores::text("pairing", "plugin.pairing", "keepScreenActive").is_some_and(|v| &*v == "true"),
         _ => false,
     }

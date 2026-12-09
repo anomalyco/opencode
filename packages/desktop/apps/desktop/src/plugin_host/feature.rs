@@ -34,6 +34,7 @@ pub fn popover_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// `site`: chosen already when `choose` (a tab of the person's), and `tab` loads again once cookies
 /// came in (official `panel.tsx:603-618`).
 pub fn browser_import_site(app: &mut App, site: Option<String>, choose: bool, tab: u64, tx: &mut Tx) {
+    let _ = runtime::boot::ensure_plugin_running(app, crate::surfaces::browser::PLUGIN);
     let payload = rune_psychoscript::Data::Map(std::collections::BTreeMap::from([
         ("site".to_owned(), site.map_or(rune_psychoscript::Data::Nil, rune_psychoscript::Data::String)),
         ("choose".to_owned(), rune_psychoscript::Data::Bool(choose)),
@@ -46,6 +47,55 @@ pub fn browser_import_site(app: &mut App, site: Option<String>, choose: bool, ta
         }
     }
     tx.instant();
+    if fired {
+        requests::carry_out(app, tx);
+    }
+}
+
+/// Wakes any deferred or dormant plugin listening to `Updater.StateChanged` (e.g. `updater`
+/// when the native updater transitions to `Ready`, `DownloadRequired`, `Installing`, or
+/// `Installed`) and delivers the current state immediately to newly-started listeners while
+/// stamping `seen` so `watch::poll` does not duplicate-fire on the same tick.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn notify_updater_state_changed(app: &mut App, tx: &mut Tx) {
+    const SIGNAL: &str = "Updater.StateChanged";
+    let has_waiting = app
+        .plugins
+        .dormant
+        .asleep
+        .values()
+        .any(|a| a.record.signals.iter().any(|s| s == SIGNAL))
+        || app.plugins.boot.later().iter().any(|f| {
+            f.tier != crate::plugin_host::Tier::Bundled
+                || runtime::sources::signals(&f.manifest.id).contains(&SIGNAL)
+        });
+    if !has_waiting {
+        return;
+    }
+    let already_running: std::collections::HashSet<String> = app
+        .plugins
+        .running()
+        .map(|(_, p)| p.manifest.id.clone())
+        .collect();
+    runtime::boot::doze_owed(app);
+    runtime::boot::adopt_later_signal(app, SIGNAL);
+    dormant::wake_signal(app, SIGNAL);
+    let rev = crate::updater::revision_untracked(app);
+    let payload = crate::updater::state_data(app);
+    let mut fired = false;
+    for i in 0..app.plugins.list.len() {
+        let Some(vm) = app.plugins.list[i].script().and_then(rune_psychoscript::Script::vm_id) else {
+            continue;
+        };
+        if already_running.contains(&app.plugins.list[i].manifest.id) {
+            continue;
+        }
+        if !app.plugins.list[i].half.signals.borrow().contains_key(&(vm, SIGNAL.to_owned())) {
+            continue;
+        }
+        app.plugins.list[i].half.seen.borrow_mut().insert(SIGNAL.to_owned(), rev);
+        fired |= runtime::lifecycle::fire_named(app, i, SIGNAL, payload.clone());
+    }
     if fired {
         requests::carry_out(app, tx);
     }
