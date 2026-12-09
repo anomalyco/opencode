@@ -1,13 +1,19 @@
 // Poke Code: by Roblox Tableboard Studios
 // Model: Google Gemini 3.8 Flash everywhere
 // Free, unlimited, keyless (Google sign-in, no API key)
-// Built-ins: tableboard Luau agent, /luau and /poke commands, ship-systems skill, pokecode theme
+// Built-ins: tableboard Luau agent, /luau /poke /ship commands, ship-systems skill, speed and smarts rules, pokecode theme, Luau LSP
 {
   "$schema": "https://opencode.ai/config.json",
   "model": "google/gemini-3.8-flash",
   "plugin": ["jenslys/opencode-gemini-auth"],
   "instructions": [".opencode/rules/speed.md", ".opencode/rules/smarts.md"],
   "warming": true,
+  "lsp": {
+    "luau-lsp": {
+      "command": ["luau-lsp", "lsp"],
+      "extensions": [".luau", ".lua"],
+    },
+  },
   "small_model": "google/gemini-3.8-flash",
   "share": "disabled",
   "autoupdate": true,

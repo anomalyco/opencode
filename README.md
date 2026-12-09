@@ -67,6 +67,8 @@
 - `/poke` (`.opencode/command/poke.md`): prints the fork's state in one format (Brand, Model, Auth, Price, Extras, Sync), reading the config and FORK-CHANGELOG.md.
 - The ship-systems skill (`.opencode/skills/ship-systems/SKILL.md`): the Cruise Ship Simulator alarm and safety-system architecture, including the Spirit class, the alarm state machine and server-authoritative state.
 - The speed rules (`.opencode/rules/speed.md`): loaded for every agent; batch reads, one-pass multi-file edits, no re-reading unchanged files, terse replies.
+- The smarts rules (`.opencode/rules/smarts.md`): loaded for every agent; follow existing patterns, handle unhappy paths, run tests before claiming done, smallest change that works.
+- The Luau language server (`lsp.luau-lsp` in the config): wired for `.luau` and `.lua` files; once `luau-lsp` is installed on your machine, every agent gets typed diagnostics for free.
 - The pokecode theme (`.opencode/themes/pokecode.json`): the amber-on-navy look, set as the default in `.opencode/tui.json`.
 
 ### Information

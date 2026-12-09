@@ -4,6 +4,7 @@ Changes from upstream opencode, newest first.
 
 ## December 9, 2026
 
+- Major revamp and updated description: the config wires the luau-lsp language server for .luau and .lua files (it activates once luau-lsp is installed, giving typed diagnostics to every agent), the smarts rules joined the built-ins docs, and the repo description now names the speed and smarts rules and /ship.
 - Smarter at coding: a new .opencode/rules/smarts.md loaded for every agent (follow the codebase's existing patterns, handle unhappy paths, run tests before claiming done, find root causes over repeat patches, smallest change that works).
 - Made it code faster still: model warming is on (`"warming": true`), so keep-alive requests keep the model cache hot between turns, and the speed rules gained four more (grep-targeted reads, chained shell commands, no redundant re-runs).
 - Major revamp systems: a new `/ship` command that scaffolds Cruise Ship Simulator Luau modules straight from the ship-systems skill architecture, and the tableboard agent now loads the skill whenever a task touches ship alarms or safety systems.
