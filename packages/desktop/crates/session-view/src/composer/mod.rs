@@ -27,13 +27,16 @@ pub const PROMPT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 /// Shell mode's editor (`editor.tsx:322`): the prompt's 13/20 at 440 in the mono face, -0.04 tracking.
 pub const SHELL_PROMPT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).tracking(-0.04);
 
-/// Where sent prompt `local` shows up. When the tail sits inside the mounted `0.5`-viewport
-/// bottom overscan (`at_end`, or detached close enough that the new row mounts in `commit_for`),
-/// every prompt rises cleanly out of the composer on `SLIDE` while `scroll_to_y(..., f32::MAX)`
-/// re-attaches `stick_bottom`. Further up, the timeline cuts straight to its end (remounting
-/// culled virtual rows under `Commit::Instant`) while the composer shrinks smoothly.
+/// Where sent prompt `local` shows up. Under Smooth Timeline (`!reduced_motion()`), a detached
+/// timeline glides smoothly to its end via `tx.scroll_to(..., 0.0, f32::MAX)` (matching
+/// `packages/app/src/session/timeline/virtualizer.tsx` `behavior: "smooth"`): when the tail sits
+/// inside the mounted `0.5`-viewport bottom overscan, the prompt also rises cleanly out of the
+/// composer on `SLIDE`; further up, Rune's two-viewport pre-jump remounts under `Commit::Instant`
+/// and glides down smoothly without re-fading settled history rows (`#2713`). Under Reduce Motion
+/// (or with Smooth Timeline off), `tx.scroll_to_y(..., f32::MAX)` snaps straight to the end.
 pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     let at_end = s.ends().at_end(session);
+    let smooth = s.smooth_timeline() && !s.reduced_motion();
     let has_attachments = !opencode_kit::mention::user_path_attachments(local).is_empty()
         || !opencode_kit::model::user_files(local).is_empty()
         || !opencode_kit::model::user_secrets(local).is_empty();
@@ -42,10 +45,15 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
         || (!s.ends().far(session)
             && s.ends().recall.marks(session).tail_in_overscan(crate::timeline::BOTTOM_OVERSCAN, reserve));
     if !at_end {
-        s.ends_mut().set_at_end(session, true);
-        tx.scroll_to_y(format!("scroll-{session}"), f32::MAX);
+        let target = format!("scroll-{session}");
+        if smooth {
+            tx.scroll_to(target, 0.0, f32::MAX);
+        } else {
+            s.ends_mut().set_at_end(session, true);
+            tx.scroll_to_y(target, f32::MAX);
+        }
     }
-    if s.smooth_timeline() && !s.reduced_motion() {
+    if smooth {
         // Clear any earlier `tx.instant()` (e.g. closing an open suggestion/history popover)
         // and opt poll-driven sends (dictation, held-submit) into `SLIDE` motion.
         tx.animated();

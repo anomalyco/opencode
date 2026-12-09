@@ -276,21 +276,12 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
 }
 
 /// Dedicated right-aligned "Pending" row rendered once below all undelivered steers
-/// (`RowContent::PendingFooter`). Gated by `Fades::pending_gate` via `Tx::launch_gated` so it
-/// stays invisible while any steer bubble is flying through its band and fades in smoothly the
-/// moment the bubble lands — matching `Working`'s calm, zero-collision discipline.
-pub fn pending_footer_row<S: TimelineHost>(s: &S, p: &Pal) -> El {
+/// (`RowContent::PendingFooter`). Presence enter/exit runs on the stable row root in `wrap.rs`
+/// (rather than `Fades::pending_gate`) so the first steer fades `"Pending"` in as its rising
+/// bubble clears the footer band, subsequent steers glide the already-mounted label smoothly down
+/// at full opacity without blinking out, and delivery unmount fades it smoothly out.
+pub fn pending_footer_row<S: TimelineHost>(_s: &S, p: &Pal) -> El {
     let label = text(opencode_i18n::t!("ui.message.pending")).key("pending").font(PROMPT_META).color(p.faint);
-    let label = if s.reduced_motion() {
-        label
-    } else {
-        label
-            .live_opacity(s.working_state().fades.binding_pending())
-            .transition(
-                rune::Transition::asymmetric(rune::Transition::none(), rune::Transition::opacity())
-                    .springs(rune::SpringPair::new(rune::Spring::NONE, rune::Spring::new(0.05, 0.0))),
-            )
-    };
     row().key("pending-footer").w_full().pt(6.0).h(24.0).justify_end().child(label)
 }
 

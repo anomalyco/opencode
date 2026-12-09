@@ -194,7 +194,7 @@ impl RowSpec {
         cx: &RowMemoContext<'_>,
         shell: Option<RowShell<'_>>,
     ) -> El {
-        let ver = (cx.base, ctx.reduced_motion);
+        let ver = (cx.base, ctx.reduced_motion, ctx.smooth_timeline);
         self.memo_row(p, shell, stamp_cache::TAG_PENDING_FOOTER, ver, || self.wrap(s, parts::pending_footer_row(s, p)))
     }
 

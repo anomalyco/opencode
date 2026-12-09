@@ -280,7 +280,18 @@ impl RowSpec {
         } else if matches!(self.content, RowContent::PendingFooter) {
             // Moves on the exact same SLIDE spring as the steer bubbles above it; soft 12 pt
             // feather ensures delivery unmount never hard-slices the label while collapsing.
-            row.fold_glide(opencode_ui::roll::SLIDE).fold_feather(12.0)
+            // Enter holds opacity at 0 while `presence < 0.45` so the first rising steer bubble
+            // clears the footer band before "Pending" eases in, keeps opacity at 1.0 while mounted
+            // across subsequent steers, and fades smoothly out on delivery unmount.
+            let row = row.fold_glide(opencode_ui::roll::SLIDE).fold_feather(12.0);
+            if s.smooth_timeline() && !s.reduced_motion() {
+                let mut tr = rune::Transition::opacity()
+                    .springs(rune::SpringPair::new(opencode_ui::roll::SLIDE, rune::Spring::new(0.16, 0.0)));
+                tr.insertion.opacity_window = (0.45, 1.0);
+                row.transition(tr)
+            } else {
+                row.transition(rune::Transition::none())
+            }
         } else if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. } | RowContent::TurnFooter { .. }) {
             // User/Pending prompts and sealed TurnFooters (growing their bottom `under` room when
             // a new prompt lands below) glide on SLIDE with zero feather mask over Copy/meta.

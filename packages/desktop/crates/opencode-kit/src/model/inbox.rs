@@ -102,7 +102,7 @@ pub fn inbox_payload(id: &str) -> Option<Value> {
 /// Drops the raw admission payload once a queued/steered prompt is delivered to the transcript:
 /// delivered `Message::User` reuses the inbox item's id, so `retain_user_messages` would otherwise
 /// pin its raw JSON (including inline base64 attachments) for the transcript's entire lifetime.
-pub(crate) fn forget_inbox_payload(id: &str) {
+pub fn forget_inbox_payload(id: &str) {
     if INBOX_PAYLOAD_COUNT.load(Ordering::Acquire) == 0 {
         return;
     }

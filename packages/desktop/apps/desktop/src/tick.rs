@@ -494,8 +494,7 @@ pub(crate) fn poll_stream(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         {
             s.refresh_fixture_page(sid);
         }
-        s.live_event(ty, data, tx);
-        changed = true;
+        changed |= s.live_event(ty, data, tx);
     }
     // The next playback event is due by the clock: the window frames then too (not only when the
     // playback thread's wake arrives, which may be a frame later), as a timer asks.

@@ -718,8 +718,7 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
             .hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE)
             .on_press(crate::disclosure::set_in_row::<S>(toggle.key, toggle.default_open, toggle.row, toggle.hold, toggle.hint));
     }
-    // The turn a launched prompt opens shows its lane once that prompt's bubble lands, as
-    // `Pending` does (`parts::pending_footer_row`).
+    // The turn a launched prompt opens shows its lane once that prompt's bubble lands.
     if let Some(f) = fades.filter(|_| landing && !reduced) {
         status = status.live_opacity(f.binding_pending());
     }
