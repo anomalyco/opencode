@@ -44,6 +44,7 @@ for (const api of [OpenAIChat.api, OpenAIResponses.api]) {
           call_id: "call_1",
           name: "lookup",
           arguments: "{}",
+          status: "completed",
         })
       expect(message.content[0]).toEqual({ type: "tool-call", id: "call_1", name: "lookup", input: undefined })
     }),

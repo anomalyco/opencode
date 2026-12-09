@@ -26,6 +26,7 @@ import { Image } from "./image.js"
 import { LocationWatcher } from "./filesystem/location-watcher.js"
 import { Integration } from "./integration.js"
 import { Location } from "./location.js"
+import { CodeModeRepl } from "./codemode/repl.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
 import { FileAccess } from "./file-access.js"
 import { ModelResolver } from "./model-resolver.js"
@@ -120,6 +121,7 @@ const nodes = [
   Snapshot.node,
   SessionRunnerLLM.node,
   ServerHandoff.node,
+  CodeModeRepl.node,
   Vcs.node,
   // Start repository watches only after boot-critical filesystem and Git work.
   LocationWatcher.node,
@@ -199,7 +201,13 @@ export function layer(ref: Location.Ref, options: Options = {}): Layer.Layer<Ser
           ),
         ),
     ),
-    Layer.tap((context) => Effect.addFinalizer(() => Context.get(context, LocationLifecycle.Service).shutdown)),
+    Layer.tap((context) =>
+      Effect.addFinalizer(() =>
+        Context.get(context, LocationLifecycle.Service).shutdown.pipe(
+          Effect.ensuring(Effect.sync(() => Context.get(context, CodeModeRepl.Service).forgetLocation(ref))),
+        ),
+      ),
+    ),
     Layer.tap(() =>
       Effect.logInfo("location services booted", {
         directory: ref.directory,

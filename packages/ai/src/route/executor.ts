@@ -1,4 +1,4 @@
-import { Cause, Clock, Duration, Effect, Layer, Stream } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Stream } from "effect"
 import {
   FetchHttpClient,
   Headers,
@@ -7,20 +7,19 @@ import {
   HttpClientRequest,
   HttpClientResponse,
 } from "effect/http"
+import { AIError, HttpContext, HttpRateLimitDetails, TransportError } from "../schema/errors.js"
 import {
-  AIError,
   DEFAULT_CHUNK_TIMEOUT_MS,
   DEFAULT_HTTP_TIMEOUT_MS,
-  HttpContext,
-  HttpRateLimitDetails,
   timeoutConfig,
-  TransportError,
   type ClientTls,
   type HttpTimeout,
   type RequestTimeout,
-} from "../schema/index.js"
+} from "../schema/options.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
 import {
+  BodyTimeoutError,
+  ClientMiddleware,
   composeMiddleware,
   CurrentMiddleware,
   CurrentTimeout,
@@ -35,6 +34,7 @@ import {
 } from "./executor-service.js"
 
 export {
+  ClientMiddleware,
   composeMiddleware,
   CurrentMiddleware,
   CurrentTimeout,
@@ -179,24 +179,31 @@ export const httpFailure = (input: {
 const timeoutDuration = (value: HttpTimeout | undefined, fallback = DEFAULT_HTTP_TIMEOUT_MS) =>
   value === false ? Duration.infinity : Duration.millis(value ?? fallback)
 
-const timeoutError = (url: string, operation: HttpOperation, message: string, http?: HttpContext) =>
+const timeoutError = (
+  url: string,
+  operation: HttpOperation,
+  message: string,
+  timeout: TransportError["timeout"],
+  http?: HttpContext,
+) =>
   new AIError({
     reason: new TransportError({
       message,
       transport: "http",
       operation,
       code: "Timeout",
+      timeout,
       url,
       http,
     }),
   })
 
-const bodyTimeoutError = (response: HttpClientResponse.HttpClientResponse, message: string) =>
+const bodyTimeoutError = (response: HttpClientResponse.HttpClientResponse, scope: BodyTimeoutError["scope"]) =>
   new HttpClientError.HttpClientError({
     reason: new HttpClientError.DecodeError({
       request: response.request,
       response,
-      cause: new Cause.TimeoutError(message),
+      cause: new BodyTimeoutError(scope),
     }),
   })
 
@@ -220,7 +227,7 @@ const withBodyTimeouts = (
     ),
     Stream.timeoutOrElse({
       duration: limits.chunk,
-      orElse: () => Stream.fail(bodyTimeoutError(raw, "Timed out waiting for response data")),
+      orElse: () => Stream.fail(bodyTimeoutError(raw, "chunk")),
     }),
   )
   const deadline = limits.deadline
@@ -232,7 +239,7 @@ const withBodyTimeouts = (
             chunked.pipe(
               Stream.interruptWhen(
                 Effect.sleep(Duration.millis(Math.max(0, deadline - now))).pipe(
-                  Effect.andThen(Effect.fail(bodyTimeoutError(raw, "Timed out waiting for the response to complete"))),
+                  Effect.andThen(Effect.fail(bodyTimeoutError(raw, "total"))),
                 ),
               ),
             ),
@@ -245,72 +252,77 @@ const withBodyTimeouts = (
   )
 }
 
-export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.effect(
-  Service,
-  Effect.gen(function* () {
-    const http = yield* HttpClient.HttpClient
-    const executeOnce = (
-      request: HttpClientRequest.HttpClientRequest,
-      middleware: HttpMiddleware | undefined,
-      timeout: RequestTimeout | undefined,
-    ) =>
-      Effect.gen(function* () {
-        const started = yield* Clock.currentTimeMillis
-        const limits = timeoutConfig(timeout)
-        // Unlike the header and chunk limits, the whole-request budget has no default.
-        const total = limits.total ? Duration.millis(limits.total) : Duration.infinity
-        const headersLimit = Duration.min(timeoutDuration(limits.headers), total)
-        const send = !middleware
-          ? http.execute(request).pipe(Effect.mapError((error) => httpError({ error, request, operation: "request" })))
-          : middleware(request, (input) =>
-              http
-                .execute(input)
-                .pipe(Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause))))),
-            ).pipe(Effect.mapError((error) => httpError({ error, request, operation: "request" })))
-        const raw = yield* send.pipe(
-          Effect.timeoutOrElse({
-            duration: headersLimit,
-            orElse: () => Effect.fail(timeoutError(request.url, "request", "Timed out waiting for response headers")),
-          }),
-        )
-        const deadline = Duration.isFinite(total) ? started + Duration.toMillis(total) : undefined
-        const response = yield* withBodyTimeouts(raw, {
-          chunk: timeoutDuration(limits.chunk, DEFAULT_CHUNK_TIMEOUT_MS),
-          deadline,
-        })
-        return yield* statusError(response)
-      })
-    return Service.of({
-      // Scoped middleware and timeouts are cleared while the request runs, so a request a middleware makes itself
-      // isn't wrapped again and starts with default timeouts.
-      execute: (request, next) =>
-        Effect.gen(function* () {
-          const middleware = composeMiddleware(yield* CurrentMiddleware, next)
-          const timeout = yield* CurrentTimeout
-          return yield* executeOnce(request, middleware, timeout).pipe(
-            Effect.provideService(CurrentMiddleware, undefined),
-            Effect.provideService(CurrentTimeout, undefined),
-          )
+/** The executor over `http`. */
+export const make = (http: HttpClient.HttpClient): Interface => {
+  const executeOnce = (
+    request: HttpClientRequest.HttpClientRequest,
+    middleware: HttpMiddleware | undefined,
+    timeout: RequestTimeout | undefined,
+  ) =>
+    Effect.gen(function* () {
+      const started = yield* Clock.currentTimeMillis
+      const limits = timeoutConfig(timeout)
+      // Unlike the header and chunk limits, the whole-request budget has no default.
+      const total = limits.total ? Duration.millis(limits.total) : Duration.infinity
+      const headersLimit = Duration.min(timeoutDuration(limits.headers), total)
+      // A whole-request budget shorter than the header limit is the one that elapses first.
+      const headersScope = Duration.isLessThan(total, timeoutDuration(limits.headers)) ? "total" : "headers"
+      const send = !middleware
+        ? http.execute(request).pipe(Effect.mapError((error) => httpError({ error, request, operation: "request" })))
+        : middleware(request, (input) =>
+            http
+              .execute(input)
+              .pipe(Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause))))),
+          ).pipe(Effect.mapError((error) => httpError({ error, request, operation: "request" })))
+      const raw = yield* send.pipe(
+        Effect.timeoutOrElse({
+          duration: headersLimit,
+          orElse: () =>
+            Effect.fail(timeoutError(request.url, "request", "Timed out waiting for response headers", headersScope)),
         }),
+      )
+      const deadline = Duration.isFinite(total) ? started + Duration.toMillis(total) : undefined
+      const response = yield* withBodyTimeouts(raw, {
+        chunk: timeoutDuration(limits.chunk, DEFAULT_CHUNK_TIMEOUT_MS),
+        deadline,
+      })
+      return yield* statusError(response)
     })
-  }),
-)
+  return Service.of({
+    // Scoped middleware and timeouts are cleared while the request runs, so a request a middleware makes itself
+    // isn't wrapped again and starts with default timeouts. Client middleware wraps scoped middleware.
+    execute: (request, next) =>
+      Effect.gen(function* () {
+        const middleware = composeMiddleware(yield* ClientMiddleware, composeMiddleware(yield* CurrentMiddleware, next))
+        const timeout = yield* CurrentTimeout
+        return yield* executeOnce(request, middleware, timeout).pipe(
+          Effect.provideService(CurrentMiddleware, undefined),
+          Effect.provideService(CurrentTimeout, undefined),
+        )
+      }),
+  })
+}
 
-export const fetchLayer = layer.pipe(Layer.provide(FetchHttpClient.layer))
+/** The executor over the `HttpClient` in context. */
+export const current = HttpClient.HttpClient.useSync(make)
 
-/** `fetchLayer` sending through `fetch` instead of `globalThis.fetch`. */
-export const fetchLayerWith = (fetch: typeof globalThis.fetch) =>
-  layer.pipe(
-    Layer.provide(
-      Layer.effect(
-        HttpClient.HttpClient,
-        HttpClient.HttpClient.useSync((client) =>
-          HttpClient.transformResponse(client, Effect.provideService(FetchHttpClient.Fetch, fetch)),
-        ),
-      ),
+export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.effect(Service, current)
+
+export type Http = HttpClient.HttpClient
+
+/** The `HttpClient` in context, for a client to provide to the downloads it makes. */
+export const httpContext = HttpClient.HttpClient.useSync((http) => Context.make(HttpClient.HttpClient, http))
+
+export const fetchHttp: Layer.Layer<HttpClient.HttpClient> = FetchHttpClient.layer
+
+/** `fetchHttp` sending through `fetch` instead of `globalThis.fetch`. */
+export const fetchHttpWith = (fetch: typeof globalThis.fetch): Layer.Layer<HttpClient.HttpClient> =>
+  Layer.effect(
+    HttpClient.HttpClient,
+    HttpClient.HttpClient.useSync((client) =>
+      HttpClient.transformResponse(client, Effect.provideService(FetchHttpClient.Fetch, fetch)),
     ),
-    Layer.provide(FetchHttpClient.layer),
-  )
+  ).pipe(Layer.provide(FetchHttpClient.layer))
 
 /**
  * Sends through `execute`, presenting `tls` on each request. Apply it only where a provider request is sent, so
@@ -344,28 +356,5 @@ export const withFetch = (
     )
   return middleware === undefined ? send : (request) => middleware(request, send)
 }
-
-/**
- * Run `fn` on every request: it sees the raw response before status classification, inside middleware already on
- * `executor`, and outside per-call and scoped ({@link withMiddleware}) middleware.
- */
-export const middleware = (fn: HttpMiddleware, executor: Layer.Layer<Service> = fetchLayer): Layer.Layer<Service> =>
-  Layer.effect(
-    Service,
-    Effect.gen(function* () {
-      const inner = yield* Service
-      return Service.of({
-        // Scoped middleware sits where per-call middleware does, inside `fn`; it is read here and cleared so the
-        // executors below don't apply it again.
-        execute: (request, next) =>
-          Effect.gen(function* () {
-            const scoped = composeMiddleware(yield* CurrentMiddleware, next)
-            return yield* inner
-              .execute(request, composeMiddleware(fn, scoped))
-              .pipe(Effect.provideService(CurrentMiddleware, undefined))
-          }),
-      })
-    }),
-  ).pipe(Layer.provide(executor))
 
 export * as RequestExecutor from "./executor.js"

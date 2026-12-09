@@ -105,6 +105,19 @@ test("Ctrl+, opens settings as soon as the app loads", async ({ page }) => {
   await expect(page).toHaveURL("/settings")
 })
 
+test("Ctrl+Shift+, pops settings into its own window, which has no button for it", async ({ page }) => {
+  await open(page)
+  const settings = page.getByTestId("settings-screen")
+  await expect(settings.getByRole("tab", { name: "Preferences", exact: true })).toBeVisible()
+  await expect(page.locator('[data-action="settings-pop-out"]')).toHaveCount(0)
+
+  const popup = page.waitForEvent("popup")
+  await page.keyboard.press("Control+Shift+,")
+  const window = await popup
+  await expect(window.getByTestId("settings-screen")).toBeVisible()
+  await expect(page.getByTestId("settings-screen")).toHaveCount(0)
+})
+
 test("a settings page survives refresh", async ({ page }) => {
   const { settings } = await open(page)
   const appearance = settings.getByRole("tab", { name: "Appearance", exact: true })
@@ -632,7 +645,7 @@ test("project list menus rename, edit, add, and stay inside the scrollport", asy
   const card = panel.getByRole("listitem").filter({ hasText: "rebase" })
   const more = card.getByRole("button", { name: "More options", exact: true })
   await more.click()
-  await expect(menu.getByRole("menuitem")).toHaveText(["Edit", "Rename", "Clear notifications"])
+  await expect(menu.getByRole("menuitem")).toHaveText(["Edit", "Rename", "Clear notifications", "Close"])
   await menu.getByRole("menuitem", { name: "Edit", exact: true }).click()
   await expect(panel.getByRole("heading", { name: "rebase", exact: true })).toBeVisible()
   await settings.getByRole("button", { name: "Back to projects", exact: true }).click()
@@ -717,7 +730,7 @@ test("project settings open as a nested view that keeps its route", async ({ pag
   await expect(settings.getByRole("tab", { name: "Scripts", exact: true })).toHaveCount(0)
   const menu = page.getByRole("menu")
   await settings.locator(".settings-tab-header").getByRole("button", { name: "More options", exact: true }).click()
-  await expect(menu.getByRole("menuitem")).toHaveText(["Clear notifications"])
+  await expect(menu.getByRole("menuitem")).toHaveText(["Clear notifications", "Close"])
   // Escape must reach the menu, not the settings screen behind it.
   await expect.poll(() => menu.evaluate((element) => element.contains(document.activeElement))).toBe(true)
   await page.keyboard.press("Escape")

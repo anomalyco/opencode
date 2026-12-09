@@ -1077,11 +1077,13 @@ declare module "opencode:plugin" {
     type: "busy"
   }
 
-  export type ArtifactCapability = "static" | "server-code" | "sqlite" | "durable-objects"
+  export type ArtifactCapability = "static" | "spa" | "server-code" | "sqlite" | "kv" | "blob" | "cron" | "durable-objects"
 
   export type ArtifactContent = {
     info: ArtifactInfo
     files: Record<string, string>
+    omitted: Record<string, number>
+    source: "live" | "snapshot"
   }
 
   export type ArtifactID = string
@@ -1093,6 +1095,7 @@ declare module "opencode:plugin" {
     title: string
     entry: string
     url: string
+    visibility?: ArtifactVisibility
     time: ArtifactTime
   }
 
@@ -1100,6 +1103,8 @@ declare module "opencode:plugin" {
     id: ArtifactProviderIDEncoded
     name: string
     capabilities: ArtifactCapability[]
+    audiences: ArtifactVisibility[]
+    defaultAudience: ArtifactVisibility
     default: boolean
   }
 
@@ -1111,6 +1116,8 @@ declare module "opencode:plugin" {
   }
 
   export type ArtifactUpdated = _Event1<"artifact.updated", unknown>
+
+  export type ArtifactVisibility = "local" | "private" | "public"
 
   export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
@@ -1187,9 +1194,11 @@ declare module "opencode:plugin" {
   export type AutomationTarget = {
     session: SessionID
     subagent?: unknown
+    model?: unknown
   } | {
     subagent: AgentID
     session?: unknown
+    model?: string
   }
 
   /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for a connected MCP server advertising push delivery. */
@@ -1387,7 +1396,7 @@ declare module "opencode:plugin" {
     automations?: boolean
     permissions?: PermissionRuleset
     policies?: Array<{
-      action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
+      action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "experimental.server.pair" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
       resource: string
       effect: "allow" | "deny"
     }>
@@ -1458,6 +1467,7 @@ declare module "opencode:plugin" {
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
       rich_media?: boolean
+      mcp_apps?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
@@ -1477,7 +1487,7 @@ declare module "opencode:plugin" {
       location_idle_timeout?: string | false
       machine_relays?: string[] | false
       policies?: Array<{
-        action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
+        action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "experimental.server.pair" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
         resource: string
         effect: "allow" | "deny"
       }>
@@ -2456,6 +2466,13 @@ declare module "opencode:plugin" {
 
   export type MachineVersion = string
 
+  export type McpAppCallResult = {
+    isError: boolean
+    content: Array<Record<string, unknown>>
+    structuredContent?: unknown
+    _meta?: Record<string, unknown>
+  }
+
   export type McpLocalConfigEncoded = {
     type: "local"
     command: string[]
@@ -2511,6 +2528,26 @@ declare module "opencode:plugin" {
   export type McpResourceCatalog = {
     resources: McpResource[]
     templates: McpResourceTemplate[]
+  }
+
+  export type McpResourceContent = {
+    server: string
+    uri: string
+    contents: McpResourceContentPart[]
+  }
+
+  export type McpResourceContentPart = {
+    type: "text"
+    uri: string
+    text: string
+    mimeType?: string
+    _meta?: Record<string, unknown>
+  } | {
+    type: "blob"
+    uri: string
+    blob: string
+    mimeType?: string
+    _meta?: Record<string, unknown>
   }
 
   export type McpResourceTemplate = {
@@ -3137,6 +3174,145 @@ declare module "opencode:plugin" {
     reason: "auto" | "manual"
     inputID?: SessionMessageID
   }>
+
+  export type SessionContextUsageBucket = {
+    id: SessionContextUsageBucketID
+    tokens: number
+    count: number
+    items: SessionContextUsageBucketItem[]
+    inTok?: number
+    outTok?: number
+  }
+
+  export type SessionContextUsageBucketID = "codemode" | "files" | "shell" | "agents" | "media" | "compaction" | "notices" | "skills" | "agents_global" | "agents_local" | "mcp" | "cm_catalog" | "baseline" | "reasoning" | "chat"
+
+  export type SessionContextUsageBucketItem = {
+    id: string
+    label: string
+    tokens: number
+    chars: number
+    ref?: SessionContextUsageItemRef
+    inTok?: number
+    outTok?: number
+  }
+
+  export type SessionContextUsageCache = {
+    last: SessionContextUsageCacheTokens
+    session: SessionContextUsageCacheTokens
+    misses: number
+  }
+
+  export type SessionContextUsageCacheTokens = {
+    input: number
+    cacheRead: number
+    cacheWrite: number
+  }
+
+  export type SessionContextUsageInfo = {
+    sessionID: SessionID
+    throughSeq: number
+    compacted: boolean
+    compactionCount: number
+    estimatedTotal: number
+    window: SessionContextUsageWindow
+    cache: SessionContextUsageCache
+    media: SessionContextUsageMedia
+    prompt: SessionContextUsagePrompt
+    buckets: SessionContextUsageBucket[]
+    steps: SessionContextUsageStep[]
+  }
+
+  export type SessionContextUsageItemRef = {
+    kind: SessionContextUsageItemRefKind
+    source?: string
+    messageID?: SessionMessageID
+    partID?: string
+    index?: number
+    name?: string
+    toolName?: string
+  }
+
+  export type SessionContextUsageItemRefKind = "system" | "tools" | "instruction" | "message" | "part" | "compaction"
+
+  export type SessionContextUsageMedia = {
+    count: number
+    bytes: number
+    dims?: SessionContextUsageMediaDim[]
+  }
+
+  export type SessionContextUsageMediaDim = {
+    width: number
+    height: number
+    mime: string
+  }
+
+  export type SessionContextUsagePrompt = {
+    source: SessionContextUsagePromptSource
+    system: SessionContextUsagePromptPart[]
+    tools: SessionContextUsagePromptPart[]
+  }
+
+  export type SessionContextUsagePromptPart = {
+    label: string
+    source: string
+    chars: number
+    tokens: number
+    text?: string
+  }
+
+  export type SessionContextUsagePromptSource = "live" | "estimated"
+
+  export type SessionContextUsageRawInfo = {
+    sessionID: SessionID
+    throughSeq: number
+    source: SessionContextUsagePromptSource
+    model?: ModelRef
+    measuredPrompt: number
+    parts: SessionContextUsageRawPart[]
+  }
+
+  export type SessionContextUsageRawPart = {
+    index: number
+    slot: SessionContextUsageRawSlot
+    wire: string
+    role: SessionContextUsageRawRole
+    category: SessionContextUsageBucketID
+    title: string
+    chars: number
+    tokens: number
+    offsetTokens: number
+    meta?: string
+    ref?: SessionContextUsageItemRef
+    text?: string
+  }
+
+  export type SessionContextUsageRawRole = "system" | "tools" | "user" | "assistant" | "tool"
+
+  export type SessionContextUsageRawSlot = "system" | "tools" | "messages"
+
+  export type SessionContextUsageStep = {
+    seq: number
+    messageID: SessionMessageID
+    prompt: number
+    input: number
+    output: number
+    reasoning: number
+    cacheRead: number
+    cacheWrite: number
+    delta: number
+    primary?: SessionContextUsageBucketID
+    label: string
+  }
+
+  export type SessionContextUsageWindow = {
+    measured: number
+    limit: number
+    compactionTrigger?: number
+    reserve?: number
+    lastOutput: number
+    lastReasoning: number
+    model?: ModelRef
+  }
 
   export type SessionCreated = _Event2<"session.created", {
     sessionID: SessionID
@@ -4299,6 +4475,12 @@ declare module "opencode:plugin" {
     session(id: string): Session | undefined
     sessions(): Session[]
     family(id: string): Family
+    /**
+     * The loaded messages of session `id`, oldest first. They hold no provider replay state: no `native` (a
+     * completed compaction's is `{ messages: true }` when the provider kept a window), `snapshot`, `rawFinish` or
+     * running tool `data`. A user file the server keeps as a blob (`experimental.media_blob`) holds its
+     * `media:<hash>` ref in `data`; `experimental.media.get` reads its bytes.
+     */
     messages(id: string): SessionMessageInfo[]
     /** The inbox items of session `id` the server has not delivered yet, oldest first; empty while its inbox is not loaded. */
     pending(id: string): SessionInboxInfo[]
@@ -4617,6 +4799,7 @@ declare module "opencode:plugin" {
           files: Record<string, string>
           entry?: string
           provider?: string
+          visibility?: ArtifactVisibility
           sessionID?: SessionID
         }) => Promise<{
           location: LocationPublicRef
@@ -4730,6 +4913,9 @@ declare module "opencode:plugin" {
             title?: {
               model?: ConfigModelShort | null
             }
+          }
+          experimental?: {
+            mcp_apps?: boolean | null
           }
         }) => Promise<void>
       }
@@ -4849,6 +5035,27 @@ declare module "opencode:plugin" {
           location?: { directory?: string }
           config: McpLocalConfigEncoded | McpRemoteConfigEncoded
         }) => Promise<void>
+        app: {
+          call: (input: {
+            server: string
+            location?: { directory?: string }
+            sessionID: SessionID & unknown
+            name: unknown
+            arguments?: Record<string, unknown> | null
+          }) => Promise<{
+            location: LocationPublicRef
+            data: McpAppCallResult
+          }>
+          resource: (input: {
+            server: string
+            location?: { directory?: string }
+            sessionID: SessionID & unknown
+            uri: string
+          }) => Promise<{
+            location: LocationPublicRef
+            data: McpResourceContent
+          }>
+        }
         client: {
           token: (input: {
             location?: { directory?: string }
@@ -4992,6 +5199,15 @@ declare module "opencode:plugin" {
         }
       }
       session: {
+        contextRaw: (input: {
+          sessionID: string
+          includePrompt?: boolean
+        }) => Promise<SessionContextUsageRawInfo>
+        contextUsage: (input: {
+          sessionID: string
+          topItems?: number
+          includeText?: boolean
+        }) => Promise<SessionContextUsageInfo>
         export: (input: {
           sessionID: string
           sanitize?: boolean

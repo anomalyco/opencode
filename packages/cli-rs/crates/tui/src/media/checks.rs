@@ -10,6 +10,8 @@ use crate::prelude::*;
 
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(60);
+/// A check that failed this many times in a row stops, until a reader asks again: about ten minutes of retries.
+const RETRIES: u32 = 12;
 
 #[derive(Default)]
 pub(crate) struct Check {
@@ -20,6 +22,8 @@ pub(crate) struct Check {
     again: bool,
     failures: u32,
     retrying: bool,
+    /// Paused after failing without an answer: any reader's next ask starts it again, even one that asked before.
+    stopped: bool,
     waiters: Vec<Waiter>,
 }
 
@@ -40,7 +44,7 @@ pub fn exists(
     if check.found {
         return true;
     }
-    if !asked.borrow_mut().insert(file.to_owned()) {
+    if !asked.borrow_mut().insert(file.to_owned()) && !(check.stopped && !check.running && !check.retrying) {
         return false;
     }
     check.waiters.retain(|waiter| waiter.strong_count() > 0);
@@ -56,6 +60,11 @@ pub fn exists(
     false
 }
 
+/// How many files the checks have found, which only grows.
+pub fn found_count(tui: &Tui) -> usize {
+    tui.media.checks.borrow().values().filter(|check| check.found).count()
+}
+
 /// Whether `file` is known to exist, without asking.
 pub fn found(tui: &Tui, file: &str) -> bool {
     tui.media.checks.borrow().get(file).is_some_and(|check| check.found)
@@ -65,6 +74,7 @@ fn start(tui: &Tui, file: String, location: LocationRef) {
     if let Some(check) = tui.media.checks.borrow_mut().get_mut(&file) {
         check.running = true;
         check.again = false;
+        check.stopped = false;
     }
     let (client, local) = (tui.data.client().clone(), tui.startup.args.local);
     let (path, place) = (file.clone(), location.clone());
@@ -86,6 +96,11 @@ fn finish(tui: &Rc<Tui>, file: String, location: LocationRef, result: Result<boo
             return start(tui, file, location);
         }
         Ok(false) => {}
+        // No reader is left to show the file, or the server has not answered for long: stop until one asks again.
+        Err(_) if check.failures >= RETRIES || check.waiters.iter().all(|waiter| waiter.strong_count() == 0) => {
+            check.failures = 0;
+            check.stopped = true;
+        }
         Err(_) => {
             let delay = RETRY_FIRST.saturating_mul(2u32.saturating_pow(check.failures)).min(RETRY_MAX);
             check.failures += 1;

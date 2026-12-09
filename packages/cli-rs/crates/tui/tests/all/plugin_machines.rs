@@ -48,7 +48,7 @@ impl Life {
         // The project root, so the loader looks for plugins in this directory and none above it.
         std::fs::create_dir(root.path().join(".git")).unwrap();
         let config = root.path().join("config");
-        let plugins = if project { root.path().join(".opencode/plugins") } else { config.join("plugins") };
+        let plugins = if project { root.path().join(".opencode").join("plugins") } else { config.join("plugins") };
         let copy = |name: &str| {
             let dir = plugins.join(format!("parity.{name}"));
             std::fs::create_dir_all(&dir).unwrap();

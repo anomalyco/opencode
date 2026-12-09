@@ -73,7 +73,7 @@ export type Hooks<R = never> = {
 }
 
 /** Runs `before`, then `run`, then `after` with how it ended, including when interrupted (unless `detaching`). */
-export const hooked = <Call, A, R>(
+const hooked = <Call, A, R>(
   call: Call,
   before: ((call: Call) => Effect.Effect<void, unknown, R>) | undefined,
   after: ((call: Call, result: CallResult) => Effect.Effect<void, never, R>) | undefined,
@@ -192,13 +192,13 @@ const describeTool = <R>(visible: VisibleTool<R>): ToolDescription => {
 }
 
 /** Tools indexed once per runtime, with discovery materialized on demand. */
-export type Prepared<R = never> = {
+type Prepared<R = never> = {
   readonly root: ToolNode<R>
   readonly catalog: ReadonlyArray<ToolDescription>
   readonly searchIndex: ReadonlyArray<SearchEntry>
 }
 
-export type SearchEntry = {
+type SearchEntry = {
   readonly description: ToolDescription
   /** Position in the full search index, for scoring through the word index. */
   readonly position: number
@@ -227,13 +227,24 @@ const brevityBoost = 0.5
 /** A query word of 4+ letters also matches longer words it starts with, at this weight: `term` → `terminal`. */
 const prefixWeight = 0.3
 
-/** Words split at case changes and non-alphanumerics: `listUserGroups` → list, user, groups. */
-const splitWords = (text: string): Array<string> =>
-  text
+const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" })
+
+/**
+ * Words split at case changes and non-alphanumerics: `listUserGroups` → list, user, groups. Non-ASCII text keeps its
+ * letters and is split by the Unicode word segmenter, so scripts written without spaces (`搜索记录` → 搜索, 记录) and
+ * accented words still produce words.
+ */
+const splitWords = (text: string): Array<string> => {
+  const lower = text
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .normalize("NFC")
     .toLowerCase()
-    .split(/[^a-z0-9]+/)
+  if (/^[\x00-\x7f]*$/.test(lower)) return lower.split(/[^a-z0-9]+/).filter((word) => word.length > 0)
+  return Array.from(wordSegmenter.segment(lower))
+    .filter((segment) => segment.isWordLike)
+    .flatMap((segment) => segment.segment.split(/[^\p{L}\p{M}\p{N}]+/u))
     .filter((word) => word.length > 0)
+}
 
 /** Plural endings only, applied the same everywhere: `settings` → `setting`, `statuses` → `status`, `vms` → `vm`. */
 const stem = (word: string) => {

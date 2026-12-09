@@ -5,10 +5,9 @@
 
 use opencode_api::generated::*;
 
-use crate::forms::{Form, FormRead};
 use crate::location::{Catalog, Loaded, Location};
-use crate::messages::{HeadPages, Page, StreamPart};
-use crate::reads::ReadKey;
+use crate::messages::{HeadPages, Older, Page, StreamPart, WindowRead};
+use crate::reads::{LocationKey, ReadKey};
 use crate::sessions::{Outcome, SessionKey};
 use crate::state::{Error, State};
 
@@ -52,13 +51,14 @@ pub(crate) enum Completion {
         message: SessionMessageID,
         result: Result<SessionMessageInfo, Error>,
     },
-    /// Older messages, oldest last, read from `page`, and the cursor after them.
+    /// Older messages read from `page`.
     Older {
         session: SessionID,
         page: Page,
-        fetched: Vec<SessionMessageInfo>,
-        next: Option<String>,
+        older: Older,
     },
+    /// A page that moves a window away from the tail.
+    Window(WindowRead, SessionMessagesResponse),
     /// The older-page load `token` ended.
     OlderEnded {
         session: SessionID,
@@ -80,14 +80,14 @@ pub(crate) enum Completion {
         proposed: SessionMessageID,
         result: Result<SessionInboxCompaction, Error>,
     },
-    Permissions(List, Result<Vec<PermissionRequest>, Error>),
+    /// What waits at a location, and the location the server answered with.
+    Permissions(Asks, Result<(Location, Vec<PermissionRequest>), Error>),
+    Forms(Asks, Result<(Location, Vec<FormInfo>), Error>),
     /// A permission request this client replied to, or found settled.
     PermissionReplied {
         session: SessionID,
         request: PermissionID,
     },
-    /// Forms, and for global ones the location the server read them at.
-    Forms(Forms, Result<(Vec<Form>, Option<Location>), Error>),
     /// A form this client answered or cancelled, or found settled.
     FormReplied {
         owner: String,
@@ -130,7 +130,7 @@ pub(crate) struct Head {
     pub(crate) incarnation: u64,
 }
 
-/// A read of a list of a session that events change while it is read.
+/// A read of a session's inbox, which events change while it is read.
 pub(crate) struct List {
     pub(crate) ticket: Ticket,
     pub(crate) session: SessionID,
@@ -138,11 +138,11 @@ pub(crate) struct List {
     pub(crate) started: u64,
 }
 
-/// A read of the forms of a session, or the global forms of a location.
-pub(crate) struct Forms {
+/// A read of the permission requests or the forms that wait at a location, as its key says.
+pub(crate) struct Asks {
     pub(crate) ticket: Ticket,
-    pub(crate) form: FormRead,
-    pub(crate) read: u64,
+    pub(crate) at: LocationKey,
+    pub(crate) location: Location,
     pub(crate) started: u64,
 }
 
@@ -221,13 +221,13 @@ pub(crate) enum Effect {
     Websearch(Location),
     /// The running jobs of a synced tree (already invalidated).
     Jobs(SessionID),
-    /// Pending permission requests, after an overflowed read (already invalidated).
-    Permissions(SessionID),
-    /// Forms of an owner, after an overflowed read (already invalidated).
-    Forms(String, Option<Location>),
-    /// The other forms of an owner one of whose forms this client settled (already invalidated): read at once, also
+    /// A location's permission requests, after an overflowed read (already invalidated).
+    Permissions(Location),
+    /// A location's forms, after an overflowed read (already invalidated).
+    Forms(Location),
+    /// The other forms of a location one of whose forms this client settled (already invalidated): read at once, also
     /// offline, and a failure goes unreported.
-    FormsReplied(String, Location),
+    FormsReplied(Location),
 }
 
 /// A streaming delta, borrowed from its event, so it applies without an owned event. Deltas are not durable, and no
@@ -284,7 +284,8 @@ impl Completion {
         Some(match self {
             Self::Session(read, ..) => read.ticket,
             Self::Messages(read, _) => read.ticket,
-            Self::Pending(read, _) | Self::Permissions(read, _) => read.ticket,
+            Self::Pending(read, _) => read.ticket,
+            Self::Permissions(read, _) => read.ticket,
             Self::Forms(read, _) => read.ticket,
             Self::Jobs(read, _) => read.ticket,
             Self::Catalog(read, _) => read.ticket,
@@ -316,6 +317,7 @@ impl Completion {
             Self::Renamed { .. }
             | Self::Missing(_)
             | Self::Older { .. }
+            | Self::Window(..)
             | Self::OlderEnded { .. }
             | Self::Prompted { .. }
             | Self::PermissionReplied { .. }
@@ -330,7 +332,7 @@ impl State {
     pub(crate) fn complete(&mut self, completion: Completion, effects: &mut Vec<Effect>) {
         let settles = completion.ticket().map(|ticket| (ticket, completion.error().is_none()));
         match completion {
-            Completion::Session(read, result, evicts) => self.complete_session_read(read, result, evicts),
+            Completion::Session(read, result, evicts) => self.complete_session_read(read, result, evicts, effects),
             Completion::Created { id, token, fresh, result } => self.complete_creation(&id, token, fresh, result),
             Completion::Renamed { session, title } => self.rename(&session, title),
             Completion::Active(token, result) => self.complete_active(token, result, effects),
@@ -340,7 +342,8 @@ impl State {
                 self.complete_message(&session, incarnation, item)
             }
             Completion::Restored { session, message, result: Ok(item) } => self.restore_files(&session, &message, item),
-            Completion::Older { session, page, fetched, next } => self.complete_older(&session, &page, fetched, next),
+            Completion::Older { session, page, older } => self.complete_older(&session, &page, older),
+            Completion::Window(read, page) => self.complete_window(read, page, effects),
             Completion::OlderEnded { session, token } => self.end_older(&session, token),
             Completion::Pending(read, result) => self.complete_pending(read, result, effects),
             Completion::Prompted { session, token, id, fresh, failed } => {
@@ -350,7 +353,7 @@ impl State {
                 self.complete_compaction(&session, token, &proposed, result)
             }
             Completion::Permissions(read, result) => self.complete_permissions(read, result, effects),
-            Completion::PermissionReplied { session, request } => self.remove_permission(&session, &request),
+            Completion::PermissionReplied { session, request } => self.remove_permission(&session, None, &request),
             Completion::Forms(read, result) => self.complete_forms(read, result, effects),
             Completion::FormReplied { owner, id, location } => self.complete_form_reply(owner, &id, location, effects),
             Completion::Jobs(read, result) => self.complete_jobs(read, result, effects),
@@ -401,9 +404,10 @@ impl State {
                 } else {
                     // The first stream opens after the route reads, and the server does not replay what it sent
                     // before the subscription: a catalog read in that window can have missed the update that
-                    // followed it, and a model list is empty until its providers settle. Only the catalogs are
-                    // invalidated, since nothing else can be stale without a disconnect; the views look again.
-                    self.invalidate_catalogs();
+                    // followed it, and a model list is empty until its providers settle. What waits at a location can
+                    // have missed a request the same way, and no later read would bring it. Nothing else can be stale
+                    // without a disconnect; the views look again.
+                    self.invalidate_unheard();
                 }
                 self.log.everything();
                 self.connected = true;
@@ -478,7 +482,6 @@ impl State {
             V2Event::SessionToolInputStarted(event) => self.on_tool_input_started(event),
             V2Event::SessionToolInputEnded(event) => self.on_tool_input_ended(&event.data),
             V2Event::SessionToolCalled(event) => self.on_tool_called(event),
-            V2Event::SessionToolDurable(event) => self.on_tool_durable(&event.data),
             V2Event::SessionToolProgress(event) => self.on_tool_progress(&event.data),
             V2Event::SessionToolSuccess(event) => self.on_tool_success(event),
             V2Event::SessionToolFailed(event) => self.on_tool_failed(event),
@@ -507,20 +510,21 @@ impl State {
             V2Event::SessionViewed(event) => self.revalidate(&event.data.session_id, effects),
             V2Event::SessionRevertStaged(event) => self.on_revert_staged(&event.data),
             V2Event::SessionRevertCleared(event) => self.on_revert_cleared(&event.data.session_id),
-            V2Event::SessionRevertCommitted(event) => self.on_revert_committed(&event.data),
+            V2Event::SessionRevertCommitted(event) => self.on_revert_committed(&event.data, effects),
             V2Event::SessionCompactionEnded(event) => self.on_compaction_ended(event),
             V2Event::SessionCompactionFailed(event) => self.on_compaction_failed_inbox(event),
-            V2Event::PermissionAsked(event) => self.on_permission_asked(&event.data),
-            V2Event::PermissionReplied(event) => self.remove_permission(&event.data.session_id, &event.data.request_id),
+            V2Event::PermissionAsked(event) => self.on_permission_asked(event, effects),
+            V2Event::PermissionReplied(event) => {
+                let location = event.location.as_ref().map(Location::from);
+                self.remove_permission(&event.data.session_id, location, &event.data.request_id);
+            }
             V2Event::ProjectUpdated(event) => self.on_project_updated(&event.data),
             V2Event::WorktreeResolved(event) => self.on_worktree_resolved(&event.data, effects),
             V2Event::FormReplied(event) => {
-                let location = event.location.as_ref().map(Location::from);
-                self.remove_form(&event.data.session_id, &event.data.id, location.as_ref());
+                self.remove_form(&event.data.session_id, event.location.as_ref().map(Location::from), &event.data.id);
             }
             V2Event::FormCancelled(event) => {
-                let location = event.location.as_ref().map(Location::from);
-                self.remove_form(&event.data.session_id, &event.data.id, location.as_ref());
+                self.remove_form(&event.data.session_id, event.location.as_ref().map(Location::from), &event.data.id);
             }
             V2Event::ExperimentalJobUpdated(event) => self.on_job_updated(&event.data.info),
             _ => self.on_catalog_event(event, effects),

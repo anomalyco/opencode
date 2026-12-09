@@ -19,12 +19,12 @@ pub const FLAGS: &[&str] = &[
     "google_ai_plan",
     "browser_stream_tunnel",
     "rich_media",
+    "mcp_apps",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
-    "codemode_repl",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.

@@ -53,7 +53,8 @@ impl Subagent {
         let agent = input.agent().str().or(input.subagent_type().str()).unwrap_or("General");
         let title =
             if continuation { "Continue subagent".to_owned() } else { format!("{} Subagent", titlecase(agent)) };
-        let model = model_label(input.model().str(), cx.models).map(|model| format!(" · {model}")).unwrap_or_default();
+        let find = |provider: &str, model: &str| cx.tui.local.find_model(cx.models, provider, model);
+        let model = model_label(input.model().str(), find).map(|model| format!(" · {model}")).unwrap_or_default();
         let icon = match (running, continuation, status) {
             (true, _, _) => "│",
             (_, true, _) => "↳",
@@ -74,17 +75,15 @@ impl Subagent {
     }
 }
 
-pub fn model_label(value: Option<&str>, models: &[ModelInfo]) -> Option<String> {
+/// `find` looks a model up by provider and ID.
+pub fn model_label<'m>(value: Option<&str>, find: impl FnOnce(&str, &str) -> Option<&'m ModelInfo>) -> Option<String> {
     let value = value.filter(|value| !value.is_empty())?;
     let (reference, variant) = match value.split_once('#') {
         Some((reference, rest)) => (reference, rest.split('#').next()),
         None => (value, None),
     };
     let (provider, model) = reference.split_once('/').unwrap_or(("", reference));
-    let name = models
-        .iter()
-        .find(|item| item.provider_id.0 == provider && item.id == model)
-        .map_or(reference, |item| item.name.as_str());
+    let name = find(provider, model).map_or(reference, |item| item.name.as_str());
     Some(match variant.filter(|variant| !variant.is_empty()) {
         Some(variant) => format!("{name} ({variant})"),
         None => name.to_owned(),
@@ -97,9 +96,9 @@ mod tests {
 
     #[test]
     fn model_labels_match_subagent_model_label() {
-        assert_eq!(model_label(None, &[]), None);
-        assert_eq!(model_label(Some(""), &[]), None);
-        assert_eq!(model_label(Some("anthropic/claude#high"), &[]).as_deref(), Some("anthropic/claude (high)"));
-        assert_eq!(model_label(Some("gpt"), &[]).as_deref(), Some("gpt"));
+        assert_eq!(model_label(None, |_, _| None), None);
+        assert_eq!(model_label(Some(""), |_, _| None), None);
+        assert_eq!(model_label(Some("anthropic/claude#high"), |_, _| None).as_deref(), Some("anthropic/claude (high)"));
+        assert_eq!(model_label(Some("gpt"), |_, _| None).as_deref(), Some("gpt"));
     }
 }

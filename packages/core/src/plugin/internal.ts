@@ -99,6 +99,7 @@ import { AuditorTool } from "../tool/plugin/backport/auditor.js"
 import { EnvBuilderTool } from "../tool/plugin/backport/env-builder.js"
 import { CodeModeAgentsPlugin } from "../tool/plugin/codemode-agents.js"
 import { CodeModeAgents } from "../codemode/agents.js"
+import { CodeModeRepl } from "../codemode/repl.js"
 import { TodoTool } from "../tool/plugin/todo.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
@@ -142,6 +143,7 @@ const nodes = [
   BrowserTunnelGateway.node,
   BlobStore.node,
   CodeModeAgents.node,
+  CodeModeRepl.node,
   Provider.node,
   Model.node,
   Command.node,

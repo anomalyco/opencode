@@ -13,6 +13,8 @@ use crate::jsonc;
 use crate::lock;
 
 pub const MAX_HISTORY_ENTRIES: usize = 50;
+/// The history kept on load, in line bytes: the newest entry always stays, older ones while they fit.
+pub const MAX_HISTORY_BYTES: usize = 16 << 20;
 pub const MAX_STASH_ENTRIES: usize = 50;
 pub const MAX_FRECENCY_ENTRIES: usize = 1000;
 
@@ -32,11 +34,10 @@ pub fn is_prompt(value: &Value) -> bool {
 /// `parsePromptInfo`: [`is_prompt`], with each server file, a `file:` uri without a local `path` or an `@` mention,
 /// marked `server: ""` when it names no server, because every TUI on this machine shares these files. A `files` that
 /// TypeScript's reading throws on, such as an entry without a string `uri`, drops the entry, and a `null` one goes.
-pub fn parse_prompt(value: &Value) -> Option<Value> {
-    if !is_prompt(value) {
+pub fn parse_prompt(mut prompt: Value) -> Option<Value> {
+    if !is_prompt(&prompt) {
         return None;
     }
-    let mut prompt = value.clone();
     let map = prompt.as_object_mut()?;
     match map.get_mut("files") {
         None => {}
@@ -96,35 +97,35 @@ fn last_line<T>(file: &Path, chunk: u64, keep: impl Fn(Value) -> Option<T>) -> i
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    let parse = |line: &[u8]| std::str::from_utf8(line).ok().and_then(|line| serde_json::from_str(line).ok());
     let mut position = file.seek(SeekFrom::End(0))?;
-    // The start of the line the previous piece began inside.
-    let mut rest = Vec::new();
+    // The pieces of the line the pieces read so far began inside, the last piece first; joined once it is whole.
+    let mut rest: Vec<Vec<u8>> = Vec::new();
     while position > 0 {
         let size = chunk.min(position);
         position -= size;
         let mut bytes = vec![0; size as usize];
         file.seek(SeekFrom::Start(position))?;
         file.read_exact(&mut bytes)?;
-        bytes.extend_from_slice(&rest);
-        let start = match bytes.iter().position(|byte| *byte == b'\n') {
-            _ if position == 0 => 0,
-            Some(newline) => newline + 1,
-            None => {
-                rest = bytes;
-                continue;
+        let mut end = bytes.len();
+        loop {
+            let newline = bytes[..end].iter().rposition(|byte| *byte == b'\n');
+            let Some(start) = newline.map(|newline| newline + 1).or((position == 0).then_some(0)) else { break };
+            let found = if rest.is_empty() {
+                parse(&bytes[start..end])
+            } else {
+                let mut line = bytes[start..end].to_vec();
+                rest.drain(..).rev().for_each(|piece| line.extend_from_slice(&piece));
+                parse(&line)
+            };
+            if let Some(found) = found.and_then(&keep) {
+                return Ok(Some(found));
             }
-        };
-        let found = bytes[start..]
-            .split(|byte| *byte == b'\n')
-            .rev()
-            .filter(|line| !line.is_empty())
-            .filter_map(|line| std::str::from_utf8(line).ok().and_then(|line| serde_json::from_str(line).ok()))
-            .find_map(&keep);
-        if found.is_some() {
-            return Ok(found);
+            let Some(newline) = newline else { return Ok(None) };
+            end = newline;
         }
-        bytes.truncate(start);
-        rest = bytes;
+        bytes.truncate(end);
+        rest.push(bytes);
     }
     Ok(None)
 }
@@ -139,6 +140,15 @@ fn body<'a>(entries: impl Iterator<Item = &'a Value>) -> String {
     entries.map(|entry| jsonc::stringify(entry) + "\n").collect()
 }
 
+/// Whether `text` is [`body`] of `entries`, compared a line at a time rather than built whole.
+fn holds(text: &str, entries: &[Value]) -> bool {
+    let mut rest = text;
+    entries.iter().all(|entry| {
+        let next = rest.strip_prefix(jsonc::stringify(entry).as_str()).and_then(|rest| rest.strip_prefix('\n'));
+        next.inspect(|next| rest = next).is_some()
+    }) && rest.is_empty()
+}
+
 fn append_text(file: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
@@ -147,8 +157,22 @@ fn append_text(file: &Path, text: &str) -> io::Result<()> {
 }
 
 /// `parsePromptHistory`.
+/// Parses from the end, so a file grown long since the last load parses only the entries it keeps.
 pub fn parse_history(text: &str) -> Vec<Value> {
-    last(lines(text).filter_map(|line| parse_prompt(&line)).collect(), MAX_HISTORY_ENTRIES)
+    let mut bytes = 0;
+    let mut entries: Vec<Value> = text
+        .rsplit('\n')
+        .filter_map(|line| Some((line.len(), parse_prompt(serde_json::from_str(line).ok()?)?)))
+        .take_while(|(size, _)| {
+            let first = bytes == 0;
+            bytes += size;
+            first || bytes <= MAX_HISTORY_BYTES
+        })
+        .take(MAX_HISTORY_ENTRIES)
+        .map(|(_, entry)| entry)
+        .collect();
+    entries.reverse();
+    entries
 }
 
 /// `usePromptHistory`: the prompt history and its cursor, in memory. [`save_history`] writes an
@@ -163,34 +187,29 @@ impl History {
     /// entries when that changes it.
     pub fn load(state: &Path) -> Self {
         let file = history_file(state);
-        let healed = with_lock(state, &file, || {
-            rewrite(&file, |text| {
-                let entries = parse_history(text);
-                let healed = body(entries.iter());
-                (!entries.is_empty() && healed != text).then_some(healed)
-            })
-        });
-        if let Err(error) = healed {
-            log::warn!("prompt-history.jsonl: {error}");
-        }
-        Self { entries: parse_history(&crate::read_lossy(&file).unwrap_or_default()) }
+        let entries = load_healed(state, &file, parse_history);
+        Self { entries: entries.unwrap_or_else(|| parse_history(&crate::read_lossy(&file).unwrap_or_default())) }
     }
 
     pub fn entries(&self) -> &[Value] {
         &self.entries
     }
 
-    /// Puts `next` in the place of the last entry equal to `entry`.
+    /// Puts `next` in the place of the last entry equal to `entry`, or drops that entry when `next` repeats the one
+    /// before it, as a recalled prompt sent again does once its files are kept.
     pub fn replace(&mut self, entry: &Value, next: Value) {
-        if let Some(found) = self.entries.iter_mut().rev().find(|known| *known == entry) {
-            *found = next;
+        let Some(index) = self.entries.iter().rposition(|known| known == entry) else { return };
+        if index > 0 && jsonc::same(&self.entries[index - 1], &next) {
+            self.entries.remove(index);
+            return;
         }
+        self.entries[index] = next;
     }
 
     /// `append(item)` in memory: skips a repeat of the last entry and trims to the limit. Returns whether the
     /// entry is new, so the caller saves it. Each prompt keeps its own place in the entries.
     pub fn append(&mut self, entry: Value) -> bool {
-        if self.entries.last().is_some_and(|previous| jsonc::stringify(previous) == jsonc::stringify(&entry)) {
+        if self.entries.last().is_some_and(|previous| jsonc::same(previous, &entry)) {
             return false;
         }
         self.entries.push(entry);
@@ -204,15 +223,31 @@ impl History {
 /// the lock and a rename can drop a line it is writing; [`History::load`] trims the file instead.
 pub fn save_history(state: &Path, entry: &Value) -> Result<(), lock::Error> {
     let file = history_file(state);
-    let line = jsonc::stringify(entry);
     with_lock(state, &file, || {
-        let previous = last_line(&file, TAIL_CHUNK, |entry| parse_prompt(&entry)).ok().flatten();
-        let repeat = previous.is_some_and(|previous| jsonc::stringify(&previous) == line);
-        if !repeat {
-            append_text(&file, &(line.clone() + "\n"))?;
+        let previous = last_line(&file, TAIL_CHUNK, parse_prompt).ok().flatten();
+        if !previous.is_some_and(|previous| jsonc::same(&previous, entry)) {
+            append_text(&file, &(jsonc::stringify(entry) + "\n"))?;
         }
         Ok(())
     })
+}
+
+/// Reads `file` once under its lock, rewriting it with what `parse` keeps when that changes it, and returns what it
+/// kept; `None` when the lock could not be taken.
+fn load_healed(state: &Path, file: &Path, parse: impl Fn(&str) -> Vec<Value>) -> Option<Vec<Value>> {
+    let mut kept = None;
+    let healed = with_lock(state, file, || {
+        rewrite(file, |text| {
+            let entries = parse(text);
+            let healed = (!entries.is_empty() && !holds(text, &entries)).then(|| body(entries.iter()));
+            kept = Some(entries);
+            healed
+        })
+    });
+    if let Err(error) = healed {
+        log::warn!("{}: {error}", file.display());
+    }
+    kept
 }
 
 fn history_file(state: &Path) -> PathBuf {
@@ -286,9 +321,9 @@ fn unchanged(file: &Path, read: Option<&Vec<u8>>) -> io::Result<bool> {
 /// `parsePromptStash`: entries rebuilt as `{prompt, timestamp}`.
 pub fn parse_stash(text: &str) -> Vec<Value> {
     let entries = lines(text)
-        .filter_map(|entry| {
-            let prompt = parse_prompt(entry.get("prompt")?)?;
-            let timestamp = entry.get("timestamp").filter(|t| t.is_number())?;
+        .filter_map(|mut entry| {
+            let prompt = parse_prompt(entry.get_mut("prompt")?.take())?;
+            let timestamp = entry.get_mut("timestamp").filter(|t| t.is_number())?.take();
             Some(json!({"prompt": prompt, "timestamp": timestamp}))
         })
         .collect();
@@ -309,17 +344,9 @@ impl Stash {
     /// entries when that changes it.
     pub fn load(state: &Path) -> Self {
         let file = stash_file(state);
-        let healed = with_lock(state, &file, || {
-            rewrite(&file, |text| {
-                let entries = parse_stash(text);
-                let healed = body(entries.iter());
-                (!entries.is_empty() && healed != text).then_some(healed)
-            })
-        });
-        if let Err(error) = healed {
-            log::warn!("prompt-stash.jsonl: {error}");
-        }
-        Self { state: state.to_path_buf(), entries: parse_stash(&crate::read_lossy(&file).unwrap_or_default()) }
+        let entries = load_healed(state, &file, parse_stash)
+            .unwrap_or_else(|| parse_stash(&crate::read_lossy(&file).unwrap_or_default()));
+        Self { state: state.to_path_buf(), entries }
     }
 
     pub fn list(&self) -> &[Value] {
@@ -423,17 +450,8 @@ impl Frecency {
     /// newest 1000, when that changes it.
     pub fn load(state: &Path, cwd: &Path) -> Self {
         let file = frecency_file(state);
-        let healed = with_lock(state, &file, || {
-            rewrite(&file, |text| {
-                let entries = parse_frecency(text);
-                let healed = body(entries.iter());
-                (!entries.is_empty() && healed != text).then_some(healed)
-            })
-        });
-        if let Err(error) = healed {
-            log::warn!("frecency.jsonl: {error}");
-        }
-        let data = parse_frecency(&crate::read_lossy(&file).unwrap_or_default())
+        let data = load_healed(state, &file, parse_frecency)
+            .unwrap_or_else(|| parse_frecency(&crate::read_lossy(&file).unwrap_or_default()))
             .iter()
             .filter_map(|entry| Some((entry.get("path")?.as_str()?.to_string(), visit(entry)?)))
             .collect();

@@ -152,3 +152,90 @@ it.live("rejects and allows close() to resolve cleanly when handler throws synch
     expect(disposed).toBe(true)
   }),
 )
+
+it.live("cancels a late-resolving response body when aborted before headers settle", () =>
+  Effect.promise(async () => {
+    const headers = Promise.withResolvers<Response>()
+    const cancelled = Promise.withResolvers<unknown>()
+    const cancelDone = Promise.withResolvers<void>()
+    let disposed = false
+    const transport = OwnedFetch.make(
+      () => headers.promise,
+      async () => {
+        disposed = true
+      },
+    )
+
+    const controller = new AbortController()
+    const fetching = transport.fetch("http://opencode.local/event", { signal: controller.signal })
+    controller.abort("caller-abort")
+    expect(await fetching.catch((cause: unknown) => cause)).toBe("caller-abort")
+
+    const closing = transport.close()
+    headers.resolve(
+      new Response(
+        new ReadableStream({
+          cancel(reason) {
+            cancelled.resolve(reason)
+            return cancelDone.promise
+          },
+        }),
+      ),
+    )
+
+    expect(await cancelled.promise).toBe("caller-abort")
+    await Promise.resolve()
+    expect(disposed).toBe(false)
+
+    cancelDone.resolve()
+    await closing
+    expect(disposed).toBe(true)
+  }),
+)
+
+it.live("settles close cleanly when late response body cancellation fails or body is locked", () =>
+  Effect.promise(async () => {
+    const failingHeaders = Promise.withResolvers<Response>()
+    const lockedHeaders = Promise.withResolvers<Response>()
+    const cancelFailed = Promise.withResolvers<unknown>()
+    let disposed = false
+    const responses = [failingHeaders.promise, lockedHeaders.promise]
+    const transport = OwnedFetch.make(
+      () => responses.shift()!,
+      async () => {
+        disposed = true
+      },
+    )
+
+    const failingController = new AbortController()
+    const failingFetch = transport.fetch("http://opencode.local/fail-cancel", { signal: failingController.signal })
+    failingController.abort("cancel-error")
+    expect(await failingFetch.catch((cause: unknown) => cause)).toBe("cancel-error")
+
+    const lockedController = new AbortController()
+    const lockedFetch = transport.fetch("http://opencode.local/locked", { signal: lockedController.signal })
+    lockedController.abort("locked-stream")
+    expect(await lockedFetch.catch((cause: unknown) => cause)).toBe("locked-stream")
+
+    const closing = transport.close()
+
+    failingHeaders.resolve(
+      new Response(
+        new ReadableStream({
+          cancel(reason) {
+            cancelFailed.resolve(reason)
+            return Promise.reject(new Error("cancel boom"))
+          },
+        }),
+      ),
+    )
+
+    const lockedResponse = new Response(new ReadableStream())
+    lockedResponse.body!.getReader()
+    lockedHeaders.resolve(lockedResponse)
+
+    expect(await cancelFailed.promise).toBe("cancel-error")
+    await closing
+    expect(disposed).toBe(true)
+  }),
+)

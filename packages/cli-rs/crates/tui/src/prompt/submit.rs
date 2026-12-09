@@ -106,6 +106,11 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
     let command =
         head.as_ref().filter(|(name, _)| catalog.commands.iter().any(|command| command.name == *name)).cloned();
 
+    // Kept files still being read again go once they are read (`await readKeptAttachments`).
+    if let Some((_, waiting)) = prompt.kept.borrow_mut().as_mut() {
+        *waiting = Some(delivery);
+        return true;
+    }
     // Snapshot before starting the request so new typing survives and history records the sent content.
     let entry = prompt.snapshot();
     // Files history or the stash kept as local paths go as the bytes read again, never as this machine's paths.

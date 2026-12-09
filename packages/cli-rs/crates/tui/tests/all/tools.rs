@@ -20,7 +20,7 @@ fn fake(messages: Vec<Value>, permissions: Vec<Value>) -> Fake {
             (200, json!({ "data": messages.iter().rev().collect::<Vec<_>>(), "cursor": {} }))
         }
         ("GET", "/api/session/ses_child/message") => (200, json!({ "data": [], "cursor": {} })),
-        ("GET", "/api/session/ses_t/permission") => (200, json!({ "data": permissions })),
+        ("GET", "/api/permission/request") => (200, support::list("/project", json!(permissions))),
         ("GET", "/api/shell/sh_1/output") => (
             200,
             support::list(

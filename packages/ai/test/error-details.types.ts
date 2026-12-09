@@ -14,14 +14,18 @@ export type Checks = [
       | "quota-exceeded"
       | "context-overflow"
       | "payload-too-large"
+      | "media-limit"
       | "invalid-reasoning"
       | "invalid-request"
       | "auth"
       | "content-filter"
       | "provider"
+      | "invalid-output"
       | "timeout"
       | "network"
       | "unsupported"
+      | "output-limit"
+      | "job-incomplete"
     >
   }>,
 ]
@@ -39,6 +43,7 @@ export const narrowing = (details: AIErrorDetails) => {
       return [details.status, details.code, details.retryAfterMs]
     case "context-overflow":
     case "payload-too-large":
+    case "media-limit":
     case "invalid-reasoning":
     case "auth":
     case "content-filter":
@@ -47,10 +52,14 @@ export const narrowing = (details: AIErrorDetails) => {
       return [details.status, details.code]
     case "invalid-request":
       return [details.status, details.code, details.parameter]
+    case "invalid-output":
+      // @ts-expect-error output that doesn't decode is not retried, so it carries no `retryAfterMs`
+      details.retryAfterMs
+      return [details.status, details.code, details.route]
     case "timeout":
       // @ts-expect-error a timeout has no HTTP status
       details.status
-      return [details.timeoutMs]
+      return [details.scope, details.timeoutMs]
     case "network":
       // @ts-expect-error a connection failure has no HTTP status
       details.status
@@ -59,6 +68,10 @@ export const narrowing = (details: AIErrorDetails) => {
       // @ts-expect-error an operation the route lacks never reached the provider
       details.code
       return [details.operation]
+    case "output-limit":
+      return [details.partial, details.maxTokens]
+    case "job-incomplete":
+      return [details.state, details.jobId]
     default: {
       const exhaustive: never = details
       return exhaustive
