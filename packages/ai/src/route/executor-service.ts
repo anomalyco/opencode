@@ -130,6 +130,12 @@ export const rootCause = (error: unknown): unknown =>
 
 const CONNECTION_LOST = "Connection lost while reading the response"
 
+/** The executor's body limits fail the read with these messages, which name the limit once it is a `TransportError`. */
+export const BODY_TIMEOUT_MESSAGES = {
+  chunk: "Timed out waiting for response data",
+  total: "Timed out waiting for the response to complete",
+} as const
+
 export const httpError = (input: {
   readonly error: unknown
   readonly request: HttpClientRequest.HttpClientRequest
@@ -137,7 +143,11 @@ export const httpError = (input: {
   readonly http?: HttpContext
 }) => {
   const request = HttpClientError.isHttpClientError(input.error) ? input.error.request : input.request
-  const transportError = (failure: { readonly message: string; readonly code?: string | undefined }) =>
+  const transportError = (failure: {
+    readonly message: string
+    readonly code?: string | undefined
+    readonly timeout?: "chunk" | "total" | undefined
+  }) =>
     new AIError({
       reason: new TransportError({
         message: failure.message,
@@ -146,6 +156,7 @@ export const httpError = (input: {
         transport: "http",
         operation: input.operation,
         code: failure.code,
+        timeout: failure.timeout,
         url: request.url,
       }),
     })
@@ -158,7 +169,16 @@ export const httpError = (input: {
   const message = detail ?? (input.error instanceof Error ? input.error.message : undefined)
 
   if (Cause.isTimeoutError(input.error) || Cause.isTimeoutError(source))
-    return transportError({ message: message ?? "HTTP transport timed out", code: code ?? "Timeout" })
+    return transportError({
+      message: message ?? "HTTP transport timed out",
+      code: code ?? "Timeout",
+      timeout:
+        message === BODY_TIMEOUT_MESSAGES.chunk
+          ? "chunk"
+          : message === BODY_TIMEOUT_MESSAGES.total
+            ? "total"
+            : undefined,
+    })
   if (!HttpClientError.isHttpClientError(input.error))
     return transportError({ message: message ?? "HTTP transport failed", code })
   // Effect reports every response body read failure as a DecodeError, but the raw byte stream decodes

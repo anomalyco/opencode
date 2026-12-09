@@ -203,7 +203,8 @@ step's other tools don't run.
 ### Errors
 
 Every failure is an `AIError`. `error.details` says what went wrong as plain data: narrow on `details.kind` to read the
-fields that kind carries. `error.isRetryable` says whether the same request may succeed when sent again.
+fields that kind carries. `error.isRetryable` says whether the same request may succeed when sent again. `isRetryable(error)` and
+`isContextOverflow(error)` answer the same for any caught value, `false` when it isn't an `AIError`.
 
 ```ts
 try {
@@ -240,8 +241,9 @@ try {
 | `invalid-request`   | The provider rejected the request as sent, such as an unknown model or a bad parameter | `status`, `code`, `parameter`    |
 | `auth`              | Missing, invalid or unauthorized credentials                                           | `status`, `code`                 |
 | `content-filter`    | Blocked by the provider's content policy                                               | `status`, `code`                 |
-| `provider`          | The provider failed: a server error, an overload, malformed output or an unknown error | `status`, `code`, `retryAfterMs` |
-| `timeout`           | A request, response or caller-supplied deadline elapsed                                | `timeoutMs`                      |
+| `provider`          | A server error, an overload, a stream that ended early or an unknown failure           | `status`, `code`, `retryAfterMs` |
+| `invalid-output`    | The provider's output doesn't decode; sending again won't help                         | `status`, `code`, `route`        |
+| `timeout`           | A deadline elapsed: the `headers`, `chunk` or `total` HTTP limit, or a job's `poll`    | `scope`, `timeoutMs`             |
 | `network`           | The connection failed                                                                  | `code`, such as `"ECONNRESET"`   |
 | `unsupported`       | The model's route does not implement the operation; detected before any request        | `operation`                      |
 

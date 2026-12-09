@@ -18,6 +18,7 @@ import {
 } from "../schema/options.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
 import {
+  BODY_TIMEOUT_MESSAGES,
   ClientMiddleware,
   composeMiddleware,
   CurrentMiddleware,
@@ -178,13 +179,20 @@ export const httpFailure = (input: {
 const timeoutDuration = (value: HttpTimeout | undefined, fallback = DEFAULT_HTTP_TIMEOUT_MS) =>
   value === false ? Duration.infinity : Duration.millis(value ?? fallback)
 
-const timeoutError = (url: string, operation: HttpOperation, message: string, http?: HttpContext) =>
+const timeoutError = (
+  url: string,
+  operation: HttpOperation,
+  message: string,
+  timeout: TransportError["timeout"],
+  http?: HttpContext,
+) =>
   new AIError({
     reason: new TransportError({
       message,
       transport: "http",
       operation,
       code: "Timeout",
+      timeout,
       url,
       http,
     }),
@@ -219,7 +227,7 @@ const withBodyTimeouts = (
     ),
     Stream.timeoutOrElse({
       duration: limits.chunk,
-      orElse: () => Stream.fail(bodyTimeoutError(raw, "Timed out waiting for response data")),
+      orElse: () => Stream.fail(bodyTimeoutError(raw, BODY_TIMEOUT_MESSAGES.chunk)),
     }),
   )
   const deadline = limits.deadline
@@ -231,7 +239,7 @@ const withBodyTimeouts = (
             chunked.pipe(
               Stream.interruptWhen(
                 Effect.sleep(Duration.millis(Math.max(0, deadline - now))).pipe(
-                  Effect.andThen(Effect.fail(bodyTimeoutError(raw, "Timed out waiting for the response to complete"))),
+                  Effect.andThen(Effect.fail(bodyTimeoutError(raw, BODY_TIMEOUT_MESSAGES.total))),
                 ),
               ),
             ),
@@ -257,6 +265,8 @@ export const make = (http: HttpClient.HttpClient): Interface => {
       // Unlike the header and chunk limits, the whole-request budget has no default.
       const total = limits.total ? Duration.millis(limits.total) : Duration.infinity
       const headersLimit = Duration.min(timeoutDuration(limits.headers), total)
+      // A whole-request budget shorter than the header limit is the one that elapses first.
+      const headersScope = Duration.isLessThan(total, timeoutDuration(limits.headers)) ? "total" : "headers"
       const send = !middleware
         ? http.execute(request).pipe(Effect.mapError((error) => httpError({ error, request, operation: "request" })))
         : middleware(request, (input) =>
@@ -267,7 +277,8 @@ export const make = (http: HttpClient.HttpClient): Interface => {
       const raw = yield* send.pipe(
         Effect.timeoutOrElse({
           duration: headersLimit,
-          orElse: () => Effect.fail(timeoutError(request.url, "request", "Timed out waiting for response headers")),
+          orElse: () =>
+            Effect.fail(timeoutError(request.url, "request", "Timed out waiting for response headers", headersScope)),
         }),
       )
       const deadline = Duration.isFinite(total) ? started + Duration.toMillis(total) : undefined

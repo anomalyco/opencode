@@ -84,11 +84,14 @@ export {
   TimeoutError,
   AIErrorReason,
   AIError,
+  isRetryable,
+  isContextOverflow,
 } from "./schema/index.js"
 export type {
   BaseRequest,
   AIErrorDetails,
   AIErrorKind,
+  TimeoutScope,
   Capabilities,
   ContentPartInput,
   DeprecatedNative,
