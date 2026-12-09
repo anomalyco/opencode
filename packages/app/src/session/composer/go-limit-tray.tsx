@@ -44,6 +44,7 @@ const actionKeys = {
   resume: "session.goAction.resume",
   extra_usage: "session.goAction.extraUsage",
   upgrade: "session.goAction.upgrade",
+  add_balance: "session.goAction.addBalance",
 } as const
 
 const windowKeys = {
@@ -76,8 +77,9 @@ export function SessionGoLimitTray(props: {
   const data = useData()
   const [limit, setLimit] = createSignal<GoLimit>()
 
-  // With `go_notices`, a Go refusal or limit names what happened and links the steps OpenCode Console offers in its
-  // metadata. Without an offered step the tray keeps the usage limit's own copy and stays out of other refusals.
+  // With `go_notices`, a Go refusal, limit or empty balance names what happened and links the steps OpenCode Console
+  // offers in its metadata. Console offers no step to a plain member or a service key, so a limit or empty balance then
+  // says who can take it; other refusals without a step keep the tray out of the way.
   const next = (event: SessionStepFailed): GoNext | undefined => {
     if (!data.location.flag("go_notices", { directory: location().directory })) return
     const refusal = GoRefusal.decode(event.data.error.response?.body)
@@ -91,6 +93,19 @@ export function SessionGoLimitTray(props: {
       action ? [{ label: language.t(actionKeys[action.kind], { product }), url: action.url }] : [],
     )
 
+    if (event.data.error.status === 402) {
+      if (refusal.source === undefined || (actions.length === 0 && refusal.workspace === undefined)) return
+
+      const empty = refusal.source === "go_balance" ? language.t("session.goBalance.empty") : undefined
+      const admin = actions.length === 0 ? language.t("session.goBalance.ownerOrAdmin") : undefined
+
+      return {
+        title: language.t(refusal.source === "go_balance" ? "session.goBalance.goTitle" : "session.goBalance.title"),
+        body: [empty, admin].filter(Boolean).join(" ") || undefined,
+        actions,
+      }
+    }
+
     if (event.data.error.type === "provider.go-limit") {
       const window =
         refusal.limitName === "5 hour" || refusal.limitName === "weekly" || refusal.limitName === "monthly"
@@ -103,7 +118,7 @@ export function SessionGoLimitTray(props: {
 
       if (actions.length > 0) return { title, actions }
 
-      if (refusal.product === "go-teams") return { title, body: language.t("session.goLimit.teams"), actions }
+      if (refusal.workspace !== undefined) return { title, body: language.t("session.goLimit.ownerOrAdmin"), actions }
 
       return
     }
@@ -161,10 +176,10 @@ export function SessionGoLimitTray(props: {
 
       const type = event.data.error.type
 
-      if (type !== "provider.go-limit" && type !== "provider.go-access") return
+      if (type !== "provider.go-limit" && type !== "provider.go-access" && event.data.error.status !== 402) return
       const notice = next(event)
 
-      if (type === "provider.go-access" && !notice) return
+      if (type !== "provider.go-limit" && !notice) return
       setLimit({ ...goLimit(language.locale(), event), next: notice })
     }),
   )

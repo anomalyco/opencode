@@ -662,7 +662,7 @@ for (const width of [1440, 1024]) {
               workspace: "wrk_go",
               limitName: "5 hour",
               product: "go",
-              action: { kind: "extra_usage", url: goPage },
+              action: { kind: "extra_usage", url: `${goPage}?use_balance=1` },
               secondary: { kind: "upgrade", url: `${goPage}?upgrade=1` },
             },
           }),
@@ -671,7 +671,7 @@ for (const width of [1440, 1024]) {
     ])
 
     await unclipped(/Go 5-hour limit reached\. It resets at .+?\./)
-    await expect(tray.getByRole("button", { name: "Turn on Extra Usage", exact: true })).toBeVisible()
+    await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toBeVisible()
 
     const line = page
       .getByRole("status")
@@ -715,12 +715,34 @@ for (const width of [1440, 1024]) {
           body: JSON.stringify({
             type: "error",
             error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
-            metadata: { workspace: "wrk_go", limitName: "monthly", product: "go-teams" },
+            metadata: { workspace: "wrk_go", limitName: "monthly", product: "go" },
           }),
         },
       }),
     ])
-    await unclipped(/Go Teams monthly limit reached\. It resets at .+?\. An owner or admin can turn on Extra Usage\./)
+    await unclipped(/Go monthly limit reached\. It resets at .+?\. An owner or admin can turn on Use balance\./)
+    await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toHaveCount(0)
+
+    const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
+
+    await view.push([
+      failed(5, {
+        type: "provider.quota",
+        message: "Your OpenCode Go limit is used up. Use balance is on, but your balance is empty.",
+        status: 402,
+        response: {
+          body: JSON.stringify({
+            type: "error",
+            error: { type: "CreditsError", message: "Your OpenCode Go limit is used up." },
+            metadata: { workspace: "wrk_go", source: "go_balance", action: { kind: "add_balance", url: billing } },
+          }),
+        },
+      }),
+    ])
+    await unclipped("Go limit used up. Use balance is on, but the balance is empty.")
+    const topUp = page.waitForEvent("popup")
+    await tray.getByRole("button", { name: "Add balance", exact: true }).click()
+    await expect(await topUp).toHaveURL(billing)
   })
 }
 
