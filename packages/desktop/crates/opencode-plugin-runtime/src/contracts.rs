@@ -116,8 +116,7 @@ pub fn build(
         let active = ctx.new_str("active");
         CONTRACTS.with_borrow(|c| {
             for id in c.keys() {
-                let k = ctx.key(id);
-                ctx.obj_set(out, k, active);
+                ctx.obj_set_str(out, id, active);
             }
         });
         Ok(out)
