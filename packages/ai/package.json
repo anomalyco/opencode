@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "name": "@opencode/ai",
   "type": "module",
   "sideEffects": false,
