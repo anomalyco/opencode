@@ -17,7 +17,8 @@ import {
   ROW_ACTIONS,
   ROW_DETAILS,
   ROW_ITEMS,
-  SHOW_COUNTS,
+  SHOW_DAYS,
+  SHOW_WINDOWS,
   TAB_POSITIONS,
   type NavigationSettings,
 } from "@/shell/navigation/model"
@@ -218,10 +219,13 @@ const navigationSchema = Persistence.struct({
         branch: Schema.Literals(ITEM_FORMS),
         worktree: Persistence.optional(Schema.Literals(ITEM_FORMS)),
         server: Schema.Literals(ITEM_FORMS),
+        projectName: Persistence.optional(Schema.Literals(ITEM_FORMS)),
       }),
     }),
   ),
-  show: Persistence.optional(Schema.Literals(SHOW_COUNTS)),
+  // "5", "10" and "30" were counts before Show became a time window; they read as Last 7 days.
+  show: Persistence.optional(Schema.Literals([...SHOW_WINDOWS, "5", "10", "30"])),
+  showDays: Persistence.optional(Schema.Number),
   rowActions: Persistence.optional(Persistence.array(Schema.Literals(ROW_ACTIONS))),
   subagents: Persistence.optional(Schema.Boolean),
   archived: Persistence.optional(Schema.Boolean),
@@ -405,6 +409,12 @@ export function recentSessionsAvailable(platform: "web" | "desktop", channel: Im
  * Local and dev builds, and any dev server (`bun dev`, which sets no channel), offer the New navigation experiment, on
  * desktop and web alike: unlike the Recent and Consolidated prototypes it needs nothing desktop-only.
  */
+function clampDays(days: number | undefined) {
+  if (days === undefined || !Number.isFinite(days)) return SHOW_DAYS.default
+
+  return Math.min(SHOW_DAYS.max, Math.max(SHOW_DAYS.min, Math.round(days)))
+}
+
 export function newNavigationAvailable(channel: ImportMetaEnv["VITE_OPENCODE_CHANNEL"], dev = false) {
   return channel === "local" || channel === "dev" || dev
 }
@@ -421,7 +431,8 @@ export function resolveNavigation(stored: Settings["navigation"]): NavigationSet
     groupBy: stored?.groupBy === "manual" ? "none" : (stored?.groupBy ?? DEFAULT_NAVIGATION.groupBy),
     rowDetails: stored?.rowDetails ?? DEFAULT_NAVIGATION.rowDetails,
     rowLayout: stored?.rowLayout && normalizeLayout(stored.rowLayout),
-    show: stored?.show ?? DEFAULT_NAVIGATION.show,
+    show: SHOW_WINDOWS.find((value) => value === stored?.show) ?? DEFAULT_NAVIGATION.show,
+    showDays: clampDays(stored?.showDays),
     rowActions: ROW_ACTIONS.filter((action) => rowActions.includes(action)),
     subagents: stored?.subagents ?? DEFAULT_NAVIGATION.subagents,
     archived: stored?.archived ?? DEFAULT_NAVIGATION.archived,
