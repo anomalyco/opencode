@@ -138,7 +138,7 @@ OpenCode. В інших клієнтах використовуйте платн
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Beam Free                   | beam-free                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Flint 40B Free              | flint-40b-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -309,7 +309,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | Iceman Free                         | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
 | DeepSeek V4.1 Flash Free            | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
 | Beam Free                           | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
-| Flint 40B Free                      | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
+| Flint 1.1 Free                      | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
 | Hy4 flash Free                      | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
 | MiMo-V2.6-Flash Free                | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
 | Nemotron 3.5 Lightning Free         | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
@@ -463,7 +463,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - Seaglass Alpha Free — стелс-модель, безкоштовна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки й покращити модель.
 - Iceman Free — стелс-модель, безкоштовна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки й покращити модель.
 - Beam Free безкоштовна в OpenCode протягом обмеженого часу. Її провайдер не використовує ваші дані для навчання моделей і зберігає їх 30 днів з міркувань безпеки. Вона недоступна в Анголі, Білорусі, Камбоджі, Китаї (зокрема в Гонконзі й Макао), на Кубі, у Демократичній Республіці Конго, Екваторіальній Гвінеї, Ірані, Іраку, Лаосі, Лівії, Нігерії, Північній Кореї, Росії, Сирії, Туркменістані, Узбекистані, Венесуелі, а також у Криму, Донецькій і Луганській областях України.
-- Flint 40B Free безкоштовна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки й покращити модель.
+- Flint 1.1 Free безкоштовна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки й покращити модель.
 - Hy4 flash Free безкоштовна в OpenCode протягом обмеженого часу. Її провайдер дотримується політики нульового збереження й не використовує ваші дані для навчання моделей.
 - Jev 1.13 Free доступна в OpenCode протягом обмеженого часу.
 
@@ -517,7 +517,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - Tidepool Alpha Free: протягом безкоштовного періоду зібрані дані зберігаються й використовуються для покращення моделі.
 - Seaglass Alpha Free: протягом безкоштовного періоду зібрані дані зберігаються й використовуються для покращення моделі.
 - Iceman Free: протягом безкоштовного періоду зібрані дані зберігаються й використовуються для покращення моделі.
-- Flint 40B Free: протягом безкоштовного періоду зібрані дані можуть використовуватися для покращення моделі. Дані зберігаються 30 днів.
+- Flint 1.1 Free: протягом безкоштовного періоду зібрані дані можуть використовуватися для покращення моделі. Дані зберігаються 30 днів.
 - Nemotron 3.5 Lightning Free (безкоштовні ендпоінти NVIDIA): лише для пробного використання — не надсилайте персональних або конфіденційних даних. Ми ведемо журнал використання з міркувань безпеки та для вдосконалення продуктів і послуг NVIDIA. Дані сесій, записані для вдосконалення продуктів і послуг, не пов'язуються з вашою особою або постійним ідентифікатором. Докладніше про обробку даних дивіться в нашій [Політиці конфіденційності](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf). Користуючись цим ендпоінтом, ви даєте згоду на збирання, запис і використання нами такої інформації та приймаєте [Умови пробного використання API NVIDIA](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf).
 - Nemotron 3.5 Super VL Free (безкоштовні ендпоінти NVIDIA): лише для пробного використання — не надсилайте персональних або конфіденційних даних. Ми ведемо журнал використання з міркувань безпеки та для вдосконалення продуктів і послуг NVIDIA. Дані сесій, записані для вдосконалення продуктів і послуг, не пов'язуються з вашою особою або постійним ідентифікатором. Докладніше про обробку даних дивіться в нашій [Політиці конфіденційності](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf). Користуючись цим ендпоінтом, ви даєте згоду на збирання, запис і використання нами такої інформації та приймаєте [Умови пробного використання API NVIDIA](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf).
 - API OpenAI: запити зберігаються 30 днів згідно з [OpenAI's Data Policies](https://platform.openai.com/docs/guides/your-data).
