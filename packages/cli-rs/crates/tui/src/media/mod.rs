@@ -430,10 +430,11 @@ fn measure(view: &View, screen: Clip, scrolls: &[(u32, WeakWidget)]) -> (f64, bo
     (area(0.0) / if size > 0.0 { size } else { 1.0 }, area(0.5) > 0.0)
 }
 
-/// A file however its URL is encoded and its drive letter cased, or a hash of other URIs, so a data URI of many
-/// megabytes is not kept as a key.
+/// A file however its URL is encoded and its drive letter cased, the hash of an inline file's bytes, or a hash of other
+/// URIs, so a data URI of many megabytes is not kept as a key.
 fn file_key(item: &MediaItem) -> String {
-    model::media_file_key(item).unwrap_or_else(|| opencode_util::hash::sha256_hex(item.uri.as_bytes()))
+    let inline = || model::content_key(item).map(|key| key.to_string());
+    model::media_file_key(item).or_else(inline).unwrap_or_else(|| opencode_util::hash::sha256_hex(item.uri.as_bytes()))
 }
 
 /// Whether the session may show any media: what `session.media.view` needs, which the keymap asks at every key. It
