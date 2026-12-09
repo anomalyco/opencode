@@ -11,6 +11,63 @@ use opencode_kit::model::SessionInfo;
 
 use crate::{App, Source};
 
+/// Per-`Tracked::id(&app.sessions)` accumulator of pure `SessionInfo.cost` writes from
+/// [`App::usage_updated`], so stamps that ignore `.cost` stay stable during streaming.
+#[derive(Default)]
+pub(crate) struct CostOnlyBumps(std::cell::RefCell<Vec<(u32, u64, u64)>>);
+
+impl CostOnlyBumps {
+    pub(crate) fn record(&self, id: u32, before: u64, after: u64) {
+        let delta = after.wrapping_sub(before);
+        if delta == 0 {
+            return;
+        }
+        let mut entries = self.0.borrow_mut();
+        if let Some((_, last_ver, bumps)) = entries.iter_mut().find(|(cid, _, _)| *cid == id) {
+            if before < *last_ver {
+                *last_ver = after;
+                *bumps = delta;
+            } else {
+                *last_ver = after;
+                *bumps = bumps.wrapping_add(delta);
+            }
+        } else {
+            if entries.len() >= 64 {
+                entries.remove(0);
+            }
+            entries.push((id, after, delta));
+        }
+    }
+
+    fn structural_version(&self, id: u32, ver: u64) -> (u32, u64) {
+        let mut entries = self.0.borrow_mut();
+        if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
+            let (_, last_ver, bumps) = entries[pos];
+            if ver < last_ver {
+                entries.swap_remove(pos);
+                return (id, ver);
+            }
+            return (id, ver.wrapping_sub(bumps));
+        }
+        (id, ver)
+    }
+}
+
+pub(crate) static COST_BUMPS: opencode_kernel::Slot<CostOnlyBumps> = opencode_kernel::Slot::new();
+
+/// Non-cost structural version of `app.sessions`: advances on every non-cost mutation (and on any
+/// server checkout swap via `Tracked::id`), while staying constant across pure `.cost` updates in
+/// [`App::usage_updated`]. Consumers that read `SessionInfo.cost` must use raw `Tracked::version`.
+#[inline]
+pub(crate) fn sessions_structural_version(app: &App) -> (u32, u64) {
+    let id = rune::Tracked::id(&app.sessions);
+    let ver = rune::Tracked::version(&app.sessions);
+    match app.kernel.slots.try_untracked(&COST_BUMPS) {
+        Some(bumps) => bumps.structural_version(id, ver),
+        None => (id, ver),
+    }
+}
+
 impl App {
     /// Session `id`'s cost in USD, its family's when it's a root. The family is every session
     /// whose parents the app holds up to `id` (`resolveRoot`); read once per frame for every
@@ -146,7 +203,13 @@ impl App {
         if rune::Tracked::untracked(&self.sessions)[idx].cost.to_bits() == cost.to_bits() {
             return false;
         }
+        let id = rune::Tracked::id(&self.sessions);
+        let before = rune::Tracked::version(&self.sessions);
         self.sessions[idx].cost = cost;
+        let after = rune::Tracked::version(&self.sessions);
+        if let Some(bumps) = self.kernel.slots.try_untracked(&COST_BUMPS) {
+            bumps.record(id, before, after);
+        }
         true
     }
 }

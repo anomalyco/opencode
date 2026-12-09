@@ -720,6 +720,34 @@ impl BrowserRpcState {
         }
         (captures, diagnostics)
     }
+
+    /// Whether any attached session matching `sid` currently holds a wire tab matching `pred`.
+    pub(super) fn has_wire_tab_for(&self, sid: &str, pred: impl Fn(u64) -> bool) -> bool {
+        self.sessions.values().any(|att| {
+            !att.host_to_wire.is_empty()
+                && att.session_id == sid
+                && att.host_to_wire.keys().copied().any(&pred)
+        })
+    }
+
+    /// Order-independent `(xor, count)` summary of busy attached sessions holding at least one
+    /// wire tab matching `pred`, mirroring `exec::wake::is_tab_or_session_busy`.
+    pub(super) fn busy_wire_summary(&self, app: &App, pred: impl Fn(u64) -> bool) -> (u64, u32) {
+        use std::hash::{Hash, Hasher};
+        let (mut xor, mut cnt) = (0u64, 0u32);
+        for ((srv, key_sid), att) in &self.sessions {
+            if !att.host_to_wire.is_empty()
+                && att.host_to_wire.keys().copied().any(&pred)
+                && app.session_busy(&att.session_id)
+            {
+                let mut h = std::hash::DefaultHasher::new();
+                (srv, key_sid.as_str()).hash(&mut h);
+                xor ^= h.finish();
+                cnt = cnt.wrapping_add(1);
+            }
+        }
+        (xor, cnt)
+    }
 }
 
 fn session_directory(app: &App, sid: &str, fallback: &str) -> String {

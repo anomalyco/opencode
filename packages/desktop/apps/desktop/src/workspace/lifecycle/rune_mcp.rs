@@ -55,7 +55,7 @@ fn sync_inputs(s: &App) -> SyncInputs {
         route: Tracked::version(&s.route),
         default_dir: Tracked::version(&s.default_dir),
         tabs: Tracked::version(&s.tabs),
-        sessions: (Tracked::id(&s.sessions), Tracked::version(&s.sessions)),
+        sessions: crate::session_cost::sessions_structural_version(s),
         running: (Tracked::id(&s.running), Tracked::version(&s.running)),
         inboxes: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
         pending: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
@@ -128,7 +128,7 @@ impl RuneMcpHost for App {
     }
 
     fn sessions_version(&self) -> (u32, u64) {
-        (rune::Tracked::id(&self.sessions), rune::Tracked::version(&self.sessions))
+        crate::session_cost::sessions_structural_version(self)
     }
 
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str {

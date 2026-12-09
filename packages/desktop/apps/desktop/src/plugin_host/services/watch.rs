@@ -25,6 +25,7 @@ fn hash(v: impl Hash) -> u64 {
 pub(crate) struct CachedSessionSweep {
     inputs: Option<SessionInputs>,
     rows: Vec<(String, u64)>,
+    unique_ids: bool,
     list_hash: u64,
 }
 
@@ -32,6 +33,7 @@ impl CachedSessionSweep {
     pub(crate) fn clear(&mut self) {
         self.inputs = None;
         self.rows.clear();
+        self.unique_ids = false;
         self.list_hash = 0;
     }
 }
@@ -474,6 +476,44 @@ fn ensure_sweep<'s, 'a>(
     if slot.inputs.as_ref() == Some(inputs) {
         return slot;
     }
+    let sessions_untracked = rune::Tracked::untracked(&app.sessions);
+    if let Some(prev) = slot.inputs.as_ref()
+        && prev.server == inputs.server
+        && prev.shared == inputs.shared
+        && prev.sandboxes_ver == inputs.sandboxes_ver
+        && prev.transcript.0 == inputs.transcript.0
+        && slot.unique_ids
+        && slot.rows.len() == sessions_untracked.len()
+        && let Some(ids) = app.transcript_edits.edited_sessions(inputs.transcript.0, prev.transcript.1, inputs.transcript.1)
+    {
+        let mut ok = true;
+        let mut any_changed = false;
+        for id in ids {
+            match app.session_index(id) {
+                Some(idx) if slot.rows.get(idx).is_some_and(|(rid, _)| rid == id) => {
+                    let next_v = super::session::session_version_for(app, &sessions_untracked[idx], app.subtree_running(id));
+                    if slot.rows[idx].1 != next_v {
+                        slot.rows[idx].1 = next_v;
+                        any_changed = true;
+                    }
+                }
+                Some(_) => { ok = false; break; }
+                None if sessions_untracked.iter().any(|s| s.id == id) => { ok = false; break; }
+                None => {}
+            }
+        }
+        if ok {
+            if any_changed {
+                let mut h = std::hash::DefaultHasher::new();
+                for (_, v) in &slot.rows {
+                    v.hash(&mut h);
+                }
+                slot.list_hash = h.finish();
+            }
+            slot.inputs = Some(inputs.clone());
+            return slot;
+        }
+    }
     let running: std::collections::HashSet<&'a str> = running_ancestors(app);
     let proj_by_id: std::collections::HashMap<&'a str, &'a opencode_kit::model::Project> =
         app.projects.iter().map(|p| (p.id.as_str(), p)).collect();
@@ -537,11 +577,15 @@ fn ensure_sweep<'s, 'a>(
     } else {
         slot.rows.clear();
         slot.rows.reserve(app.sessions.len());
+        let mut seen_ids = std::collections::HashSet::with_capacity(app.sessions.len());
+        let mut unique = true;
         for s in app.sessions.iter() {
+            unique &= seen_ids.insert(s.id.as_str());
             let v = compute(s, &mut dir_cache);
             v.hash(&mut h);
             slot.rows.push((s.id.clone(), v));
         }
+        slot.unique_ids = unique;
     }
     slot.inputs = Some(inputs.clone());
     slot.list_hash = h.finish();

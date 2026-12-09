@@ -105,7 +105,7 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp
         starts: cell(&app.queue.starts),
         tabs: cell(&app.tabs),
         route: cell(&app.route),
-        sessions: cell(&app.sessions),
+        sessions: crate::session_cost::sessions_structural_version(app),
         running: cell(&app.running),
         launch: cell(&app.launch),
         rune_mcp_ver: app.kernel.slots.version(&crate::rune_mcp::RUNE_MCP),
@@ -126,7 +126,7 @@ pub(super) fn tabs_sync_stamp(app: &App, rpc_ver: u64) -> TabsSyncStamp {
         checkout: cell(app.checkout.tracked()),
         tabs: cell(&app.tabs),
         route: cell(&app.route),
-        sessions: cell(&app.sessions),
+        sessions: crate::session_cost::sessions_structural_version(app),
         launch: cell(&app.launch),
         agent_tools: Tracked::untracked(&app.workspace_panes.browser).host.engine_agent_tools(),
     }

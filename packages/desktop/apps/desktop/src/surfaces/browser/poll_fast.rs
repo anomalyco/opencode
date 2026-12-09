@@ -54,21 +54,29 @@ pub(crate) struct OpenersStamp {
     checkout: (u32, u64),
 }
 
-/// Exact O(1) input snapshot for `App::tick_browser_residency_at` / `browser_residency_wake_at`
-/// when `active_app_reviews` is empty.
+/// Non-transcript inputs read by `transcript_busy_hash` for browser residency checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ResidencyWakeStamp {
+pub(crate) struct TranscriptBusyKey {
     browser: (u32, u64),
     rpc: (u32, u64),
     stops: (u32, u64),
     running: (u32, u64),
     inboxes: (u32, u64),
     starts: (u32, u64),
-    transcripts: (u32, u64),
     source: (u32, u64),
+    unsent: (u32, u64),
+}
+
+/// Exact input snapshot for `App::tick_browser_residency_at` / `browser_residency_wake_at`
+/// when `active_app_reviews` is empty. Uses per-browser-session `transcript_busy_hash` (not
+/// coarse `app.transcripts`) and `sessions_structural_version` (not `.cost`) so unrelated token
+/// streaming and usage ticks never re-scan browser tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidencyWakeStamp {
+    busy_key: TranscriptBusyKey,
+    transcript_busy_hash: u64,
     pending: (u32, u64),
     sessions: (u32, u64),
-    unsent: (u32, u64),
     connected: bool,
 }
 
@@ -104,8 +112,11 @@ pub(crate) struct BrowserPollCache {
     pub(crate) openers_stamp: Cell<Option<OpenersStamp>>,
     /// Last settled `prune_browser_unseen` stamp (used only when `hard_hidden` and `!unseen.is_empty()`).
     pub(crate) unseen_stamp: Cell<Option<BrowserVisStamp>>,
-    /// Cached `(stamp, earliest_wake)` from `browser_residency_wake_at`.
+    /// Cached `(stamp, earliest_wake)` shared by `tick_browser_residency_at` and `browser_residency_wake_at`.
     pub(crate) residency_wake: Cell<Option<(ResidencyWakeStamp, Option<Instant>)>>,
+    /// Cached `(busy_key, transcripts_cell, any_inactive, hash)` so idle frames and the
+    /// `tick_browser_residency_at` -> `browser_residency_wake_at` pair are O(1).
+    pub(crate) residency_transcript_busy: Cell<Option<(TranscriptBusyKey, (u32, u64), bool, u64)>>,
     /// Cached `(stamp, hash)` for `plugin_host::native::browser::version(app)`.
     pub(crate) dep_version: Cell<Option<(BrowserVersionStamp, u64)>>,
 }
@@ -130,7 +141,7 @@ pub(crate) fn vis_stamp(app: &App) -> BrowserVisStamp {
         panel_surfaces_gen: browser.visibility.cache.panel_surfaces_gen.get(),
         route: cell(&app.route),
         tabs: cell(&app.tabs),
-        sessions: cell(&app.sessions),
+        sessions: crate::session_cost::sessions_structural_version(app),
         launch: cell(&app.launch),
         checkout: cell(app.checkout.tracked()),
         settings_screen: slot(app, &crate::settings::SETTINGS_SCREEN),
@@ -147,25 +158,81 @@ pub(crate) fn openers_stamp(app: &App) -> OpenersStamp {
         side: crate::panels::structural_version(app),
         route: cell(&app.route),
         tabs: cell(&app.tabs),
-        sessions: cell(&app.sessions),
+        sessions: crate::session_cost::sessions_structural_version(app),
         launch: cell(&app.launch),
         checkout: cell(app.checkout.tracked()),
     }
 }
 
+fn transcript_busy_hash(app: &App, busy_key: TranscriptBusyKey) -> u64 {
+    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let cache = &browser.visibility.cache.residency_transcript_busy;
+    let transcripts_cell = cell(&app.transcripts);
+    let host = &browser.host;
+    let tab_inactive = |id: u64| host.tab(id).is_some_and(|t| t.residency().inactive_since().is_some());
+    if let Some((prev_key, prev_t, prev_inactive, prev_hash)) = cache.get()
+        && prev_key == busy_key
+    {
+        if prev_t == transcripts_cell {
+            return prev_hash;
+        }
+        if !prev_inactive {
+            cache.set(Some((busy_key, transcripts_cell, false, prev_hash)));
+            return prev_hash;
+        }
+        if prev_t.0 == transcripts_cell.0
+            && let Some(ids) = app.transcript_edits.edited_sessions(transcripts_cell.0, prev_t.1, transcripts_cell.1)
+        {
+            let rpc = app.kernel.slots.untracked(&super::rpc::BROWSER_RPC);
+            let touches_inactive = ids.iter().any(|&sid| {
+                browser.session_tabs.get(sid).is_some_and(|tids| tids.iter().copied().any(tab_inactive))
+                    || rpc.has_wire_tab_for(sid, tab_inactive)
+            });
+            if !touches_inactive {
+                cache.set(Some((busy_key, transcripts_cell, true, prev_hash)));
+                return prev_hash;
+            }
+        }
+    }
+    let any_inactive = host.tabs().iter().any(|t| t.residency().inactive_since().is_some());
+    if !any_inactive {
+        cache.set(Some((busy_key, transcripts_cell, false, 0)));
+        return 0;
+    }
+    fn hash_one(v: impl Hash) -> u64 {
+        let mut h = std::hash::DefaultHasher::new();
+        v.hash(&mut h);
+        h.finish()
+    }
+    let (mut owner_xor, mut owner_cnt) = (0u64, 0u32);
+    for (sid, tids) in &browser.session_tabs {
+        if tids.iter().copied().any(tab_inactive) && app.session_busy(sid) {
+            owner_xor ^= hash_one(sid.as_str());
+            owner_cnt = owner_cnt.wrapping_add(1);
+        }
+    }
+    let (rpc_xor, rpc_cnt) = app.kernel.slots.untracked(&super::rpc::BROWSER_RPC).busy_wire_summary(app, tab_inactive);
+    let out = hash_one((owner_xor, owner_cnt, rpc_xor, rpc_cnt));
+    cache.set(Some((busy_key, transcripts_cell, true, out)));
+    out
+}
+
 pub(crate) fn residency_wake_stamp(app: &App, connected: bool) -> ResidencyWakeStamp {
-    ResidencyWakeStamp {
+    let busy_key = TranscriptBusyKey {
         browser: cell(&app.workspace_panes.browser),
         rpc: slot(app, &super::rpc::BROWSER_RPC),
         stops: cell(&app.stops),
         running: cell(&app.running),
         inboxes: cell(&app.inboxes),
         starts: cell(&app.queue.starts),
-        transcripts: cell(&app.transcripts),
         source: cell(&app.source),
-        pending: cell(&app.pending),
-        sessions: cell(&app.sessions),
         unsent: cell(&app.unsent),
+    };
+    ResidencyWakeStamp {
+        busy_key,
+        transcript_busy_hash: transcript_busy_hash(app, busy_key),
+        pending: cell(&app.pending),
+        sessions: crate::session_cost::sessions_structural_version(app),
         connected,
     }
 }
@@ -184,7 +251,7 @@ pub(crate) fn browser_version_stamp(app: &App, github_pr_gen: u64, browser_edito
         side: crate::panels::structural_version(app),
         route: cell(&app.route),
         tabs: cell(&app.tabs),
-        sessions: cell(&app.sessions),
+        sessions: crate::session_cost::sessions_structural_version(app),
         launch: cell(&app.launch),
         checkout: cell(app.checkout.tracked()),
         embeds: slot(app, &crate::plugin_host::native::embeds::EMBEDS),
