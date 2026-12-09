@@ -374,6 +374,92 @@ for (const locationClosed of [false, true])
       }),
   )
 
+it.live("bounds a failed tool's message by the tool output limits, as it does a successful result", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const assistantMessageID = SessionMessage.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+    yield* llm.push(
+      TestLLM.complete(
+        { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
+        StreamEvent.toolCall({ id: "call-diag", name: "test", input: {} }),
+      ),
+    )
+    const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
+    yield* steps.attempt({
+      isLocationClosed: () => false,
+      interruption: () => undefined,
+      handoffPrepared: () => false,
+      sessionID,
+      assistantMessageID,
+      agent: Agent.defaultID,
+      model,
+      prepared: {
+        retry: () => Effect.void,
+        request: ai.request({ model: model.model, prompt: "Run the tool" }),
+        options: {},
+        executeTool: () => Effect.fail(new Tool.Error({ message: lines.join("\n"), metadata: { provider: "mcp" } })),
+      },
+      retry: () => Effect.succeed({ retry: false }),
+      recoverContinuation: true,
+      recoverOverflow: Effect.succeed(false),
+      recoverSignature: Effect.succeed(false),
+    })
+    const [message] = yield* SessionHistory.withParts(
+      db,
+      yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
+    )
+    expect(message?.data).toMatchObject({
+      content: [
+        {
+          type: "tool",
+          id: "call-diag",
+          state: {
+            status: "error",
+            error: {
+              type: "tool.execution",
+              message: expect.stringMatching(
+                /^line 1\nline 2\n[\s\S]*\nline 2000\n\[showing lines 1-2000 of 2400; full output saved to [^\n]+\]$/,
+              ),
+            },
+            metadata: { provider: "mcp", truncated: true },
+          },
+        },
+      ],
+    })
+  }),
+)
+
 // The provider stream has completed when the step is stopped, so the stop arrives while the step waits for its tools.
 it.live("classifies what a tool raises while the user's stop settles it: a decline", () =>
   Effect.gen(function* () {
