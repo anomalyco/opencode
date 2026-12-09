@@ -241,6 +241,16 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
     waiters.splice(index, 1)[0].resolve(message)
   }
 
+  const errors = (async () => {
+    const reader = child.stderr.getReader()
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      stderr += errorDecoder.decode(chunk.value, { stream: true })
+    }
+    stderr += errorDecoder.decode()
+  })()
+
   const output = (async () => {
     const reader = child.stdout.getReader()
     let buffered = ""
@@ -258,20 +268,11 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
     }
     buffered += decoder.decode()
     if (buffered.trim()) dispatch(parseMessage(buffered.trim()))
-    // Read the last stderr lines, which usually name the crash, before reporting it.
-    await errors.catch(() => undefined)
+    // Read the last stderr lines, which usually name the crash, before reporting it. A process the agent started can
+    // inherit stderr and keep it open, so stop waiting for it once the agent itself has exited.
+    await Promise.race([errors.catch(() => undefined), child.exited])
     fail(new Error(`ACP exited before another response${stderr ? `: ${stderr}` : ""}`))
   })().catch((error) => fail(asError(error)))
-
-  const errors = (async () => {
-    const reader = child.stderr.getReader()
-    while (true) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      stderr += errorDecoder.decode(chunk.value, { stream: true })
-    }
-    stderr += errorDecoder.decode()
-  })()
 
   // A waiter settles when its message arrives or the process fails; a message that never comes hangs until the test
   // timeout rather than racing a wall-clock budget that a cold agent on a loaded runner can exceed.
