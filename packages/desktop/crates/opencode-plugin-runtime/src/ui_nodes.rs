@@ -330,11 +330,9 @@ fn metric(a: &mut NodeArgs) -> Result<El, String> {
 
 fn keybind(a: &mut NodeArgs, catalog_chord: fn(&str) -> Option<Chord>) -> Result<El, String> {
     let caps = match (a.string("keys"), a.string("command")) {
-        (Some(keys), _) => keys
-            .parse::<rune::Keybind>()
+        (Some(keys), _) => rune::KeyBindings::parse_alternatives(keys)
             .ok()
-            .and_then(|k| k.chords().first().copied())
-            .map(keymap::caps)
+            .and_then(|kb| kb.first().map(|s| keymap::sequence::caps(s.chords())))
             .unwrap_or_else(|| vec![keys.to_owned()]),
         // A chord Settings bound the command shows one keycap per stroke (opencode#64395).
         (None, Some(command)) => match keymap::sequence::first(command) {

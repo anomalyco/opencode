@@ -37,8 +37,6 @@ struct SessionMeta {
 
 pub(super) struct PoolState {
     pool: SyntaxSessionPool<SessionKey>,
-    /// Exact LRU (`0`) -> MRU (`len - 1`) mirror of `pool`'s internal order for O(1) metadata sync.
-    order: Vec<SessionKey>,
     meta: HashMap<SessionKey, SessionMeta>,
     touch_seq: u64,
     last_sweep_touch: u64,
@@ -48,7 +46,6 @@ impl PoolState {
     fn new() -> Self {
         Self {
             pool: SyntaxSessionPool::new(SYNTAX_POOL_MAX_SESSIONS, SYNTAX_POOL_MAX_BYTES),
-            order: Vec::new(),
             meta: HashMap::new(),
             touch_seq: 0,
             last_sweep_touch: 0,
@@ -60,25 +57,15 @@ impl PoolState {
         self.touch_seq
     }
 
-    fn promote_order(&mut self, key: SessionKey) {
-        if let Some(pos) = self.order.iter().position(|k| *k == key) {
-            let back = self.order.len() - 1;
-            if pos != back {
-                self.order[pos..].rotate_left(1);
-            }
-        } else {
-            self.order.push(key);
+    fn sync_evicted(&mut self, evicted: Vec<(SessionKey, SyntaxSession)>, dropped: &mut Vec<SyntaxSession>) {
+        if evicted.is_empty() {
+            return;
         }
-    }
-
-    fn sync_evicted_lru(&mut self) {
-        let drop_n = self.order.len().saturating_sub(self.pool.len());
-        if drop_n > 0 {
-            for evicted in self.order.drain(..drop_n) {
-                self.meta.remove(&evicted);
-            }
-            crate::shrink_map_slack(&mut self.meta, 8);
+        for (key, session) in evicted {
+            self.meta.remove(&key);
+            dropped.push(session);
         }
+        crate::shrink_map_slack(&mut self.meta, 8);
     }
 
     pub(super) fn matches(&self, key: SessionKey, lang: &'static str, content_id: u64, base_line: u32) -> bool {
@@ -91,83 +78,66 @@ impl PoolState {
         self.meta.get(&key).is_some_and(|m| m.content_id > content_id)
     }
 
-    pub(super) fn take(&mut self, key: SessionKey) -> Option<SyntaxSession> {
-        let removed = self.pool.remove(&key)?;
-        self.order.retain(|k| *k != key);
+    pub(super) fn peek(&self, key: SessionKey) -> Option<&SyntaxSession> {
+        self.pool.peek(&key)
+    }
+
+    pub(super) fn peek_mut(&mut self, key: SessionKey) -> Option<&mut SyntaxSession> {
+        self.pool.peek_mut(&key)
+    }
+
+    pub(super) fn drain_evicted(&mut self, dropped: &mut Vec<SyntaxSession>) {
+        let mut evicted = Vec::new();
+        self.pool.drain_evicted(&mut evicted);
+        self.sync_evicted(evicted, dropped);
+    }
+
+    pub(super) fn take_session(&mut self, key: SessionKey) -> Option<SyntaxSession> {
+        let removed = self.pool.take_session(&key)?;
         self.meta.remove(&key);
         crate::shrink_map_slack(&mut self.meta, 8);
+        self.pool.compact_capacity();
         Some(removed)
     }
 
-    /// Installs a `SyntaxSession` built outside `POOL` using a zero-allocation `Lang::PLAIN`
-    /// placeholder swap, returning any replaced or evicted sessions to drop off-lock.
-    pub(super) fn insert_session(
+    /// Installs a `SyntaxSession` built or stepped outside `POOL`, transferring any replaced or
+    /// evicted sessions into `dropped` so heavy drops stay outside the mutex and off the UI thread.
+    pub(super) fn put_session(
         &mut self,
         key: SessionKey,
         lang: &'static str,
         content_id: u64,
         base_line: u32,
-        mut session: SyntaxSession,
+        session: SyntaxSession,
         dropped: &mut Vec<SyntaxSession>,
     ) {
         let touch = self.bump_touch();
-        if let Some(old) = self.take(key) {
-            dropped.push(old);
-        }
-        while self.pool.len() >= SYNTAX_POOL_MAX_SESSIONS
-            || (!self.pool.is_empty() && self.pool.total_bytes() > SYNTAX_POOL_MAX_BYTES)
-        {
-            let Some(&oldest) = self.order.first() else { break };
-            let Some(old) = self.take(oldest) else { break };
-            dropped.push(old);
-        }
-        let slot = self.pool.open(key, None, "");
-        std::mem::swap(slot, &mut session);
-        self.order.push(key);
+        let mut evicted = Vec::new();
+        self.pool.put_session(key, session, &mut evicted);
+        self.sync_evicted(evicted, dropped);
         self.meta.insert(key, SessionMeta { lang, content_id, base_line, last_touch: touch });
-        while self.pool.len() > 1 && self.pool.total_bytes() > SYNTAX_POOL_MAX_BYTES {
-            let Some(&oldest) = self.order.first() else { break };
-            let Some(old) = self.take(oldest) else { break };
-            dropped.push(old);
-        }
-        let _ = self.pool.enforce_budget();
-        self.sync_evicted_lru();
     }
 
-    pub(super) fn with_session<R>(&mut self, key: SessionKey, f: impl FnOnce(&mut SyntaxSession) -> R) -> Option<R> {
+    pub(super) fn with_session<R>(
+        &mut self,
+        key: SessionKey,
+        dropped: &mut Vec<SyntaxSession>,
+        f: impl FnOnce(&mut SyntaxSession) -> R,
+    ) -> Option<R> {
         let touch = self.bump_touch();
-        let out = self.pool.with_session(&key, f)?;
-        self.promote_order(key);
+        let mut evicted = Vec::new();
+        let out = self.pool.with_session_into(&key, &mut evicted, f)?;
+        self.sync_evicted(evicted, dropped);
         if let Some(m) = self.meta.get_mut(&key) {
             m.last_touch = touch;
         }
-        self.sync_evicted_lru();
-        Some(out)
-    }
-
-    /// Runs `f` on `key`'s session without advancing `last_touch` (upstream
-    /// `SyntaxSessionPool::with_session` still promotes `key` to MRU, mirrored in `self.order`).
-    pub(super) fn with_session_quiet<R>(
-        &mut self,
-        key: SessionKey,
-        f: impl FnOnce(&mut SyntaxSession) -> R,
-    ) -> Option<R> {
-        let out = self.pool.with_session(&key, f)?;
-        self.promote_order(key);
-        self.sync_evicted_lru();
         Some(out)
     }
 
     fn clear_into(&mut self, dropped: &mut Vec<SyntaxSession>) -> bool {
-        let had = !self.pool.is_empty() || !self.order.is_empty();
-        let keys = std::mem::take(&mut self.order);
-        for key in keys {
-            if let Some(old) = self.pool.remove(&key) {
-                dropped.push(old);
-            }
-        }
-        self.pool.clear();
-        self.order.shrink_to_fit();
+        let mut evicted = Vec::new();
+        let had = self.pool.clear_into(&mut evicted) > 0;
+        dropped.extend(evicted.into_iter().map(|(_, s)| s));
         crate::clear_shrink_map(&mut self.meta, 0);
         self.last_sweep_touch = self.touch_seq;
         had
@@ -180,26 +150,22 @@ impl PoolState {
                     let _ = self.clear_into(dropped);
                 }
                 CancelFilter::File(id) => {
-                    if let Some(old) = self.take(SessionKey::File(id)) {
+                    if let Some(old) = self.take_session(SessionKey::File(id)) {
                         dropped.push(old);
                     }
                 }
                 CancelFilter::DiffDoc(doc) => {
-                    let keys: Vec<SessionKey> = self
-                        .order
-                        .iter()
-                        .copied()
-                        .filter(|k| matches!(k, SessionKey::Diff { doc: d, .. } if *d == doc))
-                        .collect();
-                    for key in keys {
-                        if let Some(old) = self.take(key) {
-                            dropped.push(old);
-                        }
-                    }
+                    let mut evicted = Vec::new();
+                    self.pool.remove_matching_into(
+                        |k| matches!(k, SessionKey::Diff { doc: d, .. } if *d == doc),
+                        &mut evicted,
+                    );
+                    self.sync_evicted(evicted, dropped);
+                    self.pool.compact_capacity();
                 }
                 CancelFilter::Exact(key, content_id) => {
                     if self.meta.get(&key).is_some_and(|m| m.content_id == content_id)
-                        && let Some(old) = self.take(key)
+                        && let Some(old) = self.take_session(key)
                     {
                         dropped.push(old);
                     }
@@ -209,31 +175,14 @@ impl PoolState {
     }
 
     fn sweep_active(&mut self, dropped: &mut Vec<SyntaxSession>) {
-        while self.pool.len() > 1 && self.pool.total_bytes() > SYNTAX_POOL_MAX_BYTES {
-            let Some(&oldest) = self.order.first() else { break };
-            let Some(old) = self.take(oldest) else { break };
-            dropped.push(old);
+        let mut evicted = Vec::new();
+        for (_, session) in self.pool.iter_mut() {
+            session.shrink_scratch();
+            let _ = session.compact_if_bloated();
         }
-        let _ = self.pool.evict_over_budget();
-        self.sync_evicted_lru();
-        let keys: Vec<SessionKey> = self.order.clone();
-        for key in keys {
-            let _ = self.with_session_quiet(key, |s| {
-                s.shrink_scratch();
-                let _ = s.compact_if_bloated();
-            });
-        }
-        if self.pool.len() == 1
-            && self.pool.total_bytes() > SYNTAX_POOL_MAX_BYTES
-            && let Some(&lone) = self.order.first()
-            && let Some(old) = self.take(lone)
-        {
-            dropped.push(old);
-        }
-        let _ = self.pool.evict_over_budget();
-        self.sync_evicted_lru();
+        self.pool.evict_over_budget_into(&mut evicted);
         while self.pool.total_bytes() > SYNTAX_POOL_ACTIVE_SWEEP_BYTES {
-            let can_drop = match self.order.first() {
+            let can_drop = match self.pool.oldest_key() {
                 None => false,
                 Some(_) if self.pool.len() > 1 => true,
                 Some(lone) => self.meta.get(lone).is_none_or(|m| m.last_touch <= self.last_sweep_touch),
@@ -241,27 +190,21 @@ impl PoolState {
             if !can_drop {
                 break;
             }
-            let Some(&oldest) = self.order.first() else { break };
-            let Some(old) = self.take(oldest) else { break };
-            dropped.push(old);
+            let Some(pair) = self.pool.pop_oldest() else { break };
+            evicted.push(pair);
         }
-        crate::shrink_map_slack(&mut self.meta, 8);
-        crate::shrink_vec_slack(&mut self.order, 8);
+        self.sync_evicted(evicted, dropped);
+        self.pool.compact_capacity();
         self.last_sweep_touch = self.touch_seq;
     }
 
     fn overhead_bytes(&self) -> usize {
-        self.order
+        self.meta
             .capacity()
-            .saturating_mul(std::mem::size_of::<SessionKey>())
-            .saturating_add(
-                self.meta
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<(SessionKey, SessionMeta)>()),
-            )
+            .saturating_mul(std::mem::size_of::<(SessionKey, SessionMeta)>())
             .saturating_add(
                 self.pool
-                    .len()
+                    .capacity()
                     .saturating_mul(std::mem::size_of::<(SessionKey, SyntaxSession)>()),
             )
     }
@@ -382,8 +325,8 @@ pub fn sweep_syntax_pool(full_rest: bool) {
     }
 }
 
-/// Strictly disjoint wrapper heap bytes owned by the syntax pool metadata, LRU ring, inline pool
-/// slots, and exclusively owned queued diff-side source buffers (non-blocking via `try_lock`).
+/// Strictly disjoint wrapper heap bytes owned by the syntax pool metadata, inline pool slots,
+/// and exclusively owned queued diff-side source buffers (non-blocking via `try_lock`).
 /// `SyntaxSession` linear memory and scratch live under the `rune.kit.syntax` `procwatch::Gauge`.
 pub fn syntax_pool_overhead_bytes() -> usize {
     let pool_meta = POOL.get().and_then(try_lock_unpoison).map_or(0, |s| s.overhead_bytes());

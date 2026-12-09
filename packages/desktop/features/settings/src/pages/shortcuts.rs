@@ -9,7 +9,7 @@
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::keymap::{Section, all, overrides, sequence};
-use rune::{Chord, ChordKey, ChordMod, El, Key, KeyEvent, KeyPlatform, Keybind, TextEdit, TextStyle, Tx, col, icon, row, text};
+use rune::{Chord, ChordKey, ChordMod, El, Key, KeyBindings, KeyEvent, KeyPlatform, KeySequence, Keybind, Keymap, TextEdit, TextStyle, Tx, col, icon, row, text};
 use opencode_ui::palette::Pal;
 use rune_theme_opencode::icons as ic;
 
@@ -126,8 +126,11 @@ impl Capture {
                 if !taken.is_empty() {
                     return vec![Effect::Conflict { keys: sequence::label(&strokes), titles: taken }];
                 }
+                let Ok(seq) = KeySequence::from_chords(strokes) else {
+                    return Vec::new();
+                };
                 *self = Self::Saved(id.clone());
-                vec![Effect::Bind { id, spec: sequence::spec(&strokes) }]
+                vec![Effect::Bind { id, spec: seq.to_string() }]
             }
         }
     }
@@ -137,19 +140,20 @@ struct Entry {
     id: String,
     title: String,
     section: Section,
-    /// Every combo of its keybind as strokes: one for a plain shortcut, more for a chord.
-    chords: Vec<Vec<Chord>>,
-    /// The combo its row shows (`firstCombo`); empty when it has none.
-    first: Vec<Chord>,
+    /// Ordered alternative bindings (`KeyBindings`); the first sequence is what the row displays.
+    bindings: KeyBindings,
 }
 
 impl Entry {
-    fn new(id: String, title: String, section: Section, keybind: &Keybind, bound: &[sequence::Bound]) -> Self {
-        let mine = bound.iter().filter(|b| b.id == id);
-        let first = mine.clone().find(|b| b.first).map(|b| b.strokes.clone()).or_else(|| keybind.chords().first().map(|c| vec![*c])).unwrap_or_default();
-        let chords = keybind.chords().iter().map(|c| vec![*c]).chain(mine.map(|b| b.strokes.clone())).collect();
-        Self { id, title, section, chords, first }
+    fn first(&self) -> &[Chord] {
+        self.bindings.first().map_or(&[], KeySequence::chords)
     }
+}
+
+fn keybind_bindings(kb: &Keybind) -> KeyBindings {
+    KeyBindings::from_sequences(
+        kb.chords().iter().copied().map(KeySequence::single).collect::<Vec<_>>(),
+    )
 }
 
 /// `groupFor`: a command without a section of its own goes by its id's prefix.
@@ -171,17 +175,20 @@ fn group_for(id: &str) -> Section {
 }
 
 fn entries(s: &dyn SettingsHost) -> Vec<Entry> {
-    let bound = sequence::all();
     let mut out: Vec<Entry> = all()
         .iter()
         .filter(|b| b.listed)
-        .map(|b| Entry::new(b.id.to_owned(), b.title(), b.section, &b.bind.keybind(), &bound))
+        .map(|b| {
+            let bindings = overrides::bindings(b.id)
+                .unwrap_or_else(|| keybind_bindings(b.bind.default_keybind()));
+            Entry { id: b.id.to_owned(), title: b.title(), section: b.section, bindings }
+        })
         .collect();
     for c in s.commands_catalog() {
         if c.has_keys || out.iter().any(|e| e.id == c.id) {
             continue;
         }
-        let stored = overrides::command(c.id);
+        let stored = overrides::bindings(c.id);
         // What official lists, not what its code means to (`keybinds.tsx:171-185` with
         // `command.tsx:367-376`): the list is read from the persisted command catalog, which keeps
         // `follows` but not `hidden`, so a hidden command is listed (the updater's Check for
@@ -191,9 +198,9 @@ fn entries(s: &dyn SettingsHost) -> Vec<Entry> {
         if c.follows.is_some() && stored.is_none() {
             continue;
         }
-        let keybind = stored.as_deref().cloned().or_else(|| c.chord.map(Keybind::from)).unwrap_or_default();
+        let bindings = stored.or_else(|| c.chord.map(KeyBindings::from)).unwrap_or_default();
         let section = c.section.unwrap_or_else(|| group_for(c.id));
-        out.push(Entry::new(c.id.to_owned(), c.title, section, &keybind, &bound));
+        out.push(Entry { id: c.id.to_owned(), title: c.title, section, bindings });
     }
     out
 }
@@ -264,7 +271,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
             .filter(|e| {
                 query.is_empty()
                     || opencode_search::model_search::score(&query, &[&e.title]).is_some()
-                    || e.chords.iter().any(|c| opencode_search::model_search::score(&query, &[&label(c)]).is_some())
+                    || e.bindings.sequences().iter().any(|seq| opencode_search::model_search::score(&query, &[&label(seq.chords())]).is_some())
             })
             .collect();
         if rows.is_empty() {
@@ -309,7 +316,8 @@ fn controls<H: SettingsHost + 'static>(s: &H, p: &Pal, e: &Entry) -> El {
     let capture = &s.settings_pages().shortcuts.capture;
     let recording = capture.recording() == Some(e.id.as_str());
     let prefix = if recording { label(capture.prefix()) } else { String::new() };
-    let keys = label(&e.first);
+    let first = e.first();
+    let keys = label(first);
     let (a11y_words, content, compact_pad) = if recording && !prefix.is_empty() {
         let caps = sequence::caps(capture.prefix());
         let el = row()
@@ -325,7 +333,7 @@ fn controls<H: SettingsHost + 'static>(s: &H, p: &Pal, e: &Entry) -> El {
         let w = t!("settings.shortcuts.unassigned").to_owned();
         (w.clone(), text(w).font(UNASSIGNED).color(p.muted), false)
     } else {
-        let caps = sequence::caps(&e.first);
+        let caps = sequence::caps(first);
         (keys.clone(), keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Row), true)
     };
     let id = e.id.clone();
@@ -361,8 +369,8 @@ fn controls<H: SettingsHost + 'static>(s: &H, p: &Pal, e: &Entry) -> El {
             .child(text(t!("settings.shortcuts.unbind")).font(KEYS).color(p.danger))
     });
     // The row just saved offers + while its shortcut has room for another key (`extendable`).
-    let extendable = *capture == Capture::Saved(e.id.clone()) && !e.first.is_empty() && e.first.len() < sequence::MAX_STROKES;
-    let (id, chord) = (e.id.clone(), e.first.clone());
+    let extendable = *capture == Capture::Saved(e.id.clone()) && !first.is_empty() && first.len() < sequence::MAX_STROKES;
+    let (id, chord) = (e.id.clone(), first.to_vec());
     let add = extendable.then(|| {
         row()
             .key(format!("shortcut-add-key-{}", e.id))
@@ -404,7 +412,14 @@ fn chord_of(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
         Key::Text(t) => {
             let mut chars = t.chars();
             let c = chars.next().filter(|_| chars.next().is_none())?;
-            let c = if c == ' ' { ' ' } else { tx.key_base().filter(|b| b.is_ascii() && !b.is_whitespace()).unwrap_or(c) };
+            let c = if c == ' ' {
+                ' '
+            } else {
+                tx.key_base()
+                    .filter(|b| b.is_ascii() && !b.is_whitespace())
+                    .or_else(|| rune::fold_ctrl_char(ev))
+                    .unwrap_or(c)
+            };
             ChordKey::Char(c.to_ascii_lowercase())
         }
         Key::Enter => ChordKey::Enter,
@@ -483,14 +498,29 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Modifier { .. } => return true,
         _ => {
             let Some(chord) = chord_of(ev, tx) else { return true };
-            // The commands the chord would clash with (`conflicts`): one starts the other, so the
-            // shorter would run before the longer could finish.
+            // Exact duplicates and prefix clashes via `rune::Keymap` (`replace_action_bindings` +
+            // `detect_conflicts`): one starts the other, so the shorter would run before the longer.
             let mut strokes = s.settings_pages().shortcuts.capture.prefix().to_vec();
             strokes.push(chord);
+            let Ok(candidate) = KeySequence::from_chords(strokes) else { return true };
+            let list = entries(s);
+            let mut km = Keymap::new();
+            for e in &list {
+                km.push_alternatives(e.bindings.clone(), e.id.as_str());
+            }
+            km.replace_action_bindings(&id, KeyBindings::from(candidate));
+            let bindings = km.bindings();
             let mut taken: Vec<String> = Vec::new();
-            for e in entries(s) {
-                if e.id != id && e.chords.iter().any(|c| sequence::clashes(&strokes, c)) && !taken.contains(&e.title) {
-                    taken.push(e.title);
+            for conflict in km.detect_conflicts() {
+                let other_id = match (bindings[conflict.first].action(), bindings[conflict.second].action()) {
+                    (Some(a), Some(b)) if a == id && b != id => b,
+                    (Some(a), Some(b)) if b == id && a != id => a,
+                    _ => continue,
+                };
+                if let Some(entry) = list.iter().find(|e| e.id == other_id)
+                    && !taken.contains(&entry.title)
+                {
+                    taken.push(entry.title.clone());
                 }
             }
             Event::Stroke { chord, taken }

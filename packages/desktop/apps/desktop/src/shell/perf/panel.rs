@@ -252,20 +252,9 @@ fn spans_digest(spans: &[PerfSpanEntry<'_>]) -> u64 {
 }
 
 fn close_shortcut_hint(app: &App) -> Cow<'static, str> {
-    if let Some(strokes) = crate::keymap::sequence::first("perf.toggle") {
-        let text = crate::keymap::sequence::label(&strokes);
-        if !text.is_empty() {
-            return Cow::Owned(text);
-        }
-    }
-    if let Some(kb) = crate::keymap::overrides::command("perf.toggle") {
-        if let Some(chord) = kb.chords().first().copied() {
-            let text = crate::keymap::label(chord);
-            if !text.is_empty() {
-                return Cow::Owned(text);
-            }
-        }
-        return Cow::Borrowed("");
+    if let Some(kb) = crate::keymap::overrides::bindings("perf.toggle") {
+        let text = kb.first().map_or_else(String::new, |s| crate::keymap::sequence::label(s.chords()));
+        return if text.is_empty() { Cow::Borrowed("") } else { Cow::Owned(text) };
     }
     if let Some(chord) = app.kernel.commands.get("perf.toggle").and_then(|c| c.chord()) {
         let text = crate::keymap::label(chord);

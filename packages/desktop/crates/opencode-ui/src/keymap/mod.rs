@@ -9,7 +9,7 @@
 
 use std::sync::LazyLock;
 
-use rune::{Key, KeyEvent, KeyPlatform, Keybind, Mods, Tx};
+use rune::{KeyEvent, KeyPlatform, Keybind, Mods, Tx};
 
 pub mod base;
 pub mod overrides;
@@ -423,20 +423,12 @@ impl Bind {
     /// Whether `ev` is one of this command's chords here; see `Keybind::matches`. While a key
     /// chord's command is fired (`sequence::with_fired`), whether this is that command.
     pub fn matches(self, ev: &KeyEvent) -> bool {
-        if let Some(fired) = sequence::fired_is(self.id()) {
-            return fired;
-        }
-        let keybind = self.keybind();
-        keybind.matches(ev) || control_char(ev).is_some_and(|ev| keybind.matches(&ev))
+        sequence::fired_is(self.id()).unwrap_or_else(|| self.keybind().matches(ev))
     }
 
     /// `matches`, following the keyboard layout (`Keybind::matches_tx`); use it in key handlers.
     pub fn matches_tx(self, ev: &KeyEvent, tx: &Tx) -> bool {
-        if let Some(fired) = sequence::fired_is(self.id()) {
-            return fired;
-        }
-        let keybind = self.keybind();
-        keybind.matches_tx(ev, tx) || control_char(ev).is_some_and(|ev| keybind.matches(&ev))
+        sequence::fired_is(self.id()).unwrap_or_else(|| self.keybind().matches_tx(ev, tx))
     }
 
     /// The tab-number command `ev` is: 0 for the first tab, 8 for the last.
@@ -447,19 +439,13 @@ impl Bind {
     /// How the first chord reads here: "⇧⌘T" on macOS, "Ctrl+Shift+T" elsewhere, and a chord of
     /// several strokes with a space between them ("Ctrl+K Ctrl+C"). "" when unbound.
     pub fn label(self) -> String {
-        match sequence::first(self.id()) {
-            Some(strokes) => sequence::label(&strokes),
-            None => self.chord().map_or_else(String::new, label),
-        }
+        sequence::label(&self.strokes())
     }
 
     /// One string per keycap, modifiers first, as Desktop's keybind chips draw it; a chord of
     /// several strokes gives one per stroke.
     pub fn keycaps(self) -> Vec<String> {
-        match sequence::first(self.id()) {
-            Some(strokes) => sequence::caps(&strokes),
-            None => self.chord().map_or_else(Vec::new, caps),
-        }
+        sequence::caps(&self.strokes())
     }
 
     /// The first chord here, if any.
@@ -467,10 +453,13 @@ impl Bind {
         self.keybind().chords().first().copied()
     }
 
-    /// The strokes its labels show: its chord's when Settings bound it one, else its first
-    /// chord alone. Empty when unbound.
+    /// The strokes its labels show: its first saved alternative when overridden, else its first
+    /// default chord alone. Empty when unbound.
     pub fn strokes(self) -> Vec<Chord> {
-        sequence::first(self.id()).unwrap_or_else(|| self.chord().into_iter().collect())
+        overrides::bindings(self.id()).map_or_else(
+            || self.default_keybind().chords().first().copied().into_iter().collect(),
+            |kb| kb.first().map_or_else(Vec::new, |s| s.chords().to_vec()),
+        )
     }
 
     /// The first chord as a menu item's key equivalent.
@@ -504,20 +493,21 @@ impl PluginBind {
         self.keybind().chords().first().copied()
     }
 
+    fn strokes(self) -> Vec<Chord> {
+        overrides::bindings(self.id).map_or_else(
+            || Keybind::new(self.default).chords().first().copied().into_iter().collect(),
+            |kb| kb.first().map_or_else(Vec::new, |s| s.chords().to_vec()),
+        )
+    }
+
     /// How the first chord reads here; "" when unbound.
     pub fn label(self) -> String {
-        match sequence::first(self.id) {
-            Some(strokes) => sequence::label(&strokes),
-            None => self.chord().map_or_else(String::new, label),
-        }
+        sequence::label(&self.strokes())
     }
 
     /// One string per keycap, modifiers first; one per stroke for a chord of several.
     pub fn keycaps(self) -> Vec<String> {
-        match sequence::first(self.id) {
-            Some(strokes) => sequence::caps(&strokes),
-            None => self.chord().map_or_else(Vec::new, caps),
-        }
+        sequence::caps(&self.strokes())
     }
 
     /// The first chord as a menu item's key equivalent.
@@ -555,13 +545,4 @@ pub fn command_strokes(host: &dyn KeymapHost, id: &str) -> Vec<Chord> {
         Some(bind) => bind.strokes(),
         None => command_chord(host, id).into_iter().collect(),
     }
-}
-
-/// A Ctrl-letter that arrives as its control character (⌃R as U+0012), as the letter.
-fn control_char(ev: &KeyEvent) -> Option<KeyEvent> {
-    let Key::Text(t) = &ev.key else { return None };
-    let mut chars = t.chars();
-    let c = chars.next().filter(|c| ('\u{1}'..='\u{1a}').contains(c) && chars.next().is_none())?;
-    let letter = char::from(b'a' + (c as u8) - 1);
-    ev.mods.ctrl.then(|| KeyEvent { key: Key::Text(letter.to_string()), mods: ev.mods })
 }

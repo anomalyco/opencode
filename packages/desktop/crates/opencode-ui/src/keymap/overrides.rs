@@ -1,16 +1,15 @@
 //! Settings › Shortcuts' changes over the table (Desktop's `settings.v3.keybinds`): a command id
-//! and the keybind it takes instead ("mod+shift+l", "none" for unbound). [`apply`] installs them
-//! for every key handler: the table's commands through [`get`] (so `Bind::keybind`, its labels
-//! and its matching follow), the session view's through its own override, and the palette's
-//! commands that have no row here through [`command`].
+//! and the keybind it takes instead (`"mod+shift+l"`, `"mod+k mod+c"`, `"none"` for unbound).
+//! [`apply`] parses every spec via `rune::KeyBindings::parse_alternatives`, installs single-stroke
+//! overrides for `Bind::keybind` / `keymap::base` / [`command`], and publishes multi-stroke chords
+//! in an authoritative `Arc<rune::Keymap>` reclaimed on replacement.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use rune::Keybind;
+use rune::{Chord, KeyBinding, KeyBindings, Keybind, Keymap};
 
-use super::sequence::{self, Bound};
 use super::{Bind, all};
 
 /// Shortcuts saved under another id before (old, now): `session.stop` became Desktop's
@@ -31,20 +30,24 @@ const RENAMES: [(&str, &str); 10] = [
 
 /// Active override generation installed by [`apply`].
 ///
-/// Owns every parsed [`Keybind`] via [`Arc`] so replaced or cleared overrides are dropped once no
-/// reader holds a reference to them.
+/// Owns every parsed [`Keybind`], [`KeyBindings`], and multi-stroke [`Keymap`] so replaced or
+/// cleared overrides are reclaimed once active readers drop their reference.
 struct Snapshot {
-    /// The table's overrides, by `Bind` (empty when no overrides are installed).
+    /// The table's single-stroke overrides, by `Bind` (empty when no overrides are installed).
     table: Vec<Option<Arc<Keybind>>>,
-    /// Commands without a row in the table, by id.
+    /// Single-stroke overrides for commands without a row in the table, by id.
     commands: Vec<(String, Arc<Keybind>)>,
-    /// The chords (keybinds of several strokes) among the saved keybinds, by command id.
-    chords: Vec<Bound>,
+    /// Full ordered `KeyBindings` for every overridden command (preserving first-choice display
+    /// order across mixed single-stroke and multi-stroke alternatives).
+    bindings: Vec<(String, KeyBindings)>,
+    /// Authoritative `rune::Keymap` of all multi-stroke (`len >= 2`) chord bindings (`None` when
+    /// no multi-stroke chord is bound).
+    chords: Option<Arc<Keymap>>,
 }
 
 impl Snapshot {
     const fn empty() -> Self {
-        Self { table: Vec::new(), commands: Vec::new(), chords: Vec::new() }
+        Self { table: Vec::new(), commands: Vec::new(), bindings: Vec::new(), chords: None }
     }
 }
 
@@ -61,20 +64,20 @@ pub fn version() -> u64 {
     VERSION.load(Ordering::Acquire)
 }
 
-struct ParsedSpec {
-    // Single strokes only: a chord ("mod+k mod+c") answers through `sequence` instead.
-    keybind: Arc<Keybind>,
-    chords: Vec<(Vec<rune::Chord>, bool)>,
+fn single_keybind(kb: &KeyBindings) -> Keybind {
+    let singles: Vec<Chord> = kb
+        .sequences()
+        .iter()
+        .filter(|seq| seq.len() == 1)
+        .map(|seq| seq.chords()[0])
+        .collect();
+    Keybind::from(singles.as_slice())
 }
 
-fn parse_spec<'a, 'c>(cache: &'c mut HashMap<&'a str, Option<ParsedSpec>>, spec: &'a str) -> Option<&'c ParsedSpec> {
-    cache
-        .entry(spec)
-        .or_insert_with(|| {
-            let parsed = sequence::parse(spec)?;
-            Some(ParsedSpec { keybind: Arc::new(parsed.keybind), chords: parsed.chords })
-        })
-        .as_ref()
+fn push_chords(km: &mut Keymap, id: &str, kb: &KeyBindings) {
+    for seq in kb.sequences().iter().filter(|seq| seq.len() >= 2) {
+        km.push(KeyBinding::new(seq.clone(), id));
+    }
 }
 
 /// The shared view shortcut a table row stands for, if any.
@@ -114,18 +117,23 @@ pub fn apply(map: &BTreeMap<String, String>) {
     let rows = all();
     // A row's change, else one saved under the id it had before. Nothing saved is rewritten, so an
     // older build still reads its own id.
-    let saved = |id: &str| map.get(id).or_else(|| RENAMES.iter().find(|(_, now)| *now == id).and_then(|(old, _)| map.get(*old)));
-    let mut parsed: HashMap<&str, Option<ParsedSpec>> = HashMap::new();
+    let saved = |id: &str| {
+        map.get(id).or_else(|| {
+            RENAMES.iter().find(|(_, now)| *now == id).and_then(|(old, _)| map.get(*old))
+        })
+    };
     let mut table = Vec::with_capacity(if map.is_empty() { 0 } else { rows.len() });
-    let mut chords = Vec::new();
+    let mut bindings = Vec::new();
+    let mut chords = Keymap::new();
     if !map.is_empty() {
         for b in rows {
-            let entry = saved(b.id).and_then(|spec| parse_spec(&mut parsed, spec.as_str()));
-            table.push(entry.map(|e| Arc::clone(&e.keybind)));
-            if let Some(entry) = entry {
-                for (strokes, first) in &entry.chords {
-                    chords.push(Bound { id: b.id.to_owned(), strokes: strokes.clone(), first: *first });
-                }
+            let parsed = saved(b.id).and_then(|spec| KeyBindings::parse_alternatives(spec).ok());
+            if let Some(kb) = parsed {
+                table.push(Some(Arc::new(single_keybind(&kb))));
+                push_chords(&mut chords, b.id, &kb);
+                bindings.push((b.id.to_owned(), kb));
+            } else {
+                table.push(None);
             }
         }
     }
@@ -141,15 +149,14 @@ pub fn apply(map: &BTreeMap<String, String>) {
             Some(now) => now.to_owned(),
             None => id.clone(),
         };
-        let Some(entry) = parse_spec(&mut parsed, spec.as_str()) else {
+        let Ok(kb) = KeyBindings::parse_alternatives(spec) else {
             continue;
         };
-        for (strokes, first) in &entry.chords {
-            chords.push(Bound { id: resolved.clone(), strokes: strokes.clone(), first: *first });
-        }
-        commands.push((resolved, Arc::clone(&entry.keybind)));
+        push_chords(&mut chords, &resolved, &kb);
+        commands.push((resolved.clone(), Arc::new(single_keybind(&kb))));
+        bindings.push((resolved, kb));
     }
-    drop(parsed);
+    let chords = (!chords.is_empty()).then(|| Arc::new(chords));
     let previous = {
         let mut state = STATE.write().unwrap_or_else(|e| e.into_inner());
         for b in rows {
@@ -158,7 +165,7 @@ pub fn apply(map: &BTreeMap<String, String>) {
                 super::base::set_override(v, override_kb);
             }
         }
-        let previous = std::mem::replace(&mut *state, Snapshot { table, commands, chords });
+        let previous = std::mem::replace(&mut *state, Snapshot { table, commands, bindings, chords });
         VERSION.fetch_add(1, Ordering::Release);
         previous
     };
@@ -169,37 +176,46 @@ pub fn apply(map: &BTreeMap<String, String>) {
     }
 }
 
-/// The keybind Settings gave table row `b`, if it changed it.
+/// The single-stroke keybind Settings gave table row `b`, if it changed it.
 pub fn get(b: Bind) -> Option<Arc<Keybind>> {
     STATE.read().unwrap_or_else(|e| e.into_inner()).table.get(b as usize)?.clone()
 }
 
-/// The keybind Settings gave command `id`, which has no row in the table.
+/// The single-stroke keybind Settings gave command `id`, which has no row in the table.
 pub fn command(id: &str) -> Option<Arc<Keybind>> {
     STATE.read().unwrap_or_else(|e| e.into_inner()).commands.iter().find(|(c, _)| c == id).map(|(_, k)| Arc::clone(k))
 }
 
-/// Every command Settings bound that has no row in the table, with its keybind.
+/// Every command Settings bound that has no row in the table, with its single-stroke keybind.
 pub fn commands() -> Vec<(String, Arc<Keybind>)> {
     STATE.read().unwrap_or_else(|e| e.into_inner()).commands.clone()
 }
 
-/// Every chord (a keybind of several strokes) Settings bound, table rows' and other commands'.
-pub fn chords() -> Vec<Bound> {
+/// Full ordered [`KeyBindings`] Settings gave command `id` (table row or extra command), if any.
+pub fn bindings(id: &str) -> Option<KeyBindings> {
+    STATE.read().unwrap_or_else(|e| e.into_inner()).bindings.iter().find(|(c, _)| c == id).map(|(_, kb)| kb.clone())
+}
+
+/// Shared authoritative [`Keymap`] of all multi-stroke (`len >= 2`) chord overrides, if any.
+pub fn chords_keymap() -> Option<Arc<Keymap>> {
     STATE.read().unwrap_or_else(|e| e.into_inner()).chords.clone()
 }
 
-/// Whether Settings bound any chord.
+/// Whether Settings bound any multi-stroke chord.
 pub fn has_chords() -> bool {
-    !STATE.read().unwrap_or_else(|e| e.into_inner()).chords.is_empty()
+    STATE.read().unwrap_or_else(|e| e.into_inner()).chords.is_some()
 }
 
-/// The chord command `id`'s labels show: its keybind's first combo, when that is a chord.
-pub fn first_chord(id: &str) -> Option<Vec<rune::Chord>> {
-    STATE.read().unwrap_or_else(|e| e.into_inner()).chords.iter().find(|b| b.first && b.id == id).map(|b| b.strokes.clone())
-}
-
-/// A spec as Settings saves it: `chord`'s canonical form ("mod+shift+l").
-pub fn spec(chord: rune::Chord) -> String {
-    chord.to_string()
+/// The chord command `id`'s labels show: its keybind's first combo, when that is a multi-stroke
+/// sequence.
+pub fn first_chord(id: &str) -> Option<Vec<Chord>> {
+    STATE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .bindings
+        .iter()
+        .find(|(c, _)| c == id)
+        .and_then(|(_, kb)| kb.first())
+        .filter(|seq| seq.len() >= 2)
+        .map(|seq| seq.chords().to_vec())
 }

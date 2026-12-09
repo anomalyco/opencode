@@ -86,7 +86,7 @@ fn step_one_job(mut job: StepRequest, guard: ActiveGuard, budget: StepBudget) ->
         let out = if state.has_newer(job.key, job.content_id) {
             Checkout::Stale
         } else if state.matches(job.key, job.lang, job.content_id, job.base_line) {
-            match state.take(job.key) {
+            match state.take_session(job.key) {
                 Some(s) if !s.is_evicted() => Checkout::Live(s),
                 _ => Checkout::Missing,
             }
@@ -129,7 +129,7 @@ fn step_one_job(mut job: StepRequest, guard: ActiveGuard, budget: StepBudget) ->
             dropped.push(session);
             (false, dropped)
         } else {
-            state.insert_session(job.key, job.lang, job.content_id, job.base_line, session, &mut dropped);
+            state.put_session(job.key, job.lang, job.content_id, job.base_line, session, &mut dropped);
             (true, dropped)
         }
     };
@@ -218,7 +218,7 @@ pub(crate) fn ui_chunk(query: ChunkQuery<'_>, build_source: impl FnOnce() -> Arc
     };
 
     let is_live = state.matches(query.key, query.lang, query.content_id, query.base_line)
-        && state.with_session_quiet(query.key, |s| !s.is_evicted()).unwrap_or(false);
+        && state.peek(query.key).is_some_and(|s| !s.is_evicted());
     if !is_live {
         let src = build_source();
         if query.source_bytes_hint > UI_SYNC_OPEN_MAX_BYTES || src.len() > UI_SYNC_OPEN_MAX_BYTES {
@@ -252,7 +252,7 @@ pub(crate) fn ui_chunk(query: ChunkQuery<'_>, build_source: impl FnOnce() -> Arc
         );
         if let Some((mut state2, mut dropped2)) = try_lock_pool_drained() {
             if !state2.has_newer(query.key, query.content_id) {
-                state2.insert_session(query.key, query.lang, query.content_id, query.base_line, session, &mut dropped2);
+                state2.put_session(query.key, query.lang, query.content_id, query.base_line, session, &mut dropped2);
             } else {
                 dropped2.push(session);
             }
@@ -276,7 +276,7 @@ pub(crate) fn ui_chunk(query: ChunkQuery<'_>, build_source: impl FnOnce() -> Arc
         return chunk;
     }
 
-    let built = state.with_session(query.key, |s| {
+    let built = state.with_session(query.key, &mut dropped, |s| {
         let end = target_end.min(s.line_count());
         let vp = query.first.saturating_sub(query.base_line) as usize..end;
         if !s.is_viewport_ready(vp.clone()) && !s.is_faulted() {
@@ -326,18 +326,18 @@ pub(crate) fn try_refresh_chunk(
     if is_active_for(key, content_id) {
         return RefreshOutcome::Busy;
     }
-    let Some((mut state, dropped)) = try_lock_pool_drained() else {
+    let Some((mut state, mut dropped)) = try_lock_pool_drained() else {
         return RefreshOutcome::Busy;
     };
     let out = if !state.matches(key, lang, content_id, base_line) {
         RefreshOutcome::Evicted
     } else {
-        match state.with_session_quiet(key, |s| {
-            (!s.is_evicted()).then(|| {
-                HighlightChunk::from_session_with_fallback(s, base_line, first, last, fallback)
-            })
-        }) {
-            Some(Some(chunk)) => RefreshOutcome::Chunk(chunk),
+        match state.peek_mut(key) {
+            Some(s) if !s.is_evicted() => {
+                let chunk = HighlightChunk::from_session_with_fallback(s, base_line, first, last, fallback);
+                state.drain_evicted(&mut dropped);
+                RefreshOutcome::Chunk(chunk)
+            }
             _ => RefreshOutcome::Evicted,
         }
     };
@@ -405,7 +405,7 @@ pub(crate) fn prewarm_file_chunks(req: FilePrewarm<'_>) -> (Vec<(u32, Arc<Highli
         } else {
             let taken = req.prior_content_id.and_then(|prev_id| {
                 if state.matches(key, req.lang, prev_id, 1) {
-                    state.take(key).filter(|s| !s.is_evicted() && !s.is_faulted())
+                    state.take_session(key).filter(|s| !s.is_evicted() && !s.is_faulted())
                 } else {
                     None
                 }
@@ -444,7 +444,7 @@ pub(crate) fn prewarm_file_chunks(req: FilePrewarm<'_>) -> (Vec<(u32, Arc<Highli
             dropped.push(session);
             (false, dropped)
         } else {
-            state.insert_session(key, req.lang, req.new_content_id, 1, session, &mut dropped);
+            state.put_session(key, req.lang, req.new_content_id, 1, session, &mut dropped);
             (state.matches(key, req.lang, req.new_content_id, 1), dropped)
         }
     };
@@ -497,7 +497,7 @@ pub(crate) fn prewarm_diff_chunk(
         if state.has_newer(key, content_id) {
             (true, None, dropped)
         } else if state.matches(key, lang, content_id, base_line) {
-            (false, state.take(key).filter(|s| !s.is_evicted()), dropped)
+            (false, state.take_session(key).filter(|s| !s.is_evicted()), dropped)
         } else {
             (false, None, dropped)
         }
@@ -523,7 +523,7 @@ pub(crate) fn prewarm_diff_chunk(
         let replaced = {
             let (mut state, mut dropped) = lock_pool_drained();
             if !state.has_newer(key, content_id) {
-                state.insert_session(key, lang, content_id, base_line, session, &mut dropped);
+                state.put_session(key, lang, content_id, base_line, session, &mut dropped);
             } else {
                 dropped.push(session);
             }
