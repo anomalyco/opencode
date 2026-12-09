@@ -430,6 +430,37 @@ describe("ClaudeAgentPlugin connection", () => {
       claude.check()
     }),
   )
+
+  // What the clients call. It checks `claude` before it saves the login.
+  const signIn = Effect.gen(function* () {
+    const integrations = yield* Integration.Service
+    return yield* integrations.connection.external({
+      integrationID,
+      methodID: Integration.MethodID.make(ClaudeIntegration.METHOD_ID),
+    })
+  })
+
+  it.live("a failed check saves no login, so the API key stays connected", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      yield* credentials.create({ integrationID, value: Credential.Key.make({ type: "key", key: "secret" }) })
+      yield* addPlugin({ ...FakeIO.make({ claude: FakeClaude.make([]) }), which: () => undefined })
+      const error = yield* signIn.pipe(Effect.flip)
+      expect(error.message).toContain("Claude Code is not installed")
+      expect((yield* credentials.list(integrationID)).map((credential) => credential.value.type)).toEqual(["key"])
+    }),
+  )
+
+  it.live("a passing check saves the login", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([], { probes: true }) }))
+      yield* signIn
+      expect((yield* credentials.list(integrationID)).map((credential) => credential.value.type)).toEqual(["external"])
+      yield* eventually(claudeModels, (models) => models.length > 0)
+      expect(yield* connectionStatus).toBeUndefined()
+    }),
+  )
 })
 
 describe("ClaudeAgentPlugin session hooks", () => {

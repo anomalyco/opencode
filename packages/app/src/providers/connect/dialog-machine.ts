@@ -354,6 +354,8 @@ export type ProviderDialogBody =
       readonly checking: boolean
       readonly canCheck: boolean
       readonly timedOut: boolean
+      /** The server checks `claude` before it saves the login, so a failed check is a failed connect. */
+      readonly error: string | undefined
     }
   | { readonly kind: "no-models"; readonly refreshing: boolean }
   | { readonly kind: "console-sign-in"; readonly copy: "idle" | "copied" | "failed" }
@@ -423,8 +425,6 @@ function selectBody(
 
   if (!connect) return { kind: "busy" }
 
-  if (connect.status === "failed") return { kind: "failed" }
-
   if (step.kind === "claude") {
     const checking = claudeChecking(step)
 
@@ -435,8 +435,11 @@ function selectBody(
       // The methods may still be loading, or the server may not have listed Claude Agent.
       canCheck: claudeMethodIndex(step.connect) >= 0,
       timedOut: step.phase.status === "timed-out",
+      error: connect.error,
     }
   }
+
+  if (connect.status === "failed") return { kind: "failed" }
 
   if (step.kind === "no-models") return { kind: "no-models", refreshing: connect.status === "refreshing" }
 

@@ -279,6 +279,30 @@ test("a broken Claude Agent login opens its setup, and a broken API key still li
   expect(selectProviderDialogView(apiKey.state).frame).toBe("accounts")
 })
 
+test("a Claude Agent check that fails shows the setup with the server's error, and can run again", () => {
+  const methods = claudeMethods(none)
+  const started = replay([{ type: "claude.check", replacing: [] }], methods.state)
+  const start = connectEffect(started.effects, "start")
+
+  // The server checks `claude` before it saves the login, so nothing was connected.
+  const failed = replay(
+    [result(started.state, { type: "start.failed", attempt: start.attempt, error: "Claude Code is not installed." })],
+    started.state,
+  )
+
+  expect(selectProviderDialogView(failed.state).body).toMatchObject({
+    kind: "claude",
+    setup: true,
+    checking: false,
+    error: "Claude Code is not installed.",
+  })
+  expect(types(failed.effects)).not.toContain("connected.notify")
+
+  const again = replay([{ type: "claude.check", replacing: [] }], failed.state)
+  expect(connectEffect(again.effects, "start").method).toEqual(external)
+  expect(selectProviderDialogView(again.state).body).toMatchObject({ kind: "claude", checking: true, error: undefined })
+})
+
 test("a Claude Agent check replaces the accounts it was started with", () => {
   const checking = claudeChecking(claudeMethods())
 

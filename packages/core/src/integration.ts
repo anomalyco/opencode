@@ -92,6 +92,8 @@ export interface KeyImplementation {
 export interface ExternalImplementation {
   readonly integrationID: ID
   readonly method: ExternalMethod
+  /** Runs before the connection is saved; a failure rejects the connection with its message. */
+  readonly check?: (answer: Form.Answer) => Effect.Effect<void, unknown>
 }
 
 export interface CommandImplementation {
@@ -153,6 +155,7 @@ type Entry = {
   ref: Types.DeepMutable<Ref>
   methods: Method[]
   implementations: Map<MethodID, OAuthImplementation>
+  checks: Map<MethodID, NonNullable<ExternalImplementation["check"]>>
 }
 
 type Data = {
@@ -317,6 +320,7 @@ const layer = Layer.effect(
             ref: { id, name: id },
             methods: [],
             implementations: new Map(),
+            checks: new Map(),
           }
           if (!editor.integrations.has(id)) editor.integrations.set(id, current)
           return current
@@ -340,6 +344,9 @@ const layer = Layer.effect(
               if ("authorize" in implementation) {
                 current.implementations.set(implementation.method.id, implementation)
               }
+              if ("check" in implementation && implementation.check) {
+                current.checks.set(implementation.method.id, implementation.check)
+              }
             },
             remove: (integrationID, method) => {
               const current = editor.integrations.get(integrationID)
@@ -347,6 +354,7 @@ const layer = Layer.effect(
               const index = current.methods.findIndex((candidate) => sameMethod(candidate, method))
               if (index !== -1) current.methods.splice(index, 1)
               if (method.type === "oauth") current.implementations.delete(method.id)
+              if (method.type === "external") current.checks.delete(method.id)
             },
           },
         }
@@ -757,6 +765,8 @@ const layer = Layer.effect(
           const answer = input.answer ?? {}
           const invalid = answerError(method.form, answer, "External")
           if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
+          const check = state.get().integrations.get(input.integrationID)?.checks.get(method.id)
+          if (check) yield* authorize(check(answer))
           yield* createCredential({
             integrationID: input.integrationID,
             label: input.label,

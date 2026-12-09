@@ -37,6 +37,13 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
     editor.method.update({
       integrationID: ClaudeProvider.ID,
       method: { id: METHOD_ID, type: "external", label: "Claude Agent" },
+      // Checked before the login is saved, so a failed check leaves the account that was active alone.
+      check: () =>
+        Effect.gen(function* () {
+          yield* status.refresh()
+          const found = problem(yield* SubscriptionRef.get(status.state))
+          if (found) return yield* Effect.fail(new Error(found.message))
+        }),
     })
   })
 

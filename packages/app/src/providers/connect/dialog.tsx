@@ -1335,6 +1335,7 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
 
   function ClaudeAgentSetup(input: { body: Extract<ProviderDialogBody, { kind: "claude" }> }) {
     const problem = () =>
+      input.body.error ??
       props.controller.claudeProblem()?.message ??
       (input.body.timedOut ? language.t("provider.connect.claudeAgent.timeout") : undefined)
 
