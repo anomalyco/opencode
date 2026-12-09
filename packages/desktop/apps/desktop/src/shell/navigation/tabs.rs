@@ -115,7 +115,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                 .radius(4.0)
                 .hover(p.hover)
                 .focus_inset(p)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
                     let c = &mut super::state_mut(s).collapsed;
                     if !c.remove(&sec_id) {

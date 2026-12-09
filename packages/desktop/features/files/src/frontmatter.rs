@@ -222,7 +222,7 @@ pub fn view<H: FilesHost + 'static>(p: &Pal, sid: &str, path: &str, all: &[Prope
                 .cursor(Cursor::Pointer)
                 .hover_group_focus()
                 .focus_default(p)
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+                .on_press(move |s: &mut H, tx: &mut Tx| {
                     tx.instant();
                     if let Some(ws) = s.files_mut().sessions.get_mut(&sid) {
                         ws.md.entry(path.clone()).or_default().properties = PropertiesShown::All;

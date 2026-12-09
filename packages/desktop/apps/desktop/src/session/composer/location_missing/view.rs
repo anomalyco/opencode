@@ -62,14 +62,14 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
         Some(Source::Worktree) => moving(p, WORKTREE),
         _ => {
             let b = button(p, WORKTREE, t!("session.location.worktree"), Variant::Neutral, None, live);
-            if live { b.on_press_tx(super::choose_worktree) } else { b }
+            if live { b.on_press(super::choose_worktree) } else { b }
         }
     });
     let choose = match card.pending() {
         Some(Source::Directory) => moving(p, CHOOSE),
         _ => {
             let b = button(p, CHOOSE, t!("session.location.choose"), Variant::Submit, None, live);
-            if live { b.on_press_tx(super::choose_directory) } else { b }
+            if live { b.on_press(super::choose_directory) } else { b }
         }
     };
     // The tray (`location-footer`): `layer-01` with a 0.5 border, under the body's bottom edge so

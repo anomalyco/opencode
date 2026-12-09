@@ -37,14 +37,14 @@ pub fn view<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
             let on = active.as_deref() == Some(t.id.as_str());
             let (pick, close, mid, wk_pick, wk_close, wk_mid) = (t.id.clone(), t.id.clone(), t.id.clone(), wk.clone(), wk.clone(), wk.clone());
             let close_btn = close_button_shell(p)
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| close_tab(s, &wk_close, &close, tx));
+                .on_press(move |s: &mut H, tx: &mut Tx| close_tab(s, &wk_close, &close, tx));
             let tab = tab_shell(p, &t.id, t.display_title(), on, close_btn)
                 .closable_tab(move |s: &mut H, tx: &mut Tx| close_tab(s, &wk_mid, &mid, tx))
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| pick_tab(s, &wk_pick, &pick, tx));
+                .on_press(move |s: &mut H, tx: &mut Tx| pick_tab(s, &wk_pick, &pick, tx));
             strip.child(tab)
         },
     );
-    let add = add_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| new_tab(s, tx));
+    let add = add_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| new_tab(s, tx));
     let size = rune::memo::layout_with("narrow-terminal-body", |r| (r[2], r[3]))
         .unwrap_or((s.narrow_width() - 2.0, 600.0));
     let body = match (ws.and_then(|w| w.failure.clone()), active.as_deref()) {

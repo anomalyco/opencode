@@ -155,7 +155,7 @@ fn tab<H: NarrowHost + 'static>(p: &Pal, key: &str, label: &str, selected: bool,
         .pb(6.0 + hairline)
         .center()
         .hover_group()
-        .on_press_tx(press)
+        .on_press(press)
         .border_sides([0.0, 0.0, 1.0, 0.0], if selected { p.faint } else { rune::Color::TRANSPARENT })
         .child(text(label.to_owned()).font(TAB).color(if selected { p.text } else { p.muted }).group_color(p.text).truncate())
 }
@@ -206,7 +206,7 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
                 button
                     .key("narrow-more-back-button")
                     .label_static(t!("common.goBack"))
-                    .on_press_tx(|s: &mut H, tx: &mut Tx| more_back(s, tx)),
+                    .on_press(|s: &mut H, tx: &mut Tx| more_back(s, tx)),
             )
         });
         let body = col().key(format!("narrow-more-{view}-body")).w_full().min_h(0.0);
@@ -245,7 +245,7 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
             .radius(4.0)
             .hover(if current && !drawer { rune::Color::TRANSPARENT } else { p.hover })
             .hover_motion(INSTANT, INSTANT)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| pick_more_row(s, &view, drawer, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| pick_more_row(s, &view, drawer, tx))
             .child(icon(&v.icon, 16.0).color(p.icon_muted))
             .child(text(v.title.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0));
         if current && !drawer {

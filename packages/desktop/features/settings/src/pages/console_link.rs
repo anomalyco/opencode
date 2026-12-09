@@ -109,7 +109,7 @@ pub fn console_name<H: SettingsHost + 'static>(p: &Pal, key: String, name: &str,
         .focus_default(p)
         .hover_group_focus()
         .hover(p.hover)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
         .child(text_el)
         .child(icon(&ARROW_UP_RIGHT, 16.0).color(p.icon_muted).group_color(p.icon))
 }
@@ -131,7 +131,7 @@ pub fn console_replaced<H: SettingsHost + 'static>(p: &Pal, key: String, name: &
         .focus_default(p)
         .hover_group_focus()
         .hover(p.hover)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
         .child(text(words).font(NAME_REGULAR).color(p.muted).group_color(p.text).truncate().shrink().min_w(0.0))
         .child(icon(&ARROW_UP_RIGHT, 16.0).color(p.icon_muted).group_color(p.icon))
 }
@@ -141,7 +141,7 @@ pub fn console_connect_button<H: SettingsHost + 'static>(p: &Pal, key: String, n
     let a11y = t!("settings.extensions.console.connect", name = name);
     widgets::button(t!("common.connect"), ButtonVariant::GhostMuted)
         .control_size(ControlSize::Regular)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
         .build(&kit(p))
         .key(key)
         .label(a11y)
@@ -169,7 +169,7 @@ pub fn load_failed<H: SettingsHost + 'static>(
                 .font(BODY)
                 .color(p.text)
                 .spans(vec![Span::new(0, retry.len()).underline(p.text)])
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+                .on_press(move |s: &mut H, tx: &mut Tx| {
                     tx.instant();
                     on_retry(s, tx);
                 }),

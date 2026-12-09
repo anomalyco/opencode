@@ -112,7 +112,7 @@ pub fn bar<H: TerminalSurfaceHost + 'static>(
     let prev_btn = {
         let b = step_button_shell(p, "terminal-find", true, enabled);
         if enabled {
-            b.on_press_tx(move |s: &mut H, tx: &mut Tx| step(s, &wk_prev, &tid_prev, false, tx))
+            b.on_press(move |s: &mut H, tx: &mut Tx| step(s, &wk_prev, &tid_prev, false, tx))
         } else {
             b
         }
@@ -120,12 +120,12 @@ pub fn bar<H: TerminalSurfaceHost + 'static>(
     let next_btn = {
         let b = step_button_shell(p, "terminal-find", false, enabled);
         if enabled {
-            b.on_press_tx(move |s: &mut H, tx: &mut Tx| step(s, &wk_next, &tid_next, true, tx))
+            b.on_press(move |s: &mut H, tx: &mut Tx| step(s, &wk_next, &tid_next, true, tx))
         } else {
             b
         }
     };
     let close_btn = close_button_shell(p, "terminal-find")
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| close(s, &wk_close, &tid_close, tx));
+        .on_press(move |s: &mut H, tx: &mut Tx| close(s, &wk_close, &tid_close, tx));
     Some(chrome(p, "terminal-find", "terminal-find", Some(8.0), field.focused, count, input, [prev_btn, next_btn], close_btn))
 }

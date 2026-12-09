@@ -162,7 +162,7 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool, show_toggle: bool) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Large)
             .label(t!("automations.new"))
-            .on_press_tx(|s: &mut App, tx: &mut Tx| super::open_new_automation(s, None, tx))
+            .on_press(|s: &mut App, tx: &mut Tx| super::open_new_automation(s, None, tx))
             .build(k)
             .key("automations-new")
             .help(t!("automations.new"))
@@ -235,7 +235,7 @@ fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
         let cta = button(t!("automations.empty.cta"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .icon(&ic::PLUS)
-            .on_press_tx(|s: &mut App, tx: &mut Tx| super::open_new_automation(s, None, tx))
+            .on_press(|s: &mut App, tx: &mut Tx| super::open_new_automation(s, None, tx))
             .build(&kit(p))
             .key("automations-empty-cta");
         inner = inner.child(cta);

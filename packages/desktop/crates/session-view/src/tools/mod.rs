@@ -465,7 +465,7 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
             .focus_default(p)
             .hover_group_focus()
             .hover_motion(HOVER_FADE, HOVER_FADE)
-            .on_press_tx(crate::disclosure::set::<S>(k, default_open(s, c), id));
+            .on_press(crate::disclosure::set::<S>(k, default_open(s, c), id));
     }
     let code_act = source_execute_code_action(s, p, cx.session, c);
     let host = s.tool_row_action(p, cx.session, c);

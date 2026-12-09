@@ -205,7 +205,7 @@ pub fn popup<H: SuggestionsHost + 'static>(p: &Pal, spec: PopoverSpec, rows: Vec
                 .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| on_popup_pointed(s, &id_hover, tx))
                 // A row picks on the click, a release over the row it went down on, as Desktop's
                 // row button does (`editor.tsx:1388`, `onClick`); VoiceOver's press too.
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| on_popup_pick(s, &id_press, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| on_popup_pick(s, &id_press, tx))
         })
         .collect();
     build_popup_frame::<H>(p, spec, row_els).on_press(|_: &mut H| {})

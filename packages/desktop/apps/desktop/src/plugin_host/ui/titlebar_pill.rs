@@ -246,7 +246,7 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     if busy {
         button = button.layer_opacity(0.6).disabled(true);
     } else if let Some(press) = press {
-        button = button.on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        button = button.on_press(move |s: &mut App, tx: &mut Tx| {
             let _ = attention::interact(s, key);
             press(s, tx);
         });

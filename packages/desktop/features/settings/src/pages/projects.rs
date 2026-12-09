@@ -126,7 +126,7 @@ fn empty<H: SettingsHost + 'static>(p: &Pal) -> El {
         .child(icon(&ic::FOLDER, 24.0).color(p.icon_muted).mb(8.0))
         .child(text(t!("settings.projects.empty.title")).font(FOLD).color(p.text).wrap().align(Align::Center))
         .child(text(t!("settings.projects.empty.description")).font(super::NAME_REGULAR).color(p.muted).wrap().align(Align::Center))
-        .child(el().mt(24.0).child(widgets::button(t!("home.project.add"), ButtonVariant::Neutral).icon(&ic::PLUS).on_press_tx(|s: &mut H, tx: &mut Tx| open_add_project(s, tx)).build(&kit(p))))
+        .child(el().mt(24.0).child(widgets::button(t!("home.project.add"), ButtonVariant::Neutral).icon(&ic::PLUS).on_press(|s: &mut H, tx: &mut Tx| open_add_project(s, tx)).build(&kit(p))))
 }
 
 /// Other projects' fold: the triangle, its title and the count badge.
@@ -145,7 +145,7 @@ fn fold<H: SettingsHost + 'static>(p: &Pal, count: usize, open: bool) -> El {
         .self_start()
         .focus_default(p)
         .hover(p.layer2)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| toggle_others(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| toggle_others(s, tx))
         .child(
             el().size(20.0, 20.0)
                 .center()
@@ -242,7 +242,7 @@ fn card<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project, _oth
         .focus_inset(p)
         .gap(8.0)
         .center_y()
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| open_project_general(s, &dir, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| open_project_general(s, &dir, tx))
         .child(SettingsHost::project_badge(s, p, Some(x), &label))
         .child(text(label).font(NAME).color(p.text).truncate());
     card.child(open).child(rune::spacer()).child(super::project::options_with(s, p, x, &menu_key, 20.0, true))

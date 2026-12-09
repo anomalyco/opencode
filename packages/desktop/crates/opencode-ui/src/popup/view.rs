@@ -369,7 +369,7 @@ fn scrim<S: PopupHost + 'static>(hover_passes: bool) -> El {
         .w_full()
         .h_full()
         .focusable(false)
-        .on_press_tx(|s: &mut S, tx: &mut Tx| {
+        .on_press(|s: &mut S, tx: &mut Tx| {
             popover::motion::closing(s.knobs(), tx);
             close(s, None, focus::Reason::Outside, tx);
         })

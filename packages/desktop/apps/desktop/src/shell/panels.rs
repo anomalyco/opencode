@@ -22,13 +22,13 @@ pub(crate) static SIDE: Slot<SideState> = Slot::new();
 /// Non-resize structural version of `SIDE`: advances on every non-resize `get_mut(&SIDE)`
 /// call and stays constant across pure width/height `step_resize_drag` frames.
 #[inline]
-pub(crate) fn structural_version(app: &App) -> (u32, u64) {
+pub(crate) fn structural_version(app: &App) -> (u64, u64) {
     let slots = &app.kernel.slots;
     (slots.cell_id(&SIDE), slots.version(&SIDE).wrapping_sub(slots.untracked(&SIDE).resize_only_bumps()))
 }
 
 #[derive(Clone, Copy)]
-enum PollSurfaces { Off, Empty, Ready((u32, u64), u64) }
+enum PollSurfaces { Off, Empty, Ready((u64, u64), u64) }
 thread_local! {
     static POLL_SURFACES: std::cell::Cell<PollSurfaces> = const { std::cell::Cell::new(PollSurfaces::Off) };
 }
@@ -647,7 +647,7 @@ impl App {
 
 /// Last observed `(base_stamp, transcript_stamp)` read by `plugin_host::services::watch::fire_watched`.
 #[derive(Default)]
-struct PluginWatchedStamp(std::cell::Cell<Option<(u64, (u32, u64))>>);
+struct PluginWatchedStamp(std::cell::Cell<Option<(u64, (u64, u64))>>);
 
 static PLUGIN_WATCHED_STAMP: Slot<PluginWatchedStamp> = Slot::new();
 
@@ -658,7 +658,7 @@ static PLUGIN_WATCHED_STAMP: Slot<PluginWatchedStamp> = Slot::new();
 /// `Store.*.Changed`, `Diff.*.Changed`, and `Contracts.*.Changed`.
 fn plugin_watched_stamp(app: &App) -> u64 {
     use rune::Tracked;
-    let stamp = |cell_id: u32, cell_ver: u64| (cell_id, cell_ver);
+    let stamp = |cell_id: u64, cell_ver: u64| (cell_id, cell_ver);
     let slots = &app.kernel.slots;
     let mut h = DefaultHasher::new();
     crate::servers::runtime::active(app).hash(&mut h);

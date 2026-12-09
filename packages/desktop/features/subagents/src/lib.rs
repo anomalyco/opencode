@@ -95,7 +95,7 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     }
     /// Unique `(shells_cell, running_cell, sessions_cell)` identity disambiguating thread-local
     /// caches across multiple host windows sharing `ServerData`.
-    fn host_cache_id(&self) -> (u32, u32, u32) {
+    fn host_cache_id(&self) -> (u64, u64, u64) {
         (0, 0, 0)
     }
     /// Monotonic version of `shells()` when tracked by the host.
@@ -289,7 +289,7 @@ pub fn capsule<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Optio
     if subs + scr + sh == 0 {
         return None;
     }
-    Some(build_capsule_shell(host, p, id, subs, scr, sh).on_press_tx(|s: &mut H, tx: &mut Tx| toggle_activity(s, tx)))
+    Some(build_capsule_shell(host, p, id, subs, scr, sh).on_press(|s: &mut H, tx: &mut Tx| toggle_activity(s, tx)))
 }
 
 /// The capsule's counts: running subagents, background scripts, and background shells with the
@@ -492,7 +492,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
             build_subagent_row_shell(p, it, name, model.as_ref(), lead, end_el)
                 .on_visible(move |s: &mut H, on, tx: &mut Tx| prefetch_on_visible(s, &visible, on, tx))
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| prefetch_on_hover(s, &hover, inside, tx))
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| open_child_instant(s, &parent, &child, &title, &agent, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| open_child_instant(s, &parent, &child, &title, &agent, tx))
                 .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| shells_view::stop_on_delete(s, &stop_key, activity::Kind::Subagent, ev, tx)),
         );
     }

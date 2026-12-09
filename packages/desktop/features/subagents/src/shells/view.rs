@@ -46,7 +46,7 @@ pub fn row_of<H: SubagentsHost + 'static>(host: &H, p: &Pal, sh: &Shell, time_co
     let stop_key = sh.id.clone();
     let end_el = end(host, p, &sh.id, Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
     build_row_shell(p, &format!("shell-{}", sh.id), marks::lead(p, Kind::Shell, None), &sh.command, end_el)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| select_shell(s, open.clone(), tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| select_shell(s, open.clone(), tx))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Shell, ev, tx))
 }
 
@@ -134,7 +134,7 @@ pub fn end<H: SubagentsHost + 'static>(host: &H, p: &Pal, key: &str, kind: Kind,
         stop
     } else {
         let (target, left, esc) = (key.to_owned(), key.to_owned(), key.to_owned());
-        stop.on_press_tx(move |s: &mut H, tx: &mut Tx| press_stop(s, &target, kind, tx))
+        stop.on_press(move |s: &mut H, tx: &mut Tx| press_stop(s, &target, kind, tx))
             .on_hover_change(move |s: &mut H, inside, _: &mut Tx| {
                 if !inside {
                     disarm(s, &left);
@@ -157,7 +157,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
     let (sh, phase, read, back_lit) = host.shells().activity.shown()?;
     let back = build_back_button_shell(p, back_lit)
         .on_hover_change(|s: &mut H, inside, _: &mut Tx| back_hover_changed(s, inside))
-        .on_press_tx(|s: &mut H, tx: &mut Tx| back_pressed(s, tx));
+        .on_press(|s: &mut H, tx: &mut Tx| back_pressed(s, tx));
     let status = match phase {
         Phase::Ended(e) => build_ended_status(p, e),
         phase => {
@@ -168,7 +168,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
                 stop
             } else {
                 let id = sh.id.clone();
-                stop.on_press_tx(move |s: &mut H, tx: &mut Tx| request_stop(s, id.clone(), Kind::Shell, tx))
+                stop.on_press(move |s: &mut H, tx: &mut Tx| request_stop(s, id.clone(), Kind::Shell, tx))
             }
         }
     };

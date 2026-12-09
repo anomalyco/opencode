@@ -267,7 +267,7 @@ fn more_button<S: TimelineHost>(p: &Pal, id: &str, press: usize, hidden: usize) 
         .focus_default(p)
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             reveal(s, tx);
             if last {
                 tx.focus(list.clone(), tx.focus_visible());
@@ -381,7 +381,7 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: 
             .focus_default(p)
             .hover_group_focus()
             .hover_motion(INSTANT, INSTANT)
-            .on_press_tx(crate::disclosure::toggle::<S>(k, format!("tool-{id}")));
+            .on_press(crate::disclosure::toggle::<S>(k, format!("tool-{id}")));
     }
     let mut item = col().key(format!("call-item-{n}")).w_full().child(line);
     if !open {
@@ -437,7 +437,7 @@ pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
         .focus_default(p)
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(crate::disclosure::toggle::<S>(k, format!("tool-{id}")));
+        .on_press(crate::disclosure::toggle::<S>(k, format!("tool-{id}")));
     if !flat {
         line = line.child(el().w(14.0).center().child(chevron(p, open)));
     }
@@ -475,7 +475,7 @@ pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str
             .hover(p.hover)
             .press(p.pressed)
             .hover_motion(INSTANT, INSTANT)
-            .on_press_tx(move |s: &mut S, _: &mut Tx| {
+            .on_press(move |s: &mut S, _: &mut Tx| {
                 let expanded = s.expanded_mut();
                 expanded.retain(|k| !k.starts_with("execute-details:"));
                 expanded.insert(open.clone());

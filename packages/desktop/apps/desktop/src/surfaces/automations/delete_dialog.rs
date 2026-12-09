@@ -18,12 +18,12 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let (key, server, id, name) = (key.clone(), server.clone(), id.clone(), name.clone());
     let k = &kit(p);
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| { super::cancel_delete(s, tx); tx.animated(); })
+        .on_press(|s: &mut App, tx: &mut Tx| { super::cancel_delete(s, tx); tx.animated(); })
         .build(k)
         .key("auto-delete-cancel")
         .autofocus();
     let delete = button(t!("automations.delete.button"), ButtonVariant::Danger)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| { super::confirm_delete(s, &key, &server, &id, tx); tx.animated(); })
+        .on_press(move |s: &mut App, tx: &mut Tx| { super::confirm_delete(s, &key, &server, &id, tx); tx.animated(); })
         .build(k)
         .key("auto-delete-confirm");
     let delete = opencode_ui::widgets::danger_surface(p, delete);

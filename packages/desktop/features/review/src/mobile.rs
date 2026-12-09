@@ -264,7 +264,7 @@ pub fn view<H: ReviewHost + 'static>(
     let toggle = has.then(|| {
         let sid = id.to_owned();
         toggle_all_button_shell(p, sr.narrow.open.is_empty())
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_all(s, &sid, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| toggle_all(s, &sid, tx))
     });
     let head = header_shell(p, has, adds, dels, title, toggle);
     let body = if has { list(s, p, id, sr, notes) } else { empty_state(p, sr) };
@@ -463,7 +463,7 @@ fn trigger<H: ReviewHost + 'static>(p: &Pal, id: &str, m: &ReviewFileMeta, open:
         return r;
     }
     let (sid, path) = (id.to_owned(), m.path.clone());
-    r.on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_file(s, &sid, &path, tx))
+    r.on_press(move |s: &mut H, tx: &mut Tx| toggle_file(s, &sid, &path, tx))
 }
 
 fn open_file_button_shell(p: &Pal) -> El {
@@ -511,7 +511,7 @@ fn summary_shell(p: &Pal, m: &ReviewFileMeta, open: El) -> El {
 /// deleted file), and Open file at its end; a 0.5 pt `border-base` rule under it.
 fn summary<H: ReviewHost + 'static>(p: &Pal, m: &ReviewFileMeta) -> El {
     let path = m.path.clone();
-    let open = open_file_button_shell(p).on_press_tx(move |s: &mut H, tx: &mut Tx| open_file(s, &path, tx));
+    let open = open_file_button_shell(p).on_press(move |s: &mut H, tx: &mut Tx| open_file(s, &path, tx));
     summary_shell(p, m, open)
 }
 

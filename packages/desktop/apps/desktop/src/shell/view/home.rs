@@ -296,7 +296,7 @@ fn new_session_button(p: &Pal) -> El {
         .radius(6.0)
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| s.new_session(tx))
+        .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
         .child(icon(&ic::EDIT, 16.0).color(p.icon_muted))
         // A `button-v2`: figures at one width (`button.css:21`).
         .child(text(t!("command.session.new")).font(UI_MED.features("\"tnum\"")).color(p.muted))
@@ -333,7 +333,7 @@ fn empty(p: &Pal, can_create: bool) -> El {
                 .shadow(1.0, 1.5, p.q.neutral_shadow)
                 .hover(p.hover)
                 .press(p.pressed)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| s.new_session(tx))
+                .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
                 .child(icon(&ic::EDIT, 16.0).color(p.text))
                 .child(text(t!("command.session.new")).font(UI_MED.lh(20.0)).color(p.text)),
         );
@@ -351,7 +351,7 @@ fn unavailable(p: &Pal, title: &str, description: Option<String>, retry: bool) -
     if retry {
         e = e.child(
             crate::widgets::button(t!("common.retry"), rune_kit::ButtonVariant::Neutral)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| crate::projects::home::retry(s, tx))
+                .on_press(|s: &mut App, tx: &mut Tx| crate::projects::home::retry(s, tx))
                 .build(&crate::palette::kit(p))
                 .key("home-sessions-retry"),
         );
@@ -434,7 +434,7 @@ fn list_row(s: &App, p: &Pal, ses: &SessionInfo, nav_ids: &std::rc::Rc<Vec<Strin
     let labels = match crate::session_menu_view::field(s, p, &target, UI_MED.lh(24.0)) {
         Some(field) => row().key("labels").grow(1.0).shrink().min_w(0.0).gap(ROW_GAP).center_y().child(field).children(parts.project),
         None => {
-            r = r.pointer_buttons([rune::PointerButton::Middle]).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            r = r.pointer_buttons([rune::PointerButton::Middle]).on_press(move |s: &mut App, tx: &mut Tx| {
                 if s.session(&id).is_none()
                     && let Some(ses) = s.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.session(&id).cloned()
                 {
@@ -633,7 +633,7 @@ fn no_server_home(s: &App, p: &Pal) -> El {
                 .hover(p.hover)
                 .press(p.pressed)
                 .hover_motion(INSTANT, INSTANT)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.copy(SERVE_CMD);
                     s.mark_copied(copy_key, tx);
                 })
@@ -654,7 +654,7 @@ fn no_server_home(s: &App, p: &Pal) -> El {
         .hover_motion(INSTANT, INSTANT)
         .child(text(if checking { t!("error.page.action.checking") } else { t!("rune.home.noServer.retryShort") }).font(UI_MED).color(if checking { p.faint } else { p.text }));
     if !checking {
-        retry = retry.press(p.pressed).on_press_tx(|s: &mut App, tx: &mut Tx| crate::launch::retry(s, tx));
+        retry = retry.press(p.pressed).on_press(|s: &mut App, tx: &mut Tx| crate::launch::retry(s, tx));
     }
 
     let card = col()

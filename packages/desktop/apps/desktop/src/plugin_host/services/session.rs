@@ -163,7 +163,7 @@ fn sessions(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
 
 /// A tracked version belongs to one cell, not to all servers or windows at that version.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Stamp(pub u32, pub u64);
+pub(super) struct Stamp(pub u64, pub u64);
 
 impl Stamp {
     pub(super) fn of<T>(cell: &rune::Tracked<T>) -> Self {

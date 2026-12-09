@@ -258,7 +258,7 @@ fn observe_browser_window_size(s: &mut App, w: f32, h: f32) -> bool {
     }
     let key = {
         let b = rune::Tracked::untracked(&s.workspace_panes.browser);
-        (u64::from(rune::Tracked::id(&s.workspace_panes.browser)), std::ptr::from_ref(&b.host) as usize)
+        (rune::Tracked::id(&s.workspace_panes.browser), std::ptr::from_ref(&b.host) as usize)
     };
     let bits = (w.to_bits(), h.to_bits());
     if LAST.with_borrow(|entries| entries.iter().any(|(k, v)| *k == key && *v == bits)) {

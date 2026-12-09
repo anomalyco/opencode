@@ -259,7 +259,7 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
         // reveals it, not only its own.
         .group_opacity(if session_view::style::hover_none() { 1.0 } else { 0.0 }, 1.0)
         .child(rune::icon(&rune_theme_opencode::icons::SIDEBAR, 14.0).color(ink))
-        .on_press_tx({
+        .on_press({
             let (step, t) = (step.clone(), t.clone());
             move |s: &mut App, tx: &mut Tx| s.open_tool_step(&step, t.clone(), tx)
         })

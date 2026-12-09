@@ -220,7 +220,7 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
             };
             r.child(
                 card(p, key, mode.label(), sketch, mode == nav.mode)
-                    .on_press_tx(move |s: &mut H, tx: &mut Tx| pick_mode(s, mode, tx)),
+                    .on_press(move |s: &mut H, tx: &mut Tx| pick_mode(s, mode, tx)),
             )
         },
     );
@@ -255,7 +255,7 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
                 .hover(p.hover)
                 .press(p.pressed)
                 .focus_inset(p)
-                .on_press_tx(|s: &mut H, tx: &mut Tx| s.open_navigation_layout_editor(tx))
+                .on_press(|s: &mut H, tx: &mut Tx| s.open_navigation_layout_editor(tx))
                 .child(text(t!("navigation.setting.rowDetails.edit")).font(UI_SMALL).color(p.muted))
         });
         let d_ctrl = row().gap(4.0).center_y().children(edit_btn).child(d_select);

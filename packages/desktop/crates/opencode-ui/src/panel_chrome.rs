@@ -80,7 +80,7 @@ pub fn sidebar_toggle<S: 'static>(
     if disabled {
         return b;
     }
-    b.on_press_tx(press)
+    b.on_press(press)
 }
 
 /// The sidebar's header: its title past the toggle, then whatever ends it (stats, actions).
@@ -167,7 +167,7 @@ pub fn filter_field<S: 'static>(
         .on_edit(on_edit)
         .on_submit(on_submit)
         .on_input_key(on_key);
-    let clear_btn = (!edit.text.is_empty()).then(|| filter_clear_shell(p).on_press_tx(clear));
+    let clear_btn = (!edit.text.is_empty()).then(|| filter_clear_shell(p).on_press(clear));
     filter_field_frame(p, hovered_key, edit.focused, input, clear_btn)
 }
 

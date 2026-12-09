@@ -328,7 +328,7 @@ fn help_feedback_link<H: SettingsHost + 'static>(p: &Pal) -> El {
         .radius(4.0)
         .focus_default(p)
         .hover_group_focus()
-        .on_press_tx(|s: &mut H, tx: &mut Tx| crate::open_external(s, URL, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| crate::open_external(s, URL, tx))
         .child(
             col()
                 .key("help-label")
@@ -373,7 +373,7 @@ fn placement<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
                 .radius(4.0)
                 .fill(if on { p.bg_base } else { Color::TRANSPARENT })
                 .hover(if on { p.bg_base } else { p.hover })
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| set_terminal_placement(s, pl, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| set_terminal_placement(s, pl, tx))
                 .child(text(label).font(UI).color(if on { p.text } else { p.muted })),
         );
     }

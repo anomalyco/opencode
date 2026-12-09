@@ -121,7 +121,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 )
                 .children((i < 9).then(|| shortcut(p, i + 1, picked, instant)));
             let card = if live {
-                card.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                card.on_press(move |s: &mut S, tx: &mut Tx| {
                     let Some(f) = asking(s) else { return };
                     s.dock().note_interacted(&f.id);
                     let (tab, _) = place(s, &f);
@@ -189,7 +189,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 .help(opencode_i18n::t!("ui.common.dismiss"))
                 .help_keys([opencode_i18n::t!("common.key.esc")])
                 .help_above();
-            if live { b.on_press_tx(|s: &mut S, tx: &mut Tx| if let Some(f) = asking(s) { dismiss(s, &f, tx) }) } else { b }
+            if live { b.on_press(|s: &mut S, tx: &mut Tx| if let Some(f) = asking(s) { dismiss(s, &f, tx) }) } else { b }
         })
         .child(spacer())
         .child(
@@ -202,7 +202,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                         .help_keys(back)
                         .help_above();
                     if live {
-                        b.on_press_tx(|s: &mut S, tx: &mut Tx| {
+                        b.on_press(|s: &mut S, tx: &mut Tx| {
                             let Some(f) = asking(s) else { return };
                             let (tab, _) = place(s, &f);
                             jump(s, &f, tab.saturating_sub(1), tx);
@@ -219,7 +219,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                         .help(label)
                         .help_keys(submit)
                         .help_above();
-                    if live { b.on_press_tx(|s: &mut S, tx: &mut Tx| if let Some(f) = asking(s) { next(s, &f, tx) }) } else { b }
+                    if live { b.on_press(|s: &mut S, tx: &mut Tx| if let Some(f) = asking(s) { next(s, &f, tx) }) } else { b }
                 }),
         );
     Some(vec![body, footer])
@@ -268,7 +268,7 @@ pub(super) fn progress<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, live: 
             .center()
             .child(el().key("bar").size(14.0, 2.0).fill(color));
         if live {
-            seg.hover(p.hover).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            seg.hover(p.hover).on_press(move |s: &mut S, tx: &mut Tx| {
                 if let Some(f) = asking(s) {
                     jump(s, &f, i, tx)
                 }
@@ -293,7 +293,7 @@ fn chevron<S: DockHost>(p: &Pal, minimized: bool, live: bool) -> El {
         .center()
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).rotate(if minimized { PI } else { 0.0 }).rotate_motion(FOLD));
     if live {
-        b.focus_default(p).help(label).help_above().hover(p.hover).press(p.pressed).on_press_tx(|s: &mut S, tx: &mut Tx| {
+        b.focus_default(p).help(label).help_above().hover(p.hover).press(p.pressed).on_press(|s: &mut S, tx: &mut Tx| {
             let Some(f) = asking(s) else { return };
             tx.motion_curve(FOLD);
             let (tab, _) = place(s, &f);
@@ -436,7 +436,7 @@ fn custom<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, multi: bool, editin
     // `question-custom-toggle`: 4 under the row's top, level with the field's first line.
     let mark_el = mark(p, multi, on, keyboard, None).key("q-custom-mark").mt(4.0).role(if multi { "checkbox" } else { "radio" }).label(custom_label());
     let mark_el = if live {
-        mark_el.cursor(rune::Cursor::Pointer).on_press_tx(|s: &mut S, _: &mut Tx| {
+        mark_el.cursor(rune::Cursor::Pointer).on_press(|s: &mut S, _: &mut Tx| {
             let Some(f) = asking(s) else { return };
             let (tab, _) = place(s, &f);
             toggle_custom(s, &f, tab);
@@ -461,7 +461,7 @@ fn custom<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, multi: bool, editin
         .child(input)
         .children((i < 9).then(|| shortcut(p, i + 1, on, keyboard)));
     if live {
-        row_card.on_press_tx(|s: &mut S, _: &mut Tx| {
+        row_card.on_press(|s: &mut S, _: &mut Tx| {
             let Some(f) = asking(s) else { return };
             let (tab, _) = place(s, &f);
             start_typing(s, &f, tab);

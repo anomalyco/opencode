@@ -15,28 +15,28 @@ use crate::plugin_host::ui::panel_cache::{ListedKeyRef, deps_may_reenter};
 use crate::plugin_host::ui::surfaces::stamp_surface_deps;
 
 #[inline]
-pub(super) fn cell<T>(t: &Tracked<T>) -> (u32, u64) {
+pub(super) fn cell<T>(t: &Tracked<T>) -> (u64, u64) {
     (Tracked::id(t), Tracked::version(t))
 }
 
 #[inline]
-fn slot<T: 'static>(app: &App, s: &'static opencode_kernel::Slot<T>) -> (u32, u64) {
+fn slot<T: 'static>(app: &App, s: &'static opencode_kernel::Slot<T>) -> (u64, u64) {
     (app.kernel.slots.cell_id(s), app.kernel.slots.version(s))
 }
 
 /// Exact O(1) input snapshot for unambiguous `sync_visible_browser_tabs_inner` fast exits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserVisStamp {
-    browser: (u32, u64),
-    side: (u32, u64),
+    browser: (u64, u64),
+    side: (u64, u64),
     panel_surfaces_gen: u64,
-    route: (u32, u64),
-    tabs: (u32, u64),
-    sessions: (u32, u64),
-    launch: (u32, u64),
-    checkout: (u32, u64),
-    settings_screen: (u32, u64),
-    plugins: (u32, u64),
+    route: (u64, u64),
+    tabs: (u64, u64),
+    sessions: (u64, u64),
+    launch: (u64, u64),
+    checkout: (u64, u64),
+    settings_screen: (u64, u64),
+    plugins: (u64, u64),
     plugin_epoch: u64,
     contrib_epoch: u64,
     flags: u8,
@@ -45,26 +45,26 @@ pub(crate) struct BrowserVisStamp {
 /// Exact O(1) input snapshot for `App::sync_browser_openers`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OpenersStamp {
-    browser: (u32, u64),
-    side: (u32, u64),
-    route: (u32, u64),
-    tabs: (u32, u64),
-    sessions: (u32, u64),
-    launch: (u32, u64),
-    checkout: (u32, u64),
+    browser: (u64, u64),
+    side: (u64, u64),
+    route: (u64, u64),
+    tabs: (u64, u64),
+    sessions: (u64, u64),
+    launch: (u64, u64),
+    checkout: (u64, u64),
 }
 
 /// Non-transcript inputs read by `transcript_busy_hash` for browser residency checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TranscriptBusyKey {
-    browser: (u32, u64),
-    rpc: (u32, u64),
-    stops: (u32, u64),
-    running: (u32, u64),
-    inboxes: (u32, u64),
-    starts: (u32, u64),
-    source: (u32, u64),
-    unsent: (u32, u64),
+    browser: (u64, u64),
+    rpc: (u64, u64),
+    stops: (u64, u64),
+    running: (u64, u64),
+    inboxes: (u64, u64),
+    starts: (u64, u64),
+    source: (u64, u64),
+    unsent: (u64, u64),
 }
 
 /// Exact input snapshot for `App::tick_browser_residency_at` / `browser_residency_wake_at`
@@ -75,8 +75,8 @@ pub(crate) struct TranscriptBusyKey {
 pub(crate) struct ResidencyWakeStamp {
     busy_key: TranscriptBusyKey,
     transcript_busy_hash: u64,
-    pending: (u32, u64),
-    sessions: (u32, u64),
+    pending: (u64, u64),
+    sessions: (u64, u64),
     connected: bool,
 }
 
@@ -84,19 +84,19 @@ pub(crate) struct ResidencyWakeStamp {
 /// `overlay` is `Idle` and `active_app_reviews` is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserVersionStamp {
-    browser: (u32, u64),
+    browser: (u64, u64),
     status_seq: u64,
     icons_finished: usize,
     icons_sources_gen: usize,
     cookies_counted: (Option<usize>, Option<usize>),
     github_pr_gen: u64,
-    side: (u32, u64),
-    route: (u32, u64),
-    tabs: (u32, u64),
-    sessions: (u32, u64),
-    launch: (u32, u64),
-    checkout: (u32, u64),
-    embeds: (u32, u64),
+    side: (u64, u64),
+    route: (u64, u64),
+    tabs: (u64, u64),
+    sessions: (u64, u64),
+    launch: (u64, u64),
+    checkout: (u64, u64),
+    embeds: (u64, u64),
     flags: u8,
 }
 
@@ -116,7 +116,7 @@ pub(crate) struct BrowserPollCache {
     pub(crate) residency_wake: Cell<Option<(ResidencyWakeStamp, Option<Instant>)>>,
     /// Cached `(busy_key, transcripts_cell, any_inactive, hash)` so idle frames and the
     /// `tick_browser_residency_at` -> `browser_residency_wake_at` pair are O(1).
-    pub(crate) residency_transcript_busy: Cell<Option<(TranscriptBusyKey, (u32, u64), bool, u64)>>,
+    pub(crate) residency_transcript_busy: Cell<Option<(TranscriptBusyKey, (u64, u64), bool, u64)>>,
     /// Cached `(stamp, hash)` for `plugin_host::native::browser::version(app)`.
     pub(crate) dep_version: Cell<Option<(BrowserVersionStamp, u64)>>,
 }

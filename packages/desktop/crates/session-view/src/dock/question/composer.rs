@@ -142,7 +142,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                             }
                         }
                     })
-                    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         let Some(f) = asking(s) else { return };
                         s.dock().note_interacted(&f.id);
                         let (tab, _) = place(s, &f);
@@ -287,7 +287,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 }
                 true
             })
-            .on_press_tx(move |s: &mut S, _tx: &mut Tx| {
+            .on_press(move |s: &mut S, _tx: &mut Tx| {
                 let Some(f) = asking(s) else { return };
                 s.dock().note_interacted(&f.id);
                 let (tab, _) = place(s, &f);
@@ -353,7 +353,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         footer = footer
             .preserve_focus_on_press(true)
             .press_on_down()
-            .on_press_tx(|s: &mut S, tx: &mut Tx| {
+            .on_press(|s: &mut S, tx: &mut Tx| {
                 let Some(f) = asking(s) else { return };
                 s.dock().note_interacted(&f.id);
                 let (tab, _) = place(s, &f);
@@ -403,7 +403,7 @@ fn composer_advance_button<S: DockHost>(p: &Pal, last: bool, label: &'static str
     if !live {
         return b;
     }
-    b.help(label).help_keys(submit_keys).help_above().on_press_tx(|s: &mut S, tx: &mut Tx| {
+    b.help(label).help_keys(submit_keys).help_above().on_press(|s: &mut S, tx: &mut Tx| {
         if let Some(f) = asking(s) {
             next(s, &f, tx);
         }

@@ -93,7 +93,7 @@ enum ReadEffect {
 
 /// Which sessions' pending requests this connection has read (`sync.run`'s done keys), the
 /// tabs waiting out their response-gated stagger or retry backoff, and SSE arrival epochs.
-type StatusPollStamp = ([u64; 10], [u32; 9], u8, bool);
+type StatusPollStamp = ([u64; 10], [u64; 9], u8, bool);
 
 #[derive(Default)]
 pub struct RequestReads {

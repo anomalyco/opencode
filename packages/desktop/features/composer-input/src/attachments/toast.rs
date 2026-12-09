@@ -113,7 +113,7 @@ pub fn card<H: AttachmentsHost + 'static>(s: &H, p: &Pal, content_shows: bool) -
         .map(|(i, u)| {
             let id = u.id.clone();
             let cancel = cancel_button_shell(p, &u.name)
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| on_cancel_upload(s, &id, tx));
+                .on_press(move |s: &mut H, tx: &mut Tx| on_cancel_upload(s, &id, tx));
             upload_row_shell(p, u, i > 0, cancel)
         })
         .collect();

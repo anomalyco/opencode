@@ -408,7 +408,7 @@ pub fn button(s: &App, p: &Pal, key: &'static str, rel: &str) -> Option<El> {
             .label(opencode_i18n::t!("plugin.file.open.ariaLabel", app = label))
             .help(opencode_i18n::t!("plugin.file.open.ariaLabel", app = label))
             .layer_opacity(if busy { 0.5 } else { 1.0 })
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 open_current(s, &rel_main, false, false);
             })

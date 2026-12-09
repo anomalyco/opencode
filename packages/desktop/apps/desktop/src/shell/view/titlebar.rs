@@ -151,7 +151,7 @@ fn home_button(s: &App, p: &Pal) -> El {
     nav_button(p, "home", label, glyph, home)
         .help(label).help_keys(crate::keymap::Bind::Home.keycaps())
         .matched(NAV_HOME).matched_crop().motion(GLIDE)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             s.toggle_home(tx);
         })
 }
@@ -161,14 +161,14 @@ fn automations_button(s: &App, p: &Pal) -> El {
     nav_button(p, "automations", t!("automations.title"), &crate::automations::CLOCK, open)
         .help(t!("automations.title"))
         .matched(NAV_AUTOMATIONS).matched_crop().motion(GLIDE)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
+        .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
 }
 
 fn search_button(p: &Pal) -> El {
     nav_button(p, "search", t!("command.session.search"), &ic::MAGNIFYING_GLASS, false)
         .help(t!("command.session.search")).help_keys(crate::keymap::Bind::SessionSearch.keycaps())
         .matched(NAV_SEARCH).matched_crop().motion(GLIDE)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             s.close_settings();
             s.open_session_search(tx)
         })
@@ -191,7 +191,7 @@ fn new_button(p: &Pal) -> El {
         .hover_motion(INSTANT, INSTANT)
         .help(t!("command.session.new")).help_keys(crate::keymap::Bind::TabNew.keycaps())
         .matched(NAV_NEW).matched_crop().motion(GLIDE)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| s.new_session(tx))
+        .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
         .on_secondary_press(|s: &mut App, press: rune::PointerPress, tx: &mut Tx| crate::recently_closed::open(s, press, tx))
         .child(icon(&ic::PLUS, 16.0).color(p.icon_muted))
 }

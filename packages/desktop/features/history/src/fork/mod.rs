@@ -747,7 +747,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
         .on_edit(|s: &mut H| &mut s.fork_mut().search)
         .on_input_change(|s: &mut H, tx: &mut Tx| on_query_change(s, tx))
         .on_input_key(|s: &mut H, ev, tx| key_or_shortcut(s, ev, tx));
-    let clear = typed.then(|| clear_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| clear_search(s, tx)));
+    let clear = typed.then(|| clear_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| clear_search(s, tx)));
     let search = row()
         .key("fork-field")
         .h(28.0)
@@ -776,7 +776,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
             let (sid, mid, hover_id) = (session.clone(), item.id.clone(), item.id.clone());
             let r = row_shell(p, item, is_active, is_pending, slow)
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_row_hover(s, &hover_id, inside, tx))
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| on_row_press(s, &sid, &mid, tx));
+                .on_press(move |s: &mut H, tx: &mut Tx| on_row_press(s, &sid, &mid, tx));
             el = el.child(r);
         }
         (el, list_items.len() as f32 * (ROW_H + ROW_GAP) - ROW_GAP + 6.0)

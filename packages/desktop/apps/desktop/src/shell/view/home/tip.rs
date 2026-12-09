@@ -82,7 +82,7 @@ pub(super) fn tip(s: &App, p: &Pal) -> Vec<El> {
         .focus_inset(p)
         .hover(p.hover)
         .hover_group()
-        .on_press_tx(|s: &mut App, tx: &mut Tx| s.open_connect(None, true, tx))
+        .on_press(|s: &mut App, tx: &mut Tx| s.open_connect(None, true, tx))
         .child(text(t!("home.providerTip")).font(UI).color(p.faint).group_color(p.muted).truncate())
         .child(
             row()
@@ -101,7 +101,7 @@ pub(super) fn tip(s: &App, p: &Pal) -> Vec<El> {
         .radius(4.0)
         .focus_inset(p)
         .hover(p.hover)
-        .on_press_tx(dismiss)
+        .on_press(dismiss)
         .child(icon(&ic::CLOSE, 16.0).color(p.icon_muted));
     let hint = row()
         .key("home-tip")

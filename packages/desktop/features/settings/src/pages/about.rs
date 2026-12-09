@@ -89,7 +89,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .hover(p.layer2)
         // The ring follows the hover fill, which reaches past the label (`settings.css`, opencode#65215).
         .focus_default(p)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| copy_version(s, &copy, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| copy_version(s, &copy, tx))
         .child(text(label).font(BODY).color(p.muted).group_color(p.text));
     let link_hover = LinkPaint::new().color(p.text).underline(p.text);
     let site_words = t!("settings.about.website");

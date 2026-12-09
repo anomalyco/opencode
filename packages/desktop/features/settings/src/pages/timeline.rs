@@ -292,7 +292,7 @@ fn advanced<H: SettingsHost + 'static>(s: &H, p: &Pal, d: &Detail, custom: bool)
         .gap(6.0)
         .center_y()
         .self_start()
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_advanced(s, custom, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| toggle_advanced(s, custom, tx))
         .hover_group()
         .hover_motion(opencode_ui::style::HOVER_FADE, opencode_ui::style::HOVER_FADE)
         .child(text(t!("settings.timeline.advanced")).font(LINE_MED).color(p.text));
@@ -340,7 +340,7 @@ fn category<H: SettingsHost + 'static>(p: &Pal, d: &Detail, c: Category, last: b
         .elevate(neutral_lift(p))
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_category_visibility(s, c, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| toggle_category_visibility(s, c, tx))
         .child(icon(if hidden { &ic::OUTLINE_EYE_SLASH } else { &ic::OUTLINE_EYE }, 16.0).color(if hidden { p.icon_muted } else { p.icon }));
     let activity = row()
         .grow(1.0)

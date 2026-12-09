@@ -145,7 +145,7 @@ fn build_pill(
                 .focus_inset(p)
                 .hover(p.hover)
                 .press(p.pressed)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| s.close_tab(&close_uid, tx))
+                .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab(&close_uid, tx))
                 .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
             Some(cut(el().key("tail")
                 .pin(None, Some((super::ROW_H - SLOT) * 0.5), Some(SLOT_END), None)
@@ -261,7 +261,7 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
         });
     if !built.is_editing {
         r = r
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| sec::press(s, &press_uid, tx))
+            .on_press(move |s: &mut App, tx: &mut Tx| sec::press(s, &press_uid, tx))
             .closable_tab(move |s: &mut App, tx: &mut Tx| s.close_tab(&middle_uid, tx))
             .on_double_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();

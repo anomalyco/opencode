@@ -24,17 +24,17 @@ pub(crate) static RUNE_MCP: opencode_kernel::Slot<WindowMcp> = opencode_kernel::
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SyncInputs {
     mcp: u64,
-    source: (u32, u64),
+    source: (u64, u64),
     checkout: u64,
     tools_gen: u64,
     route: u64,
     default_dir: u64,
     tabs: u64,
-    sessions: (u32, u64),
-    running: (u32, u64),
-    inboxes: (u32, u64),
-    pending: (u32, u64),
-    launch: (u32, u64),
+    sessions: (u64, u64),
+    running: (u64, u64),
+    inboxes: (u64, u64),
+    pending: (u64, u64),
+    launch: (u64, u64),
     busy_live: bool,
     force_enabled: bool,
     stage: bool,
@@ -134,7 +134,7 @@ impl RuneMcpHost for App {
         App::session(self, id)
     }
 
-    fn sessions_version(&self) -> (u32, u64) {
+    fn sessions_version(&self) -> (u64, u64) {
         crate::session_cost::sessions_structural_version(self)
     }
 

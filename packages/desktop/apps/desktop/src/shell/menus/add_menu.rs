@@ -392,7 +392,7 @@ pub fn trigger(s: &App, p: &Pal) -> El {
         .focus_inset(p)
         .hover_motion(session_view::style::INSTANT, session_view::style::INSTANT)
         .child(icon(&ic::PLUS, 16.0).color(if open { p.icon } else { p.icon_muted }))
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             if s.kernel.slots.get(&ADD_MENU).open() { s.close_add_menu(Close::Outside, tx) } else { s.open_add_menu(tx) }
             crate::popover::motion::toggled(&s.diag.knobs, tx, s.kernel.slots.get(&ADD_MENU).open());
         });
@@ -444,7 +444,7 @@ pub fn exit_shell_button(p: &Pal, wide: bool) -> El {
         // It shows and goes at once with all it holds, as Desktop's `<Show>` does.
         .transition(rune::Transition::none())
         .instant_changes()
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             s.exit_shell();
             if crate::auto_focus_composer(tx) {
                 s.composer.focused = true;
@@ -502,7 +502,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
                         s.add_menu(MenuEvent::Lit(item), tx);
                     }
                 })
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| s.choose_add(item, tx))
+                .on_press(move |s: &mut App, tx: &mut Tx| s.choose_add(item, tx))
                 .child(text(item.label()).font(UI).color(p.text))
                 .child(spacer())
                 .child({
@@ -517,7 +517,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
         .w_full()
         .h_full()
         .focusable(false)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.close_add_menu(Close::Outside, tx);
         });

@@ -210,12 +210,12 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     if failed || overflow {
         let (session, from) = (session.to_owned(), from.to_owned());
         let retry = failed.then(|| text(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).key("turn-diff-retry").role("button").label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).font(ACTION).color(p.accent).radius(4.0).focus_default(p)
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();
                 s.retry_turn_diff(&session, &from);
             }));
         let more = overflow.then(|| text(if all { opencode_i18n::t!("ui.sessionTurn.diffs.showLess") } else { opencode_i18n::t!("ui.sessionTurn.diffs.showAll") }).key("turn-diff-all").role("button").font(ACTION).color(p.accent).radius(4.0).focus_default(p)
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 crate::disclosure::press_fold(s, tx, &show_all, &fold_key, &fold_key, 0.0);
             }));
         head = head.child(rune::spacer()).child(row().gap(12.0).center_y().children(retry).children(more));

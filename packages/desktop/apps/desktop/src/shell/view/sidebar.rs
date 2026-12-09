@@ -298,7 +298,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
     let home = s.route == Route::Home && !s.settings_open();
     let new = || action_row(p, "new", &ic::EDIT, t!("command.session.new"), crate::keymap::Bind::TabNew.keycaps(), false)
         .matched(super::titlebar::NAV_NEW).matched_crop().motion(GLIDE)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| s.new_session(tx))
+        .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
         .on_secondary_press(|s: &mut App, press, tx| crate::recently_closed::open(s, press, tx));
     let header_slots = crate::plugin_host::sidebar_header_slots(s, p);
     let has_native_header = chrome.sidebar_header();
@@ -380,28 +380,28 @@ fn actions(s: &App, p: &Pal, home: bool, new: impl Fn() -> El) -> Vec<El> {
         let (label, glyph) = pinned_area::home_label(s);
         action_row(p, "home", glyph, label, crate::keymap::Bind::Home.keycaps(), home)
             .matched(super::titlebar::NAV_HOME).matched_crop().motion(GLIDE)
-            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 s.toggle_home(tx);
             })
     };
     let search = || {
         action_row(p, "search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), crate::keymap::Bind::SessionSearch.keycaps(), false)
             .matched(super::titlebar::NAV_SEARCH).matched_crop().motion(GLIDE)
-            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 s.close_settings();
                 s.open_session_search(tx)
             })
     };
     let settings = || {
         action_row(p, "sidebar-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), crate::keymap::Bind::Settings.keycaps(), s.settings_open())
-            .on_press_tx(|s: &mut App, tx| s.toggle_settings(tx))
+            .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx))
     };
     let automations_open = *s.route == Route::Automations && !s.settings_open();
     // No active count on the Automations sidebar item (`packages/app/src/shell/titlebar/titlebar.tsx:535`, `opencode#67187`).
     let automations = || {
         action_row(p, "vertical-tabs-automations", &crate::automations::CLOCK, t!("automations.title"), vec![], automations_open)
             .matched(super::titlebar::NAV_AUTOMATIONS).matched_crop().motion(GLIDE)
-            .on_press_tx(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
+            .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
     };
     let mut out = Vec::with_capacity(4);
     if s.settings.navigation_prototype() {
@@ -685,7 +685,7 @@ pub(super) fn toggle_button(s: &App, p: &Pal, open: bool) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             s.toggle_sidebar(tx);
         })
         .child(icon(&ic::LAYOUT_LEFT_FULL, 16.0).color(p.icon_muted).mirror_in_rtl().absolute(6.0, 6.0).opacity(if open { 1.0 } else { 0.0 }).opacity_motion(SIDEBAR_SPRING))

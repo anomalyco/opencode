@@ -427,7 +427,7 @@ fn header(p: &Pal, lp: &Plugin) -> El {
     let can_reload = matches!(lp.life, Life::Running(_) | Life::Errored { .. } | Life::Dormant);
     let reload_btn = can_reload.then(|| {
         button(t!("rune.plugins.reload").to_owned(), ButtonVariant::Ghost)
-            .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+            .on_press(move |app: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if dormant::wake(app, &id, dormant::Why::Use) {
                     return;
@@ -467,7 +467,7 @@ fn close_button(p: &Pal) -> El {
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| dismiss(s, tx))
+        .on_press(|s: &mut App, tx: &mut Tx| dismiss(s, tx))
         .child(icon(&DIALOG_CLOSE, 16.0).color(p.icon_muted))
 }
 
@@ -586,7 +586,7 @@ fn logs_pane(p: &Pal, plugin_id: &str, lines: &[console::Line], has_error: bool)
     let copy_id = plugin_id.to_owned();
     let copy_btn = button(t!("rune.plugins.inspector.logs.copy").to_owned(), ButtonVariant::Ghost)
         .disabled(lines.is_empty() && !has_error)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             let cur_lines = console::lines_for(&copy_id);
             let cur_err = s.plugins.list.iter().find(|lp| lp.manifest.id == copy_id).and_then(last_error_text);
             let payload = format_logs_for_copy(&cur_lines, cur_err.as_deref());
@@ -598,7 +598,7 @@ fn logs_pane(p: &Pal, plugin_id: &str, lines: &[console::Line], has_error: bool)
         .key("plugin-inspector-copy-logs");
     let clear_btn = button(t!("rune.plugins.inspector.logs.clear").to_owned(), ButtonVariant::Ghost)
         .disabled(lines.is_empty())
-        .on_press_tx(|s: &mut App, tx: &mut Tx| step_tx(s, InspectorEvent::ClearLogs, tx))
+        .on_press(|s: &mut App, tx: &mut Tx| step_tx(s, InspectorEvent::ClearLogs, tx))
         .build(k)
         .key("plugin-inspector-clear-logs");
     let count_pill = row()
@@ -731,7 +731,7 @@ fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
     }
     let run_btn = button(t!("rune.plugins.inspector.repl.run").to_owned(), ButtonVariant::Contrast)
         .disabled(!can_eval || session.repl_input.text.trim().is_empty())
-        .on_press_tx(|s: &mut App, tx: &mut Tx| submit_repl(s, tx))
+        .on_press(|s: &mut App, tx: &mut Tx| submit_repl(s, tx))
         .build(k)
         .key("plugin-inspector-repl-run");
     row()

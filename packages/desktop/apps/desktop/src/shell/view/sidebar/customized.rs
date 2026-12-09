@@ -281,7 +281,7 @@ fn header(s: &App, p: &Pal, servers: Vec<(String, String)>, projects: Vec<(Strin
         let o = super::menu::Options { servers: servers.clone(), projects: projects.clone(), can_mark_read: !unread.is_empty(), unread: unread.clone() };
         super::menu::open(s, o, tx)
     });
-    let new = super::super::home::projects::icon_button(p, "customize-new", t!("command.session.new"), &ic::PLUS, false).on_press_tx(|s: &mut App, tx: &mut Tx| s.new_session(tx));
+    let new = super::super::home::projects::icon_button(p, "customize-new", t!("command.session.new"), &ic::PLUS, false).on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx));
     row()
         .key("customize-header")
         .w_full()
@@ -305,7 +305,7 @@ fn no_match(p: &Pal) -> El {
         .gap(4.0)
         .child(text(t!("sidebar.view.noMatch")).font(UI_SMALL).color(p.faint).shrink())
         .child(
-            row().key("reset").role("button").label(t!("sidebar.view.resetFilters")).focus_inset(p).hover_group().on_press_tx(|s: &mut App, tx: &mut Tx| {
+            row().key("reset").role("button").label(t!("sidebar.view.resetFilters")).focus_inset(p).hover_group().on_press(|s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.project_state.customize.filters = Default::default();
             }).child(text(t!("sidebar.view.resetFilters")).font(UI_SMALL).color(p.faint).group_color(p.text)),
@@ -414,7 +414,7 @@ impl Ctx<'_, '_> {
         let out: Vec<El> = indices.into_iter().filter_map(|i| self.session(i, false)).collect();
         let key = g.key.clone();
         let more = has_more.then(|| {
-            ghost_button(self.p, &format!("cz-more-{}", g.key), t!("sidebar.organize.showMore"), true).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            ghost_button(self.p, &format!("cz-more-{}", g.key), t!("sidebar.organize.showMore"), true).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.project_state.customize.limits.insert(key.clone(), limit + step);
             })

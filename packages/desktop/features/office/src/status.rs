@@ -66,7 +66,7 @@ pub fn view<H: 'static>(p: &Pal, status: &EngineStatus) -> El {
                     .border(1.0, p.border)
                     .hover(p.hover)
                     .press(p.pressed)
-                    .on_press_tx(|_: &mut H, tx: &mut Tx| {
+                    .on_press(|_: &mut H, tx: &mut Tx| {
                         tx.instant();
                         super::registry::retry_engine();
                     })

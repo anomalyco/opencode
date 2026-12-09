@@ -238,7 +238,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_hin
         .fill(if d.active { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
         .hover(if d.active || marked { Color::TRANSPARENT } else { p.hover })
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| pins::open_pin(s, &pin_click, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| pins::open_pin(s, &pin_click, tx))
         // A middle click unpins it and closes its tab (`onMiddleClick`, opencode#66265).
         .closable_tab(move |s: &mut App, tx: &mut Tx| pins::close(s, &pin_close, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_pin_menu(s, &pin_ctx, press, tx))
@@ -289,7 +289,7 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_h
         .fill(if d.active { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
         .hover(if d.active || marked { Color::TRANSPARENT } else { p.hover })
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| pins::open_pin(s, &pin_click, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| pins::open_pin(s, &pin_click, tx))
         // A middle click unpins it and closes its tab (`onMiddleClick`, opencode#66265).
         .closable_tab(move |s: &mut App, tx: &mut Tx| pins::close(s, &pin_close, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_pin_menu(s, &pin_ctx, press, tx))
@@ -355,7 +355,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], show_hin
         .focus_inset(p)
         // Commit without `tx.instant()` so the chevron rotates smoothly over 150 ms (`CHEVRON`,
         // `packages/app/src/shell/titlebar/pinned-area.tsx:376`, `opencode#66265`).
-        .on_press_tx(move |s: &mut App, _tx: &mut Tx| {
+        .on_press(move |s: &mut App, _tx: &mut Tx| {
             pins::update(s, |d| d.toggle_group(&toggle_id));
         })
         // A right-click opens the menu where the row's `⋯` does, as official's `Menu` (`bottom-end`).
@@ -419,7 +419,7 @@ fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], show_h
         .hover(if menu_open { Color::TRANSPARENT } else { p.hover })
         // Commit without `tx.instant()` so the chevron rotates smoothly over 150 ms (`CHEVRON`,
         // `packages/app/src/shell/titlebar/pinned-area.tsx:376`, `opencode#66265`).
-        .on_press_tx(move |s: &mut App, _tx: &mut Tx| {
+        .on_press(move |s: &mut App, _tx: &mut Tx| {
             pins::update(s, |d| d.toggle_group(&toggle_id));
         })
         // Top tabs open it under the group's start (official's hidden `Menu.Trigger`, `bottom-start`).

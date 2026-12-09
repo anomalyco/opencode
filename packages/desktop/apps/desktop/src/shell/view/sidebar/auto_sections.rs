@@ -96,7 +96,7 @@ fn header(s: &App, p: &Pal, g: &Group, first: bool) -> El {
         .hover(p.hover)
         // The header is the chevron's hover group, which the keyboard's focus on it lights too.
         .hover_group()
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             auto_groups::toggle(s, &key);
         })

@@ -386,7 +386,7 @@ fn button(a: &mut NodeArgs) -> Result<El, String> {
         match named_icon(lead) {
             IconSource::Static(ic) => b = b.icon(ic),
             IconSource::Dynamic(ic) => {
-                let ink = ButtonSkin::for_variant(k, button_variant).icon;
+                let ink = ButtonSkin::for_variant(&k, button_variant).icon;
                 b = b.leading(rune_icon(ic, k.text_size(16.0)).key("icon").color(ink));
             }
         }

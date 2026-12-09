@@ -239,22 +239,22 @@ pub fn view(s: &App, p: &Pal) -> El {
         .gap(3.0)
         .child(
             action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| s.new_session(tx)),
+                .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)),
         )
         // Under New navigation Sessions mode, Home hosts inline search (`homeSearch`, `opencode#67795`).
         .child(
             action_btn(p, "nav-home", home_glyph, t!("navigation.allSessions"), home_active)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                .on_press(|s: &mut App, tx: &mut Tx| {
                     s.toggle_home(tx);
                 }),
         )
         .child(
             action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)),
+                .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)),
         )
         .child(
             action_btn(p, "nav-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), s.settings_open())
-                .on_press_tx(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)),
+                .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)),
         );
 
     let bar = row()
@@ -541,7 +541,7 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         .radius(4.0)
         .hover(p.hover)
         .focus_inset(p)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             let c = &mut super::state_mut(s).collapsed;
             if !c.remove(&sec_id) {
@@ -601,7 +601,7 @@ fn render_more_row(p: &Pal, sec: &Section) -> El {
         .radius(6.0)
         .hover(p.hover)
         .focus_inset(p)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             let step = more_step(kind, &s.settings.new_navigation);
             *super::state_mut(s).expanded.entry(sec_id.clone()).or_insert(0) += step;

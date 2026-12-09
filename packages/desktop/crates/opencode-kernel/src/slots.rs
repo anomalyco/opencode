@@ -278,7 +278,7 @@ impl StateSlots {
     ///
     /// Panics if `slot` has not been registered.
     #[inline]
-    pub fn cell_id<T: 'static>(&self, slot: &'static Slot<T>) -> u32 {
+    pub fn cell_id<T: 'static>(&self, slot: &'static Slot<T>) -> u64 {
         Tracked::id(self.tracked(slot))
     }
 

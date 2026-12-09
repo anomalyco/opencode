@@ -77,7 +77,7 @@ fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
 pub fn toolbar<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     let (mut b, clickable) = toolbar_button(host, p)?;
     if clickable {
-        b = b.hover(p.hover).press(p.pressed).on_press_tx(|s: &mut H, tx: &mut Tx| toggle(s, tx));
+        b = b.hover(p.hover).press(p.pressed).on_press(|s: &mut H, tx: &mut Tx| toggle(s, tx));
     }
     // Its slot rides the composer's edge on the panel's spring; the button's own swap lands at once.
     Some(el().key("mic-slot").size(28.0, 28.0).mr(4.0).child(b))
@@ -121,12 +121,12 @@ pub fn status<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     let view = status_view(host, p)?;
     let mut line = view.line;
     if let Some((button, fix)) = view.fix {
-        line = line.child(button.on_press_tx(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx)));
+        line = line.child(button.on_press(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx)));
     }
     if let Some(dismiss) = view.dismiss {
         line = line
             .child(spacer().min_w(0.0))
-            .child(dismiss.on_press_tx(|s: &mut H, tx: &mut Tx| {
+            .child(dismiss.on_press(|s: &mut H, tx: &mut Tx| {
                 if dismiss_error(s) {
                     tx.instant();
                     tx.follow_edge();

@@ -51,7 +51,7 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
         .fill(p.bg_base).border_sides([1.0, 0.0, 0.0, 0.0], p.border);
     if shell {
         bar = bar.child(control(p, "exit-shell", t!("ui.promptInput.exitShell"))
-            .px(12.0).on_press_tx(|s: &mut App, tx| {
+            .px(12.0).on_press(|s: &mut App, tx: &mut Tx| {
                 s.exit_shell();
                 if crate::auto_focus_composer(tx) {
                     s.focus_composer(tx);
@@ -66,7 +66,7 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
             ("shell", t!("ui.promptInput.shell"), Item::Shell, Some("!")),
         ] {
             let mark = symbol.map_or_else(|| icon(&ic::PLUS, 16.0).color(p.icon_muted), |glyph| text(glyph).font(SYMBOL).color(p.icon_muted));
-            bar = bar.child(control(p, key, label).w(44.0).on_press_tx(move |s: &mut App, tx| s.choose_add(item, tx)).child(mark));
+            bar = bar.child(control(p, key, label).w(44.0).on_press(move |s: &mut App, tx: &mut Tx| s.choose_add(item, tx)).child(mark));
         }
     }
     let sendable = ready(s) || s.composer_dictating();
@@ -80,7 +80,7 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
     bar = bar.child(spacer().min_w(0.0));
     if let Some(alt) = alternate {
         bar = bar.child(control(p, "alternate", alt.label()).radius(12.0).px(16.0).fill(p.layer1)
-            .on_press_tx(|s: &mut App, tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 session_view::composer::record_send_click(s);
                 s.submit(true, tx);
             }).child(text(alt.label()).font(LABEL).color(p.text)));
@@ -93,7 +93,7 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
     let submit = if stop { submit.child(mark).child(text(action.label()).font(LABEL).color(ink)) }
         else { submit.child(text(action.label()).font(LABEL).color(ink)).child(mark) };
     Some(bar.child(if sendable || stop {
-        submit.on_press_tx(move |s: &mut App, tx| {
+        submit.on_press(move |s: &mut App, tx: &mut Tx| {
             if stop {
                 session_view::composer::stop_from_click(s, tx);
             } else {

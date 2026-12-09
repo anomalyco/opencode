@@ -180,7 +180,7 @@ pub fn trigger<S: 'static>(
         .hover(p.hover)
         .press(p.pressed)
         .transition(Transition::none())
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .child(bars(p, rows[0].meter, rows[1].meter))
         .child(text(status_text).font(TRIGGER_TEXT).color(ink).shrink().truncate())
 }

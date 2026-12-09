@@ -109,7 +109,7 @@ fn controls(p: &Pal, lp: &Plugin) -> El {
     let switchable = matches!(lp.life, Life::Running(_) | Life::Reloading(_) | Life::Disabled | Life::Errored { .. } | Life::AwaitingTrust | Life::Dormant);
     let toggle = switchable.then(|| {
         let id = id.clone();
-        crate::settings::switch(p, &format!("plugin-switch-{id}"), lp.life.listed()).on_press_tx(move |app: &mut App, tx: &mut Tx| toggle(app, &id, tx))
+        crate::settings::switch(p, &format!("plugin-switch-{id}"), lp.life.listed()).on_press(move |app: &mut App, tx: &mut Tx| toggle(app, &id, tx))
     });
     let inspect = {
         let id = id.clone();
@@ -125,7 +125,7 @@ fn controls(p: &Pal, lp: &Plugin) -> El {
             .border(0.5, p.border)
             .hover(p.hover)
             .press(p.pressed)
-            .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+            .on_press(move |app: &mut App, tx: &mut Tx| {
                 super::inspector::open(app, id.clone(), tx);
             })
             .child(text(label).font(UI_MED).color(p.text))
@@ -143,7 +143,7 @@ fn controls(p: &Pal, lp: &Plugin) -> El {
             .border(0.5, p.border)
             .hover(p.hover)
             .press(p.pressed)
-            .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+            .on_press(move |app: &mut App, tx: &mut Tx| {
                 tx.instant();
                 // A dormant one starts: what Reload gives a running one, its files' current setup.
                 if dormant::wake(app, &id, dormant::Why::Use) {

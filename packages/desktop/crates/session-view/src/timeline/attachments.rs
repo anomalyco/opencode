@@ -64,7 +64,7 @@ fn thumb<S: TimelineHost>(s: &S, p: &Pal, message: &str, files: &std::sync::Arc<
             tile.role("button")
                 .label(opencode_i18n::t!("ui.fileMedia.state.error", kind = opencode_i18n::t!("ui.fileMedia.kind.image")))
                 .center()
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
                     s.media_store().retry(&retry);
                 })
@@ -85,7 +85,7 @@ fn file_card<S: TimelineHost>(p: &Pal, i: usize, f: &Attachment) -> El {
         .role("button")
         .focusable(true)
         .help(f.name.clone())
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| open(s, &file, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| open(s, &file, tx))
 }
 
 fn open<S: TimelineHost>(s: &mut S, f: &Attachment, tx: &mut Tx) {

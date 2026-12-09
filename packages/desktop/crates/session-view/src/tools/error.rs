@@ -66,7 +66,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
         .radius(4.0)
         .focus_default(p)
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(crate::disclosure::set::<S>(k.clone(), default_open, id.clone()))
+        .on_press(crate::disclosure::set::<S>(k.clone(), default_open, id.clone()))
         .child(words)
         .child(el().key("arrow").size(14.0, 14.0).ml(6.0).center().child(arrow(p, open).color(p.faint)));
     let actions: Vec<El> = super::source_execute_code_action(s, p, session, c)
@@ -102,7 +102,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx({
+        .on_press({
             let copy_key = copy_key.clone();
             move |s: &mut S, tx: &mut Tx| {
                 tx.copy(copied.clone());

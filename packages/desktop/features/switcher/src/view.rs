@@ -397,7 +397,7 @@ fn entry_row<H: SwitcherHost + 'static>(s: &H, p: &Pal, e: &Entry, active: bool,
         // Only a moving pointer takes the row (`SearchList`'s `onMouseMove`), and not `on_hover`:
         // its commit would animate the highlight's fill from row to row.
         .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| crate::row_pointer_move(s, &hover, ev, tx))
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::run_action(s, action.clone(), tx));
+        .on_press(move |s: &mut H, tx: &mut Tx| crate::run_action(s, action.clone(), tx));
     // A row runs on the click, a release over the row it went down on (`SearchList`'s
     // `onClick`); a session's page starts loading on the press so it's there by then.
     if let Action::Session(id) = &e.action {
@@ -529,11 +529,11 @@ fn ghost_button_shell(p: &Pal, key: &'static str, label: &'static str) -> (El, f
 fn row_button<H: SwitcherHost + 'static>(s: &H, p: &Pal, e: &Entry) -> Option<(El, f32)> {
     if let Some((server, id)) = unhide_target(s, e) {
         let (shell, w) = ghost_button_shell(p, "unhide", t!("sidebar.recent.unhide"));
-        return Some((shell.on_press_tx(move |s: &mut H, tx: &mut Tx| crate::unhide_and_close(s, &server, &id, tx)), w));
+        return Some((shell.on_press(move |s: &mut H, tx: &mut Tx| crate::unhide_and_close(s, &server, &id, tx)), w));
     }
     let (server, id) = crate::unarchive::unarchive_target(s, e)?;
     let (shell, w) = ghost_button_shell(p, "unarchive", t!("sidebar.inbox.unarchive"));
-    Some((shell.on_press_tx(move |s: &mut H, tx: &mut Tx| crate::unarchive::unarchive_row(s, &server, &id, tx)), w))
+    Some((shell.on_press(move |s: &mut H, tx: &mut Tx| crate::unarchive::unarchive_row(s, &server, &id, tx)), w))
 }
 
 /// A full text row's line of context (`UI_SMALL`, `text-faint`): what matched in the accent, an

@@ -298,16 +298,16 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 }
                 let el = match row_item {
                     BrowseRow::Project { key, label, server, project } => option(p, key, label, is_active)
-                        .on_press_tx(move |s: &mut App, tx| history(s, &server, &project, tx)),
-                    BrowseRow::Back { key, label } => option(p, key, label, is_active).on_press_tx(open),
+                        .on_press(move |s: &mut App, tx: &mut Tx| history(s, &server, &project, tx)),
+                    BrowseRow::Back { key, label } => option(p, key, label, is_active).on_press(open),
                     BrowseRow::NewSession { key, label, server, directory } => option(p, key, label, is_active)
-                        .on_press_tx(move |s: &mut App, tx| {
+                        .on_press(move |s: &mut App, tx: &mut Tx| {
                             dismiss(s, false, tx);
                             runtime::switch(s, &server);
                             s.new_session_in(&directory, tx);
                         }),
                     BrowseRow::Session { key, label, server, id } => option(p, key, label, is_active)
-                        .on_press_tx(move |s: &mut App, tx| {
+                        .on_press(move |s: &mut App, tx: &mut Tx| {
                             dismiss(s, false, tx);
                             runtime::switch(s, &server);
                             s.open(&id, tx);
@@ -389,9 +389,9 @@ pub(super) fn landing(s: &App, p: &Pal) -> El {
     let caption = match target { Start::New(p) => format!("{} · {server}", p.name), _ => server.to_owned() };
     let home_main = crate::plugin_host::home_main_slots(s, p);
     col().key("project-landing").w_full().h_full().grow(1.0).center().gap(12.0)
-        .child(widgets::button(label, ButtonVariant::Neutral).disabled(matches!(target, Start::Loading)).on_press_tx(start).build(kit))
+        .child(widgets::button(label, ButtonVariant::Neutral).disabled(matches!(target, Start::Loading)).on_press(start).build(kit))
         .child(text(caption).font(UI).color(p.muted))
-        .child(widgets::button(t!("project.browse.title"), ButtonVariant::Ghost).on_press_tx(open).build(kit))
+        .child(widgets::button(t!("project.browse.title"), ButtonVariant::Ghost).on_press(open).build(kit))
         .children((!home_main.is_empty()).then(|| col().key("plugin-home-main").w_full().max_w(super::SESSIONS_MAX).px(24.0).pt(12.0).gap(8.0).children(home_main)))
 }
 

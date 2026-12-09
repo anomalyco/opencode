@@ -186,7 +186,7 @@ pub(super) fn lead_header<S: PickerHost>(
                 .hover(p.hover)
                 .press(p.pressed)
                 .transition(Transition::none())
-                .on_press_tx(|s: &mut S, tx: &mut Tx| {
+                .on_press(|s: &mut S, tx: &mut Tx| {
                     tx.instant();
                     dispatch_header_menu(s, HeaderMenuEvent::ToggleAccounts, tx);
                 })

@@ -172,7 +172,7 @@ fn header_in_with_toggle(s: &App, p: &Pal, info: Option<&SessionInfo>, _t: Optio
                         .no_focus_ring()
                         .hover_group_focus()
                         .hover_motion(INSTANT, INSTANT)
-                        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                        .on_press(move |s: &mut App, tx: &mut Tx| {
                             tx.instant();
                             s.open(&pid, tx);
                         })
@@ -407,7 +407,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, menu: bool) -> Vec<El> {
                 let b = b.gap(2.0).expanded(marked).menu_button("title-button", move |s: &mut App, tx: &mut Tx| crate::session_menu::open(s, action.clone(), "title-button", tx));
                 if marked { b.fill(p.pressed) } else { b.hover(p.hover).press(p.pressed) }
             } else {
-                b.hover(p.hover).press(p.pressed).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                b.hover(p.hover).press(p.pressed).on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
                     s.begin_rename(&action);
                 })

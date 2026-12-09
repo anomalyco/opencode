@@ -686,7 +686,7 @@ fn page_error_card(p: &Pal, id: &str, name: &str, why: Option<&str>) -> El {
         .border(0.5, p.border)
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+        .on_press(move |app: &mut App, tx: &mut Tx| {
             tx.instant();
             if dormant::wake(app, &plugin_id, dormant::Why::Use) {
                 return;

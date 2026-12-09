@@ -132,7 +132,7 @@ impl session_view::TimelineHost for App {
         App::transcript_changed_from(self, session, since)
     }
     fn transcript_source_id(&self) -> u64 {
-        u64::from(rune::Tracked::id(&self.transcripts))
+        rune::Tracked::id(&self.transcripts)
     }
     fn session_directory(&self, session: &str) -> Option<&str> {
         self.session(session).map(|i| i.directory.as_str())

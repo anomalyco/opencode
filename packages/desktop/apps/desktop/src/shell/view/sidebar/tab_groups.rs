@@ -53,7 +53,7 @@ pub(super) fn controls(s: &App, p: &Pal) -> El {
     let mut tail = Vec::with_capacity(2);
     if !st.filter.text.is_empty() {
         tail.push(
-            super::super::home::projects::icon_button(p, "tab-groups-filter-clear", t!("common.clear"), &ic::CLOSE, false).on_press_tx(|s: &mut App, tx: &mut Tx| {
+            super::super::home::projects::icon_button(p, "tab-groups-filter-clear", t!("common.clear"), &ic::CLOSE, false).on_press(|s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 let filter = &mut s.kernel.slots.get_mut(&tg::TAB_GROUPS).filter;
                 *filter = rune::TextEdit::new("");
@@ -259,7 +259,7 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
         .center_y()
         .radius(6.0)
         .focus_inset(p)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| tg::header_press(s, &press_key, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| tg::header_press(s, &press_key, tx))
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| header_drag(s, &drag_key, d, tx))
         .child(chip);
     if collapsed && count > 0 {
@@ -361,7 +361,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
             .focus_inset(p)
             .hover(p.hover)
             .press(p.pressed)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| s.close_tab(&close_uid, tx))
+            .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab(&close_uid, tx))
             .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
         // Status mark and close button share the same out-of-flow 20×20 slot pinned 4 pt from
         // the row's end (matching `sections/row.rs`) so idle titles lose zero width.
@@ -419,7 +419,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
             tx.live_only();
             s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow_mut().insert(layout_key.clone(), r);
         })
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| tg::tab_press(s, &press_uid, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| tg::tab_press(s, &press_uid, tx))
         .closable_tab(move |s: &mut App, tx: &mut Tx| s.close_tab(&middle_uid, tx))
         .on_double_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();

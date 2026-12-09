@@ -58,7 +58,7 @@ pub fn field<H: SettingsHost + 'static>(s: &H, p: &Pal, narrow: bool) -> El {
             .radius(4.0)
             .focus_default(p)
             .hover_group_focus()
-            .on_press_tx(|s: &mut H, tx: &mut Tx| clear_and_focus(s, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| clear_and_focus(s, tx))
             .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_faint).group_color(p.icon))
     });
     let field = row()
@@ -154,7 +154,7 @@ pub fn results<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
                 .center_y()
                 .radius(6.0)
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| hover_result(s, &id, inside, tx))
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| open(s, &entry, tx));
+                .on_press(move |s: &mut H, tx: &mut Tx| open(s, &entry, tx));
             if !e.where_.is_empty() {
                 r = r.help(e.where_.clone());
             }

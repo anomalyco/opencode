@@ -189,7 +189,7 @@ pub fn grouped_view<S: TimelineHost>(
             .role("button")
             .label(label.join(" · "))
             .expanded(open)
-            .on_press_tx(press)
+            .on_press(press)
             .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     }
     // The trigger is the row's own `trigger`, which a fold holds in place (`disclosure::toggle_group`).
@@ -489,7 +489,7 @@ fn view_tiles<S: TimelineHost>(
             .role("button")
             .label(label.join(" · "))
             .expanded(open)
-            .on_press_tx(press)
+            .on_press(press)
             .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     }
     let c = col().w_full().child(trigger);
@@ -704,7 +704,7 @@ fn subagent_tile<S: TimelineHost>(
         .radius(4.0)
         .hover_group_focus()
         .focus_default(p)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             if crate::plain_click(tx) {
                 tx.instant();
                 s.open_subagent(&parent, &child, &title, &agent, tx);
@@ -747,7 +747,7 @@ fn subagent_classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, e: &Event) -
     let Some(child) = child else { return row().w_full().child(line.role("group")) };
     let (parent, agent) = (session.to_owned(), e.agent.clone().unwrap_or_default());
     let line = line.role("link").radius(4.0).focus_default(p)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             // A click with a modifier opens nothing (`event-row.tsx`).
             if crate::plain_click(tx) {
                 tx.instant();

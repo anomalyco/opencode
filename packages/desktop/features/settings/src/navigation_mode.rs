@@ -29,7 +29,7 @@ pub(crate) fn control<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
             Navigation::Tabs => ("navigation-mode-tabs", if side { Sketch::Side } else { Sketch::Top }),
             Navigation::List => ("navigation-mode-list", Sketch::List),
         };
-        r.child(card(p, key, mode.label(), sketch, mode == current).on_press_tx(move |s: &mut H, tx: &mut Tx| pick(s, mode, tx)))
+        r.child(card(p, key, mode.label(), sketch, mode == current).on_press(move |s: &mut H, tx: &mut Tx| pick(s, mode, tx)))
     })
 }
 

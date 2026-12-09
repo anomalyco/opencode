@@ -293,7 +293,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
                     let mk = att_key.clone();
                     (
                         THUMB.0,
-                        thumb.preserve_focus_on_press(true).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                        thumb.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
                             s.composer_mention_attachment(&mk, tx);
                         }),
                     )
@@ -307,7 +307,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
                 let mut c = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
                 if alt_held {
                     let mk = att_key.clone();
-                    c = c.preserve_focus_on_press(true).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                    c = c.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
                         s.composer_mention_attachment(&mk, tx);
                     });
                 }
@@ -340,7 +340,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         let mut body = path_card(p, f).help(f.path.clone()).help_above();
         if alt_held {
             let mk = att_key.clone();
-            body = body.preserve_focus_on_press(true).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            body = body.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
                 s.composer_mention_attachment(&mk, tx);
             });
         }
@@ -422,7 +422,7 @@ pub fn remove_button<S: 'static>(
         .fill(p.icon_muted)
         .outline(1.0, 0.0, p.icon_contrast)
         .group_opacity(if crate::style::hover_none() { 1.0 } else { 0.0 }, 1.0)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
             tx.follow_edge();
             on(s);

@@ -41,7 +41,7 @@ pub(super) fn tool<H: 'static>(
     help: &str,
     press: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
-    tool_shell(p, key, glyph, on, label, help).on_press_tx(press)
+    tool_shell(p, key, glyph, on, label, help).on_press(press)
 }
 
 /// A picture's details in the toolbar (`artifact-metadata`): 12 pt `text-faint` tabular figures,
@@ -117,7 +117,7 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
         .label(opencode_i18n::t!("plugin.file.open.ariaLabel", app = cur.label))
         .help(opencode_i18n::t!("plugin.file.open.ariaLabel", app = cur.label))
         .layer_opacity(if cur.busy { 0.5 } else { 1.0 })
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+        .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.instant();
             s.open_in_launch_current(&rel_main, false, false);
         })
@@ -409,7 +409,7 @@ fn action<H: 'static>(
     label: &'static str,
     press: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
-    tool_shell(p, key, glyph, false, label, label).on_press_tx(press)
+    tool_shell(p, key, glyph, false, label, label).on_press(press)
 }
 
 /// [`action`] as a menu button: its menu opens as the mouse button goes down.

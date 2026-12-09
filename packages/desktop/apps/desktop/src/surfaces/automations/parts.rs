@@ -73,7 +73,7 @@ pub(super) fn session_link(p: &Pal, key: &str, server: ServerKey, id: &str, titl
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| super::open_session(s, &server, &session, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| super::open_session(s, &server, &session, tx))
         .child(name.truncate().dir(Direction::Auto))
         .child(icon(&ic::OUTLINE_ARROW_UP_RIGHT, 14.0).color(p.icon_muted).group_color(p.icon))
 }
@@ -108,7 +108,7 @@ pub(super) fn copy_path_button(s: &App, p: &Pal, id: &str, shown: String, full_p
         .hover_group()
         .hover(p.hover)
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.copy(path_copy.clone());
             s.mark_copied(copy_key.clone(), tx);
         })
@@ -170,7 +170,7 @@ fn fold_toggle(p: &Pal, fold_key: String, open: bool) -> El {
         .hover_group_focus()
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .instant_changes()
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.kernel.slots.get_mut(&AUTOMATIONS).folds.step(&fold_key, fold::Event::Toggle);
         })
@@ -201,7 +201,7 @@ fn copy_button(s: &App, p: &Pal, copy_key: &str, body: &str) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.copy(body.clone());
             s.mark_copied(copy_key.clone(), tx);
         })

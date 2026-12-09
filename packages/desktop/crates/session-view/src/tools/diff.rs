@@ -176,7 +176,7 @@ pub(super) struct Side(pub(super) Rc<[Highlight]>);
 
 impl Side {
     /// The highlights inside `range` of the joined side, moved to start at 0.
-    /// Built-in `rune_kit::syntax::highlight` emits strictly forward, non-overlapping ranges
+    /// Built-in `rune_kit::syntax::Highlighter::builtin` emits strictly forward, non-overlapping ranges
     /// ordered by `start`/`end`, so binary search locates the slice in `O(log H + k)`.
     pub(super) fn within(&self, range: Range<usize>) -> Vec<Highlight> {
         if range.is_empty() {
@@ -212,7 +212,7 @@ impl HunkPaint {
                 old.push('\n');
             }
         }
-        let paint = |code: &str| Side(rune_kit::syntax::highlight(lang, code));
+        let paint = |code: &str| Side(rune_kit::syntax::Highlighter::builtin().highlight(lang, code));
         HunkPaint { old: paint(&old), new: paint(&new), at }
     }
 

@@ -75,7 +75,7 @@ pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
                 .radius(6.0)
                 .center()
                 .hover(p.hover)
-                .on_press_tx(move |_: &mut H, tx: &mut Tx| {
+                .on_press(move |_: &mut H, tx: &mut Tx| {
                     tx.instant();
                     registry::set_sheet(id, idx);
                 })

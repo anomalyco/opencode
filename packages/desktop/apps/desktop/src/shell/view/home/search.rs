@@ -59,7 +59,7 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
                 .hover(p.hover)
                 .press(p.pressed)
                 .hover_motion(INSTANT, INSTANT)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| s.clear_home_search(true, tx))
+                .on_press(|s: &mut App, tx: &mut Tx| s.clear_home_search(true, tx))
                 .child(icon(&ic::CLOSE, glyph).color(p.icon_muted)),
         );
     }
@@ -139,7 +139,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
                     .pr(24.0)
                     .pb(6.0)
                     .a11y_hidden()
-                    .on_press_tx(move |s: &mut App, tx: &mut Tx| s.open_home_result(&id, tx))
+                    .on_press(move |s: &mut App, tx: &mut Tx| s.open_home_result(&id, tx))
                     .child(crate::switcher::snippet_line_parts(p, hit.kind, &hit.snippet, hit.more));
                 col().key(format!("srf-{}", ses.id)).w_full().child(r).child(line)
             }));
@@ -202,7 +202,7 @@ fn result_row(s: &App, p: &Pal, ses: &SessionInfo, selected: bool, show_project:
             }
         })
         .pointer_buttons([rune::PointerButton::Middle])
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             if s.session(&id).is_none()
                 && let Some(ses) = {
                     let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);

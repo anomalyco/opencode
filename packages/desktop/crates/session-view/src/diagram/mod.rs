@@ -261,7 +261,7 @@ fn button<S: TimelineHost>(p: &Pal, id: u64) -> El {
             .role("button")
             .label_static(opencode_i18n::t!("rune.diagram.openFullSize"))
             .help(opencode_i18n::t!("rune.diagram.openFullSize"))
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 open(s, id, tx);
             })
             .child(icon(&EXPAND_ICON, 13.0).color(p.icon_muted)),

@@ -299,7 +299,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], style:
         .focus_inset(p)
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| sec::remove_section(s, &id, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| sec::remove_section(s, &id, tx))
         .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
     let end = row().key("tail").gap(3.0).center_y().children(beside).child(slot.child(session_view::style::hover_reveal(remove)));
     let (wash, ring) = target_tint(p, direct_target, member_target).unwrap_or((Color::TRANSPARENT, 0.0));
@@ -312,7 +312,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], style:
         .child(end)
         .fill(wash)
         .box_shadow(Pal::ring_in(p.accent.alpha(ring)))
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx))
         .on_double_press(move |s: &mut App, tx: &mut Tx| {
             sec::start_rename(s, &rename_id, tx);

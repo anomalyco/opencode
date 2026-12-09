@@ -21,7 +21,7 @@ fn open_external_btn(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
     let label = opencode_i18n::t!("plugin.browser.external.open");
     Some(
         crate::widgets::button(label, ButtonVariant::Neutral)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| s.open_browser_tab_externally(tab_id, tx))
+            .on_press(move |s: &mut App, tx: &mut Tx| s.open_browser_tab_externally(tab_id, tx))
             .build(&kit(p))
             .key("browser-open-external-btn")
             .focus_default(p),
@@ -122,7 +122,7 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                         .child(col().clip_rounded(MENU.row_radius).child(surface).children(popup_ime));
                     el().key("browser-ext-popup-backdrop")
                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+                        .on_press(move |app: &mut App, tx: &mut Tx| {
                             if app.active_browser_tab_id() == Some(tab_id) {
                                 app.workspace_panes.browser.host.close_extension_popup_without_engine_focus();
                                 tx.focus("browser-surface", false);
@@ -180,7 +180,7 @@ fn set_browser_pane_size(app: &mut App, w: f32, h: f32) {
         if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
             return;
         }
-        (u64::from(rune::Tracked::id(&app.workspace_panes.browser)), std::ptr::from_ref(&b.host) as usize)
+        (rune::Tracked::id(&app.workspace_panes.browser), std::ptr::from_ref(&b.host) as usize)
     };
     let bits = (w.to_bits(), h.to_bits());
     if LAST.with_borrow(|entries| entries.iter().any(|(k, v)| *k == key && *v == bits)) {

@@ -97,14 +97,14 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     };
     let primary = ui::button(primary_label, ButtonVariant::Contrast)
         .size(ButtonSize::Large)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| primary_action(s, workspace, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| primary_action(s, workspace, tx))
         .build(&kit(p))
         .key("chatgpt-usage-limit-primary")
         .w_full()
         .mt(32.0);
     let close_btn = ui::button(t!("provider.connect.chatgptUsageLimit.close"), ButtonVariant::Ghost)
         .size(ButtonSize::Large)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| close(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| close(s, tx))
         .build(&kit(p))
         .key("chatgpt-usage-limit-close")
         .w_full()

@@ -75,7 +75,7 @@ pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], al
             .center()
             .focus_inset(p)
             .hover(p.layer2)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 match act {
                     RowAction::Archive => {

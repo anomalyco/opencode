@@ -68,7 +68,7 @@ pub fn find_bar<S: 'static>(p: &Pal, input: &TextEdit, count: usize, index: usiz
     let prev = {
         let b = step_button_shell(p, "find", true, enabled);
         if enabled {
-            b.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            b.on_press(move |s: &mut S, tx: &mut Tx| {
                 edit(s, &t_prev).focused = true;
                 tx.focus("find-input", false);
                 step(s, &t_prev, false, tx);
@@ -80,7 +80,7 @@ pub fn find_bar<S: 'static>(p: &Pal, input: &TextEdit, count: usize, index: usiz
     let next = {
         let b = step_button_shell(p, "find", false, enabled);
         if enabled {
-            b.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            b.on_press(move |s: &mut S, tx: &mut Tx| {
                 edit(s, &t_next).focused = true;
                 tx.focus("find-input", false);
                 step(s, &t_next, true, tx);
@@ -89,7 +89,7 @@ pub fn find_bar<S: 'static>(p: &Pal, input: &TextEdit, count: usize, index: usiz
             b
         }
     };
-    let close_btn = close_button_shell(p, "find").on_press_tx(move |s: &mut S, tx: &mut Tx| close(s, &t_close, tx));
+    let close_btn = close_button_shell(p, "find").on_press(move |s: &mut S, tx: &mut Tx| close(s, &t_close, tx));
     chrome(p, key, "find", Some(top), focused, count_text, field, [prev, next], close_btn)
 }
 

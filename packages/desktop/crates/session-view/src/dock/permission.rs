@@ -330,7 +330,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let answer = |key: &str, label: &str, variant: Variant, decision: &'static str| {
         let id = id.clone();
         let b = button(p, key, label, variant, None, live);
-        if live { b.on_press_tx(move |s: &mut S, tx: &mut Tx| decide(s, &id, decision, tx)) } else { b }
+        if live { b.on_press(move |s: &mut S, tx: &mut Tx| decide(s, &id, decision, tx)) } else { b }
     };
     let footer = row()
         .key("permission-footer")

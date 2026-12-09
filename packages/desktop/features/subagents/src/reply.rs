@@ -84,7 +84,7 @@ pub fn status_line<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> O
     if host.session_info(id).is_none_or(|i| i.parent.is_none()) {
         return None;
     }
-    let back = build_back_shell(p, host.shows_esc_keycap()).on_press_tx(|s: &mut H, tx: &mut Tx| back_to_parent(s, tx));
+    let back = build_back_shell(p, host.shows_esc_keycap()).on_press(|s: &mut H, tx: &mut Tx| back_to_parent(s, tx));
     build_status_line(host, p, id, back)
 }
 

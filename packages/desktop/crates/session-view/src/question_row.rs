@@ -110,7 +110,7 @@ fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, payload: &ToolPayload) -
             .focus_default(p)
             .hover_group_focus()
             .hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE)
-            .on_press_tx(set::<S>(key.to_owned(), true, format!("{key}/trigger")))
+            .on_press(set::<S>(key.to_owned(), true, format!("{key}/trigger")))
             .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     }
     let mut c = col().key(key.to_owned()).w_full().child(trigger);

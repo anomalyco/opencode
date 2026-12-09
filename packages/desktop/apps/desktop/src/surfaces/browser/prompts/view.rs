@@ -83,7 +83,7 @@ pub fn view_bars(s: &App, p: &Pal, tab_id: u64) -> Vec<El> {
                 .size(rune_kit::ButtonSize::Small)
                 // The import opens on the page's site, chosen already only in a tab of the person's;
                 // the notice stays until an import brings cookies (`panel.tsx:603-618`).
-                .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+                .on_press(move |app: &mut App, tx: &mut Tx| {
                     let Some(tab) = app.workspace_panes.browser.host.tab(tab_id).filter(|t| t.prompts.blocked_guard_armed()) else {
                         return;
                     };
@@ -648,7 +648,7 @@ fn modal_frame(
         .padding(16.0)
         .fill(p.scrim)
         // Swallow clicks on the dimmed page and keep keyboard focus inside the dialog (`prompts.tsx:174`).
-        .on_press_tx(move |_app: &mut App, tx: &mut Tx| {
+        .on_press(move |_app: &mut App, tx: &mut Tx| {
             if !super::is_modal_key(tx.focused()) {
                 tx.focus(refocus_key, false);
             }

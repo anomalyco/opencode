@@ -14,10 +14,10 @@ use crate::{App, Source};
 /// Per-`Tracked::id(&app.sessions)` accumulator of pure `SessionInfo.cost` writes from
 /// [`App::usage_updated`], so stamps that ignore `.cost` stay stable during streaming.
 #[derive(Default)]
-pub(crate) struct CostOnlyBumps(std::cell::RefCell<Vec<(u32, u64, u64)>>);
+pub(crate) struct CostOnlyBumps(std::cell::RefCell<Vec<(u64, u64, u64)>>);
 
 impl CostOnlyBumps {
-    pub(crate) fn record(&self, id: u32, before: u64, after: u64) {
+    pub(crate) fn record(&self, id: u64, before: u64, after: u64) {
         let delta = after.wrapping_sub(before);
         if delta == 0 {
             return;
@@ -39,7 +39,7 @@ impl CostOnlyBumps {
         }
     }
 
-    fn structural_version(&self, id: u32, ver: u64) -> (u32, u64) {
+    fn structural_version(&self, id: u64, ver: u64) -> (u64, u64) {
         let mut entries = self.0.borrow_mut();
         if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
             let (_, last_ver, bumps) = entries[pos];
@@ -59,7 +59,7 @@ pub(crate) static COST_BUMPS: opencode_kernel::Slot<CostOnlyBumps> = opencode_ke
 /// server checkout swap via `Tracked::id`), while staying constant across pure `.cost` updates in
 /// [`App::usage_updated`]. Consumers that read `SessionInfo.cost` must use raw `Tracked::version`.
 #[inline]
-pub(crate) fn sessions_structural_version(app: &App) -> (u32, u64) {
+pub(crate) fn sessions_structural_version(app: &App) -> (u64, u64) {
     let id = rune::Tracked::id(&app.sessions);
     let ver = rune::Tracked::version(&app.sessions);
     match app.kernel.slots.try_untracked(&COST_BUMPS) {

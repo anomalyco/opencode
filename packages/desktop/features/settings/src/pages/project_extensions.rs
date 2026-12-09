@@ -367,7 +367,7 @@ fn tabs<H: SettingsHost + 'static>(p: &Pal, on: Tab) -> El {
             .px(8.0)
             .center()
             .radius(6.0)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| select_tab(s, tab, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| select_tab(s, tab, tx))
             .child(text(label).font(TAB).color(if picked { p.text } else { p.muted }));
         list = list.child(if picked { pill.fill(p.layer3).box_shadow(Pal::ring_in(p.border_muted)) } else { pill.hover(p.hover) });
     }
@@ -421,7 +421,7 @@ fn section_with<H: SettingsHost + 'static>(
             .self_start()
             .focus_default(p)
             .hover(p.layer2)
-            .on_press_tx(|s: &mut H, tx: &mut Tx| toggle_shared(s, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| toggle_shared(s, tx))
             .child(
                 rune::el()
                     .size(20.0, 20.0)

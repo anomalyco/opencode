@@ -567,7 +567,7 @@ fn trigger_shell(host: &dyn NewWorktreeHost, p: &Pal, current: &str) -> El {
 /// branch-out glyph and before a small chevron, muted until the pointer is over it or its
 /// picker is open, its 4 pt corners lit with the hover overlay (the pressed one while open).
 pub fn trigger<H: NewWorktreeHost + 'static>(s: &H, p: &Pal, current: &str) -> El {
-    trigger_shell(s, p, current).on_press_tx(|s: &mut H, tx: &mut Tx| toggle_branch_picker(s, tx))
+    trigger_shell(s, p, current).on_press(|s: &mut H, tx: &mut Tx| toggle_branch_picker(s, tx))
 }
 
 fn picker_input_shell(edit: &TextEdit, p: &Pal) -> El {
@@ -621,7 +621,7 @@ pub fn picker<H: NewWorktreeHost + 'static>(s: &H, p: &Pal) -> Option<[El; 2]> {
                 .on_input_change(|s: &mut H, tx: &mut Tx| branch_search_changed(s, tx))
                 .on_input_key(|s: &mut H, ev, tx| branch_picker_key(s, ev, tx)),
         )
-        .children((!picker.search.text.is_empty()).then(|| picker_clear_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| clear_branch_search(s, tx))));
+        .children((!picker.search.text.is_empty()).then(|| picker_clear_shell(p).on_press(|s: &mut H, tx: &mut Tx| clear_branch_search(s, tx))));
     let mut list = col().key("branch-picker-rows").w_full().padding(4.0);
     let list_h = 8.0 + if rows.is_empty() { 36.0 } else { 28.0 * rows.len() as f32 };
     if rows.is_empty() {
@@ -633,7 +633,7 @@ pub fn picker<H: NewWorktreeHost + 'static>(s: &H, p: &Pal) -> Option<[El; 2]> {
         list = list.child(
             picker_row_shell(p, b, active.as_deref(), stale, selected.as_deref(), checkout_branch)
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| hover_branch(s, &hover, inside, tx))
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| choose_branch(s, pick.clone(), tx)),
+                .on_press(move |s: &mut H, tx: &mut Tx| choose_branch(s, pick.clone(), tx)),
         );
     }
     // `w-[243px] rounded-lg bg-layer-01`, `--v2-elevation-floating`, 4 pt under the trigger.

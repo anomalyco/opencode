@@ -38,7 +38,7 @@ fn group_button(p: &Pal, h: f32) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             let uids = sec::state(s).selection.uids().to_vec();
             sec::create(s, &uids, tx);
         })
@@ -60,7 +60,7 @@ fn clear_button(p: &Pal) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
             sec::clear_selection(s);
         })

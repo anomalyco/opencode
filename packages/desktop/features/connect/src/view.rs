@@ -262,7 +262,7 @@ fn build_focus_host(label: String, body: El) -> El {
 }
 
 fn close_button<H: ConnectHost + 'static>(p: &Pal) -> El {
-    close_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| { crate::close(s, tx); tx.animated(); })
+    close_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| { crate::close(s, tx); tx.animated(); })
 }
 
 fn close_button_shell(p: &Pal) -> El {
@@ -281,7 +281,7 @@ fn crumb<H: ConnectHost + 'static>(content: El, key: &'static str, name: String,
     let el = content.key(key);
     match target {
         None => el,
-        Some(target) => el.role("button").label(name).on_press_tx(move |s: &mut H, tx: &mut Tx| navigate(s, target, tx)),
+        Some(target) => el.role("button").label(name).on_press(move |s: &mut H, tx: &mut Tx| navigate(s, target, tx)),
     }
 }
 
@@ -434,7 +434,7 @@ fn provider_row<H: ConnectHost + 'static>(p: &Pal, r: &Row, active: bool) -> El 
     }
     let (id, hover_id) = (r.id.clone(), r.id.clone());
     base.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| set_active_on_hover(s, &hover_id, inside, tx))
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| pick(s, &id, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| pick(s, &id, tx))
 }
 
 fn build_provider_row_shell(p: &Pal, r: &Row, active: bool) -> El {

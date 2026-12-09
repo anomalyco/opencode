@@ -253,7 +253,7 @@ pub fn section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             .focus_default(p)
             .hover(p.layer2)
             .press(p.pressed)
-            .on_press_tx(|s: &mut H, tx: &mut Tx| {
+            .on_press(|s: &mut H, tx: &mut Tx| {
                 tx.instant();
                 select(s, String::new());
             })

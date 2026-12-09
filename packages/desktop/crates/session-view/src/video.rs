@@ -159,7 +159,7 @@ impl Clips {
             let label = opencode_i18n::t!("common.open");
             return el().key(format!("clip-{at}")).role("button").focusable(true)
                 .label(format!("{label}: {name}")).child(text(label).font(crate::style::UI).color(p.muted))
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     // Retain the failed player with the fallback so a redraw doesn't retry it.
                     if clip.face() == Face::Failed { s.open_link(&target, tx); }
                 });
@@ -221,7 +221,7 @@ impl Clips {
                     .min_w(0.0)
                     .truncate_fade(),
             )
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 if let Some(verified) = s.load_reply_video(&click_href, tx) {
                     s.media_store_mut().videos.activate(key.clone(), click_href.clone(), verified);
                     tx.instant();

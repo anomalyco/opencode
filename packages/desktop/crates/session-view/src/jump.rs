@@ -523,7 +523,7 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
     let mut button = face(p, s.knobs().get(&crate::knobs::CAPSULE_RADIUS))
         .live_opacity(look.fade.smooth_with(enter).rest_with(leave))
         .live_offset(look.rise_out.smooth_with(leave))
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             // Hidden, or fading out, it does nothing (`inert`, `virtualizer.tsx:1171`).
             if !s.ends().far(&session) {
                 return;

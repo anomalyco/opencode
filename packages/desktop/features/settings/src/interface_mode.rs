@@ -29,7 +29,7 @@ pub(crate) fn control<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
             TabLayout::Vertical => ("interface-mode-side", Sketch::Side),
             TabLayout::Inbox => ("interface-mode-inbox", Sketch::Inbox),
         };
-        r.child(card(p, key, layout.label(), sketch, layout == current).on_press_tx(move |s: &mut H, tx: &mut Tx| set_layout(s, layout, tx)))
+        r.child(card(p, key, layout.label(), sketch, layout == current).on_press(move |s: &mut H, tx: &mut Tx| set_layout(s, layout, tx)))
     })
 }
 

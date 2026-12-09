@@ -714,11 +714,11 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
             let now = *app.clock;
             moved(app, tx, &move |row: flyout::Row| FlyoutEvent::Moved { row, aiming, now });
         })
-        .on_press_tx(move |app: &mut App, tx: &mut Tx| press(app, tx, &FlyoutEvent::Activated)))
+        .on_press(move |app: &mut App, tx: &mut Tx| press(app, tx, &FlyoutEvent::Activated)))
 }
 
 fn dialog_header(a: &mut NodeArgs) -> Result<El, String> {
-    ui_nodes::dialog_header(a, |close| close.on_press_tx(|s: &mut App, tx: &mut Tx| requests::dismiss_dialog(s, tx)))
+    ui_nodes::dialog_header(a, |close| close.on_press(|s: &mut App, tx: &mut Tx| requests::dismiss_dialog(s, tx)))
 }
 
 fn markdown(a: &mut NodeArgs) -> Result<El, String> {

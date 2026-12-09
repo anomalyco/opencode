@@ -51,7 +51,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         .fill(p.scrim)
         .transition(Transition::none())
         .focusable(false)
-        .on_press_tx(|s: &mut S, tx: &mut Tx| {
+        .on_press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
             s.close_picker(true);
         })
@@ -205,7 +205,7 @@ fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, lit: bool, selected: bo
         .gap(LIST.gap)
         .center_y()
         .radius(LIST.row_radius)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
         .child(row().key("check").size(pop::SLOT, pop::SLOT).center().children(selected.then(|| icon(&ic::CHECK, pop::SLOT).color(p.icon))))
         .child(words)
         .children((!lit).then_some(budget.as_ref()).flatten().map(|(label, reached)|

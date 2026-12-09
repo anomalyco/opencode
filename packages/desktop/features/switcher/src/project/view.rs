@@ -51,7 +51,7 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
     // project's worktrees alone has no step to go back to (`step().history.length > 0`,
     // opencode#66096).
     let leading = if !matches!(open.mode, StepMode::Projects) && !open.history.is_empty() {
-        search_back_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| super::back(s, tx))
+        search_back_shell(p).on_press(|s: &mut H, tx: &mut Tx| super::back(s, tx))
     } else {
         icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted)
     };
@@ -226,7 +226,7 @@ fn draw_row<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, r: &SwitcherRow, a
         // Only a moving pointer takes the row (`dialog.tsx:395-399`), so rows the keys scroll
         // under a still one leave the highlight alone.
         .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| super::row_pointer_move(s, &hover, ev, tx))
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| super::choose(s, &key, tx));
+        .on_press(move |s: &mut H, tx: &mut Tx| super::choose(s, &key, tx));
     match &r.kind {
         RowKind::Add if multi => {
             let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
@@ -336,5 +336,5 @@ fn drill_shell(p: &Pal, key: &str, label: &str) -> El {
 
 /// `new-session-location-drill`: a 20 pt chevron, faint, that lights with its own hover.
 fn drill<H: ProjectSwitcherHost + 'static>(p: &Pal, key: &str, label: &str, on: impl Fn(&mut H, &mut Tx) + 'static) -> El {
-    drill_shell(p, key, label).on_press_tx(on)
+    drill_shell(p, key, label).on_press(on)
 }

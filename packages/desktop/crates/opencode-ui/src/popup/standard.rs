@@ -39,11 +39,11 @@ pub(super) fn root<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<
         match entry {
             Entry::Item(i) => item(p, &row_key(&i.id), &i.title, &i.keycaps, i.enabled, lit)
                 .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 0, n, inside, tx))
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| choose(s, n, tx)),
+                .on_press(move |s: &mut S, tx: &mut Tx| choose(s, n, tx)),
             Entry::Sub(sub) if sub.enabled => item(p, &row_key(&sub.id), &sub.title, &[], true, lit)
                 .child(icon(&CHEVRON, 16.0).key("chevron").color(p.standard.icon).mirror_in_rtl())
                 .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 0, n, inside, tx))
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| open_sub(s, n, false, tx)),
+                .on_press(move |s: &mut S, tx: &mut Tx| open_sub(s, n, false, tx)),
             Entry::Sub(sub) => item(p, &row_key(&sub.id), &sub.title, &[], false, false)
                 .child(icon(&CHEVRON, 16.0).key("chevron").color(p.standard.icon).mirror_in_rtl()),
             Entry::Separator => rule(p, n, hair),
@@ -66,7 +66,7 @@ pub(super) fn sub<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<u
     let rows = menu.entries.iter().enumerate().map(|(m, entry)| match entry {
         Entry::Item(i) => item(p, &row_key(&i.id), &i.title, &i.keycaps, i.enabled, active == Some(m))
             .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| hover_row(s, 1, m, inside, tx))
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| choose_sub(s, m, tx)),
+            .on_press(move |s: &mut S, tx: &mut Tx| choose_sub(s, m, tx)),
         Entry::Separator => rule(p, m, hair),
         Entry::Group(title) => heading(p, m, title),
         // One level deep, as Desktop's app menu is.

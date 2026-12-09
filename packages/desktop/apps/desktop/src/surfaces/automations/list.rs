@@ -93,7 +93,7 @@ fn done_toggle(p: &Pal, open: bool) -> El {
         .radius(6.0)
         .focus_inset(p)
         .hover_group()
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
             let st = s.kernel.slots.get_mut(&AUTOMATIONS);
             st.show_done = !st.show_done;
@@ -177,7 +177,7 @@ fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
         .hover_group()
         .fill(if selected { p.layer3 } else { Color::TRANSPARENT })
         .hover(if selected { Color::TRANSPARENT } else { p.layer1 })
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(key.clone());
         })

@@ -181,7 +181,7 @@ fn methods<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
             .hover(p.hover)
             .press(p.pressed)
             .focus_inset(p)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(at), tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(at), tx))
             .child(icon(glyph, 16.0).color(p.icon_muted))
             .child(text(title).font(BODY_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
             .child(icon(&ic::CHEVRON_RIGHT, 16.0).mirror_in_rtl().color(p.icon_muted).group_opacity(0.0, 1.0))
@@ -201,7 +201,7 @@ fn failed<H: ConnectHost + 'static>(s: &H, p: &Pal, console: bool) -> El {
         opencode_i18n::t!("common.retry")
     };
     let retry = ui::button(retry_label, ButtonVariant::Submit)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| input(s, Input::Retry, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::Retry, tx))
         .build(&kit(p))
         .key("connect-retry");
     build_failed_layout(p, console, error, retry)
@@ -228,13 +228,13 @@ fn build_failed_layout(p: &Pal, console: bool, error: String, retry: El) -> El {
 fn console_start<H: ConnectHost + 'static>(p: &Pal, sign_in: usize, api_key: Option<usize>) -> El {
     let sign_in_btn = ui::button(opencode_i18n::t!("provider.connect.console.start.signIn"), ButtonVariant::Contrast)
         .size(ButtonSize::Large)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(sign_in), tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(sign_in), tx))
         .build(&kit(p))
         .key("console-sign-in")
         .w_full();
     let api_key_btn = api_key.map(|idx| {
         ui::button(opencode_i18n::t!("provider.connect.console.start.apiKey"), ButtonVariant::GhostMuted)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(idx), tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(idx), tx))
             .build(&kit(p))
             .key("console-api-key")
     });
@@ -265,12 +265,12 @@ fn console_sign_in<H: ConnectHost + 'static>(s: &H, p: &Pal, copied: Option<bool
     };
     let copy_btn = ui::button(label, ButtonVariant::Ghost)
         .disabled(code.is_none())
-        .on_press_tx(|s: &mut H, tx: &mut Tx| copy_link(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| copy_link(s, tx))
         .build(&kit(p))
         .key("console-copy-link");
     let open_btn = ui::button(opencode_i18n::t!("provider.connect.console.openBrowserAgain"), ButtonVariant::Ghost)
         .disabled(code.is_none())
-        .on_press_tx(|s: &mut H, tx: &mut Tx| input(s, Input::BrowserOpen, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::BrowserOpen, tx))
         .build(&kit(p))
         .key("console-open-browser");
     build_console_sign_in_layout(p, failed, code, copied, copy_btn, open_btn)
@@ -338,12 +338,12 @@ fn copy_link(host: &mut dyn ConnectHost, tx: &mut Tx) {
 fn no_models<H: ConnectHost + 'static>(p: &Pal, pending: bool, refreshing: bool) -> El {
     let open_again = (!pending).then(|| {
         ui::button(opencode_i18n::t!("provider.connect.console.openAgain"), ButtonVariant::Ghost)
-            .on_press_tx(|s: &mut H, tx: &mut Tx| open_url(s, CONSOLE_URL, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| open_url(s, CONSOLE_URL, tx))
             .build(&kit(p))
     });
     let refresh = ui::button(opencode_i18n::t!("provider.connect.console.refresh"), ButtonVariant::Submit)
         .disabled(refreshing)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| input(s, Input::Refresh, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::Refresh, tx))
         .build(&kit(p))
         .busy(refreshing);
     build_no_models_layout(p, pending, open_again, refresh)
@@ -407,7 +407,7 @@ fn claude<H: ConnectHost + 'static>(s: &H, p: &Pal, checking: bool, can_check: b
     let again = crate::accounts_of(s, dialog::CLAUDE).count > 0;
     let url = problem.and_then(|st| st.url).unwrap_or_else(|| "https://code.claude.com/docs/en/setup".into());
     let install = ui::button(opencode_i18n::t!("provider.connect.claudeAgent.install"), ButtonVariant::Ghost)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| open_url(s, &url, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| open_url(s, &url, tx))
         .build(&kit(p));
     let primary = if checking {
         auth::wait_button(p, opencode_i18n::t!("provider.connect.claudeAgent.checking")).key("claude-checking")
@@ -419,7 +419,7 @@ fn claude<H: ConnectHost + 'static>(s: &H, p: &Pal, checking: bool, can_check: b
         };
         opencode_ui::widgets::not_allowed(ui::button(submit_label, ButtonVariant::Submit)
             .disabled(!can_check)
-            .on_press_tx(|s: &mut H, tx: &mut Tx| trigger_claude_check(s, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| trigger_claude_check(s, tx))
             .build(&kit(p))
             .key("connect-submit"), !can_check)
     };

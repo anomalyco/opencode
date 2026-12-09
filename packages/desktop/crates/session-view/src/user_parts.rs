@@ -374,7 +374,7 @@ pub fn quotes_on_message<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
                 .focus_inset(p)
                 .hover(p.hover)
                 .press(p.pressed)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
                     s.open_quote_more(id.clone());
                 })

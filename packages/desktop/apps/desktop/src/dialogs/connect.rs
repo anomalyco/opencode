@@ -299,7 +299,7 @@ impl App {
     }
 
     /// Cell identity and version of the provider/integration catalog slot (registers a tracked read).
-    pub(crate) fn catalogs_stamp(&self) -> (u32, u64) {
+    pub(crate) fn catalogs_stamp(&self) -> (u64, u64) {
         let _ = self.kernel.slots.get(&CATALOGS);
         (self.kernel.slots.cell_id(&CATALOGS), self.kernel.slots.version(&CATALOGS))
     }

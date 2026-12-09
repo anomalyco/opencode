@@ -98,7 +98,7 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
         .fill(if d.selected { p.pressed } else { Color::TRANSPARENT })
         .hover(if d.selected { p.pressed } else { p.hover })
         .focus_inset(p)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
         .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
         .child(
             text(title)
@@ -213,7 +213,7 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
                 .radius(6.0)
                 .hover(p.hover)
                 .focus_inset(p)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     use crate::session_menu::SessionMenuHost as _;
                     s.open_session(&srv, &id, tx);
                 })
@@ -613,7 +613,7 @@ fn render_session_row(
         .fill(if sr.selected || marked { p.pressed } else { Color::TRANSPARENT })
         .hover(if sr.selected { p.pressed } else { p.hover })
         .press(p.pressed)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             use crate::session_menu::SessionMenuHost as _;
             s.open_session(&srv_open, &id_open, tx);
         })

@@ -428,18 +428,18 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
     let open_browser_btn = form || matches!(failure, Some(Failure::Expired | Failure::Auth(_)));
     let locked = matches!(x.state, State::Submitting { .. } | State::Waiting { accepted: true, .. });
 
-    let close_btn = close_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| close(s, tx));
+    let close_btn = close_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| close(s, tx));
     let open_btn = open_browser_btn.then(|| {
         let url = x.url.clone();
         button(t!("provider.connect.oauth.openBrowser"), ButtonVariant::Neutral)
             .icon(&ic::ARROW_UP_RIGHT)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| open_browser(s, &url, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| open_browser(s, &url, tx))
             .build(&kit(p))
             .key("mcp-sign-in-open-browser")
     });
     let retry_btn = can_retry.then(|| {
         button(t!("common.retry"), ButtonVariant::Neutral)
-            .on_press_tx(|s: &mut H, tx: &mut Tx| retry(s, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| retry(s, tx))
             .build(&kit(p))
             .key("mcp-sign-in-retry")
     });
@@ -468,7 +468,7 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
         let field = field.build(&kit(p)).key("mcp-sign-in-field");
         let submit_btn = button(t!("common.continue"), ButtonVariant::Contrast)
             .disabled(locked)
-            .on_press_tx(|s: &mut H, tx: &mut Tx| submit(s, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| submit(s, tx))
             .build(&kit(p))
             .key("mcp-sign-in-continue");
         PasteControls { field, submit_btn, error }

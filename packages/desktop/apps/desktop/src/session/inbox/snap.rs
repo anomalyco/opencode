@@ -12,7 +12,7 @@ use super::model::{Row, is_worktree};
 use crate::App;
 use crate::layout_state::TabLayout;
 
-type CellVer = (u32, u64);
+type CellVer = (u64, u64);
 
 /// Exact version stamp of every input read by [`snap`] for one checked-out server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

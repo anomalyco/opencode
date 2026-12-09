@@ -71,7 +71,7 @@ pub(super) fn search_field<S: PopupHost + 'static>(s: &S, p: &Pal, placeholder: 
                 .center()
                 .focus_inset(p)
                 .hover_group()
-                .on_press_tx(|s: &mut S, tx: &mut Tx| {
+                .on_press(|s: &mut S, tx: &mut Tx| {
                     tx.instant();
                     let query = &mut s.popup_mut().query;
                     *query = TextEdit::new("");

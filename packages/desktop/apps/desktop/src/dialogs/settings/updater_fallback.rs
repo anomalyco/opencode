@@ -154,7 +154,7 @@ fn view(app: &App, p: &Pal) -> El {
     });
     let mut btn = opencode_ui::widgets::button(btn_label, rune_kit::ButtonVariant::Neutral).disabled(run.is_none());
     if let Some(action) = run {
-        btn = btn.on_press_tx(move |s: &mut App, tx: &mut Tx| run_action(s, tx, action));
+        btn = btn.on_press(move |s: &mut App, tx: &mut Tx| run_action(s, tx, action));
     }
     let check_control = btn.build(&opencode_ui::palette::kit(p)).key("check-updates-button");
 

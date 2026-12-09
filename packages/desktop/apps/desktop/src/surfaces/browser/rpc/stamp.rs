@@ -12,7 +12,7 @@ use super::reconcile::session_running_on;
 use super::session::{MAX_GLOBAL_IDLE_CAPTURE_BYTES, is_idle_evictable};
 
 #[inline]
-fn cell<T>(t: &Tracked<T>) -> (u32, u64) {
+fn cell<T>(t: &Tracked<T>) -> (u64, u64) {
     (Tracked::id(t), Tracked::version(t))
 }
 
@@ -22,17 +22,17 @@ fn cell<T>(t: &Tracked<T>) -> (u32, u64) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ReconcileStamp {
     pub(super) rpc_ver: u64,
-    source: (u32, u64),
-    checkout: (u32, u64),
-    starts: (u32, u64),
-    tabs: (u32, u64),
-    route: (u32, u64),
-    sessions: (u32, u64),
-    running: (u32, u64),
-    inboxes: (u32, u64),
-    pending: (u32, u64),
-    requests: (u32, u64),
-    launch: (u32, u64),
+    source: (u64, u64),
+    checkout: (u64, u64),
+    starts: (u64, u64),
+    tabs: (u64, u64),
+    route: (u64, u64),
+    sessions: (u64, u64),
+    running: (u64, u64),
+    inboxes: (u64, u64),
+    pending: (u64, u64),
+    requests: (u64, u64),
+    launch: (u64, u64),
     rune_mcp_ver: u64,
     default_dir_ver: u64,
     browser_remote_ver: u64,
@@ -49,13 +49,13 @@ pub(super) struct ReconcileStamp {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct TabsSyncStamp {
     rpc_ver: u64,
-    browser: (u32, u64),
+    browser: (u64, u64),
     side_ver: u64,
-    checkout: (u32, u64),
-    tabs: (u32, u64),
-    route: (u32, u64),
-    sessions: (u32, u64),
-    launch: (u32, u64),
+    checkout: (u64, u64),
+    tabs: (u64, u64),
+    route: (u64, u64),
+    sessions: (u64, u64),
+    launch: (u64, u64),
     agent_tools: bool,
 }
 

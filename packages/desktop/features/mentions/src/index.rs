@@ -22,9 +22,9 @@ use crate::{FILE_LIMIT, Item, Kind, MentionsHost, SESSIONS, shown_path, title_of
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionsStamp {
     /// Identity and version of the host's sessions collection (e.g. `(Tracked::id, Tracked::version)`).
-    pub sessions: (u32, u64),
+    pub sessions: (u64, u64),
     /// Identity and version of the host's projects collection.
-    pub projects: (u32, u64),
+    pub projects: (u64, u64),
     /// Version of the host's open tabs collection.
     pub tabs_version: u64,
     /// Number of open tabs.
@@ -45,7 +45,7 @@ struct SessionsKey {
     counts: (usize, usize, usize),
     /// Moves when a session is added, renamed or updated: the sessions' and projects' cells (a
     /// window holds another server's when it moves to it) and versions, and the tabs' version.
-    stamp: ((u32, u64), (u32, u64), u64),
+    stamp: ((u64, u64), (u64, u64), u64),
 }
 
 struct Session {

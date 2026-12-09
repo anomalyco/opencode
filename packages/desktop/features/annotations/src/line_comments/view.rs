@@ -256,7 +256,7 @@ fn mention_list<H: LineCommentsHost + 'static>(p: &Pal, spot: &Spot, draft: &Dra
 /// `button-v2` small: 24 tall, 9 in, 4 round.
 fn small_button<H: 'static>(p: &Pal, key: &str, label: &str, variant: Variant, live: bool, press: impl Fn(&mut H, &mut Tx) + 'static) -> El {
     let b = button(p, key, label, variant, None, live).h(24.0).px(9.0).radius(4.0);
-    if live { b.on_press_tx(press) } else { b }
+    if live { b.on_press(press) } else { b }
 }
 
 /// `LineCommentEditor`, default layout.
@@ -347,7 +347,7 @@ fn card_v2<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, c: &LineC
     let edit_click = Event::EditOpened { id: c.id.clone(), range, text: c.comment.clone() };
     card_v2_shell(s, p, spot, c)
         .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_card_hover(s, &hover, range, inside, tx))
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| on_card_press(s, &open, edit_click.clone(), tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| on_card_press(s, &open, edit_click.clone(), tx))
 }
 
 /// The card's `...`: Edit and Delete (`FileCommentMenu`, `ReviewCommentMenu`).
@@ -428,7 +428,7 @@ fn card_v1<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, c: &LineC
     let (id, range) = (c.id.clone(), c.selection);
     card_v1_shell(s, p, spot, c)
         .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_card_hover(s, &hover, range, inside, tx))
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| on_card_press(s, &toggle, Event::CommentToggled { id: id.clone(), range }, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| on_card_press(s, &toggle, Event::CommentToggled { id: id.clone(), range }, tx))
 }
 
 fn v1_action_shell(p: &Pal, border: Color, key: &str, label: &str, primary: bool, live: bool) -> El {
@@ -504,7 +504,7 @@ fn editor_v1<H: LineCommentsHost + 'static>(
     let submit_live = can && (!alt || can_send);
     let (cancel, send, hover) = (spot.clone(), spot.clone(), spot.clone());
     let cancel_btn = v1_action_shell(p, border, "line-comment-cancel", opencode_i18n::t!("ui.common.cancel"), false, true)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| on_cancel(s, &cancel, tx));
+        .on_press(move |s: &mut H, tx: &mut Tx| on_cancel(s, &cancel, tx));
     let submit_shell = v1_action_shell(p, border, "line-comment-submit", submit_label, true, submit_live)
         .help(submit)
         .help_keys(["⏎".to_owned()])
@@ -519,7 +519,7 @@ fn editor_v1<H: LineCommentsHost + 'static>(
             }
         });
     let submit_btn = if submit_live {
-        submit_shell.on_press_tx(move |s: &mut H, tx: &mut Tx| on_submit(s, &send, tx))
+        submit_shell.on_press(move |s: &mut H, tx: &mut Tx| on_submit(s, &send, tx))
     } else {
         submit_shell
     };

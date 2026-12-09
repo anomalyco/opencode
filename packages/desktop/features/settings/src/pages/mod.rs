@@ -539,7 +539,7 @@ pub fn filter_field<H: SettingsHost + 'static>(
             .hover(p.hover)
             .press(p.pressed)
             .focus_inset(p)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| clear_filter_field(s, field, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| clear_filter_field(s, field, tx))
             .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_muted))
     });
     let mut box_el = row()
@@ -614,7 +614,7 @@ pub fn ghost_button<H: SettingsHost + 'static>(
     if !enabled {
         return b;
     }
-    b.on_press_tx(move |s: &mut H, tx: &mut Tx| {
+    b.on_press(move |s: &mut H, tx: &mut Tx| {
         tx.instant();
         press(s, tx);
     })

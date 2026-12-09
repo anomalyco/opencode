@@ -99,7 +99,7 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         .radius(6.0)
         .focus_inset(p)
         .no_window_drag()
-        .on_press_tx(|s: &mut H, tx: &mut Tx| toggle_tabs_drawer(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| toggle_tabs_drawer(s, tx))
         .children(open.then(|| wash(p.hover, 6.0)))
         .child(row().key("avatar").size(16.0, 16.0).center().child(lead))
         .child(text(title).key("title").font(ROW).color(p.text).truncate().grow(1.0).shrink().min_w(0.0))
@@ -122,7 +122,7 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     let new = button("narrow-tabs-new", None, &ic::PLUS, 16.0, t!("command.session.new"), p.text, p.icon)
         .focus_inset(p)
         .hover(p.layer2)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| press_new_session(s, tx));
+        .on_press(|s: &mut H, tx: &mut Tx| press_new_session(s, tx));
     let mut home_row = button(
         "narrow-tabs-home",
         home.then_some(p.pressed),
@@ -134,7 +134,7 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     )
     .w_full()
     .focus_inset(p)
-    .on_press_tx(|s: &mut H, tx: &mut Tx| press_home(s, tx));
+    .on_press(|s: &mut H, tx: &mut Tx| press_home(s, tx));
     if home {
         home_row = home_row.fill(p.layer2);
     }
@@ -144,11 +144,11 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         .min_w(0.0)
         .focus_inset(p)
         .hover(p.layer2)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| press_settings(s, tx));
+        .on_press(|s: &mut H, tx: &mut Tx| press_settings(s, tx));
     let help = button("narrow-tabs-help", None, &ic::HELP, 14.0, t!("sidebar.help"), p.faint, p.icon_faint)
         .focus_inset(p)
         .hover(p.layer2)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| press_help(s, tx));
+        .on_press(|s: &mut H, tx: &mut Tx| press_help(s, tx));
     let hairline = s.chrome().hairline;
     col()
         .key("narrow-tabs-drawer")
@@ -213,7 +213,7 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
         .focus_inset(p)
         // A middle click closes it, as the titlebar's tabs do (`TabNavItem`'s `auxclick`).
         .closable_tab(move |s: &mut H, tx: &mut Tx| close_tab(s, &middle, tx))
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| pick_tab(s, &select, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| pick_tab(s, &select, tx))
         .children(active.then(|| wash(p.pressed, 6.0)))
         .child(row().size(16.0, 16.0).center().child(lead))
         .child(
@@ -238,7 +238,7 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
                 .focus_inset(p)
                 .center()
                 .pin(None, Some(0.0), Some(0.0), None)
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| close_tab(s, &close, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| close_tab(s, &close, tx))
                 .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_faint)),
         );
     if active {

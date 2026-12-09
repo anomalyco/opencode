@@ -416,7 +416,7 @@ pub fn trigger<H: SettingsHost + 'static>(s: &H, p: &Pal, committed_id: &str, co
         .fill(if open { p.hover } else { Color::TRANSPARENT })
         .hover(p.hover)
         .press(if open { p.hover } else { p.pressed })
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+        .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.instant();
             if s.settings_pages().theme_picker.is_open() {
                 dispatch(s, Event::Closed { restore_focus: false }, tx);
@@ -475,7 +475,7 @@ fn popover_portals<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<(El, El)
             .cursor(Cursor::Pointer)
             .focus_default(p)
             .hover_group_focus()
-            .on_press_tx(|s: &mut H, tx: &mut Tx| {
+            .on_press(|s: &mut H, tx: &mut Tx| {
                 tx.instant();
                 if let State::Open { query, .. } = &mut s.settings_pages_mut().theme_picker {
                     *query = TextEdit::new("");
@@ -540,7 +540,7 @@ fn popover_portals<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<(El, El)
                         tx.live_only();
                     }
                 })
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+                .on_press(move |s: &mut H, tx: &mut Tx| {
                     tx.instant();
                     dispatch(s, Event::Committed { id: commit_id.clone() }, tx);
                 })
@@ -606,7 +606,7 @@ fn popover_portals<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<(El, El)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .focusable(false)
         .a11y_hidden()
-        .on_press_tx(|s: &mut H, tx: &mut Tx| {
+        .on_press(|s: &mut H, tx: &mut Tx| {
             tx.instant();
             dispatch(s, Event::Closed { restore_focus: false }, tx);
         });

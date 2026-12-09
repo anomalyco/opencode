@@ -144,21 +144,21 @@ fn buttons(s: &App, p: &Pal, subject: &Subject, card: &Card) -> El {
             Some(Source::Worktree) => (WORKTREE, t!("session.location.worktree").to_owned(), if root.is_some() { Look::Quiet } else { Look::Raised }),
             _ => (CHOOSE, t!("session.location.choose").to_owned(), if git { Look::Quiet } else { Look::Raised }),
         };
-        let cancel = compact::button(p, CANCEL, t!("common.cancel"), Look::Quiet, Press::Live).on_press_tx(super::cancel);
+        let cancel = compact::button(p, CANCEL, t!("common.cancel"), Look::Quiet, Press::Live).on_press(super::cancel);
         return row_el.child(cancel).child(compact::button(p, key, &label, look, Press::Busy));
     }
     let press = if card.disabled() { Press::Off } else { Press::Live };
     let live = press == Press::Live;
     let choose_look = if git { Look::Quiet } else { Look::Raised };
     let choose = compact::button(p, CHOOSE, t!("session.location.choose"), choose_look, press);
-    let choose = if live { choose.on_press_tx(super::choose_directory) } else { choose };
+    let choose = if live { choose.on_press(super::choose_directory) } else { choose };
     let worktree = git.then(|| {
         let b = compact::button(p, WORKTREE, t!("session.location.worktree"), if root.is_some() { Look::Quiet } else { Look::Raised }, press);
-        if live { b.on_press_tx(super::choose_worktree) } else { b }
+        if live { b.on_press(super::choose_worktree) } else { b }
     });
     let back = root.map(|(dir, name)| {
         let b = compact::button(p, ROOT, &t!("rune.location.moveTo", name = name), Look::Raised, press).help(dir.clone());
-        if live { b.on_press_tx(move |s: &mut App, tx: &mut rune::Tx| super::move_to(s, dir.clone(), tx)) } else { b }
+        if live { b.on_press(move |s: &mut App, tx: &mut rune::Tx| super::move_to(s, dir.clone(), tx)) } else { b }
     });
     row_el.child(choose).children(worktree).children(back)
 }

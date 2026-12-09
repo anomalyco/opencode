@@ -93,7 +93,7 @@ pub fn new_tab_view<H: PanelsHost + 'static>(host: &H, p: &Pal, reg: &ResolvedRe
         }
         let id = desc.id;
         let card = launcher_card_shell(host, p, plugin, desc)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| on_launch_card_press(s, launch, id, pane, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| on_launch_card_press(s, launch, id, pane, tx))
             .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_launch_hover(s, launch, id, inside, tx));
         list = list.child(card);
     }
@@ -343,7 +343,7 @@ fn menu_scrim<H: PanelsHost + 'static>(close: fn(&mut dyn PanelsHost)) -> El {
         .h_full()
         .focusable(false)
         .press_focuses_below()
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| close_menu_layer(s, close, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| close_menu_layer(s, close, tx))
         .on_secondary_press(move |s: &mut H, _: PointerPress, tx: &mut Tx| close_menu_layer(s, close, tx));
     if opencode_ui::popup::PRESS_ON_DOWN {
         scrim.press_on_down()

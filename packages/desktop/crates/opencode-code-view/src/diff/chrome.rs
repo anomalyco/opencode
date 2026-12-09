@@ -459,13 +459,13 @@ impl<S: 'static> Inner<S> {
             .into_iter()
             .map(|(how, glyph, label)| {
                 let open = open.clone();
-                gap_step_button_base(p, &self.look, how, glyph, label, w, h, fill).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                gap_step_button_base(p, &self.look, how, glyph, label, w, h, fill).on_press(move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
                     open(s, Reveal::Step(if tx.mods().shift { Expand::All } else { how }));
                 })
             })
             .collect();
-        let words = gap_words_base(p, &count).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        let words = gap_words_base(p, &count).on_press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
             open(s, Reveal::Around);
         });
@@ -489,7 +489,7 @@ impl<S: 'static> Inner<S> {
             .role("button")
             .label(if collapsed { opencode_i18n::t!("rune.diff.expandFile") } else { opencode_i18n::t!("rune.diff.collapseFile") })
             .expanded(!collapsed)
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();
                 let st = get_mut(s);
                 let next = !st.collapsed(f);

@@ -181,7 +181,7 @@ pub fn attach_button<S: ComposerHost>(p: &Pal) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .focus_inset(p)
-        .on_press_tx(S::composer_pick_attachment)
+        .on_press(S::composer_pick_attachment)
         .child(icon(&ic::PLUS, 16.0).color(p.icon_muted))
 }
 
@@ -578,7 +578,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         // `tabIndex={mode === "normal" ? undefined : -1}` (`editor.tsx:1546-1569`).
         if live {
             let b = if s.composer_shell_mode() { b.tab_index(-1) } else { b };
-            b.help(label).help_above().on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            b.help(label).help_above().on_press(move |s: &mut S, tx: &mut Tx| {
                 if stop {
                     stop_from_click(s, tx);
                 } else {
@@ -641,7 +641,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             // instead of blurring it so typing enters via `type_to_compose` as a stray keyboard focus.
             .preserve_focus_on_press(true)
             .press_on_down()
-            .on_press_tx(|s: &mut S, tx: &mut Tx| {
+            .on_press(|s: &mut S, tx: &mut Tx| {
                 if !s.composer_edit().focused {
                     let end = s.composer_edit().text.len();
                     let e = s.composer_edit_mut();

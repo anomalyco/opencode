@@ -99,7 +99,7 @@ fn dismiss_button<S: DockHost>(p: &Pal, live: bool, track_action_hover: bool) ->
         .help_above()
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(|s: &mut S, tx: &mut Tx| {
+        .on_press(|s: &mut S, tx: &mut Tx| {
             if let Some(f) = asking(s) {
                 dismiss(s, &f, tx);
             }
@@ -141,7 +141,7 @@ fn open_fold_button<S: DockHost>(p: &Pal, live: bool, shown: bool) -> El {
                 dock(s, &f).fold_focused = focused && tx.focus_visible();
             }
         })
-        .on_press_tx(|s: &mut S, tx: &mut Tx| {
+        .on_press(|s: &mut S, tx: &mut Tx| {
             let Some(f) = asking(s) else { return };
             dock(s, &f).keyboard = tx.focus_visible();
             minimize(s, &f, tx);
@@ -169,7 +169,7 @@ fn restore_button<S: DockHost>(p: &Pal, live: bool) -> El {
         .help_above()
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(|s: &mut S, tx: &mut Tx| {
+        .on_press(|s: &mut S, tx: &mut Tx| {
             let Some(f) = asking(s) else { return };
             dock(s, &f).keyboard = tx.focus_visible();
             restore(s, &f, tx);
@@ -260,7 +260,7 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, details:
                     }
                 }
             })
-            .on_press_tx(fold_from_header::<S>)
+            .on_press(fold_from_header::<S>)
             .focusable(false)
             .no_focus_ring()
     } else {

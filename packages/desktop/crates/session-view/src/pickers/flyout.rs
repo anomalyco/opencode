@@ -156,7 +156,7 @@ fn item<S: PickerHost>(
             tx.instant();
             super::hover::option_hovered(s, &option, inside);
         })
-        .on_press_tx(press)
+        .on_press(press)
         .child(text(label.to_owned()).key("label").font(UI).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
         .child(end);
     if let Some(c) = checked {

@@ -659,15 +659,15 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WorkingLivenessStamp {
-    running: (u32, u64),
-    inboxes: (u32, u64),
-    pending: (u32, u64),
-    sessions: (u32, u64),
-    stops: (u32, u64),
-    starts: (u32, u64),
-    unsent: (u32, u64),
-    source: (u32, u64),
-    transcripts_cell: u32,
+    running: (u64, u64),
+    inboxes: (u64, u64),
+    pending: (u64, u64),
+    sessions: (u64, u64),
+    stops: (u64, u64),
+    starts: (u64, u64),
+    unsent: (u64, u64),
+    source: (u64, u64),
+    transcripts_cell: u64,
     checkout: u64,
 }
 

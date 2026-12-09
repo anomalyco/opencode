@@ -18,8 +18,8 @@ pub struct Catalog(RefCell<Vec<Snapshot>>);
 
 #[derive(Default)]
 struct Snapshot {
-    key: (u32, u64),
-    costs_key: Option<(u32, u64)>,
+    key: (u64, u64),
+    costs_key: Option<(u64, u64)>,
     row: HashMap<String, usize>,
     levels: HashMap<usize, Vec<f64>>,
     /// Only families with children need a sum, kept in the scalar path's depth/row order.
@@ -27,7 +27,7 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn sync_rows(&mut self, sessions: &[SessionInfo], key: (u32, u64), is_new: bool) {
+    fn sync_rows(&mut self, sessions: &[SessionInfo], key: (u64, u64), is_new: bool) {
         if !is_new && self.key == key {
             return;
         }
@@ -47,7 +47,7 @@ impl Snapshot {
         self.costs_key = None;
     }
 
-    fn sync_costs(&mut self, sessions: &[SessionInfo], key: (u32, u64)) {
+    fn sync_costs(&mut self, sessions: &[SessionInfo], key: (u64, u64)) {
         if self.costs_key == Some(key) {
             return;
         }

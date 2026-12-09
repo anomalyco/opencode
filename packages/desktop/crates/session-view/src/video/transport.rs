@@ -41,7 +41,7 @@ fn button<S: TimelineHost>(key: &'static str, label: String, content: El, width:
         .hover(Color::WHITE.alpha(0.10)).press(Color::WHITE.alpha(0.16)).press_scale(0.96)
         .child(content);
     if delta.is_some() && c.player.duration().is_none() { return b.disabled(true).opacity(0.35); }
-    b.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+    b.on_press(move |s: &mut S, tx: &mut Tx| {
         if let Some(by) = delta {
             clip.player.seek(clip.player.time() + by);
             clip.track.sync(&clip.player);

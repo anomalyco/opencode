@@ -120,7 +120,7 @@ pub fn scrim<S: 'static>(k: &Knobs, key: impl Into<String>, close: impl Fn(&mut 
         .w_full()
         .h_full()
         .focusable(false)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             if closes {
                 tx.color_motion(rune::Spring::NONE);
             } else {
@@ -141,7 +141,7 @@ pub fn scrim_with<S: 'static>(
         .w_full()
         .h_full()
         .focusable(false)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             motion::closing(knobs(s), tx);
             close(s, tx);
         })
@@ -187,7 +187,7 @@ pub fn search_row(p: &Pal, key: &str, field: El, trailing: Vec<El>) -> El {
 pub fn search_button<S: 'static>(p: &Pal, key: &str, glyph: &'static rune::Icon, label: &str, press: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     row().key(key.to_owned()).role("button").label(label.to_owned()).help(label.to_owned())
         .size(24.0, 24.0).center().radius(6.0).hover(p.hover).press(p.pressed)
-        .on_press_tx(press)
+        .on_press(press)
         .child(icon(glyph, SLOT).color(p.icon_muted))
 }
 
@@ -303,7 +303,7 @@ pub(crate) fn option_hover_tx<S: 'static>(p: &Pal, look: Look, o: Opt, hover: im
                 }
                 hover(s, inside, tx);
             })
-            .on_press_tx(pick)
+            .on_press(pick)
     };
     let ink = if o.danger { p.danger } else { p.text };
     let font = if o.medium { UI_MED } else { UI };

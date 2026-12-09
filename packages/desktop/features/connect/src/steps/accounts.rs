@@ -254,10 +254,10 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                     .center_y()
                     .radius(6.0)
                     .child(text(opencode_i18n::t!("dialog.provider.accounts.removeConfirm", account = a.label)).role("alert").font(BODY).color(p.text).grow(1.0).shrink().truncate())
-                    .child(ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::GhostMuted).on_press_tx(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx)).build(&kit(p)))
+                    .child(ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::GhostMuted).on_press(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx)).build(&kit(p)))
                     .child(
                         ui::button(opencode_i18n::t!("dialog.provider.accounts.remove"), ButtonVariant::Neutral)
-                            .on_press_tx(move |s: &mut H, tx: &mut Tx| confirm_remove(s, &confirm, tx))
+                            .on_press(move |s: &mut H, tx: &mut Tx| confirm_remove(s, &confirm, tx))
                             .build(&kit(p)),
                     ),
             );
@@ -310,7 +310,7 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
             line = line.child(spacer()).child(text(opencode_i18n::t!("dialog.provider.needsSignIn")).font(BODY).color(p.warning));
         }
         if !busy {
-            line = line.on_press_tx(move |s: &mut H, tx: &mut Tx| choose_account(s, &pick, tx));
+            line = line.on_press(move |s: &mut H, tx: &mut Tx| choose_account(s, &pick, tx));
         }
         let menu_here = o.menu.as_ref().filter(|m| m.id == a.id);
         let trigger_key = options_key(&a.id);
@@ -328,7 +328,7 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
             .hover(p.hover)
             .press(p.pressed)
             .on_key(move |s: &mut H, ev, tx| trigger_menu_key(s, &key_id, ev, tx))
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_menu(s, &menu_id, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| toggle_menu(s, &menu_id, tx))
             .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted));
         if let Some(menu) = menu_here {
             let scrim = el()
@@ -337,7 +337,7 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                 .focusable(false)
                 .a11y_hidden()
                 .press_on_down()
-                .on_press_tx(|s: &mut H, tx: &mut Tx| {
+                .on_press(|s: &mut H, tx: &mut Tx| {
                     close_menu(s, false, tx);
                 })
                 .on_secondary_press(|s: &mut H, _: rune::PointerPress, tx: &mut Tx| {
@@ -368,7 +368,7 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .press(p.pressed)
         .child(el().size(16.0, 16.0).center().child(icon(&ic::PLUS, 16.0).color(p.icon_muted)))
         .child(text(opencode_i18n::t!("dialog.provider.accounts.add")).font(BODY).color(p.muted));
-    add = if can_add { add.on_press_tx(|s: &mut H, tx: &mut Tx| add_account(s, tx)) } else { add.opacity(0.5) };
+    add = if can_add { add.on_press(|s: &mut H, tx: &mut Tx| add_account(s, tx)) } else { add.opacity(0.5) };
     col()
         .key("connect-accounts")
         .w_full()
@@ -437,9 +437,9 @@ fn account_menu<H: ConnectHost + 'static>(
         .on_escape(|s: &mut H, tx: &mut Tx| {
             close_menu(s, true, tx);
         })
-        .child(item(0, MENU_KEYS[0], opencode_i18n::t!("common.rename")).on_press_tx(move |s: &mut H, tx: &mut Tx| start_rename(s, &rename, tx)))
+        .child(item(0, MENU_KEYS[0], opencode_i18n::t!("common.rename")).on_press(move |s: &mut H, tx: &mut Tx| start_rename(s, &rename, tx)))
         .child(
             item(1, MENU_KEYS[1], opencode_i18n::t!("dialog.provider.accounts.remove"))
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| prompt_remove(s, &remove, tx)),
+                .on_press(move |s: &mut H, tx: &mut Tx| prompt_remove(s, &remove, tx)),
         )
 }

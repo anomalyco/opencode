@@ -373,7 +373,7 @@ pub fn toggle_pill(host: &mut dyn TodosHost, id: &str, tx: &mut Tx) {
 pub fn pill<H: TodosHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> {
     let chip = pill_shell(host, p, id)?;
     let sid = id.to_owned();
-    Some(chip.on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_pill(s, &sid, tx)))
+    Some(chip.on_press(move |s: &mut H, tx: &mut Tx| toggle_pill(s, &sid, tx)))
 }
 
 fn pill_shell(host: &dyn TodosHost, p: &Pal, id: &str) -> Option<El> {

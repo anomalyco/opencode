@@ -113,14 +113,14 @@ struct MapEditSpan {
     session: String,
 }
 
-type CellStamp = (u32, u64);
+type CellStamp = (u64, u64);
 
 struct LastStampMemo {
     shown: String,
     transcripts: CellStamp,
     sessions: CellStamp,
     running: CellStamp,
-    out: (u32, u64, u64),
+    out: (u64, u64, u64),
     last_used: u64,
 }
 
@@ -157,7 +157,7 @@ impl ChildStampCache {
 /// rolling into a fresh globally unique epoch without manual bookkeeping at cold call sites.
 #[derive(Default)]
 pub(crate) struct TranscriptEdits {
-    cell: u32,
+    cell: u64,
     accounted_to: u64,
     /// Stable epoch for loaded sessions untouched since the last unaccounted map reset (never
     /// rotated on single-tab removal so sibling tabs keep 100% warm caches).
@@ -167,7 +167,7 @@ pub(crate) struct TranscriptEdits {
     /// Monotonic epoch rotated whenever keys are inserted into, removed from, or reset in `transcripts`.
     keys_epoch: u64,
     /// Memoizes `(cell, map_ver, base_ep, absent_ep)` across read-only calls after an unaccounted write.
-    unaccounted: Cell<(u32, u64, u64, u64)>,
+    unaccounted: Cell<(u64, u64, u64, u64)>,
     map_covered_from: u64,
     last_write_ver: u64,
     sessions: HashMap<String, SessionEditLog>,
@@ -176,7 +176,7 @@ pub(crate) struct TranscriptEdits {
 }
 
 impl TranscriptEdits {
-    fn sync_before_write(&mut self, cell: u32, before: u64) {
+    fn sync_before_write(&mut self, cell: u64, before: u64) {
         if self.base_epoch == 0 || self.cell != cell || self.accounted_to != before {
             let (uc, uv, ubase, uabs) = self.unaccounted.get();
             if uc == cell && uv == before && ubase != 0 && uabs != 0 {
@@ -310,7 +310,7 @@ impl TranscriptEdits {
         self.record_map_edit(id);
     }
 
-    fn unaccounted_version(&self, cell: u32, now: u64, present: bool) -> u64 {
+    fn unaccounted_version(&self, cell: u64, now: u64, present: bool) -> u64 {
         let (uc, uv, ubase, uabs) = self.unaccounted.get();
         let (base_ep, abs_ep) = if uc == cell && uv == now && ubase != 0 && uabs != 0 {
             (ubase, uabs)
@@ -327,7 +327,7 @@ impl TranscriptEdits {
     /// epoch. Only advances when `before` matches the last accounted version (or already-observed
     /// `unaccounted` snapshot), so any prior unaccounted write stays mismatched and forces fresh
     /// epochs on the next read or write.
-    pub(crate) fn note_reactive_touch(&mut self, cell: u32, before: u64, after: u64) {
+    pub(crate) fn note_reactive_touch(&mut self, cell: u64, before: u64, after: u64) {
         if after <= before {
             return;
         }
@@ -341,7 +341,7 @@ impl TranscriptEdits {
         }
     }
 
-    pub(crate) fn own_version(&self, cell: u32, now: u64, session: &str, present: bool) -> u64 {
+    pub(crate) fn own_version(&self, cell: u64, now: u64, session: &str, present: bool) -> u64 {
         if self.base_epoch != 0 && cell == self.cell && now == self.accounted_to {
             if !present {
                 return pack_version(self.absent_epoch, 0);
@@ -357,7 +357,7 @@ impl TranscriptEdits {
 
     pub(crate) fn changed_from(
         &self,
-        cell: u32,
+        cell: u64,
         now: u64,
         session: &str,
         present: bool,
@@ -384,7 +384,7 @@ impl TranscriptEdits {
 
     /// Unique session IDs whose transcripts mutated (or were removed) between map versions `from`
     /// and `to`, when every write in `(from, to]` was accounted and still fits in `map_ring`.
-    pub(crate) fn edited_sessions(&self, cell: u32, from: u64, to: u64) -> Option<Vec<&str>> {
+    pub(crate) fn edited_sessions(&self, cell: u64, from: u64, to: u64) -> Option<Vec<&str>> {
         if self.base_epoch == 0 || cell != self.cell || to != self.accounted_to || from > to || from < self.map_covered_from {
             return None;
         }
@@ -399,7 +399,7 @@ impl TranscriptEdits {
 }
 
 impl TranscriptEdits {
-    fn keys_epoch(&self, cell: u32, now: u64) -> u64 {
+    fn keys_epoch(&self, cell: u64, now: u64) -> u64 {
         if self.base_epoch != 0 && cell == self.cell && now == self.accounted_to {
             self.keys_epoch
         } else {
@@ -466,7 +466,7 @@ impl App {
     /// mounted `a-*` subagent cards can read from loaded child transcripts via `agent_run`
     /// (last tool step and, once idle, first line of the child's final answer — never child
     /// text/reasoning token deltas while running).
-    pub(crate) fn shown_transcript_stamp(&self, shown: &str) -> (u32, u64, u64) {
+    pub(crate) fn shown_transcript_stamp(&self, shown: &str) -> (u64, u64, u64) {
         let t_stamp = (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts));
         let s_stamp = (rune::Tracked::id(&self.sessions), rune::Tracked::version(&self.sessions));
         let r_stamp = (rune::Tracked::id(&self.running), rune::Tracked::version(&self.running));

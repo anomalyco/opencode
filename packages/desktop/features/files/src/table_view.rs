@@ -72,7 +72,7 @@ pub(crate) fn view<H: 'static>(
                             .center()
                             .hover(pal.hover)
                             .group_opacity(0.0, 1.0)
-                            .on_press_tx(move |_: &mut H, tx: &mut Tx| {
+                            .on_press(move |_: &mut H, tx: &mut Tx| {
                                 tx.copy(src.cell(n, i).unwrap_or("").to_owned())
                             })
                             .child(icon(&ic::OUTLINE_COPY, 14.0).color(pal.icon_muted));

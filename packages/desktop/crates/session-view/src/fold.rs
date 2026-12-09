@@ -371,7 +371,7 @@ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         // The label and the chevron flip in the press's frame.
         .instant_changes()
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| flip(s, &id, past, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| flip(s, &id, past, tx))
         .child(text(label).font(UI_MED).color(p.muted).group_color(p.text))
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
 }

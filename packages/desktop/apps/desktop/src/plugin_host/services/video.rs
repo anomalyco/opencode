@@ -501,7 +501,7 @@ fn controls_bar(plugin: &Rc<str>, id: u32, info: &opencode_plugin_runtime::video
         .hover(Color::WHITE.alpha(0.16))
         .center()
         .child(icon(if playing { &PAUSE_ICON } else { &PLAY_ICON }, 16.0).color(Color::WHITE))
-        .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+        .on_press(move |app: &mut App, tx: &mut Tx| {
             tx.instant();
             app.plugins.shared.videos.borrow_mut().toggle_play(&play_plugin, id);
         });
@@ -516,7 +516,7 @@ fn controls_bar(plugin: &Rc<str>, id: u32, info: &opencode_plugin_runtime::video
         .hover(Color::WHITE.alpha(0.16))
         .center()
         .child(icon(if muted { &MUTED_ICON } else { &SOUND_ICON }, 16.0).color(Color::WHITE))
-        .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+        .on_press(move |app: &mut App, tx: &mut Tx| {
             tx.instant();
             app.plugins.shared.videos.borrow_mut().toggle_muted(&mute_plugin, id);
         });

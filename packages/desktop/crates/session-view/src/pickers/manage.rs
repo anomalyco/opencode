@@ -394,7 +394,7 @@ fn header<S: PickerHost>(s: &S, p: &Pal, sec: &ManageSection<'_>, open: bool, se
             .child(icon(&ic::CHEVRON_DOWN, 14.0).key("chevron").color(p.icon_muted).ml(-2.0)
                 .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).mirror_in_rtl()));
     if !searching {
-        trigger = trigger.hover(p.hover).press(p.pressed).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        trigger = trigger.hover(p.hover).press(p.pressed).on_press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
             let Some(m) = s.pickers_mut().manage.as_mut() else { return };
             if !m.collapsed.remove(&fold) {
@@ -419,7 +419,7 @@ fn header<S: PickerHost>(s: &S, p: &Pal, sec: &ManageSection<'_>, open: bool, se
         .pin(None, Some(12.0), Some(16.0), None)
         .press_on_down()
         .on_key(move |s: &mut S, ev, tx| trigger_menu_key(s, &key_id, ev, tx))
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| toggle_menu(s, &menu_id, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| toggle_menu(s, &menu_id, tx))
         .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted));
     if let Some((active, keys)) = menu {
         let dismiss_outside = |s: &mut S, tx: &mut Tx| {
@@ -512,7 +512,7 @@ fn rows<S: PickerHost>(s: &S, p: &Pal, models: &[&Model]) -> El {
             .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
                 manage_paint_drag(s, &drag_key, shown, d, tx);
             })
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();
                 if consume_manage_paint_click(s) {
                     return;
@@ -607,7 +607,7 @@ fn connect<S: PickerHost>(p: &Pal) -> El {
     rune_kit::Button::new(ModelAction::Connect.label())
         .size(rune_kit::ButtonSize::Small)
         .icon(&ic::PLUS)
-        .on_press_tx(|s: &mut S, tx: &mut Tx| {
+        .on_press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
             s.pickers_mut().close_manage();
             s.picker_model_action(ModelAction::Connect, tx);

@@ -273,7 +273,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .center()
         .hover(if is_default { Color::TRANSPARENT } else { p.hover })
         .focus_inset(p)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             if !is_default {
                 tx.instant();
                 super::state_mut(s).layout_editor = Some(RowLayout::default_custom());
@@ -282,8 +282,8 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .child(text(t!("navigation.layout.reset")).font(UI).color(if is_default { p.faint } else { p.muted }));
 
     let k = &kit(p);
-    let cancel_btn = button(t!("common.cancel"), ButtonVariant::Ghost).on_press_tx(close).build(k).key("nle-cancel");
-    let done_btn = button(t!("navigation.layout.done"), ButtonVariant::Submit).on_press_tx(save).build(k).key("nle-done");
+    let cancel_btn = button(t!("common.cancel"), ButtonVariant::Ghost).on_press(close).build(k).key("nle-cancel");
+    let done_btn = button(t!("navigation.layout.done"), ButtonVariant::Submit).on_press(save).build(k).key("nle-done");
     let footer = row()
         .w_full()
         .px(20.0)

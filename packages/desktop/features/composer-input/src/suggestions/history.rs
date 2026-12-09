@@ -126,7 +126,7 @@ pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<
             let is_active = prepared.active.as_deref() == Some(id.as_str());
             row_shell(p, id, title, prepared.font, is_active, prepared.lit)
                 .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| on_pointed(s, &point, tx))
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| on_pick(s, &pick, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| on_pick(s, &pick, tx))
         })
         .collect();
     let active_key = prepared.active.as_deref().map(|id| format!("history-row-{id}"));

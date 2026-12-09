@@ -650,7 +650,7 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
                     .focusable(true)
                     .focus_default(&pal)
                     .cursor(rune::Cursor::ZoomIn)
-                    .on_press_tx(move |s: &mut S, tx: &mut rune::Tx| {
+                    .on_press(move |s: &mut S, tx: &mut rune::Tx| {
                         let _ = &retain;
                         let strip = viewer::reply_strip(s, &id);
                         let md = &s.media_store().markdown;
@@ -760,7 +760,7 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
                         .role("button")
                         .label(err_label)
                         .cursor(rune::Cursor::Pointer)
-                        .on_press_tx(move |s: &mut S, tx: &mut rune::Tx| {
+                        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
                             tx.instant();
                             s.media_store().retry(&retry);
                         })

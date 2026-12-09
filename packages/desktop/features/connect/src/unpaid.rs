@@ -187,7 +187,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
         .center()
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| close(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| close(s, tx))
         .child(icon(&DIALOG_CLOSE, 16.0).color(p.icon_muted));
 
     // `unpaid.tsx:87` (`#64927`): `px-5 pb-1` header with 15px 530 title.
@@ -234,7 +234,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
             .hover(p.hover)
             .press(p.pressed)
             .focus_inset(p)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+            .on_press(move |s: &mut H, tx: &mut Tx| {
                 s.select_free_model(&provider, &id, tx);
                 close(s, tx);
             })
@@ -278,7 +278,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
             .hover(p.layer1)
             .press(p.pressed)
             .focus_inset(p)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::open(s, Some(&pick_id), false, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| crate::open(s, Some(&pick_id), false, tx))
             .child(el().mt(2.0).child(ui::provider_mark(&id, p.icon)))
             .child(label_col);
         if p.dark {
@@ -327,7 +327,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
         .hover(p.hover)
         .press(p.pressed)
         .focus_inset(p)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| crate::open(s, None, false, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| crate::open(s, None, false, tx))
         .child(text(t!("dialog.model.unpaid.viewMoreProviders")).font(BODY).color(p.muted));
 
     let add_more = col()

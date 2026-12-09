@@ -90,7 +90,7 @@ pub fn menu_button<S: PopupHost + 'static>(el: El, anchor: impl Into<String>, op
             Effect::Nothing => tx.live_only(),
         }
     })
-    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+    .on_press(move |s: &mut S, tx: &mut Tx| {
         if !tx.by_keys() && s.popup().open_at(&clicked) {
             super::dismiss(s, tx);
         } else {
@@ -99,7 +99,7 @@ pub fn menu_button<S: PopupHost + 'static>(el: El, anchor: impl Into<String>, op
     })
 }
 
-/// [`menu_button`] as a builder step: `.menu_button(key, open)` where a trigger had `.on_press_tx(open)`.
+/// [`menu_button`] as a builder step: `.menu_button(key, open)` where a trigger had `.on_press(open)`.
 pub trait MenuButton {
     fn menu_button<S: PopupHost + 'static>(self, anchor: impl Into<String>, open: impl Fn(&mut S, &mut Tx) + 'static) -> El;
 }

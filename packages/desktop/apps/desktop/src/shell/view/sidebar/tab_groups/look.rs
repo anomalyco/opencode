@@ -122,7 +122,7 @@ fn collapsed(p: &Pal) -> El {
         .radius(4.0)
         .focus_inset(p)
         .hover(p.hover)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
             open_filter(s, None);
         })

@@ -2,7 +2,7 @@
 //! `origin/dev` `b9a60d9d` (`packages/gui-plugins/src/browser/{refusal-bar.tsx,notice-actions.ts}`):
 //!
 //! - Drawn natively by the host above the built-in browser panel (`plugin_host/ui/panels.rs`),
-//!   with `.on_press_tx` wired directly to `App::confirm_app_link_review` (never hover, never
+//!   with `.on_press` wired directly to `App::confirm_app_link_review` (never hover, never
 //!   scripted, never reachable from plugins or MCP tools).
 //! - Live `fits()` check (`refusal-bar.tsx:18-61`): compares the wrapped target text rect against
 //!   the `max_h(80.0)` target viewport box (`on_drawn_layout_tx`); whenever any part of the URL is
@@ -51,7 +51,7 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
     let confirm_down_token = review.token.clone();
     let action_btn = crate::widgets::button(action_label, ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
-        .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+        .on_press(move |app: &mut App, tx: &mut Tx| {
             app.confirm_app_link_review(&confirm_token, tx);
         })
         .build(k)
@@ -75,7 +75,7 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         .on_drag(move |app: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
             app.note_app_link_pointer(&dismiss_down_token, false, d.phase, d.cancelled(), tx);
         })
-        .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+        .on_press(move |app: &mut App, tx: &mut Tx| {
             app.dismiss_app_link_review(&dismiss_token, tx);
         })
         .child(icon(&ic::CLOSE, 14.0).color(p.icon_muted));

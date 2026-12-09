@@ -43,7 +43,7 @@ fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: 
             ui_button(opencode_i18n::t!("plugin.file.view.openInBrowser"), ButtonVariant::Neutral)
                 .build(&kit(p))
                 .key("artifact-video-open-browser")
-                .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                .on_press(move |h: &mut H, tx: &mut Tx| {
                     tx.instant();
                     h.open_workspace_preview(&sid, &at, tx);
                 }),
@@ -57,7 +57,7 @@ fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: 
             ui_button(label, variant)
                 .build(&kit(p))
                 .key("artifact-video-reveal")
-                .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                .on_press(move |h: &mut H, tx: &mut Tx| {
                     tx.instant();
                     if opencode_kit::path::is_absolute(&at) {
                         crate::links::reveal_outside_file(h, &at);
@@ -133,7 +133,7 @@ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &st
             color: p.text.alpha(0.25),
             ..Shadow::default()
         })
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx))
         .video(&v.player, SurfaceFit::Fit)
         .children((!loading).then(|| controls::<H>(session_id, path, v, box_w, box_h, shown)));
     let mut expand = expand_button(p, shown).absolute(box_w - 96.0, box_h - 72.0);
@@ -306,7 +306,7 @@ fn button<H: FilesHost + 'static>(
 ) -> El {
     let (sid, path) = (sid.to_owned(), path.to_owned());
     button_shell(key, glyph, label)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| on_button_press(s, &sid, &path, press, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| on_button_press(s, &sid, &path, press, tx))
 }
 
 /// A control Chromium disables (`:disabled`): its glyph at 40 % opacity, no hover disc, no press.

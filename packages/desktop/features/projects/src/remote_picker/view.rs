@@ -28,7 +28,7 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let Some(o) = host.remote_picker().open() else { return Vec::new() };
     let k = &kit(p);
     let titles = header_titles(o, p);
-    let close = close_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| super::close(s, tx));
+    let close = close_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| super::close(s, tx));
     let header = row().key("directory-picker-header").w_full().padding(16.0).items_start().child(titles).child(close);
 
     let input = TextInput::new(&o.input)
@@ -70,7 +70,7 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
             let lit = Some(i) == *active;
             list = list.child(
                 suggestion_row_shell(p, i, item, &o.home, lit)
-                    .on_press_tx(move |s: &mut H, tx: &mut Tx| super::choose_input(s, to.clone(), tx)),
+                    .on_press(move |s: &mut H, tx: &mut Tx| super::choose_input(s, to.clone(), tx)),
             );
         }
         input = input.portal(opencode_ui::portal::POPOVERS, list);
@@ -95,7 +95,7 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
                         .child(text(name).font(font).color(color).truncate().shrink().min_w(0.0))
                 })
                 .help(full)
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| super::navigate(s, to.clone(), tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| super::navigate(s, to.clone(), tx))
                 .build(k)
                 .key(format!("recent-{}", proj.id))
                 .focus_default(p);
@@ -106,7 +106,7 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
             chips = chips.child(
                 button("…", ButtonVariant::Ghost)
                     .help(t!("dialog.directory.moreProjects"))
-                    .on_press_tx(|s: &mut H, tx: &mut Tx| super::toggle_more_projects(s, tx))
+                    .on_press(|s: &mut H, tx: &mut Tx| super::toggle_more_projects(s, tx))
                     .build(k)
                     .key("directory-picker-more-projects")
                     .label_static(t!("dialog.directory.moreProjects"))
@@ -143,7 +143,7 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
                         .hover(p.row_active)
                         .press(p.pressed)
                         .focus_inset(p)
-                        .on_press_tx(move |s: &mut H, tx: &mut Tx| super::navigate(s, dir.clone(), tx))
+                        .on_press(move |s: &mut H, tx: &mut Tx| super::navigate(s, dir.clone(), tx))
                         .child(text(project.name.clone()).font(UI).color(p.text).truncate()),
                 );
             }
@@ -161,7 +161,7 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
             nav = nav.child(
                 button(label, ButtonVariant::Ghost)
                     .help(path.clone())
-                    .on_press_tx(move |s: &mut H, tx: &mut Tx| super::navigate(s, path.clone(), tx))
+                    .on_press(move |s: &mut H, tx: &mut Tx| super::navigate(s, path.clone(), tx))
                     .build(k)
                     .focus_default(p),
             );
@@ -172,14 +172,14 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     body = body.child(browser::<H>(o, p));
     let picked = o.tree.result().is_some() || !o.input.text.trim().is_empty();
     let cancel = button(t!("common.cancel"), ButtonVariant::Neutral)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| super::close(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| super::close(s, tx))
         .build(k)
         .key("directory-picker-cancel")
         .focus_default(p);
     let select = opencode_ui::widgets::not_allowed(
         button(t!("dialog.directory.action.selectFolder"), ButtonVariant::Contrast)
             .disabled(!picked)
-            .on_press_tx(|s: &mut H, tx: &mut Tx| super::resolve_pick(s, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| super::resolve_pick(s, tx))
             .build(k)
             .key("directory-picker-select")
             .focus_default(p),
@@ -372,7 +372,7 @@ fn browser<H: ProjectsHost + 'static>(o: &Open, p: &Pal) -> El {
             let is_git = o.git(&d.absolute);
             let to = d.absolute.clone();
             tree_row_shell(p, &d, depth, open, lit, failed, is_git)
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| super::toggle(s, &to, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| super::toggle(s, &to, tx))
         })
         .collect();
     // Desktop's Pierre tree scrolls itself with its own bar (`workspaces/selection/dialog.tsx:533`),

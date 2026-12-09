@@ -191,8 +191,8 @@ pub fn confirmation<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
                 .padding(16.0)
                 .gap(8.0)
                 .child(spacer())
-                .child(button(t!("common.cancel"), ButtonVariant::Ghost).on_press_tx(cancel).build(&kit(p)).autofocus())
-                .child(button(action, ButtonVariant::Danger).on_press_tx(|s: &mut H, tx| step_accounts(s, Event::Submit, tx)).build(&kit(p))),
+                .child(button(t!("common.cancel"), ButtonVariant::Ghost).on_press(cancel).build(&kit(p)).autofocus())
+                .child(button(action, ButtonVariant::Danger).on_press(|s: &mut H, tx: &mut Tx| step_accounts(s, Event::Submit, tx)).build(&kit(p))),
         );
     let card = widgets::overlay(p, col())
         .key("provider-removal")
@@ -326,7 +326,7 @@ fn console_row<H: SettingsHost + PopupHost + 'static>(
             .focus_default(p)
             .hover_group_focus()
             .hover(p.hover)
-            .on_press_tx(|s: &mut H, tx: &mut Tx| toggle_console_providers(s, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| toggle_console_providers(s, tx))
             .child(text(count_label).font(super::NAME_REGULAR).color(p.muted).group_color(p.text))
             .child(
                 icon(&ic::CHEVRON_DOWN, 14.0)
@@ -366,7 +366,7 @@ fn console_row<H: SettingsHost + PopupHost + 'static>(
     } else {
         let id_owned = id.clone();
         button(t!("common.disconnect"), ButtonVariant::GhostMuted)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id_owned, display, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id_owned, display, tx))
             .build(&kit(p))
     };
     let mut header = row()
@@ -407,7 +407,7 @@ fn console_row<H: SettingsHost + PopupHost + 'static>(
                     .focus_default(p)
                     .hover(p.hover)
                     .hover_group_focus()
-                    .on_press_tx(move |s: &mut H, tx: &mut Tx| super::models::open_for_provider(s, &pid, tx))
+                    .on_press(move |s: &mut H, tx: &mut Tx| super::models::open_for_provider(s, &pid, tx))
                     .child(text(label).font(super::NAME_REGULAR).color(p.text).truncate())
                     .child(
                         icon(&ic::CHEVRON_DOWN, 14.0)
@@ -449,7 +449,7 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
             let (again, warning) = (id.clone(), p.warning);
             let mut btn = button(t!("dialog.provider.needsSignIn"), ButtonVariant::GhostMuted)
                 .label_with(move |font, _| text(t!("dialog.provider.needsSignIn")).font(font).color(warning))
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&again), tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&again), tx))
                 .build(&kit(p))
                 .key("settings-provider-sign-in");
             if !status.message.is_empty() {
@@ -461,7 +461,7 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
     } else if can_disconnect {
         let (id, name) = (id.clone(), pi.name.clone());
         button(t!("common.disconnect"), ButtonVariant::GhostMuted)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, &name, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, &name, tx))
             .build(&kit(p))
     } else {
         text(t!("settings.providers.connected.environmentDescription"))
@@ -510,7 +510,7 @@ fn popular_row<H: SettingsHost + 'static>(p: &Pal, id: &str, name: &str) -> El {
         .child(
             button(t!("common.connect"), ButtonVariant::Neutral)
                 .icon(&ic::PLUS)
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&open), tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&open), tx))
                 .build(&kit(p))
                 .key(format!("settings-connect-{id}")),
         )

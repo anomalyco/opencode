@@ -88,7 +88,7 @@ fn form_error_el(p: &Pal, f: &form::Form) -> Option<El> {
 fn cont<H: ConnectHost + 'static>(p: &Pal, enabled: bool) -> El {
     opencode_ui::widgets::not_allowed(ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
         .disabled(!enabled)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| submit_continue(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| submit_continue(s, tx))
         .build(&kit(p))
         .key("connect-continue"), !enabled)
 }
@@ -107,7 +107,7 @@ fn external<H: ConnectHost + 'static>(p: &Pal, f: &form::Form, url: &str, browse
             .child(
                 ui::button(label, ButtonVariant::Ghost)
                     .disabled(opening)
-                    .on_press_tx(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::ExternalOpen, tx))
+                    .on_press(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::ExternalOpen, tx))
                     .build(&kit(p))
                     .key("connect-open-link")
                     .busy(opening),
@@ -115,7 +115,7 @@ fn external<H: ConnectHost + 'static>(p: &Pal, f: &form::Form, url: &str, browse
             .child(
                 opencode_ui::widgets::not_allowed(ui::button(opencode_i18n::t!("provider.connect.form.finished"), ButtonVariant::Submit)
                     .disabled(!f.can_finish())
-                    .on_press_tx(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::Submitted, tx))
+                    .on_press(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::Submitted, tx))
                     .build(&kit(p))
                     .key("connect-finished"), !f.can_finish()),
             ),
@@ -157,7 +157,7 @@ fn multiselect<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form, picked:
                 .gap(8.0)
                 .center_y()
                 .child(field)
-                .child(ui::button(opencode_i18n::t!("provider.connect.form.add"), ButtonVariant::Neutral).on_press_tx(|s: &mut H, tx: &mut Tx| add_custom(s, tx)).build(&kit(p))),
+                .child(ui::button(opencode_i18n::t!("provider.connect.form.add"), ButtonVariant::Neutral).on_press(|s: &mut H, tx: &mut Tx| add_custom(s, tx)).build(&kit(p))),
         );
     }
     if let Some(issue) = f.issue() {
@@ -215,7 +215,7 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
     if !f.step.field.required {
         actions = actions.child(
             ui::button(opencode_i18n::t!("provider.connect.form.skip"), ButtonVariant::Ghost)
-                .on_press_tx(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::Skipped, tx))
+                .on_press(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::Skipped, tx))
                 .build(&kit(p)),
         );
     }

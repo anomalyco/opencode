@@ -323,7 +323,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             .focus_default(p)
             .hover_group_focus()
             .hover_motion(HOVER_FADE, HOVER_FADE)
-            .on_press_tx(crate::disclosure::set::<S>(k, super::default_open(s, c), id));
+            .on_press(crate::disclosure::set::<S>(k, super::default_open(s, c), id));
     }
     let actions: Vec<El> = super::source_execute_code_action(s, p, cx.session, c)
         .into_iter()
@@ -358,7 +358,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             .hover(p.hover)
             .press(p.pressed)
             .hover_motion(INSTANT, INSTANT)
-            .on_press_tx({
+            .on_press({
                 let copy_id = copy_id.clone();
                 move |s: &mut S, tx: &mut Tx| {
                     tx.copy(raw_json.clone());

@@ -40,7 +40,7 @@ pub fn draggable_sheet<S: 'static>(p: &Pal, key: &str, leaving: bool, travel: f3
         .opacity(if leaving { 0.0 } else { 1.0 - drag.unwrap_or(0.0) / travel.max(1.0) })
         .opacity_motion(fade)
         .transition(Transition::asymmetric(Transition::opacity().springs(SpringPair::new(Spring::new(SLIDE_IN, 0.0), Spring::NONE)), Transition::none()))
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
+        .on_press(move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
     let mut panel = col()
         .key(key.to_owned())
         .role("dialog")

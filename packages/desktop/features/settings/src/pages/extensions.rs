@@ -220,7 +220,7 @@ fn tabs<H: SettingsHost + 'static>(p: &Pal, on: ExtensionsTab) -> El {
             .radius(6.0)
             .border(0.5, edge)
             .border_layout()
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| select_tab(s, tab, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| select_tab(s, tab, tx))
             .child(row().px(8.0).border(0.5, rune::Color::TRANSPARENT).border_layout().center().child(label_el));
         pill = if picked { pill.fill(p.layer3) } else { pill.hover(p.layer3) };
         list = list.child(pill);
@@ -245,7 +245,7 @@ fn plugins_header_actions<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         widgets::button(label, ButtonVariant::GhostMuted)
             .control_size(ControlSize::Regular)
             .disabled(checking)
-            .on_press_tx(|s: &mut H, tx: &mut Tx| dispatch_update(s, UpdateEvent::CheckRequested, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| dispatch_update(s, UpdateEvent::CheckRequested, tx))
             .build(&kit(p))
             .key("settings-plugins-check")
             .busy(checking)
@@ -402,7 +402,7 @@ fn plugins_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
                             widgets::button(btn_text, ButtonVariant::GhostMuted)
                                 .control_size(ControlSize::Regular)
                                 .disabled(v.updating)
-                                .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+                                .on_press(move |s: &mut H, tx: &mut Tx| {
                                     dispatch_update(s, UpdateEvent::UpdateRequested { target: target_owned.clone() }, tx);
                                 })
                                 .build(&kit(p))

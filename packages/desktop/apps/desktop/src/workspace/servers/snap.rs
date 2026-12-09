@@ -12,7 +12,7 @@ use rune::Tracked;
 use crate::layout_state::TabLayout;
 use crate::{App, TabStatus};
 
-pub(super) type CellVer = (u32, u64);
+pub(super) type CellVer = (u64, u64);
 
 /// What a tab of a server the window isn't checked out on shows, as of its last checkout.
 #[derive(Clone, Debug, Default)]

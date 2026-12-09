@@ -237,7 +237,7 @@ pub fn popup<H: MentionsHost + 'static>(
                 .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| hover(s, &id_hover, tx))
                 // A row picks on the click, a release over the row it went down on, as Desktop's
                 // row button does (`editor.tsx:1388`, `onClick`); VoiceOver's press too.
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+                .on_press(move |s: &mut H, tx: &mut Tx| {
                     focus_composer_if_auto(s, tx);
                     press(s, &id_press, tx);
                 })

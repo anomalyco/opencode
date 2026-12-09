@@ -18,7 +18,7 @@ use crate::tabs::Tab;
 
 pub static TAB_GROUPS: Slot<TabGroupsState> = Slot::new();
 
-type CellVer = (u32, u64);
+type CellVer = (u64, u64);
 
 #[inline]
 fn cell_ver<T>(t: &rune::Tracked<T>) -> CellVer {

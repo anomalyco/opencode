@@ -114,7 +114,7 @@ fn server_row<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer, ac
     let (name, hover) = (m.name.clone(), m.name.clone());
     server_row_shell(p, m, active, tall, trailing(s, p, dir, m))
         .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| crate::set_active_on_hover(s, &hover, inside, tx))
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| select(s, &name, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| select(s, &name, tx))
 }
 
 /// The switch or Sign in a server row ends with, and View error before it when it failed; the
@@ -124,14 +124,14 @@ pub fn trailing<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer) 
     let view_error = matches!(m.status, McpStatus::Failed(_)).then(|| {
         let (name, dir2) = (m.name.clone(), dir.to_owned());
         action_shell(p, "mcp-view-error", opencode_i18n::t!("dialog.mcp.error.view"), &opencode_i18n::t!("dialog.mcp.error.viewLabel", name = m.name), false)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::open_error_from_row(s, &dir2, &name, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| crate::open_error_from_row(s, &dir2, &name, tx))
     });
     let (dir, name) = (dir.to_owned(), m.name.clone());
     if matches!(m.status, McpStatus::NeedsAuth(_)) && m.integration.is_some() {
         let label = if busy { opencode_i18n::t!("dialog.mcp.signingIn") } else { opencode_i18n::t!("dialog.mcp.signIn") };
         let mut sign_in_btn = action_shell(p, "mcp-sign-in", label, &opencode_i18n::t!("dialog.mcp.signIn.open", name = m.name), busy);
         if !busy {
-            sign_in_btn = sign_in_btn.on_press_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &dir, &name, true, tx));
+            sign_in_btn = sign_in_btn.on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &dir, &name, true, tx));
         }
         // `.mcp-status-action:last-child`: the label lines up with the switches above and below it.
         return build_trailing(view_error, sign_in_btn.mr(-5.0));
@@ -154,8 +154,8 @@ pub fn trailing<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer) 
 
 fn detail<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, name: &str, error: &str, copied: bool) -> El {
     let busy = crate::detail_busy(s, dir, name);
-    let back = back_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| crate::close_detail_from_ui(s, tx));
-    let close = close_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| { crate::close_dialog(s, tx); tx.animated(); });
+    let back = back_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| crate::close_detail_from_ui(s, tx));
+    let close = close_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| { crate::close_dialog(s, tx); tx.animated(); });
     let details = opencode_i18n::t!("dialog.mcp.error.details", name = name, error = error);
     let (d1, n1, d2, n2) = (dir.to_owned(), name.to_owned(), dir.to_owned(), name.to_owned());
     let error_text = error.to_owned();
@@ -164,15 +164,15 @@ fn detail<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, name: &str, error: &s
         ButtonVariant::GhostMuted,
     )
     .icon(if copied { &ic::CHECK } else { &ic::COPY })
-    .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::copy_error(s, &details, error_text.clone(), tx))
+    .on_press(move |s: &mut H, tx: &mut Tx| crate::copy_error(s, &details, error_text.clone(), tx))
     .build(&kit(p));
     let disable_btn = button(opencode_i18n::t!("dialog.mcp.error.disable"), ButtonVariant::Ghost)
         .disabled(busy)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &d1, &n1, false, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &d1, &n1, false, tx))
         .build(&kit(p));
     let retry_btn = button(opencode_i18n::t!("common.retry"), ButtonVariant::Neutral)
         .disabled(busy)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &d2, &n2, true, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &d2, &n2, true, tx))
         .build(&kit(p));
     build_detail_layout::<H>(p, name, error, DetailButtons { back, close, copy_btn, disable_btn, retry_btn })
 }

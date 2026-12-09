@@ -217,7 +217,7 @@ fn plus_button_shell(p: &Pal, cell_w: f32, label: &str) -> El {
 /// the cell's right one, on `--icon-interactive-base` with `--shadow-xs`, shown while the cell's
 /// row is under the pointer.
 pub fn plus_button<S: 'static>(p: &Pal, cell_w: f32, label: &str, on: impl Fn(&mut S, &mut Tx) + 'static) -> El {
-    plus_button_shell(p, cell_w, label).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+    plus_button_shell(p, cell_w, label).on_press(move |s: &mut S, tx: &mut Tx| {
         tx.instant();
         on(s, tx);
     })

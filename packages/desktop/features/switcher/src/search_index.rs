@@ -41,7 +41,7 @@ const IDLE: Duration = Duration::from_secs(10);
 const IDLE_POLL: Duration = Duration::from_secs(30);
 
 /// The sessions' and projects' cells and versions, and SessionSearch::invalidate's count.
-type Version = (u32, u64, u32, u64, u64);
+type Version = (u64, u64, u64, u64, u64);
 
 /// Frees a retired [`Built`] index off the UI thread on native builds via Rune's shared task pool
 /// when large (`>= EAGER` rows), avoiding UI-thread stalls and dedicated OS thread spawns.

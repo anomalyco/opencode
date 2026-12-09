@@ -128,13 +128,13 @@ pub fn dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> V
 fn dialog_for<H: TerminalSurfaceHost + 'static>(pending: &Pending, p: &Pal, win: [f32; 2]) -> Vec<El> {
     let k = &kit(p);
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| answer_paste(s, false, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| answer_paste(s, false, tx))
         .build(k)
         .key("terminal-paste-cancel")
         .focus_default(p)
         .autofocus();
     let paste = button(t!("rune.terminal.paste.confirm"), ButtonVariant::Contrast)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| answer_paste(s, true, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| answer_paste(s, true, tx))
         .build(k)
         .key("terminal-paste-confirm")
         .focus_default(p);

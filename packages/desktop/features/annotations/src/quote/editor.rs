@@ -556,7 +556,7 @@ pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El
     let field_col = col().key("line-comment-field").grow(1.0).shrink().min_w(0.0).child(input).children(mentions);
     let (action_el, enabled) = action_shell(s, p, draft.text.trim().is_empty(), f.alternate, sending, key);
     let action = if enabled {
-        action_el.on_press_tx(|s: &mut H, tx: &mut Tx| on_action_press(s, tx))
+        action_el.on_press(|s: &mut H, tx: &mut Tx| on_action_press(s, tx))
     } else {
         action_el
     };
@@ -778,7 +778,7 @@ pub fn mention_rows<H: 'static>(
                 tx.instant();
                 hover(s, FieldEvent::Hovered(i), tx);
             })
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+            .on_press(move |s: &mut H, tx: &mut Tx| {
                 tx.instant();
                 pick(s, FieldEvent::Picked(i), tx);
             })

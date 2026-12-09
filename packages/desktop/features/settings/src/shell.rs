@@ -218,7 +218,7 @@ fn nav_item<H: SettingsHost + 'static>(s: &H, p: &Pal, page: &Page) -> El {
         .hover(if on { p.layer3 } else { p.layer1 })
         .hover_group()
         .hover_motion(NAV_FADE, NAV_FADE)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| press_nav_item(s, &to, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| press_nav_item(s, &to, tx))
         .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| drag_nav_item(s, &pressed, d, tx))
         .child(icon(glyph(s, page), 16.0).color(ink).group_color(p.text))
         .child(text(label).font(TAB).color(ink).group_color(p.text).truncate())
@@ -251,7 +251,7 @@ fn back_button<H: SettingsHost + 'static>(p: &Pal, project: bool) -> El {
         .focus_default(p)
         .hover_group_focus()
         .hover(p.layer1)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| press_back(s, project, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| press_back(s, project, tx))
         .child(icon(&ic::ARROW_LEFT, 16.0).mirror_in_rtl().color(p.muted).group_color(p.text))
         .child(text(words).font(BACK).color(p.muted).group_color(p.text))
 }

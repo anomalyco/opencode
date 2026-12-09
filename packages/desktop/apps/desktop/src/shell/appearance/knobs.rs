@@ -217,9 +217,9 @@ fn experimental_group(legacy: bool) -> Group {
 /// disk unless the user moves a knob off its CLI value.
 #[derive(Default)]
 pub(crate) struct SavedKnobs {
-    synced: std::cell::Cell<(u32, u64)>,
-    mirror_knobs: std::cell::Cell<(u32, u64)>,
-    mirror_settings: std::cell::Cell<(u32, u64)>,
+    synced: std::cell::Cell<(u64, u64)>,
+    mirror_knobs: std::cell::Cell<(u64, u64)>,
+    mirror_settings: std::cell::Cell<(u64, u64)>,
     mirrored: std::cell::Cell<Option<[f32; MIRRORED_LEN]>>,
     other_hash: std::cell::Cell<u64>,
     undo_allow: std::cell::RefCell<Vec<([f32; MIRRORED_LEN], u64)>>,
@@ -292,11 +292,11 @@ fn persists_knob(group: &Group, knob: &Knob) -> bool {
     group.name != "Global" && knob.name != crate::terminal::TERM_FONT.name && find_mirror(knob.name).is_none()
 }
 
-fn synced_mark(s: &App) -> (u32, u64) {
+fn synced_mark(s: &App) -> (u64, u64) {
     (rune::Tracked::id(&s.diag.knobs), rune::Tracked::version(&s.diag.knobs))
 }
 
-fn settings_mark(s: &App) -> (u32, u64) {
+fn settings_mark(s: &App) -> (u64, u64) {
     (rune::Tracked::id(&s.settings), rune::Tracked::version(&s.settings))
 }
 

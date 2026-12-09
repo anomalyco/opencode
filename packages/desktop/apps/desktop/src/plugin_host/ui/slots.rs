@@ -604,7 +604,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                 }
                 let sid = session.to_owned();
                 pill.child(text(view.label).font(crate::view::UI).color(p.text).truncate().max_w(260.0).shrink().min_w(0.0))
-                    .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
                         tx.instant();
                         let dir = s.session(&sid).map_or("", |info| info.directory.as_str()).to_owned();
                         let props = map([("sessionId", Data::String(sid.clone())), ("directory", Data::String(dir))]);

@@ -144,7 +144,7 @@ pub struct Shells {
 const FOLLOWABLE_KEPT: usize = 8;
 
 struct FollowableEntry {
-    host_id: (u32, u32, u32),
+    host_id: (u64, u64, u64),
     scope: String,
     session: String,
     version: u64,

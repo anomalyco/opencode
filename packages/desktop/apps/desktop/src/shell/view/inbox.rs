@@ -298,7 +298,7 @@ impl Line {
             },
             Line::Toggle(Group::Archived) => {
                 let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.archived_expanded;
-                toggle_header(s, p, Group::Archived, open, false).on_press_tx(|s: &mut App, tx: &mut Tx| {
+                toggle_header(s, p, Group::Archived, open, false).on_press(|s: &mut App, tx: &mut Tx| {
                     if !tx.by_keys() { s.inbox_focus.note_pointer(); }
                     tx.instant();
                     s.toggle_inbox_archived();
@@ -314,7 +314,7 @@ impl Line {
                 let label = if s.kernel.slots.get(&crate::restore::RESTORE).inbox.recent_expanded { t!("sidebar.inbox.showLess") } else { t!("sidebar.inbox.showMore") };
                 // Focus stays on the button, which goes to the group's end as Show less, and
                 // the list stays where it is (`inbox.tsx`: the same button, its label changed).
-                ghost_button(p, "inbox-more", label).on_press_tx(|s: &mut App, tx: &mut Tx| {
+                ghost_button(p, "inbox-more", label).on_press(|s: &mut App, tx: &mut Tx| {
                     if !tx.by_keys() { s.inbox_focus.note_pointer(); }
                     tx.instant();
                     let opening = !s.kernel.slots.get(&crate::restore::RESTORE).inbox.recent_expanded;
@@ -402,7 +402,7 @@ fn header(p: &Pal, id: &str, label: &str) -> El {
 
 /// The Working header, on the shelf or in the list: its label shimmers while it's shut.
 fn working_header(s: &App, p: &Pal, open: bool) -> El {
-    toggle_header(s, p, Group::Working, open, !open).on_press_tx(|s: &mut App, tx: &mut Tx| {
+    toggle_header(s, p, Group::Working, open, !open).on_press(|s: &mut App, tx: &mut Tx| {
         if !tx.by_keys() { s.inbox_focus.note_pointer(); }
         tx.instant();
         s.toggle_inbox_working();
@@ -593,7 +593,7 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
                 tx.focus(key, ring);
             }
         })
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             if !tx.by_keys() { s.inbox_focus.note_pointer(); }
             s.open_inbox_session(&id, tx);
         })
@@ -718,7 +718,7 @@ fn draft_card(s: &App, p: &Pal, tab: &crate::tabs::Tab) -> El {
         .focus_inset(p)
         .focusable(true)
         .focus_selected(selected)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| s.select_tab(&open, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&open, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
             let uid = menu.clone();
             tx.instant();

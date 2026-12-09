@@ -235,7 +235,7 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .focus_inset(p)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             crate::open_in::open_external(tx, GO_URL);
             s.open_connect(Some("opencode"), false, tx);
         })
@@ -253,7 +253,7 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
         p,
         true,
     )
-    .on_press_tx(|s: &mut App, tx: &mut Tx| s.open_connect(None, false, tx))
+    .on_press(|s: &mut App, tx: &mut Tx| s.open_connect(None, false, tx))
     .child(text(connect_label).font(UI_MED.features("\"tnum\"")).color(p.q.submit_text));
 
     col()

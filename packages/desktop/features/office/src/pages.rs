@@ -173,7 +173,7 @@ fn control<H: 'static>(p: &Pal, id: u64, key: &'static str, label: &str, icon: &
     if disabled {
         return b.layer_opacity(0.5).disabled(true).hit().cursor(rune::Cursor::NotAllowed);
     }
-    b.hover(p.hover).press(p.pressed).hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT).on_press_tx(move |_: &mut H, tx: &mut Tx| {
+    b.hover(p.hover).press(p.pressed).hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT).on_press(move |_: &mut H, tx: &mut Tx| {
         tx.instant();
         registry::zoom(id, to);
     })

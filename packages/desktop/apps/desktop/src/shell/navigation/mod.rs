@@ -25,7 +25,7 @@ use crate::App;
 
 pub(crate) static NEW_NAV: Slot<NavState> = Slot::new();
 
-type CellVer = (u32, u64);
+type CellVer = (u64, u64);
 
 #[derive(PartialEq, Eq)]
 struct NavCacheStamp {
@@ -168,12 +168,12 @@ impl Feature<App> for NewNavigationFeature {
     }
 }
 
-fn tracked<T>(t: &rune::Tracked<T>) -> (u32, u64) {
+fn tracked<T>(t: &rune::Tracked<T>) -> (u64, u64) {
     let _ = &**t;
     (rune::Tracked::id(t), rune::Tracked::version(t))
 }
 
-fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> (u32, u64) {
+fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> (u64, u64) {
     let _ = s.kernel.slots.get(k);
     (s.kernel.slots.cell_id(k), s.kernel.slots.version(k))
 }

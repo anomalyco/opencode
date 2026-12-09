@@ -630,7 +630,7 @@ pub fn bar_with<S: 'static>(p: &Pal, truncated: bool, on: impl Fn(&mut S, &mut T
     button = if truncated {
         button.opacity(0.5)
     } else {
-        button.hover(p.hover).press(p.pressed).on_press_tx(on)
+        button.hover(p.hover).press(p.pressed).on_press(on)
     };
     bar_frame_shell(p, truncated, button)
 }

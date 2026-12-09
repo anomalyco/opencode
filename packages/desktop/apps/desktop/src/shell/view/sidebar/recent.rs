@@ -27,7 +27,7 @@ use opencode_i18n::t;
 const WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub(crate) const VISIBLE: usize = 30;
 
-type CellVer = (u32, u64);
+type CellVer = (u64, u64);
 type StampKey = (CellVer, CellVer, CellVer, u64, i64);
 struct PartitionCached { server: String, key: StampKey, pinned: Vec<usize>, visible: Vec<usize>, more: bool }
 struct ConsolidatedCached { server: String, key: StampKey, pins: Option<CellVer>, all: Vec<usize>, limit: usize, more: bool }
@@ -370,7 +370,7 @@ fn group_header(s: &App, p: &Pal, group_key: &str, g: &GroupHeader) -> El {
             .focus_inset(p)
             // Commit without `tx.instant()` so the chevron rotates smoothly over 150 ms (`CHEVRON`,
             // `recent-sessions.tsx:1222-1225`, `opencode#66265`).
-            .on_press_tx(move |s: &mut App, _tx: &mut Tx| {
+            .on_press(move |s: &mut App, _tx: &mut Tx| {
                 recent_view::toggle_collapsed(s, &toggle_key);
             })
             // Track pointer hover on the heading button itself so hovering the sibling Group and
@@ -470,7 +470,7 @@ fn virtual_list(
                     RecentLine::Session { id, pos, size, shortcut } => {
                         session_row(s, &pal, &here, id, *pos, *size, *shortcut, consolidated, hide_avatars)
                     }
-                    RecentLine::More => super::rows::ghost_button(&pal, "recent-more", t!("sidebar.inbox.showMore"), false).on_press_tx(|s: &mut App, tx: &mut Tx| {
+                    RecentLine::More => super::rows::ghost_button(&pal, "recent-more", t!("sidebar.inbox.showMore"), false).on_press(|s: &mut App, tx: &mut Tx| {
                         tx.instant();
                         s.project_state.recent.revealed += VISIBLE;
                     }),

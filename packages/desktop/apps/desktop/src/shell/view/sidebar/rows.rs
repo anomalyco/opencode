@@ -61,7 +61,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
         .radius(6.0)
         .focus_inset(p)
         .hover(if r.active { Color::TRANSPARENT } else { p.hover })
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| s.open(&open, tx));
+        .on_press(move |s: &mut App, tx: &mut Tx| s.open(&open, tx));
     // Rename from its menu opens the Rename dialog (`project-session-row.tsx:185-197`).
     let target = Target::on(r.server, &id, Spot::Row);
     row = row.child(text(title).key("title").font(UI_MED).color(if r.active { p.text } else { p.faint }).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
@@ -115,7 +115,7 @@ pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lea
         .center_y()
         .radius(6.0)
         .focus_inset(p)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             let c = &mut s.project_state.customize.collapsed;
             let next = !c.get(&toggle_key).copied().unwrap_or(false);
@@ -152,7 +152,7 @@ pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lea
     if let Some((dir, server)) = new_session {
         let b = super::super::home::projects::icon_button(p, &format!("{key}-new"), t!("command.session.new"), &ic::EDIT, false)
             .absolute(0.0, 0.0)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 if server != *crate::servers::runtime::active(s) {
                     crate::servers::runtime::switch(s, &server);
                 }
@@ -345,7 +345,7 @@ pub(super) fn recent_tab_row(
     if !editing {
         let (open_id, hover_id) = (id.clone(), id.clone());
         r = r
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 s.open(&open_id, tx);
                 tx.scroll_into_view_in("recent-scroll", format!("rg-row-{open_id}"));
             })

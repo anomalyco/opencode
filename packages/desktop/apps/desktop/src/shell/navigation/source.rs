@@ -13,7 +13,7 @@ use super::view_model::{NavDraft, NavProject, NavServer, NavSession, Status, Vie
 use crate::tabs::pins::{self, PinItem};
 use crate::{App, Route, TabStatus};
 
-type ProjectStamp = ((u32, u64), (u32, u64), u64);
+type ProjectStamp = ((u64, u64), (u64, u64), u64);
 
 struct CachedSession {
     projects_stamp: ProjectStamp,

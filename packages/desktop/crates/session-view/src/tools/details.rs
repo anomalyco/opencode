@@ -354,7 +354,7 @@ fn build_header<S: TimelineHost>(p: &Pal, sp: &SheetPal, d: &Details, close: imp
                 .key("close").role("button").label_static(opencode_i18n::t!("ui.common.close"))
                 .help(opencode_i18n::t!("ui.common.close")).size(20.0, 20.0).center().radius(4.0)
                 .focus_default(p).hover_group_focus().hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
-                .on_press_tx(move |s: &mut S, _: &mut Tx| {
+                .on_press(move |s: &mut S, _: &mut Tx| {
                     close(s);
                 })
                 .child(icon(&rune_theme_opencode::icons::CLOSE, 16.0).color(p.icon_muted).group_color(p.icon)),
@@ -447,7 +447,7 @@ fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, cont
         .key("copy").role("button").label(tip).help(tip).help_above().help_open(done)
         .size(24.0, 24.0).center().radius(6.0)
         .focus_default(p).hover_group_focus().hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
-        .on_press_tx({
+        .on_press({
             let copy_key = copy_key.clone();
             move |s: &mut S, tx: &mut Tx| {
                 tx.copy(copied.clone());
@@ -581,7 +581,7 @@ fn build_lines<S: TimelineHost>(
     let theme = syntax(p);
     let paint = lang.map(|(l, limit)| {
         let prefix = &raw[..raw.floor_char_boundary(limit.min(raw.len()))];
-        (Side(rune_kit::syntax::highlight(Some(l), prefix)), limit)
+        (Side(rune_kit::syntax::Highlighter::builtin().highlight(Some(l), prefix)), limit)
     });
 
     let (vrows, max_cols) = expand_visual_rows(raw, layout.lead_glyph);
@@ -625,7 +625,7 @@ fn oversized_banner<S: TimelineHost>(p: &Pal, session: &str, call_id: &str, byte
             row()
                 .key("save-raw").role("button").focusable(true).focus_default(p).label_static(save)
                 .px(8.0).min_h(22.0).center().radius(5.0).fill(p.layer2).hover(p.hover)
-                .on_press_tx(move |s: &mut S, tx| s.save_tool_output(&session, &call_id, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| s.save_tool_output(&session, &call_id, tx))
                 .child(text(save).font(UI_MED).color(p.text)),
         )
 }

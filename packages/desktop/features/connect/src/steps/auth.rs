@@ -87,7 +87,7 @@ pub(super) fn wait_button(p: &Pal, title: &str) -> El {
 
 fn open_browser<H: ConnectHost + 'static>(p: &Pal) -> El {
     ui::button(opencode_i18n::t!("provider.connect.oauth.openBrowser"), ButtonVariant::Ghost)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| input(s, Input::BrowserOpen, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::BrowserOpen, tx))
         .build(&kit(p))
         .key("connect-open-browser")
 }
@@ -116,7 +116,7 @@ pub(super) fn copy_field<H: ConnectHost + 'static>(
         .center()
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+        .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.copy(copy.clone());
             s.toast_succeed(opencode_i18n::t!("common.copied").into(), copy.clone());
         })
@@ -199,7 +199,7 @@ fn entry_form<H: ConnectHost + 'static>(
     let field = field.build(&kit(p)).key("connect-entry");
     let mut cont = ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
         .disabled(submitting)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
         .build(&kit(p))
         .key("connect-submit")
         .busy(submitting);
@@ -255,7 +255,7 @@ pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Opt
         .radius(4.0)
         .hover_group()
         .focus_inset(p)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| { let _ = s.open_external(super::CONSOLE_URL, tx); })
+        .on_press(|s: &mut H, tx: &mut Tx| { let _ = s.open_external(super::CONSOLE_URL, tx); })
         .child(
             text(opencode_i18n::t!("provider.connect.console.key.console"))
                 .font(BODY_MED)
@@ -273,7 +273,7 @@ pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Opt
     let sign_in_btn = sign_in.map(|idx| {
         ui::button(opencode_i18n::t!("provider.connect.console.key.signIn"), ButtonVariant::Ghost)
             .disabled(submitting)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(idx), tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(idx), tx))
             .build(&kit(p))
             .key("console-sign-in")
     });
@@ -355,7 +355,7 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                         .center_y()
                         .radius(6.0)
                         .focus_inset(p)
-                        .on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_paste(s, locked, shown, tx))
+                        .on_press(move |s: &mut H, tx: &mut Tx| toggle_paste(s, locked, shown, tx))
                         .child(icon(if shown { &ic::CHEVRON_DOWN } else { &ic::CHEVRON_RIGHT }, 14.0).mirror_in_rtl().color(p.icon_muted))
                         .child(text(toggle).font(BODY).color(p.text)),
                 );
@@ -396,7 +396,7 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                     actions.child(
                         ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
                             .disabled(locked)
-                            .on_press_tx(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx))
+                            .on_press(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx))
                             .build(&kit(p))
                             .key("connect-paste-submit")
                             .busy(locked),

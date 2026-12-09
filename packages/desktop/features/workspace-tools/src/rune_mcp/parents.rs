@@ -70,7 +70,7 @@ impl KnownParents {
 struct CachedEntry {
     server: ServerKey,
     endpoint: EndpointKey,
-    version: (u32, u64),
+    version: (u64, u64),
     map: KnownParents,
 }
 
@@ -84,7 +84,7 @@ pub(super) struct ParentsCache {
 }
 
 impl ParentsCache {
-    fn get(&self, server: &ServerKey, endpoint: &EndpointKey, version: (u32, u64)) -> Option<KnownParents> {
+    fn get(&self, server: &ServerKey, endpoint: &EndpointKey, version: (u64, u64)) -> Option<KnownParents> {
         self.entries
             .iter()
             .find(|e| e.server == *server && e.endpoint == *endpoint && e.version == version)
@@ -100,7 +100,7 @@ impl ParentsCache {
         &mut self,
         server: ServerKey,
         endpoint: EndpointKey,
-        version: (u32, u64),
+        version: (u64, u64),
         map: &KnownParents,
         seen: Vec<u64>,
         pending: Vec<usize>,

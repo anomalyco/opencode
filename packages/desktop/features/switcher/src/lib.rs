@@ -139,9 +139,9 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         (Vec::new(), Vec::new())
     }
     /// Tracked `(id, version)` pair for the host's sessions list.
-    fn sessions_version(&self) -> (u32, u64);
+    fn sessions_version(&self) -> (u64, u64);
     /// Tracked `(id, version)` pair for the host's projects list.
-    fn projects_version(&self) -> (u32, u64);
+    fn projects_version(&self) -> (u64, u64);
 
     // Active route, clock & layout
     fn is_home(&self) -> bool;

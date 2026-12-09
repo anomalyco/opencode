@@ -141,6 +141,6 @@ fn action<H: SendFailedHost + 'static>(p: &Pal, key: &str, label: &str, run: imp
         .radius(4.0)
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| run(s, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| run(s, tx))
         .child(text(label.to_owned()).font(UI_SMALL).color(p.muted))
 }

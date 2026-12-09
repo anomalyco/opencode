@@ -38,7 +38,7 @@ pub fn reconcile(
 
 thread_local! {
     /// Last `(restore_cell_id, runtime_version, restore_version)` reconciled once hydrated.
-    static RECONCILE_STAMP: std::cell::Cell<Option<(u32, u64, u64)>> = const { std::cell::Cell::new(None) };
+    static RECONCILE_STAMP: std::cell::Cell<Option<(u64, u64, u64)>> = const { std::cell::Cell::new(None) };
 }
 
 /// Reconciles `App`'s persisted per-server cutoffs once restore has hydrated.

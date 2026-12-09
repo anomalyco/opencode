@@ -428,7 +428,7 @@ fn split_handle<H: PanelsHost + 'static>(col_h: f32, split_h: f32, anchor_h: f32
 pub fn side_toggle<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     Some(
         side_toggle_shell(host, p)?
-            .on_press_tx(|s: &mut H, tx: &mut Tx| press_side_toggle(s, tx)),
+            .on_press(|s: &mut H, tx: &mut Tx| press_side_toggle(s, tx)),
     )
 }
 

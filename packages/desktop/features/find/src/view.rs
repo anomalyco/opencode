@@ -23,12 +23,12 @@ pub fn bar<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         .on_edit(|s: &mut H| &mut s.find_mut().input)
         .on_input_change(|s: &mut H, tx: &mut Tx| crate::typed(s, tx))
         .on_input_key(|s: &mut H, ev, tx| crate::input_key(s, ev, tx));
-    let close = close_button_shell(p, "find").on_press_tx(|s: &mut H, tx: &mut Tx| crate::close(s, tx));
+    let close = close_button_shell(p, "find").on_press(|s: &mut H, tx: &mut Tx| crate::close(s, tx));
     let enabled = total > 0;
     let step = |up: bool| {
         let b = step_button_shell(p, "find", up, enabled);
         if enabled {
-            b.on_press_tx(move |s: &mut H, tx: &mut Tx| {
+            b.on_press(move |s: &mut H, tx: &mut Tx| {
                 // Keep focus in the Find field when stepping by pointer (`onMouseDown -> preventDefault`).
                 s.find_mut().input.focused = true;
                 tx.focus("find-input", false);

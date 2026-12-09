@@ -218,7 +218,7 @@ fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
             button = button.help_keys(bind.keycaps());
         }
     }
-    let button = button.on_press_tx(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
+    let button = button.on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
     // A Kobalte `Menu.Trigger` (`editor.tsx:1153`) opens on the mouse's `pointerdown`; the model's
     // dialog opens on the click.
     if kind == Kind::Model { button } else { button.press_on_down() }
@@ -238,7 +238,7 @@ pub fn agent_icon<S: PickerHost>(s: &S, p: &Pal, name: &str) -> El {
         .motion(Spring::NONE)
         .focus_inset(p)
         .child(icon(&ic::BRAIN, 16.0).color(if open_here { p.icon } else { p.icon_muted }))
-        .on_press_tx(|s: &mut S, tx: &mut Tx| open::<S>(s, Kind::Agent, tx))
+        .on_press(|s: &mut S, tx: &mut Tx| open::<S>(s, Kind::Agent, tx))
         .press_on_down();
     if open_here {
         b.fill(p.pressed)

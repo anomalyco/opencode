@@ -608,7 +608,7 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
             if disabled {
                 action = action.opacity(0.5).focusable(false);
             } else {
-                action = action.on_press_tx(|app: &mut App, tx: &mut Tx| on_action_press(app, None, tx));
+                action = action.on_press(|app: &mut App, tx: &mut Tx| on_action_press(app, None, tx));
             }
 
             let input_row = row().w_full().gap(12.0).items_end().min_h(20.0).child(field_col).child(action);
@@ -725,7 +725,7 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
             let submit_btn = crate::widgets::button(submit_label, rune_kit::ButtonVariant::Contrast)
                 .size(rune_kit::ButtonSize::Small)
                 .disabled(submit_disabled)
-                .on_press_tx(|app: &mut App, tx: &mut Tx| on_action_press(app, None, tx))
+                .on_press(|app: &mut App, tx: &mut Tx| on_action_press(app, None, tx))
                 .build(k)
                 .key("browser-note-submit")
                 .help(primary_label)

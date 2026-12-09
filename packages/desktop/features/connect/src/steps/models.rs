@@ -174,7 +174,7 @@ pub fn view<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, id: &str, pro
             .radius(LIST.row_radius)
             .fill(if lit { p.hover } else { rune::Color::TRANSPARENT })
             .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| set_active_on_hover(s, &hover_key, inside, tx))
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| confirm_model(s, &pick_key, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| confirm_model(s, &pick_key, tx))
             .child(name_el.key("label").font(UI).color(p.text).shrink().min_w(0.0).truncate());
         list.option(item, lit);
     }

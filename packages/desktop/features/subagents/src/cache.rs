@@ -34,7 +34,7 @@ struct RunningCacheEntry {
     last_used: u64,
 }
 
-type SubagentScopeKey = ((u32, u32, u32), String, String);
+type SubagentScopeKey = ((u64, u64, u64), String, String);
 
 thread_local! {
     static SUBAGENT_CALLS: RefCell<HashMap<SubagentScopeKey, SubagentCallSession>> = RefCell::new(HashMap::new());

@@ -418,7 +418,7 @@ pub(crate) fn render_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, 
             match sw.set {
                 SwitchWrite::Setting(write) => el.on_press(move |host: &mut H| toggle_setting(get, write, host)),
                 SwitchWrite::Host(write) => el.on_press(move |host: &mut H| toggle_host(get, write, host)),
-                SwitchWrite::HostTx(write) => el.on_press_tx(move |host: &mut H, tx: &mut Tx| toggle_host_tx(get, write, host, tx)),
+                SwitchWrite::HostTx(write) => el.on_press(move |host: &mut H, tx: &mut Tx| toggle_host_tx(get, write, host, tx)),
             }
         }
         PreferenceControl::Choice(ch) => pages::select_choice(s, p, row.key.control, title, &ch),

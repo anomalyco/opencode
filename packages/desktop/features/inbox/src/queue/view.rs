@@ -341,7 +341,7 @@ fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels
         .hover(p.hover)
         .press(p.pressed)
         .transition(rune::Transition::opacity())
-        .on_press_tx(|s: &mut H, tx: &mut Tx| on_alternate_press(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| on_alternate_press(s, tx))
         .child(text(word).font(UI_MED).color(p.faint))
         .children((!labels.is_empty()).then(|| keycap::chord(p, &labels, KeycapSize::Sm, KeycapTone::Row)));
     // `inactive={delivery !== "steer" && !view.submit.queue?.count()}` (`editor.tsx:1474`).
@@ -533,7 +533,7 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
         .radius(4.0)
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+        .on_press(move |s: &mut H, tx: &mut Tx| {
             // Smooth timeline flies the row into its bubble from the key it shows under, its
             // prompt's as first queued (`row_key`), so a row edited since still launches.
             if s.queue_flights(&ss) {
@@ -572,7 +572,7 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
             .min_w(0.0)
             // `rounded-sm`: the app's `--radius-sm` is 0.25rem.
             .radius(4.0)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| on_edit_press(s, &se, &ie, tx)),
+            .on_press(move |s: &mut H, tx: &mut Tx| on_edit_press(s, &se, &ie, tx)),
     )
     .child(marker(format!("edit-{}", st.index)));
     // `queue-panel.tsx:228-230`: `cursor-progress` while the message is being sent, `cursor-text`

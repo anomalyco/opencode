@@ -111,7 +111,7 @@ pub fn group<S: TimelineHost>(
         .hover_group_focus()
         // The arrow fades in under the pointer (`collapsible.css:26-29`).
         .hover_motion(HOVER_FADE, HOVER_FADE)
-        .on_press_tx({
+        .on_press({
             let (hint, rows) = group_size_hint(steps);
             crate::disclosure::toggle_group_rows::<S>(key.to_owned(), hint, rows)
         });

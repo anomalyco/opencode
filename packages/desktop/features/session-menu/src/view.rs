@@ -69,13 +69,13 @@ pub fn confirm<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<
     // Delete closes the dialog at once (the delete waits for its undo toast), so its buttons are
     // never off waiting for the server, as Desktop's are.
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| { crate::cancel_delete(s, tx); tx.animated(); })
+        .on_press(|s: &mut H, tx: &mut Tx| { crate::cancel_delete(s, tx); tx.animated(); })
         .build(k)
         .key("delete-cancel")
         .autofocus();
     // The semantic danger surface remains visible at rest in dark mode.
     let delete = button(t!("session.delete.button"), ButtonVariant::Danger)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| { crate::delete_session(s, tx); tx.animated(); })
+        .on_press(|s: &mut H, tx: &mut Tx| { crate::delete_session(s, tx); tx.animated(); })
         .build(k)
         .key("delete-confirm");
     let delete = opencode_ui::widgets::danger_surface(p, delete);

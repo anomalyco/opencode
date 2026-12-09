@@ -123,7 +123,7 @@ pub trait RuneMcpHost: opencode_kernel::AppEnv {
     fn tab_at(&self, index: usize) -> Option<McpTab<'_>>;
     fn sessions(&self) -> &[SessionInfo];
     fn session(&self, id: &str) -> Option<&SessionInfo>;
-    fn sessions_version(&self) -> (u32, u64);
+    fn sessions_version(&self) -> (u64, u64);
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str { id }
     fn active_server(&self) -> &ServerKey;
 
@@ -571,12 +571,12 @@ impl Drop for WindowMcp {
 
 /// Explicit window-registration sync state machine (`Absent <-> Published`).
 #[derive(Clone, Copy, Default)]
-enum Registration { #[default] Absent, Published { routing: u64, sessions: (u32, u64) } }
+enum Registration { #[default] Absent, Published { routing: u64, sessions: (u64, u64) } }
 
 enum Publish { Keep, CheckParents, Remove, Update }
 
 impl Registration {
-    fn step(&mut self, next: Option<(u64, (u32, u64))>) -> Publish {
+    fn step(&mut self, next: Option<(u64, (u64, u64))>) -> Publish {
         match (*self, next) {
             (Self::Absent, None) => Publish::Keep,
             (Self::Published { routing: wr, sessions: ws }, Some((nr, ns))) if wr == nr && ws == ns => Publish::Keep,

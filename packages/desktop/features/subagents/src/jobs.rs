@@ -116,7 +116,7 @@ struct ScriptCallSession {
 }
 
 thread_local! {
-    static SCRIPT_CALLS: std::cell::RefCell<std::collections::HashMap<((u32, u32, u32), String, String), ScriptCallSession>> =
+    static SCRIPT_CALLS: std::cell::RefCell<std::collections::HashMap<((u64, u64, u64), String, String), ScriptCallSession>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static SCRIPT_LRU_TICK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }

@@ -127,7 +127,7 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str) -> El
                 .corners(corners)
                 .hover(p.hover)
                 .hover_motion(INSTANT, INSTANT)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
                 .child(row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
                     .child(text(item.label.clone()).font(ROW).color(p.text).truncate().shrink().min_w(0.0))
                     // The drawer leaves Favorites out, so every favorite shows its star here.
@@ -163,7 +163,7 @@ fn action<S: PickerHost>(p: &Pal, a: ModelAction) -> El {
         .radius(6.0)
         .hover(p.hover)
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
             s.close_picker(false);
             match a {
@@ -199,7 +199,7 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
                     .fill(if on { p.pressed } else { rune::Color::TRANSPARENT })
                     .hover(if on { rune::Color::TRANSPARENT } else { p.hover })
                     .hover_motion(INSTANT, INSTANT)
-                    .on_press_tx(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
                     .child(text(item.label.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0))
                     .children(on.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted).ml(4.0))),
             )

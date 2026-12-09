@@ -342,7 +342,7 @@ fn controls<H: SettingsHost + 'static>(s: &H, p: &Pal, e: &Entry) -> El {
         .fill(if recording { p.pressed } else { rune::Color::TRANSPARENT })
         .hover(if recording { p.pressed } else { p.hover })
         .press(p.pressed)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_capture(s, &id, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| toggle_capture(s, &id, tx))
         .child(content);
     let id = e.id.clone();
     let unbind = (recording && !keys.is_empty() && prefix.is_empty()).then(|| {
@@ -357,7 +357,7 @@ fn controls<H: SettingsHost + 'static>(s: &H, p: &Pal, e: &Entry) -> El {
             .focus_default(p)
             .hover(p.danger_bg)
             .press(p.pressed)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| unbind_shortcut(s, &id, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| unbind_shortcut(s, &id, tx))
             .child(text(t!("settings.shortcuts.unbind")).font(KEYS).color(p.danger))
     });
     // The row just saved offers + while its shortcut has room for another key (`extendable`).
@@ -375,7 +375,7 @@ fn controls<H: SettingsHost + 'static>(s: &H, p: &Pal, e: &Entry) -> El {
             .focus_default(p)
             .hover(p.hover)
             .press(p.pressed)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| extend_capture(s, &id, chord.clone(), tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| extend_capture(s, &id, chord.clone(), tx))
             .child(icon(&ic::PLUS, 16.0).color(p.muted))
     });
     row().gap(4.0).center_y().child(row().gap(4.0).center_y().children(unbind).child(button)).children(add)

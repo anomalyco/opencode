@@ -155,7 +155,7 @@ fn close_button<H: SettingsHost + 'static>(p: &Pal) -> El {
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| close_tx(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| close_tx(s, tx))
         .child(rune::icon(&widgets::DIALOG_CLOSE, 16.0).color(p.icon_muted))
 }
 
@@ -236,7 +236,7 @@ fn render_disclosure<H: SettingsHost + 'static>(p: &Pal, id: usize, title: &str,
         .focus_default(p)
         .hover_group_focus()
         .radius(4.0)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_disclosure(s, id, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| toggle_disclosure(s, id, tx))
         .child(text(label).font(BODY).color(p.faint).group_color(p.text));
     let mut out = col().w_full().gap(8.0).child(summary);
     if open {

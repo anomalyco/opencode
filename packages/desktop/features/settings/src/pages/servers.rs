@@ -502,7 +502,7 @@ fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSe
         let url = server.url.clone();
         widgets::button(t!("server.action.authenticate"), ButtonVariant::Neutral)
             .size(rune_kit::ButtonSize::Small)
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| open_edit_http(s, &url, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| open_edit_http(s, &url, tx))
             .build(&kit(p))
             .key(format!("settings-server-authenticate-{}", server.url))
     });

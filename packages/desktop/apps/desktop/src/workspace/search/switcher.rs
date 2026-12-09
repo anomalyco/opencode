@@ -77,7 +77,7 @@ impl SwitcherHost for App {
         (App::used_projects(self), App::other_projects(self))
     }
 
-    fn sessions_version(&self) -> (u32, u64) {
+    fn sessions_version(&self) -> (u64, u64) {
         (
             rune::Tracked::id(&self.sessions),
             rune::Tracked::version(&self.sessions)
@@ -85,7 +85,7 @@ impl SwitcherHost for App {
         )
     }
 
-    fn projects_version(&self) -> (u32, u64) {
+    fn projects_version(&self) -> (u64, u64) {
         (rune::Tracked::id(&self.projects), rune::Tracked::version(&self.projects))
     }
 

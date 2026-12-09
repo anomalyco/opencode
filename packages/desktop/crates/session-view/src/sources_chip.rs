@@ -208,7 +208,7 @@ pub fn chip<S: TimelineHost>(s: &S, p: &Pal, chip: &Chip) -> El {
         .hover_group_focus()
         .child(icons)
         .child(text(label).font(rune::TextStyle::new(12.0, 440.0).lh(16.0).tracking(0.05)).color(p.muted).group_color(p.text).single_line())
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| s.open_link(&href, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| s.open_link(&href, tx))
 }
 
 /// A site's favicon covers the tile as soon as it has pixels; a failed load shows its letter.

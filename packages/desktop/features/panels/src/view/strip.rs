@@ -208,7 +208,7 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
                 .hover(p.hover)
                 .press(p.pressed)
                 .hover_motion(INSTANT, INSTANT)
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| on_toggle_add_menu(s, pane, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| on_toggle_add_menu(s, pane, tx))
                 .on_secondary_press(move |s: &mut H, _: PointerPress, tx: &mut Tx| on_open_add_menu(s, pane, tx))
                 .child(icon(&ic::PLUS, 16.0).color(if menu_open { p.icon } else { p.icon_muted }));
             // Suppress the tooltip while the menu is open so it doesn't cover the first item.
@@ -244,7 +244,7 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
                 .hover(p.hover)
                 .press(p.pressed)
                 .hover_motion(INSTANT, INSTANT)
-                .on_press_tx(|s: &mut H, tx| toggle_bottom_region(s, tx))
+                .on_press(|s: &mut H, tx: &mut Tx| toggle_bottom_region(s, tx))
                 .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted)),
         );
     } else if reserve_toggle {
@@ -261,7 +261,7 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
                 .help_keys(opencode_ui::keymap::Bind::SideToggle.keycaps())
                 .radius(6.0)
                 .no_focus_ring()
-                .on_press_tx(|s: &mut H, tx: &mut Tx| crate::state::press_side_toggle(s, tx));
+                .on_press(|s: &mut H, tx: &mut Tx| crate::state::press_side_toggle(s, tx));
         }
         bar = bar.child(slot);
     }
@@ -328,7 +328,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
                     .hover(p.hover)
                     .press(p.pressed)
                     .hover_motion(INSTANT, INSTANT)
-                    .on_press_tx(move |s: &mut H, tx: &mut Tx| {
+                    .on_press(move |s: &mut H, tx: &mut Tx| {
                         close_side_tab(s, &close_key, tx);
                     })
                     .child(icon(&ic::CLOSE, 12.0).color(p.icon_muted)),
@@ -372,7 +372,7 @@ fn new_tab_trigger<H: PanelsHost + 'static>(
         // Selected as the mouse button goes down, as the pane's other tabs are (Kobalte's
         // `Tabs.Trigger`); a key or a tap selects it on the press.
         .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| side_new_tab_gesture(s, pane, &drag_nid, shown, d, tx))
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| on_new_tab_press(s, pane, &press_nid, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| on_new_tab_press(s, pane, &press_nid, tx))
         .child(
             text(opencode_i18n::t!("session.tab.new"))
                 .font(TAB_UI)
@@ -493,7 +493,7 @@ fn tab_trigger<H: PanelsHost + 'static>(
         .hover(if active { p.layer2 } else { p.hover })
         .hover_motion(INSTANT, INSTANT)
         .opacity(if dragging { 0.4 } else { 1.0 })
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &select_key, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &select_key, tx))
         .on_double_press(move |s: &mut H| promote_preview_tab(s, &promote_key))
         .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| on_open_tab_menu(s, &menu_key, ev, tx));
     if let Some(file) = &entry.tab.file {
@@ -601,7 +601,7 @@ fn close_button<H: PanelsHost + 'static>(
         .center()
         .hover(p.hover)
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(close)
+        .on_press(close)
         .child(
             icon(&ic::CLOSE, 16.0)
                 .color(if shown { p.icon_muted } else { Color::TRANSPARENT })

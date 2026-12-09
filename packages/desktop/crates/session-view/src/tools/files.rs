@@ -568,7 +568,7 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
         .corners([top, top, bottom, bottom])
         .hover_group_focus()
         .hover_motion(HOVER_FADE, HOVER_FADE)
-        .on_press_tx(toggle())
+        .on_press(toggle())
         .child(info)
         .child(marks);
     // The row sticks over its change as the timeline scrolls, under an open group's label

@@ -129,7 +129,7 @@ pub fn trigger<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .focusable(false)
             .a11y_hidden()
-            .on_press_tx(|s: &mut H, tx: &mut Tx| {
+            .on_press(|s: &mut H, tx: &mut Tx| {
                 tx.instant();
                 close(s);
             });

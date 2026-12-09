@@ -22,7 +22,7 @@ fn chip<H: QuoteHost + 'static>(s: &H, p: &Pal, item: &Pending) -> El {
         let active = s.active_line_comment_card() == Some(key);
         let body = card(p, &item.comment, false, active, false)
             .role("button")
-            .on_press_tx(move |s: &mut H, tx: &mut Tx| on_file_card_press(s, key, tx));
+            .on_press(move |s: &mut H, tx: &mut Tx| on_file_card_press(s, key, tx));
         let remove = remove_button(p, "comment", 160.0, move |s: &mut H| on_file_card_remove(s, key));
         return el().key(chip_key(key)).hover_group().child(body).child(remove);
     }
@@ -31,7 +31,7 @@ fn chip<H: QuoteHost + 'static>(s: &H, p: &Pal, item: &Pending) -> El {
         let href = note.live_href.clone().or_else(|| note.href.clone()).unwrap_or_default();
         let mut body = card(p, &item.comment, false, false, false).role("button");
         if !href.is_empty() {
-            body = body.on_press_tx(move |s: &mut H, tx: &mut Tx| s.open_note_card(&origin, &href, tx));
+            body = body.on_press(move |s: &mut H, tx: &mut Tx| s.open_note_card(&origin, &href, tx));
         }
         let remove = remove_button(p, "note", 160.0, move |s: &mut H| on_quote_card_remove(s, key));
         return el().key(chip_key(key)).hover_group().child(body).child(remove);
@@ -40,7 +40,7 @@ fn chip<H: QuoteHost + 'static>(s: &H, p: &Pal, item: &Pending) -> El {
     let body = card(p, &item.comment, true, active, false)
         .role("button")
         .label_static(opencode_i18n::t!("session.quote.add"))
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| on_quote_card_press(s, key, tx));
+        .on_press(move |s: &mut H, tx: &mut Tx| on_quote_card_press(s, key, tx));
     let remove = remove_button(p, "quote", 160.0, move |s: &mut H| on_quote_card_remove(s, key));
     el().key(chip_key(key)).hover_group().child(body).child(remove)
 }
