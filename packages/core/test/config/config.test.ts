@@ -463,6 +463,34 @@ describe("Config", () => {
     expect(ConfigHost.parseRegistryConfig("")).toBeUndefined()
   })
 
+  // Writes HKLM, so it runs only on Windows CI runners, never on a developer's machine.
+  describe.skipIf(process.platform !== "win32" || !process.env.CI)("Windows policy registry", () => {
+    test("reads the Config value in the Bun and Node builds", async () => {
+      const native = await import("@opencode/core/config/host.bun")
+      const reg = (...args: string[]) =>
+        Bun.spawnSync([path.join(native.ConfigHost.windowsDirectory(), "System32", "reg.exe"), ...args])
+      const remove = () => reg("delete", "HKLM\\SOFTWARE\\Policies\\opencode", "/f", "/reg:64")
+      const write = (text: string) =>
+        expect(
+          reg("add", "HKLM\\SOFTWARE\\Policies\\opencode", "/v", "Config", "/t", "REG_SZ", "/d", text, "/f", "/reg:64")
+            .exitCode,
+        ).toBe(0)
+      remove()
+      try {
+        expect(await native.ConfigHost.registryConfig()).toBeUndefined()
+        expect(await ConfigHost.registryConfig()).toBeUndefined()
+        const text = '{"username":"Zoë 日本"}'
+        write(text)
+        expect({ bun: await native.ConfigHost.registryConfig(), node: await ConfigHost.registryConfig() }).toEqual({
+          bun: text,
+          node: text,
+        })
+      } finally {
+        remove()
+      }
+    })
+  })
+
   it.live("loads explicit file and content overrides in priority order", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {
