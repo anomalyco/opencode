@@ -13,7 +13,7 @@ use crate::SessionPane;
 use crate::drag::note_zones;
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
-use crate::resize::{DragAxis, ResizeEvent, StepOutcome, step_resize_drag};
+use crate::resize::{DragAxis, DragDirection, ResizeEvent, StepOutcome, split_drag, step_resize_drag};
 use crate::state::{
     CloseTabGuardEvent, ResolvedRegion, SPLIT_MIN_H, press_side_toggle, resolve_side_region, session_side_mut,
     side_mounted, side_open,
@@ -567,19 +567,20 @@ fn on_split_resize_drag(host: &mut dyn PanelsHost, col_h: f32, split_h: f32, d: 
         None if matches!(d.phase, Phase::Up) => None,
         None => return tx.live_only(),
     };
+    let max_h = SPLIT_MIN_H.max(col_h - SPLIT_MIN_H);
     let event = match d.phase {
-        Phase::Down => ResizeEvent::Down { size: split_h, stored, clicks: d.clicks },
-        Phase::Move => ResizeEvent::Move { by: -d.dy },
+        Phase::Down => ResizeEvent::Down { size: split_h, min: SPLIT_MIN_H, max: max_h, stored, clicks: d.clicks },
+        Phase::Move => ResizeEvent::Move { position: d.dy, direction: DragDirection::Reversed },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
     match step_resize_drag(
         host,
         DragAxis::Split,
         event,
-        |s| s.split_resize,
-        |s, r| s.split_resize = r,
+        |s| &s.split_resize,
+        |s| &mut s.split_resize,
         stored,
-        |h| (col_h > 1.0).then(|| 1.0 - h.clamp(SPLIT_MIN_H, SPLIT_MIN_H.max(col_h - SPLIT_MIN_H)) / col_h),
+        |h| (col_h > 1.0).then(|| split_drag::clamp_value(h, SPLIT_MIN_H, max_h).map(|c| 1.0 - c / col_h)).flatten(),
         |st, v| st.split_ratio = v,
     ) {
         StepOutcome::Unchanged => tx.live_only(),
@@ -626,8 +627,8 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
                 // Seed anchor and initial size at the promoted full-mode side minimum (`hi_w`) so
                 // dragging immediately widens the side pane with zero dead zone or 1-frame flash.
                 {
-                    let side = host.side_mut();
-                    side.chat_resize.step(ResizeEvent::Reanchor { size: hi_w });
+                    let side = host.side();
+                    side.chat_resize.reanchor(hi_w, SESSION_MIN_W, hi_w);
                     side.live_drag.clear(DragAxis::Chat);
                 }
                 if stored.map(f32::to_bits) != Some(hi_w.to_bits()) {
@@ -647,22 +648,21 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
             }
         }
     }
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let event = match d.phase {
-        Phase::Down => ResizeEvent::Down { size: chat, stored, clicks: d.clicks },
+        Phase::Down => ResizeEvent::Down { size: chat, min: SESSION_MIN_W, max: hi_w, stored, clicks: d.clicks },
         // The chat grows toward the side region: right, or left in a right-to-left window.
-        Phase::Move => ResizeEvent::Move {
-            by: if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { -d.dx } else { d.dx },
-        },
+        Phase::Move => ResizeEvent::Move { position: d.dx, direction: DragDirection::from_reversed(rtl) },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
     let outcome = step_resize_drag(
         host,
         DragAxis::Chat,
         event,
-        |s| s.chat_resize,
-        |s, r| s.chat_resize = r,
+        |s| &s.chat_resize,
+        |s| &mut s.chat_resize,
         stored,
-        |w| Some(w.clamp(SESSION_MIN_W, hi_w)),
+        |w| split_drag::clamp_value(w, SESSION_MIN_W, hi_w),
         |st, v| st.session_width = v,
     );
     match outcome {

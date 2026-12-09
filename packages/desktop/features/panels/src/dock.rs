@@ -8,7 +8,7 @@ use opencode_ui::palette::{Elevate as _, Pal};
 
 use crate::SessionPane;
 use crate::host::PanelsHost;
-use crate::resize::{DragAxis, ResizeEvent, StepOutcome, step_resize_drag};
+use crate::resize::{DragAxis, DragDirection, ResizeEvent, StepOutcome, split_drag, step_resize_drag};
 use crate::state::{BOTTOM_MIN_H, ResolvedRegion, bottom_open, session_side_mut};
 use crate::tabs::session_tab_pane;
 use crate::view::{SIDE_SPRING, pane_box};
@@ -202,8 +202,8 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
                 // zero dead drag zone and zero 1-frame flash while keeping original `stored`.
                 let promoted_h = min_h.min(hi_h);
                 {
-                    let side = host.side_mut();
-                    side.bottom_resize.step(ResizeEvent::Reanchor { size: promoted_h });
+                    let side = host.side();
+                    side.bottom_resize.reanchor(promoted_h, min_h, hi_h);
                     side.live_drag.clear(DragAxis::Bottom);
                 }
                 if stored.map(f32::to_bits) != Some(promoted_h.to_bits()) {
@@ -224,18 +224,18 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
         }
     }
     let event = match d.phase {
-        Phase::Down => ResizeEvent::Down { size: h, stored, clicks: d.clicks },
-        Phase::Move => ResizeEvent::Move { by: -d.dy },
+        Phase::Down => ResizeEvent::Down { size: h, min: min_h, max: hi_h, stored, clicks: d.clicks },
+        Phase::Move => ResizeEvent::Move { position: d.dy, direction: DragDirection::Reversed },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
     let outcome = step_resize_drag(
         host,
         DragAxis::Bottom,
         event,
-        |s| s.bottom_resize,
-        |s, r| s.bottom_resize = r,
+        |s| &s.bottom_resize,
+        |s| &mut s.bottom_resize,
         stored,
-        |next_h| Some(next_h.clamp(min_h, hi_h)),
+        |next_h| split_drag::clamp_value(next_h, min_h, hi_h),
         |st, v| st.bottom_height = v,
     );
     let sync_live = |host: &dyn PanelsHost| -> (f32, Option<f32>) {

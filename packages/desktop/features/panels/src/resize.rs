@@ -1,70 +1,71 @@
 //! A side region resize handle's gesture (`resize-handle-machine.ts`). The chat divider, the
 //! split divider and the bottom dock's top edge each hold one (`SideState`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+
+pub(crate) use rune_kit::headless::split_drag::{self, DragDirection};
+use rune_kit::headless::split_drag::{
+    SplitDragConfig, SplitDragEffect, SplitDragEffects, SplitDragEvent, SplitDragState,
+};
 
 use crate::host::PanelsHost;
 use crate::state::{SessionSideState, SideState};
 
-/// One handle's gesture.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Resize {
+/// Coarse tracked phase of a side-region resize handle (changes only on `Down` and `Up`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResizePhase {
     #[default]
     Idle,
-    /// Dragging, from the size the pane had as the press came and what the session stored then.
-    Dragging { from: f32, was: Option<f32> },
+    Active,
+}
+
+/// One handle's gesture: a tracked [`ResizePhase`] paired with an untracked `Cell<SplitDragState>`
+/// and the session's pre-drag `Option<f32>` so per-pixel `Move` updates never bump `Tracked` `SIDE`
+/// and `Cancel` restores `None` or the prior size across [`SplitDragEvent::Reanchor`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Resize {
+    phase: ResizePhase,
+    drag: Cell<SplitDragState>,
+    was: Cell<Option<f32>>,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum ResizeEvent {
-    /// A press on the handle: the pane's laid-out `size`, the session's `stored` setting, and
-    /// which click of a run it is.
-    Down { size: f32, stored: Option<f32>, clicks: u32 },
-    /// Replaces the drag anchor (e.g. when promoting a compact pane to its full minimum on the
-    /// first `Move`) while preserving the original `stored` value for drag cancellation.
-    Reanchor { size: f32 },
-    /// The pointer moved `by` points, in the direction the pane grows, since the press.
-    Move { by: f32 },
+    /// A press on the handle: laid-out `size`, bounds `[min, max]`, the session's `stored`
+    /// setting, and which click of a run it is (`clicks > 1` is ignored).
+    Down { size: f32, min: f32, max: f32, stored: Option<f32>, clicks: u32 },
+    /// Pointer travel along the handle's axis since press, signed by `direction`.
+    Move { position: f32, direction: DragDirection },
     Up { cancelled: bool },
 }
 
-/// What the handle's owner does after a step.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ResizeEffect {
-    None,
-    /// Size the pane to this, before its owner clamps it.
-    Size(f32),
-    /// Put back what the session stored as the drag began.
-    Restore(Option<f32>),
-}
-
 impl Resize {
-    pub fn dragging(self) -> bool {
-        self != Self::Idle
+    fn config(direction: DragDirection) -> SplitDragConfig {
+        // Desktop's handle ignores the second press of a double click (`event.detail > 1`).
+        SplitDragConfig::points()
+            .direction(direction)
+            .epsilon(0.0)
+            .ignore_multi_click(true)
     }
 
-    pub fn same_bits(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Idle, Self::Idle) => true,
-            (Self::Dragging { from: a, was: wa }, Self::Dragging { from: b, was: wb }) => {
-                a.to_bits() == b.to_bits() && wa.map(f32::to_bits) == wb.map(f32::to_bits)
-            }
-            _ => false,
-        }
+    pub fn dragging(&self) -> bool {
+        self.phase == ResizePhase::Active
     }
 
-    pub fn step(&mut self, event: ResizeEvent) -> ResizeEffect {
-        let (next, effect) = match (*self, event) {
-            // Desktop's handle ignores the second press of a double click (`event.detail > 1`).
-            (_, ResizeEvent::Down { size, stored, clicks: ..=1 }) => (Self::Dragging { from: size, was: stored }, ResizeEffect::None),
-            (Self::Dragging { was, .. }, ResizeEvent::Reanchor { size }) => (Self::Dragging { from: size, was }, ResizeEffect::None),
-            (Self::Dragging { from, was }, ResizeEvent::Move { by }) => (Self::Dragging { from, was }, ResizeEffect::Size(from + by)),
-            (Self::Dragging { was, .. }, ResizeEvent::Up { cancelled: true }) => (Self::Idle, ResizeEffect::Restore(was)),
-            (_, ResizeEvent::Up { .. }) => (Self::Idle, ResizeEffect::None),
-            (state, ResizeEvent::Down { .. } | ResizeEvent::Reanchor { .. } | ResizeEvent::Move { .. }) => (state, ResizeEffect::None),
-        };
-        *self = next;
-        effect
+    fn step_inner(&self, event: SplitDragEvent, cfg: &SplitDragConfig) -> SplitDragEffects {
+        let mut st = self.drag.get();
+        let effects = split_drag::step(&mut st, event, cfg);
+        self.drag.set(st);
+        effects
+    }
+
+    /// Replaces the drag anchor (e.g. when promoting a compact pane to its full minimum on the
+    /// first `Move`) while preserving `initial_value` and the original `stored` value on cancel.
+    pub fn reanchor(&self, size: f32, min: f32, max: f32) {
+        let _ = self.step_inner(
+            SplitDragEvent::Reanchor { origin: 0.0, base_value: size, min, max },
+            &Self::config(DragDirection::Forward),
+        );
     }
 }
 
@@ -222,6 +223,42 @@ impl LiveDragSizes {
     }
 }
 
+fn write_session_value(
+    side: &mut SideState,
+    key: &str,
+    val: Option<f32>,
+    set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
+) {
+    if let Some(st) = side.sessions.get_mut(key) {
+        set_value(st, val);
+    } else {
+        set_value(side.sessions.entry(key.to_owned()).or_default(), val);
+    }
+}
+
+fn commit_phase(
+    host: &mut dyn PanelsHost,
+    phase_changed: bool,
+    next_phase: ResizePhase,
+    get_resize_mut: impl FnOnce(&mut SideState) -> &mut Resize,
+    commit: Option<(String, Option<f32>)>,
+    set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
+) -> StepOutcome {
+    if !phase_changed && commit.is_none() {
+        return StepOutcome::Unchanged;
+    }
+    let side = host.side_mut();
+    if phase_changed {
+        get_resize_mut(side).phase = next_phase;
+    }
+    let root = commit.as_ref().map(|(k, _)| k.clone());
+    if let Some((key, val)) = commit {
+        write_session_value(side, &key, val, set_value);
+    }
+    side.resize_only.record(root.as_deref());
+    StepOutcome::Committed
+}
+
 /// Steps a resize handle without calling `host.side_mut()` on `Move` frames or no-ops.
 ///
 /// `Down` and `Up` perform one tracked `host.side_mut()` borrow (recording `resize_only`) so
@@ -234,74 +271,74 @@ pub(crate) fn step_resize_drag(
     host: &mut dyn PanelsHost,
     axis: DragAxis,
     event: ResizeEvent,
-    get_resize: impl Fn(&SideState) -> Resize,
-    set_resize: impl FnOnce(&mut SideState, Resize),
+    get_resize: impl Fn(&SideState) -> &Resize,
+    get_resize_mut: impl FnOnce(&mut SideState) -> &mut Resize,
     stored: Option<f32>,
-    clamp_next: impl FnOnce(f32) -> Option<f32>,
+    map_next: impl FnOnce(f32) -> Option<f32>,
     set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
 ) -> StepOutcome {
-    let prev = get_resize(host.side());
-    let mut next = prev;
-    let effect = next.step(event);
-    if matches!(event, ResizeEvent::Move { .. }) {
-        let ResizeEffect::Size(v) = effect else { return StepOutcome::Unchanged };
-        let Some(clamped) = clamp_next(v) else { return StepOutcome::Unchanged };
-        let Some(root) = host.panel_session_id().map(|sid| host.panel_root(sid).to_owned()) else {
-            return StepOutcome::Unchanged;
-        };
-        let current = host.side().live_drag.get(axis, &root).unwrap_or(stored);
-        if current.map(f32::to_bits) == Some(clamped.to_bits()) {
-            return StepOutcome::Unchanged;
-        }
-        if let Some((prev_root, prev_val)) = host.side().live_drag.set(axis, &root, Some(clamped)) {
-            let side = host.side_mut();
-            if let Some(st) = side.sessions.get_mut(&prev_root) {
-                set_value(st, prev_val);
-            } else {
-                set_value(side.sessions.entry(prev_root.clone()).or_default(), prev_val);
+    let resize = get_resize(host.side());
+    match event {
+        ResizeEvent::Move { position, direction } => {
+            if !resize.dragging() {
+                return StepOutcome::Unchanged;
             }
-            side.resize_only.record(Some(&prev_root));
-            return StepOutcome::Committed;
-        }
-        return StepOutcome::LiveMoved(clamped);
-    }
-    let resize_changed = !next.same_bits(prev);
-    let pending = host.side().live_drag.take(axis);
-    let (commit_root, commit_val) = match effect {
-        ResizeEffect::Restore(was) => {
-            if stored.map(f32::to_bits) != was.map(f32::to_bits) {
-                let root = host
-                    .panel_session_id()
-                    .map(|sid| host.panel_root(sid).to_owned())
-                    .or_else(|| pending.map(|(k, _)| k));
-                (root, Some(was))
-            } else {
-                (None, None)
+            let effects = resize.step_inner(SplitDragEvent::Moved { position }, &Resize::config(direction));
+            let Some(mapped) = effects.live().and_then(map_next) else {
+                return StepOutcome::Unchanged;
+            };
+            let prev = {
+                let Some(sid) = host.panel_session_id() else { return StepOutcome::Unchanged };
+                let root = host.panel_root(sid);
+                let live_drag = &host.side().live_drag;
+                let current = live_drag.get(axis, root).unwrap_or(stored);
+                if current.map(f32::to_bits) == Some(mapped.to_bits()) {
+                    return StepOutcome::Unchanged;
+                }
+                live_drag.set(axis, root, Some(mapped))
+            };
+            if let Some((prev_root, prev_val)) = prev {
+                let side = host.side_mut();
+                write_session_value(side, &prev_root, prev_val, set_value);
+                side.resize_only.record(Some(&prev_root));
+                return StepOutcome::Committed;
             }
+            StepOutcome::LiveMoved(mapped)
         }
-        ResizeEffect::None => match pending {
-            Some((k, val)) => (Some(k), Some(val)),
-            None => (None, None),
-        },
-        ResizeEffect::Size(v) => match clamp_next(v).filter(|&v| stored.map(f32::to_bits) != Some(v.to_bits())) {
-            Some(val) => (host.panel_session_id().map(|sid| host.panel_root(sid).to_owned()), Some(Some(val))),
-            None => (None, None),
-        },
-    };
-    if !resize_changed && (commit_val.is_none() || commit_root.is_none()) {
-        return StepOutcome::Unchanged;
-    }
-    let side = host.side_mut();
-    if resize_changed {
-        set_resize(side, next);
-    }
-    if let (Some(val), Some(key)) = (commit_val, commit_root.as_deref()) {
-        if let Some(st) = side.sessions.get_mut(key) {
-            set_value(st, val);
-        } else {
-            set_value(side.sessions.entry(key.to_owned()).or_default(), val);
+        ResizeEvent::Down { size, min, max, stored: was_stored, clicks } => {
+            let mut fresh = SplitDragState::Idle;
+            let _ = split_drag::step(
+                &mut fresh,
+                SplitDragEvent::press_clicks(0.0, size, min, max, clicks),
+                &Resize::config(DragDirection::Forward),
+            );
+            if !fresh.is_active() {
+                return StepOutcome::Unchanged;
+            }
+            let phase_changed = resize.phase != ResizePhase::Active;
+            resize.drag.set(fresh);
+            resize.was.set(was_stored);
+            let pending = host.side().live_drag.take(axis);
+            commit_phase(host, phase_changed, ResizePhase::Active, get_resize_mut, pending, set_value)
+        }
+        ResizeEvent::Up { cancelled } => {
+            let phase_changed = resize.phase != ResizePhase::Idle;
+            let was = resize.was.take();
+            let ev = if cancelled { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
+            let effect = resize.step_inner(ev, &Resize::config(DragDirection::Forward)).effect;
+            let pending = host.side().live_drag.take(axis);
+            let commit = match effect {
+                Some(SplitDragEffect::Cancel { .. }) => (stored.map(f32::to_bits) != was.map(f32::to_bits))
+                    .then(|| {
+                        host.panel_session_id()
+                            .map(|sid| host.panel_root(sid).to_owned())
+                            .or_else(|| pending.map(|(k, _)| k))
+                            .map(|root| (root, was))
+                    })
+                    .flatten(),
+                _ => pending,
+            };
+            commit_phase(host, phase_changed, ResizePhase::Idle, get_resize_mut, commit, set_value)
         }
     }
-    side.resize_only.record(commit_root.as_deref());
-    StepOutcome::Committed
 }

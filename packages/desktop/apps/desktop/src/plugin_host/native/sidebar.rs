@@ -9,6 +9,10 @@ use std::cell::Cell;
 
 use opencode_i18n::t;
 use rune::{Align, Cursor, Drag, El, KeyEvent, Phase, PointerPress, PopupAnchor, Tx, col, el, row};
+use rune_kit::headless::split_drag::{
+    self, DragDirection, SplitDragConfig, SplitDragEffect, SplitDragEffects, SplitDragEvent,
+    SplitDragState,
+};
 use rune_psychoscript::NodeArgs;
 
 use super::p;
@@ -27,24 +31,7 @@ pub const SINGLE_PANE_W: f32 = 420.0;
 /// Live bucket step while dragging `ui.panelSidebar`'s inner divider; endpoint hits (`min`/`max`)
 /// and pointer release (`Phase::Up`) always commit the exact dragged width.
 const DRAG_STEP_PX: f32 = 4.0;
-
-/// The resize handle's gesture.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Resize {
-    #[default]
-    Idle,
-    /// Dragging, from the width the sidebar had and what the user had set then.
-    Dragging { from: f32, was: Option<f32> },
-}
-
-/// What moves the handle.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ResizeEvent {
-    Down { width: f32 },
-    Move { dx: f32, min: f32, max: f32 },
-    Up { cancelled: bool },
-    Reset,
-}
+const MOVE_EPSILON: f32 = 0.25;
 
 /// The edge of the panel the sidebar sits on (`sidebarSide`): the inline start (left in a
 /// left-to-right layout) or the inline end.
@@ -83,11 +70,13 @@ pub struct PanelSidebar {
     /// The width the user dragged it to; the default until then.
     pub width: Option<f32>,
     pub side: Side,
-    pub resize: Resize,
     /// Active single pane when the panel is narrower than [`SINGLE_PANE_W`].
     pub narrow_pane: NarrowPane,
-    /// Exact dragged width deferred within the current `DRAG_STEP_PX` bucket until pointer release.
-    pending_width: Cell<Option<f32>>,
+    /// Untracked drag state machine stepped via `Tracked::untracked` on `Down` and intra-bucket
+    /// `Move` frames so sub-bucket pointer travel never bumps `Tracked<PanelSidebar>`.
+    drag: Cell<SplitDragState>,
+    /// Pre-drag `Option<f32>` width saved on press so cancel restores `None` or the prior width.
+    drag_was: Cell<Option<f32>>,
 }
 
 impl Default for PanelSidebar {
@@ -96,9 +85,9 @@ impl Default for PanelSidebar {
             opened: true,
             width: None,
             side: Side::Start,
-            resize: Resize::Idle,
             narrow_pane: NarrowPane::Main,
-            pending_width: Cell::new(None),
+            drag: Cell::new(SplitDragState::Idle),
+            drag_was: Cell::new(None),
         }
     }
 }
@@ -112,9 +101,9 @@ impl PanelSidebar {
             opened: v["sidebarOpened"].as_bool().unwrap_or(true),
             width: v["sidebarWidth"].as_f64().map(|w| (w as f32).clamp(MIN_W, MAX_W)),
             side: Side::parse(v["sidebarSide"].as_str().unwrap_or_default()),
-            resize: Resize::Idle,
             narrow_pane: NarrowPane::Main,
-            pending_width: Cell::new(None),
+            drag: Cell::new(SplitDragState::Idle),
+            drag_was: Cell::new(None),
         }
     }
 
@@ -171,33 +160,28 @@ impl PanelSidebar {
         }
     }
 
-    /// Steps the resize gesture; a width it settles on is kept.
-    pub fn step(&mut self, event: ResizeEvent) {
-        let before = self.width;
-        self.step_resize(event);
-        if self.resize == Resize::Idle && self.width != before || matches!(event, ResizeEvent::Up { cancelled: false }) {
-            self.save();
-        }
+    fn drag_config(at: Side) -> SplitDragConfig {
+        let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+        SplitDragConfig::points()
+            .direction(DragDirection::from_reversed((at == Side::End) ^ rtl))
+            .bucket_step(Some(DRAG_STEP_PX))
+            .epsilon(MOVE_EPSILON)
     }
 
-    fn step_resize(&mut self, event: ResizeEvent) {
-        self.pending_width.set(None);
-        self.resize = match (self.resize, event) {
-            (_, ResizeEvent::Down { width }) => Resize::Dragging { from: width, was: self.width },
-            (Resize::Dragging { from, was }, ResizeEvent::Move { dx, min, max }) => {
-                self.width = Some((from + dx).clamp(min, max));
-                Resize::Dragging { from, was }
-            }
-            (Resize::Dragging { was, .. }, ResizeEvent::Up { cancelled: true }) => {
-                self.width = was;
-                Resize::Idle
-            }
-            (_, ResizeEvent::Reset) => {
-                self.width = None;
-                Resize::Idle
-            }
-            (_, ResizeEvent::Up { .. }) | (Resize::Idle, ResizeEvent::Move { .. }) => Resize::Idle,
-        };
+    fn step_drag(&self, event: SplitDragEvent, cfg: &SplitDragConfig) -> SplitDragEffects {
+        let mut st = self.drag.get();
+        let effects = split_drag::step(&mut st, event, cfg);
+        self.drag.set(st);
+        effects
+    }
+
+    /// Resets any active drag and clears the stored custom width back to the default.
+    pub fn reset_width(&mut self) {
+        let _ = self.step_drag(SplitDragEvent::Reset { value: DEFAULT_W }, &SplitDragConfig::points());
+        self.drag_was.set(None);
+        if self.width.take().is_some() {
+            self.save();
+        }
     }
 }
 
@@ -369,51 +353,71 @@ fn handle(width: f32, min: f32, max: f32, at: Side) -> El {
         .w(8.0)
         .cursor(Cursor::ResizeColumn)
         .on_double_press(|s: &mut App, tx: &mut Tx| {
+            let ps_u = rune::Tracked::untracked(&s.workspace_panes.panel_sidebar);
+            if ps_u.width.is_none() {
+                let _ = ps_u.step_drag(SplitDragEvent::Reset { value: DEFAULT_W }, &SplitDragConfig::points());
+                ps_u.drag_was.set(None);
+                return tx.live_only();
+            }
             tx.instant();
-            s.workspace_panes.panel_sidebar.step(ResizeEvent::Reset);
+            s.workspace_panes.panel_sidebar.reset_width();
         })
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
             // The pointer's travel towards the panel's middle widens it: left to right from the
             // start edge, and the other way from the end edge or in a right-to-left layout.
-            let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-            let dx = if (at == Side::End) != rtl { -d.dx } else { d.dx };
+            let cfg = PanelSidebar::drag_config(at);
+            let ps_u = rune::Tracked::untracked(&s.workspace_panes.panel_sidebar);
             match d.phase {
                 Phase::Down => {
-                    tx.instant();
-                    s.workspace_panes.panel_sidebar.step(ResizeEvent::Down { width });
+                    let was = ps_u.width;
+                    let _ = ps_u.step_drag(SplitDragEvent::press(0.0, width, min, max), &cfg);
+                    ps_u.drag_was.set(ps_u.drag.get().is_active().then_some(was).flatten());
+                    tx.live_only();
                 }
                 Phase::Move => {
-                    let ps_u = rune::Tracked::untracked(&s.workspace_panes.panel_sidebar);
-                    let Resize::Dragging { from, .. } = ps_u.resize else {
-                        return tx.live_only();
-                    };
-                    let next = (from + dx).clamp(min, max);
-                    let cur = ps_u.width.unwrap_or(from).clamp(min, max);
-                    if !next.is_finite() || (next - cur).abs() < 0.25 {
-                        ps_u.pending_width.set(None);
-                        return tx.live_only();
+                    let effects = ps_u.step_drag(SplitDragEvent::Moved { position: d.dx }, &cfg);
+                    if effects.bucket_or_bound_crossed
+                        && let Some(next) = effects.live()
+                    {
+                        tx.instant();
+                        s.workspace_panes.panel_sidebar.width = Some(next);
+                    } else {
+                        tx.live_only();
                     }
-                    let hit_bound = (next <= min && cur > min) || (next >= max && cur < max);
-                    let crossed = (next / DRAG_STEP_PX).floor() != (cur / DRAG_STEP_PX).floor();
-                    if !hit_bound && !crossed {
-                        ps_u.pending_width.set(Some(next));
-                        return tx.live_only();
-                    }
-                    ps_u.pending_width.set(None);
-                    tx.instant();
-                    s.workspace_panes.panel_sidebar.step(ResizeEvent::Move { dx, min, max });
                 }
                 Phase::Up => {
-                    tx.instant();
-                    let ps = &mut *s.workspace_panes.panel_sidebar;
-                    let pending = ps.pending_width.take();
-                    if !d.cancelled()
-                        && let Some(final_w) = pending
-                        && matches!(ps.resize, Resize::Dragging { .. })
-                    {
-                        ps.width = Some(final_w.clamp(min, max));
+                    let was = ps_u.drag_was.take();
+                    let event = if d.cancelled() { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
+                    match ps_u.step_drag(event, &cfg).effect {
+                        Some(SplitDragEffect::Cancel { .. }) => {
+                            if ps_u.width.map(f32::to_bits) != was.map(f32::to_bits) {
+                                tx.instant();
+                                let ps = &mut *s.workspace_panes.panel_sidebar;
+                                ps.width = was;
+                                ps.save();
+                            } else {
+                                tx.live_only();
+                            }
+                        }
+                        Some(SplitDragEffect::Commit { value, changed }) => {
+                            let target = if changed {
+                                split_drag::clamp_value(value, min, max).or(ps_u.width)
+                            } else {
+                                ps_u.width
+                            };
+                            if ps_u.width.map(f32::to_bits) != target.map(f32::to_bits)
+                                || target.map(f32::to_bits) != was.map(f32::to_bits)
+                            {
+                                tx.instant();
+                                let ps = &mut *s.workspace_panes.panel_sidebar;
+                                ps.width = target;
+                                ps.save();
+                            } else {
+                                tx.live_only();
+                            }
+                        }
+                        _ => tx.live_only(),
                     }
-                    ps.step(ResizeEvent::Up { cancelled: d.cancelled() });
                 }
             }
         })

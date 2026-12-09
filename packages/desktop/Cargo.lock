@@ -3521,6 +3521,7 @@ dependencies = [
  "opencode-runtime",
  "opencode-ui",
  "rune",
+ "rune-kit",
  "rune-knobs",
  "rune-theme-opencode",
  "serde_json",

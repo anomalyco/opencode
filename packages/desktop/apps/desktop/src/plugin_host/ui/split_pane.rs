@@ -9,7 +9,11 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{Color, Cursor, Drag, El, Key, KeyEvent, Live, Phase, Tx, col, el, row};
+use rune::{Color, Cursor, Drag, El, KeyEvent, Live, Phase, Tx, col, el, row};
+use rune_kit::headless::split_drag::{
+    self, DragDirection, SplitDragConfig, SplitDragEffect, SplitDragEffects, SplitDragEvent,
+    SplitDragState, SplitKeyAxis, SplitKeyConfig, SplitKeyOutcome,
+};
 use rune_psychoscript::{Data, NodeArgs};
 
 use crate::App;
@@ -23,6 +27,7 @@ const HANDLE_THICKNESS: f32 = 6.0;
 /// Coarse 32 pt bucket step for firing the JS `onResize` callback during active drags; endpoint
 /// hits (`minSize`/`maxSize`) and `Phase::Up` always flush the exact final size.
 const RESIZE_CALLBACK_BUCKET_PX: f32 = 32.0;
+const MOVE_EPSILON: f32 = 0.25;
 /// Upper bound on cached per-divider `SplitLive` handles (never evicts the actively dragged key).
 const MAX_SPLIT_LIVE: usize = 128;
 
@@ -70,135 +75,11 @@ pub enum SplitDir {
     Vertical,
 }
 
-/// Explicit state machine for dragging a `ui.splitPane` divider.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum SplitDragState {
-    #[default]
-    Idle,
-    Dragging {
-        plugin: Rc<str>,
-        key: String,
-        dir: SplitDir,
-        start_size: f32,
-        min_size: f32,
-        max_size: f32,
-        current: f32,
-    },
-}
-
-impl SplitDragState {
-    fn plugin(&self) -> Option<&str> {
-        match self {
-            Self::Idle => None,
-            Self::Dragging { plugin, .. } => Some(plugin.as_ref()),
-        }
-    }
-
-    fn dragging_key(&self) -> Option<&str> {
-        match self {
-            Self::Idle => None,
-            Self::Dragging { key, .. } => Some(key.as_str()),
-        }
-    }
-
-    fn preview_size(&self, delta: f32) -> Option<f32> {
-        let Self::Dragging { start_size, min_size, max_size, .. } = self else {
-            return None;
-        };
-        let next = (*start_size + delta).clamp(*min_size, *max_size);
-        next.is_finite().then_some(next)
-    }
-
-    fn hit_bound(&self, next: f32, prev: f32) -> bool {
-        let Self::Dragging { min_size, max_size, .. } = self else {
-            return false;
-        };
-        (next <= *min_size && prev > *min_size) || (next >= *max_size && prev < *max_size)
-    }
-
-    fn should_emit_callback(&self, next: f32, last_emitted: Option<f32>) -> bool {
-        let Self::Dragging { start_size, .. } = self else {
-            return false;
-        };
-        let baseline = last_emitted.unwrap_or(*start_size);
-        if (next - baseline).abs() < 0.25 {
-            return false;
-        }
-        self.hit_bound(next, baseline)
-            || (next / RESIZE_CALLBACK_BUCKET_PX).floor() != (baseline / RESIZE_CALLBACK_BUCKET_PX).floor()
-    }
-}
-
-/// Input events for [`step`].
-pub enum SplitDragEvent {
-    Down {
-        plugin: Rc<str>,
-        key: String,
-        dir: SplitDir,
-        start_size: f32,
-        min_size: f32,
-        max_size: f32,
-    },
-    Move {
-        delta: f32,
-    },
-    Up {
-        cancelled: bool,
-    },
-    ClearPlugin(Rc<str>),
-}
-
-/// Effects returned by [`step`].
-#[derive(Clone, Debug, PartialEq)]
-pub enum SplitDragEffect {
-    None,
-    Resize { key: String, size: f32 },
-    Restore { key: String, size: f32 },
-}
-
-/// Pure transition function for [`SplitDragState`].
-pub fn step(state: &mut SplitDragState, event: SplitDragEvent) -> SplitDragEffect {
-    match event {
-        SplitDragEvent::Down { plugin, key, dir, start_size, min_size, max_size } => {
-            let clamped = start_size.clamp(min_size, max_size.max(min_size));
-            *state = SplitDragState::Dragging {
-                plugin,
-                key,
-                dir,
-                start_size: clamped,
-                min_size,
-                max_size: max_size.max(min_size),
-                current: clamped,
-            };
-            SplitDragEffect::None
-        }
-        SplitDragEvent::Move { delta } => {
-            let SplitDragState::Dragging { key, start_size, min_size, max_size, current, .. } = state else {
-                return SplitDragEffect::None;
-            };
-            let next = (*start_size + delta).clamp(*min_size, *max_size);
-            if (next - *current).abs() < 0.25 {
-                return SplitDragEffect::None;
-            }
-            *current = next;
-            SplitDragEffect::Resize { key: key.clone(), size: next }
-        }
-        SplitDragEvent::Up { cancelled } => {
-            let prev = std::mem::take(state);
-            match prev {
-                SplitDragState::Dragging { key, start_size, .. } if cancelled => {
-                    SplitDragEffect::Restore { key, size: start_size }
-                }
-                _ => SplitDragEffect::None,
-            }
-        }
-        SplitDragEvent::ClearPlugin(id) => {
-            if state.plugin() == Some(id.as_ref()) {
-                *state = SplitDragState::Idle;
-            }
-            SplitDragEffect::None
-        }
-    }
+/// Owning plugin and namespaced key for the currently active divider drag.
+#[derive(Clone, Debug)]
+struct DragTarget {
+    plugin: Rc<str>,
+    key: String,
 }
 
 /// User-dragged/keyboard size paired with the controlled `size` prop bit pattern that was active
@@ -222,9 +103,9 @@ struct SplitLive {
 
 #[derive(Default)]
 pub(crate) struct SplitPaneRuntime {
-    pub drag: RefCell<SplitDragState>,
-    /// Latest first-pane size for the active drag (flushed into `sizes` on `Phase::Up`).
-    drag_laid: Cell<f32>,
+    /// Untracked `Copy` drag state machine stepped via `slots.untracked(&SPLIT_PANE)`.
+    drag_state: Cell<SplitDragState>,
+    drag_target: RefCell<Option<DragTarget>>,
     /// Whether the active drag wrote at least one mid-drag `sizes` commit (e.g. `onResize`).
     drag_committed: Cell<bool>,
     /// Whether the active drag emitted at least one JS `onResize` callback.
@@ -242,11 +123,42 @@ pub(crate) struct SplitPaneRuntime {
 }
 
 impl SplitPaneRuntime {
-    fn live_size(&self, full_key: &str, prop_size: Option<f32>, is_drag: bool) -> f32 {
+    fn is_dragging_key(&self, key: &str) -> bool {
+        self.drag_state.get().is_active()
+            && self.drag_target.borrow().as_ref().is_some_and(|t| t.key == key)
+    }
+
+    fn step_drag(&self, event: SplitDragEvent, cfg: &SplitDragConfig) -> SplitDragEffects {
+        let mut st = self.drag_state.get();
+        let effects = split_drag::step(&mut st, event, cfg);
+        self.drag_state.set(st);
+        effects
+    }
+
+    fn upsert_size(&self, key: &str, entry: StoredSize) {
+        let mut sizes = self.sizes.borrow_mut();
+        if let Some(slot) = sizes.get_mut(key) {
+            *slot = entry;
+        } else {
+            sizes.insert(key.to_owned(), entry);
+        }
+    }
+
+    fn read_size(&self, full_key: &str, prop_size: Option<f32>) -> f32 {
+        let prop_bits = prop_size.map(f32::to_bits);
+        if let Some(stored) = self.sizes.borrow().get(full_key).copied()
+            && (prop_bits.is_none() || stored.prop_bits == prop_bits)
+        {
+            return stored.size;
+        }
+        prop_size.unwrap_or(DEFAULT_SIZE)
+    }
+
+    fn live_size(&self, full_key: &str, prop_size: Option<f32>) -> f32 {
         let prop_bits = prop_size.map(f32::to_bits);
         let mut sizes = self.sizes.borrow_mut();
         if let Some(stored) = sizes.get(full_key).copied() {
-            if is_drag || prop_bits.is_none() || stored.prop_bits == prop_bits {
+            if prop_bits.is_none() || stored.prop_bits == prop_bits {
                 return stored.size;
             }
             // Controlled prop diverged from the drag baseline: clear the stale drag override so
@@ -262,8 +174,9 @@ impl SplitPaneRuntime {
             return existing.clone();
         }
         if map.len() >= MAX_SPLIT_LIVE {
-            let active = self.drag.borrow().dragging_key().map(str::to_owned);
-            map.retain(|k, _| active.as_deref() == Some(k.as_str()));
+            let target = self.drag_target.borrow();
+            let active = target.as_ref().map(|t| t.key.as_str());
+            map.retain(|k, _| active == Some(k.as_str()));
         }
         let lv = SplitLive {
             size: Live::new(init_size),
@@ -278,6 +191,28 @@ impl SplitPaneRuntime {
         self.drag_cb_committed.set(false);
         self.drag_start_prop.set(None);
         self.drag_last_emitted.set(None);
+    }
+
+    fn clear_drag(&self) {
+        self.reset_drag_meta();
+        self.drag_state.set(SplitDragState::Idle);
+        *self.drag_target.borrow_mut() = None;
+    }
+
+    fn snap_size(&self, captured: Option<&SplitLive>, key: &str, value: f32) {
+        if let Some(lv) = captured {
+            lv.size.snap(value);
+        } else if let Some(lv) = self.live.borrow().get(key) {
+            lv.size.snap(value);
+        }
+    }
+
+    fn snap_rule(&self, captured: Option<&SplitLive>, key: &str, color: Color) {
+        if let Some(lv) = captured {
+            lv.rule_color.snap(color);
+        } else if let Some(lv) = self.live.borrow().get(key) {
+            lv.rule_color.snap(color);
+        }
     }
 
     fn external_prop_changed(&self, prop_size: Option<f32>, prop_bits: Option<u32>) -> bool {
@@ -306,10 +241,9 @@ pub(crate) fn dep_version(app: &App, full_key: &str) -> u64 {
 pub(crate) fn clear_plugin(app: &mut App, plugin: &str) {
     let prefix = format!("{plugin}:");
     let rt = app.kernel.slots.untracked(&SPLIT_PANE);
-    let is_dragging_plugin = rt.drag.borrow().plugin() == Some(plugin);
+    let is_dragging_plugin = rt.drag_target.borrow().as_ref().is_some_and(|t| t.plugin.as_ref() == plugin);
     if is_dragging_plugin {
-        rt.reset_drag_meta();
-        let _ = step(&mut rt.drag.borrow_mut(), SplitDragEvent::ClearPlugin(Rc::from(plugin)));
+        rt.clear_drag();
     }
     rt.extents.borrow_mut().retain(|k, _| !k.starts_with(&prefix));
     rt.sizes.borrow_mut().retain(|k, _| !k.starts_with(&prefix));
@@ -362,19 +296,15 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     let (current_size, dragging, live) = cx::with_app(|app| {
         let rt = app.kernel.slots.untracked(&SPLIT_PANE);
         let (min_s, max_s) = effective_bounds(app, &full_key, min_size, max_prop);
-        let active_drag = match &*rt.drag.borrow() {
-            SplitDragState::Dragging { key, current, .. } if key == &full_key => Some(*current),
-            _ => None,
-        };
+        let active_drag = rt.is_dragging_key(&full_key).then(|| rt.drag_state.get().current_value()).flatten();
         if let Some(current) = active_drag {
             let laid = current.clamp(min_s, max_s);
-            rt.drag_laid.set(laid);
             let lv = rt.live_for(&full_key, laid, muted_color);
             lv.size.snap(laid);
             lv.rule_color.snap(focus_color);
             (laid, true, Some(lv))
         } else {
-            let clamped = rt.live_size(&full_key, prop_size, false).clamp(min_s, max_s);
+            let clamped = rt.live_size(&full_key, prop_size).clamp(min_s, max_s);
             let lv = rt.live_for(&full_key, clamped, muted_color);
             lv.size.snap(clamped);
             lv.rule_color.snap(muted_color);
@@ -435,21 +365,15 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
             match d.phase {
                 Phase::Down => {
                     let (min_s, max_s) = effective_bounds(app, &drag_key, min_size, max_prop);
-                    let start = rt.live_size(&drag_key, prop_size, false).clamp(min_s, max_s);
+                    let start = rt.live_size(&drag_key, prop_size).clamp(min_s, max_s);
                     rt.reset_drag_meta();
-                    rt.drag_laid.set(start);
                     rt.drag_start_prop.set(prop_bits);
-                    let _ = step(
-                        &mut rt.drag.borrow_mut(),
-                        SplitDragEvent::Down {
-                            plugin: drag_plugin.clone(),
-                            key: drag_key.clone(),
-                            dir,
-                            start_size: start,
-                            min_size: min_s,
-                            max_size: max_s,
-                        },
-                    );
+                    let _ = rt.step_drag(SplitDragEvent::press(0.0, start, min_s, max_s), &SplitDragConfig::points());
+                    *rt.drag_target.borrow_mut() = rt
+                        .drag_state
+                        .get()
+                        .is_active()
+                        .then(|| DragTarget { plugin: drag_plugin.clone(), key: drag_key.clone() });
                     // Prefer the mounted `SplitLive` handle captured at render time so >128 map
                     // eviction never orphans a still-mounted divider.
                     let lv = drag_live.clone().unwrap_or_else(|| rt.live_for(&drag_key, start, muted_color));
@@ -458,34 +382,25 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                     tx.live_only();
                 }
                 Phase::Move => {
-                    let rtl = d.direction() == rune::Direction::Rtl;
-                    let delta = match dir {
-                        SplitDir::Horizontal => if rtl { -d.dx } else { d.dx },
-                        SplitDir::Vertical => d.dy,
+                    if !rt.is_dragging_key(&drag_key) {
+                        return tx.live_only();
+                    }
+                    let (position, direction) = match dir {
+                        SplitDir::Horizontal => (d.dx, DragDirection::from_reversed(d.direction() == rune::Direction::Rtl)),
+                        SplitDir::Vertical => (d.dy, DragDirection::Forward),
                     };
-                    let (effect, emit_cb) = {
-                        let mut drag = rt.drag.borrow_mut();
-                        if drag.dragging_key() != Some(drag_key.as_str()) {
-                            return tx.live_only();
-                        }
-                        let Some(next) = drag.preview_size(delta) else {
-                            return tx.live_only();
-                        };
-                        let emit = drag_cb.is_some() && drag.should_emit_callback(next, rt.drag_last_emitted.get());
-                        (step(&mut drag, SplitDragEvent::Move { delta }), emit)
-                    };
-                    if let SplitDragEffect::Resize { key, size } = effect {
-                        rt.drag_laid.set(size);
-                        if let Some(lv) = drag_live.as_ref() {
-                            lv.size.snap(size);
-                        } else if let Some(lv) = rt.live.borrow().get(&drag_key) {
-                            lv.size.snap(size);
-                        }
-                        if emit_cb && let Some(cb) = &drag_cb {
+                    let cfg = SplitDragConfig::points()
+                        .direction(direction)
+                        .epsilon(MOVE_EPSILON)
+                        .bucket_step(drag_cb.is_some().then_some(RESIZE_CALLBACK_BUCKET_PX));
+                    let effects = rt.step_drag(SplitDragEvent::Moved { position }, &cfg);
+                    if let Some(size) = effects.live() {
+                        rt.snap_size(drag_live.as_ref(), &drag_key, size);
+                        if effects.bucket_or_bound_crossed && let Some(cb) = &drag_cb {
                             rt.drag_committed.set(true);
                             rt.drag_cb_committed.set(true);
                             rt.drag_last_emitted.set(Some(size));
-                            rt.sizes.borrow_mut().insert(key, StoredSize { size, prop_bits });
+                            rt.upsert_size(&drag_key, StoredSize { size, prop_bits });
                             tx.instant();
                             cb.run(app, tx, vec![("size", Data::Number(f64::from(size)))]);
                         } else {
@@ -496,61 +411,61 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                     }
                 }
                 Phase::Up => {
-                    let start_if_key = match &*rt.drag.borrow() {
-                        SplitDragState::Dragging { key, start_size, .. } if key == &drag_key => Some(*start_size),
-                        _ => None,
-                    };
-                    let was_key = start_if_key.is_some();
+                    rt.snap_rule(drag_live.as_ref(), &drag_key, muted_color);
+                    if !rt.is_dragging_key(&drag_key) {
+                        rt.clear_drag();
+                        return tx.live_only();
+                    }
+                    let prev_state = rt.drag_state.get();
                     let had_commit = rt.drag_committed.get();
                     let had_cb_commit = rt.drag_cb_committed.get();
                     let last_emitted = rt.drag_last_emitted.get();
-                    let prop_changed = was_key && rt.external_prop_changed(prop_size, prop_bits);
+                    let prop_changed = rt.external_prop_changed(prop_size, prop_bits);
                     rt.reset_drag_meta();
-                    let effect = step(&mut rt.drag.borrow_mut(), SplitDragEvent::Up { cancelled: d.cancelled() });
-                    let snap_size = |v: f32| {
-                        if let Some(lv) = drag_live.as_ref() {
-                            lv.size.snap(v);
-                        } else if let Some(lv) = rt.live.borrow().get(&drag_key) {
-                            lv.size.snap(v);
-                        }
-                    };
-                    if let Some(lv) = drag_live.as_ref() {
-                        lv.rule_color.snap(muted_color);
-                    } else if let Some(lv) = rt.live.borrow().get(&drag_key) {
-                        lv.rule_color.snap(muted_color);
-                    }
-                    match effect {
-                        SplitDragEffect::Restore { key, size } => {
-                            snap_size(size);
+                    *rt.drag_target.borrow_mut() = None;
+                    let cfg = SplitDragConfig::points().epsilon(MOVE_EPSILON);
+                    let event = if d.cancelled() { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
+                    match rt.step_drag(event, &cfg).effect {
+                        Some(SplitDragEffect::Cancel { restore, changed }) => {
                             if prop_changed {
-                                rt.sizes.borrow_mut().remove(&key);
+                                rt.snap_size(drag_live.as_ref(), &drag_key, restore);
+                                rt.sizes.borrow_mut().remove(&drag_key);
                                 rt.sync_gen.set(rt.sync_gen.get().wrapping_add(1));
                                 tx.instant();
-                            } else if had_commit {
-                                rt.sizes.borrow_mut().insert(key, StoredSize { size, prop_bits });
-                                tx.instant();
-                                if had_cb_commit && let Some(cb) = &drag_cb {
-                                    cb.run(app, tx, vec![("size", Data::Number(f64::from(size)))]);
+                            } else if changed {
+                                rt.snap_size(drag_live.as_ref(), &drag_key, restore);
+                                if had_commit {
+                                    rt.upsert_size(&drag_key, StoredSize { size: restore, prop_bits });
+                                    tx.instant();
+                                    if had_cb_commit && let Some(cb) = &drag_cb {
+                                        cb.run(app, tx, vec![("size", Data::Number(f64::from(restore)))]);
+                                    }
+                                } else {
+                                    tx.live_only();
                                 }
                             } else {
                                 tx.live_only();
                             }
                         }
-                        SplitDragEffect::None => {
-                            let released = rt.drag_laid.get();
-                            let moved = start_if_key.is_some_and(|st| (released - st).abs() >= 0.25);
-                            let need_cb = was_key
-                                && (moved || had_cb_commit)
-                                && last_emitted.is_none_or(|e| (released - e).abs() >= 0.25);
-                            if was_key && (moved || had_commit) {
-                                snap_size(released);
-                                rt.sizes.borrow_mut().insert(drag_key.clone(), StoredSize { size: released, prop_bits });
+                        Some(SplitDragEffect::Commit { value, changed }) => {
+                            let (min_s, max_s) = effective_bounds(app, &drag_key, min_size, max_prop);
+                            let released = value.clamp(min_s, max_s);
+                            let start = prev_state.initial_value().unwrap_or(released);
+                            let moved = changed || (released - start).abs() > MOVE_EPSILON;
+                            let need_cb = (moved || had_cb_commit)
+                                && last_emitted.is_none_or(|e| {
+                                    (released - e).abs() > MOVE_EPSILON
+                                        || (released != e && (released == min_s || released == max_s))
+                                });
+                            if moved || had_commit {
+                                rt.snap_size(drag_live.as_ref(), &drag_key, released);
+                                rt.upsert_size(&drag_key, StoredSize { size: released, prop_bits });
                                 tx.instant();
                                 if need_cb && let Some(cb) = &drag_cb {
                                     cb.run(app, tx, vec![("size", Data::Number(f64::from(released)))]);
                                 }
                             } else if need_cb && let Some(cb) = &drag_cb {
-                                snap_size(released);
+                                rt.snap_size(drag_live.as_ref(), &drag_key, released);
                                 tx.instant();
                                 cb.run(app, tx, vec![("size", Data::Number(f64::from(released)))]);
                             } else if prop_changed {
@@ -558,43 +473,34 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                                 rt.sync_gen.set(rt.sync_gen.get().wrapping_add(1));
                                 tx.instant();
                             } else {
-                                if let Some(start) = start_if_key {
-                                    snap_size(start);
-                                }
+                                rt.snap_size(drag_live.as_ref(), &drag_key, start);
                                 tx.live_only();
                             }
                         }
-                        SplitDragEffect::Resize { .. } => tx.live_only(),
+                        _ => tx.live_only(),
                     }
                 }
             }
         })
         .on_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-            if !ev.mods.shift || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
-                return false;
-            }
             let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-            let step_delta = match (dir, &ev.key) {
-                (SplitDir::Horizontal, Key::Left) => if rtl { KEY_STEP } else { -KEY_STEP },
-                (SplitDir::Horizontal, Key::Right) => if rtl { -KEY_STEP } else { KEY_STEP },
-                (SplitDir::Vertical, Key::Up) => -KEY_STEP,
-                (SplitDir::Vertical, Key::Down) => KEY_STEP,
-                _ => return false,
+            let (axis, direction) = match dir {
+                SplitDir::Horizontal => (SplitKeyAxis::Horizontal, DragDirection::from_reversed(rtl)),
+                SplitDir::Vertical => (SplitKeyAxis::Vertical, DragDirection::Forward),
             };
             let (min_s, max_s) = effective_bounds(app, &key_key, min_size, max_prop);
             let rt = app.kernel.slots.untracked(&SPLIT_PANE);
-            let cur = rt.live_size(&key_key, prop_size, false).clamp(min_s, max_s);
-            let next = (cur + step_delta).clamp(min_s, max_s);
-            if (next - cur).abs() < 0.01 {
+            let cur = rt.read_size(&key_key, prop_size).clamp(min_s, max_s);
+            let key_cfg = SplitKeyConfig::shift_only(axis, direction, KEY_STEP, min_s, max_s).epsilon(0.01);
+            let SplitKeyOutcome::Set { value: next, changed } = split_drag::step_key(cur, ev, &key_cfg) else {
+                return false;
+            };
+            if !changed {
                 tx.live_only();
                 return true;
             }
-            if let Some(lv) = key_live.as_ref() {
-                lv.size.snap(next);
-            } else if let Some(lv) = rt.live.borrow().get(&key_key) {
-                lv.size.snap(next);
-            }
-            rt.sizes.borrow_mut().insert(key_key.clone(), StoredSize { size: next, prop_bits });
+            rt.snap_size(key_live.as_ref(), &key_key, next);
+            rt.upsert_size(&key_key, StoredSize { size: next, prop_bits });
             tx.instant();
             if let Some(cb) = &key_cb {
                 cb.run(app, tx, vec![("size", Data::Number(f64::from(next)))]);
