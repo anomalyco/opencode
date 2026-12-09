@@ -12,6 +12,7 @@ use opencode_plugin_runtime::dormant::{Entry, Record};
 use rune::Tx;
 
 use super::dormant::{code_block_languages, doze, is_new_tab_slot, launcher_needs, needs_file_viewer, shows_launchers};
+use super::first_screen::{CODE_BLOCK_SCAN_BUDGET_BYTES, messages_have_code_block};
 use super::plugin::Contribs;
 use crate::App;
 use crate::plugin_host::{Life, LifeEvent, Overlay, Tier, drive};
@@ -24,9 +25,6 @@ const COLD_AFTER_SECS: f64 = 120.0;
 const PING_PONG_SECS: f64 = 15.0;
 /// Upper bound (seconds) on active-sleep backoff cooldown.
 const MAX_COOLDOWN_SECS: f64 = 960.0;
-/// Maximum transcript bytes scanned per cache miss when checking for fenced plugin code blocks;
-/// exceeding this budget returns conservative `true` so huge transcripts never stall the UI thread.
-const CODE_BLOCK_SCAN_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 
 /// Explicit cadence state machine for periodic active-window dormancy checks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -335,29 +333,7 @@ fn session_has_code_block(app: &App, id: &str, session: &str, record: &Record) -
     {
         return *hit;
     }
-    let mut scanned: usize = 0;
-    let mut check = |text: &str| -> bool {
-        if text.len() > CODE_BLOCK_SCAN_BUDGET_BYTES.saturating_sub(scanned) {
-            return true;
-        }
-        scanned += text.len();
-        langs.iter().any(|lang| super::first_screen::fenced(text.as_bytes(), lang))
-    };
-    use opencode_kit::model::{Message, Part};
-    let found = transcript.messages.iter().rev().any(|msg| match msg {
-        Message::User { text, .. } => check(text),
-        Message::Assistant(a) => a.parts.iter().rev().any(|part| match part {
-            Part::Text { text } | Part::Reasoning { text, .. } => check(text),
-            Part::Tool { .. } => false,
-        }),
-        Message::Note { text, step, .. } => {
-            step.parts.iter().rev().any(|part| match part {
-                Part::Text { text } | Part::Reasoning { text, .. } => check(text),
-                Part::Tool { .. } => false,
-            }) || check(text)
-        }
-        Message::Compaction(_) | Message::Notice(_) => false,
-    });
+    let found = messages_have_code_block(&transcript.messages, &langs, CODE_BLOCK_SCAN_BUDGET_BYTES);
     cache.borrow_mut().insert(id.to_owned(), (session.to_owned(), ver, found));
     found
 }

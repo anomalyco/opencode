@@ -24,6 +24,7 @@
 //!   next turn.
 //! - **Home and a draft:** nothing else.
 
+use opencode_kit::model::{Message, Part, preview};
 use opencode_storage::Lookup;
 
 use crate::App;
@@ -31,6 +32,10 @@ use crate::panels::SessionPane;
 use crate::route::Route;
 
 use super::sources;
+
+/// Maximum decoded transcript bytes scanned when checking for fenced plugin code blocks;
+/// exceeding this budget returns conservative `true` so huge transcripts never stall the UI thread.
+pub(super) const CODE_BLOCK_SCAN_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 
 /// The built-in plugins `app`'s first screen shows. `record` is a built-in's record of this build
 /// in this language, when the boot record has one.
@@ -46,15 +51,23 @@ pub fn plugins(app: &App, record: impl Fn(&str) -> Option<opencode_plugin_runtim
         out.push(id);
     }
     let Route::Session { server, id: session } = &*app.route else { return out };
-    // The saved turns on screen, as the storage's boot packet holds them: what a code block
-    // plugin's languages are looked for in (`features/restore`).
-    let saved = app.launch.cold_transcripts.contains_key(session).then(|| crate::storage::boot_preview(server.as_str(), session).map(|(_, bytes)| bytes));
-    let draws_block = |id: &str| match (&saved, sources::code_languages(id)) {
+    // The saved turns on screen: reuse the already-decoded cold transcript when `server` is
+    // checked out (avoiding a second zstd decode on frame 0), otherwise decode the boot packet's
+    // `session_preview` row (`v2..=v6` raw or `v7` compressed) without touching global stores.
+    let cold = app.launch.cold_transcripts.contains_key(session);
+    let loaded = (cold && crate::servers::runtime::active(app) == server)
+        .then(|| rune::Tracked::untracked(&app.transcripts).get(session))
+        .flatten();
+    let decoded = (cold && loaded.is_none())
+        .then(|| crate::storage::boot_preview(server.as_str(), session).and_then(|(_, bytes)| preview::decode_for_search(&bytes)))
+        .flatten();
+    let saved = cold.then(|| loaded.map(|t| t.messages.as_slice()).or(decoded.as_deref()));
+    let draws_block = |id: &str| match (saved, sources::code_languages(id)) {
         (None, _) => false,
-        (Some(Some(bytes)), Some(languages)) => languages.iter().any(|language| fenced(bytes, language)),
-        (Some(Some(bytes)), None) => record(id).is_none_or(|rec| {
+        (Some(Some(messages)), Some(languages)) => messages_have_code_block(messages, languages, CODE_BLOCK_SCAN_BUDGET_BYTES),
+        (Some(Some(messages)), None) => record(id).is_none_or(|rec| {
             super::dormant::code_block_languages(&rec)
-                .is_none_or(|languages| languages.iter().any(|language| fenced(bytes, language)))
+                .is_none_or(|languages| messages_have_code_block(messages, &languages, CODE_BLOCK_SCAN_BUDGET_BYTES))
         }),
         // Turns this can't read: it starts, as it did.
         (Some(None), _) => true,
@@ -105,11 +118,42 @@ pub fn plugins(app: &App, record: impl Fn(&str) -> Option<opencode_plugin_runtim
     out
 }
 
-/// Whether `saved` (a session's saved turns, `opencode_kit::model::preview`: their text is in it
-/// as written) holds the opening fence of a `language` code block: three or more backticks or
-/// tildes, then the language, any case, ending the word. A longer language that starts with it
-/// doesn't count; text that only quotes such a fence does, and then the plugin starts as it did.
-pub(super) fn fenced(saved: &[u8], language: &str) -> bool {
+/// Whether any user, assistant, reasoning, or note text in `messages` holds an opening fence for
+/// any language in `languages`. Scans newest-first up to `budget_bytes`, returning conservative
+/// `true` past budget so huge transcripts never stall the UI thread.
+pub(super) fn messages_have_code_block(messages: &[Message], languages: &[&str], budget_bytes: usize) -> bool {
+    if languages.is_empty() {
+        return false;
+    }
+    let mut scanned: usize = 0;
+    let mut check = |text: &str| -> bool {
+        if text.len() > budget_bytes.saturating_sub(scanned) {
+            return true;
+        }
+        scanned += text.len();
+        languages.iter().any(|lang| fenced(text.as_bytes(), lang))
+    };
+    messages.iter().rev().any(|msg| match msg {
+        Message::User { text, .. } => check(text),
+        Message::Assistant(a) => a.parts.iter().rev().any(|part| match part {
+            Part::Text { text } | Part::Reasoning { text, .. } => check(text),
+            Part::Tool { .. } => false,
+        }),
+        Message::Note { text, step, .. } => {
+            step.parts.iter().rev().any(|part| match part {
+                Part::Text { text } | Part::Reasoning { text, .. } => check(text),
+                Part::Tool { .. } => false,
+            }) || check(text)
+        }
+        Message::Compaction(_) | Message::Notice(_) => false,
+    })
+}
+
+/// Whether `saved` (decoded message text bytes) holds the opening fence of a `language` code
+/// block: three or more backticks or tildes, then the language, any case, ending the word. A
+/// longer language that starts with it doesn't count; text that only quotes such a fence does,
+/// and then the plugin starts as it did.
+fn fenced(saved: &[u8], language: &str) -> bool {
     let language = language.as_bytes();
     let mut at = 0;
     while let Some(found) = saved[at..].windows(3).position(|w| w == b"```" || w == b"~~~") {
