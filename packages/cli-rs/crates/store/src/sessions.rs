@@ -487,8 +487,21 @@ impl State {
         self.touch_key(key, Touched::INFO);
         let session = &mut self.sessions[key];
         session.reads[SessionRead::Info].complete();
+        let moved = session.info.as_ref().is_some_and(|old| old.location.directory != info.location.directory);
+        let directory = info.location.directory.0.clone();
         session.info = Some(info);
         self.register(key);
+        if moved {
+            self.relocate_asks(key, &directory);
+        }
+    }
+
+    /// Drops what a session that moved to `directory` asked elsewhere: nothing there answers it any more.
+    fn relocate_asks(&mut self, key: SessionKey, directory: &str) {
+        let owner = self.sessions[key].id.clone();
+        self.permissions.relocate(owner.as_str(), directory);
+        self.forms.relocate(owner.as_str(), directory);
+        self.touch_key(key, Touched::PERMISSIONS | Touched::FORMS);
     }
 
     /// Adds a session to the family index; a tentative family keyed by the session folds into

@@ -45,8 +45,9 @@ impl State {
     }
 
     /// Removes a form; true when it waited.
-    pub(crate) fn remove_form(&mut self, owner: &str, id: &FormID) -> bool {
-        let removed = self.forms.remove(&id.0);
+    pub(crate) fn remove_form(&mut self, owner: &str, location: Option<Location>, id: &FormID) -> bool {
+        let location = self.settled_at(&self.forms, location, owner, &id.0);
+        let removed = self.forms.remove(&location, &id.0);
         if removed {
             self.touch_forms(owner);
         }
@@ -81,10 +82,10 @@ impl State {
         location: Option<Location>,
         effects: &mut Vec<Effect>,
     ) {
-        if !self.remove_form(&owner, id) {
+        let at = self.settled_at(&self.forms, location, &owner, &id.0);
+        if !self.remove_form(&owner, Some(at.clone()), id) {
             return;
         }
-        let at = location.unwrap_or_else(|| self.asked_at(None, &owner));
         self.invalidate(Read::Forms(&at));
         effects.push(Effect::FormsReplied(at));
     }

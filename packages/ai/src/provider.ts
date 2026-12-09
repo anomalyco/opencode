@@ -232,8 +232,8 @@ type ApiSettings<S, A extends Apis, Name> = [Name] extends [never]
 type Without<T, K> = { [P in keyof T as P extends K ? never : P]: T[P] }
 
 /**
- * A provider from plain data: the function from settings to the provider. Making one reads nothing; credentials and
- * the environment are read when a request is sent.
+ * A provider from plain data: the function from settings to the provider. Making a model reads the environment for its
+ * base URL and throws on settings that name no valid host; credentials are read when a request is sent.
  */
 export const make =
   <const A extends Apis, const C extends Catalog = {}>(input: Input<A, C>) =>
@@ -416,7 +416,7 @@ const bind = <A extends Apis, K extends Api.Kind>(
   })
 }
 
-// Fails when a request is sent, like every other check of a provider's settings.
+// Fails when the model is made, like every other check of a provider's settings.
 const invalid = <A extends Apis>(input: Input<A>, message: string) =>
   Effect.fail(
     new ProviderConfigurationError({

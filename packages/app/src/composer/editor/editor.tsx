@@ -122,6 +122,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
   const suggestionsOpen = () =>
     !view.draftOnly && isComposerPopoverOpen(state) && state.popover.type !== "history" && !search()
 
+  let root: HTMLDivElement | undefined
   let composer: HTMLFormElement | undefined
   let content: HTMLDivElement | undefined
   let editor: HTMLDivElement | undefined
@@ -137,6 +138,22 @@ export function ComposerEditor(props: ComposerEditorProps) {
   const touch = platform.platform === "desktop" ? () => false : createMediaQuery("(hover: none) and (pointer: coarse)")
   // The shell's slot at the bottom of the screen; without one (a page), the touch bar stays under the composer.
   const [dock, setDock] = createSignal<HTMLElement>()
+  // The touch bar shows while the user is composing and hides when focus leaves the composer, so reading a reply with
+  // the keyboard down gets the screen back. Stop stays reachable either way, since the bar is the only place a touch
+  // device can stop a run.
+  const touchBar = () => touch() && (props.controller.composing() || view.submit.stopping())
+
+  onMount(() => {
+    const leave = (event: FocusEvent) => {
+      const target = event.relatedTarget
+
+      if (target instanceof Node && (root?.contains(target) || dock()?.contains(target))) return
+      props.controller.setComposing(false)
+    }
+
+    document.addEventListener("focusout", leave)
+    onCleanup(() => document.removeEventListener("focusout", leave))
+  })
 
   onMount(() => setDock(document.querySelector<HTMLElement>('[data-slot="composer-touch-bar-mount"]') ?? undefined))
 
@@ -249,7 +266,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
   }
 
   return (
-    <div class={`relative size-full flex flex-col gap-0 ${props.class ?? ""}`}>
+    <div
+      ref={root}
+      class={`relative size-full flex flex-col gap-0 ${props.class ?? ""}`}
+      onKeyDown={() => props.controller.setComposing(true)}
+    >
       <input
         ref={props.controller.setFileInput}
         type="file"
@@ -471,6 +492,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   if (caret.top < bounds.top + 16) viewport.scrollTop += caret.top - bounds.top - 16
                 })
               }}
+              // On click rather than press: the bar raises the composer, and a tap's compatibility mouse events would land
+              // on whatever moved under the finger.
+              onClick={() => props.controller.setComposing(true)}
               onPointerDown={() => {
                 pressed = true
                 clearTimeout(pressTimer)
@@ -610,7 +634,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
           </Show>
         </div>
       </form>
-      <Show when={touch()}>
+      <Show when={touchBar()}>
         <Show when={dock()} fallback={<ComposerEditorTouchBar controller={props.controller} />}>
           {(mount) => (
             <Portal mount={mount()}>

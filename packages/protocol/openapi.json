@@ -20972,6 +20972,9 @@
               "sqlite_fts": {
                 "type": "boolean"
               },
+              "google_ai_plan": {
+                "type": "boolean"
+              },
               "litellm": {
                 "type": "boolean"
               },

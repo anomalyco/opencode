@@ -4,6 +4,7 @@ import { Model } from "@opencode/schema/model"
 import { Clock, Effect, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { Credential } from "../../credential.js"
+import { Flag } from "../../flag.js"
 import { Integration } from "../../integration.js"
 import { OauthDPoP } from "../../oauth/dpop.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
@@ -100,6 +101,7 @@ const decodeMetadata = Schema.decodeUnknownOption(Metadata)
 export const GoogleAIPlanPlugin = define({
   id: "opencode.provider.google-ai-plan",
   effect: Effect.fn(function* (ctx) {
+    if (!(yield* Flag.enabled("google_ai_plan"))) return
     const http = yield* HttpClient.HttpClient
     const integrations = yield* Integration.Service
     const credentials = yield* Credential.Service
@@ -448,7 +450,7 @@ function describeLimit(
     return unavailable
   if (!allowance && !sanitized && !allowanceID(violation?.quotaId) && wait < 300) return burst
   const reset = wait >= 300 ? ` It resets in ${duration(wait)}.` : ""
-  return `You've reached your monthly ${plan} allowance in third-party apps.${reset} Switch to a Gemini API key (https://aistudio.google.com/apikey), continue in Antigravity (https://antigravity.google/) for weekly Ultra limits, or wait for it to reset.`
+  return `You've reached your monthly ${plan} allowance in third-party apps.${reset} Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset.`
 }
 
 function describe(status: number, message: string, body: string) {

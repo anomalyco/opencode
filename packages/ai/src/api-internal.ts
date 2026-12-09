@@ -1,3 +1,4 @@
+import { ConfigProvider, Effect } from "effect"
 import type { Api } from "./api.js"
 import type { CompactionOperations } from "./route/client.js"
 import type { NativeOptions } from "./schema/index.js"
@@ -9,23 +10,33 @@ const API_INTERNAL = Symbol("opencode.ai.api")
 type Shown = { readonly [API_INTERNAL]: Api.Any }
 
 /**
- * The API as a model shows it: its name and kind, the base URL once known and the metadata key, and `with`, which
- * changes the record behind it. Plain to print and spread.
+ * The API as a model shows it: its name and kind, the base URL and the metadata key, and `with`, which changes the
+ * record behind it. Plain to print and spread. A base URL built from settings or the environment is read here, when
+ * the model is made, and a setting that names no valid host throws its ProviderConfigurationError.
  */
 export const view = <View extends Api.AnyApi>(api: Api.Any, modelID: string): View & Api.Host => {
-  const record: Api.Any & { readonly with: (patch: never) => Api.Any } = api
-  const baseURL = typeof api.baseURL === "function" ? api.baseURL(modelID) : api.baseURL
+  const built = typeof api.baseURL === "function" ? api.baseURL(modelID) : api.baseURL
+  const baseURL = Effect.isEffect(built) ? readNow(built) : built
+  const record: Api.Any & { readonly with: (patch: never) => Api.Any } =
+    baseURL === api.baseURL ? api : { ...api, baseURL }
   const shown = {
     name: api.name,
     kind: api.kind,
-    baseURL: typeof baseURL === "string" ? baseURL : undefined,
+    baseURL,
     metadataKey: api.metadataKey,
     with: (patch: never) => view(record.with(patch), modelID),
-    [API_INTERNAL]: api,
+    [API_INTERNAL]: record,
   }
   // A view shows what its record's type shows, and `with` takes the patch the record's own `with` takes.
   return shown as unknown as View & Api.Host
 }
+
+/**
+ * Runs a settings effect now against the environment as it is: the default provider keeps the environment it first
+ * read, so a fresh one is used. Throws the effect's error.
+ */
+export const readNow = <A, E>(effect: Effect.Effect<A, E>) =>
+  Effect.runSync(effect.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv())))
 
 /** The record behind a model's API, or the record itself for an API used as built. */
 export function internal(

@@ -516,9 +516,18 @@ pub fn select<T: Clone + PartialEq + 'static>(cx: &Rc<DialogCx>, props: SelectPr
     handle.focus_initial();
     handle.register_layer();
     let weak = Rc::downgrade(&handle.0);
+    // A scroll in the middle of layout mounts the rows it reaches, as the frame paints before `on_scroll` would.
     handle.0.scroll.content_view().on_resize(bind!(weak, |inner, _, _| {
         if inner.scroll_after_layout.replace(false) {
-            Select(inner).scroll_to_selection(false);
+            let select = Select(inner);
+            select.scroll_to_selection(false);
+            let covered = {
+                let state = select.0.state.borrow();
+                state.flat.is_empty() || select.covers(&state)
+            };
+            if !covered {
+                select.render();
+            }
         }
     }));
     // A scroll past the mounted rows, by the wheel or a layout that clamped or applied a scroll, mounts the rows it
@@ -817,11 +826,11 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
                 starts.push(y);
                 if k == 0 && !category.is_empty() {
                     let header = if i > 0 { 2 } else { 1 };
-                    (y, rows) = (y + header, rows + header);
+                    (y, rows) = (y + header + breaks(category), rows + header);
                 }
                 tops.push(y);
                 // TS scrolls by the laid-out row: a title's line breaks add rows, as the queued prompts' do.
-                y += option_rows(&filtered[index]);
+                y += option_rows(look(&filtered[index], flatten));
                 rows += 1 + filtered[index].details.len() as u32;
                 flat.push(index);
             }
@@ -1331,30 +1340,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         let margin = (bottom - top).max(10);
         let (lo, hi) = Self::span(state, top.saturating_sub(margin), bottom + margin);
         let flattened = self.props().search.is_some() || (self.props().flat && !state.filter.is_empty());
-        let wanted: Vec<Look<'_, T>> = state.flat[lo..hi]
-            .iter()
-            .map(|&index| {
-                let option = &state.filtered[index];
-                let description = if flattened {
-                    option
-                        .search_description
-                        .as_deref()
-                        .filter(|description| !description.is_empty())
-                        .or_else(|| option.description.as_deref().filter(|description| !description.is_empty()))
-                } else {
-                    // Grouped, the option's category is its group's name.
-                    let category = option.category.as_deref().unwrap_or("");
-                    option.description.as_deref().filter(|&description| description != category)
-                };
-                let footer = if flattened {
-                    option.search_footer.as_deref().or(option.category.as_deref()).or(option.footer.as_deref())
-                } else {
-                    option.footer.as_deref()
-                }
-                .filter(|footer| !footer.is_empty());
-                (option, description, footer)
-            })
-            .collect();
+        let wanted: Vec<Look<'_, T>> =
+            state.flat[lo..hi].iter().map(|&index| look(&state.filtered[index], flattened)).collect();
         // The positions of each title; options that share a title chain through `next`.
         let mut first: HashMap<&str, usize> = HashMap::with_capacity(wanted.len());
         let mut next = vec![usize::MAX; wanted.len()];
@@ -1604,32 +1591,65 @@ fn shown_title<T>(option: &SelectOption<T>) -> String {
     }
 }
 
-// The rows an option draws: its title's lines, then its details.
-fn option_rows<T>(option: &SelectOption<T>) -> u32 {
-    let breaks = match &option.title_spans {
-        Some(spans) => spans.iter().map(|(part, _)| part.matches('\n').count()).sum(),
+// An option as its row draws it, in a list flattened by a search or grouped.
+fn look<T>(option: &SelectOption<T>, flattened: bool) -> Look<'_, T> {
+    let description = if flattened {
+        option
+            .search_description
+            .as_deref()
+            .filter(|description| !description.is_empty())
+            .or_else(|| option.description.as_deref().filter(|description| !description.is_empty()))
+    } else {
+        // Grouped, the option's category is its group's name.
+        let category = option.category.as_deref().unwrap_or("");
+        option.description.as_deref().filter(|&description| description != category)
+    };
+    let footer = if flattened {
+        option.search_footer.as_deref().or(option.category.as_deref()).or(option.footer.as_deref())
+    } else {
+        option.footer.as_deref()
+    }
+    .filter(|footer| !footer.is_empty());
+    (option, description, footer)
+}
+
+fn breaks(text: &str) -> u32 {
+    text.matches('\n').count() as u32
+}
+
+// The rows an option draws: the lines of its title and description, or of its footer beside them if more, then its
+// details.
+fn option_rows<T>((option, description, footer): Look<'_, T>) -> u32 {
+    let title = match &option.title_spans {
+        Some(spans) => spans.iter().map(|(part, _)| breaks(part)).sum(),
         // The title as `shown_title` cuts it, counted in place.
         None => {
             let (count, width) = (option.title.chars().count(), option.title_width.unwrap_or(61));
             let kept = width.saturating_sub(1);
             let chars = option.title.chars();
             let is_break = |c: &char| *c == '\n';
-            match option.truncate {
+            (match option.truncate {
                 _ if count <= width => chars.filter(is_break).count(),
                 Truncate::None => chars.filter(is_break).count(),
                 Truncate::Left => chars.skip(count - kept).filter(is_break).count(),
                 Truncate::Right => chars.take(kept).filter(is_break).count(),
-            }
+            }) as u32
         }
     };
-    1 + breaks as u32 + option.details.len() as u32
+    let description = match &option.description_spans {
+        Some(parts) => parts.iter().map(|(part, _)| breaks(part)).sum(),
+        None => description.map_or(0, breaks),
+    };
+    let footer = if option.choice.is_some() { 0 } else { footer.map_or(0, breaks) };
+    1 + (title + description).max(footer) + option.details.len() as u32
 }
 
+// A header takes a row per line of its category, which does not wrap, as `recompute` counts them.
 fn category_row(cx: &DialogCx, title: &str, first: bool) -> View {
     View::new(&cx.app)
         .padding_edge(Edge::Top, if first { 0 } else { 1 })
         .padding_edge(Edge::Left, DIALOG_LIST_INSET)
-        .child(&Text::new(&cx.app, title).fg(cx.theme.text.muted).bold())
+        .child(&Text::new(&cx.app, title).fg(cx.theme.text.muted).bold().wrap(WrapMode::None))
 }
 
 // `DialogSelectRow`: rows run edge to edge, and a 1-cell gutter holds the selection bar on the left.

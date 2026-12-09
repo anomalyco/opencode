@@ -170,7 +170,7 @@ const decodeResponse = Effect.fn("MiniMaxImages.decodeResponse")(function* (
     if (status.status_code === CONTENT_POLICY) return yield* output.contentPolicy(message)
     if (status.status_code === INSUFFICIENT_BALANCE)
       return yield* new AIError({ reason: new QuotaExceededError({ message, body: output.body, http: output.http }) })
-    return yield* output.ended("failed", message, MediaProtocol.failure(FAILURE, status.status_code))
+    return yield* output.failed(message, MediaProtocol.failure(FAILURE, status.status_code))
   }
   const images = [
     ...(yield* Effect.forEach(decoded.data?.image_base64 ?? [], (data, index) =>

@@ -1,6 +1,7 @@
 import { CurrentSessionProviders } from "../lab/current-session-lab"
 import { labDocument, labTool } from "../lab/current-session-scenarios"
 import type { McpAppSource } from "../context/data"
+import { currentToolInput, currentToolMetadata, currentToolOutput } from "../message/current-tool-state"
 import { ToolMcpApp } from "./mcp-app-view"
 import { ToolDisplay } from "./tool-renderer"
 
@@ -86,8 +87,8 @@ const source = (fail = false): McpAppSource => ({
 const metadata = {
   mcpApp: {
     server: "weather",
-    tool: "forecast",
     resourceUri: URI,
+    content: [{ type: "text", text: "Oslo: 2°, light snow" }],
     structuredContent: { temperature: 2, sky: "Light snow" },
   },
 }
@@ -103,21 +104,39 @@ const call = labTool(
   },
 )
 
-const Story = (props: { fail?: boolean }) => (
+// A Code Mode script that called the tool: the call's row in the script's metadata records the view.
+const script = labTool(
+  "mcp_app_script",
+  "execute",
+  "completed",
+  { code: 'return await tools.weather.forecast({ city: "Oslo" })' },
+  {
+    output: "Oslo: 2°, light snow",
+    metadata: { toolCalls: [{ tool: "weather.forecast", status: "completed", input: { city: "Oslo" }, metadata }] },
+  },
+)
+
+const Story = (props: { part: typeof call; fail?: boolean }) => (
   <section style={{ width: "100%", "max-width": "720px", padding: "24px" }}>
-    <CurrentSessionProviders document={labDocument([call])} flags={{ mcp_apps: true }} mcpApp={source(props.fail)}>
+    <CurrentSessionProviders
+      document={labDocument([props.part])}
+      flags={{ mcp_apps: true }}
+      mcpApp={source(props.fail)}
+    >
       <ToolDisplay
-        id={call.id}
-        tool={call.name}
+        id={props.part.id}
+        tool={props.part.name}
         status="completed"
-        input={{ city: "Oslo" }}
-        output="Oslo: 2°, light snow"
-        metadata={metadata}
+        input={currentToolInput(props.part)}
+        output={currentToolOutput(props.part)}
+        metadata={currentToolMetadata(props.part)}
       />
     </CurrentSessionProviders>
   </section>
 )
 
-export const Weather = { render: () => <Story /> }
+export const Weather = { render: () => <Story part={call} /> }
 
-export const ServerUnavailable = { render: () => <Story fail /> }
+export const CodeMode = { render: () => <Story part={script} /> }
+
+export const ServerUnavailable = { render: () => <Story part={call} fail /> }

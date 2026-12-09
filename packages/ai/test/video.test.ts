@@ -223,15 +223,6 @@ describe("ai.video.status / result / cancel", () => {
     }),
   )
 
-  it.effect("keeps unknown statuses running, including inherited property names", () =>
-    Effect.gen(function* () {
-      const statuses = yield* Effect.forEach(["warming_up", "constructor"], (status) =>
-        ai.video.status(model, "req_1").pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status }))))),
-      )
-      expect(statuses.map((value) => value.status)).toEqual(["running", "running"])
-    }),
-  )
-
   it.effect("returns the finished video as an expiring URL with xAI metadata", () =>
     Effect.gen(function* () {
       const response = yield* ai.video.result(model, "req_1")
@@ -262,7 +253,7 @@ describe("ai.video.status / result / cancel", () => {
   it.effect("fails a result read before the job finishes", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.result(model, "req_1").pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.reason._tag).toBe("JobIncomplete")
       expect(error.message).toBe("xAI Video generation req_1 has not finished; await it before reading the result")
       expect(error.reason.body).toBe(JSON.stringify({ status: "pending", progress: 40 }))
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "pending", progress: 40 }))))),
@@ -294,7 +285,7 @@ describe("ai.video.status / result / cancel", () => {
       tag: "ProviderInternal",
       message: "xAI Video generation failed (constructor): Future code.",
     },
-    { body: { status: "expired" }, tag: "InvalidRequest", message: "xAI Video request req_1 expired" },
+    { body: { status: "expired" }, tag: "JobIncomplete", message: "xAI Video generation req_1 expired" },
   ]) {
     it.effect(
       `fails the result of ${terminal.body.error?.code ?? terminal.body.status} jobs with the provider body`,

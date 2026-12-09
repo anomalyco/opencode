@@ -59,6 +59,8 @@ const ExecuteCall = Schema.Struct({
   tool: Schema.String,
   status: Schema.Literals(["running", "completed", "error"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  // The call's own metadata, so the app shows the row as it would the call made directly (an MCP App view, say).
+  metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
 
 type ExecuteCall = typeof ExecuteCall.Type
@@ -669,6 +671,8 @@ export const create = (options: {
       // Changed only under the lock; each publish and the result take a copy.
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
+      // How much of the rows' budget their inputs and views have used.
+      const shown = { chars: 0 }
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
       // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
       const beforeCalls = new Map(Object.entries(restored?.before ?? {}))
@@ -772,6 +776,21 @@ export const create = (options: {
                   }),
                 )
                 yield* collect(index, executed)
+                const metadata = rowMetadata(executed.metadata)
+                if (metadata !== undefined)
+                  yield* record((items) => {
+                    const row = keys.get(key)
+                    if (row === undefined || row >= items.length) return
+                    // What the metadata drives, such as an MCP App view, reads the call's own input rather than the
+                    // row's capped copy. Both count toward the rows' budget, since every update resends them; past
+                    // it, the row keeps no metadata.
+                    const args = displayInput(input)
+                    const size = JSON.stringify(metadata).length + JSON.stringify(args ?? {}).length
+                    if (shown.chars + size > ROW_BUDGET_CHARS) return
+                    shown.chars += size
+                    const entry = { ...items[row], metadata }
+                    items[row] = args === undefined ? entry : { ...entry, input: args }
+                  })
                 return resultValue(executed)
               }),
             durable:
@@ -800,7 +819,7 @@ export const create = (options: {
                       }),
                     cancel: phases.cancel,
                   },
-            hooks: progressHooks(record, keys, (call, result) =>
+            hooks: progressHooks(record, keys, shown, (call, result) =>
               Effect.gen(function* () {
                 const settled = settledCalls.get(call.key)
                 settledCalls.delete(call.key)
@@ -838,7 +857,8 @@ export const create = (options: {
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
           output: formatResult(executed, toolCalls),
-          toolCalls,
+          // A call's metadata is for the app, which reads it from the execute call's metadata.
+          toolCalls: toolCalls.map(({ metadata: _, ...call }) => call),
           files: collected,
           ...(executed.ok ? {} : { error: true }),
         }
@@ -853,7 +873,7 @@ export const create = (options: {
         ]
         const changed = diffs.files()
         const metadata: Metadata = {
-          toolCalls: value.toolCalls,
+          toolCalls,
           ...(value.error ? { error: true } : {}),
           ...(changed.length > 0 ? { files: changed } : {}),
         }
@@ -1092,10 +1112,10 @@ export function jsonClone(value: unknown): Schema.Json {
 function progressHooks(
   record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
   keys: Map<string, number>,
+  shown: { chars: number },
   // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
   settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
 ) {
-  const shown = { chars: 0 }
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
       const known = keys.get(call.key)
@@ -1399,6 +1419,14 @@ function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> |
   if (typeof input !== "object" || Array.isArray(input)) return { input: input as typeof Schema.Json.Type }
   if (Object.keys(input).length === 0) return
   return input as Record<string, typeof Schema.Json.Type>
+}
+
+// A call's metadata as its row keeps it. Edits leave out their diffs, which the execute call lists in its own `files`.
+function rowMetadata(metadata: Metadata | undefined) {
+  const { files: _, ...rest } = metadata ?? {}
+  if (Object.keys(rest).length === 0) return
+  // An object stays one through the JSON round trip, so the cast is a boundary fact.
+  return jsonValue(rest) as Record<string, typeof Schema.Json.Type> | undefined
 }
 
 // Rows are display only, since the tools already got the full input: each string keeps a head, and once one script's
