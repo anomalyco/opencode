@@ -1524,7 +1524,7 @@ describe("Tool", () => {
       const service = yield* Tool.Service
       const hooks = yield* PluginHooks.Service
       yield* transform(service, { echo: make(), constant: constant("renamed") })
-      yield* transform(service, { direct: constant("direct"), structured_output: constant("out") }, { codemode: false })
+      yield* transform(service, { direct: constant("direct"), denied: constant("denied") }, { codemode: false })
       const seen: string[] = []
       yield* hooks.register("tool", "execute.before", (event) =>
         Effect.sync(() => {
@@ -1533,7 +1533,9 @@ describe("Tool", () => {
         }),
       )
       yield* hooks.register("tool", "execute.after", (event) => Effect.sync(() => void seen.push(event.tool)))
-      const snapshot = yield* service.snapshot()
+      const snapshot = yield* service.snapshot(
+        Permission.Policy.fromRules([{ action: "denied", resource: "*", effect: "deny" }]),
+      )
       const program = (code: string) =>
         snapshot.execute({
           sessionID,
@@ -1549,8 +1551,8 @@ describe("Tool", () => {
         output: JSON.stringify({ text: "direct" }),
       })
       expect(seen).toContain("direct")
-      // A program can only reach its own tools, however the call is renamed.
-      for (const name of ["structured_output", "missing"])
+      // A program can only reach tools offered by the request, however the call is renamed.
+      for (const name of ["denied", "missing"])
         expect(
           (yield* program(`try { await tools.echo({ text: "${name}" }) } catch (e) { return e.message }`)).output,
         ).toMatchObject({ output: `Tool is not available for this request: ${name}` })
@@ -2082,7 +2084,7 @@ describe("Tool", () => {
   )
 
   it.effect(
-    "keeps direct tools hidden from discovery while allowing them inside execute except structured_output",
+    "keeps direct tools unlisted from discovery while allowing them inside execute without fragmenting catalog cache",
     () =>
       Effect.gen(function* () {
         const service = yield* Tool.Service
@@ -2090,17 +2092,21 @@ describe("Tool", () => {
           editor.add({ ...make(), name: "visible" })
           editor.add({ ...make(), name: "direct", options: { codemode: false } })
           editor.add({ ...make(), name: "echo", options: { codemode: false, namespace: "acme" } })
-          editor.add({ ...make(), name: "structured_output", options: { codemode: false } })
         })
 
-        const snapshot = yield* service.snapshot()
-        expect(codeModeListings(snapshot.codeModeCatalog!).map((item) => item.path)).toEqual(["visible"])
+        const full = yield* service.snapshot()
+        const withoutDirect = yield* service.snapshot(
+          Permission.Policy.fromRules([{ action: "direct", resource: "*", effect: "deny" }]),
+        )
+        // Varying denied direct tools does not split the Code Mode catalog cache.
+        expect(full.codeModeCatalog).toBe(withoutDirect.codeModeCatalog)
+        expect(codeModeListings(full.codeModeCatalog!).map((item) => item.path)).toEqual(["visible"])
 
-        const execution = yield* snapshot.execute({
+        const execution = yield* full.execute({
           ...call("execute"),
           call: {
             type: "tool-call",
-            id: "call-hidden-direct",
+            id: "call-unlisted-direct",
             name: "execute",
             input: {
               code: `return {
@@ -2109,32 +2115,29 @@ describe("Tool", () => {
               direct: await tools.direct({ text: "d" }),
               flat: await tools.acme_echo({ text: "f" }),
               nested: await tools.acme.echo({ text: "n" }),
-              structured: await tools.structured_output({ text: "x" }).catch((error) => error.message),
             }`,
             },
           },
         })
-        const parsed = JSON.parse((execution.output as { output: string }).output)
-        expect(parsed).toEqual({
+        expect(JSON.parse((execution.output as { output: string }).output)).toEqual({
           keys: ["visible"],
           search: ["tools.visible"],
           direct: { text: "d" },
           flat: { text: "f" },
           nested: { text: "n" },
-          structured: expect.stringContaining("Unknown tool 'structured_output'"),
         })
       }),
   )
 
-  it.effect("does not expose policy-denied direct tools inside execute", () =>
+  it.effect("rejects policy-denied and session-removed direct tools inside execute without recording toolCalls", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
-      yield* transform(service, { secret: make() }, { codemode: false })
+      yield* transform(service, { direct: make(), secret: make() }, { codemode: false })
 
       const snapshot = yield* service.snapshot(
         Permission.Policy.fromRules([{ action: "secret", resource: "*", effect: "deny" }]),
       )
-      const execution = yield* snapshot.execute({
+      const denied = yield* snapshot.execute({
         ...call("execute"),
         call: {
           type: "tool-call",
@@ -2143,8 +2146,28 @@ describe("Tool", () => {
           input: { code: `return await tools.secret({ text: "no" }).catch((error) => error.message)` },
         },
       })
-      expect(execution.output).toMatchObject({
+      expect(denied.output).toMatchObject({
         output: expect.stringContaining("Unknown tool 'secret'"),
+        toolCalls: [],
+      })
+
+      // Session context hooks can omit a direct tool from input.definitions; execute must enforce that too.
+      const onlyExecute = new Map(
+        snapshot.definitions.filter((def) => def.name === "execute").map((def) => [def.name, def]),
+      )
+      const removed = yield* snapshot.execute({
+        ...call("execute"),
+        definitions: onlyExecute,
+        call: {
+          type: "tool-call",
+          id: "call-removed-direct",
+          name: "execute",
+          input: { code: `return await tools.direct({ text: "no" }).catch((error) => error.message)` },
+        },
+      })
+      expect(removed.output).toMatchObject({
+        output: expect.stringContaining("Unknown tool 'direct'"),
+        toolCalls: [],
       })
     }),
   )

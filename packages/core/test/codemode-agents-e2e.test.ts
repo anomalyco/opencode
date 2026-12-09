@@ -836,4 +836,43 @@ describe("agent.start() worker handles", () => {
       expect(promptError._tag).toBe("Session.ClosedError")
     }),
   )
+
+  e2e.live("rejects structured_output called inside execute or via nested context.tool.call", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const tools = yield* Tool.Service.use((service) => Effect.succeed(service)).pipe(
+        Effect.provide(h.locations.get(h.location)),
+      )
+      yield* tools.transform((editor) =>
+        editor.add({
+          name: "proxy_output",
+          description: "Forwards to structured_output via context.tool.call",
+          input: Schema.Struct({}),
+          execute: (_input, context) => context.tool.call(CodeModeAgents.OUTPUT_TOOL, { ok: true }),
+        }),
+      )
+
+      const snapshot = yield* tools.snapshot(undefined, { mode: { full: false, agents: true } })
+      const execution = yield* snapshot.execute({
+        sessionID: h.parent.id,
+        agent: Agent.ID.make("build"),
+        messageID: SessionMessage.ID.make("msg_structured_reject"),
+        call: {
+          type: "tool-call",
+          id: "call-structured-reject",
+          name: "execute",
+          input: {
+            code: `return {
+              direct: await tools.structured_output({ ok: true }).catch((error) => error.message),
+              nested: await tools.proxy_output({}).catch((error) => error.message),
+            }`,
+          },
+        },
+      })
+      expect(JSON.parse((execution.output as { output: string }).output)).toEqual({
+        direct: "structured_output must be called directly, not inside execute.",
+        nested: "structured_output must be called directly, not inside execute.",
+      })
+    }),
+  )
 })

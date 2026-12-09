@@ -32,6 +32,16 @@ export type ToolCall = {
   readonly name: string
 }
 
+/**
+ * A tool resolved outside the visible tool tree (omitted from `catalog`, `search()`,
+ * `Object.keys(tools)`, and unknown-tool suggestions).
+ */
+export type Unlisted<R = never> = {
+  readonly tool: Tool<R>
+  /** Whether the calling run offers this tool. False fails identically to an unknown path before decode, count, or hooks. */
+  readonly offered?: Effect.Effect<boolean, never, R>
+}
+
 /** A tool call the program is making, with its decoded input. */
 export type ToolInvocation = {
   readonly name: string
@@ -168,9 +178,7 @@ const flattenTools = <R>(
 ): Array<VisibleTool<R>> => {
   const next = node.namespace === undefined ? namespaces : [...namespaces, node.namespace]
   return [
-    ...(node.tool === undefined || node.tool.hidden === true
-      ? []
-      : [{ path: path.join("."), tool: node.tool, namespaces: next }]),
+    ...(node.tool === undefined ? [] : [{ path: path.join("."), tool: node.tool, namespaces: next }]),
     ...Array.from(node.children).flatMap(([name, child]) => flattenTools(child, [...path, name], next)),
   ]
 }
@@ -551,30 +559,21 @@ export const prepare = <R>(tools: Tools<R>): Prepared<R> => {
 const lookup = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>): ToolNode<R> | undefined =>
   segments.reduce<ToolNode<R> | undefined>((node, segment) => node?.children.get(segment), root)
 
-const hasVisibleTool = <R>(node: ToolNode<R>): boolean =>
-  (node.tool !== undefined && node.tool.hidden !== true) || Array.from(node.children.values()).some(hasVisibleTool)
-
 const namespaceKeys = <R>(root: ToolNode<R>, path: ReadonlyArray<string>): ReadonlyArray<string> => {
   const segments = canonicalSegments(path)
   const node = lookup(root, segments)
-  if (node === undefined || (segments.length > 0 && !hasVisibleTool(node))) {
+  if (node === undefined) {
     throw toolRuntimeError("UnknownTool", `Unknown tool namespace '${segments.join(".")}'.`)
   }
-  return Array.from(node.children.entries())
-    .filter(([, child]) => hasVisibleTool(child))
-    .map(([name]) => name)
+  return Array.from(node.children.keys())
 }
 
-// The tool at `path`, or why there is none.
-const resolve = <R>(
-  root: ToolNode<R>,
-  path: ReadonlyArray<string>,
-  index: ReadonlyArray<SearchEntry>,
-): Tool<R> | HostFailure => {
-  const segments = canonicalSegments(path)
+// Diagnostic for a missing or non-callable path; reads `prepared.searchIndex` lazily only on a miss.
+const missError = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>, prepared: Prepared<R>): HostFailure => {
+  const index = prepared.searchIndex
   const node = lookup(root, segments)
+  const name = segments.join(".")
   if (node === undefined) {
-    const name = segments.join(".")
     const ns = segments.length > 1 && root.children.has(segments[0]) ? segments[0] : undefined
     const closest = rank(
       ns ? index.filter((entry) => entry.description.path.startsWith(`${ns}.`)) : index,
@@ -589,27 +588,23 @@ const resolve = <R>(
       ["Use search to find available tools."],
     )
   }
-  if (node.tool === undefined) {
-    const name = segments.join(".")
-    const under = index.filter((entry) => entry.description.path.startsWith(`${name}.`))
-    const ranked = rank(under, segments.at(-1) ?? "", index)
-    const shown = [...ranked, ...under.filter((entry) => !ranked.includes(entry))]
-      .slice(0, 3)
-      .map((entry) => toolExpression(entry.description.path))
-    const more = under.length - shown.length
-    return toolRuntimeError(
-      "UnknownTool",
-      shown.length === 0
-        ? `Tool '${name}' is not callable.`
-        : `Tool '${name}' is not callable, it is a namespace. Did you mean ${new Intl.ListFormat("en", { type: "disjunction" }).format(shown)}?`,
-      [
-        more > 0
-          ? `${more} more under '${name}'. Use search({ namespace: ${JSON.stringify(name)} }) to list them.`
-          : "Use search to find available tools.",
-      ],
-    )
-  }
-  return node.tool
+  const under = index.filter((entry) => entry.description.path.startsWith(`${name}.`))
+  const ranked = rank(under, segments.at(-1) ?? "", index)
+  const shown = [...ranked, ...under.filter((entry) => !ranked.includes(entry))]
+    .slice(0, 3)
+    .map((entry) => toolExpression(entry.description.path))
+  const more = under.length - shown.length
+  return toolRuntimeError(
+    "UnknownTool",
+    shown.length === 0
+      ? `Tool '${name}' is not callable.`
+      : `Tool '${name}' is not callable, it is a namespace. Did you mean ${new Intl.ListFormat("en", { type: "disjunction" }).format(shown)}?`,
+    [
+      more > 0
+        ? `${more} more under '${name}'. Use search({ namespace: ${JSON.stringify(name)} }) to list them.`
+        : "Use search to find available tools.",
+    ],
+  )
 }
 
 /** A tool-layer failure the program sees with its own diagnostic kind. */
@@ -723,6 +718,7 @@ export const globals = <R>(
   hooks: Hooks<R>,
   run: Run,
   maxToolCalls: number | undefined,
+  unlisted?: (path: string) => Unlisted<R> | undefined,
 ): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
   const state = (run.metadata ??= { maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
   const runState = run
@@ -793,6 +789,13 @@ export const globals = <R>(
       catch: (cause) => toolRuntimeError("InvalidToolOutput", `Invalid output from tool '${name}': ${cause}`),
     })
 
+  const gate = <A>(
+    offered: Effect.Effect<boolean, never, R> | undefined,
+    unknown: (() => HostFailure) | undefined,
+    effect: Effect.Effect<A, unknown, R>,
+  ): Effect.Effect<A, unknown, R> =>
+    offered === undefined ? effect : Effect.flatMap(offered, (allowed) => (allowed ? effect : Effect.fail(unknown!())))
+
   const executeTool = (
     name: string,
     tool: Tool<R>,
@@ -800,70 +803,86 @@ export const globals = <R>(
     args: ReadonlyArray<unknown>,
     call: Host.Call,
     idempotent: boolean,
+    offered?: Effect.Effect<boolean, never, R>,
+    unknown?: () => HostFailure,
   ) =>
     diagnosed(
-      Effect.suspend(() => {
-        const key = call.key
-        // An idempotent call the run admitted before a suspend is the same call running again.
-        const again = idempotent && state.calls.some((candidate) => candidate.key === key)
-        let input: unknown
-        try {
-          input = decode(name, tool, args)
-          admit(name, key, idempotent)
-        } catch (error) {
-          return Effect.fail(error)
-        }
-        return hooked(
-          { name, input, key },
-          beforeOnce(runState, key, hooks["tool.before"]),
-          hooks["tool.after"],
-          Effect.flatMap(
-            failure(Effect.suspend(() => run(input, { key, again, suspending: call.suspending, idempotent }))),
-            (raw) => output(name, tool, raw),
-          ),
-          call.suspending,
-        )
-      }),
+      gate(
+        offered,
+        unknown,
+        Effect.suspend(() => {
+          const key = call.key
+          // An idempotent call the run admitted before a suspend is the same call running again.
+          const again = idempotent && state.calls.some((candidate) => candidate.key === key)
+          let input: unknown
+          try {
+            input = decode(name, tool, args)
+            admit(name, key, idempotent)
+          } catch (error) {
+            return Effect.fail(error)
+          }
+          return hooked(
+            { name, input, key },
+            beforeOnce(runState, key, hooks["tool.before"]),
+            hooks["tool.after"],
+            Effect.flatMap(
+              failure(Effect.suspend(() => run(input, { key, again, suspending: call.suspending, idempotent }))),
+              (raw) => output(name, tool, raw),
+            ),
+            call.suspending,
+          )
+        }),
+      ),
     )
 
-  const durableFn = (name: string, tool: Tool<R>, durable: Durable<unknown, unknown, R>) =>
+  const durableFn = (
+    name: string,
+    tool: Tool<R>,
+    durable: Durable<unknown, unknown, R>,
+    offered?: Effect.Effect<boolean, never, R>,
+    unknown?: () => HostFailure,
+  ) =>
     Host.durableFn<Json, R>({
       start: (args, call) => {
         // The data start returned, as soon as it exists: an interrupt before psychoscript saves it leaves the call
         // running with nothing that will wait on or cancel it, since psychoscript only cancels calls that started.
         let data: Json | undefined
         return diagnosed(
-          Effect.gen(function* () {
-            const key = call.key
-            const input = yield* Effect.try({ try: () => decode(name, tool, args), catch: (error) => error })
-            yield* Effect.try({ try: () => admit(name, key, false), catch: (error) => error })
-            const invocation: ToolInvocation = { name, input, key }
-            invocations.set(key, invocation)
-            const before = hooks["tool.before"]
-            const after = hooks["tool.after"]
-            const started = failure(Effect.suspend(() => durable.start(input, { key }))).pipe(
-              Effect.flatMap((raw) =>
-                Effect.try({
-                  try: (): Json => {
-                    const text = JSON.stringify(raw)
-                    const normalized: Json = text === undefined ? null : JSON.parse(text)
-                    data = normalized
-                    return normalized
-                  },
-                  catch: (cause) =>
-                    toolRuntimeError("InvalidToolOutput", `Invalid start data from tool '${name}': ${cause}`),
-                }),
-              ),
-            )
-            const observed =
-              after === undefined
-                ? started
-                : Effect.onError(started, (cause) => {
-                    invocations.delete(key)
-                    return after(invocation, causeResult(cause))
-                  })
-            return yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)
-          }),
+          gate(
+            offered,
+            unknown,
+            Effect.gen(function* () {
+              const key = call.key
+              const input = yield* Effect.try({ try: () => decode(name, tool, args), catch: (error) => error })
+              yield* Effect.try({ try: () => admit(name, key, false), catch: (error) => error })
+              const invocation: ToolInvocation = { name, input, key }
+              invocations.set(key, invocation)
+              const before = hooks["tool.before"]
+              const after = hooks["tool.after"]
+              const started = failure(Effect.suspend(() => durable.start(input, { key }))).pipe(
+                Effect.flatMap((raw) =>
+                  Effect.try({
+                    try: (): Json => {
+                      const text = JSON.stringify(raw)
+                      const normalized: Json = text === undefined ? null : JSON.parse(text)
+                      data = normalized
+                      return normalized
+                    },
+                    catch: (cause) =>
+                      toolRuntimeError("InvalidToolOutput", `Invalid start data from tool '${name}': ${cause}`),
+                  }),
+                ),
+              )
+              const observed =
+                after === undefined
+                  ? started
+                  : Effect.onError(started, (cause) => {
+                      invocations.delete(key)
+                      return after(invocation, causeResult(cause))
+                    })
+              return yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)
+            }),
+          ),
         ).pipe(
           Effect.onExit((exit) => {
             // A suspend detaches the call and its work is waited on at resume; only a real abort stops it here.
@@ -906,15 +925,20 @@ export const globals = <R>(
       cancel: (data) => diagnosed(failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data))),
     })
 
-  // Each tool's host function, made once per run when it is first called.
-  const functions = new Map<Tool<R>, Host.Fn<R> | Host.DurableFn<R>>()
-  const toolFunction = (name: string, tool: Tool<R>): Host.Fn<R> | Host.DurableFn<R> => {
-    const known = functions.get(tool)
+  // Each canonical path's host function, made once per run when it is first called.
+  const functions = new Map<string, Host.Fn<R> | Host.DurableFn<R>>()
+  const toolFunction = (
+    name: string,
+    tool: Tool<R>,
+    offered?: Effect.Effect<boolean, never, R>,
+    unknown?: () => HostFailure,
+  ): Host.Fn<R> | Host.DurableFn<R> => {
+    const known = functions.get(name)
     if (known !== undefined) return known
     const execute = tool.execute
     const made =
       "_tag" in execute && execute._tag === "CodeModeDurable"
-        ? durableFn(name, tool, execute)
+        ? durableFn(name, tool, execute, offered, unknown)
         : Host.fn(
             (args, call) =>
               executeTool(
@@ -924,10 +948,12 @@ export const globals = <R>(
                 args,
                 call,
                 "_tag" in execute && execute._tag === "CodeModeIdempotent",
+                offered,
+                unknown,
               ),
             { type: "async", idempotent: "_tag" in execute && execute._tag === "CodeModeIdempotent" },
           )
-    functions.set(tool, made as Host.Fn<R> | Host.DurableFn<R>)
+    functions.set(name, made as Host.Fn<R> | Host.DurableFn<R>)
     return made as Host.Fn<R> | Host.DurableFn<R>
   }
 
@@ -953,14 +979,20 @@ export const globals = <R>(
       keys: (path) => namespaceKeys(root, path),
       resolve: (path) => {
         const segments = canonicalSegments(path)
-        if (segments.length === 1 && segments[0] === "search" && lookup(root, segments) === undefined) {
+        const canonical = segments.join(".")
+        const node = lookup(root, segments)
+        if (node?.tool !== undefined) {
+          return toolFunction(canonical, node.tool)
+        }
+        if (segments.length === 1 && segments[0] === "search" && node === undefined) {
           return searchAlias as Host.Fn<R>
         }
-        const found = resolve(root, path, prepared.searchIndex)
+        const extra = unlisted?.(canonical)
+        if (extra !== undefined) {
+          return toolFunction(canonical, extra.tool, extra.offered, () => missError(root, segments, prepared))
+        }
         // Tools are async, so a call to a missing one rejects its promise rather than throwing at the call.
-        return found instanceof HostFailure
-          ? Host.fn(() => Effect.fail(found), { type: "async" })
-          : toolFunction(segments.join("."), found)
+        return Host.fn(() => Effect.fail(missError(root, segments, prepared)), { type: "async" })
       },
     }),
     search: search as Host.Fn<R>,

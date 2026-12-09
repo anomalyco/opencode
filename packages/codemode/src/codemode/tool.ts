@@ -116,7 +116,6 @@ export type Tool<R = never> = {
   readonly description: string
   readonly input: SchemaType
   readonly freeform?: boolean
-  readonly hidden?: boolean
   readonly output: SchemaType | undefined
   readonly execute: ExecuteFn<unknown, unknown, R> | Idempotent<unknown, unknown, R> | Durable<unknown, unknown, R>
 }
@@ -134,11 +133,6 @@ export type Options<I extends SchemaType, O extends SchemaType | undefined, R = 
    * The object form still works, and the executor receives the object either way.
    */
   readonly freeform?: boolean
-  /**
-   * Callable through `tools.*` (with full schema, `durable`, `idempotent`, `freeform`, hook, and limit support)
-   * while omitted from `catalog`, `search()`, and `Object.keys(tools)`.
-   */
-  readonly hidden?: boolean
   readonly output?: O
   readonly execute:
     | ExecuteFn<InputType<I>, ResultType<O>, R>
@@ -193,7 +187,6 @@ export const make = <I extends SchemaType, const O extends SchemaType | undefine
   description: options.description,
   input: options.input,
   ...(options.freeform && { freeform: true }),
-  ...(options.hidden && { hidden: true }),
   output: options.output,
   execute: options.execute as Tool<R>["execute"],
 })
