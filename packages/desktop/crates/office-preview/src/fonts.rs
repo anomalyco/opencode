@@ -4,11 +4,77 @@
 //! and international packs are compiled in. The Chinese, Japanese and Korean pack (27 MB) is not:
 //! it is installed on first need (`cjk.rs`), and until then those scripts fall back to the Latin
 //! faces, as Desktop's do (it ships no CJK faces at all).
+//!
+//! Loaded face bytes are deduplicated process-wide behind weak `vello::peniko::WeakBlob<u8>`
+//! entries so active documents and aliased families share one `Blob<u8>` allocation while font
+//! memory frees automatically as soon as the last document referencing a face closes.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use betteroffice_fonts::{BundledFontOptions, BundledFonts, FontFaceHandle, FontLoading, FontManager, FontPack, FontProvider, FontSource, LastResortOffice};
+use vello::peniko::{Blob, WeakBlob};
+
+/// Threshold at which dead weak entries are swept from the process-wide font tables.
+const PRUNE_THRESHOLD: usize = 64;
+
+type BundledBlobKey = (Option<PathBuf>, String, bool, bool);
+
+enum SystemEntry {
+    Missing,
+    Loaded(WeakBlob<u8>),
+}
+
+fn bundled_blobs() -> &'static Mutex<HashMap<BundledBlobKey, WeakBlob<u8>>> {
+    static CACHE: OnceLock<Mutex<HashMap<BundledBlobKey, WeakBlob<u8>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn system_blobs() -> &'static Mutex<HashMap<PathBuf, SystemEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, SystemEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Reads an OS font file and shares its bytes as a weak-cached `Blob<u8>` while any open
+/// document holds it; frees automatically when all referencing documents close.
+pub fn load_system_blob(path: &Path) -> Option<Blob<u8>> {
+    if let Ok(cache) = system_blobs().lock() {
+        match cache.get(path) {
+            Some(SystemEntry::Missing) => return None,
+            Some(SystemEntry::Loaded(weak)) => {
+                if let Some(blob) = weak.upgrade() {
+                    return Some(blob);
+                }
+            }
+            None => {}
+        }
+    }
+    let loaded = std::fs::read(path).ok().map(Blob::from);
+    if let Ok(mut cache) = system_blobs().lock() {
+        if cache.len() >= PRUNE_THRESHOLD {
+            cache.retain(|_, entry| match entry {
+                SystemEntry::Missing => true,
+                SystemEntry::Loaded(w) => w.upgrade().is_some(),
+            });
+        }
+        match &loaded {
+            Some(blob) => {
+                // Another thread may have inserted while we read from disk; prefer the live one.
+                if let Some(SystemEntry::Loaded(existing)) = cache.get(path)
+                    && let Some(live) = existing.upgrade()
+                {
+                    return Some(live);
+                }
+                cache.insert(path.to_path_buf(), SystemEntry::Loaded(blob.downgrade()));
+            }
+            None => {
+                cache.insert(path.to_path_buf(), SystemEntry::Missing);
+            }
+        }
+    }
+    loaded
+}
 
 /// The bundled faces, the CJK pack's when it is installed.
 #[derive(Clone)]
@@ -19,16 +85,18 @@ pub struct FontPacks {
 struct Packs {
     compiled: BundledFonts,
     cjk: Option<BundledFonts>,
+    cjk_dir: Option<PathBuf>,
 }
 
 impl FontPacks {
     /// The compiled-in packs, with the CJK pack installed in `cjk` when it is complete there.
     pub fn new(cjk: Option<&Path>) -> FontPacks {
         let compiled = BundledFonts::new(BundledFontOptions { packs: vec![FontPack::Latin, FontPack::Intl], base_url: None }).unwrap_or_default();
-        let cjk = cjk
+        let cjk_fonts = cjk
             .and_then(|dir| BundledFonts::from_pack_directories(vec![(FontPack::Cjk, dir.to_path_buf())]).ok())
             .filter(|b| b.pack_diagnostics().is_empty() && b.bundled_packs().is_some_and(|p| p.contains(&FontPack::Cjk)));
-        FontPacks { provider: Arc::new(Packs { compiled, cjk }) }
+        let cjk_dir = cjk_fonts.as_ref().and_then(|_| cjk.map(Path::to_path_buf));
+        FontPacks { provider: Arc::new(Packs { compiled, cjk: cjk_fonts, cjk_dir }) }
     }
 
     pub fn has_cjk(&self) -> bool {
@@ -52,9 +120,39 @@ impl FontPacks {
         self.provider.resolve_script_fallback(script, bold, false)
     }
 
+    /// Loads `handle`'s bytes into a process-wide weak-cached `Blob<u8>`, sharing one allocation
+    /// across aliased families and concurrent open documents without pinning closed fonts in RAM.
+    pub fn load_blob(&self, handle: &FontFaceHandle) -> Option<Blob<u8>> {
+        let key = (self.provider.cjk_dir.clone(), handle.family.clone(), handle.bold, handle.italic);
+        if let Ok(cache) = bundled_blobs().lock()
+            && let Some(weak) = cache.get(&key)
+            && let Some(hit) = weak.upgrade()
+        {
+            return Some(hit);
+        }
+        let blob = Blob::from(handle.load().ok()?);
+        if let Ok(mut cache) = bundled_blobs().lock() {
+            if let Some(existing) = cache.get(&key).and_then(WeakBlob::upgrade) {
+                return Some(existing);
+            }
+            if cache.len() >= PRUNE_THRESHOLD {
+                cache.retain(|_, w| w.upgrade().is_some());
+            }
+            cache.insert(key, blob.downgrade());
+        }
+        Some(blob)
+    }
+
+    /// The first face `resolve` gives, loaded as a shared `Blob<u8>`.
+    pub fn face_blob(&self, family: &str, bold: bool, italic: bool, office: LastResortOffice) -> Option<(FontFaceHandle, Blob<u8>)> {
+        self.resolve(family, bold, italic, &[], office)
+            .into_iter()
+            .find_map(|h| self.load_blob(&h).map(|blob| (h, blob)))
+    }
+
     /// The first face `resolve` gives, loaded.
     pub fn face(&self, family: &str, bold: bool, italic: bool, office: LastResortOffice) -> Option<(FontFaceHandle, Vec<u8>)> {
-        self.resolve(family, bold, italic, &[], office).into_iter().find_map(|h| h.load().ok().map(|bytes| (h, bytes)))
+        self.face_blob(family, bold, italic, office).map(|(h, blob)| (h, blob.data().to_vec()))
     }
 }
 

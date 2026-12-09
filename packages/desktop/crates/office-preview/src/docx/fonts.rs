@@ -1,9 +1,12 @@
 //! A Word file's faces: each font requirement the layout reports resolves to a chain of bundled
 //! faces (Word's substitutes, a face per script, then Word's last resort), registered once for
-//! measurement and once for drawing under the same id. After BetterOffice's native viewer
-//! (`fonts.rs`, Apache-2.0) and the `betteroffice-docx` facade's registry.
+//! measurement and once for drawing under the same id. Font bytes are shared via `Blob<u8>`
+//! (`Arc`-backed) and the unshaped-text fallback `FontStore` is constructed lazily on first use.
+//! After BetterOffice's native viewer (`fonts.rs`, Apache-2.0) and the `betteroffice-docx`
+//! facade's registry.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, anyhow};
 use betteroffice_fonts::LastResortOffice;
@@ -19,7 +22,10 @@ type ShapedRuns = Vec<(u32, Vec<Glyph>)>;
 
 pub struct FontRegistry {
     faces: HashMap<u32, FontData>,
-    pub store: FontStore,
+    /// Faces in the exact order registered with `docx_layout`, so lazy `store` construction
+    /// reproduces identical `FontId` assignments without duplicating font bytes upfront.
+    registered: Vec<(u32, Blob<u8>)>,
+    store: OnceLock<Result<FontStore, String>>,
     pub chains: FontChains,
     pub chain_ids: BTreeMap<String, Vec<u32>>,
 }
@@ -29,23 +35,10 @@ impl FontRegistry {
     /// need. Measurement fonts are per thread, so a document opens on a thread of its own.
     pub fn load(requirements: &Value, packs: &FontPacks) -> Result<Self> {
         docx_layout::clear_measure_fonts();
-        let mut store = FontStore::new();
         let mut faces = HashMap::new();
-        let mut by_bytes: HashMap<(String, bool, bool), u32> = HashMap::new();
+        let mut registered = Vec::new();
+        let mut by_face: HashMap<(String, bool, bool), u32> = HashMap::new();
         let mut chain_ids = BTreeMap::new();
-        let mut register = |family: &str, bold: bool, italic: bool, bytes: Vec<u8>| -> Result<u32> {
-            if let Some(id) = by_bytes.get(&(family.to_owned(), bold, italic)) {
-                return Ok(*id);
-            }
-            let engine = docx_layout::register_measure_font(&bytes).map_err(|_| anyhow!("register measurement font {family}"))?;
-            let raster = store.register(bytes.clone()).with_context(|| format!("register font {family}"))?;
-            if engine != raster.to_u32() {
-                return Err(anyhow!("font registry ids diverged at {family}"));
-            }
-            faces.insert(engine, FontData::new(Blob::from(bytes), 0));
-            by_bytes.insert((family.to_owned(), bold, italic), engine);
-            Ok(engine)
-        };
         for requirement in requirements.as_array().context("font requirements are not an array")? {
             let key = requirement["key"].as_str().context("font requirement has no key")?;
             let family = requirement["family"].as_str().filter(|f| !f.trim().is_empty()).unwrap_or("Calibri");
@@ -53,10 +46,18 @@ impl FontRegistry {
             let scripts: Vec<String> = requirement["scripts"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect();
             let mut chain = Vec::new();
             for handle in packs.resolve(family, bold, italic, &scripts, LastResortOffice::Word) {
-                let Ok(bytes) = handle.load() else { continue };
-                if let Ok(id) = register(&handle.family, handle.bold, handle.italic, bytes)
-                    && !chain.contains(&id)
-                {
+                let face_key = (handle.family.clone(), handle.bold, handle.italic);
+                let id = if let Some(&existing) = by_face.get(&face_key) {
+                    existing
+                } else {
+                    let Some(blob) = packs.load_blob(&handle) else { continue };
+                    let Ok(engine) = docx_layout::register_measure_font(blob.data()) else { continue };
+                    faces.insert(engine, FontData::new(blob.clone(), 0));
+                    registered.push((engine, blob));
+                    by_face.insert(face_key, engine);
+                    engine
+                };
+                if !chain.contains(&id) {
                     chain.push(id);
                 }
             }
@@ -69,22 +70,44 @@ impl FontRegistry {
             faces.insert(FontId::base_latin(bold, italic).to_u32(), FontData::new(Blob::new(std::sync::Arc::new(bytes)), 0));
         }
         let chains = chain_ids.iter().map(|(key, ids)| (key.clone(), ids.iter().copied().map(FontId::from_u32).collect())).collect();
-        Ok(Self { faces, store, chains, chain_ids })
+        Ok(Self { faces, registered, store: OnceLock::new(), chains, chain_ids })
     }
 
     pub fn face(&self, id: u32) -> Option<&FontData> {
         self.faces.get(&id)
     }
 
+    fn fallback_store(&self) -> Result<&FontStore> {
+        self.store
+            .get_or_init(|| {
+                let mut store = FontStore::new();
+                for (expected_id, blob) in &self.registered {
+                    let raster = store
+                        .register_slice(blob.data())
+                        .map_err(|e| format!("register fallback font {expected_id}: {e}"))?;
+                    if raster.to_u32() != *expected_id {
+                        return Err(format!(
+                            "font registry ids diverged: expected {expected_id}, got {}",
+                            raster.to_u32()
+                        ));
+                    }
+                }
+                Ok(store)
+            })
+            .as_ref()
+            .map_err(|e| anyhow!("{e}"))
+    }
+
     /// Shapes a text run the layout left unshaped (its CSS `font` shorthand), through the
     /// requirement's chain, character by character to the first face that has the glyph.
     pub fn shape_fallback(&self, text: &str, font: &str, rtl: bool, small_caps: bool, letter_spacing: f32, word_spacing: f32) -> Result<(f32, ShapedRuns)> {
+        let store = self.fallback_store()?;
         let spec = parse_css_font(font)?;
         let key = format!("{}|{}|{}", spec.family.to_lowercase(), u8::from(spec.bold), u8::from(spec.italic));
         let chain = self.chains.get(&key).cloned().unwrap_or_else(|| vec![FontId::base_latin(spec.bold, spec.italic)]);
         let mut segments: Vec<(FontId, usize, usize)> = Vec::new();
         for (start, ch) in text.char_indices() {
-            let font = self.store.resolve_with_family(&chain, ch, spec.bold, spec.italic, &spec.family).ok_or_else(|| anyhow!("text fallback has no face"))?;
+            let font = store.resolve_with_family(&chain, ch, spec.bold, spec.italic, &spec.family).ok_or_else(|| anyhow!("text fallback has no face"))?;
             let end = start + ch.len_utf8();
             match segments.last_mut() {
                 Some(last) if last.0 == font => last.2 = end,
@@ -101,7 +124,7 @@ impl FontRegistry {
         let count = segments.len();
         for (segment, &(font_id, start, end)) in segments.iter().enumerate() {
             let text = &text[start..end];
-            let shaped = shape_with_direction(&self.store, font_id, text, spec.size, &features, direction)?;
+            let shaped = shape_with_direction(store, font_id, text, spec.size, &features, direction)?;
             let glyphs = shaped
                 .iter()
                 .enumerate()

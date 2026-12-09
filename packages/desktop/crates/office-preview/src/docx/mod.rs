@@ -35,12 +35,21 @@ impl Docx {
         let probe = region_request(&package, None)?;
         let requirements: Value = serde_json::from_str(&engine.layout_font_requirements_json(&probe.to_string()).map_err(anyhow::Error::msg)?)?;
         let wants_cjk = requirements.as_array().into_iter().flatten().flat_map(|r| r["scripts"].as_array().into_iter().flatten()).any(|s| s.as_str().is_some_and(cjk_requested));
+        struct MeasureFontsGuard;
+        impl Drop for MeasureFontsGuard {
+            fn drop(&mut self) {
+                // Release thread-local measurement font copies & extent cache as soon as layout ends.
+                docx_layout::clear_measure_fonts();
+            }
+        }
+        let _clear_measure_fonts = MeasureFontsGuard;
         let fonts = fonts::FontRegistry::load(&requirements, packs)?;
         let request = region_request(&package, Some(&fonts.chain_ids))?;
         engine.layout_document_with_regions_retained_json(&request.to_string()).map_err(anyhow::Error::msg)?;
         engine.build_display_list_frame(&json!({ "fontChains": fonts.chain_ids }).to_string(), 0).map_err(anyhow::Error::msg)?;
         engine.apply_and_layout("body", 0).map_err(anyhow::Error::msg)?;
         let display_list = engine.with_display_list(Clone::clone).context("the document produced no display list")?;
+        drop(_clear_measure_fonts);
         let images = images::ImageRegistry::load(bytes)?;
         Ok(Docx { display_list, fonts, images, wants_cjk })
     }

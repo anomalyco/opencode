@@ -1,22 +1,25 @@
 //! PowerPoint (`presentation.worker.ts`): the deck opens with no faces of its own, every family it
 //! names is registered with the face PowerPoint would draw it with (`presentationFace`), and each
-//! slide is laid out and becomes a scene on request. After BetterOffice's native viewer
-//! (`pptx_editing.rs`, Apache-2.0).
+//! slide is laid out and becomes a scene on request. Embedded media stays compact in the opened
+//! package and decodes lazily on slide render into a bounded `16 MiB` decoded-RGBA LRU. After
+//! BetterOffice's native viewer (`pptx_editing.rs`, Apache-2.0).
 
 mod paint;
 mod scene;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use betteroffice_fonts::{FontSource, LastResortOffice};
-use betteroffice_pptx::{OpenOptions, PptxPackage, Presentation};
+use betteroffice_pptx::{OpenOptions, Presentation};
 use serde_json::Value;
-use vello::peniko::{Blob, FontData, ImageAlphaType, ImageData, ImageFormat};
+use vello::peniko::{Blob, FontData, ImageData};
 
-use crate::fonts::{FontPacks, cjk_text};
-use crate::shared::PageScene;
 use crate::PageInfo;
+use crate::fonts::{FontPacks, cjk_text};
+use crate::media::{DECODED_IMAGE_CACHE_BYTES, DecodedImageCache, decode_image};
+use crate::shared::PageScene;
 
 /// Px per English Metric Unit: a slide's size from its EMU.
 const EMU_PER_PX: f64 = 9525.0;
@@ -24,8 +27,11 @@ const EMU_PER_PX: f64 = 9525.0;
 pub struct Pptx {
     deck: Presentation,
     fonts: HashMap<u32, FontData>,
-    images: HashMap<String, Result<ImageData, String>>,
-    label: Option<(FontData, Vec<u8>)>,
+    /// Index from asset `part_path` into `self.deck.package().media` (zero encoded-byte copy).
+    media_index: HashMap<String, usize>,
+    /// Bounded lazy decoded-RGBA8 LRU (`16 MiB`) populated only as slides render.
+    decoded_images: RefCell<DecodedImageCache>,
+    label: Option<FontData>,
     pages: Vec<PageInfo>,
     /// The deck holds Chinese, Japanese or Korean text.
     pub wants_cjk: bool,
@@ -40,10 +46,10 @@ impl Pptx {
         let mut fonts = HashMap::new();
         for family in families.iter().map(String::as_str).chain(["Calibri", "Arial"]) {
             for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
-                if let Some((_, bytes)) = packs.face(family, bold, italic, LastResortOffice::PowerPoint)
-                    && let Ok(id) = deck.register_font(family, bold, italic, &bytes)
+                if let Some((_, blob)) = packs.face_blob(family, bold, italic, LastResortOffice::PowerPoint)
+                    && let Ok(id) = deck.register_font(family, bold, italic, blob.data())
                 {
-                    fonts.insert(id, FontData::new(Blob::from(bytes), 0));
+                    fonts.insert(id, FontData::new(blob, 0));
                 }
             }
         }
@@ -51,18 +57,19 @@ impl Pptx {
         let wants_cjk = cjk_text(&text);
         let scripts = ["arabic", "hebrew"].into_iter().chain(packs.has_cjk().then_some(["cjk-sc", "cjk-tc", "cjk-jp", "cjk-kr"]).into_iter().flatten());
         for handle in scripts.flat_map(|s| [false, true].map(|bold| packs.script_face(s, bold))).flatten() {
-            if let Ok(bytes) = handle.load()
-                && let Ok(id) = deck.register_fallback_font(&handle.family, handle.bold, handle.italic, &bytes)
+            if let Some(blob) = packs.load_blob(&handle)
+                && let Ok(id) = deck.register_fallback_font(&handle.family, handle.bold, handle.italic, blob.data())
             {
-                fonts.insert(id, FontData::new(Blob::from(bytes), 0));
+                fonts.insert(id, FontData::new(blob, 0));
             }
         }
-        let label = packs.face("Arial", false, false, LastResortOffice::PowerPoint).map(|(_, bytes)| (FontData::new(Blob::from(bytes.clone()), 0), bytes));
+        let label = packs.face_blob("Arial", false, false, LastResortOffice::PowerPoint).map(|(_, blob)| FontData::new(blob, 0));
         let snapshot = deck.snapshot().context("snapshot opened PPTX")?;
         let (width, height) = (snapshot.width_emu as f64 / EMU_PER_PX, snapshot.height_emu as f64 / EMU_PER_PX);
         let pages = deck.slides().iter().map(|s| PageInfo { width, height, hidden: s.hidden == Some(true), notes: s.notes.trim().to_owned() }).collect();
-        let images = decode_media(deck.package());
-        Ok(Pptx { deck, fonts, images, label, pages, wants_cjk })
+        let media_index = deck.package().media.iter().enumerate().map(|(i, part)| (part.part_path.clone(), i)).collect();
+        let decoded_images = RefCell::new(DecodedImageCache::new(DECODED_IMAGE_CACHE_BYTES));
+        Ok(Pptx { deck, fonts, media_index, decoded_images, label, pages, wants_cjk })
     }
 
     pub fn pages(&self) -> Vec<PageInfo> {
@@ -71,12 +78,13 @@ impl Pptx {
 
     pub fn scene(&self, slide: usize) -> Result<PageScene> {
         let rendered = self.deck.render_slide(slide).with_context(|| format!("layout slide {}", slide + 1))?;
+        let media = &self.deck.package().media;
         let images = |asset: &str, effects: &[pptx_render::ImageEffect]| -> Result<ImageData, String> {
-            let mut image = match self.images.get(asset) {
-                Some(Ok(image)) => image.clone(),
-                Some(Err(reason)) => return Err(reason.clone()),
-                None => return Err(format!("image asset {asset} is missing")),
+            let Some(&idx) = self.media_index.get(asset) else {
+                return Err(format!("image asset {asset} is missing"));
             };
+            let part = &media[idx];
+            let mut image = self.decoded_images.borrow_mut().get_or_decode(asset, || decode_image(&part.bytes, &part.part_path))?;
             if !effects.is_empty() {
                 let mut pixels = image.data.data().to_vec();
                 pptx_render::apply_image_effects(&mut pixels, effects);
@@ -87,26 +95,6 @@ impl Pptx {
         let resources = scene::Resources { fonts: &self.fonts, images: &images, label: self.label.as_ref() };
         scene::translate_slide(&rendered.display_list, &resources).map_err(anyhow::Error::msg)
     }
-}
-
-fn decode_media(package: &PptxPackage) -> HashMap<String, Result<ImageData, String>> {
-    package
-        .media
-        .iter()
-        .map(|part| {
-            let decoded = if image::guess_format(&part.bytes).ok() == Some(image::ImageFormat::Tiff) && ooxml_drawingml::media::tiff_bounded_pixels(&part.bytes).is_none() {
-                Err("unsupported TIFF encoding".to_owned())
-            } else {
-                image::load_from_memory(&part.bytes).map_err(|e| format!("image {} is undecodable: {e}", part.part_path))
-            };
-            let image = decoded.map(|image| {
-                let rgba = image.into_rgba8();
-                let (width, height) = rgba.dimensions();
-                ImageData { data: Blob::from(rgba.into_raw()), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width, height }
-            });
-            (part.part_path.clone(), image)
-        })
-        .collect()
 }
 
 /// Every family a deck names (`typeface`, `latin`, `fontFamily`...), theme references left out,

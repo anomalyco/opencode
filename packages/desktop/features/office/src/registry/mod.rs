@@ -396,6 +396,7 @@ fn on_message(r: &mut Registry, resp: Response, payload: Vec<u8>) -> bool {
         other => other,
     };
     let Some(doc_id) = gpu::response_doc_id(&resp) else { return false };
+    let is_bitmap = matches!(resp, Response::Page { .. } | Response::PageGpu { .. } | Response::Frame { .. } | Response::FrameGpu { .. });
     let Some(doc) = r.docs.get_mut(&doc_id) else {
         gpu::discard_orphan_gpu(&resp);
         return false;
@@ -403,6 +404,9 @@ fn on_message(r: &mut Registry, resp: Response, payload: Vec<u8>) -> bool {
     let changed = step_doc(doc_id, doc, resp, payload);
     if changed {
         doc.version += 1;
+    }
+    if changed && is_bitmap {
+        bitmaps::enforce_global_budget(r, Some(doc_id));
     }
     changed
 }

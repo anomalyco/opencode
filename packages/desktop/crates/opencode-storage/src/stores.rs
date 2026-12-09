@@ -46,13 +46,12 @@ impl StateStore<'_> {
     }
 
     fn put(&self, name: &str, key: &str, value: Option<Arc<str>>) -> u64 {
-        let revision = {
-            let mut cache = self.storage.cache();
-            if matches!(cache.get(name, key), Lookup::Ready(ref v) if *v == value) {
-                return cache.state.get(name).map_or(0, crate::cache::Namespace::revision);
-            }
-            cache.set(name, key.to_owned(), value.clone())
-        };
+        let mut cache = self.storage.cache();
+        if matches!(cache.get(name, key), Lookup::Ready(ref v) if *v == value) {
+            return cache.state.get(name).map_or(0, crate::cache::Namespace::revision);
+        }
+        let revision = cache.set(name, key.to_owned(), value.clone());
+        // Enqueue while holding the cache lock so concurrent writers land in cache order.
         self.storage.send(Cmd::State { name: name.to_owned(), key: key.to_owned(), value });
         revision
     }
@@ -64,7 +63,8 @@ impl StateStore<'_> {
 
     /// Removes every row of `name` (a window closed for good).
     pub fn clear(&self, name: &str) -> u64 {
-        let revision = self.storage.cache().clear(name);
+        let mut cache = self.storage.cache();
+        let revision = cache.clear(name);
         self.storage.send(Cmd::ClearState { name: name.to_owned() });
         revision
     }
@@ -102,9 +102,12 @@ pub struct DocumentStore<'a> {
 impl DocumentStore<'_> {
     /// The document's JSON text, its chunks put back.
     pub fn get(&self, key: &str) -> Lookup {
-        let cache = self.storage.cache();
-        match cache.docs.get(key) {
-            Some(Doc::Present(v)) => Lookup::Ready(Some(v.clone())),
+        let mut cache = self.storage.cache();
+        match cache.docs.get(key).cloned() {
+            Some(Doc::Present(v)) => {
+                cache.note_doc_read(key);
+                Lookup::Ready(Some(v))
+            }
             Some(Doc::Stored) => Lookup::Pending,
             None if cache.docs_index == crate::cache::DocsIndex::Loading => Lookup::Pending,
             None => Lookup::Ready(None),
@@ -128,32 +131,30 @@ impl DocumentStore<'_> {
     /// ([`crate::journal::record`]): the database keeps the revision with it. Returns `true` when
     /// the document changed and a write was queued.
     pub fn set_rev(&self, key: &str, value: Option<String>, rev: u64) -> bool {
-        {
-            let cache = self.storage.cache();
-            let same = match (cache.docs.get(key), &value) {
-                (Some(Doc::Present(old)), Some(new)) => **old == **new,
-                (None, None) => true,
-                _ => false,
-            };
-            if same {
-                return false;
-            }
+        let mut cache = self.storage.cache();
+        let same = match (cache.docs.get(key), &value) {
+            (Some(Doc::Present(old)), Some(new)) => **old == **new,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return false;
         }
         let value: Option<Arc<str>> = value.map(Into::into);
-        {
-            let mut cache = self.storage.cache();
-            match &value {
-                Some(v) => cache.docs.insert(key.to_owned(), Doc::Present(v.clone())),
-                None => cache.docs.remove(key),
-            };
-        }
+        match &value {
+            Some(v) => cache.docs.insert(key.to_owned(), Doc::Present(v.clone())),
+            None => cache.docs.remove(key),
+        };
+        let seq = if self.storage.tracks_dirty_docs() { cache.mark_doc_dirty(key) } else { 0 };
         #[cfg(target_arch = "wasm32")]
         let _ = rev;
+        // Enqueue while holding the cache lock so concurrent writers' seq and Cmd order match.
         self.storage.send(Cmd::Doc {
             key: key.to_owned(),
             value,
             #[cfg(not(target_arch = "wasm32"))]
             rev,
+            seq,
         });
         true
     }

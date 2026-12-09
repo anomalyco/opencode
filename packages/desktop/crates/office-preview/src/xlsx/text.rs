@@ -49,9 +49,9 @@ pub struct CellFace {
 }
 
 impl CellFace {
-    fn from_bytes(bytes: Vec<u8>, index: u32, bold: bool, italic: bool) -> Option<Arc<Self>> {
+    fn from_blob(blob: Blob<u8>, index: u32, bold: bool, italic: bool) -> Option<Arc<Self>> {
         // Validate the face and snapshot its metrics once at load time.
-        let parsed = Face::from_slice(&bytes, index)?;
+        let parsed = Face::from_slice(blob.data(), index)?;
         let em = parsed.units_per_em() as f32;
         if !em.is_finite() || em <= 0.0 {
             return None;
@@ -61,7 +61,7 @@ impl CellFace {
         let underline = parsed.underline_metrics();
         let strike = parsed.strikeout_metrics();
         Some(Arc::new(Self {
-            font: FontData::new(Blob::from(bytes), index),
+            font: FontData::new(blob, index),
             bold,
             italic,
             units_per_em: em,
@@ -239,8 +239,8 @@ impl SheetFonts {
             let face_key = (handle.family.clone(), handle.bold, handle.italic);
             let loaded = if let Some(face) = cache.faces.get(&face_key) {
                 Some(Arc::clone(face))
-            } else if let Ok(bytes) = handle.load() {
-                CellFace::from_bytes(bytes, 0, handle.bold, handle.italic).inspect(|face| {
+            } else if let Some(blob) = self.packs.load_blob(&handle) {
+                CellFace::from_blob(blob, 0, handle.bold, handle.italic).inspect(|face| {
                     cache.faces.insert(face_key, Arc::clone(face));
                 })
             } else {
@@ -329,8 +329,8 @@ impl SheetFonts {
                     let face_key = (handle.family.clone(), handle.bold, handle.italic);
                     let loaded = if let Some(face) = cache.faces.get(&face_key) {
                         Some(Arc::clone(face))
-                    } else if let Ok(bytes) = handle.load() {
-                        CellFace::from_bytes(bytes, 0, handle.bold, handle.italic).inspect(|face| {
+                    } else if let Some(blob) = self.packs.load_blob(&handle) {
+                        CellFace::from_blob(blob, 0, handle.bold, handle.italic).inspect(|face| {
                             cache.faces.insert(face_key, Arc::clone(face));
                         })
                     } else {
@@ -351,8 +351,8 @@ impl SheetFonts {
                 while cache.extra_cjk_cursor < paths.len() {
                     let path = &paths[cache.extra_cjk_cursor];
                     cache.extra_cjk_cursor += 1;
-                    let Ok(bytes) = std::fs::read(path) else { continue };
-                    if let Some(face) = CellFace::from_bytes(bytes, 0, false, false) {
+                    let Some(blob) = crate::fonts::load_system_blob(path) else { continue };
+                    if let Some(face) = CellFace::from_blob(blob, 0, false, false) {
                         cache.extra_cjk.push(Arc::clone(&face));
                         if face.face().is_some_and(|parsed| has_glyph(&parsed, ch)) {
                             found = Some(face);
@@ -379,8 +379,8 @@ fn primary_system_cjk(cache: &mut FontCache) -> Option<Arc<CellFace>> {
     while cache.extra_cjk_cursor < paths.len() {
         let path = &paths[cache.extra_cjk_cursor];
         cache.extra_cjk_cursor += 1;
-        let Ok(bytes) = std::fs::read(path) else { continue };
-        if let Some(face) = CellFace::from_bytes(bytes, 0, false, false) {
+        let Some(blob) = crate::fonts::load_system_blob(path) else { continue };
+        if let Some(face) = CellFace::from_blob(blob, 0, false, false) {
             cache.extra_cjk.push(Arc::clone(&face));
             return Some(face);
         }

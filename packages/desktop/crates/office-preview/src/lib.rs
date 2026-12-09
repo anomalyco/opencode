@@ -12,6 +12,7 @@
 pub mod cjk;
 mod docx;
 pub mod fonts;
+mod media;
 mod pptx;
 mod shared;
 pub mod xlsx;

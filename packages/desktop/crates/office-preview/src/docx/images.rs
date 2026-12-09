@@ -1,9 +1,10 @@
-//! A Word file's pictures, decoded once, by the scoped keys its display list names them with.
+//! A Word file's pictures, retained as compact encoded bytes and decoded lazily on page render
+//! into a bounded decoded-RGBA LRU (`16 MiB`) with proportional downscaling for oversized photos.
 //! After BetterOffice's native viewer (`images.rs`, Apache-2.0).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::Cursor;
+use std::sync::Arc;
 
 use anyhow::Result;
 use base64::Engine as _;
@@ -11,21 +12,20 @@ use docx_parse::{
     RelationshipTarget, is_footer_relationship, is_header_relationship, is_image_relationship,
     parse_docx_relationship_parts, resolve_relationship_target,
 };
-use docx_raster::{
-    ImageScope, MAX_DATA_URL_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, NoteKind,
-    scoped_image_key,
-};
-use vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
+use docx_raster::{ImageScope, MAX_DATA_URL_BYTES, NoteKind, scoped_image_key};
+use vello::peniko::ImageData;
+
+use crate::media::{DECODED_IMAGE_CACHE_BYTES, DecodedImageCache, decode_image};
 
 pub struct ImageRegistry {
-    decoded: HashMap<String, ImageData>,
-    data_urls: RefCell<HashMap<String, Option<ImageData>>>,
+    encoded: HashMap<String, Arc<[u8]>>,
+    cache: RefCell<DecodedImageCache>,
 }
 
 impl ImageRegistry {
     pub fn load(docx: &[u8]) -> Result<Self> {
         let parts = ooxml_opc::unzip_parts(docx).map_err(anyhow::Error::msg)?;
-        let package = parts
+        let mut package = parts
             .into_iter()
             .map(|(path, bytes)| (path.to_lowercase(), bytes))
             .collect::<HashMap<_, _>>();
@@ -48,7 +48,10 @@ impl ImageRegistry {
             }
         }
 
-        let mut decoded = HashMap::new();
+        // Deduplicate encoded media blobs by lowercase target path so repeated references across
+        // headers, footers, or body share one compact `Arc<[u8]>`.
+        let mut shared_targets: HashMap<String, Arc<[u8]>> = HashMap::new();
+        let mut encoded = HashMap::new();
         for part in &relationships.relationship_parts {
             let Some(owner) = relationship_owner(&part.path) else {
                 continue;
@@ -63,9 +66,7 @@ impl ImageRegistry {
                 else {
                     continue;
                 };
-                let Some(bytes) = package.get(&target.to_lowercase()) else {
-                    continue;
-                };
+                let target_lower = target.to_lowercase();
                 let key = if owner_lower == "word/document.xml" {
                     scoped_image_key(ImageScope::Body, &relationship.id)
                 } else if owner_lower == "word/footnotes.xml" {
@@ -77,82 +78,56 @@ impl ImageRegistry {
                 } else {
                     continue;
                 };
-                if let Some(image) = decode_image(bytes) {
-                    decoded.insert(key, image);
-                }
+                let bytes = if let Some(existing) = shared_targets.get(&target_lower) {
+                    Arc::clone(existing)
+                } else if let Some(raw) = package.remove(&target_lower) {
+                    let shared: Arc<[u8]> = Arc::from(raw);
+                    shared_targets.insert(target_lower, Arc::clone(&shared));
+                    shared
+                } else {
+                    continue;
+                };
+                encoded.insert(key, bytes);
             }
         }
         Ok(Self {
-            decoded,
-            data_urls: RefCell::new(HashMap::new()),
+            encoded,
+            cache: RefCell::new(DecodedImageCache::new(DECODED_IMAGE_CACHE_BYTES)),
         })
     }
 
     pub fn get(&self, scope: ImageScope<'_>, rel_id: &str) -> Option<ImageData> {
         if rel_id.starts_with("data:") {
-            if let Some(image) = self.data_urls.borrow().get(rel_id) {
-                return image.clone();
-            }
-            let image = decode_data_url(rel_id);
-            self.data_urls
+            return self
+                .cache
                 .borrow_mut()
-                .insert(rel_id.to_owned(), image.clone());
-            return image;
+                .get_or_decode(rel_id, || decode_data_url(rel_id))
+                .ok();
         }
         let key = scoped_image_key(scope, rel_id);
-        self.decoded.get(&key).cloned()
+        let bytes = self.encoded.get(&key)?;
+        self.cache
+            .borrow_mut()
+            .get_or_decode(&key, || decode_image(bytes, rel_id))
+            .ok()
     }
 }
 
-fn decode_data_url(source: &str) -> Option<ImageData> {
-    let (metadata, payload) = source.split_once(',')?;
+fn decode_data_url(source: &str) -> Result<ImageData, String> {
+    let (metadata, payload) = source
+        .split_once(',')
+        .ok_or_else(|| "invalid data URL".to_owned())?;
     if !metadata.ends_with(";base64") {
-        return None;
+        return Err("unsupported non-base64 data URL".to_owned());
     }
     let declared = payload.len() as u64 / 4 * 3;
     if declared > MAX_DATA_URL_BYTES {
-        return None;
+        return Err("data URL exceeds byte limit".to_owned());
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(payload)
-        .ok()?;
-    decode_image(&bytes)
-}
-
-fn decode_image(bytes: &[u8]) -> Option<ImageData> {
-    use image::ImageDecoder as _;
-
-    let reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    if reader.format() == Some(image::ImageFormat::Tiff)
-        && ooxml_drawingml::media::tiff_bounded_pixels(bytes).is_none()
-    {
-        return None;
-    }
-    let mut decoder = reader.into_decoder().ok()?;
-    let (declared_width, declared_height) = decoder.dimensions();
-    let declared = u64::from(declared_width) * u64::from(declared_height);
-    if declared > MAX_IMAGE_PIXELS
-        || decoder
-            .total_bytes()
-            .saturating_add(declared.saturating_mul(4))
-            > MAX_IMAGE_BYTES
-    {
-        return None;
-    }
-    let orientation = decoder.orientation().ok()?;
-    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
-    image.apply_orientation(orientation);
-    let rgba = image.into_rgba8();
-    let (width, height) = rgba.dimensions();
-    Some(ImageData {
-        data: Blob::from(rgba.into_raw()),
-        format: ImageFormat::Rgba8,
-        alpha_type: ImageAlphaType::Alpha,
-        width,
-        height,
-    })
+        .map_err(|e| format!("invalid base64 data URL: {e}"))?;
+    decode_image(&bytes, "data URL")
 }
 
 fn relationship_owner(path: &str) -> Option<String> {

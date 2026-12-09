@@ -160,6 +160,20 @@ impl Backend {
     pub(crate) fn close(&self) -> FlushReport {
         self.flush(FlushReason::Quit, std::time::Duration::ZERO)
     }
+
+    pub(crate) fn evictable(&self) -> bool {
+        self.web.as_ref().is_some_and(|w| matches!(w.borrow().idb, Idb::Open(_)))
+    }
+
+    pub(crate) fn tracks_dirty_docs(&self) -> bool {
+        self.web.as_ref().is_some_and(|w| !matches!(w.borrow().idb, Idb::Failed))
+    }
+
+    pub(crate) fn shrink_memory(&self) {}
+
+    pub(crate) fn sqlite_memory_bytes(&self) -> usize {
+        0
+    }
 }
 
 fn offline(cmd: Cmd) {
@@ -336,28 +350,49 @@ fn store(web: &Rc<RefCell<Web>>, name: &str, mode: IdbTransactionMode) -> Option
 }
 
 fn put(web: &Rc<RefCell<Web>>, name: &str, key: &str, value: Option<&JsValue>, done: Option<crate::Done>) {
-    let req = store(web, name, IdbTransactionMode::Readwrite).and_then(|s| match value {
-        Some(v) => s.put_with_key(v, &JsValue::from_str(key)).ok(),
-        None => s.delete(&JsValue::from_str(key)).ok(),
+    let tx = {
+        let w = web.borrow();
+        let Idb::Open(db) = &w.idb else {
+            if let Some(done) = done {
+                done(Err(crate::StorageError("IndexedDB is unavailable".into())));
+            }
+            return;
+        };
+        db.transaction_with_str_and_mode(name, IdbTransactionMode::Readwrite).ok()
+    };
+    let started = tx.as_ref().and_then(|tx| {
+        let s = tx.object_store(name).ok()?;
+        let req = match value {
+            Some(v) => s.put_with_key(v, &JsValue::from_str(key)).ok()?,
+            None => s.delete(&JsValue::from_str(key)).ok()?,
+        };
+        Some((tx, req))
     });
-    match (req, done) {
-        (Some(req), Some(done)) => {
-            let failed = std::rc::Rc::new(RefCell::new(None::<crate::Done>));
-            *failed.borrow_mut() = Some(done);
-            let ok = failed.clone();
-            on_success(&req, move |_| {
+    match (started, done) {
+        (Some((tx, _req)), Some(done)) => {
+            let slot = std::rc::Rc::new(RefCell::new(Some(done)));
+            let ok = slot.clone();
+            let on_complete = Closure::once_into_js(move || {
                 if let Some(done) = ok.borrow_mut().take() {
                     done(Ok(()));
                 }
             });
-            let store_name = name.to_owned();
+            tx.set_oncomplete(Some(on_complete.unchecked_ref()));
+            let err_slot = slot.clone();
+            let err_name = name.to_owned();
             let on_error = Closure::once_into_js(move || {
-                let name = store_name;
-                if let Some(done) = failed.borrow_mut().take() {
-                    done(Err(crate::StorageError(format!("IndexedDB {name} write failed"))));
+                if let Some(done) = err_slot.borrow_mut().take() {
+                    done(Err(crate::StorageError(format!("IndexedDB {err_name} write failed"))));
                 }
             });
-            req.set_onerror(Some(on_error.unchecked_ref()));
+            tx.set_onerror(Some(on_error.unchecked_ref()));
+            let abort_name = name.to_owned();
+            let on_abort = Closure::once_into_js(move || {
+                if let Some(done) = slot.borrow_mut().take() {
+                    done(Err(crate::StorageError(format!("IndexedDB {abort_name} write aborted"))));
+                }
+            });
+            tx.set_onabort(Some(on_abort.unchecked_ref()));
         }
         (None, Some(done)) => done(Err(crate::StorageError("IndexedDB is unavailable".into()))),
         _ => {}
@@ -386,8 +421,17 @@ fn idb(web: &Rc<RefCell<Web>>, cmd: Cmd) {
     }
     let now = now_ms();
     match cmd {
-        Cmd::Doc { key, value, .. } => {
-            put(web, "documents", &key, value.map(|v| JsValue::from_str(&v)).as_ref(), None);
+        Cmd::Doc { key, value, seq } => {
+            let done = (seq > 0).then(|| -> crate::Done {
+                let cache = web.borrow().cache.clone();
+                let k = key.clone();
+                Box::new(move |r| {
+                    if r.is_ok() {
+                        cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear_doc_dirty(&k, seq);
+                    }
+                })
+            });
+            put(web, "documents", &key, value.map(|v| JsValue::from_str(&v)).as_ref(), done);
             let effects = {
                 let mut w = web.borrow_mut();
                 let Web { seq, gc, .. } = &mut *w;
@@ -424,9 +468,9 @@ fn idb(web: &Rc<RefCell<Web>>, cmd: Cmd) {
             put(web, "caches", &key, v.as_ref(), None);
         }
         Cmd::LoadDocs { keys, done } => {
-            let left = Rc::new(RefCell::new((keys.len(), done)));
+            let left = Rc::new(RefCell::new((keys.len(), Vec::<String>::new(), done)));
             if keys.is_empty()
-                && let Some(done) = left.borrow_mut().1.take()
+                && let Some(done) = left.borrow_mut().2.take()
             {
                 done();
             }
@@ -434,18 +478,32 @@ fn idb(web: &Rc<RefCell<Web>>, cmd: Cmd) {
                 let (cache, left) = (web.borrow().cache.clone(), left.clone());
                 let k = key.clone();
                 get(web, "documents", &key, move |v| {
+                    let mut pinned = false;
                     if let Some(text) = v.as_string() {
                         let mut c = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if !matches!(c.docs.get(&k), Some(Doc::Present(_))) {
-                            c.docs.insert(k, Doc::Present(text.into()));
+                        // Match native: only hydrate keys still in Doc::Stored so deletes cannot resurrect.
+                        if matches!(c.docs.get(&k), Some(Doc::Stored)) {
+                            c.pin_doc_load(&k);
+                            c.docs.insert(k.clone(), Doc::Present(text.into()));
+                            pinned = true;
                         }
                     }
-                    let mut l = left.borrow_mut();
-                    l.0 -= 1;
-                    if l.0 == 0
-                        && let Some(done) = l.1.take()
-                    {
+                    let (finished_done, finished_pins) = {
+                        let mut l = left.borrow_mut();
+                        if pinned {
+                            l.1.push(k);
+                        }
+                        l.0 -= 1;
+                        if l.0 == 0 { (l.2.take(), std::mem::take(&mut l.1)) } else { (None, Vec::new()) }
+                    };
+                    if let Some(done) = finished_done {
                         done();
+                    }
+                    if !finished_pins.is_empty() {
+                        let mut c = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        for key in &finished_pins {
+                            c.finish_doc_load(key);
+                        }
                     }
                 });
             }

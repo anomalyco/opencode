@@ -26,7 +26,7 @@ pub type Images<'a> = &'a dyn Fn(&str, &[pptx_render::ImageEffect]) -> Result<Im
 pub struct Resources<'a> {
     pub fonts: &'a HashMap<u32, FontData>,
     pub images: Images<'a>,
-    pub label: Option<&'a (FontData, Vec<u8>)>,
+    pub label: Option<&'a FontData>,
 }
 
 pub fn translate_slide(list: &SurfaceDisplayList, resources: &Resources<'_>) -> Result<PageScene, String> {
@@ -181,8 +181,8 @@ impl Translator<'_> {
     fn placeholder(&mut self, frame: Frame, label: Option<&str>, transform: Transform, parent: Affine) -> Result<(), String> {
         let affine = frame.transform(transform, parent)?;
         self.scene.stroke(&with_dashes(Stroke::new(1.0), [5.0, 4.0]), affine, PLACEHOLDER_STROKE, None, &frame.rect);
-        let (Some(label), Some((font, bytes))) = (label, self.resources.label) else { return Ok(()) };
-        let face = rustybuzz::Face::from_slice(bytes, 0).ok_or("placeholder label face is invalid")?;
+        let (Some(label), Some(font)) = (label, self.resources.label) else { return Ok(()) };
+        let face = rustybuzz::Face::from_slice(font.data.data(), font.index).ok_or("placeholder label face is invalid")?;
         let mut buffer = rustybuzz::UnicodeBuffer::new();
         buffer.push_str(label);
         let shaped = rustybuzz::shape(&face, &[], buffer);
