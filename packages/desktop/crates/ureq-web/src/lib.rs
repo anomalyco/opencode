@@ -9,6 +9,7 @@
 //! before the call returns.
 
 #![cfg(target_arch = "wasm32")]
+#![forbid(unsafe_code)]
 
 use std::cell::RefCell;
 use std::fmt;

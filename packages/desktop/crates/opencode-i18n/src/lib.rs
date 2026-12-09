@@ -19,6 +19,8 @@
 //! - [`set_locale`] switches every later lookup; [`detect`] picks the locale for the system's
 //!   languages, as Desktop does when no language is chosen.
 
+#![forbid(unsafe_code)]
+
 include!(concat!(env!("OUT_DIR"), "/i18n.rs"));
 
 #[cfg(bundle_assets)]

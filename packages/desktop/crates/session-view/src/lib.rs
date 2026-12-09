@@ -7,6 +7,8 @@
 //! reveal, Working/Copy/Interrupted tail), linear bottom fade, two-layer live overlay scroll bar,
 //! and "Jump to latest", with no OpenCode (Rune)-only shell or side-panel assumptions inside.
 
+#![forbid(unsafe_code)]
+
 pub use opencode_runtime::detail;
 pub use opencode_ui::keymap::base as keymap;
 pub use opencode_ui::{dialog, focus, inline, keycap, odometer, palette, roll, scroller, sheet, themes};

@@ -3,6 +3,8 @@
 //! system's microphone page), so a scripted run never opens anything on the person's desktop.
 //! Off unless the app turned it on at launch ([`configure`]).
 
+#![forbid(unsafe_code)]
+
 mod path;
 
 use std::ffi::OsString;

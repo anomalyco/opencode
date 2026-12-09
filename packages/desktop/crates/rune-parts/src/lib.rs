@@ -15,6 +15,8 @@
 //!
 //! Without `view` the crate is plain Rust, so CLIs, Workers and Wasm link it too.
 
+#![forbid(unsafe_code)]
+
 mod catalog;
 mod check;
 mod html;

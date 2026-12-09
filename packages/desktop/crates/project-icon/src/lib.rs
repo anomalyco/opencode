@@ -13,6 +13,8 @@
 //! premultiplied alpha, so 16 pt at 2× uses an exact mip; SVGs and marks are drawn at the size
 //! they show at.
 
+#![forbid(unsafe_code)]
+
 mod find;
 mod finish;
 mod funky;

@@ -1,5 +1,6 @@
 # OFFICE_ENGINE_REVISION: 4
 # Inputs: apps/office-engine, crates/office-preview, crates/office-protocol
+# same-revision: compile-time #![forbid(unsafe_code)] lint only in crates/office-preview/src/lib.rs
 
 79c3aac2f6c885136594e12a7824af07314933a6 apps/office-engine/Cargo.lock
 44b4a7843dfa1b56c467957b4ef843f58f9264c7 apps/office-engine/Cargo.toml
@@ -21,7 +22,7 @@ d5913555037ae5edea80f30d8fea1057471ce5d1 crates/office-preview/src/docx/mod.rs
 e405b9701c207ed8c80fe441f1e45250a181bab4 crates/office-preview/src/docx/paint.rs
 e2bc6b17c068504d0c2bf96bac42050d2997757d crates/office-preview/src/docx/scene.rs
 61ca78505e7f35f4da0fcff1067060730c6d4fc3 crates/office-preview/src/fonts.rs
-fa3ddf23100d98a91ac64b1454331316db865d81 crates/office-preview/src/lib.rs
+e9c32fc4a6db4dd8e40cffa880d3836d27058232 crates/office-preview/src/lib.rs
 475468f1b611978e559f1d9c7e108c84d5007898 crates/office-preview/src/pptx/mod.rs
 9bda4d8447d0cc4e9ff5231e7703786c0aa3484e crates/office-preview/src/pptx/paint.rs
 50fe8c0df4f4b2f5a281768279932caa2077c904 crates/office-preview/src/pptx/scene.rs
