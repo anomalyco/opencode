@@ -1159,7 +1159,7 @@ export const dict = {
   "session.goAction.addBalance": "Додај салдо",
   "session.goBalance.goTitle": "Лимитот на Go е потрошен.",
   "session.goBalance.title": "Вашето салдо е празно.",
-  "session.goBalance.empty": "Use balance е вклучено, но салдото е празно.",
+  "session.goBalance.empty": "Вашето салдо е потрошено.",
   "session.goBalance.ownerOrAdmin": "Сопственик или администратор може да додаде салдо.",
   "session.queue.first": "Стави на почетокот на редот",
   "session.queue.undo": "Поништи",

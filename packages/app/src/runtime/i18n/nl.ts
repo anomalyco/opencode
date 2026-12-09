@@ -1165,7 +1165,7 @@ export const dict = {
   "session.goAction.addBalance": "Tegoed toevoegen",
   "session.goBalance.goTitle": "Go-limiet opgebruikt.",
   "session.goBalance.title": "Je tegoed is leeg.",
-  "session.goBalance.empty": "Use balance staat aan, maar het tegoed is leeg.",
+  "session.goBalance.empty": "Je tegoed is op.",
   "session.goBalance.ownerOrAdmin": "Een eigenaar of beheerder kan tegoed toevoegen.",
   "session.queue.first": "Vooraan in wachtrij",
   "session.queue.undo": "Ongedaan maken",

@@ -845,7 +845,7 @@ export const dict = {
   "session.goAction.addBalance": "Add balance",
   "session.goBalance.goTitle": "Go limit used up.",
   "session.goBalance.title": "Your balance is empty.",
-  "session.goBalance.empty": "Use balance is on, but the balance is empty.",
+  "session.goBalance.empty": "Your balance has run out.",
   "session.goBalance.ownerOrAdmin": "An owner or admin can add balance.",
   "session.queue.count.one": "{{count}} queued",
   "session.queue.count.other": "{{count}} queued",

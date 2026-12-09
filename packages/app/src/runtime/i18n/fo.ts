@@ -1144,7 +1144,7 @@ export const dict = {
   "session.goAction.addBalance": "Legg saldo afturat",
   "session.goBalance.goTitle": "Go-markið er brúkt upp.",
   "session.goBalance.title": "Saldoin hjá tær er tómur.",
-  "session.goBalance.empty": "Use balance er tendrað, men saldoin er tómur.",
+  "session.goBalance.empty": "Saldoin hjá tær er uppi.",
   "session.goBalance.ownerOrAdmin": "Ein eigari ella fyrisitari kann leggja saldo afturat.",
   "session.queue.first": "Set fremst í bíðirøð",
   "session.queue.undo": "Angra",

@@ -1127,7 +1127,7 @@ export const dict = {
   "session.goAction.addBalance": "הוספת יתרה",
   "session.goBalance.goTitle": "מגבלת Go נוצלה.",
   "session.goBalance.title": "היתרה שלך ריקה.",
-  "session.goBalance.empty": "Use balance מופעל, אבל היתרה ריקה.",
+  "session.goBalance.empty": "היתרה שלך נגמרה.",
   "session.goBalance.ownerOrAdmin": "בעלים או מנהל יכולים להוסיף יתרה.",
   "session.queue.first": "הוסף לראש התור",
   "session.queue.undo": "בטל",

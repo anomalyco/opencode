@@ -1172,7 +1172,7 @@ export const dict = {
   "session.goAction.addBalance": "Adaugă sold",
   "session.goBalance.goTitle": "Limita Go a fost epuizată.",
   "session.goBalance.title": "Soldul tău este gol.",
-  "session.goBalance.empty": "Use balance este activat, dar soldul este gol.",
+  "session.goBalance.empty": "Soldul tău s-a epuizat.",
   "session.goBalance.ownerOrAdmin": "Un proprietar sau administrator poate adăuga sold.",
   "session.queue.first": "Pune la începutul cozii",
   "session.queue.undo": "Anulează",

@@ -1144,7 +1144,7 @@ export const dict = {
   "session.goAction.addBalance": "Balans goş",
   "session.goBalance.goTitle": "Go limiti gutardy.",
   "session.goBalance.title": "Balansyňyz boş.",
-  "session.goBalance.empty": "Use balance açyk, ýöne balans boş.",
+  "session.goBalance.empty": "Balansyňyz gutardy.",
   "session.goBalance.ownerOrAdmin": "Eýe ýa-da administrator balans goşup biler.",
   "session.queue.first": "Ilki nobata goý",
   "session.queue.undo": "Yza gaýtar",

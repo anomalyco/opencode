@@ -1165,7 +1165,7 @@ export const dict = {
   "session.goAction.addBalance": "Илова кардани баланс",
   "session.goBalance.goTitle": "Ҳадди Go тамом шуд.",
   "session.goBalance.title": "Баланси шумо холӣ аст.",
-  "session.goBalance.empty": "Use balance фаъол аст, аммо баланс холӣ аст.",
+  "session.goBalance.empty": "Баланси шумо тамом шуд.",
   "session.goBalance.ownerOrAdmin": "Соҳиб ё маъмур метавонад баланс илова кунад.",
   "session.queue.first": "Ба аввали навбат гузоштан",
   "session.queue.undo": "Бекор кардан",

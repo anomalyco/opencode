@@ -1132,7 +1132,7 @@ export const dict = {
   "session.goAction.addBalance": "ເພີ່ມຍອດເງິນ",
   "session.goBalance.goTitle": "ໃຊ້ຂີດຈຳກັດ Go ໝົດແລ້ວ.",
   "session.goBalance.title": "ຍອດເງິນຂອງທ່ານຫວ່າງເປົ່າ.",
-  "session.goBalance.empty": "Use balance ເປີດຢູ່, ແຕ່ຍອດເງິນຫວ່າງເປົ່າ.",
+  "session.goBalance.empty": "ຍອດເງິນຂອງທ່ານໝົດແລ້ວ.",
   "session.goBalance.ownerOrAdmin": "ເຈົ້າຂອງ ຫຼື ຜູ້ບໍລິຫານສາມາດເພີ່ມຍອດເງິນໄດ້.",
   "session.queue.first": "ຈັດເຂົ້າຕົ້ນຄິວ",
   "session.queue.undo": "ຍົກເລີກ",

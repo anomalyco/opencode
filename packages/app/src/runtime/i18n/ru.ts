@@ -1245,7 +1245,7 @@ export const dict = {
   "session.goAction.addBalance": "Пополнить баланс",
   "session.goBalance.goTitle": "Лимит Go исчерпан.",
   "session.goBalance.title": "Ваш баланс пуст.",
-  "session.goBalance.empty": "Use balance включено, но баланс пуст.",
+  "session.goBalance.empty": "Ваш баланс исчерпан.",
   "session.goBalance.ownerOrAdmin": "Владелец или администратор может пополнить баланс.",
   "session.queue.first": "В начало очереди",
   "session.queue.undo": "Отменить",

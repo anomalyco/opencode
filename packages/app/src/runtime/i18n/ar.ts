@@ -1192,7 +1192,7 @@ export const dict = {
   "session.goAction.addBalance": "إضافة رصيد",
   "session.goBalance.goTitle": "تم استخدام حد Go بالكامل.",
   "session.goBalance.title": "رصيدك فارغ.",
-  "session.goBalance.empty": "Use balance مفعّل، لكن الرصيد فارغ.",
+  "session.goBalance.empty": "نفد رصيدك.",
   "session.goBalance.ownerOrAdmin": "يمكن للمالك أو المسؤول إضافة رصيد.",
   "session.queue.first": "نقل إلى مقدمة قائمة الانتظار",
   "session.queue.undo": "تراجع",

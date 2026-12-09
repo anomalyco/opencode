@@ -1139,7 +1139,7 @@ export const dict = {
   "session.goAction.addBalance": "បញ្ចូលសមតុល្យ",
   "session.goBalance.goTitle": "ដែនកំណត់ Go បានប្រើអស់ហើយ។",
   "session.goBalance.title": "សមតុល្យរបស់អ្នកទទេ។",
-  "session.goBalance.empty": "Use balance បានបើក ប៉ុន្តែសមតុល្យទទេ។",
+  "session.goBalance.empty": "សមតុល្យរបស់អ្នកបានអស់ហើយ។",
   "session.goBalance.ownerOrAdmin": "ម្ចាស់ ឬអ្នកគ្រប់គ្រងអាចបញ្ចូលសមតុល្យបាន។",
   "session.queue.first": "ដាក់ជួរមុនគេ",
   "session.queue.undo": "មិនធ្វើវិញ",

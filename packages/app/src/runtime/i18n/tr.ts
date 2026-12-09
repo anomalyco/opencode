@@ -1225,7 +1225,7 @@ export const dict = {
   "session.goAction.addBalance": "Bakiye ekle",
   "session.goBalance.goTitle": "Go limiti doldu.",
   "session.goBalance.title": "Bakiyeniz boş.",
-  "session.goBalance.empty": "Use balance açık, ancak bakiye boş.",
+  "session.goBalance.empty": "Bakiyeniz tükendi.",
   "session.goBalance.ownerOrAdmin": "Bir sahip veya yönetici bakiye ekleyebilir.",
   "session.queue.first": "Önce sıraya al",
   "session.queue.undo": "Geri al",

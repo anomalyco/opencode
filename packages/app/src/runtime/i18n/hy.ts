@@ -1148,7 +1148,7 @@ export const dict = {
   "session.goAction.addBalance": "Ավելացնել մնացորդ",
   "session.goBalance.goTitle": "Go սահմանաչափը սպառված է։",
   "session.goBalance.title": "Ձեր մնացորդը դատարկ է։",
-  "session.goBalance.empty": "Use balance-ը միացված է, բայց մնացորդը դատարկ է։",
+  "session.goBalance.empty": "Ձեր մնացորդը սպառվել է։",
   "session.goBalance.ownerOrAdmin": "Սեփականատերը կամ ադմինիստրատորը կարող է մնացորդ ավելացնել։",
   "session.queue.first": "Հերթագրել առաջինը",
   "session.queue.undo": "Հետարկել",

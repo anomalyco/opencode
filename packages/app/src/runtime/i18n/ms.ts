@@ -1151,7 +1151,7 @@ export const dict = {
   "session.goAction.addBalance": "Tambah baki",
   "session.goBalance.goTitle": "Had Go telah habis.",
   "session.goBalance.title": "Baki anda kosong.",
-  "session.goBalance.empty": "Use balance dihidupkan, tetapi baki kosong.",
+  "session.goBalance.empty": "Baki anda telah habis.",
   "session.goBalance.ownerOrAdmin": "Pemilik atau pentadbir boleh menambah baki.",
   "session.queue.first": "Baris gilir dahulu",
   "session.queue.undo": "Buat asal",

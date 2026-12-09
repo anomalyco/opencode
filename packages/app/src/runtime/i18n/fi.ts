@@ -1149,7 +1149,7 @@ export const dict = {
   "session.goAction.addBalance": "Lisää saldoa",
   "session.goBalance.goTitle": "Go-raja on käytetty.",
   "session.goBalance.title": "Saldosi on tyhjä.",
-  "session.goBalance.empty": "Use balance on käytössä, mutta saldo on tyhjä.",
+  "session.goBalance.empty": "Saldosi on loppunut.",
   "session.goBalance.ownerOrAdmin": "Omistaja tai järjestelmänvalvoja voi lisätä saldoa.",
   "session.queue.first": "Jonon kärkeen",
   "session.queue.undo": "Kumoa",

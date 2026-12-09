@@ -1152,7 +1152,7 @@ export const dict = {
   "session.goAction.addBalance": "ශේෂය එක් කරන්න",
   "session.goBalance.goTitle": "Go සීමාව අවසන් විය.",
   "session.goBalance.title": "ඔබගේ ශේෂය හිස්ය.",
-  "session.goBalance.empty": "Use balance සක්‍රියයි, නමුත් ශේෂය හිස්ය.",
+  "session.goBalance.empty": "ඔබේ ශේෂය අවසන් වී ඇත.",
   "session.goBalance.ownerOrAdmin": "හිමිකරුවෙකුට හෝ පරිපාලකයෙකුට ශේෂය එක් කළ හැක.",
   "session.queue.first": "පළමුව පෝලිම්ගත කරන්න",
   "session.queue.undo": "අහෝසි කරන්න",

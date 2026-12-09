@@ -1171,7 +1171,7 @@ export const dict = {
   "session.goAction.addBalance": "Papildyti balansą",
   "session.goBalance.goTitle": "Go limitas išnaudotas.",
   "session.goBalance.title": "Jūsų balansas tuščias.",
-  "session.goBalance.empty": "Use balance įjungta, bet balansas tuščias.",
+  "session.goBalance.empty": "Jūsų balansas baigėsi.",
   "session.goBalance.ownerOrAdmin": "Savininkas arba administratorius gali papildyti balansą.",
   "session.queue.first": "Į eilės pradžią",
   "session.queue.undo": "Anuliuoti",

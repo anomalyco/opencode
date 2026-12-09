@@ -1146,7 +1146,7 @@ export const dict = {
   "session.goAction.addBalance": "잔액 추가",
   "session.goBalance.goTitle": "Go 한도를 모두 사용했습니다.",
   "session.goBalance.title": "잔액이 없습니다.",
-  "session.goBalance.empty": "Use balance가 켜져 있지만 잔액이 없습니다.",
+  "session.goBalance.empty": "잔액이 모두 소진되었습니다.",
   "session.goBalance.ownerOrAdmin": "소유자 또는 관리자가 잔액을 추가할 수 있습니다.",
   "session.queue.first": "맨 앞에 추가",
   "session.queue.undo": "실행 취소",

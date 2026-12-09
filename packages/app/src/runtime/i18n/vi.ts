@@ -1155,7 +1155,7 @@ export const dict = {
   "session.goAction.addBalance": "Nạp số dư",
   "session.goBalance.goTitle": "Đã dùng hết giới hạn Go.",
   "session.goBalance.title": "Số dư của bạn đã hết.",
-  "session.goBalance.empty": "Use balance đang bật, nhưng số dư đã hết.",
+  "session.goBalance.empty": "Số dư của bạn đã hết.",
   "session.goBalance.ownerOrAdmin": "Chủ sở hữu hoặc quản trị viên có thể nạp số dư.",
   "session.queue.first": "Đưa lên đầu hàng đợi",
   "session.queue.undo": "Hoàn tác",

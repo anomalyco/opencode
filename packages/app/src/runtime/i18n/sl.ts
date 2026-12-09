@@ -1179,7 +1179,7 @@ export const dict = {
   "session.goAction.addBalance": "Dodaj dobroimetje",
   "session.goBalance.goTitle": "Omejitev Go je porabljena.",
   "session.goBalance.title": "Vaše dobroimetje je prazno.",
-  "session.goBalance.empty": "Use balance je vklopljen, vendar je dobroimetje prazno.",
+  "session.goBalance.empty": "Vaše dobroimetje je porabljeno.",
   "session.goBalance.ownerOrAdmin": "Lastnik ali skrbnik lahko doda dobroimetje.",
   "session.queue.undo": "Razveljavi",
   "session.queue.undoShell": "Pred razveljavitvijo poziva v čakalni vrsti zapustite način lupine",

@@ -1153,7 +1153,7 @@ export const dict = {
   "session.goAction.addBalance": "Fyll på saldo",
   "session.goBalance.goTitle": "Go-gränsen är förbrukad.",
   "session.goBalance.title": "Ditt saldo är tomt.",
-  "session.goBalance.empty": "Use balance är aktiverat, men saldot är tomt.",
+  "session.goBalance.empty": "Ditt saldo är slut.",
   "session.goBalance.ownerOrAdmin": "En ägare eller administratör kan fylla på saldot.",
   "session.queue.first": "Lägg först i kön",
   "session.queue.undo": "Ångra",

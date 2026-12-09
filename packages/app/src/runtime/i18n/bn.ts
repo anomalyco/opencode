@@ -1152,7 +1152,7 @@ export const dict = {
   "session.goAction.addBalance": "ব্যালান্স যোগ করুন",
   "session.goBalance.goTitle": "Go সীমা শেষ হয়ে গেছে।",
   "session.goBalance.title": "আপনার ব্যালান্স খালি।",
-  "session.goBalance.empty": "Use balance চালু আছে, কিন্তু ব্যালান্স খালি।",
+  "session.goBalance.empty": "আপনার ব্যালান্স শেষ হয়ে গেছে।",
   "session.goBalance.ownerOrAdmin": "একজন মালিক বা অ্যাডমিন ব্যালান্স যোগ করতে পারেন।",
   "session.queue.first": "প্রথমে সারিতে রাখুন",
   "session.queue.undo": "পূর্বাবস্থায় ফেরান",

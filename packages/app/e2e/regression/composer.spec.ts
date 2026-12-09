@@ -739,7 +739,7 @@ for (const width of [1440, 1024]) {
         },
       }),
     ])
-    await unclipped("Go limit used up. Use balance is on, but the balance is empty.")
+    await unclipped("Go limit used up. Your balance has run out.")
     const topUp = page.waitForEvent("popup")
     await tray.getByRole("button", { name: "Add balance", exact: true }).click()
     await expect(await topUp).toHaveURL(billing)

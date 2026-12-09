@@ -1151,7 +1151,7 @@ export const dict = {
   "session.goAction.addBalance": "ბალანსის დამატება",
   "session.goBalance.goTitle": "Go-ს ლიმიტი ამოიწურა.",
   "session.goBalance.title": "თქვენი ბალანსი ცარიელია.",
-  "session.goBalance.empty": "Use balance ჩართულია, მაგრამ ბალანსი ცარიელია.",
+  "session.goBalance.empty": "თქვენი ბალანსი ამოიწურა.",
   "session.goBalance.ownerOrAdmin": "მფლობელს ან ადმინისტრატორს შეუძლია ბალანსის დამატება.",
   "session.queue.first": "რიგის დასაწყისში",
   "session.queue.undo": "გაუქმება",

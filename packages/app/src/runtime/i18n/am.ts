@@ -1096,7 +1096,7 @@ export const dict = {
   "session.goAction.addBalance": "ቀሪ ሂሳብ አክል",
   "session.goBalance.goTitle": "የGo ገደብ ተጠቅሟል።",
   "session.goBalance.title": "ቀሪ ሂሳብዎ ባዶ ነው።",
-  "session.goBalance.empty": "Use balance በርቷል፣ ግን ቀሪ ሂሳቡ ባዶ ነው።",
+  "session.goBalance.empty": "ቀሪ ሂሳብዎ አልቋል።",
   "session.goBalance.ownerOrAdmin": "ባለቤት ወይም አስተዳዳሪ ቀሪ ሂሳብ ማከል ይችላል።",
   "session.queue.first": "መጀመሪያ ወረፋ ላይ አስቀምጥ",
   "session.queue.undo": "ቀልብስ",

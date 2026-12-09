@@ -1184,7 +1184,7 @@ export const dict = {
   "session.goAction.addBalance": "เติมยอดคงเหลือ",
   "session.goBalance.goTitle": "ใช้ขีดจำกัด Go หมดแล้ว",
   "session.goBalance.title": "ยอดคงเหลือของคุณว่างเปล่า",
-  "session.goBalance.empty": "Use balance เปิดอยู่ แต่ยอดคงเหลือว่างเปล่า",
+  "session.goBalance.empty": "ยอดคงเหลือของคุณหมดแล้ว",
   "session.goBalance.ownerOrAdmin": "เจ้าของหรือผู้ดูแลระบบสามารถเติมยอดคงเหลือได้",
   "session.queue.first": "ย้ายไปต้นคิว",
   "session.queue.undo": "เลิกทำ",

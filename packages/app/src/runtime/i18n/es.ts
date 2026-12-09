@@ -1242,7 +1242,7 @@ export const dict = {
   "session.goAction.addBalance": "Añadir saldo",
   "session.goBalance.goTitle": "Límite de Go agotado.",
   "session.goBalance.title": "Tu saldo está vacío.",
-  "session.goBalance.empty": "Use balance está activado, pero el saldo está vacío.",
+  "session.goBalance.empty": "Tu saldo se ha agotado.",
   "session.goBalance.ownerOrAdmin": "Un propietario o administrador puede añadir saldo.",
   "session.queue.first": "Poner primero en la cola",
   "session.queue.undo": "Deshacer",

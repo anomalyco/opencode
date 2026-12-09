@@ -1154,7 +1154,7 @@ export const dict = {
   "session.goAction.addBalance": "Balans əlavə et",
   "session.goBalance.goTitle": "Go limiti bitib.",
   "session.goBalance.title": "Balansınız boşdur.",
-  "session.goBalance.empty": "Use balance aktivdir, lakin balans boşdur.",
+  "session.goBalance.empty": "Balansınız bitdi.",
   "session.goBalance.ownerOrAdmin": "Sahib və ya administrator balans əlavə edə bilər.",
   "session.queue.first": "Növbənin əvvəlinə keçir",
   "session.queue.undo": "Geri al",

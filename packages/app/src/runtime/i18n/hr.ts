@@ -1159,7 +1159,7 @@ export const dict = {
   "session.goAction.addBalance": "Dodaj stanje",
   "session.goBalance.goTitle": "Go ograničenje je potrošeno.",
   "session.goBalance.title": "Vaše stanje je prazno.",
-  "session.goBalance.empty": "Use balance je uključen, ali je stanje prazno.",
+  "session.goBalance.empty": "Vaše stanje je potrošeno.",
   "session.goBalance.ownerOrAdmin": "Vlasnik ili administrator može dodati stanje.",
   "session.queue.first": "Na početak reda čekanja",
   "session.queue.undo": "Poništi",

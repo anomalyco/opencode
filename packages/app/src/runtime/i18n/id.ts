@@ -1215,7 +1215,7 @@ export const dict = {
   "session.goAction.addBalance": "Tambah saldo",
   "session.goBalance.goTitle": "Batas Go sudah habis.",
   "session.goBalance.title": "Saldo Anda kosong.",
-  "session.goBalance.empty": "Use balance aktif, tetapi saldo kosong.",
+  "session.goBalance.empty": "Saldo Anda sudah habis.",
   "session.goBalance.ownerOrAdmin": "Pemilik atau admin dapat menambahkan saldo.",
   "session.queue.first": "Antrekan paling depan",
   "session.queue.undo": "Urungkan",

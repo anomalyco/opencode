@@ -1159,7 +1159,7 @@ export const dict = {
   "session.goAction.addBalance": "Үлдэгдэл нэмэх",
   "session.goBalance.goTitle": "Go хязгаар дууссан.",
   "session.goBalance.title": "Таны үлдэгдэл хоосон байна.",
-  "session.goBalance.empty": "Use balance асаалттай ч үлдэгдэл хоосон байна.",
+  "session.goBalance.empty": "Таны үлдэгдэл дууссан.",
   "session.goBalance.ownerOrAdmin": "Эзэмшигч эсвэл админ үлдэгдэл нэмж болно.",
   "session.queue.first": "Эхэнд оруулах",
   "session.queue.undo": "Буцаах",

@@ -1199,7 +1199,7 @@ export const dict = {
   "session.goAction.addBalance": "Ajouter du solde",
   "session.goBalance.goTitle": "Limite Go épuisée.",
   "session.goBalance.title": "Votre solde est vide.",
-  "session.goBalance.empty": "Use balance est activé, mais le solde est vide.",
+  "session.goBalance.empty": "Votre solde est épuisé.",
   "session.goBalance.ownerOrAdmin": "Un propriétaire ou un administrateur peut ajouter du solde.",
   "session.queue.first": "Placer en tête de file",
   "session.queue.undo": "Annuler",

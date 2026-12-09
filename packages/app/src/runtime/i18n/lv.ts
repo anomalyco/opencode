@@ -1172,7 +1172,7 @@ export const dict = {
   "session.goAction.addBalance": "Papildināt atlikumu",
   "session.goBalance.goTitle": "Go limits ir izsmelts.",
   "session.goBalance.title": "Jūsu atlikums ir tukšs.",
-  "session.goBalance.empty": "Use balance ir ieslēgts, bet atlikums ir tukšs.",
+  "session.goBalance.empty": "Jūsu atlikums ir beidzies.",
   "session.goBalance.ownerOrAdmin": "Īpašnieks vai administrators var papildināt atlikumu.",
   "session.queue.first": "Ievietot rindas sākumā",
   "session.queue.undo": "Atsaukt",

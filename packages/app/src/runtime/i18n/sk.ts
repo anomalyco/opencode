@@ -1180,7 +1180,7 @@ export const dict = {
   "session.goAction.addBalance": "Dobiť zostatok",
   "session.goBalance.goTitle": "Limit Go je vyčerpaný.",
   "session.goBalance.title": "Váš zostatok je prázdny.",
-  "session.goBalance.empty": "Use balance je zapnuté, ale zostatok je prázdny.",
+  "session.goBalance.empty": "Váš zostatok sa minul.",
   "session.goBalance.ownerOrAdmin": "Vlastník alebo správca môže dobiť zostatok.",
   "session.queue.first": "Zaradiť na začiatok",
   "session.queue.undo": "Späť",

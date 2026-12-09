@@ -1160,7 +1160,7 @@ export const dict = {
   "session.goAction.addBalance": "充值余额",
   "session.goBalance.goTitle": "Go 额度已用完。",
   "session.goBalance.title": "你的余额为空。",
-  "session.goBalance.empty": "Use balance 已开启，但余额为空。",
+  "session.goBalance.empty": "你的余额已用完。",
   "session.goBalance.ownerOrAdmin": "所有者或管理员可以充值余额。",
   "session.queue.first": "排到最前",
   "session.queue.undo": "撤销",

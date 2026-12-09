@@ -1213,7 +1213,7 @@ export const dict = {
   "session.goAction.addBalance": "Legg til saldo",
   "session.goBalance.goTitle": "Go-grensen er brukt opp.",
   "session.goBalance.title": "Saldoen din er tom.",
-  "session.goBalance.empty": "Use balance er slått på, men saldoen er tom.",
+  "session.goBalance.empty": "Saldoen din er brukt opp.",
   "session.goBalance.ownerOrAdmin": "En eier eller administrator kan legge til saldo.",
   "session.queue.first": "Legg først i køen",
   "session.queue.undo": "Angre",

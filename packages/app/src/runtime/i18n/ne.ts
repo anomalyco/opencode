@@ -1151,7 +1151,7 @@ export const dict = {
   "session.goAction.addBalance": "ब्यालेन्स थप्नुहोस्",
   "session.goBalance.goTitle": "Go सीमा सकियो।",
   "session.goBalance.title": "तपाईंको ब्यालेन्स खाली छ।",
-  "session.goBalance.empty": "Use balance सक्रिय छ, तर ब्यालेन्स खाली छ।",
+  "session.goBalance.empty": "तपाईंको ब्यालेन्स सकियो।",
   "session.goBalance.ownerOrAdmin": "मालिक वा प्रशासकले ब्यालेन्स थप्न सक्छन्।",
   "session.queue.first": "पङ्क्तिको सुरुमा राख्नुहोस्",
   "session.queue.undo": "पूर्ववत गर्नुहोस्",

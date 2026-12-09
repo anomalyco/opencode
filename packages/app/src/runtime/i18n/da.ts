@@ -1204,7 +1204,7 @@ export const dict = {
   "session.goAction.addBalance": "Tilføj saldo",
   "session.goBalance.goTitle": "Go-grænsen er brugt op.",
   "session.goBalance.title": "Din saldo er tom.",
-  "session.goBalance.empty": "Use balance er slået til, men saldoen er tom.",
+  "session.goBalance.empty": "Din saldo er brugt op.",
   "session.goBalance.ownerOrAdmin": "En ejer eller administrator kan tilføje saldo.",
   "session.queue.first": "Sæt forrest i køen",
   "session.queue.undo": "Fortryd",

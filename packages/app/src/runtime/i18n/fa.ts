@@ -1144,7 +1144,7 @@ export const dict = {
   "session.goAction.addBalance": "افزودن موجودی",
   "session.goBalance.goTitle": "سقف Go تمام شد.",
   "session.goBalance.title": "موجودی شما خالی است.",
-  "session.goBalance.empty": "Use balance روشن است، اما موجودی خالی است.",
+  "session.goBalance.empty": "موجودی شما تمام شده است.",
   "session.goBalance.ownerOrAdmin": "مالک یا مدیر می‌تواند موجودی اضافه کند.",
   "session.queue.first": "افزودن به ابتدای صف",
   "session.queue.undo": "واگرد",

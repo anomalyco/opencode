@@ -1152,7 +1152,7 @@ export const dict = {
   "session.goAction.addBalance": "Egyenleg feltöltése",
   "session.goBalance.goTitle": "A Go-korlát elfogyott.",
   "session.goBalance.title": "Az egyenlege üres.",
-  "session.goBalance.empty": "A Use balance be van kapcsolva, de az egyenleg üres.",
+  "session.goBalance.empty": "Elfogyott az egyenlege.",
   "session.goBalance.ownerOrAdmin": "Egy tulajdonos vagy rendszergazda feltöltheti az egyenleget.",
   "session.queue.first": "Sor elejére",
   "session.queue.undo": "Visszavonás",

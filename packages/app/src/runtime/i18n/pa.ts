@@ -1157,7 +1157,7 @@ export const dict = {
   "session.goAction.addBalance": "بیلنس شامل کرو",
   "session.goBalance.goTitle": "Go دی حد ختم ہو گئی۔",
   "session.goBalance.title": "تہاڈا بیلنس خالی اے۔",
-  "session.goBalance.empty": "Use balance چالو اے، پر بیلنس خالی اے۔",
+  "session.goBalance.empty": "تہاڈا بیلنس مُک گیا اے۔",
   "session.goBalance.ownerOrAdmin": "مالک یا ایڈمن بیلنس شامل کر سکدا اے۔",
   "session.queue.first": "سبھ توں پہلاں قطار وچ لاؤ",
   "session.queue.undo": "کالعدم کرو",

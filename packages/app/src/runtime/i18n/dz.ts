@@ -1173,7 +1173,7 @@ export const dict = {
   "session.goAction.addBalance": "ལྷག་ལུས་ཁ་སྐོང་།",
   "session.goBalance.goTitle": "Go ཚད་མཐའ་ལག་ལེན་འཐབ་ཚར་ཡི།",
   "session.goBalance.title": "ཁྱོད་ཀྱི་ལྷག་ལུས་སྟོངམ་ཨིན།",
-  "session.goBalance.empty": "Use balance ཁ་ཕྱེ་ཡོད་རུང་ ལྷག་ལུས་སྟོངམ་ཨིན།",
+  "session.goBalance.empty": "ཁྱོད་ཀྱི་ལྷག་ལུས་རྫོགས་ཡི།",
   "session.goBalance.ownerOrAdmin": "བདག་པོའམ་བདག་སྐྱོང་པ་གིས་ལྷག་ལུས་ཁ་སྐོང་འབད་ཚུགས།",
   "session.queue.first": "བསྒུག་ཐོ་ནང་དང་པ་བཙུགས།",
   "session.queue.undo": "འབད་བཤོལ།",

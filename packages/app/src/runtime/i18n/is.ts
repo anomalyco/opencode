@@ -1133,7 +1133,7 @@ export const dict = {
   "session.goAction.addBalance": "Bæta við inneign",
   "session.goBalance.goTitle": "Go-hámarkið er búið.",
   "session.goBalance.title": "Inneignin þín er tóm.",
-  "session.goBalance.empty": "Use balance er virkt, en inneignin er tóm.",
+  "session.goBalance.empty": "Inneignin þín er búin.",
   "session.goBalance.ownerOrAdmin": "Eigandi eða stjórnandi getur bætt við inneign.",
   "session.queue.first": "Setja fremst í biðröð",
   "session.queue.undo": "Afturkalla",

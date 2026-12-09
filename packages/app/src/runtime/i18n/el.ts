@@ -1179,7 +1179,7 @@ export const dict = {
   "session.goAction.addBalance": "Προσθήκη υπολοίπου",
   "session.goBalance.goTitle": "Το όριο Go εξαντλήθηκε.",
   "session.goBalance.title": "Το υπόλοιπό σας είναι κενό.",
-  "session.goBalance.empty": "Το Use balance είναι ενεργό, αλλά το υπόλοιπο είναι κενό.",
+  "session.goBalance.empty": "Το υπόλοιπό σας εξαντλήθηκε.",
   "session.goBalance.ownerOrAdmin": "Ένας κάτοχος ή διαχειριστής μπορεί να προσθέσει υπόλοιπο.",
   "session.queue.first": "Στην αρχή της ουράς",
   "session.queue.undo": "Αναίρεση",

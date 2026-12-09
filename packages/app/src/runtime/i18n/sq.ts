@@ -1154,7 +1154,7 @@ export const dict = {
   "session.goAction.addBalance": "Shto balancë",
   "session.goBalance.goTitle": "Kufiri i Go u konsumua.",
   "session.goBalance.title": "Balanca juaj është bosh.",
-  "session.goBalance.empty": "Use balance është aktiv, por balanca është bosh.",
+  "session.goBalance.empty": "Balanca juaj ka mbaruar.",
   "session.goBalance.ownerOrAdmin": "Një zotërues ose administrator mund të shtojë balancë.",
   "session.queue.first": "Vendos në krye të radhës",
   "session.queue.undo": "Zhbëj",

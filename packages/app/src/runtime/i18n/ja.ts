@@ -1161,7 +1161,7 @@ export const dict = {
   "session.goAction.addBalance": "残高を追加",
   "session.goBalance.goTitle": "Go の利用上限に達しました。",
   "session.goBalance.title": "残高がありません。",
-  "session.goBalance.empty": "Use balance はオンですが、残高がありません。",
+  "session.goBalance.empty": "残高がなくなりました。",
   "session.goBalance.ownerOrAdmin": "所有者または管理者が残高を追加できます。",
   "session.queue.first": "キューの先頭に追加",
   "session.queue.undo": "取り消す",

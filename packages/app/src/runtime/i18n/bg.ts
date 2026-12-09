@@ -1162,7 +1162,7 @@ export const dict = {
   "session.goAction.addBalance": "Добавяне на баланс",
   "session.goBalance.goTitle": "Лимитът на Go е изчерпан.",
   "session.goBalance.title": "Балансът ви е празен.",
-  "session.goBalance.empty": "Use balance е включено, но балансът е празен.",
+  "session.goBalance.empty": "Балансът ви е изчерпан.",
   "session.goBalance.ownerOrAdmin": "Собственик или администратор може да добави баланс.",
   "session.queue.first": "Постави първа в опашката",
   "session.queue.undo": "Отмяна",

@@ -1162,7 +1162,7 @@ export const dict = {
   "session.goAction.addBalance": "Balansni to‘ldirish",
   "session.goBalance.goTitle": "Go limiti tugadi.",
   "session.goBalance.title": "Balansingiz bo‘sh.",
-  "session.goBalance.empty": "Use balance yoqilgan, lekin balans bo‘sh.",
+  "session.goBalance.empty": "Balansingiz tugadi.",
   "session.goBalance.ownerOrAdmin": "Egasi yoki administrator balansni to‘ldirishi mumkin.",
   "session.queue.first": "Navbatning boshiga",
   "session.queue.undo": "Bekor qilish",

@@ -1159,7 +1159,7 @@ export const dict = {
   "session.goAction.addBalance": "လက်ကျန်ငွေ ထည့်ရန်",
   "session.goBalance.goTitle": "Go ကန့်သတ်ချက် ကုန်သွားပါပြီ။",
   "session.goBalance.title": "သင်၏ လက်ကျန်ငွေ မရှိပါ။",
-  "session.goBalance.empty": "Use balance ဖွင့်ထားသော်လည်း လက်ကျန်ငွေ မရှိပါ။",
+  "session.goBalance.empty": "သင့်လက်ကျန်ငွေ ကုန်သွားပါပြီ။",
   "session.goBalance.ownerOrAdmin": "ပိုင်ရှင် သို့မဟုတ် အက်ဒမင်က လက်ကျန်ငွေ ထည့်နိုင်သည်။",
   "session.queue.first": "ရှေ့ဆုံးတွင် တန်းစီရန်",
   "session.queue.undo": "မလုပ်တော့ပါ",

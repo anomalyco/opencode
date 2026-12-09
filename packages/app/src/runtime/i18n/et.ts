@@ -1137,7 +1137,7 @@ export const dict = {
   "session.goAction.addBalance": "Lisa saldot",
   "session.goBalance.goTitle": "Go limiit on täis.",
   "session.goBalance.title": "Sinu saldo on tühi.",
-  "session.goBalance.empty": "Use balance on sees, kuid saldo on tühi.",
+  "session.goBalance.empty": "Teie saldo on otsas.",
   "session.goBalance.ownerOrAdmin": "Omanik või administraator saab saldot lisada.",
   "session.queue.first": "Järjekorra algusesse",
   "session.queue.undo": "Võta tagasi",
