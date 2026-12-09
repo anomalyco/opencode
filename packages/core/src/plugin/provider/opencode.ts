@@ -23,6 +23,7 @@ import { Flag } from "../../flag.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
+import { isFree } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { AbsolutePath } from "../../schema.js"
 import { SharedCache } from "../../shared-cache.js"
@@ -496,7 +497,7 @@ export const OpencodePlugin = define<
       )
       if (hasKey) return
       for (const model of models.list(item.provider.id)) {
-        if (!model.cost.some((cost) => cost.input > 0)) continue
+        if (isFree(model)) continue
         models.update(item.provider.id, model.id, (draft) => {
           draft.enabled = false
         })
