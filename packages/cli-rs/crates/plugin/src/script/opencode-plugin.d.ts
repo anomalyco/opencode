@@ -1493,6 +1493,7 @@ declare module "opencode:plugin" {
       identities?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
+      vercel_signin?: boolean
       sidebar_multi_select?: boolean
       env_secrets?: boolean
       video_generate?: boolean | {

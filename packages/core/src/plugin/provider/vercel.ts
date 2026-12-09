@@ -30,12 +30,14 @@ const Token = Schema.Struct({
 const OAuthError = Schema.Struct({ error: Schema.String })
 const decodeMetadata = Schema.decodeUnknownOption(Schema.Struct({ teamName: Schema.String }))
 const Introspection = Schema.Struct({
-  team: Schema.Struct({
-    id: Schema.NonEmptyString,
-    slug: Schema.NonEmptyString,
-    // Present only when the token can read the team.
-    name: Schema.optional(Schema.String),
-  }),
+  team: Schema.optional(
+    Schema.Struct({
+      id: Schema.NonEmptyString,
+      slug: Schema.NonEmptyString,
+      // Present only when the token can read the team.
+      name: Schema.optional(Schema.String),
+    }),
+  ),
 })
 
 export const VercelPlugin = define({
@@ -53,12 +55,7 @@ export const VercelPlugin = define({
           token(http, { client_id: clientID, grant_type: "refresh_token", refresh_token: value.refresh }).pipe(
             Effect.flatMap((token) => credential(token, value.metadata)),
           ),
-        // Revoking the refresh token also deactivates its access token. A public client: Vercel takes the client ID
-        // without a secret.
-        revoke: (value) =>
-          post(http, revokeURL, { client_id: clientID, token: value.refresh }).pipe(
-            Effect.flatMap((response) => (ok(response) ? Effect.void : failure(response))),
-          ),
+        revoke: (value) => revoke(http, value.refresh),
       })
       editor.method.update({ integrationID, method: { type: "key", label: "Use an existing API key" } })
     })
@@ -116,6 +113,12 @@ function authorize(http: HttpClient.HttpClient) {
           const introspection = yield* post(http, introspectURL, { token: issued.access_token })
           if (!ok(introspection)) return yield* failure(introspection)
           const team = (yield* decode(introspection, Introspection)).team
+          if (!team) {
+            yield* revoke(http, issued.refresh_token)
+            return yield* Effect.fail(
+              new Error("Vercel did not scope this sign-in to a team. Sign in with Vercel again and choose a team."),
+            )
+          }
           return yield* credential(issued, { teamID: team.id, teamName: team.name ?? team.slug })
         }),
       ),
@@ -136,6 +139,16 @@ function token(http: HttpClient.HttpClient, params: Record<string, string>) {
       return yield* Effect.fail(new Error("Vercel sign-in expired or was revoked. Sign in with Vercel again."))
     return yield* failure(response)
   })
+}
+
+// Revoking the refresh token also deactivates its access token. A public client: Vercel takes the client ID
+// without a secret.
+function revoke(http: HttpClient.HttpClient, refresh: string) {
+  return post(http, revokeURL, { client_id: clientID, token: refresh }).pipe(
+    Effect.flatMap((response) => (ok(response) ? Effect.void : failure(response))),
+    // Sign-out waits on this, so give up quickly; an unrevoked token just expires unused.
+    Effect.timeout("5 seconds"),
+  )
 }
 
 function credential(token: typeof Token.Type, metadata: Credential.OAuth["metadata"]) {

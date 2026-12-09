@@ -213,14 +213,15 @@ describe("Vercel OAuth", () => {
   it.live("fails sign-in when introspection returns no team", () =>
     Effect.gen(function* () {
       const server = backend()
-      server.replies.introspect = [{ status: 200, body: { active: true, team: null } }]
+      server.replies.introspect = [{ status: 200, body: { active: true } }]
       const integrations = yield* register(server.client)
       const credentials = yield* Credential.Service
       expect((yield* login(integrations)).status).toMatchObject({
         status: "failed",
-        message: expect.stringContaining("invalid OAuth response"),
+        message: expect.stringContaining("did not scope this sign-in to a team"),
       })
       expect(yield* credentials.list(integrationID)).toEqual([])
+      expect(form(server, revokeEndpoint)).toEqual([{ client_id: clientID, token: token.refresh_token }])
     }),
   )
   it.live("fails sign-in on an invalid token response without saving a credential", () =>
