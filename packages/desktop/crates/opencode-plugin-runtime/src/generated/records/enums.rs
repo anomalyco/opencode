@@ -66,10 +66,31 @@ impl EncodeVal for spec::DiffStatus {
     }
 }
 
+impl EncodeVal for spec::ImageStatus {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        ctx.new_str(self.as_str())
+    }
+}
+
 impl EncodeVal for spec::LiveState {
     #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
         ctx.new_str(self.as_str())
+    }
+}
+
+impl EncodeData for spec::OfficeKind {
+    #[inline]
+    fn encode_data(self) -> Data {
+        Data::String(self.as_str().to_owned())
+    }
+}
+
+impl EncodeData for spec::OfficeSignature {
+    #[inline]
+    fn encode_data(self) -> Data {
+        Data::String(self.as_str().to_owned())
     }
 }
 
@@ -95,6 +116,13 @@ impl EncodeVal for spec::PluralCategory {
 }
 
 impl EncodeVal for spec::ServerState {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        ctx.new_str(self.as_str())
+    }
+}
+
+impl EncodeVal for spec::SessionStatus {
     #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
         ctx.new_str(self.as_str())
@@ -133,5 +161,12 @@ impl EncodeData for spec::UpdaterPhase {
     #[inline]
     fn encode_data(self) -> Data {
         Data::String(self.as_str().to_owned())
+    }
+}
+
+impl EncodeVal for spec::VideoStatus {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        ctx.new_str(self.as_str())
     }
 }

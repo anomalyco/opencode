@@ -12,20 +12,22 @@ use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsResult};
 
 use crate::bindings::{
-    EncodeVal, Encoded, TypedCompleter, arg_enum, arg_opt_enum, arg_opt_record, arg_opt_val,
+    EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,
+    arg_opt_record, arg_opt_record_with_raw, arg_opt_val, arg_record_with_raw,
     check_method_half, check_service_half,
 };
 use crate::generated::records;
 use crate::js::{
-    arg_bool, arg_decode, arg_f64, arg_i64, arg_opt_bool, arg_opt_f64, arg_opt_i64,
-    arg_opt_str, arg_str, arg_str_vec, async_method, method,
+    arg_bool, arg_bytes, arg_decode, arg_f64, arg_i64, arg_opt_bool, arg_opt_bytes,
+    arg_opt_f64, arg_opt_i64, arg_opt_str, arg_opt_u64, arg_str, arg_str_vec, arg_u64,
+    arg_val, async_method, method,
 };
 
 pub const SERVICE: &str = "Workspace";
 pub const HALVES: &[spec::Half] = &[spec::Half::Window, spec::Half::App];
 pub const SIGNALS: &[&str] = &["FileChanged", "Removed"];
 /// Methods opted out with `"rust": false` in `contract.json` (registered manually alongside [`register`]).
-pub const HANDWRITTEN: &[&str] = &["OpenDocument", "OpenTree", "WriteFileAsync", "WatchPath", "CreateDirAsync", "DeleteFileAsync", "RenameFileAsync", "ReadBytesAsync", "SaveFileAsAsync"];
+pub const HANDWRITTEN: &[&str] = &["OpenDocument", "OpenTree", "WatchPath", "ReadBytesAsync"];
 pub const KEY_READ_FILE_ASYNC: Key = Key::new("ReadFileAsync");
 pub const KEY_SAVE_DOWNLOAD_ASYNC: Key = Key::new("SaveDownloadAsync");
 pub const KEY_OPEN_DOCUMENT: Key = Key::new("OpenDocument");
@@ -62,6 +64,8 @@ pub trait Service: 'static {
     fn relative(&self, ctx: &mut HostCtx<'_>, path: String, directory: String) -> JsResult<Option<String>>;
     /// Opens workspace file `path` in a tab of the session's side region, leaving the keyboard where it was.
     fn open_file(&self, ctx: &mut HostCtx<'_>, session_id: String, path: String, options: Option<spec::OpenFileOptions>) -> JsResult<()>;
+    /// Atomically writes text or binary content to a path confined within the active workspace.
+    fn write_file_async(&self, ctx: &mut HostCtx<'_>, path: String, content: Vec<u8>, opts: Option<spec::WriteFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()>;
     /// Lists entries in a directory confined within the active workspace (defaults to the workspace root).
     fn list_dir_async(&self, ctx: &mut HostCtx<'_>, path: Option<String>, done: TypedCompleter<Vec<spec::DirEntry>>) -> JsResult<()>;
     /// Returns file metadata for a path confined within the active workspace.
@@ -72,10 +76,18 @@ pub trait Service: 'static {
     fn pick_file_async(&self, ctx: &mut HostCtx<'_>, opts: Option<spec::PickFileOptions>, done: TypedCompleter<Option<Vec<String>>>) -> JsResult<()>;
     /// Opens the native folder picker and returns the chosen directory path, or `null | undefined` if cancelled.
     fn pick_directory_async(&self, ctx: &mut HostCtx<'_>, opts: Option<spec::PickDirectoryOptions>, done: TypedCompleter<Option<String>>) -> JsResult<()>;
+    /// Creates a directory strictly confined within the active local workspace.
+    fn create_dir_async(&self, ctx: &mut HostCtx<'_>, path: String, opts: Option<spec::CreateDirOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()>;
+    /// Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root).
+    fn delete_file_async(&self, ctx: &mut HostCtx<'_>, path: String, opts: Option<spec::DeleteFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()>;
+    /// Renames or moves a file or directory with both paths strictly confined within the active local workspace.
+    fn rename_file_async(&self, ctx: &mut HostCtx<'_>, from: String, to: String, opts: Option<spec::RenameFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()>;
+    /// Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only.
+    fn save_file_as_async(&self, ctx: &mut HostCtx<'_>, name: String, content: Vec<u8>, done: TypedCompleter<bool>) -> JsResult<()>;
 }
 
 /// Registers the contract-bound `Workspace` methods on `obj` using static keys after checking `half`.
-/// Handwritten opt-outs (attach separately): "OpenDocument", "OpenTree", "WriteFileAsync", "WatchPath", "CreateDirAsync", "DeleteFileAsync", "RenameFileAsync", "ReadBytesAsync", "SaveFileAsAsync".
+/// Handwritten opt-outs (attach separately): "OpenDocument", "OpenTree", "WatchPath", "ReadBytesAsync".
 pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, svc: Rc<S>) -> JsResult<()> {
     check_service_half(SERVICE, HALVES, half)?;
     let svc_0 = Rc::clone(&svc);
@@ -113,29 +125,62 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         Ok(svc_5.open_file(ctx, p0, p1, p2)?.encode_val(ctx))
     });
     let svc_6 = Rc::clone(&svc);
-    async_method(ctx, obj, KEY_LIST_DIR_ASYNC.as_str(), move |ctx, args, done| {
-        let p0 = arg_opt_str(ctx, args, 0)?;
-        svc_6.list_dir_async(ctx, p0, TypedCompleter::new(done))
+    async_method(ctx, obj, KEY_WRITE_FILE_ASYNC.as_str(), move |ctx, args, done| {
+        let p0 = arg_str(ctx, args, 0)?;
+        let p1 = arg_bytes(ctx, args, 1)?;
+        let p2 = arg_opt_record::<spec::WriteFileOptions>(ctx, args, 2, "WriteFileOptions")?;
+        svc_6.write_file_async(ctx, p0, p1, p2, TypedCompleter::new(done))
     })?;
     let svc_7 = Rc::clone(&svc);
-    async_method(ctx, obj, KEY_STAT_ASYNC.as_str(), move |ctx, args, done| {
-        let p0 = arg_str(ctx, args, 0)?;
-        svc_7.stat_async(ctx, p0, TypedCompleter::new(done))
+    async_method(ctx, obj, KEY_LIST_DIR_ASYNC.as_str(), move |ctx, args, done| {
+        let p0 = arg_opt_str(ctx, args, 0)?;
+        svc_7.list_dir_async(ctx, p0, TypedCompleter::new(done))
     })?;
     let svc_8 = Rc::clone(&svc);
+    async_method(ctx, obj, KEY_STAT_ASYNC.as_str(), move |ctx, args, done| {
+        let p0 = arg_str(ctx, args, 0)?;
+        svc_8.stat_async(ctx, p0, TypedCompleter::new(done))
+    })?;
+    let svc_9 = Rc::clone(&svc);
     async_method(ctx, obj, KEY_SEARCH_FILES_ASYNC.as_str(), move |ctx, args, done| {
         let p0 = arg_str(ctx, args, 0)?;
         let p1 = arg_opt_record::<spec::SearchFilesOptions>(ctx, args, 1, "SearchFilesOptions")?;
-        svc_8.search_files_async(ctx, p0, p1, TypedCompleter::new(done))
+        svc_9.search_files_async(ctx, p0, p1, TypedCompleter::new(done))
     })?;
-    let svc_9 = Rc::clone(&svc);
+    let svc_10 = Rc::clone(&svc);
     async_method(ctx, obj, KEY_PICK_FILE_ASYNC.as_str(), move |ctx, args, done| {
         let p0 = arg_opt_record::<spec::PickFileOptions>(ctx, args, 0, "PickFileOptions")?;
-        svc_9.pick_file_async(ctx, p0, TypedCompleter::new(done))
+        svc_10.pick_file_async(ctx, p0, TypedCompleter::new(done))
     })?;
+    let svc_11 = Rc::clone(&svc);
     async_method(ctx, obj, KEY_PICK_DIRECTORY_ASYNC.as_str(), move |ctx, args, done| {
         let p0 = arg_opt_record::<spec::PickDirectoryOptions>(ctx, args, 0, "PickDirectoryOptions")?;
-        svc.pick_directory_async(ctx, p0, TypedCompleter::new(done))
+        svc_11.pick_directory_async(ctx, p0, TypedCompleter::new(done))
+    })?;
+    let svc_12 = Rc::clone(&svc);
+    async_method(ctx, obj, KEY_CREATE_DIR_ASYNC.as_str(), move |ctx, args, done| {
+        let p0 = arg_str(ctx, args, 0)?;
+        let p1 = arg_opt_val(args, 1).map(|v| records::create_dir_options::decode_fields(ctx, v)).transpose()?;
+        svc_12.create_dir_async(ctx, p0, p1, TypedCompleter::new(done))
+    })?;
+    let svc_13 = Rc::clone(&svc);
+    async_method(ctx, obj, KEY_DELETE_FILE_ASYNC.as_str(), move |ctx, args, done| {
+        let p0 = arg_str(ctx, args, 0)?;
+        let p1 = arg_opt_val(args, 1).map(|v| records::delete_file_options::decode_fields(ctx, v)).transpose()?;
+        svc_13.delete_file_async(ctx, p0, p1, TypedCompleter::new(done))
+    })?;
+    let svc_14 = Rc::clone(&svc);
+    async_method(ctx, obj, KEY_RENAME_FILE_ASYNC.as_str(), move |ctx, args, done| {
+        let p0 = arg_str(ctx, args, 0)?;
+        let p1 = arg_str(ctx, args, 1)?;
+        let p2 = arg_opt_val(args, 2).map(|v| records::rename_file_options::decode_fields(ctx, v)).transpose()?;
+        svc_14.rename_file_async(ctx, p0, p1, p2, TypedCompleter::new(done))
+    })?;
+    async_method(ctx, obj, KEY_SAVE_FILE_AS_ASYNC.as_str(), move |ctx, args, done| {
+        check_method_half(SERVICE, KEY_SAVE_FILE_AS_ASYNC.as_str(), HALVES, HALVES_SAVE_FILE_AS_ASYNC, half)?;
+        let p0 = arg_str(ctx, args, 0)?;
+        let p1 = arg_bytes(ctx, args, 1)?;
+        svc.save_file_as_async(ctx, p0, p1, TypedCompleter::new(done))
     })?;
     Ok(())
 }

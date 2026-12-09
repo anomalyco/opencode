@@ -7,14 +7,13 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use opencode_plugin_runtime::bindings::{Encoded, services::video as binding};
 use opencode_plugin_runtime::video::{ScrubEvent, VideoIntent, VideoSource, VideoStatus};
+use opencode_plugin_spec as spec;
 use rune::{Color, Drag, El, Icon, Phase, SurfaceFit, TextStyle, Transition, Tx, el, icon, row, text};
 use rune_psychoscript::NodeArgs;
 
-use super::{
-    Data, HostCtx, JsResult, Val, arg_bool, arg_f64, arg_str, arg_u64, arg_val, lazy_signals,
-    method, record, with_app,
-};
+use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::images::load::Load;
@@ -49,142 +48,165 @@ static MUTED_ICON: Icon = Icon {
     body: r#"<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z" fill="currentColor"/>"#,
 };
 
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let plugin = vmx.half.id.clone();
-    let vm = vmx.vm.clone();
-    method(ctx, obj, "Open", move |ctx, args| {
-        let src = arg_str(ctx, args, 0)?;
-        let opts = arg_val(args, 1);
+struct VideoHost {
+    vmx: Rc<Vmx>,
+}
+
+impl binding::Service for VideoHost {
+    fn open(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        src: String,
+        opts: Option<spec::VideoOpenOptions>,
+    ) -> JsResult<Option<spec::VideoId>> {
         let mut intent = VideoIntent::default();
-        if !opts.is_nullish() {
-            let data = Data::from_val(ctx, opts);
-            if let Data::Bool(v) = data.get("playing") {
-                intent.playing = *v;
+        if let Some(opts) = opts {
+            if let Some(v) = opts.playing {
+                intent.playing = v;
             }
-            if let Data::Bool(v) = data.get("muted") {
-                intent.muted = *v;
+            if let Some(v) = opts.muted {
+                intent.muted = v;
             }
-            if let Data::Bool(v) = data.get("loop") {
-                intent.looping = *v;
+            if let Some(v) = opts.r#loop {
+                intent.looping = v;
             }
-            if let Some(v) = data.get("volume").as_f64().filter(|v| v.is_finite()) {
+            if let Some(v) = opts.volume.filter(|v| v.is_finite()) {
                 intent.volume = (v as f32).clamp(0.0, 1.0);
             }
         }
-        let vm_id = Some(vm.get());
+        let vm_id = Some(self.vmx.vm.get());
         with_app("Video.Open", |app| {
-            let source = resolve_video_source(app, &plugin, &src);
-            let id = app.plugins.shared.videos.borrow_mut().open(&plugin, vm_id, source, intent);
-            Ok(id.map_or(Val::NULL, Val::from))
+            let source = resolve_video_source(app, &self.vmx.half.id, &src);
+            let id = app
+                .plugins
+                .shared
+                .videos
+                .borrow_mut()
+                .open(&self.vmx.half.id, vm_id, source, intent);
+            Ok(id.map(spec::VideoId))
         })
-    });
+    }
 
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "Play", move |_, args| {
-        let id = arg_u64(args, 0)? as u32;
+    fn play(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId) -> JsResult<()> {
         with_app("Video.Play", |app| {
-            app.plugins.shared.videos.borrow_mut().play(&plugin, id);
-            Ok(Val::UNDEFINED)
+            app.plugins.shared.videos.borrow_mut().play(&self.vmx.half.id, video.0);
+            Ok(())
         })
-    });
+    }
 
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "Pause", move |_, args| {
-        let id = arg_u64(args, 0)? as u32;
+    fn pause(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId) -> JsResult<()> {
         with_app("Video.Pause", |app| {
-            app.plugins.shared.videos.borrow_mut().pause(&plugin, id);
-            Ok(Val::UNDEFINED)
+            app.plugins.shared.videos.borrow_mut().pause(&self.vmx.half.id, video.0);
+            Ok(())
         })
-    });
+    }
 
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "Seek", move |_, args| {
-        let id = arg_u64(args, 0)? as u32;
-        let seconds = arg_f64(args, 1)?;
+    fn seek(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId, seconds: f64) -> JsResult<()> {
         with_app("Video.Seek", |app| {
-            app.plugins.shared.videos.borrow_mut().seek(&plugin, id, seconds);
-            Ok(Val::UNDEFINED)
+            app.plugins.shared.videos.borrow_mut().seek(&self.vmx.half.id, video.0, seconds);
+            Ok(())
         })
-    });
+    }
 
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "SetMuted", move |_, args| {
-        let id = arg_u64(args, 0)? as u32;
-        let muted = arg_bool(args, 1)?;
+    fn set_muted(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        video: spec::VideoId,
+        muted: bool,
+    ) -> JsResult<()> {
         with_app("Video.SetMuted", |app| {
-            app.plugins.shared.videos.borrow_mut().set_muted(&plugin, id, muted);
-            Ok(Val::UNDEFINED)
+            app.plugins.shared.videos.borrow_mut().set_muted(&self.vmx.half.id, video.0, muted);
+            Ok(())
         })
-    });
+    }
 
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "SetVolume", move |_, args| {
-        let id = arg_u64(args, 0)? as u32;
-        let volume = arg_f64(args, 1)?;
+    fn set_volume(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        video: spec::VideoId,
+        volume: f64,
+    ) -> JsResult<()> {
         with_app("Video.SetVolume", |app| {
-            app.plugins.shared.videos.borrow_mut().set_volume(&plugin, id, volume as f32);
-            Ok(Val::UNDEFINED)
+            app.plugins
+                .shared
+                .videos
+                .borrow_mut()
+                .set_volume(&self.vmx.half.id, video.0, volume as f32);
+            Ok(())
         })
-    });
+    }
 
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "SetLoop", move |_, args| {
-        let id = arg_u64(args, 0)? as u32;
-        let looping = arg_bool(args, 1)?;
+    fn set_loop(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        video: spec::VideoId,
+        looping: bool,
+    ) -> JsResult<()> {
         with_app("Video.SetLoop", |app| {
-            app.plugins.shared.videos.borrow_mut().set_loop(&plugin, id, looping);
-            Ok(Val::UNDEFINED)
+            app.plugins.shared.videos.borrow_mut().set_loop(&self.vmx.half.id, video.0, looping);
+            Ok(())
         })
-    });
+    }
 
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "State", move |ctx, args| {
-        let id = arg_u64(args, 0)? as u32;
-        cx::read(Dep::VideoHandle(plugin.clone(), id));
+    fn state(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        video: spec::VideoId,
+    ) -> JsResult<Encoded<spec::VideoState>> {
+        let plugin = &self.vmx.half.id;
+        cx::read(Dep::VideoHandle(plugin.clone(), video.0));
         with_app("Video.State", |app| {
             let videos = app.plugins.shared.videos.borrow();
-            let info = videos.info(&plugin, id);
-            Ok(record(ctx, 10, |o| match info {
+            let state = match videos.info(plugin, video.0) {
                 Some(info) => {
-                    o.str("status", info.status.as_str());
-                    o.bool("playing", info.playing);
-                    o.bool("muted", info.muted);
-                    o.bool("loop", info.looping);
-                    o.num("volume", f64::from(info.volume));
-                    o.num("time", info.time);
-                    o.num("duration", info.duration);
-                    o.num("width", f64::from(info.width));
-                    o.num("height", f64::from(info.height));
-                    if let Some(err) = info.status.error() {
-                        o.str("error", err);
+                    let status = match &info.status {
+                        VideoStatus::Loading => spec::VideoStatus::Loading,
+                        VideoStatus::Ready => spec::VideoStatus::Ready,
+                        VideoStatus::Playing => spec::VideoStatus::Playing,
+                        VideoStatus::Ended => spec::VideoStatus::Ended,
+                        VideoStatus::Failed(_) => spec::VideoStatus::Failed,
+                    };
+                    spec::VideoState {
+                        status,
+                        playing: info.playing,
+                        muted: info.muted,
+                        r#loop: info.looping,
+                        volume: f64::from(info.volume),
+                        time: info.time,
+                        duration: info.duration,
+                        width: i64::from(info.width),
+                        height: i64::from(info.height),
+                        error: info.status.error().map(str::to_owned),
                     }
                 }
-                None => {
-                    o.str("status", "failed");
-                    o.bool("playing", false);
-                    o.bool("muted", false);
-                    o.bool("loop", false);
-                    o.num("volume", 0.0);
-                    o.num("time", 0.0);
-                    o.num("duration", 0.0);
-                    o.num("width", 0.0);
-                    o.num("height", 0.0);
-                    o.str("error", "no such video handle");
-                }
-            }))
+                None => spec::VideoState {
+                    status: spec::VideoStatus::Failed,
+                    playing: false,
+                    muted: false,
+                    r#loop: false,
+                    volume: 0.0,
+                    time: 0.0,
+                    duration: 0.0,
+                    width: 0,
+                    height: 0,
+                    error: Some("no such video handle".to_owned()),
+                },
+            };
+            Ok(state.into())
         })
-    });
+    }
 
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "Release", move |_, args| {
-        let id = arg_u64(args, 0)? as u32;
+    fn release(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId) -> JsResult<()> {
         with_app("Video.Release", |app| {
-            app.plugins.shared.videos.borrow_mut().release(&plugin, id);
-            Ok(Val::UNDEFINED)
+            app.plugins.shared.videos.borrow_mut().release(&self.vmx.half.id, video.0);
+            Ok(())
         })
-    });
+    }
+}
 
-    lazy_signals(ctx, vmx, obj, "Video", &["Changed"])
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(VideoHost { vmx: vmx.clone() }))?;
+    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
 
 /// Resolved media source shared by `Video` and `Audio` services.

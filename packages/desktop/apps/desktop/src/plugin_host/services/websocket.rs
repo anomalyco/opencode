@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use opencode_plugin_runtime::websocket::WsPayload;
 
-use super::{HostCtx, JsResult, JsVal, Val};
+use super::{HostCtx, JsResult, JsVal, Val, spec_half};
 use crate::plugin_host::cx;
 use crate::plugin_host::plugin::Half;
 use crate::plugin_host::vm::Vmx;
@@ -14,6 +14,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     opencode_plugin_runtime::websocket::build(
         ctx,
         obj,
+        spec_half(vmx.half.kind),
         vmx.half.sockets.clone(),
         move || v_vm.vm.get(),
         vmx.script_signal.clone(),

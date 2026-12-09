@@ -88,6 +88,9 @@ pub struct TypeDef {
     pub generics: Option<String>,
     #[serde(default)]
     pub rust: bool,
+    /// Underlying Rust representation for `kind: "opaque"` types marked `rust: true` (e.g. `"u32"`).
+    #[serde(default, rename = "rustRepr")]
+    pub rust_repr: Option<String>,
     /// Emit a direct static-key JS object field decoder preserving `"{Type}: unknown {field} {val:?}"`.
     #[serde(default, rename = "fieldDecode")]
     pub field_decode: bool,
@@ -190,6 +193,9 @@ pub struct Service {
     pub halves: Vec<String>,
     #[serde(default)]
     pub rust: bool,
+    /// Documented rationale when an entire service remains `rust: false`.
+    #[serde(default, rename = "rustReason")]
+    pub rust_reason: Option<String>,
     pub doc: String,
     pub members: Vec<Member>,
     pub since: Option<String>,

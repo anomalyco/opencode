@@ -59,6 +59,45 @@ pub fn arg_opt_val(args: impl JsArgs, index: usize) -> Option<Val> {
     (!v.is_nullish()).then_some(v)
 }
 
+/// Decoded contract record paired with its original JS object [`Val`] so hosts can inspect
+/// non-data fields (callbacks such as `onClick` / `run` or binary `Uint8Array` buffers) using
+/// generated static `KEY_*` constants without discarding or re-decoding them.
+pub struct RecordWithRaw<T> {
+    pub data: T,
+    pub raw: Val,
+}
+
+/// Reads a required contract record paired with its raw JS [`Val`] at `index`.
+pub fn arg_record_with_raw<T: DeserializeOwned>(
+    ctx: &HostCtx<'_>,
+    args: impl JsArgs,
+    index: usize,
+    label: &str,
+) -> JsResult<RecordWithRaw<T>> {
+    let raw = args.arg(index);
+    let data = Data::from_val(ctx, raw)
+        .decode()
+        .map_err(|e| JsError::runtime(format!("{label}: {e}")))?;
+    Ok(RecordWithRaw { data, raw })
+}
+
+/// Reads an optional contract record paired with its raw JS [`Val`] at `index`.
+pub fn arg_opt_record_with_raw<T: DeserializeOwned>(
+    ctx: &HostCtx<'_>,
+    args: impl JsArgs,
+    index: usize,
+    label: &str,
+) -> JsResult<Option<RecordWithRaw<T>>> {
+    let raw = args.arg(index);
+    if raw.is_nullish() {
+        return Ok(None);
+    }
+    let data = Data::from_val(ctx, raw)
+        .decode()
+        .map_err(|e| JsError::runtime(format!("{label}: {e}")))?;
+    Ok(Some(RecordWithRaw { data, raw }))
+}
+
 /// Reads an optional contract record at `index`, returning `None` for `null`, `undefined`, or
 /// omitted arguments (distinguishing absent/null from `{}` while preserving `"{label}: {err}"`).
 pub fn arg_opt_record<T: DeserializeOwned>(
@@ -296,6 +335,96 @@ impl<T> TypedVal<T> {
     /// Unwraps the underlying live [`Val`].
     #[inline]
     pub fn into_val(self) -> Val {
+        self.val
+    }
+}
+
+impl<T> TypedVal<Option<T>> {
+    /// A null optional value tagged as `Option<T>`.
+    #[inline]
+    pub fn null() -> Self {
+        Self { val: Val::NULL, _ty: PhantomData }
+    }
+
+    /// Wraps a non-null `TypedVal<T>` as `TypedVal<Option<T>>`.
+    #[inline]
+    pub fn some(value: TypedVal<T>) -> Self {
+        Self { val: value.val, _ty: PhantomData }
+    }
+
+    /// Returns the inner `TypedVal<T>` when this optional JS value is neither `null` nor `undefined`.
+    #[inline]
+    pub fn as_some(self) -> Option<TypedVal<T>> {
+        (!self.val.is_nullish()).then_some(TypedVal { val: self.val, _ty: PhantomData })
+    }
+}
+
+/// Zero-overhead builder for assembling a JS array of already-encoded [`TypedVal<T>`] items
+/// (such as per-item VM snapshot hits) without cloning or re-encoding them.
+pub struct TypedVec<T> {
+    items: Vec<Val>,
+    _ty: PhantomData<fn() -> T>,
+}
+
+impl<T> TypedVec<T> {
+    /// Allocates capacity for `cap` pre-encoded items.
+    #[inline]
+    pub fn with_capacity(cap: usize) -> Self {
+        Self { items: Vec::with_capacity(cap), _ty: PhantomData }
+    }
+
+    /// Reserves space for at least `additional` more pre-encoded items.
+    #[inline]
+    pub fn reserve(&mut self, additional: usize) {
+        self.items.reserve(additional);
+    }
+
+    /// Appends one pre-encoded item.
+    #[inline]
+    pub fn push(&mut self, item: TypedVal<T>) {
+        self.items.push(item.into_val());
+    }
+
+    /// Packs the accumulated items into a live JS array tagged as `Vec<T>`.
+    #[inline]
+    pub fn finish(self, ctx: &mut HostCtx<'_>) -> TypedVal<Vec<T>> {
+        TypedVal { val: ctx.new_array_from(&self.items), _ty: PhantomData }
+    }
+}
+
+/// A live JS host-object handle [`Val`] tagged with its contract `object` marker `T`
+/// (such as `spec::ToastHandle` or `spec::WebSocketHandle`).
+pub struct HostHandle<T> {
+    val: Val,
+    _ty: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for HostHandle<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for HostHandle<T> {}
+
+impl<T> HostHandle<T> {
+    /// Tags a newly constructed host JS object [`Val`] with contract handle marker `T`.
+    #[inline]
+    pub fn new(val: Val) -> Self {
+        Self { val, _ty: PhantomData }
+    }
+
+    /// Unwraps the underlying live JS object [`Val`].
+    #[inline]
+    pub fn into_val(self) -> Val {
+        self.val
+    }
+}
+
+impl<T> EncodeVal for HostHandle<T> {
+    #[inline]
+    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {
         self.val
     }
 }

@@ -92,6 +92,7 @@ pub fn validate(c: &Contract) -> Result<(), Vec<String>> {
         for m in &t.members {
             forbid_member_rust(m, &t.name, &mut errors);
         }
+        super::rust::validate_handle_type(t, &mut errors);
         super::rust::validate_field_decode(c, t, &mut errors);
     }
     for m in &c.context.members {

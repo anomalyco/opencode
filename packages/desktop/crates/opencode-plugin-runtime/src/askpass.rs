@@ -19,11 +19,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use opencode_plugin_spec as spec;
 use rune::time::Instant;
 use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Data, JsError, JsFn, JsResult};
 
-use crate::js::{arg_opt_str, arg_str, map, method, random_id, record};
+use crate::bindings::{HostHandle, services::askpass as binding};
+use crate::js::{arg_opt_str, arg_str, map, random_id, record};
 
 /// What the endpoint's thread tells the UI thread.
 enum Note {
@@ -144,13 +146,18 @@ pub struct Bindings {
     pub on_close: Rc<dyn Fn(u64, u64)>,
 }
 
-/// Populates the `Askpass` service object (`Askpass.Listen()`).
-pub fn build(ctx: &mut HostCtx<'_>, obj: Val, b: Bindings) -> JsResult<()> {
-    method(ctx, obj, "Listen", move |ctx, _| {
-        let vm = (b.get_vm)();
-        listen(ctx, &b, vm)
-    });
-    Ok(())
+struct AskpassHost(Bindings);
+
+impl binding::Service for AskpassHost {
+    fn listen(&self, ctx: &mut HostCtx<'_>) -> JsResult<HostHandle<spec::AskpassListener>> {
+        let vm = (self.0.get_vm)();
+        listen(ctx, &self.0, vm).map(HostHandle::new)
+    }
+}
+
+/// Populates the `Askpass` service object (`Askpass.Listen()`) for the given plugin `half`.
+pub fn build(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, b: Bindings) -> JsResult<()> {
+    binding::register(ctx, obj, half, Rc::new(AskpassHost(b)))
 }
 
 fn listen(ctx: &mut HostCtx<'_>, b: &Bindings, vm: u64) -> JsResult<Val> {

@@ -41,6 +41,9 @@ pub mod audio_play_options {
     /// Reads `AudioPlayOptions` directly from a JS object using static keys.
     #[allow(clippy::field_reassign_with_default)]
     pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::AudioPlayOptions> {
+        if !ctx.is_object(obj) {
+            return Err(JsError::runtime("AudioPlayOptions: expected object"));
+        }
         let mut out = spec::AudioPlayOptions::default();
         out.volume = ctx.obj_get_f64(obj, KEY_VOLUME);
         Ok(out)
@@ -58,6 +61,9 @@ pub mod audio_speak_options {
     /// Reads `AudioSpeakOptions` directly from a JS object using static keys.
     #[allow(clippy::field_reassign_with_default)]
     pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::AudioSpeakOptions> {
+        if !ctx.is_object(obj) {
+            return Err(JsError::runtime("AudioSpeakOptions: expected object"));
+        }
         let mut out = spec::AudioSpeakOptions::default();
         out.voice = ctx.obj_get(obj, KEY_VOICE).and_then(|v| ctx.as_str(v));
         out.rate = ctx.obj_get_f64(obj, KEY_RATE);
@@ -179,6 +185,44 @@ impl EncodeVal for spec::ConsoleLine {
     }
 }
 
+/// Static property keys for `CreateDirOptions` (zero dynamic key interning).
+pub mod create_dir_options {
+    use opencode_plugin_spec as spec;
+    use rune_psychoscript::bridge::{HostCtx, Key, Val};
+    use rune_psychoscript::{JsError, JsResult};
+    pub const KEY_RECURSIVE: Key = Key::new("recursive");
+
+    /// Reads `CreateDirOptions` directly from a JS object using static keys.
+    #[allow(clippy::field_reassign_with_default)]
+    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::CreateDirOptions> {
+        if !ctx.is_object(obj) {
+            return Err(JsError::runtime("CreateDirOptions: expected object"));
+        }
+        let mut out = spec::CreateDirOptions::default();
+        out.recursive = ctx.obj_get(obj, KEY_RECURSIVE).and_then(Val::as_bool);
+        Ok(out)
+    }
+}
+
+/// Static property keys for `DeleteFileOptions` (zero dynamic key interning).
+pub mod delete_file_options {
+    use opencode_plugin_spec as spec;
+    use rune_psychoscript::bridge::{HostCtx, Key, Val};
+    use rune_psychoscript::{JsError, JsResult};
+    pub const KEY_RECURSIVE: Key = Key::new("recursive");
+
+    /// Reads `DeleteFileOptions` directly from a JS object using static keys.
+    #[allow(clippy::field_reassign_with_default)]
+    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::DeleteFileOptions> {
+        if !ctx.is_object(obj) {
+            return Err(JsError::runtime("DeleteFileOptions: expected object"));
+        }
+        let mut out = spec::DeleteFileOptions::default();
+        out.recursive = ctx.obj_get(obj, KEY_RECURSIVE).and_then(Val::as_bool);
+        Ok(out)
+    }
+}
+
 /// Static property keys for `DiffFile` (zero dynamic key interning).
 pub mod diff_file {
     use rune_psychoscript::bridge::Key;
@@ -288,6 +332,49 @@ impl EncodeVal for spec::DraftComment {
     }
 }
 
+/// Static property keys for `ImageLoadOptions` (zero dynamic key interning).
+pub mod image_load_options {
+    use opencode_plugin_spec as spec;
+    use rune_psychoscript::bridge::{HostCtx, Key, Val};
+    use rune_psychoscript::{JsError, JsResult};
+    pub const KEY_MAX_SIZE: Key = Key::new("maxSize");
+
+    /// Reads `ImageLoadOptions` directly from a JS object using static keys.
+    #[allow(clippy::field_reassign_with_default)]
+    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::ImageLoadOptions> {
+        if !ctx.is_object(obj) {
+            return Err(JsError::runtime("ImageLoadOptions: expected object"));
+        }
+        let mut out = spec::ImageLoadOptions::default();
+        out.max_size = ctx.obj_get_f64(obj, KEY_MAX_SIZE).filter(|n| n.is_finite()).map(|n| n as i64);
+        Ok(out)
+    }
+}
+
+/// Static property keys for `ImageState` (zero dynamic key interning).
+pub mod image_state {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_STATUS: Key = Key::new("status");
+    pub const KEY_WIDTH: Key = Key::new("width");
+    pub const KEY_HEIGHT: Key = Key::new("height");
+    pub const KEY_ERROR: Key = Key::new("error");
+}
+
+impl EncodeVal for spec::ImageState {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_status = self.status.encode_val(ctx);
+        let v_width = self.width.map(|v| v.encode_val(ctx));
+        let v_height = self.height.map(|v| v.encode_val(ctx));
+        let v_error = self.error.map(|v| v.encode_val(ctx));
+        record(ctx, 4, |out| {
+            out.key_val(image_state::KEY_STATUS, v_status);
+            if let Some(v) = v_width { out.key_val(image_state::KEY_WIDTH, v); }
+            if let Some(v) = v_height { out.key_val(image_state::KEY_HEIGHT, v); }
+            if let Some(v) = v_error { out.key_val(image_state::KEY_ERROR, v); }
+        })
+    }
+}
+
 /// Static property keys for `LocaleInfo` (zero dynamic key interning).
 pub mod locale_info {
     use rune_psychoscript::bridge::Key;
@@ -342,95 +429,5 @@ impl EncodeVal for spec::ModelEntry {
             out.key_val(model_entry::KEY_FREE, v_free);
             out.key_val(model_entry::KEY_PAID, v_paid);
         })
-    }
-}
-
-/// Static property keys for `ModelInfo` (zero dynamic key interning).
-pub mod model_info {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_PROVIDER_NAME: Key = Key::new("providerName");
-    pub const KEY_MODEL_NAME: Key = Key::new("modelName");
-    pub const KEY_CONTEXT_LIMIT: Key = Key::new("contextLimit");
-    pub const KEY_OUTPUT_LIMIT: Key = Key::new("outputLimit");
-    pub const KEY_PAID: Key = Key::new("paid");
-}
-
-impl EncodeVal for spec::ModelInfo {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_provider_name = self.provider_name.map(|v| v.encode_val(ctx));
-        let v_model_name = self.model_name.map(|v| v.encode_val(ctx));
-        let v_context_limit = self.context_limit.map(|v| v.encode_val(ctx));
-        let v_output_limit = self.output_limit.map(|v| v.encode_val(ctx));
-        let v_paid = self.paid.map(|v| v.encode_val(ctx));
-        record(ctx, 5, |out| {
-            if let Some(v) = v_provider_name { out.key_val(model_info::KEY_PROVIDER_NAME, v); }
-            if let Some(v) = v_model_name { out.key_val(model_info::KEY_MODEL_NAME, v); }
-            if let Some(v) = v_context_limit { out.key_val(model_info::KEY_CONTEXT_LIMIT, v); }
-            if let Some(v) = v_output_limit { out.key_val(model_info::KEY_OUTPUT_LIMIT, v); }
-            if let Some(v) = v_paid { out.key_val(model_info::KEY_PAID, v); }
-        })
-    }
-}
-
-/// Static property keys for `NumberFormat` (zero dynamic key interning).
-pub mod number_format {
-    use opencode_plugin_spec as spec;
-    use rune_psychoscript::bridge::{HostCtx, Key, Val};
-    use rune_psychoscript::{JsError, JsResult};
-    pub const KEY_STYLE: Key = Key::new("style");
-    pub const KEY_NOTATION: Key = Key::new("notation");
-    pub const KEY_CURRENCY: Key = Key::new("currency");
-    pub const KEY_MAX_FRACTION: Key = Key::new("maxFraction");
-    pub const KEY_LOCALE_PATTERN: Key = Key::new("localePattern");
-
-    /// Reads `NumberFormat` directly from a JS object using static keys.
-    #[allow(clippy::field_reassign_with_default)]
-    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::NumberFormat> {
-        let mut out = spec::NumberFormat::default();
-        if let Some(raw) = ctx.obj_get(obj, KEY_STYLE).and_then(|v| ctx.as_str(v)) {
-            out.style = Some(spec::NumberStyle::parse(&raw).ok_or_else(|| JsError::runtime(format!("NumberFormat: unknown style {raw:?}")))?);
-        }
-        if let Some(raw) = ctx.obj_get(obj, KEY_NOTATION).and_then(|v| ctx.as_str(v)) {
-            out.notation = Some(spec::NumberNotation::parse(&raw).ok_or_else(|| JsError::runtime(format!("NumberFormat: unknown notation {raw:?}")))?);
-        }
-        out.currency = ctx.obj_get(obj, KEY_CURRENCY).and_then(|v| ctx.as_str(v));
-        out.max_fraction = ctx.obj_get_f64(obj, KEY_MAX_FRACTION).map(|n| n as i64);
-        out.locale_pattern = ctx.obj_get(obj, KEY_LOCALE_PATTERN).and_then(Val::as_bool);
-        Ok(out)
-    }
-}
-
-/// Static property keys for `OpenInApp` (zero dynamic key interning).
-pub mod open_in_app {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_ID: Key = Key::new("id");
-    pub const KEY_NAME: Key = Key::new("name");
-    pub const KEY_ICON: Key = Key::new("icon");
-}
-
-impl EncodeVal for spec::OpenInApp {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_name = self.name.encode_val(ctx);
-        record(ctx, 2, |out| {
-            out.key_val(open_in_app::KEY_ID, v_id);
-            out.key_val(open_in_app::KEY_NAME, v_name);
-        })
-    }
-}
-
-/// Static property keys for `PairingCode` (zero dynamic key interning).
-pub mod pairing_code {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_CODE: Key = Key::new("code");
-    pub const KEY_EXPIRES_IN: Key = Key::new("expiresIn");
-}
-
-impl EncodeData for spec::PairingCode {
-    fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(pairing_code::KEY_CODE.as_str().to_owned(), self.code.encode_data());
-        out.insert(pairing_code::KEY_EXPIRES_IN.as_str().to_owned(), self.expires_in.encode_data());
-        Data::Map(out)
     }
 }

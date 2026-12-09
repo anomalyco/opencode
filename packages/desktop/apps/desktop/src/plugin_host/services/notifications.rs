@@ -9,11 +9,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kit::servers::ServerKey;
+use opencode_plugin_runtime::bindings::{
+    RecordWithRaw, records::notification_spec as notif_keys, services::notifications as binding,
+};
 use opencode_plugin_spec as spec;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Tx;
 
-use super::{Data, HostCtx, JsError, JsFn, JsResult, Val, arg_val, method};
+use super::{HostCtx, JsFn, JsResult, Val, spec_half};
 use crate::App;
 use crate::plugin_host::cx::{self, Request};
 use crate::plugin_host::plugin;
@@ -98,28 +101,28 @@ thread_local! {
     static WASM_CLAIMED: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
 
-/// Builds the `Notifications` JS service object.
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let plugin = vmx.half.id.clone();
-    let half_kind = vmx.half.kind;
-    let vm_cell = vmx.vm.clone();
-    method(ctx, obj, "Notify", move |ctx, args| {
-        let spec_val = arg_val(args, 0);
-        let on_click = if ctx.is_object(spec_val) {
-            let k = ctx.key("onClick");
-            match ctx.obj_get(spec_val, k) {
+struct NotificationsHost {
+    vmx: Rc<Vmx>,
+}
+
+impl binding::Service for NotificationsHost {
+    fn notify(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        req: RecordWithRaw<spec::NotificationSpec>,
+    ) -> JsResult<()> {
+        let on_click = if ctx.is_object(req.raw) {
+            match ctx.obj_get(req.raw, notif_keys::KEY_ON_CLICK) {
                 Some(v) if !v.is_nullish() => JsFn::pin(ctx, v),
                 _ => None,
             }
         } else {
             None
         };
-        let s: spec::NotificationSpec = Data::from_val(ctx, spec_val)
-            .decode()
-            .map_err(|e| JsError::runtime(format!("NotificationSpec: {e}")))?;
-        let vm = vm_cell.get();
+        let s = req.data;
+        let vm = self.vmx.vm.get();
         cx::ask(
-            &plugin,
+            &self.vmx.half.id,
             Request::Notify(NotifyRequest {
                 id: s.id.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty()),
                 title: s.title,
@@ -129,13 +132,17 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                 variant: s.variant.unwrap_or_default(),
                 sound: s.sound == Some(true),
                 on_click,
-                half_kind,
+                half_kind: self.vmx.half.kind,
                 vm_id: (vm != 0).then_some(vm),
             }),
         );
-        Ok(Val::UNDEFINED)
-    });
-    Ok(())
+        Ok(())
+    }
+}
+
+/// Builds the `Notifications` JS service object.
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(NotificationsHost { vmx: vmx.clone() }))
 }
 
 fn resolve_server_key(app: &App, requested: Option<&str>) -> ServerKey {

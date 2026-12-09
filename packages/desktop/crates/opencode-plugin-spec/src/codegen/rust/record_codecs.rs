@@ -3,11 +3,12 @@
 //! Splits record impls across line-bounded `part_N.rs` files so every generated file stays well
 //! under the workspace 800-line ceiling.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::super::Out;
 use super::super::model::{Contract, MemberKind, Service, TypeDef, TypeKind};
 use super::super::sig;
+use super::bindings::{is_rust_u32_opaque, record_has_non_data, strip_generic_args};
 use super::service_meta::{head, upper};
 use super::types::{self, RustField, snake};
 
@@ -17,10 +18,14 @@ const RECORD_PART_MAX_LINES: usize = 450;
 #[derive(Default)]
 struct TypeSet {
     field_decode_records: BTreeSet<String>,
+    key_only_records: BTreeSet<String>,
     sync_records: BTreeSet<String>,
     async_records: BTreeSet<String>,
     sync_enums: BTreeSet<String>,
     async_enums: BTreeSet<String>,
+    sync_opaques: BTreeSet<String>,
+    async_opaques: BTreeSet<String>,
+    object_handles: BTreeSet<String>,
 }
 
 fn collect_types(c: &Contract, services: &[&Service]) -> Result<TypeSet, String> {
@@ -33,23 +38,40 @@ fn collect_types(c: &Contract, services: &[&Service]) -> Result<TypeSet, String>
                 let (inner, _) = sig::strip_optional(sig::unwrap_parens(&p.ty));
                 if let Some(t) = c.type_def(inner)
                     && t.rust
-                    && t.field_decode
                     && t.kind == TypeKind::Record
                 {
-                    set.field_decode_records.insert(t.name.clone());
+                    if t.field_decode {
+                        set.field_decode_records.insert(t.name.clone());
+                    } else if record_has_non_data(c, &t.name, &mut HashSet::new()) {
+                        collect_record_keys(c, &t.name, &mut set.key_only_records);
+                    }
                 }
             }
             if m.yields {
-                collect_output(c, &parsed.ret, &mut set.async_records, &mut set.async_enums);
+                collect_output(
+                    c,
+                    &parsed.ret,
+                    &mut set.async_records,
+                    &mut set.async_enums,
+                    &mut set.async_opaques,
+                    None,
+                );
             } else {
-                collect_output(c, &parsed.ret, &mut set.sync_records, &mut set.sync_enums);
+                collect_output(
+                    c,
+                    &parsed.ret,
+                    &mut set.sync_records,
+                    &mut set.sync_enums,
+                    &mut set.sync_opaques,
+                    Some(&mut set.object_handles),
+                );
             }
         }
     }
     Ok(set)
 }
 
-fn collect_output(c: &Contract, ty: &str, records: &mut BTreeSet<String>, enums: &mut BTreeSet<String>) {
+fn collect_record_keys(c: &Contract, ty: &str, out: &mut BTreeSet<String>) {
     if sig::is_function(ty) {
         return;
     }
@@ -57,23 +79,65 @@ fn collect_output(c: &Contract, ty: &str, records: &mut BTreeSet<String>, enums:
     if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
         let body = body.trim();
         let elem = body.strip_prefix("[string]:").map(str::trim).unwrap_or(body);
-        collect_output(c, elem, records, enums);
+        collect_record_keys(c, elem, out);
         return;
     }
-    if let Some(e) = c.enum_def(inner)
+    if let Some(t) = c.type_def(inner)
+        && t.rust
+        && t.kind == TypeKind::Record
+        && out.insert(t.name.clone())
+    {
+        for f in c.fields_of(t) {
+            collect_record_keys(c, &f.ty, out);
+        }
+    }
+}
+
+fn collect_output(
+    c: &Contract,
+    ty: &str,
+    records: &mut BTreeSet<String>,
+    enums: &mut BTreeSet<String>,
+    opaques: &mut BTreeSet<String>,
+    objects: Option<&mut BTreeSet<String>>,
+) {
+    if sig::is_function(ty) {
+        return;
+    }
+    let (inner, _) = sig::strip_optional(sig::unwrap_parens(ty));
+    if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
+        let body = body.trim();
+        let elem = body.strip_prefix("[string]:").map(str::trim).unwrap_or(body);
+        collect_output(c, elem, records, enums, opaques, objects);
+        return;
+    }
+    let base = strip_generic_args(inner);
+    if let Some(e) = c.enum_def(base)
         && e.rust
     {
         enums.insert(e.name.clone());
         return;
     }
-    if let Some(t) = c.type_def(inner)
+    if is_rust_u32_opaque(c, base) {
+        opaques.insert(base.to_owned());
+        return;
+    }
+    if let Some(objs) = objects
+        && let Some(t) = c.type_def(base)
+        && t.rust
+        && t.kind == TypeKind::Object
+    {
+        objs.insert(t.name.clone());
+        return;
+    }
+    if let Some(t) = c.type_def(base)
         && t.rust
         && t.kind == TypeKind::Record
         && records.insert(t.name.clone())
     {
         for f in c.fields_of(t) {
             if matches!(types::field(c, &f.ty), Ok(RustField::Data(_) | RustField::DataOrCallback(_))) {
-                collect_output(c, &f.ty, records, enums);
+                collect_output(c, &f.ty, records, enums, opaques, None);
             }
         }
     }
@@ -123,9 +187,60 @@ pub(super) fn runtime_record_files(c: &Contract, services: &[&Service]) -> Resul
         files.push(("records/enums.rs".to_owned(), o.finish()));
     }
 
+    let all_opaques: BTreeSet<&str> =
+        types.sync_opaques.iter().chain(&types.async_opaques).map(String::as_str).collect();
+    if !all_opaques.is_empty() || !types.object_handles.is_empty() {
+        let mut o = Out::default();
+        head(&mut o, "Directional encoders for opaque numeric handles and static key tables for bound host objects.");
+        o.line("#![forbid(unsafe_code)]");
+        o.line("#![allow(dead_code, unused_imports)]");
+        o.blank();
+        o.line("use opencode_plugin_spec as spec;");
+        o.line("use rune_psychoscript::Data;");
+        o.line("use rune_psychoscript::bridge::{HostCtx, Key, Val};");
+        o.blank();
+        o.line("use crate::bindings::{EncodeData, EncodeVal};");
+        for hname in all_opaques {
+            if types.sync_opaques.contains(hname) {
+                o.blank();
+                o.line(&format!("impl EncodeVal for spec::{hname} {{"));
+                o.line("    #[inline]");
+                o.line("    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {");
+                o.line("        Val::from(self.0)");
+                o.line("    }");
+                o.line("}");
+            }
+            if types.async_opaques.contains(hname) {
+                o.blank();
+                o.line(&format!("impl EncodeData for spec::{hname} {{"));
+                o.line("    #[inline]");
+                o.line("    fn encode_data(self) -> Data {");
+                o.line("        Data::Integer(i64::from(self.0))");
+                o.line("    }");
+                o.line("}");
+            }
+        }
+        for oname in &types.object_handles {
+            let Some(t) = c.type_def(oname) else { continue };
+            let mod_name = snake(&t.name);
+            o.blank();
+            o.line(&format!("/// Static member keys for host object `{}` (zero dynamic key interning).", t.name));
+            o.line(&format!("pub mod {mod_name} {{"));
+            o.line("    use rune_psychoscript::bridge::Key;");
+            for m in &t.members {
+                o.line(&format!("    pub const KEY_{}: Key = Key::new(\"{}\");", upper(&m.name), m.name));
+            }
+            o.line("}");
+        }
+        mods.push("handles".to_owned());
+        reexports.push("handles".to_owned());
+        files.push(("records/handles.rs".to_owned(), o.finish()));
+    }
+
     let emitted_records: BTreeSet<&str> = types
         .field_decode_records
         .iter()
+        .chain(&types.key_only_records)
         .chain(&types.sync_records)
         .chain(&types.async_records)
         .map(String::as_str)
@@ -231,6 +346,9 @@ fn render_record_block(c: &Contract, t: &TypeDef, sync: bool, async_out: bool) -
         o.line(&format!("    /// Reads `{}` directly from a JS object using static keys.", t.name));
         o.line("    #[allow(clippy::field_reassign_with_default)]");
         o.line(&format!("    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::{}> {{", t.name));
+        o.line("        if !ctx.is_object(obj) {");
+        o.line(&format!("            return Err(JsError::runtime(\"{}: expected object\"));", t.name));
+        o.line("        }");
         o.line(&format!("        let mut out = spec::{}::default();", t.name));
         for f in &fields {
             let (inner, _) = sig::strip_optional(&f.ty);
@@ -241,7 +359,7 @@ fn render_record_block(c: &Contract, t: &TypeDef, sync: bool, async_out: bool) -
                     o.line(&format!("        out.{field_rs} = ctx.obj_get(obj, {key}).and_then(|v| ctx.as_str(v));"));
                 }
                 "integer" => {
-                    o.line(&format!("        out.{field_rs} = ctx.obj_get_f64(obj, {key}).map(|n| n as i64);"));
+                    o.line(&format!("        out.{field_rs} = ctx.obj_get_f64(obj, {key}).filter(|n| n.is_finite()).map(|n| n as i64);"));
                 }
                 "number" => {
                     o.line(&format!("        out.{field_rs} = ctx.obj_get_f64(obj, {key});"));

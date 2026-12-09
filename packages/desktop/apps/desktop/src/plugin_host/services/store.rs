@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use opencode_plugin_runtime::bindings::{
-    Encoded,
-    services::{console as console_binding, contracts as contracts_binding},
+    Encoded, HostHandle,
+    records::store_value as store_val_keys,
+    services::{console as console_binding, contracts as contracts_binding, store as store_binding},
 };
 use opencode_plugin_spec as spec;
 use rune_psychoscript::LogLevel;
@@ -239,22 +240,39 @@ pub(super) fn memory_value(plugin: &str, name: &str) -> Option<Data> {
     MEMORY.with_borrow(|m| m.get(&(plugin.to_owned(), name.to_owned())).cloned())
 }
 
-fn store(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    for (name, per_session) in [("Value", false), ("SessionValue", true)] {
-        let v = vmx.clone();
-        method(ctx, obj, name, move |ctx, args| {
-            let key = arg_str(ctx, args, 0)?;
-            let default = arg_val(args, 1);
-            value(ctx, &v, key, default, per_session)
-        });
+struct StoreHost(Rc<Vmx>);
+
+impl store_binding::Service for StoreHost {
+    fn value(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        name: String,
+        default: Val,
+    ) -> JsResult<HostHandle<spec::StoreValue>> {
+        value(ctx, &self.0, name, default, false).map(HostHandle::new)
     }
-    let v = vmx.clone();
-    method(ctx, obj, "Memory", move |ctx, args| {
-        let key = arg_str(ctx, args, 0)?;
-        let initial = arg_val(args, 1);
-        memory_store(ctx, &v, key, initial)
-    });
-    Ok(())
+
+    fn session_value(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        name: String,
+        default: Val,
+    ) -> JsResult<HostHandle<spec::SessionStoreValue>> {
+        value(ctx, &self.0, name, default, true).map(HostHandle::new)
+    }
+
+    fn memory(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        name: String,
+        initial: Val,
+    ) -> JsResult<HostHandle<spec::StoreValue>> {
+        memory_store(ctx, &self.0, name, initial).map(HostHandle::new)
+    }
+}
+
+fn store(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    store_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(StoreHost(vmx.clone())))
 }
 
 fn memory_store(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, initial: Val) -> JsResult<Val> {
@@ -292,8 +310,7 @@ fn memory_store(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, initial: Val
         Ok(Val::num(memory_version(&p, &n) as f64))
     });
     let sig = make_signal(ctx, vmx, &format!("MemoryStore.{name}.Changed"))?;
-    let k_changed = ctx.key("Changed");
-    ctx.obj_set(o, k_changed, sig);
+    ctx.obj_set(o, store_val_keys::KEY_CHANGED, sig);
     Ok(o)
 }
 
@@ -389,8 +406,7 @@ fn value(
         Ok(Val::num(store_version(&p, &n) as f64))
     });
     let sig = make_signal(ctx, vmx, &format!("Store.{name}.Changed"))?;
-    let k_changed = ctx.key("Changed");
-    ctx.obj_set(o, k_changed, sig);
+    ctx.obj_set(o, store_val_keys::KEY_CHANGED, sig);
     Ok(o)
 }
 

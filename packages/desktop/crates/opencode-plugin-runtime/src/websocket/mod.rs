@@ -15,9 +15,10 @@ use std::sync::{Arc, Mutex};
 
 use opencode_plugin_spec as spec;
 use rune_psychoscript::bridge::{HostCtx, Val};
-use rune_psychoscript::{Data, JsError, JsFn, JsResult, JsVal};
+use rune_psychoscript::{JsError, JsFn, JsResult, JsVal};
 
-use crate::js::{arg_opt_i64, arg_opt_str, arg_str, arg_val, call_fn_val, method, record};
+use crate::bindings::{HostHandle, records::web_socket_handle as ws_keys, services::web_socket as binding};
+use crate::js::{arg_opt_i64, arg_opt_str, arg_val, call_fn_val, method, record};
 
 /// Bounded outbound frames per socket.
 #[cfg(not(target_arch = "wasm32"))]
@@ -467,21 +468,44 @@ fn validate_close(code: Option<i64>, reason: Option<String>) -> JsResult<(u16, S
     Ok((code, reason))
 }
 
-/// Populates the `WebSocket` service object (`Connect`).
+struct WebSocketHost<F> {
+    sockets: Rc<WebSockets>,
+    get_vm: F,
+    script_signal: JsFn,
+    get_waker: fn() -> Option<rune::Waker>,
+}
+
+impl<F: Fn() -> u64 + 'static> binding::Service for WebSocketHost<F> {
+    fn connect(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        url: String,
+        opts: Option<spec::WsConnectOptions>,
+    ) -> JsResult<HostHandle<spec::WebSocketHandle>> {
+        connect(
+            ctx,
+            &self.sockets,
+            (self.get_vm)(),
+            &self.script_signal,
+            self.get_waker,
+            url,
+            opts.unwrap_or_default(),
+        )
+        .map(HostHandle::new)
+    }
+}
+
+/// Populates the `WebSocket` service object (`Connect`) for the given plugin `half`.
 pub fn build(
     ctx: &mut HostCtx<'_>,
     obj: Val,
+    half: spec::Half,
     sockets: Rc<WebSockets>,
     get_vm: impl Fn() -> u64 + 'static,
     script_signal: JsFn,
     get_waker: fn() -> Option<rune::Waker>,
 ) -> JsResult<()> {
-    method(ctx, obj, "Connect", move |ctx, args| {
-        let url = arg_str(ctx, args, 0)?;
-        let opts = arg_val(args, 1);
-        connect(ctx, &sockets, get_vm(), &script_signal, get_waker, url, opts)
-    });
-    Ok(())
+    binding::register(ctx, obj, half, Rc::new(WebSocketHost { sockets, get_vm, script_signal, get_waker }))
 }
 
 fn connect(
@@ -491,15 +515,8 @@ fn connect(
     script_signal: &JsFn,
     get_waker: fn() -> Option<rune::Waker>,
     url: String,
-    opts_val: Val,
+    opts: spec::WsConnectOptions,
 ) -> JsResult<Val> {
-    let opts: spec::WsConnectOptions = if opts_val.is_nullish() {
-        spec::WsConnectOptions::default()
-    } else {
-        Data::from_val(ctx, opts_val)
-            .decode()
-            .map_err(|e| JsError::runtime(format!("WsConnectOptions: {e}")))?
-    };
 
     let sig_fn = script_signal.val(ctx);
     let opened_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
@@ -534,19 +551,13 @@ fn connect(
     };
 
     let h = ctx.new_object(7);
-    let (k_open, k_msg, k_closed, k_err) = (
-        ctx.key("Opened"),
-        ctx.key("Message"),
-        ctx.key("Closed"),
-        ctx.key("Error"),
-    );
-    ctx.obj_set(h, k_open, opened_val);
-    ctx.obj_set(h, k_msg, message_val);
-    ctx.obj_set(h, k_closed, closed_val);
-    ctx.obj_set(h, k_err, error_val);
+    ctx.obj_set(h, ws_keys::KEY_OPENED, opened_val);
+    ctx.obj_set(h, ws_keys::KEY_MESSAGE, message_val);
+    ctx.obj_set(h, ws_keys::KEY_CLOSED, closed_val);
+    ctx.obj_set(h, ws_keys::KEY_ERROR, error_val);
 
     let c = control.clone();
-    method(ctx, h, "Send", move |ctx, args| {
+    method(ctx, h, ws_keys::KEY_SEND.as_str(), move |ctx, args| {
         let data = arg_val(args, 0);
         if let Some(bytes) = ctx.as_bytes(data) {
             #[cfg(not(target_arch = "wasm32"))]
@@ -574,7 +585,7 @@ fn connect(
     });
 
     let c = control.clone();
-    method(ctx, h, "Close", move |ctx, args| {
+    method(ctx, h, ws_keys::KEY_CLOSE.as_str(), move |ctx, args| {
         let code = arg_opt_i64(args, 0)?;
         let reason = arg_opt_str(ctx, args, 1)?;
         let (code, reason) = validate_close(code, reason)?;
@@ -583,7 +594,7 @@ fn connect(
     });
 
     let c = control.clone();
-    method(ctx, h, "State", move |ctx, _| Ok(ctx.new_str(c.state().as_str())));
+    method(ctx, h, ws_keys::KEY_STATE.as_str(), move |ctx, _| Ok(ctx.new_str(c.state().as_str())));
 
     // Register entry BEFORE spawning the worker so no thread can ever outlive or leak on error.
     sockets.conns.borrow_mut().insert(

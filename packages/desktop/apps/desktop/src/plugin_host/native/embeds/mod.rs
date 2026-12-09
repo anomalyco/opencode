@@ -186,7 +186,7 @@ impl binding::Service for EmbedsServiceHost {
         &self,
         ctx: &mut HostCtx<'_>,
         id: String,
-        done: TypedCompleter<Data>,
+        done: TypedCompleter<Option<opencode_plugin_spec::ImageId>>,
     ) -> JsResult<()> {
         bridge::capture_async(ctx, id, done.into_raw())
     }

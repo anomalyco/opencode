@@ -17,13 +17,9 @@ use opencode_plugin_runtime::bindings::{
 };
 use opencode_plugin_spec as spec;
 
-use super::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Key, Val, arg_opt_i64, arg_str,
-    arg_val, async_method, bytes_of, make_bytes, map,
-};
+use super::{Completer, Data, DirectArgs, HostCtx, JsResult, Val, arg_opt_i64, arg_str, make_bytes};
 use crate::App;
 use crate::plugin_host::cx;
-use crate::plugin_host::plugin::Kind;
 use crate::plugin_host::vm::Vmx;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,17 +36,9 @@ return (function(rawRead, take) {
 });
 "#;
 
+/// Attaches the handwritten `Workspace.ReadBytesAsync` wrapper (stashed `Vec<u8>` returned as a
+/// native JS `Uint8Array` via `ByteStash`).
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    async_method(ctx, obj, binding::KEY_CREATE_DIR_ASYNC.as_str(), create_dir)?;
-    async_method(ctx, obj, binding::KEY_DELETE_FILE_ASYNC.as_str(), delete_file)?;
-    async_method(ctx, obj, binding::KEY_RENAME_FILE_ASYNC.as_str(), rename_file)?;
-    if vmx.half.kind == Kind::Window {
-        let plugin_id = vmx.half.id.clone();
-        async_method(ctx, obj, binding::KEY_SAVE_FILE_AS_ASYNC.as_str(), move |ctx, args, done| {
-            save_file_as(ctx, args, done, &plugin_id)
-        })?;
-    }
-
     // Wrap Workspace.ReadBytesAsync so the stashed Vec<u8> returns as a native JS `Uint8Array`.
     let stash = vmx.half.bytes_stash.clone();
     let v_vm = vmx.clone();
@@ -79,23 +67,10 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     Ok(())
 }
 
-const KEY_RECURSIVE: Key = Key::new("recursive");
-const KEY_OVERWRITE: Key = Key::new("overwrite");
-
-fn opt_bool(ctx: &HostCtx<'_>, val: Val, key: Key, ty: &str) -> JsResult<bool> {
-    if val.is_nullish() {
-        return Ok(false);
-    }
-    if !ctx.is_object(val) {
-        return Err(JsError::runtime(format!("{ty}: expected object")));
-    }
-    Ok(ctx.obj_get(val, key).and_then(Val::as_bool).unwrap_or(false))
-}
-
-fn fs_result(res: Result<(), String>) -> Data {
+fn fs_result(res: Result<(), String>) -> spec::WriteFileResult {
     match res {
-        Ok(()) => map([("ok", Data::Bool(true))]),
-        Err(e) => map([("ok", Data::Bool(false)), ("error", Data::String(e))]),
+        Ok(()) => spec::WriteFileResult { ok: true, error: None },
+        Err(e) => spec::WriteFileResult { ok: false, error: Some(e) },
     }
 }
 
@@ -107,28 +82,29 @@ fn require_writable_root() -> Result<String, String> {
     resolve_local_workspace_root()
 }
 
-fn create_dir(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let path = arg_str(ctx, args, 0)?;
-    let recursive = opt_bool(ctx, arg_val(args, 1), KEY_RECURSIVE, "CreateDirOptions")?;
+pub(super) fn create_dir_spec(
+    path: String,
+    recursive: bool,
+    done: TypedCompleter<spec::WriteFileResult>,
+) {
     let root = match require_writable_root() {
         Ok(r) => r,
         Err(e) => {
-            done.complete(fs_result(Err(e)));
-            return Ok(());
+            done.resolve(fs_result(Err(e)));
+            return;
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
     crate::plugin_host::tasks::run(move || {
-        done.complete(fs_result(create_dir_confined(&root, &path, recursive)));
+        done.resolve(fs_result(create_dir_confined(&root, &path, recursive)));
     });
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (path, recursive, root);
-        done.complete(fs_result(Err(
+        done.resolve(fs_result(Err(
             "Workspace.CreateDirAsync is not available on wasm32".into(),
         )));
     }
-    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -163,28 +139,29 @@ fn create_dir_confined(root: &str, raw_path: &str, recursive: bool) -> Result<()
     }
 }
 
-fn delete_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let path = arg_str(ctx, args, 0)?;
-    let recursive = opt_bool(ctx, arg_val(args, 1), KEY_RECURSIVE, "DeleteFileOptions")?;
+pub(super) fn delete_file_spec(
+    path: String,
+    recursive: bool,
+    done: TypedCompleter<spec::WriteFileResult>,
+) {
     let root = match require_writable_root() {
         Ok(r) => r,
         Err(e) => {
-            done.complete(fs_result(Err(e)));
-            return Ok(());
+            done.resolve(fs_result(Err(e)));
+            return;
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
     crate::plugin_host::tasks::run(move || {
-        done.complete(fs_result(delete_confined(&root, &path, recursive)));
+        done.resolve(fs_result(delete_confined(&root, &path, recursive)));
     });
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (path, recursive, root);
-        done.complete(fs_result(Err(
+        done.resolve(fs_result(Err(
             "Workspace.DeleteFileAsync is not available on wasm32".into(),
         )));
     }
-    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -232,29 +209,30 @@ fn delete_confined(root: &str, raw_path: &str, recursive: bool) -> Result<(), St
     }
 }
 
-fn rename_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let from = arg_str(ctx, args, 0)?;
-    let to = arg_str(ctx, args, 1)?;
-    let overwrite = opt_bool(ctx, arg_val(args, 2), KEY_OVERWRITE, "RenameFileOptions")?;
+pub(super) fn rename_file_spec(
+    from: String,
+    to: String,
+    overwrite: bool,
+    done: TypedCompleter<spec::WriteFileResult>,
+) {
     let root = match require_writable_root() {
         Ok(r) => r,
         Err(e) => {
-            done.complete(fs_result(Err(e)));
-            return Ok(());
+            done.resolve(fs_result(Err(e)));
+            return;
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
     crate::plugin_host::tasks::run(move || {
-        done.complete(fs_result(rename_confined(&root, &from, &to, overwrite)));
+        done.resolve(fs_result(rename_confined(&root, &from, &to, overwrite)));
     });
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (from, to, overwrite, root);
-        done.complete(fs_result(Err(
+        done.resolve(fs_result(Err(
             "Workspace.RenameFileAsync is not available on wasm32".into(),
         )));
     }
-    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -419,21 +397,16 @@ pub(super) fn read_bytes_confined_limit(
     Ok(bytes)
 }
 
-fn save_file_as(
-    ctx: &mut HostCtx<'_>,
-    args: DirectArgs<'_>,
-    done: Completer,
+pub(super) fn save_file_as_spec(
+    name: String,
+    bytes: Vec<u8>,
+    done: TypedCompleter<bool>,
     plugin: &Rc<str>,
-) -> JsResult<()> {
-    let name = arg_str(ctx, args, 0)?;
-    let content = arg_val(args, 1);
-    let bytes = bytes_of(ctx, content).ok_or_else(|| {
-        JsError::runtime("Workspace.SaveFileAsAsync expects string or Uint8Array content")
-    })?;
+) {
     let persists = cx::with_app(App::persists).unwrap_or(false);
     if !persists {
-        done.complete(Data::Bool(false));
-        return Ok(());
+        done.resolve(false);
+        return;
     }
     let clean_name = Path::new(&name)
         .file_name()
@@ -446,6 +419,5 @@ fn save_file_as(
         directory: crate::dirs::downloads(),
         ..Default::default()
     };
-    cx::ask(plugin, cx::Request::SaveFileAs { options, bytes, done });
-    Ok(())
+    cx::ask(plugin, cx::Request::SaveFileAs { options, bytes, done: done.into_raw() });
 }

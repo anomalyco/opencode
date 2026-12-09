@@ -6,11 +6,15 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
+use opencode_plugin_runtime::bindings::{
+    HostHandle, RecordWithRaw,
+    records::{toast_action, toast_handle as toast_handle_keys, toast_spec},
+    services::toast as toast_binding,
+};
 use opencode_plugin_spec as spec;
 
 use super::{
-    Completer, Data, HostCtx, JsError, JsFn, JsResult, Key, Val, arg_opt_str, arg_str, arg_val,
-    method, spec_half, with_app,
+    Completer, Data, HostCtx, JsError, JsFn, JsResult, Val, arg_val, method, spec_half, with_app,
 };
 use crate::App;
 use crate::plugin_host::cx::{self, Request};
@@ -84,7 +88,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
     let p = vmx.half.id.clone();
     let half = spec_half(vmx.half.kind);
     match name {
-        "Toast" => toast(ctx, &p, obj),
+        "Toast" => toast_binding::register(ctx, obj, half, Rc::new(ToastHost(p))),
         "Popover" => super::ui_bindings::register_popover(ctx, obj, half, p),
         "Dialog" => super::ui_bindings::register_dialog(ctx, obj, half, p),
         "Menu" => super::ui_bindings::register_menu(ctx, obj, half, p),
@@ -95,16 +99,42 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
     }
 }
 
-fn toast(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
-    let q = p.clone();
-    method(ctx, obj, "Show", move |ctx, args| {
-        let spec_val = arg_val(args, 0);
-        let buttons = buttons(ctx, &q, spec_val);
-        let s: spec::ToastSpec = decode(ctx, spec_val, "ToastSpec")?;
+struct ToastHost(Rc<str>);
+
+impl ToastHost {
+    fn simple(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        variant: &str,
+        title: String,
+        description: Option<String>,
+    ) -> HostHandle<spec::ToastHandle> {
+        let handle = next_handle();
+        cx::ask(&self.0, Request::Toast {
+            variant: variant.to_owned(),
+            title,
+            description: description.unwrap_or_default(),
+            reveal: None,
+            persistent: variant == "error",
+            buttons: Vec::new(),
+            handle,
+        });
+        HostHandle::new(toast_handle(ctx, &self.0, handle))
+    }
+}
+
+impl toast_binding::Service for ToastHost {
+    fn show(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        req: RecordWithRaw<spec::ToastSpec>,
+    ) -> JsResult<HostHandle<spec::ToastHandle>> {
+        let buttons = buttons(ctx, &self.0, req.raw);
+        let s = req.data;
         let reveal =
             s.actions.iter().flatten().find_map(|a| Some((a.label.clone(), a.reveal_path.clone()?)));
         let handle = next_handle();
-        cx::ask(&q, Request::Toast {
+        cx::ask(&self.0, Request::Toast {
             variant: s.variant.unwrap_or_default().as_str().to_owned(),
             title: s.title,
             description: s.description.unwrap_or_default(),
@@ -113,27 +143,35 @@ fn toast(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
             buttons,
             handle,
         });
-        Ok(toast_handle(ctx, &q, handle))
-    });
-    for (name, variant) in [("Info", "default"), ("Success", "success"), ("Error", "error")] {
-        let q = p.clone();
-        method(ctx, obj, name, move |ctx, args| {
-            let title = arg_str(ctx, args, 0)?;
-            let description = arg_opt_str(ctx, args, 1)?;
-            let handle = next_handle();
-            cx::ask(&q, Request::Toast {
-                variant: variant.to_owned(),
-                title,
-                description: description.unwrap_or_default(),
-                reveal: None,
-                persistent: variant == "error",
-                buttons: Vec::new(),
-                handle,
-            });
-            Ok(toast_handle(ctx, &q, handle))
-        });
+        Ok(HostHandle::new(toast_handle(ctx, &self.0, handle)))
     }
-    Ok(())
+
+    fn info(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        title: String,
+        description: Option<String>,
+    ) -> JsResult<HostHandle<spec::ToastHandle>> {
+        Ok(self.simple(ctx, "default", title, description))
+    }
+
+    fn success(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        title: String,
+        description: Option<String>,
+    ) -> JsResult<HostHandle<spec::ToastHandle>> {
+        Ok(self.simple(ctx, "success", title, description))
+    }
+
+    fn error(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        title: String,
+        description: Option<String>,
+    ) -> JsResult<HostHandle<spec::ToastHandle>> {
+        Ok(self.simple(ctx, "error", title, description))
+    }
 }
 
 fn next_handle() -> u64 {
@@ -149,13 +187,7 @@ fn buttons(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, spec: Val) -> Vec<crate::sta
     if !ctx.is_object(spec) {
         return Vec::new();
     }
-    const KEY_ACTIONS: Key = Key::new("actions");
-    const KEY_REVEAL: Key = Key::new("revealPath");
-    const KEY_LABEL: Key = Key::new("label");
-    const KEY_VARIANT: Key = Key::new("variant");
-    const KEY_RUN: Key = Key::new("run");
-    const KEY_URL: Key = Key::new("openUrl");
-    let Some(actions) = ctx.obj_get(spec, KEY_ACTIONS) else {
+    let Some(actions) = ctx.obj_get(spec, toast_spec::KEY_ACTIONS) else {
         return Vec::new();
     };
     let Some(len) = ctx.array_len(actions) else {
@@ -167,13 +199,13 @@ fn buttons(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, spec: Val) -> Vec<crate::sta
         if !ctx.is_object(action) {
             continue;
         }
-        if ctx.obj_get(action, KEY_REVEAL).and_then(|v| ctx.as_str(v)).is_some() {
+        if ctx.obj_get(action, toast_action::KEY_REVEAL_PATH).and_then(|v| ctx.as_str(v)).is_some() {
             continue;
         }
-        let label = ctx.obj_get(action, KEY_LABEL).and_then(|v| ctx.as_str(v)).unwrap_or_default();
-        let secondary = ctx.obj_get(action, KEY_VARIANT).and_then(|v| ctx.as_str(v)).as_deref() == Some("secondary");
-        let run = ctx.obj_get(action, KEY_RUN).filter(|v| !v.is_nullish()).and_then(|v| JsFn::pin(ctx, v));
-        let url = ctx.obj_get(action, KEY_URL).and_then(|v| ctx.as_str(v));
+        let label = ctx.obj_get(action, toast_action::KEY_LABEL).and_then(|v| ctx.as_str(v)).unwrap_or_default();
+        let secondary = ctx.obj_get(action, toast_action::KEY_VARIANT).and_then(|v| ctx.as_str(v)).as_deref() == Some("secondary");
+        let run = ctx.obj_get(action, toast_action::KEY_RUN).filter(|v| !v.is_nullish()).and_then(|v| JsFn::pin(ctx, v));
+        let url = ctx.obj_get(action, toast_action::KEY_OPEN_URL).and_then(|v| ctx.as_str(v));
         out.push(crate::status_toast::PluginButton { label, secondary, plugin: plugin.clone(), run, url });
     }
     out
@@ -183,12 +215,12 @@ fn buttons(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, spec: Val) -> Vec<crate::sta
 fn toast_handle(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, handle: u64) -> Val {
     let h = ctx.new_object(2);
     let q = plugin.clone();
-    method(ctx, h, "Dismiss", move |_, _| {
+    method(ctx, h, toast_handle_keys::KEY_DISMISS.as_str(), move |_, _| {
         cx::ask(&q, Request::DismissToast(handle));
         Ok(Val::UNDEFINED)
     });
     let q = plugin.clone();
-    method(ctx, h, "Update", move |ctx, args| {
+    method(ctx, h, toast_handle_keys::KEY_UPDATE.as_str(), move |ctx, args| {
         let spec_val = arg_val(args, 0);
         let buttons = buttons(ctx, &q, spec_val);
         let s: spec::ToastSpec = decode(ctx, spec_val, "ToastSpec")?;

@@ -4,13 +4,13 @@
 use std::rc::Rc;
 
 use opencode_plugin_runtime::audio::{AudioSource, CaptureConfig};
-use opencode_plugin_runtime::bindings::{TypedCompleter, records, services::audio as binding};
+use opencode_plugin_runtime::bindings::{TypedCompleter, services::audio as binding};
 use opencode_plugin_spec as spec;
 
 use super::video::{ResolvedMedia, resolve_media};
 use super::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_u64, arg_str, arg_u64,
-    arg_val, async_method, bytes_of, make_bytes, make_signal, spec_half, with_app,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_u64, arg_u64, arg_val,
+    make_bytes, make_signal, spec_half, with_app,
 };
 use crate::plugin_host::cx;
 use crate::plugin_host::vm::Vmx;
@@ -131,6 +131,28 @@ impl binding::Service for AudioHost {
         Ok(())
     }
 
+    fn play_bytes_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        bytes: Vec<u8>,
+        mime: String,
+        opts: Option<spec::AudioPlayOptions>,
+        done: TypedCompleter<bool>,
+    ) -> JsResult<()> {
+        let volume = volume_from_opts(opts);
+        let plugin = self.vmx.half.id.clone();
+        let vm = current_vm(&self.vmx);
+        cx::with_app(|app| {
+            app.plugins
+                .shared
+                .audio
+                .borrow_mut()
+                .play_bytes(&plugin, vm, bytes, &mime, volume, done.into_raw());
+        })
+        .ok_or_else(|| JsError::runtime("Audio.PlayBytesAsync needs a window"))?;
+        Ok(())
+    }
+
     fn pause(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
         with_app("Audio.Pause", |app| {
             app.plugins.shared.audio.borrow_mut().pause(&self.vmx.half.id);
@@ -167,10 +189,6 @@ impl binding::Service for AudioHost {
 
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(AudioHost { vmx: vmx.clone() }))?;
-    let v_bytes = vmx.clone();
-    async_method(ctx, obj, binding::KEY_PLAY_BYTES_ASYNC.as_str(), move |ctx, args, done| {
-        play_bytes(ctx, args, done, &v_bytes)
-    })?;
 
     // Reuse one StartCapture and StopCapture async fn per VM so repeated StartCaptureAsync calls
     // allocate zero new Rust closures and zero evals.
@@ -253,25 +271,6 @@ fn remove_capture_level_signal(vmx: &Vmx, capture_id: u64) {
         .signals
         .borrow_mut()
         .remove(&(vmx.vm.get(), format!("Audio.Capture.{capture_id}.Level")));
-}
-
-fn play_bytes(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
-    let raw = arg_val(args, 0);
-    let mime = arg_str(ctx, args, 1)?;
-    let bytes = bytes_of(ctx, raw)
-        .ok_or_else(|| JsError::runtime("Audio.PlayBytesAsync expects a Uint8Array or string"))?;
-    let opts_val = arg_val(args, 2);
-    let opts = (!opts_val.is_nullish())
-        .then(|| records::audio_play_options::decode_fields(ctx, opts_val))
-        .transpose()?;
-    let volume = volume_from_opts(opts);
-    let plugin = vmx.half.id.clone();
-    let vm = current_vm(vmx);
-    cx::with_app(|app| {
-        app.plugins.shared.audio.borrow_mut().play_bytes(&plugin, vm, bytes, &mime, volume, done);
-    })
-    .ok_or_else(|| JsError::runtime("Audio.PlayBytesAsync needs a window"))?;
-    Ok(())
 }
 
 fn start_capture(

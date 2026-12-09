@@ -987,3 +987,78 @@ pub struct BrowserEngine {
     pub policy: bool,
 }
 impl_record!(BrowserEngine, ["state", "message", "downloads", "policy"], [], []);
+
+/// An element the user picked in a page with the element picker.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserPick {
+    /// The page.
+    pub tab_id: String,
+    /// The element's `@eN` reference.
+    pub r#ref: String,
+    /// A CSS selector for it.
+    pub selector: String,
+}
+impl_record!(BrowserPick, ["tabId", "ref", "selector"], [], []);
+
+/// An Office file the host opened, laid out on a thread of its own. `ui.officePages` and `ui.officeSheet` draw it; `Office.Close` releases it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficeDocument {
+    /// The host's id for it.
+    pub id: i64,
+    /// Its format.
+    pub kind: OfficeKind,
+    /// Pages or slides; 0 for a workbook.
+    pub pages: i64,
+    /// A workbook's sheet names, in order.
+    #[serde(deserialize_with = "crate::lenient::seq")]
+    pub sheets: Vec<String>,
+}
+impl_record!(OfficeDocument, ["id", "kind", "pages", "sheets"], [], []);
+
+/// What `Office.OpenAsync` found: the file's size and first bytes, and the document when they are an Office Open XML package that opened.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficeFile {
+    /// The file's size in bytes.
+    pub size: i64,
+    /// What its first bytes are.
+    pub signature: OfficeSignature,
+    /// The opened document; `null | undefined` when the bytes are no package or the engine failed.
+    pub document: Option<OfficeDocument>,
+    /// Why it did not open.
+    pub error: Option<String>,
+}
+impl_record!(OfficeFile, ["size", "signature", "document", "error"], [], []);
+
+/// Where the app updater stands.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdaterState {
+    /// The phase.
+    pub phase: UpdaterPhase,
+    /// The available version.
+    pub version: Option<String>,
+    /// Download progress, 0 to 1.
+    pub progress: Option<f64>,
+    /// The release notes, as Markdown.
+    pub notes: Option<String>,
+    /// Why it failed.
+    pub error: Option<String>,
+}
+impl_record!(UpdaterState, ["phase", "version", "progress", "notes", "error"], [], []);
+
+/// A QR code's module matrix.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QrCode {
+    /// Modules per side.
+    pub size: i64,
+    /// `size * size` modules, row by row: true is dark.
+    #[serde(deserialize_with = "crate::lenient::seq")]
+    pub modules: Vec<bool>,
+    /// Its dark modules inside a 4-module quiet zone, as an icon `ui.icon` draws crisp at any size in its color.
+    pub icon: String,
+}
+impl_record!(QrCode, ["size", "modules", "icon"], [], []);

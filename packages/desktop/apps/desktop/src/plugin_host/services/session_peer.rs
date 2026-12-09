@@ -7,15 +7,15 @@ use std::rc::Rc;
 
 use opencode_kit::servers::ServerKey;
 use opencode_plugin_runtime::bindings::{
-    Encoded, TypedVal,
+    Encoded, TypedVal, TypedVec,
     services::{models as models_binding, servers as servers_binding, theme as theme_binding},
 };
 use opencode_plugin_spec as spec;
 
 use super::session::{other_server_session, server_id};
 use super::{
-    HostCtx, JsError, JsResult, Key, Val, arg_str, arg_val, lazy_signals, method, record, snapshot,
-    spec_half, with_app,
+    HostCtx, JsError, JsResult, Key, Val, arg_str, arg_val, lazy_signals, method, spec_half,
+    with_app,
 };
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
@@ -75,7 +75,7 @@ pub(crate) fn peer_session_value(
     app: &App,
     key: &ServerKey,
     id: &str,
-) -> JsResult<Val> {
+) -> JsResult<TypedVal<Option<spec::Session>>> {
     if !crate::servers::runtime::signed_out(key)
         && let Some(peer) = crate::servers::runtime::peer(key)
         && let Some(Some((info, busy, msgs))) = peer.with_data(|sessions, running, transcripts| {
@@ -84,18 +84,18 @@ pub(crate) fn peer_session_value(
             })
         })
     {
-        return peer_session_record(ctx, key, &info, busy, msgs);
+        return peer_session_record(ctx, key, &info, busy, msgs).map(TypedVal::some);
     }
     if let Some(tab) = app.tabs.iter().find(|t| !t.is_draft() && t.server == *key && t.id == id) {
-        return other_server_session(ctx, app, tab);
+        return other_server_session(ctx, app, tab).map(TypedVal::some);
     }
-    Ok(Val::NULL)
+    Ok(TypedVal::null())
 }
 
 /// Appends known sessions of non-active server `key` (optionally filtered by `dir_filter`) to `items`.
 pub(crate) fn push_peer_sessions(
     ctx: &mut HostCtx<'_>,
-    items: &mut Vec<Val>,
+    items: &mut TypedVec<spec::Session>,
     key: &ServerKey,
     dir_filter: Option<&str>,
 ) -> JsResult<()> {
@@ -255,13 +255,13 @@ fn peer_session_record(
     info: &opencode_kit::model::SessionInfo,
     busy: bool,
     messages: Option<usize>,
-) -> JsResult<Val> {
+) -> JsResult<TypedVal<spec::Session>> {
     let status = if busy {
-        "busy"
+        spec::SessionStatus::Busy
     } else if info.outcome.as_deref() == Some("failed") {
-        "error"
+        spec::SessionStatus::Error
     } else {
-        "idle"
+        spec::SessionStatus::Idle
     };
     let mut h = std::hash::DefaultHasher::new();
     (
@@ -269,7 +269,7 @@ fn peer_session_record(
         &info.directory,
         info.updated,
         busy,
-        status,
+        status.as_str(),
         messages,
         &info.model.provider,
         &info.model.id,
@@ -278,38 +278,29 @@ fn peer_session_record(
     )
         .hash(&mut h);
     let version = h.finish();
-    snapshot(ctx, &format!("session:{}:{}", server_id(key), info.id), version, |ctx| {
-        Ok(record(ctx, 16, |s| {
-            s.str("id", &info.id);
-            s.str("serverId", &server_id(key));
-            s.str("directory", &info.directory);
-            s.str("title", &info.title);
-            s.opt_str("parentId", info.parent.as_deref());
-            s.opt_str(
-                "projectId",
-                (!info.project.is_empty() && info.project != "global")
-                    .then_some(info.project.as_str()),
-            );
-            s.opt_str("agent", (!info.agent.is_empty()).then_some(info.agent.as_str()));
-            s.opt_str(
-                "variant",
-                (!info.model.variant.is_empty() && info.model.variant != "default")
-                    .then_some(info.model.variant.as_str()),
-            );
-            s.bool("busy", busy);
-            s.str("status", status);
-            s.num("version", (version >> 11) as f64);
-            s.num("cost", 0.0);
-            if !info.model.id.is_empty() {
-                s.str("providerId", &info.model.provider);
-                s.str("modelId", &info.model.id);
-            }
-            s.num("created", info.created as f64);
-            s.num("updated", info.updated as f64);
-            if let Some(m) = messages {
-                s.num("messages", m as f64);
-            }
-        }))
+    TypedVal::snapshot(ctx, &format!("session:{}:{}", server_id(key), info.id), version, || {
+        let has_model = !info.model.id.is_empty();
+        Ok(spec::Session {
+            id: info.id.clone(),
+            server_id: server_id(key),
+            directory: info.directory.clone(),
+            title: info.title.clone(),
+            parent_id: info.parent.clone(),
+            project_id: (!info.project.is_empty() && info.project != "global")
+                .then(|| info.project.clone()),
+            agent: (!info.agent.is_empty()).then(|| info.agent.clone()),
+            variant: (!info.model.variant.is_empty() && info.model.variant != "default")
+                .then(|| info.model.variant.clone()),
+            busy,
+            version: (version >> 11) as i64,
+            provider_id: has_model.then(|| info.model.provider.clone()),
+            model_id: has_model.then(|| info.model.id.clone()),
+            created: Some(info.created as f64),
+            updated: Some(info.updated as f64),
+            messages: messages.map(|m| m as i64),
+            status: Some(status),
+            ..Default::default()
+        })
     })
 }
 

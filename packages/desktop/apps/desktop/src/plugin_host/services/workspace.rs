@@ -13,10 +13,7 @@ use opencode_plugin_runtime::bindings::{
 };
 use opencode_plugin_spec as spec;
 
-use super::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, JsVal, Val, arg_opt_decode, arg_str,
-    arg_val, async_method, bytes_of, lazy_signals, map, method, spec_half,
-};
+use super::{Data, HostCtx, JsError, JsResult, JsVal, Val, arg_str, lazy_signals, method, spec_half};
 use crate::App;
 use crate::plugin_host::cx;
 use crate::plugin_host::plugin::{Half, Kind};
@@ -127,6 +124,18 @@ impl binding::Service for WorkspaceHost {
         Ok(())
     }
 
+    fn write_file_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        path: String,
+        content: Vec<u8>,
+        opts: Option<spec::WriteFileOptions>,
+        done: TypedCompleter<spec::WriteFileResult>,
+    ) -> JsResult<()> {
+        write_file(path, content, opts.unwrap_or_default(), done);
+        Ok(())
+    }
+
     fn pick_directory_async(
         &self,
         _ctx: &mut HostCtx<'_>,
@@ -136,9 +145,54 @@ impl binding::Service for WorkspaceHost {
         pick_directory(opts.unwrap_or_default(), done, &self.plugin_id, self.is_window);
         Ok(())
     }
+
+    fn create_dir_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        path: String,
+        opts: Option<spec::CreateDirOptions>,
+        done: TypedCompleter<spec::WriteFileResult>,
+    ) -> JsResult<()> {
+        super::workspace_fs::create_dir_spec(path, opts.and_then(|o| o.recursive) == Some(true), done);
+        Ok(())
+    }
+
+    fn delete_file_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        path: String,
+        opts: Option<spec::DeleteFileOptions>,
+        done: TypedCompleter<spec::WriteFileResult>,
+    ) -> JsResult<()> {
+        super::workspace_fs::delete_file_spec(path, opts.and_then(|o| o.recursive) == Some(true), done);
+        Ok(())
+    }
+
+    fn rename_file_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        from: String,
+        to: String,
+        opts: Option<spec::RenameFileOptions>,
+        done: TypedCompleter<spec::WriteFileResult>,
+    ) -> JsResult<()> {
+        super::workspace_fs::rename_file_spec(from, to, opts.and_then(|o| o.overwrite) == Some(true), done);
+        Ok(())
+    }
+
+    fn save_file_as_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        name: String,
+        content: Vec<u8>,
+        done: TypedCompleter<bool>,
+    ) -> JsResult<()> {
+        super::workspace_fs::save_file_as_spec(name, content, done, &self.plugin_id);
+        Ok(())
+    }
 }
 
-/// Registers the contract-bound `Workspace` methods, handwritten `WriteFileAsync` / `WatchPath`,
+/// Registers the contract-bound `Workspace` methods, handwritten `WatchPath`,
 /// and lazy `Workspace` signals (`FileChanged`, `Removed`).
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let host = WorkspaceHost {
@@ -146,7 +200,6 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         is_window: vmx.half.kind == Kind::Window,
     };
     binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(host))?;
-    async_method(ctx, obj, binding::KEY_WRITE_FILE_ASYNC.as_str(), write_file)?;
     let v = vmx.clone();
     method(ctx, obj, binding::KEY_WATCH_PATH.as_str(), move |ctx, args| {
         let path = arg_str(ctx, args, 0)?;
@@ -189,46 +242,44 @@ pub(super) fn resolve_local_workspace_root() -> Result<String, String> {
     .unwrap_or_else(|| Err("no active window".into()))
 }
 
-fn write_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let path = arg_str(ctx, args, 0)?;
-    let content = arg_val(args, 1);
-    let bytes = bytes_of(ctx, content).ok_or_else(|| {
-        JsError::runtime("Workspace.WriteFileAsync expects string or Uint8Array content")
-    })?;
-    let opts: spec::WriteFileOptions = arg_opt_decode(ctx, args, 2, "WriteFileOptions")?;
+fn write_file(
+    path: String,
+    bytes: Vec<u8>,
+    opts: spec::WriteFileOptions,
+    done: TypedCompleter<spec::WriteFileResult>,
+) {
     let create_dirs = opts.create_dirs == Some(true);
     let persists = cx::with_app(App::persists).unwrap_or(false);
     if !persists {
-        done.complete(map([
-            ("ok", Data::Bool(false)),
-            ("error", Data::String("this window does not persist workspace writes".into())),
-        ]));
-        return Ok(());
+        done.resolve(spec::WriteFileResult {
+            ok: false,
+            error: Some("this window does not persist workspace writes".into()),
+        });
+        return;
     }
     let root = match resolve_local_workspace_root() {
         Ok(r) => r,
         Err(e) => {
-            done.complete(map([("ok", Data::Bool(false)), ("error", Data::String(e))]));
-            return Ok(());
+            done.resolve(spec::WriteFileResult { ok: false, error: Some(e) });
+            return;
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
     crate::plugin_host::tasks::run(move || {
         let res = write_confined_atomic(&root, &path, &bytes, create_dirs);
-        done.complete(match res {
-            Ok(()) => map([("ok", Data::Bool(true))]),
-            Err(e) => map([("ok", Data::Bool(false)), ("error", Data::String(e))]),
+        done.resolve(match res {
+            Ok(()) => spec::WriteFileResult { ok: true, error: None },
+            Err(e) => spec::WriteFileResult { ok: false, error: Some(e) },
         });
     });
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (path, bytes, create_dirs, root);
-        done.complete(map([
-            ("ok", Data::Bool(false)),
-            ("error", Data::String("Workspace.WriteFileAsync is not available on wasm32".into())),
-        ]));
+        done.resolve(spec::WriteFileResult {
+            ok: false,
+            error: Some("Workspace.WriteFileAsync is not available on wasm32".into()),
+        });
     }
-    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

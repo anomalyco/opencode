@@ -4,10 +4,12 @@
 
 use std::rc::Rc;
 
-use super::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_i64, arg_str, arg_val, async_method,
-    map, method,
+use opencode_plugin_runtime::bindings::{
+    TypedCompleter, records::office_document as doc_keys, services::office as binding,
 };
+use opencode_plugin_spec as spec;
+
+use super::{HostCtx, JsError, JsResult, Val, arg_i64, arg_val, method, spec_half};
 use crate::App;
 use crate::office::registry;
 use crate::plugin_host::cx::{self, Dep};
@@ -25,27 +27,45 @@ const MAX_READ_BYTES: u64 = crate::office::MAX_BYTES as u64;
 #[cfg(target_arch = "wasm32")]
 const MAX_READ_BYTES: u64 = 64 << 20;
 
+struct OfficeHost;
+
+impl binding::Service for OfficeHost {
+    fn open_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        path: String,
+        directory: String,
+        kind: spec::OfficeKind,
+        done: TypedCompleter<spec::OfficeFile>,
+    ) -> JsResult<()> {
+        open(path, directory, kind, done)
+    }
+}
+
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    async_method(ctx, obj, "OpenAsync", open)?;
-    method(ctx, obj, "Version", |ctx, args| {
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(OfficeHost))?;
+    // Handwritten opt-outs (`rust: false`): read only `document.id` via static `KEY_ID` to avoid
+    // allocating `sheets: Vec<String>` via `Data::from_val` on render frames and preserve the
+    // `"not an OfficeDocument"` error.
+    method(ctx, obj, binding::KEY_VERSION.as_str(), |ctx, args| {
         let id = document_id(ctx, arg_val(args, 0))?;
         cx::read(Dep::Office(id));
         Ok(Val::num(registry::version(id) as f64))
     });
     let plugin = vmx.half.id.clone();
-    method(ctx, obj, "SetSheet", move |ctx, args| {
+    method(ctx, obj, binding::KEY_SET_SHEET.as_str(), move |ctx, args| {
         let id = document_id(ctx, arg_val(args, 0))?;
         let index = arg_i64(args, 1)?;
         registry::set_sheet(id, usize::try_from(index.saturating_sub(1)).unwrap_or(0));
         cx::ask(&plugin, cx::Request::Redraw);
         Ok(Val::UNDEFINED)
     });
-    method(ctx, obj, "Sheet", |ctx, args| {
+    method(ctx, obj, binding::KEY_SHEET.as_str(), |ctx, args| {
         let id = document_id(ctx, arg_val(args, 0))?;
         cx::read(Dep::Office(id));
         Ok(Val::from(registry::sheet(id) as i64 + 1))
     });
-    method(ctx, obj, "Close", |ctx, args| {
+    method(ctx, obj, binding::KEY_CLOSE.as_str(), |ctx, args| {
         let id = document_id(ctx, arg_val(args, 0))?;
         registry::close(id);
         Ok(Val::UNDEFINED)
@@ -54,12 +74,11 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
 }
 
 /// An `OfficeDocument` record's id.
-pub fn document_id(ctx: &mut HostCtx<'_>, doc: Val) -> JsResult<u64> {
+pub fn document_id(ctx: &HostCtx<'_>, doc: Val) -> JsResult<u64> {
     if !ctx.is_object(doc) {
         return Err(JsError::runtime("not an OfficeDocument"));
     }
-    let k_id = ctx.key("id");
-    ctx.obj_get_f64(doc, k_id)
+    ctx.obj_get_f64(doc, doc_keys::KEY_ID)
         .filter(|n| n.is_finite() && *n >= 0.0)
         .map(|n| n as u64)
         .ok_or_else(|| JsError::runtime("not an OfficeDocument"))
@@ -67,32 +86,36 @@ pub fn document_id(ctx: &mut HostCtx<'_>, doc: Val) -> JsResult<u64> {
 
 /// `Office.OpenAsync(path, directory, kind)`: reads the file through the window's server (from
 /// disk for a window without one), then opens it when it is a zip archive.
-fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let path = arg_str(ctx, args, 0)?;
-    let directory = arg_str(ctx, args, 1)?;
-    let kind = arg_str(ctx, args, 2)?;
-    let kind = match kind.as_str() {
-        "docx" => crate::office::Kind::Document,
-        "xlsx" => crate::office::Kind::Spreadsheet,
-        "pptx" => crate::office::Kind::Presentation,
-        other => return Err(JsError::runtime(format!("unknown OfficeKind {other:?}"))),
+fn open(
+    path: String,
+    directory: String,
+    kind: spec::OfficeKind,
+    done: TypedCompleter<spec::OfficeFile>,
+) -> JsResult<()> {
+    let kind = match kind {
+        spec::OfficeKind::Docx => crate::office::Kind::Document,
+        spec::OfficeKind::Xlsx => crate::office::Kind::Spreadsheet,
+        spec::OfficeKind::Pptx => crate::office::Kind::Presentation,
     };
     cx::with_app(|app| {
         let waker = (*app.waker).clone();
         let opened = move |bytes: Result<Vec<u8>, (u64, String)>| {
             let bytes = match bytes {
                 Ok(bytes) => bytes,
-                Err((size, e)) => return done.complete(answer(size, "unreadable", Some(&e))),
+                Err((size, e)) => {
+                    return done.resolve(answer(size, spec::OfficeSignature::Unreadable, Some(e)));
+                }
             };
             let size = bytes.len();
             if bytes.starts_with(ZIP) {
-                registry::open(kind, bytes, size, waker, done);
+                registry::open(kind, bytes, size, waker, done.into_raw());
             } else {
-                done.complete(answer(
-                    size as u64,
-                    if bytes.starts_with(COMPOUND) { "compound" } else { "other" },
-                    None,
-                ));
+                let sig = if bytes.starts_with(COMPOUND) {
+                    spec::OfficeSignature::Compound
+                } else {
+                    spec::OfficeSignature::Other
+                };
+                done.resolve(answer(size as u64, sig, None));
             }
         };
         if !app.live() {
@@ -135,12 +158,13 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
     Ok(())
 }
 
-fn answer(size: u64, signature: &str, error: Option<&str>) -> Data {
-    map([
-        ("size", Data::Integer(i64::try_from(size).unwrap_or(i64::MAX))),
-        ("signature", Data::String(signature.to_owned())),
-        ("error", error.map_or(Data::Nil, |e| Data::String(e.to_owned()))),
-    ])
+fn answer(size: u64, signature: spec::OfficeSignature, error: Option<String>) -> spec::OfficeFile {
+    spec::OfficeFile {
+        size: i64::try_from(size).unwrap_or(i64::MAX),
+        signature,
+        document: None,
+        error,
+    }
 }
 
 /// Resolves `(location_directory, relative_path)` for `/api/fs/read/*`, stripping `directory`

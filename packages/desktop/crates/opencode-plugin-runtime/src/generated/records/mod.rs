@@ -4,8 +4,12 @@
 #![forbid(unsafe_code)]
 
 mod enums;
+mod handles;
 mod part_1;
 mod part_2;
+mod part_3;
 
+pub use handles::*;
 pub use part_1::*;
 pub use part_2::*;
+pub use part_3::*;

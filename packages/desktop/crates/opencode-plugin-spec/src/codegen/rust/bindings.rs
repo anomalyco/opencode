@@ -4,11 +4,72 @@
 use std::collections::HashSet;
 
 use super::super::Out;
+use super::super::check::generic_names;
 use super::super::model::{Contract, Member, MemberKind, Service, TypeDef, TypeKind};
 use super::super::sig::{self, Param};
 use super::record_codecs::runtime_record_files;
 use super::service_meta::{halves_expr, head, quote_list, signal_names_for, upper};
-use super::types::snake;
+use super::types::{self, RustField, snake};
+
+/// Validates `rust: true` / `rustRepr` metadata on opaque handle types.
+pub fn validate_handle_type(t: &TypeDef, errors: &mut Vec<String>) {
+    if t.rust_repr.is_some() && (t.kind != TypeKind::Opaque || !t.rust) {
+        errors.push(format!("`{}`: `rustRepr` is only allowed on `kind: \"opaque\"` types with `rust: true`", t.name));
+        return;
+    }
+    if t.kind == TypeKind::Opaque && t.rust && t.rust_repr.as_deref() != Some("u32") {
+        errors.push(format!(
+            "`{}`: `kind: \"opaque\"` with `rust: true` requires `rustRepr: \"u32\"`",
+            t.name
+        ));
+    }
+}
+
+/// Returns `true` when `ty` is a `buffer | string` or `string | buffer` union.
+pub(super) fn is_bytes_or_str_union(ty: &str) -> bool {
+    let arms = sig::split_top(sig::unwrap_parens(ty), '|');
+    matches!(
+        arms.as_slice(),
+        [a, b] if matches!((a.trim(), b.trim()), ("buffer", "string") | ("string", "buffer"))
+    )
+}
+
+/// Strips trailing generic arguments from a contract type name (`StoreValue<T>` -> `StoreValue`).
+pub(super) fn strip_generic_args(ty: &str) -> &str {
+    ty.split_once('<').map_or(ty, |(base, _)| base.trim())
+}
+
+/// Returns `true` when `name` is a `u32` opaque handle marked `rust: true`.
+pub(super) fn is_rust_u32_opaque(c: &Contract, name: &str) -> bool {
+    c.type_def(name).is_some_and(|t| t.rust && t.kind == TypeKind::Opaque && t.rust_repr.as_deref() == Some("u32"))
+}
+
+/// Returns `true` when `name` is a contract record that directly or transitively holds any
+/// callback, data-or-callback, or handle/buffer field (so input decoding must pair `T` with its raw `Val`).
+pub(super) fn record_has_non_data<'a>(c: &'a Contract, name: &'a str, seen: &mut HashSet<&'a str>) -> bool {
+    if !seen.insert(name) {
+        return false;
+    }
+    let Some(t) = c.type_def(name) else { return false };
+    if t.kind != TypeKind::Record {
+        return false;
+    }
+    c.fields_of(t).iter().any(|f| match types::field(c, &f.ty) {
+        Ok(RustField::Callback | RustField::DataOrCallback(_) | RustField::Handle) => true,
+        Ok(RustField::Data(_)) => type_refs_non_data_record(c, &f.ty, seen),
+        Err(_) => false,
+    })
+}
+
+fn type_refs_non_data_record<'a>(c: &'a Contract, ty: &str, seen: &mut HashSet<&'a str>) -> bool {
+    let (inner, _) = sig::strip_optional(sig::unwrap_parens(ty));
+    if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
+        let body = body.trim();
+        let elem = body.strip_prefix("[string]:").map(str::trim).unwrap_or(body);
+        return type_refs_non_data_record(c, elem, seen);
+    }
+    c.type_def(inner).is_some_and(|sub| record_has_non_data(c, sub.name.as_str(), seen))
+}
 
 /// Validates `"fieldDecode": true` records in `contract.json`.
 pub fn validate_field_decode(c: &Contract, t: &TypeDef, errors: &mut Vec<String>) {
@@ -36,6 +97,13 @@ pub fn validate_field_decode(c: &Contract, t: &TypeDef, errors: &mut Vec<String>
 /// or misplaced entries), and `fieldDecode` optionality on bound methods.
 pub fn validate_service_bindings(c: &Contract, errors: &mut Vec<String>) {
     for s in &c.services {
+        if let Some(reason) = s.rust_reason.as_deref() {
+            if s.rust {
+                errors.push(format!("{}: `rustReason` on a service requires `rust: false`", s.name));
+            } else if reason.trim().is_empty() {
+                errors.push(format!("{}: `rustReason` must not be empty", s.name));
+            }
+        }
         for m in &s.members {
             let has_opt = m.rust.is_some() || m.rust_reason.is_some();
             if has_opt && m.kind != MemberKind::Method {
@@ -119,8 +187,9 @@ fn can_bind_method(c: &Contract, s: &Service, m: &Member) -> Result<(), String> 
     let owner = format!("{}.{}", s.name, m.name);
     let raw = m.sig.as_deref().ok_or_else(|| format!("{owner}: missing sig"))?;
     let parsed = sig::parse_sig(raw).map_err(|e| format!("{owner}: {e}"))?;
+    let generics = generic_names(m.generics.as_deref());
     for (i, p) in parsed.params.iter().enumerate() {
-        let _ = map_param(c, &owner, i, p)?;
+        let _ = map_param(c, &owner, &generics, i, p)?;
     }
     if m.yields {
         let _ = map_async_return(c, &owner, &parsed.ret)?;
@@ -151,11 +220,25 @@ struct ParamCodec {
     decode_expr: String,
 }
 
-fn map_param(c: &Contract, owner: &str, index: usize, p: &Param) -> Result<ParamCodec, String> {
+fn map_param(c: &Contract, owner: &str, generics: &[String], index: usize, p: &Param) -> Result<ParamCodec, String> {
     if p.name.is_none() && (p.ty.starts_with("...") || p.ty.ends_with("...")) {
         return Err(format!("{owner}: variadic rest param `{}` is not supported", p.ty));
     }
     let (inner, optional) = sig::strip_optional(sig::unwrap_parens(&p.ty));
+    if generics.iter().any(|g| g == inner) {
+        return Ok(if optional {
+            ParamCodec { rust_ty: "Option<Val>".to_owned(), decode_expr: format!("arg_opt_val(args, {index})") }
+        } else {
+            ParamCodec { rust_ty: "Val".to_owned(), decode_expr: format!("arg_val(args, {index})") }
+        });
+    }
+    if is_bytes_or_str_union(inner) {
+        return Ok(if optional {
+            ParamCodec { rust_ty: "Option<Vec<u8>>".to_owned(), decode_expr: format!("arg_opt_bytes(ctx, args, {index})?") }
+        } else {
+            ParamCodec { rust_ty: "Vec<u8>".to_owned(), decode_expr: format!("arg_bytes(ctx, args, {index})?") }
+        });
+    }
     if let Some(body) = inner.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
         let body = body.trim();
         if body == "[string]: any" && optional {
@@ -196,6 +279,18 @@ fn map_param(c: &Contract, owner: &str, index: usize, p: &Param) -> Result<Param
                         format!("arg_enum(ctx, args, {index}, \"{name}\", spec::{name}::parse)?"),
                     )
                 }
+            } else if is_rust_u32_opaque(c, name) {
+                if opt {
+                    (
+                        format!("Option<spec::{name}>"),
+                        format!("arg_opt_u64(args, {index})?.map(|n| spec::{name}(n as u32))"),
+                    )
+                } else {
+                    (
+                        format!("spec::{name}"),
+                        format!("spec::{name}(arg_u64(args, {index})? as u32)"),
+                    )
+                }
             } else if let Some(t) = c.type_def(name)
                 && t.rust
                 && t.kind == TypeKind::Record
@@ -213,6 +308,18 @@ fn map_param(c: &Contract, owner: &str, index: usize, p: &Param) -> Result<Param
                             "arg_opt_val(args, {index}).map(|v| records::{mod_name}::decode_fields(ctx, v)).transpose()?"
                         ),
                     )
+                } else if record_has_non_data(c, name, &mut HashSet::new()) {
+                    if opt {
+                        (
+                            format!("Option<RecordWithRaw<spec::{name}>>"),
+                            format!("arg_opt_record_with_raw::<spec::{name}>(ctx, args, {index}, \"{name}\")?"),
+                        )
+                    } else {
+                        (
+                            format!("RecordWithRaw<spec::{name}>"),
+                            format!("arg_record_with_raw::<spec::{name}>(ctx, args, {index}, \"{name}\")?"),
+                        )
+                    }
                 } else if opt {
                     (
                         format!("Option<spec::{name}>"),
@@ -271,16 +378,30 @@ fn map_sync_return(c: &Contract, owner: &str, ret: &str) -> Result<SyncReturn, S
         ("string" | "IconName", false) => Ok(SyncReturn { rust_ty: "Encoded<String>".to_owned(), uses_encoded: true }),
         ("string" | "IconName", true) => Ok(SyncReturn { rust_ty: "Option<String>".to_owned(), uses_encoded: false }),
         (name, opt) => {
-            if let Some(e) = c.enum_def(name)
+            let base_name = strip_generic_args(name);
+            if let Some(e) = c.enum_def(base_name)
                 && e.rust
             {
-                let rust_ty = if opt { format!("Option<spec::{name}>") } else { format!("spec::{name}") };
+                let rust_ty = if opt { format!("Option<spec::{base_name}>") } else { format!("spec::{base_name}") };
                 Ok(SyncReturn { rust_ty, uses_encoded: false })
-            } else if let Some(t) = c.type_def(name)
+            } else if is_rust_u32_opaque(c, base_name) {
+                let rust_ty = if opt { format!("Option<spec::{base_name}>") } else { format!("spec::{base_name}") };
+                Ok(SyncReturn { rust_ty, uses_encoded: false })
+            } else if let Some(t) = c.type_def(base_name)
+                && t.rust
+                && t.kind == TypeKind::Object
+            {
+                let rust_ty = if opt {
+                    format!("Option<HostHandle<spec::{base_name}>>")
+                } else {
+                    format!("HostHandle<spec::{base_name}>")
+                };
+                Ok(SyncReturn { rust_ty, uses_encoded: false })
+            } else if let Some(t) = c.type_def(base_name)
                 && t.rust
                 && t.kind == TypeKind::Record
             {
-                let base = if opt { format!("Option<spec::{name}>") } else { format!("spec::{name}") };
+                let base = if opt { format!("Option<spec::{base_name}>") } else { format!("spec::{base_name}") };
                 Ok(SyncReturn { rust_ty: format!("Encoded<{base}>"), uses_encoded: true })
             } else {
                 Err(format!("{owner}: unsupported sync return type `{ret}` (mark referenced record/enum `rust: true`)"))
@@ -339,6 +460,7 @@ fn map_plain_value_type(c: &Contract, owner: &str, ty: &str) -> Result<String, S
         "integer" => Ok("i64".to_owned()),
         "boolean" => Ok("bool".to_owned()),
         name if c.enum_def(name).is_some_and(|e| e.rust) => Ok(format!("spec::{name}")),
+        name if is_rust_u32_opaque(c, name) => Ok(format!("spec::{name}")),
         name if c.type_def(name).is_some_and(|t| t.rust && t.kind == TypeKind::Record) => Ok(format!("spec::{name}")),
         other => Err(format!("{owner}: unsupported value type `{other}` (mark it `rust: true`)")),
     }
@@ -386,13 +508,15 @@ fn emit_service_file(c: &Contract, s: &Service) -> Result<String, String> {
     o.line("use rune_psychoscript::{Data, JsResult};");
     o.blank();
     o.line("use crate::bindings::{");
-    o.line("    EncodeVal, Encoded, TypedCompleter, arg_enum, arg_opt_enum, arg_opt_record, arg_opt_val,");
+    o.line("    EncodeVal, Encoded, HostHandle, RecordWithRaw, TypedCompleter, arg_enum, arg_opt_enum,");
+    o.line("    arg_opt_record, arg_opt_record_with_raw, arg_opt_val, arg_record_with_raw,");
     o.line("    check_method_half, check_service_half,");
     o.line("};");
     o.line("use crate::generated::records;");
     o.line("use crate::js::{");
-    o.line("    arg_bool, arg_decode, arg_f64, arg_i64, arg_opt_bool, arg_opt_f64, arg_opt_i64,");
-    o.line("    arg_opt_str, arg_str, arg_str_vec, async_method, method,");
+    o.line("    arg_bool, arg_bytes, arg_decode, arg_f64, arg_i64, arg_opt_bool, arg_opt_bytes,");
+    o.line("    arg_opt_f64, arg_opt_i64, arg_opt_str, arg_opt_u64, arg_str, arg_str_vec, arg_u64,");
+    o.line("    arg_val, async_method, method,");
     o.line("};");
     o.blank();
     o.line(&format!("pub const SERVICE: &str = \"{}\";", s.name));
@@ -444,10 +568,11 @@ fn emit_service_file(c: &Contract, s: &Service) -> Result<String, String> {
         let owner = format!("{}.{}", s.name, m.name);
         let raw_sig = m.sig.as_deref().ok_or_else(|| format!("{owner}: missing sig"))?;
         let parsed = sig::parse_sig(raw_sig).map_err(|e| format!("{owner}: {e}"))?;
+        let generics = generic_names(m.generics.as_deref());
         let mut params = Vec::with_capacity(parsed.params.len());
         for (i, p) in parsed.params.iter().enumerate() {
             let pname = p.name.as_deref().map(snake).unwrap_or_else(|| format!("arg{i}"));
-            let codec = map_param(c, &owner, i, p)?;
+            let codec = map_param(c, &owner, &generics, i, p)?;
             params.push((pname, codec));
         }
         let rs_name = snake(&m.name);
@@ -458,6 +583,8 @@ fn emit_service_file(c: &Contract, s: &Service) -> Result<String, String> {
         o.line(&format!("    /// {}", m.doc));
         if rs_name == "new" {
             o.line("    #[allow(clippy::new_ret_no_self, clippy::wrong_self_convention)]");
+        } else if rs_name.starts_with("from_") {
+            o.line("    #[allow(clippy::wrong_self_convention)]");
         }
         if m.yields {
             let async_ty = map_async_return(c, &owner, &parsed.ret)?;

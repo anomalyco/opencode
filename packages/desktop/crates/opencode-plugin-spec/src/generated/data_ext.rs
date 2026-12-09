@@ -11,49 +11,62 @@ use serde_json::Value;
 use super::*;
 use crate::{ColorSpec, impl_record};
 
-/// An element the user picked in a page with the element picker.
+/// Where an image stands, from `Images.State`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BrowserPick {
-    /// The page.
-    pub tab_id: String,
-    /// The element's `@eN` reference.
-    pub r#ref: String,
-    /// A CSS selector for it.
-    pub selector: String,
-}
-impl_record!(BrowserPick, ["tabId", "ref", "selector"], [], []);
-
-/// Where the app updater stands.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdaterState {
-    /// The phase.
-    pub phase: UpdaterPhase,
-    /// The available version.
-    pub version: Option<String>,
-    /// Download progress, 0 to 1.
-    pub progress: Option<f64>,
-    /// The release notes, as Markdown.
-    pub notes: Option<String>,
+pub struct ImageState {
+    /// Loading, loaded or failed.
+    pub status: ImageStatus,
+    /// Its width in pixels, once loaded.
+    pub width: Option<f64>,
+    /// Its height in pixels, once loaded.
+    pub height: Option<f64>,
     /// Why it failed.
     pub error: Option<String>,
 }
-impl_record!(UpdaterState, ["phase", "version", "progress", "notes", "error"], [], []);
+impl_record!(ImageState, ["status", "width", "height", "error"], [], []);
 
-/// A QR code's module matrix.
+/// Initial playback options for `Video.Open`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QrCode {
-    /// Modules per side.
-    pub size: i64,
-    /// `size * size` modules, row by row: true is dark.
-    #[serde(deserialize_with = "crate::lenient::seq")]
-    pub modules: Vec<bool>,
-    /// Its dark modules inside a 4-module quiet zone, as an icon `ui.icon` draws crisp at any size in its color.
-    pub icon: String,
+pub struct VideoOpenOptions {
+    /// Start playing immediately. Defaults to false.
+    pub playing: Option<bool>,
+    /// Start muted. Defaults to false.
+    pub muted: Option<bool>,
+    /// Loop playback at end-of-stream. Defaults to false.
+    pub r#loop: Option<bool>,
+    /// Initial audio gain in `[0, 1]`. Defaults to 1.
+    pub volume: Option<f64>,
 }
-impl_record!(QrCode, ["size", "modules", "icon"], [], []);
+impl_record!(VideoOpenOptions, ["playing", "muted", "loop", "volume"], [], []);
+
+/// Playback state and metadata of a video handle, from `Video.State`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoState {
+    /// Explicit playback lifecycle state.
+    pub status: VideoStatus,
+    /// Whether the player is currently playing.
+    pub playing: bool,
+    /// Whether audio is muted.
+    pub muted: bool,
+    /// Whether playback loops.
+    pub r#loop: bool,
+    /// Current audio gain in `[0, 1]`.
+    pub volume: f64,
+    /// Current playback position in seconds.
+    pub time: f64,
+    /// Total duration in seconds, or 0 until known.
+    pub duration: f64,
+    /// Natural video width in pixels, or 0 until known.
+    pub width: i64,
+    /// Natural video height in pixels, or 0 until known.
+    pub height: i64,
+    /// Failure message when `status` is `failed`.
+    pub error: Option<String>,
+}
+impl_record!(VideoState, ["status", "playing", "muted", "loop", "volume", "time", "duration", "width", "height", "error"], [], []);
 
 /// Options for `Audio.SpeakAsync`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -491,6 +504,17 @@ pub struct WriteFileOptions {
 }
 impl_record!(WriteFileOptions, ["createDirs"], [], []);
 
+/// Outcome of `Workspace.WriteFileAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteFileResult {
+    /// True when the file was written atomically.
+    pub ok: bool,
+    /// Why the write failed or was refused.
+    pub error: Option<String>,
+}
+impl_record!(WriteFileResult, ["ok", "error"], [], []);
+
 /// One directory entry returned by `Workspace.ListDirAsync`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -809,3 +833,39 @@ pub struct PairingCode {
     pub expires_in: i64,
 }
 impl_record!(PairingCode, ["code", "expiresIn"], [], []);
+
+/// Options for `Workspace.CreateDirAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDirOptions {
+    /// Create missing parent directories inside the workspace.
+    pub recursive: Option<bool>,
+}
+impl_record!(CreateDirOptions, ["recursive"], [], []);
+
+/// Options for `Workspace.DeleteFileAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteFileOptions {
+    /// Recursively delete a directory and its contents.
+    pub recursive: Option<bool>,
+}
+impl_record!(DeleteFileOptions, ["recursive"], [], []);
+
+/// Options for `Workspace.RenameFileAsync`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameFileOptions {
+    /// Allow overwriting an existing file at the destination path.
+    pub overwrite: Option<bool>,
+}
+impl_record!(RenameFileOptions, ["overwrite"], [], []);
+
+/// Options for `Images.Load` and `Images.LoadWorkspace`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageLoadOptions {
+    /// Optional maximum width or height in pixels; larger raster images are downscaled off the UI thread.
+    pub max_size: Option<i64>,
+}
+impl_record!(ImageLoadOptions, ["maxSize"], [], []);
