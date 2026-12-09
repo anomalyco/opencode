@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
 import { CodeModeApi } from "@opencode/core/codemode/api"
+import { Config } from "@opencode/core/config"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { FileMutation } from "@opencode/core/file-mutation"
@@ -22,7 +23,9 @@ import { SessionContext } from "@opencode/core/session/context"
 import { SkillInstructions } from "@opencode/core/skill/instructions"
 import { Workspace } from "@opencode/core/workspace"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Effect, Layer } from "effect"
+import { Document, Info } from "@opencode/schema/config"
+import { ConfigPolicy } from "@opencode/schema/config/policy"
+import { Effect, Layer, Schema } from "effect"
 import { testEffect } from "./lib/effect"
 import { toolIdentity } from "./lib/tool"
 import { PluginTestLayer } from "./plugin/fixture"
@@ -31,6 +34,8 @@ const workspaceID = Workspace.ID.make("wrk_codemode_api")
 const directory = AbsolutePath.make("/workspace")
 const project = { id: Project.ID.global, directory, canonical: directory }
 const emptyInstructions = () => Effect.succeed(Instructions.empty)
+const configTest = Config.testLayer()
+const decodeConfig = Schema.decodeUnknownSync(Info)
 
 /** What a real server's CodeModeApi returns; the sandbox must never reach it. */
 const api = Layer.succeed(CodeModeApi.Service, {
@@ -40,6 +45,7 @@ const api = Layer.succeed(CodeModeApi.Service, {
 const makeLayer = (sandbox: boolean) =>
   Layer.mergeAll(
     PluginTestLayer,
+    configTest,
     AppNodeBuilder.build(LayerNode.group([SessionContext.node, FileMutation.node, FileWrite.node, Formatter.node]), [
       Location.node.replace(
         sandbox
@@ -54,6 +60,7 @@ const makeLayer = (sandbox: boolean) =>
           ]
         : []),
       CodeModeApi.node.replace(api),
+      Config.node.replace(configTest),
       Flag.node.replace(Flag.testLayer([], { app: { channel: "local" } })),
       Mcp.node.replace(
         Layer.mock(Mcp.Service, {
@@ -79,8 +86,8 @@ const makeLayer = (sandbox: boolean) =>
 const local = testEffect(makeLayer(false))
 const sandbox = testEffect(makeLayer(true))
 
-/** Selects a session in the layer's Location and runs one Code Mode program through its tool snapshot. */
-const run = (ref: Location.Ref, code: string) =>
+/** Selects a new session in the layer's Location. */
+const select = (ref: Location.Ref) =>
   Effect.gen(function* () {
     const agents = yield* Agent.Service
     const sessions = yield* Session.Service
@@ -90,7 +97,13 @@ const run = (ref: Location.Ref, code: string) =>
       location: ref,
       model: Model.Ref.make({ providerID: Provider.ID.make("openai"), id: Model.ID.make("gpt-5") }),
     })
-    const selected = yield* context.select(session.id)
+    return { session, selected: yield* context.select(session.id) }
+  })
+
+/** Selects a session in the layer's Location and runs one Code Mode program through its tool snapshot. */
+const run = (ref: Location.Ref, code: string) =>
+  Effect.gen(function* () {
+    const { session, selected } = yield* select(ref)
     const result = yield* selected.tools.execute({
       sessionID: session.id,
       agent: toolIdentity.agent,
@@ -98,6 +111,14 @@ const run = (ref: Location.Ref, code: string) =>
       call: { type: "tool-call", id: "call-codemode-api", name: "execute", input: { code } },
     })
     return result.content?.map((part) => (part.type === "text" ? part.text : "")).join("")
+  })
+
+const setPolicies = (...policies: ConfigPolicy.Info[]) =>
+  Effect.gen(function* () {
+    const config = yield* Config.Test
+    yield* config.setEntries(
+      policies.length ? [new Document({ type: "document", info: decodeConfig({ policies }) })] : [],
+    )
   })
 
 const localRef = Location.Ref.make({ directory: AbsolutePath.make("/project") })
@@ -115,6 +136,36 @@ describe("SessionContext Code Mode API", () => {
       expect(
         yield* run(sandboxRef, 'try { await fetch("opencode:///api/info") } catch (error) { return error.message }'),
       ).toContain("opencode:// URLs are unavailable in this environment.")
+    }),
+  )
+})
+
+describe("SessionContext tool.use policy", () => {
+  for (const resource of ["execute:*", "*"]) {
+    local.effect(`a tool.use deny on ${resource} takes Code Mode away`, () =>
+      Effect.gen(function* () {
+        yield* setPolicies({ action: "tool.use", resource, effect: "deny" })
+        const { session, selected } = yield* select(localRef)
+
+        expect(selected.tools.definitions.map((tool) => tool.name)).not.toContain("execute")
+        const error = yield* selected.tools
+          .execute({
+            sessionID: session.id,
+            agent: toolIdentity.agent,
+            messageID: toolIdentity.messageID,
+            call: { type: "tool-call", id: "call-denied", name: "execute", input: { code: "return 1 + 1" } },
+          })
+          .pipe(Effect.flip)
+        expect(error.message).toContain(`No tool named "execute"`)
+      }),
+    )
+  }
+
+  local.effect("a tool.use deny on another tool leaves Code Mode", () =>
+    Effect.gen(function* () {
+      yield* setPolicies({ action: "tool.use", resource: "shell:*", effect: "deny" })
+      const { selected } = yield* select(localRef)
+      expect(selected.tools.definitions.map((tool) => tool.name)).toContain("execute")
     }),
   )
 })

@@ -49,7 +49,8 @@ const it = testEffect(
   makePluginTestLayer(
     permissionLayer({
       assertNotDenied: (input) => {
-        fixture.checked.push(input)
+        // Each step of the session also checks whether Code Mode's `execute` is denied; only file checks are recorded.
+        if (input.action !== "execute") fixture.checked.push(input)
         return fixture.denyResource && input.resources.some((r) => fixture.denyResource?.test(r))
           ? Effect.fail(
               new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }),
