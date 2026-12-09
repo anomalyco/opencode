@@ -5,13 +5,13 @@
 //!
 //! A hand-off's write travels with its row: the storage thread gives it to the window's writer
 //! the moment the row is durable, so the network never waits on the UI thread and never sees a
-//! prompt the next launch wouldn't check for. What comes back (a read, a row that couldn't be
-//! saved, a writer that was gone) waits in the server's mailbox for the next window that polls
-//! that server.
+//! prompt the next launch wouldn't check for. Each read delivers its rows directly to the log that
+//! asked for it (waking all listeners for that server), while write failures wait in the server's
+//! mailbox for the next window that polls that server.
 
 use std::cell::RefCell;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use opencode_kit::client::Write;
 use opencode_storage::{self as storage, Storage, StorageOp};
@@ -19,15 +19,75 @@ use rune::Waker;
 
 use super::{Log, Sent, row};
 
+struct ReadSlot {
+    done: AtomicBool,
+    result: Mutex<Option<Result<Vec<Sent>, String>>>,
+}
+
+/// One in-flight storage read owned by the `Log` that asked for it (`Store::Reading`), so
+/// another window polling the same server before joining a peer can never steal its reply.
+pub(crate) struct PendingRead {
+    slot: Arc<ReadSlot>,
+}
+
+impl std::fmt::Debug for PendingRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingRead").field("done", &self.is_ready()).finish()
+    }
+}
+
+impl PendingRead {
+    pub(super) fn is_ready(&self) -> bool {
+        self.slot.done.load(Ordering::Acquire)
+    }
+
+    fn take(self) -> Result<Vec<Sent>, String> {
+        self.slot
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_else(|| Err("outbox storage read did not complete".into()))
+    }
+}
+
+/// Delivery handle moved into the storage-thread read callback. If dropped without completing,
+/// its `Drop` guard records an error and wakes listeners so callers never stay stuck in `Reading`.
+struct ReadReply {
+    server: String,
+    slot: Arc<ReadSlot>,
+    sent: bool,
+}
+
+impl ReadReply {
+    fn finish(mut self, rows: Result<Vec<Sent>, String>) {
+        self.sent = true;
+        *self.slot.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rows);
+        self.slot.done.store(true, Ordering::Release);
+        wake_listeners(&self.server);
+    }
+}
+
+impl Drop for ReadReply {
+    fn drop(&mut self) {
+        if !self.sent {
+            *self.slot.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(Err("outbox storage read did not complete".into()));
+            self.slot.done.store(true, Ordering::Release);
+            wake_listeners(&self.server);
+        }
+    }
+}
+
 /// Where the outbox's prompts are kept.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub(crate) enum Store {
     /// In memory only: a fixture, a story, a run that doesn't save, or storage that couldn't open.
     #[default]
     Memory,
     /// Server `server`'s rows are being read. New prompts are written meanwhile; none is handed
     /// over until the older ones are in, so the outbox keeps their order.
-    Reading { server: String },
+    Reading { server: String, reads: Vec<PendingRead> },
     /// Read: every change lands in the database.
     Open { server: String },
 }
@@ -36,8 +96,33 @@ impl Store {
     pub(super) fn server(&self) -> Option<&str> {
         match self {
             Store::Memory => None,
-            Store::Reading { server } | Store::Open { server } => Some(server),
+            Store::Reading { server, .. } | Store::Open { server } => Some(server),
         }
+    }
+
+    pub(super) fn is_memory(&self) -> bool {
+        matches!(self, Store::Memory)
+    }
+
+    pub(super) fn has_ready_read(&self) -> bool {
+        match self {
+            Store::Reading { reads, .. } => reads.iter().any(PendingRead::is_ready),
+            Store::Memory | Store::Open { .. } => false,
+        }
+    }
+
+    pub(super) fn take_ready_reads(&mut self) -> Vec<Result<Vec<Sent>, String>> {
+        let Store::Reading { reads, .. } = self else { return Vec::new() };
+        let mut ready = Vec::new();
+        let mut i = 0;
+        while i < reads.len() {
+            if reads[i].is_ready() {
+                ready.push(reads.swap_remove(i).take());
+            } else {
+                i += 1;
+            }
+        }
+        ready
     }
 }
 
@@ -53,8 +138,6 @@ pub(crate) enum Row {
 
 /// What the storage thread reports back to the UI thread.
 pub(super) enum Mail {
-    /// The server's stored prompts, oldest first; an error leaves the outbox in memory.
-    Read(Result<Vec<Sent>, String>),
     /// A row couldn't be committed (`handoff`: the write that waited on it never went).
     NotSaved { id: String, handoff: Option<u32> },
     /// Hand-off `handoff`'s row is durable, but the window's writer was gone.
@@ -121,6 +204,14 @@ fn mailbox() -> std::sync::MutexGuard<'static, Mailbox> {
     MAILBOX.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn wake_listeners(server: &str) {
+    let wake: Vec<Waker> = {
+        let m = mailbox();
+        m.wakers.iter().filter(|(s, _)| s == server).map(|(_, w)| w.clone()).collect()
+    };
+    wake.iter().for_each(|w| w());
+}
+
 fn post(server: &str, mail: Mail) {
     let wake: Vec<Waker> = {
         let mut m = mailbox();
@@ -177,21 +268,25 @@ pub(super) fn take(server: &str) -> Vec<Mail> {
 /// Builds a storage-thread read of server `base`'s prompts, taking in the rows an import left
 /// under the file hash of its journal (`outbox-<sha256>.json`: this server's, or an older build's
 /// per-window one, `window`'s).
-pub(super) fn read_op(base: &str, window: &str) -> StorageOp {
+pub(super) fn read_op(base: &str, window: &str) -> (PendingRead, StorageOp) {
     let adopt = [format!("server\n{base}"), format!("{window}\n{base}")]
         .map(|scope| format!("sha256:{}", opencode_storage::chunk::blob_id(scope.as_bytes())))
         .to_vec();
     let server = base.to_owned();
-    Box::new(move |st: &Storage| {
+    let slot = Arc::new(ReadSlot { done: AtomicBool::new(false), result: Mutex::new(None) });
+    let pending = PendingRead { slot: slot.clone() };
+    let reply = ReadReply { server: server.clone(), slot, sent: false };
+    let op: StorageOp = Box::new(move |st: &Storage| {
         st.outbox().read(
-            &server.clone(),
+            &server,
             adopt,
             Box::new(move |rows| {
                 let rows = rows.map(|rows| rows.into_iter().map(row::sent).collect()).map_err(|e| e.to_string());
-                post(&server, Mail::Read(rows));
+                reply.finish(rows);
             }),
         );
-    })
+    });
+    (pending, op)
 }
 
 /// Orders a server's prompts across launches: later than any stored before, with headroom for
