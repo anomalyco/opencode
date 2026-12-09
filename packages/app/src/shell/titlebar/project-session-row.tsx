@@ -35,7 +35,6 @@ import {
   isSidebarSelectionModifier,
   SidebarBulkMenuItems,
   useSidebarSelection,
-  type SidebarSelectablePin,
 } from "./sidebar-selection"
 import { MutedIcon } from "./tab-nav"
 import "./tab-nav.css"
@@ -56,8 +55,6 @@ export function ProjectSessionRow(props: {
   /** Menu items shown above the row's own. */
   menuItems?: () => JSX.Element
   selectionKey?: string
-  selectionPin?: SidebarSelectablePin
-  selectionCanMute?: boolean
   onOpen: () => void
 }) {
   const language = useLanguage()
@@ -126,8 +123,6 @@ export function ProjectSessionRow(props: {
         active: () => props.active,
         session: () => ({ server: props.server, session: props.session }),
         remove: () => removeSession,
-        pin: () => props.selectionPin,
-        canMute: () => !!props.selectionCanMute,
       }),
     )
   })
@@ -175,8 +170,12 @@ export function ProjectSessionRow(props: {
         data-selected={multiSelected() ? "true" : undefined}
         aria-selected={multiSelected() ? "true" : undefined}
         data-state={props.active ? "pressed" : undefined}
-        class="relative flex h-7 w-full shrink-0 select-none items-center gap-2 rounded-[6px] ps-8 pe-2 text-start text-[13px] leading-[var(--line-height-compact)] font-medium"
-        classList={{ "text-v2-text-text-base": props.active, "text-v2-text-text-faint": !props.active }}
+        class="relative flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] ps-8 pe-2 text-start text-[13px] leading-[var(--line-height-compact)] font-medium"
+        classList={{
+          "select-none": !!sidebarSelection,
+          "text-v2-text-text-base": props.active,
+          "text-v2-text-text-faint": !props.active,
+        }}
         aria-current={props.active ? "page" : undefined}
         title={sessionLabel(props.session)}
         style={props.depth ? { "padding-inline-start": `calc(2rem + ${props.depth * 14}px)` } : undefined}

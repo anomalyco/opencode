@@ -24,7 +24,7 @@ import { macTrafficLightsTopClearance, macVerticalTrafficLights, SidebarToggle }
 import { SidebarInbox } from "@/shell/titlebar/inbox"
 import { SidebarCustomized, type SidebarStripGrouping } from "@/shell/titlebar/sidebar-customized"
 import { RecentSessions } from "@/shell/titlebar/recent-sessions"
-import { SidebarSelectionBar, SidebarSelectionProvider } from "./sidebar-selection"
+import { createSidebarMultiSelectEnabled, SidebarSelectionBar, SidebarSelectionProvider } from "./sidebar-selection"
 import { createNavigationSwitch } from "@/shell/tabs/navigation-switch"
 import { createNavigationGroups } from "@/shell/navigation/groups"
 import {
@@ -95,6 +95,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   const command = useCommand()
   const language = useLanguage()
   const settings = useSettings()
+  const sidebarMultiSelect = createSidebarMultiSelectEnabled()
 
   const openSettings = useSettingsDialog()
   const dialog = useDialog()
@@ -364,8 +365,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 tabLabel={grouped?.tabLabel}
                 tabMenu={grouped?.tabMenu}
                 tabMuted={grouped?.tabMuted}
-                tabPin={grouped?.tabPin}
-                tabCanMute={grouped?.tabCanMute}
                 leading={grouped?.leading}
                 tabs={tabs.visible}
                 currentTab={currentTab()}
@@ -1078,6 +1077,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                       </Show>
                                     </Show>
                                     <SidebarSelectionProvider
+                                      enabled={sidebarMultiSelect()}
                                       mode={`${settings.appearance.tabLayout()}:${settings.general.sidebarOrganize()}:${settings.general.newNavigation()}:${settings.appearance.navigation()}`}
                                     >
                                       <Switch fallback={defaultVerticalTabStrip()}>

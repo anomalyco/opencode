@@ -76,7 +76,7 @@ import {
 } from "./recent-view"
 import { RecentViewMenu } from "./recent-view-menu"
 import { notifySessionTabsRemoved } from "./session-events"
-import { isSidebarSelectionModifier } from "./sidebar-selection"
+import { isSidebarSelectionModifier, useSidebarSelection } from "./sidebar-selection"
 import { TabNavItem } from "./tab-nav"
 import { createSessionRowNavigation, syncInactiveSession } from "./tab-strip"
 import { sessionTabTitle } from "./tab-title"
@@ -110,6 +110,7 @@ export function RecentSessions(
 ) {
   const global = useGlobal()
   const servers = useServers()
+  const sidebarSelection = useSidebarSelection()
   const language = useLanguage()
   const layout = useLayout()
   const tabs = useTabs()
@@ -1045,7 +1046,7 @@ export function RecentSessions(
                 sensors={[
                   PointerSensor.configure({
                     activationConstraints: [new PointerActivationConstraints.Distance({ value: 4 })],
-                    preventActivation: (event) => isSidebarSelectionModifier(event),
+                    preventActivation: (event) => !!sidebarSelection && isSidebarSelectionModifier(event),
                   }),
                 ]}
                 modifiers={[RestrictToVerticalAxis]}

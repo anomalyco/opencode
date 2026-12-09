@@ -21,6 +21,7 @@ import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import {
   isMacContextClick,
   SidebarBulkMenuItems,
+  sidebarSelectableItem,
   useSidebarSelection,
   type SidebarSelectableHandlers,
 } from "./sidebar-selection"
@@ -119,18 +120,14 @@ export function TabNavItem(
     if (!key) return
 
     onCleanup(
-      sidebarSelection.register({
-        key,
-        active: () => !!props.active,
-        session: () => (props.session ? { server: props.server, session: props.session } : undefined),
-        tab: () => props.selection?.tab?.(),
-        archive: () => props.selection?.onArchive,
-        unarchive: () => props.selection?.onUnarchive,
-        remove: () => props.selection?.onDelete,
-        pin: () => props.selection?.pin,
-        hide: () => props.selection?.onHide,
-        canMute: () => !!props.selection?.canMute,
-      }),
+      sidebarSelection.register(
+        sidebarSelectableItem({
+          key,
+          active: () => !!props.active,
+          handlers: () => props.selection,
+          session: () => (props.session ? { server: props.server, session: props.session } : undefined),
+        }),
+      ),
     )
   })
 
@@ -494,7 +491,7 @@ export function TabNavItem(
       data-avatar={props.hideAvatar ? "hidden" : undefined}
       class="group relative flex h-7 w-full min-w-0 select-none flex-row items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-[6px] px-1.5 [container-type:inline-size]"
       classList={{ invisible: props.hidden }}
-      data-sidebar-select-key={props.orientation === "vertical" ? props.selection?.key : undefined}
+      data-sidebar-select-key={sidebarSelection && props.orientation === "vertical" ? props.selection?.key : undefined}
       data-selected={multiSelected() ? "true" : undefined}
       aria-selected={multiSelected() ? "true" : undefined}
       data-active={props.active}
@@ -541,7 +538,7 @@ export function TabNavItem(
         }}
         onMouseDown={(event) => {
           // Navigate on mousedown to shave the press-release delay off tab switches.
-          if (event.button !== 0 || isMacContextClick(event)) return
+          if (event.button !== 0 || (sidebarSelection && isMacContextClick(event))) return
 
           if (editing()) return
 
@@ -859,7 +856,7 @@ export function DraftTabItem(
         }}
         data-titlebar-tab
         data-slot="titlebar-tab-item"
-        data-sidebar-select-key={props.orientation === "vertical" ? props.selection?.key : undefined}
+        data-sidebar-select-key={sidebarSelection && props.orientation === "vertical" ? props.selection?.key : undefined}
         data-selected={multiSelected() ? "true" : undefined}
         aria-selected={multiSelected() ? "true" : undefined}
         data-orientation={props.orientation ?? "horizontal"}
@@ -896,7 +893,7 @@ export function DraftTabItem(
           }}
           onMouseDown={(event) => {
             // Navigate on mousedown to shave the press-release delay off tab switches.
-            if (event.button !== 0 || isMacContextClick(event)) return
+            if (event.button !== 0 || (sidebarSelection && isMacContextClick(event))) return
 
             if (
               props.orientation === "vertical" &&

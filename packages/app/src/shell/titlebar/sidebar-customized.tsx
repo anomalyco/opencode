@@ -22,7 +22,6 @@ import { ProjectIcon } from "@/shell/layout/project-icon"
 import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
 import { tabKey, useTabs, type SessionTab, type Tab } from "@/shell/tabs/tabs"
 import { ProjectSessionRow } from "./project-session-row"
-import type { SidebarSelectablePin } from "./sidebar-selection"
 import { isSidebarSessionActivity, mergeSidebarSessions } from "./sidebar-sessions"
 import type { TabStripLeading, TabStripSection } from "./tab-strip"
 import { SidebarViewMenu } from "./sidebar-view-menu"
@@ -115,8 +114,6 @@ export type SidebarStripGrouping = {
   tabLabel?: (tab: Tab) => string | undefined
   tabMenu?: (tab: SessionTab) => JSX.Element
   tabMuted?: (tab: SessionTab) => boolean
-  tabPin?: (tab: SessionTab) => SidebarSelectablePin
-  tabCanMute?: boolean
   leading?: TabStripLeading
 }
 

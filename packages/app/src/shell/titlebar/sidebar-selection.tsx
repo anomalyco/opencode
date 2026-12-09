@@ -71,8 +71,13 @@ export type SidebarSelectableSession = {
 export type SidebarSelectableHandlers = {
   readonly key: string
   readonly tab?: () => Tab | undefined
+  /** Overrides the session's own archived state, for rows whose list treats them as archived. */
+  readonly archived?: boolean
+  /** False when the row's list refuses to archive or restore it, such as a subagent. */
+  readonly canArchive?: boolean
   readonly onArchive?: () => Promise<void> | void
   readonly onUnarchive?: () => Promise<void> | void
+  readonly onMarkRead?: (read: boolean) => void
   readonly onDelete?: () => Promise<void> | void
   readonly pin?: SidebarSelectablePin
   readonly onHide?: () => void
@@ -86,6 +91,8 @@ export type SidebarSelectableItem = {
   readonly tab?: () => Tab | undefined
   readonly archive?: () => (() => Promise<void> | void) | undefined
   readonly unarchive?: () => (() => Promise<void> | void) | undefined
+  readonly archivable?: () => boolean
+  readonly markRead?: () => ((read: boolean) => void) | undefined
   readonly remove?: () => (() => Promise<void> | void) | undefined
   readonly pin?: () => SidebarSelectablePin | undefined
   readonly hide?: () => (() => void) | undefined
@@ -146,7 +153,55 @@ export function useSidebarSelection() {
   return useContext(SidebarSelectionContext)
 }
 
-export function SidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
+/** The registry item for a row that describes itself with `SidebarSelectableHandlers`. */
+export function sidebarSelectableItem(input: {
+  readonly key: string
+  readonly active: () => boolean
+  readonly handlers: () => SidebarSelectableHandlers | undefined
+  readonly session: () => Omit<SidebarSelectableSession, "archived"> | undefined
+}): SidebarSelectableItem {
+  return {
+    key: input.key,
+    active: input.active,
+    session: () => {
+      const current = input.session()
+
+      return current ? { ...current, archived: input.handlers()?.archived } : undefined
+    },
+    tab: () => input.handlers()?.tab?.(),
+    archive: () => input.handlers()?.onArchive,
+    unarchive: () => input.handlers()?.onUnarchive,
+    archivable: () => input.handlers()?.canArchive !== false,
+    markRead: () => input.handlers()?.onMarkRead,
+    remove: () => input.handlers()?.onDelete,
+    pin: () => input.handlers()?.pin,
+    hide: () => input.handlers()?.onHide,
+    canMute: () => !!input.handlers()?.canMute,
+  }
+}
+
+/** The server's `sidebar_multi_select` flag: on while any connected server reports it. */
+export function createSidebarMultiSelectEnabled() {
+  const global = useGlobal()
+
+  const contexts = () =>
+    global.servers.list().flatMap((conn) => global.serverCtx(ServerConnection.key(conn)) ?? [])
+
+  createEffect(() => contexts().forEach((ctx) => void ctx.data.location.flags.sync().catch(() => undefined)))
+
+  return () => contexts().some((ctx) => ctx.data.location.flag("sidebar_multi_select"))
+}
+
+/** Rows find no selection context while the flag is off, so the sidebar behaves as it does without multi-select. */
+export function SidebarSelectionProvider(props: ParentProps<{ mode: string; enabled: boolean }>) {
+  return (
+    <Show when={props.enabled} fallback={<div class="flex min-h-0 flex-1 flex-col gap-1">{props.children}</div>}>
+      <EnabledSidebarSelectionProvider mode={props.mode}>{props.children}</EnabledSidebarSelectionProvider>
+    </Show>
+  )
+}
+
+function EnabledSidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
   const global = useGlobal()
   const language = useLanguage()
   const settings = useSettings()
@@ -352,8 +407,11 @@ export function SidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
     })
 
     const sessions = [...sessionsById.values()]
-    const archivable = sessions.filter((target) => !target.archived)
-    const unarchivable = sessions.filter((target) => target.archived)
+
+    const archiveTargets = sessions.filter((target) => target.items.every((item) => item.archivable?.() !== false))
+
+    const archivable = archiveTargets.filter((target) => !target.archived)
+    const unarchivable = archiveTargets.filter((target) => target.archived)
     const regenerable = sessions.filter((target) => !target.session.parentID && !!global.serverCtx(target.server))
 
     const regeneratingAll =
@@ -525,6 +583,10 @@ export function SidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
     if (targets.length === 0) return
     batch(() => {
       targets.forEach((target) => {
+        const custom = target.items.map((item) => item.markRead?.()).find((fn) => fn !== undefined)
+
+        if (custom) return custom(true)
+
         const ctx = global.serverCtx(target.server)
 
         if (!ctx) return
@@ -541,6 +603,10 @@ export function SidebarSelectionProvider(props: ParentProps<{ mode: string }>) {
     if (targets.length === 0) return
     batch(() => {
       targets.forEach((target) => {
+        const custom = target.items.map((item) => item.markRead?.()).find((fn) => fn !== undefined)
+
+        if (custom) return custom(false)
+
         const ctx = global.serverCtx(target.server)
 
         if (!ctx) return

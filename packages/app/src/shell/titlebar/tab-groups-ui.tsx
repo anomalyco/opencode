@@ -735,8 +735,6 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
     const onPointerDown = (event: PointerEvent, listEl: HTMLDivElement, scrollEl: HTMLDivElement) => {
       if (event.pointerType !== "touch" && event.button !== 0) return
 
-      if (event.shiftKey || event.metaKey || event.ctrlKey) return
-
       // While an inline filter hides non-matching rows, dragging would only measure visible blocks and push hidden tabs behind them.
       if (local.query.trim().length > 0) return
 

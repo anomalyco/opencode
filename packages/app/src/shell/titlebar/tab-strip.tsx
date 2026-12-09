@@ -21,11 +21,7 @@ import { RestrictToElement } from "@dnd-kit/dom/modifiers"
 import { arrayMove } from "@/runtime/array-move"
 import { tabHref, type SessionTab, type Tab } from "@/shell/tabs/tabs"
 import { DraftTabItem, TabNavItem, type TabCloseActions } from "@/shell/titlebar/tab-nav"
-import {
-  isSidebarSelectionModifier,
-  type SidebarSelectableHandlers,
-  type SidebarSelectablePin,
-} from "./sidebar-selection"
+import { isSidebarSelectionModifier, useSidebarSelection, type SidebarSelectableHandlers } from "./sidebar-selection"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useCommand } from "@/shell/commands/command"
@@ -191,8 +187,6 @@ function SessionTabEntry(
     shortcut?: number
     muted?: boolean
     menuItems?: () => JSX.Element
-    pin?: SidebarSelectablePin
-    canMute?: boolean
     customDrag?: boolean
     dragSource?: boolean
     offsetY?: number
@@ -288,12 +282,7 @@ function SessionTabEntry(
         combineColor={props.combineColor}
         combineOrder={props.combineOrder}
         contextMenuExtra={props.contextMenuExtra}
-        selection={{
-          key: `tab:${props.id}`,
-          tab: () => props.tab,
-          pin: props.pin,
-          canMute: props.canMute,
-        }}
+        selection={{ key: `tab:${props.id}`, tab: () => props.tab }}
         onDelete={() => dialog.show(() => <DeleteDialog />)}
         onNavigate={props.onNavigate}
         onClose={props.onClose}
@@ -621,6 +610,7 @@ function DraftTabSlot(
         dragging={props.customDrag ? !!props.dragSource : sortable.isDragSource()}
         orientation={props.orientation}
         contextMenuExtra={props.contextMenuExtra}
+        selection={{ key: `tab:${props.id}`, tab: () => props.tab }}
       />
       {props.footer}
     </div>
@@ -683,10 +673,6 @@ export function TitlebarTabStrip(props: {
   tabMenu?: (tab: SessionTab) => JSX.Element
   /** Vertical only: whether a session tab is muted, which swaps its unread dot for a muted mark. */
   tabMuted?: (tab: SessionTab) => boolean
-  /** Vertical only: pin controls for a session tab in bulk selection menus. */
-  tabPin?: (tab: SessionTab) => SidebarSelectablePin
-  /** Vertical only: whether bulk mute applies to session tabs in this sidebar. */
-  tabCanMute?: boolean
   /** Rows that share the tabs' shortcuts and are numbered first (e.g. pinned sessions). Side tabs only render `content`. */
   leading?: TabStripLeading
   /** Open tabs shown elsewhere (e.g. pinned), kept in the tab order but not rendered here. */
@@ -715,6 +701,7 @@ export function TitlebarTabStrip(props: {
     persistedInfo: (key) => appTabs.info[key],
   })
 
+  const sidebarSelection = useSidebarSelection()
   let listRef!: HTMLDivElement
   let scrollRef!: HTMLDivElement
   // Each vertical edge feathers by as much as there is left to scroll past it, so it appears and leaves without a jump.
@@ -868,8 +855,6 @@ export function TitlebarTabStrip(props: {
           shortcut={shortcutNumber()}
           muted={vertical() ? props.tabMuted?.(tab) : undefined}
           menuItems={vertical() && props.tabMenu ? () => props.tabMenu?.(tab) : undefined}
-          pin={vertical() ? props.tabPin?.(tab) : undefined}
-          canMute={vertical() && props.tabCanMute}
           customDrag={!!customDrag()}
           dragSource={customDrag()?.isDraggingTab(id)}
           offsetY={customDrag()?.tabTransformY(id)}
@@ -928,6 +913,7 @@ export function TitlebarTabStrip(props: {
       classList={{ "flex-row items-center": !vertical(), "flex-col items-stretch": vertical() }}
       ref={listRef}
       onPointerDown={(event) => {
+        if (sidebarSelection && isSidebarSelectionModifier(event)) return
         customDrag()?.onPointerDown(event, listRef, scrollRef)
       }}
     >
@@ -1046,7 +1032,7 @@ export function TitlebarTabStrip(props: {
                     ? [new PointerActivationConstraints.Distance({ value: 8 })]
                     : [new PointerActivationConstraints.Distance({ value: 4 })],
                 preventActivation: (event) =>
-                  (vertical() && isSidebarSelectionModifier(event)) ||
+                  (vertical() && !!sidebarSelection && isSidebarSelectionModifier(event)) ||
                   (event.target instanceof Element &&
                     !!event.target.closest(
                       '[data-slot="tab-close"], [data-group-menu-trigger], [contenteditable="true"], [contenteditable="plaintext-only"]',

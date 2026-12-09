@@ -17,7 +17,9 @@ import { DeleteSessionDialog } from "@/shell/titlebar/recent-sessions"
 import {
   isSidebarSelectionModifier,
   SidebarBulkMenuItems,
+  sidebarSelectableItem,
   useSidebarSelection,
+  type SidebarSelectableHandlers,
 } from "@/shell/titlebar/sidebar-selection"
 import { DraftTabItem, TabNavItem } from "@/shell/titlebar/tab-nav"
 import { sessionTabTitle } from "@/shell/titlebar/tab-title"
@@ -51,6 +53,12 @@ export type NavigationRowActions = {
   /** After the confirmation dialog. */
   onDelete: (key: NavigationKey) => void
   onCloseDraft: (key: DraftKey) => void
+  /** Archives with `archived: true`, restores otherwise; for sidebar multi-select's bulk actions. */
+  onArchive?: (key: NavigationKey, archived: boolean) => void
+  /** Hide until reply; for sidebar multi-select's bulk actions. */
+  onHide?: (key: NavigationKey) => void
+  /** For sidebar multi-select's bulk actions. */
+  onMarkRead?: (key: NavigationKey, read: boolean) => void
   /** The row menu's Hide until reply and Archive items, each placed in `ROW_ACTIONS` order. */
   rowMenu?: (row: SessionRow, item: "hideUntilReply" | "archive") => JSX.Element
   /** Inline row buttons at the row's end. */
@@ -296,16 +304,7 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
             active={props.row.selected}
             orientation="vertical"
             menu={menu}
-            selection={{
-              key: `nav:${key()}`,
-              pin: {
-                pinned: () => props.row.pinned,
-                pin: () => props.ctx.actions.onPin(key(), true),
-                unpin: () => props.ctx.actions.onPin(key(), false),
-              },
-              canMute: true,
-              onDelete: () => props.ctx.remove(key()),
-            }}
+            selection={navigationSelection(props.ctx, props.row)}
           />
         }
       >
@@ -456,22 +455,14 @@ function DetailedRow(props: {
     const key = selectionKey()
 
     onCleanup(
-      sidebarSelection.register({
-        key,
-        active: () => props.row.selected,
-        session: () => ({
-          server: props.row.session.server,
-          session: props.info,
-          archived: props.row.archived,
+      sidebarSelection.register(
+        sidebarSelectableItem({
+          key,
+          active: () => props.row.selected,
+          handlers: () => navigationSelection(props.ctx, props.row),
+          session: () => ({ server: props.row.session.server, session: props.info }),
         }),
-        pin: () => ({
-          pinned: () => props.row.pinned,
-          pin: () => props.ctx.actions.onPin(props.row.key, true),
-          unpin: () => props.ctx.actions.onPin(props.row.key, false),
-        }),
-        canMute: () => true,
-        remove: () => () => props.ctx.remove(props.row.key),
-      }),
+      ),
     )
   })
 
@@ -510,8 +501,9 @@ function DetailedRow(props: {
           aria-current={props.row.selected ? "page" : undefined}
           data-status={props.row.status}
           data-state={props.row.selected ? "active" : undefined}
-          class="group flex w-full min-w-0 shrink-0 select-none rounded-[6px] text-start hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2 data-[state=active]:bg-v2-overlay-simple-overlay-pressed"
+          class="group flex w-full min-w-0 shrink-0 rounded-[6px] text-start hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2 data-[state=active]:bg-v2-overlay-simple-overlay-pressed"
           classList={{
+            "select-none": !!sidebarSelection,
             "opacity-50 hover:opacity-100 focus-visible:opacity-100": props.row.archived && !props.row.selected,
           }}
           onContextMenu={() => sidebarSelection?.prepareContextMenu(selectionKey())}
@@ -913,4 +905,30 @@ function RenameField(props: { value: string; label: string; onCommit: (value: st
       onBlur={() => finish(true)}
     />
   )
+}
+
+// Bulk actions go through the list's own archive, hide and read paths, which skip what the row menu skips.
+function navigationSelection(ctx: NavigationRowContext, row: SessionRow): SidebarSelectableHandlers {
+  const actions = ctx.actions
+  const key = row.key
+  // Archived, or hidden in the Archived section: archiving restores it.
+  const away = row.session.archived || row.archived
+
+  return {
+    key: `nav:${key}`,
+    archived: away,
+    // Only roots archive; a hidden subagent in Archived still restores.
+    canArchive: !!actions.onArchive && (row.session.parentID === undefined || (row.archived && !row.session.archived)),
+    onArchive: () => actions.onArchive?.(key, true),
+    onUnarchive: () => actions.onArchive?.(key, false),
+    onHide: actions.onHide && !away && !row.surfaced ? () => actions.onHide?.(key) : undefined,
+    onMarkRead: actions.onMarkRead ? (read) => actions.onMarkRead?.(key, read) : undefined,
+    pin: {
+      pinned: () => row.pinned,
+      pin: () => actions.onPin(key, true),
+      unpin: () => actions.onPin(key, false),
+    },
+    canMute: true,
+    onDelete: () => ctx.remove(key),
+  }
 }
