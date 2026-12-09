@@ -279,7 +279,7 @@ it.effect("rewrites plan errors and allowances into Google's copy, and keeps per
     expect(monthly.body).toContain("monthly Google AI Ultra allowance")
     expect(monthly.body).toContain("It resets in 3d 5h.")
     expect(monthly.body).toContain("Gemini API key")
-    expect(monthly.body).toContain("https://antigravity.google/")
+    expect(monthly.body).not.toContain("antigravity")
     expect(monthly.body).not.toContain("Switch to another Gemini model")
     expect(monthly.body).not.toContain("ai.dev/ultra")
     // A short default Retry-After isn't a reset time.
