@@ -105,6 +105,8 @@ import type {
   ExperimentalSessionContextUsageOutput,
   ExperimentalSessionContextRawInput,
   ExperimentalSessionContextRawOutput,
+  ExperimentalSessionMediaInput,
+  ExperimentalSessionMediaOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -935,6 +937,14 @@ const EndpointExperimentalSessionContextRaw =
       ),
     )
 
+const EndpointExperimentalSessionMedia = (raw: RawClient["server.session"]) => (input: ExperimentalSessionMediaInput) =>
+  preserveEffect<ExperimentalSessionMediaOutput>()(
+    raw["session.media"]({ params: { sessionID: input["sessionID"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
@@ -982,6 +992,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   wait: EndpointExperimentalSessionWait(raw),
   contextUsage: EndpointExperimentalSessionContextUsage(raw),
   contextRaw: EndpointExperimentalSessionContextRaw(raw),
+  media: EndpointExperimentalSessionMedia(raw),
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),

@@ -3529,6 +3529,17 @@ declare module "opencode:plugin" {
     interrupted: boolean
   }
 
+  export type SessionMediaItem = {
+    id: string
+    messageID: SessionMessageID
+    kind: "image" | "video"
+    mime: string
+    name?: string
+    uri?: string
+    source?: string
+    contentHash?: string
+  }
+
   export type SessionMessageAgentSelected = {
     id: SessionMessageID
     metadata?: Record<string, unknown>
@@ -5238,6 +5249,9 @@ declare module "opencode:plugin" {
           after?: number
           follow?: boolean
         }) => Promise<void>
+        media: (input: {
+          sessionID: string
+        }) => Promise<SessionMediaItem[]>
         skill: (input: {
           sessionID: string
           id: SkillID

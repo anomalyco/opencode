@@ -3359,6 +3359,94 @@
         "summary": "Get ordered raw session context index"
       }
     },
+    "/api/experimental/session/{sessionID}/media": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.media",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SessionMedia.Item"
+                      }
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. List the images and videos the transcript shows, oldest first, without their bytes: user attachments, tool files, generated images and the existing videos finished replies name. Excludes messages at or after a staged revert and queued prompts.",
+        "summary": "List session media"
+      }
+    },
     "/api/session/{sessionID}/context": {
       "get": {
         "tags": ["session"],
@@ -29848,6 +29936,42 @@
         "contentSchema": {
           "$ref": "#/components/schemas/SessionLogItem"
         }
+      },
+      "SessionMedia.Item": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable for the same message and position: <messageID>:file:<index>, <messageID>:tool:<callID>:<index>, <messageID>:text:<part>:<mention> or <messageID>:generated."
+          },
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["image", "video"]
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string",
+            "description": "A media:<sha256> ref or a file:// URL on the server. Omitted for inline files: read them from the message."
+          },
+          "source": {
+            "type": "string",
+            "description": "The file:// URL an attachment was read from."
+          },
+          "contentHash": {
+            "type": "string",
+            "description": "The lowercase hex SHA-256 of an inline file's bytes, the hash a media: ref would name."
+          }
+        },
+        "required": ["id", "messageID", "kind", "mime"],
+        "additionalProperties": false
       },
       "SessionMessagesResponse": {
         "type": "object",

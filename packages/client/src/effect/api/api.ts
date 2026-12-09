@@ -609,6 +609,21 @@ export type ExperimentalSessionContextRawOperation<E = never> = (
   input: ExperimentalSessionContextRawInput,
 ) => Effect.Effect<ExperimentalSessionContextRawOutput, E>
 
+export type ExperimentalSessionMediaInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionMediaOutput = ReadonlyArray<{
+  readonly id: string
+  readonly messageID: SessionMessage.ID
+  readonly kind: "image" | "video"
+  readonly mime: string
+  readonly name?: string | undefined
+  readonly uri?: string | undefined
+  readonly source?: string | undefined
+  readonly contentHash?: string | undefined
+}>
+export type ExperimentalSessionMediaOperation<E = never> = (
+  input: ExperimentalSessionMediaInput,
+) => Effect.Effect<ExperimentalSessionMediaOutput, E>
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionInstructionsEntryListOutput = ReadonlyArray<InstructionEntry.Info>
 export type ExperimentalSessionInstructionsEntryListOperation<E = never> = (
@@ -1486,6 +1501,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
   readonly contextRaw: ExperimentalSessionContextRawOperation<E>
+  readonly media: ExperimentalSessionMediaOperation<E>
   readonly instructions: {
     readonly entry: {
       readonly list: ExperimentalSessionInstructionsEntryListOperation<E>
