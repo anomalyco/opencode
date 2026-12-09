@@ -147,7 +147,7 @@ pub(super) fn compute_target(
             .diagnostics
             .get(&host_id)
             .and_then(|d| d.network_hop(req_id))
-            .map(|h| h.url.clone())
+            .map(|h| h.url.as_ref().to_owned())
             .unwrap_or_else(|| tab.url.clone());
         TargetMeta { resources: vec![res_url], key: format!("network:{req_id}") }
     } else if ty == "navigate" {

@@ -21,7 +21,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
@@ -80,11 +80,22 @@ macro_rules! swap_with_app {
     }};
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type BrowserRpcTuple = [(u64, u64); 6];
+
 impl ServerData {
-    /// Trades places with the window's fields: no copies, no allocations, no writes.
-    fn swap(&mut self, s: &mut App) {
-        swap_with_app!(self, s);
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    fn browser_rpc_tuple(&self) -> BrowserRpcTuple {
+        [
+            (Tracked::id(&self.sessions), Tracked::version(&self.sessions)), (Tracked::id(&self.running), Tracked::version(&self.running)),
+            (Tracked::id(&self.stops), Tracked::version(&self.stops)), (Tracked::id(&self.inboxes), Tracked::version(&self.inboxes)),
+            (Tracked::id(&self.pending), Tracked::version(&self.pending)), (Tracked::id(&self.requests), Tracked::version(&self.requests)),
+        ]
     }
+
+    /// Trades places with the window's fields: no copies, no allocations, no writes.
+    fn swap(&mut self, s: &mut App) { swap_with_app!(self, s); }
 
     /// Bumps all 10 whole `Tracked` cells in `self` on a permanent switch away from a server,
     /// preserving `transcript_edits`'s epoch across the pure-reactivity touch on `transcripts`.
@@ -154,6 +165,18 @@ struct Vault {
     /// fields when its turn ends.
     data: ServerData,
     at: At,
+    #[cfg(not(target_arch = "wasm32"))] rpc_tuple: BrowserRpcTuple,
+    #[cfg(not(target_arch = "wasm32"))] rpc_ver: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Vault {
+    #[inline]
+    fn sync_browser_rpc(&mut self) -> u64 {
+        let tuple = self.data.browser_rpc_tuple();
+        if tuple != self.rpc_tuple { self.rpc_tuple = tuple; self.rpc_ver = next_browser_rpc_ver(); }
+        self.rpc_ver
+    }
 }
 
 /// Where the copy is.
@@ -196,6 +219,8 @@ pub struct ServerPeer {
     members: RefCell<Vec<Member>>,
     /// The members' wakers, for the stream's thread to wake them all.
     wakers: Arc<Mutex<Vec<(u64, rune::Waker)>>>,
+    /// Monotonic stamp while `vault.at == At::Home` (`0` while checked out).
+    #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell<u64>,
 }
 
 impl ServerPeer {
@@ -212,19 +237,10 @@ impl ServerPeer {
     pub fn data_version(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let vault = self.vault.borrow();
-        if vault.at != At::Home {
-            return 0;
-        }
+        if vault.at != At::Home { return 0; }
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (
-            Tracked::id(&vault.data.sessions),
-            Tracked::version(&vault.data.sessions),
-            Tracked::id(&vault.data.running),
-            Tracked::version(&vault.data.running),
-            Tracked::id(&vault.data.transcripts),
-            Tracked::version(&vault.data.transcripts),
-        )
-            .hash(&mut h);
+        (Tracked::id(&vault.data.sessions), Tracked::version(&vault.data.sessions), Tracked::id(&vault.data.running),
+         Tracked::version(&vault.data.running), Tracked::id(&vault.data.transcripts), Tracked::version(&vault.data.transcripts)).hash(&mut h);
         h.finish()
     }
 
@@ -232,16 +248,9 @@ impl ServerPeer {
     /// server's window resting must not prune user-message metadata belonging to this server).
     pub fn user_message_ids(&self) -> Vec<String> {
         let vault = self.vault.borrow();
-        if vault.at != At::Home {
-            return Vec::new();
-        }
-        vault
-            .data
-            .transcripts
-            .values()
-            .flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
-            .chain(vault.data.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone())))
-            .collect()
+        if vault.at != At::Home { return Vec::new(); }
+        vault.data.transcripts.values().flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
+            .chain(vault.data.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone()))).collect()
     }
 }
 
@@ -265,42 +274,30 @@ pub struct Link {
     /// whole `Tracked` cells in place via `Tracked::untracked(&s.store)` without bumping `s.store`
     /// or allocating/dropping fresh `Tracked` cell IDs.
     local: RefCell<ServerData>,
+    #[cfg(not(target_arch = "wasm32"))] local_rpc_tuple: Cell<BrowserRpcTuple>,
+    #[cfg(not(target_arch = "wasm32"))] local_rpc_ver: Cell<u64>,
 }
 
 impl Link {
     /// User message ids in transcripts held locally before joining a peer (plus inbox items).
     pub(crate) fn local_user_message_ids(&self) -> Vec<String> {
         let local = self.local.borrow();
-        local
-            .transcripts
-            .values()
-            .flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
-            .chain(local.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone())))
-            .collect()
+        local.transcripts.values().flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
+            .chain(local.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone()))).collect()
     }
 
     /// Version stamp of this server's `projects`, `sessions`, and `recent_page` cells, whether
     /// held in a shared [`ServerPeer`] vault or stashed locally before joining.
     pub(crate) fn home_data_stamp(&self) -> u64 {
         use std::hash::{Hash, Hasher};
-        let hash_data = |data: &ServerData| {
+        let hash_data = |d: &ServerData| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (
-                Tracked::id(&data.projects),
-                Tracked::version(&data.projects),
-                Tracked::id(&data.sessions),
-                Tracked::version(&data.sessions),
-                Tracked::id(&data.recent_page),
-                Tracked::version(&data.recent_page),
-            )
-                .hash(&mut h);
+            (Tracked::id(&d.projects), Tracked::version(&d.projects), Tracked::id(&d.sessions),
+             Tracked::version(&d.sessions), Tracked::id(&d.recent_page), Tracked::version(&d.recent_page)).hash(&mut h);
             h.finish()
         };
         match &self.peer {
-            Some(peer) => {
-                let vault = peer.vault.borrow();
-                if vault.at == At::Home { hash_data(&vault.data) } else { 0 }
-            }
+            Some(peer) => { let v = peer.vault.borrow(); if v.at == At::Home { hash_data(&v.data) } else { 0 } }
             None => hash_data(&self.local.borrow()),
         }
     }
@@ -392,26 +389,21 @@ impl Link {
         }
     }
 
-    /// O(1) untracked version stamp of `sessions`, `running`, `stops`, `inboxes`, `pending`, and
-    /// `requests` for parked `browser_rpc` reconcile (omits `transcripts`).
+    /// O(1) monotonic stamp of `sessions`, `running`, `stops`, `inboxes`, `pending`, and
+    /// `requests` for parked `browser_rpc` reconcile (`0` while a peer vault is checked out).
     #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
     pub(crate) fn browser_rpc_stamp(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let hash_data = |d: &ServerData| {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            (
-                (Tracked::id(&d.sessions), Tracked::version(&d.sessions)),
-                (Tracked::id(&d.running), Tracked::version(&d.running)),
-                (Tracked::id(&d.stops), Tracked::version(&d.stops)),
-                (Tracked::id(&d.inboxes), Tracked::version(&d.inboxes)),
-                (Tracked::id(&d.pending), Tracked::version(&d.pending)),
-                (Tracked::id(&d.requests), Tracked::version(&d.requests)),
-            ).hash(&mut h);
-            h.finish()
-        };
-        match &self.peer {
-            Some(peer) => { let v = peer.vault.borrow(); if v.at == At::Home { hash_data(&v.data) } else { 0 } }
-            None => hash_data(&self.local.borrow()),
+        match &self.peer { Some(peer) => peer.browser_rpc_ver.get(), None => self.local_rpc_ver.get() }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    fn sync_local_rpc(&self, local: &ServerData) {
+        let tuple = local.browser_rpc_tuple();
+        if tuple != self.local_rpc_tuple.get() {
+            self.local_rpc_tuple.set(tuple);
+            self.local_rpc_ver.set(next_browser_rpc_ver());
         }
     }
 
@@ -427,22 +419,36 @@ impl Link {
                 debug_assert!(vault.at == At::Home, "touch_server_data called while peer vault is checked out");
                 if vault.at == At::Home {
                     vault.data.touch_tracked();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    { let v = vault.sync_browser_rpc(); peer.browser_rpc_ver.set(v); }
                 }
             }
-            None => self.local.borrow_mut().touch_tracked(),
+            None => {
+                let mut local = self.local.borrow_mut();
+                local.touch_tracked();
+                #[cfg(not(target_arch = "wasm32"))]
+                self.sync_local_rpc(&local);
+            }
         }
     }
 }
 
 thread_local! {
-    static TOKENS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TOKENS: Cell<u64> = const { Cell::new(0) };
+    #[cfg(not(target_arch = "wasm32"))]
+    static BROWSER_RPC_VER: Cell<u64> = const { Cell::new(1) };
 }
 
-fn next_token() -> u64 {
-    TOKENS.with(|t| {
-        t.set(t.get() + 1);
-        t.get()
-    })
+fn next_token() -> u64 { TOKENS.with(|t| { t.set(t.get() + 1); t.get() }) }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(crate) fn browser_rpc_ver() -> u64 { BROWSER_RPC_VER.with(Cell::get) }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn next_browser_rpc_ver() -> u64 {
+    BROWSER_RPC_VER.with(|v| { let n = v.get().wrapping_add(1).max(1); v.set(n); n })
 }
 
 /// Trades `App`'s disjoint server-data fields with an unjoined `Link`'s reusable `local` cells in
@@ -453,11 +459,11 @@ fn next_token() -> u64 {
 /// always run in balanced pairs around `Half::swap` while no peer vault is checked out.
 fn swap_local(s: &mut App) {
     let link = Tracked::untracked(&s.store);
-    if link.peer.is_some() {
-        return;
-    }
+    if link.peer.is_some() { return; }
     let mut local = link.local.borrow_mut();
     swap_with_app!(&mut *local, s);
+    #[cfg(not(target_arch = "wasm32"))]
+    link.sync_local_rpc(&local);
 }
 
 /// The window's half of a server it hasn't joined is put away: what it read goes with the half.
@@ -478,7 +484,7 @@ pub fn member(peer: Rc<ServerPeer>, wake: Option<rune::Waker>) -> Link {
         peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).push((token, w.clone()));
     }
     peer.members.borrow_mut().push(Member { token, wake, heard: VecDeque::new(), view: View::Current });
-    Link { peer: Some(peer), token, edit: Edit::Clean, local: RefCell::default() }
+    Link { peer: Some(peer), token, edit: Edit::Clean, ..Default::default() }
 }
 
 /// `App::turn_scope`: the window's turn starts, with its server's copy in its fields.
@@ -490,6 +496,8 @@ pub fn enter(s: &mut App) {
         At::Home => {
             vault.data.swap(s);
             vault.at = At::Out { token };
+            #[cfg(not(target_arch = "wasm32"))]
+            peer.browser_rpc_ver.set(0);
         }
         At::Out { token: other } if other == token => {}
         At::Out { token: other } => panic!("window {token}'s turn found the server data in window {other}'s"),
@@ -506,6 +514,8 @@ pub fn leave(s: &mut App) {
         At::Out { token: t } if t == token => {
             vault.data.swap(s);
             vault.at = At::Home;
+            #[cfg(not(target_arch = "wasm32"))]
+            { let v = vault.sync_browser_rpc(); peer.browser_rpc_ver.set(v); }
         }
         At::Home => {}
         At::Out { token: other } => panic!("window {token}'s turn ended with the server data in window {other}'s"),
@@ -559,6 +569,8 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             vault.data.absorb(ServerData::take(s));
             vault.data.swap(s);
             vault.at = At::Out { token };
+            #[cfg(not(target_arch = "wasm32"))]
+            peer.browser_rpc_ver.set(0);
             drop(vault);
             peer
         }
@@ -567,8 +579,15 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             let all = wakers.clone();
             let hub = EventHub::start(server.clone(), crate::reconnect::STREAM_IDLE);
             let events = hub.subscribe(Arc::new(move || all.lock().unwrap_or_else(|e| e.into_inner()).iter().for_each(|(_, w)| w())));
-            let vault = Vault { data: ServerData::default(), at: At::Out { token } };
-            let peer = Rc::new(ServerPeer { vault: RefCell::new(vault), stream: Stream { hub, events }, members: RefCell::default(), wakers });
+            let vault = Vault {
+                data: ServerData::default(), at: At::Out { token },
+                #[cfg(not(target_arch = "wasm32"))] rpc_tuple: Default::default(),
+                #[cfg(not(target_arch = "wasm32"))] rpc_ver: next_browser_rpc_ver(),
+            };
+            let peer = Rc::new(ServerPeer {
+                vault: RefCell::new(vault), stream: Stream { hub, events }, members: RefCell::default(), wakers,
+                #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),
+            });
             // The runtime holds it while the server is listed, whatever windows come and go.
             crate::servers::runtime::keep_peer(&key, &peer);
             peer
@@ -578,7 +597,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
         peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).push((token, w.clone()));
     }
     peer.members.borrow_mut().push(Member { token, wake, heard: VecDeque::new(), view: View::Current });
-    **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, local: RefCell::default() };
+    **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, ..Default::default() };
 }
 
 /// What a window has read of its server and can show without it: its projects, sessions and
@@ -624,6 +643,8 @@ pub fn leave_server(s: &mut App) {
         if vault.data.unsent.release(token) | vault.data.stops.active_sync.release_owner(token) {
             s.store.edit = Edit::Dirty;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        { let v = vault.sync_browser_rpc(); peer.browser_rpc_ver.set(v); }
     }
     drop(vault);
     peer.members.borrow_mut().retain(|m| m.token != token);
@@ -656,9 +677,7 @@ pub fn waker(s: &App) -> Option<rune::Waker> {
 
 /// This window among its server's windows (0 before it joins one): whose writer a prompt went
 /// out through (`send_failed::Phase::Sending`).
-pub fn token(s: &App) -> u64 {
-    s.store.token
-}
+pub fn token(s: &App) -> u64 { s.store.token }
 
 /// The window's server's stream events of type `ty` only, woken by `wake` (`EventHub::subscribe_to`),
 /// with that server's base: None before the window joins one.
@@ -670,21 +689,15 @@ pub fn subscribe_to(s: &App, ty: &'static str, wake: rune::Waker) -> Option<(Str
 
 /// The base of the window's server's stream, once it joined one.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn base(s: &App) -> Option<&str> {
-    Some(s.store.peer.as_ref()?.stream.hub.base())
-}
+pub fn base(s: &App) -> Option<&str> { Some(s.store.peer.as_ref()?.stream.hub.base()) }
 
 /// Whether the window holds a peer (it joined, or was adopted into one).
-pub fn joined(s: &App) -> bool {
-    s.store.peer.is_some()
-}
+pub fn joined(s: &App) -> bool { s.store.peer.is_some() }
 
 /// Runs `f` on `s` in a turn of its own, for work outside the event loop's turns (a window's
 /// first state, built before its first turn).
 pub fn in_turn(s: &mut App, f: impl FnOnce(&mut App)) {
-    crate::servers::runtime::enter(s);
-    f(s);
-    crate::servers::runtime::leave(s);
+    crate::servers::runtime::enter(s); f(s); crate::servers::runtime::leave(s);
 }
 
 /// Merges adjacent `session.text.delta` or `session.reasoning.delta` events with the same
@@ -734,12 +747,7 @@ pub fn heard(s: &mut App) -> (Vec<Rc<Heard>>, bool) {
     let Some(peer) = s.store.peer.clone() else { return (Vec::new(), false) };
     let bounded = !crate::headless() || crate::harness_writes();
     let token = s.store.token;
-    let already_queued = peer
-        .members
-        .borrow()
-        .iter()
-        .find(|m| m.token == token)
-        .map_or(0, |m| m.heard.len());
+    let already_queued = peer.members.borrow().iter().find(|m| m.token == token).map_or(0, |m| m.heard.len());
     let mut more = false;
     let mut fresh: Vec<Incoming> = Vec::new();
     if !bounded || already_queued < MAX_REACT {
@@ -772,19 +780,9 @@ pub fn heard(s: &mut App) -> (Vec<Rc<Heard>>, bool) {
         }).collect();
         wake.iter().for_each(|w| w());
     }
-    let out = peer
-        .members
-        .borrow_mut()
-        .iter_mut()
-        .find(|m| m.token == token)
-        .map(|m| {
-            if bounded && m.heard.len() > MAX_REACT {
-                more = true;
-                m.heard.drain(..MAX_REACT).collect()
-            } else {
-                m.heard.drain(..).collect()
-            }
-        })
-        .unwrap_or_default();
+    let out = peer.members.borrow_mut().iter_mut().find(|m| m.token == token).map(|m| {
+        if bounded && m.heard.len() > MAX_REACT { more = true; m.heard.drain(..MAX_REACT).collect() }
+        else { m.heard.drain(..).collect() }
+    }).unwrap_or_default();
     (out, more)
 }

@@ -330,8 +330,8 @@ fn exec_network_get(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -
         && let Ok(cdp_req) = host.send_typed_cdp(
             host_id,
             "Network.getResponseBody",
-            json!({ "requestId": hop.native_id }),
-            hop.session_id.clone(),
+            json!({ "requestId": &*hop.native_id }),
+            hop.session_id().map(str::to_owned),
         )
     {
         return StepOutcome::Pending(ExecPhase::NetworkGet(NetworkGetState {

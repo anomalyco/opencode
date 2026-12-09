@@ -132,6 +132,9 @@ pub struct BrowserRpcState {
     wake: std::cell::Cell<hold::RpcWake>,
     reconcile_stamp: std::cell::Cell<Option<stamp::ReconcileStamp>>,
     tabs_sync_stamp: std::cell::Cell<Option<stamp::TabsSyncStamp>>,
+    session_summary: std::cell::Cell<Option<(u64, stamp::SessionSummary)>>,
+    live_tabs_cache: std::cell::Cell<Option<((u64, u64), (u64, u32))>>,
+    holds_quiet_cache: std::cell::Cell<Option<(stamp::HoldsQuietStamp, Option<Instant>)>>,
 }
 
 impl Default for BrowserRpcState {
@@ -158,6 +161,9 @@ impl Default for BrowserRpcState {
             wake: std::cell::Cell::new(hold::RpcWake::Idle),
             reconcile_stamp: std::cell::Cell::new(None),
             tabs_sync_stamp: std::cell::Cell::new(None),
+            session_summary: std::cell::Cell::new(None),
+            live_tabs_cache: std::cell::Cell::new(None),
+            holds_quiet_cache: std::cell::Cell::new(None),
         }
     }
 }
@@ -514,7 +520,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let tabs_synced_before = app.kernel.slots.untracked(&BROWSER_RPC).tabs_sync_stamp.get() == Some(tabs_stamp);
     if fetched_commands.is_empty() {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
-        if let Some(earliest) = stamp::step4_quiet(app, st, now, tabs_stamp) {
+        if let Some(earliest) = stamp::step4_quiet(app, st, now, pre.rpc_ver, tabs_stamp) {
             let mut wake = st.wake.get();
             if let Some(delay) = wake.step(now, earliest) { tx.wake_after(delay); }
             st.wake.set(wake);
@@ -753,16 +759,16 @@ impl BrowserRpcState {
     /// Order-independent `(xor, count)` summary of busy attached sessions holding at least one
     /// wire tab matching `pred`, mirroring `exec::wake::is_tab_or_session_busy`.
     pub(super) fn busy_wire_summary(&self, app: &App, pred: impl Fn(u64) -> bool) -> (u64, u32) {
-        use std::hash::{Hash, Hasher};
+        if !stamp::session_summary(self, app.kernel.slots.version(&BROWSER_RPC)).any_wire_tabs {
+            return (0, 0);
+        }
         let (mut xor, mut cnt) = (0u64, 0u32);
         for ((srv, key_sid), att) in &self.sessions {
             if !att.host_to_wire.is_empty()
                 && att.host_to_wire.keys().copied().any(&pred)
                 && app.session_busy(&att.session_id)
             {
-                let mut h = std::hash::DefaultHasher::new();
-                (srv, key_sid.as_str()).hash(&mut h);
-                xor ^= h.finish();
+                xor ^= stamp::hash_pair(srv.as_str(), key_sid.as_str());
                 cnt = cnt.wrapping_add(1);
             }
         }
