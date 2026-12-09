@@ -1050,11 +1050,7 @@ export const dict = {
     "Використовуйте свій план Claude або інший вхід у Claude Code. Спершу встановіть Claude Code і увійдіть.",
   "provider.connect.claudeAgent.install": "Встановити Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Команда входу",
-  "provider.connect.claudeAgent.connect": "Підключити",
   "provider.connect.claudeAgent.checkAgain": "Перевірити ще раз",
-  "provider.connect.claudeAgent.checking": "Перевірка Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Не вдалося підтвердити готовність Claude Code. Переконайтеся, що його встановлено і ви увійшли, потім перевірте ще раз.",
   "provider.connect.command.waiting": "Очікування завершення команди",
   "provider.connect.command.expired": "Термін дії автентифікації минув",
   "provider.connect.form.required": "Потрібна відповідь",

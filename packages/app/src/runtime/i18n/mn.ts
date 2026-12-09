@@ -973,11 +973,7 @@ export const dict = {
     "Өөрийн Claude багц эсвэл өөр Claude Code нэвтрэлтийг ашиглана. Эхлээд Claude Code суулгаж нэвтэрнэ үү.",
   "provider.connect.claudeAgent.install": "Claude Code суулгах",
   "provider.connect.claudeAgent.signIn.command": "Нэвтрэх команд",
-  "provider.connect.claudeAgent.connect": "Холбох",
   "provider.connect.claudeAgent.checkAgain": "Дахин шалгах",
-  "provider.connect.claudeAgent.checking": "Claude Code-ийг шалгаж байна",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Code бэлэн эсэхийг баталгаажуулж чадсангүй. Суулгаж нэвтэрсэн эсэхээ шалгаад дахин шалгана уу.",
   "provider.connect.command.waiting": "Команд дуусахыг хүлээж байна",
   "provider.connect.command.expired": "Баталгаажуулалтын хугацаа дууссан",
   "provider.connect.form.required": "Хариулт шаардлагатай",

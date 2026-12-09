@@ -956,11 +956,7 @@ export const dict = {
     "ប្រើគម្រោង Claude របស់អ្នក ឬការចូល Claude Code ផ្សេងទៀត។ ដំឡើង Claude Code ហើយចូលគណនីជាមុនសិន។",
   "provider.connect.claudeAgent.install": "ដំឡើង Claude Code",
   "provider.connect.claudeAgent.signIn.command": "ពាក្យបញ្ជាចូលគណនី",
-  "provider.connect.claudeAgent.connect": "ភ្ជាប់",
   "provider.connect.claudeAgent.checkAgain": "ពិនិត្យម្តងទៀត",
-  "provider.connect.claudeAgent.checking": "កំពុងពិនិត្យ Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "មិនអាចបញ្ជាក់ថា Claude Code រួចរាល់បានទេ។ ត្រូវប្រាកដថាវាត្រូវបានដំឡើង និងបានចូលគណនី រួចពិនិត្យម្តងទៀត។",
   "provider.connect.command.waiting": "កំពុងរង់ចាំពាក្យបញ្ជាបញ្ចប់",
   "provider.connect.command.expired": "ការផ្ទៀងផ្ទាត់បានផុតកំណត់",
   "provider.connect.form.required": "ត្រូវការចម្លើយ",

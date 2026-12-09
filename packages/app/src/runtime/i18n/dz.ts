@@ -986,11 +986,7 @@ export const dict = {
     "ཁྱོད་ཀྱི་ Claude འཆར་གཞི་ ཡང་ན་ Claude Code ནང་བསྐྱོད་གཞན་ཅིག་ལག་ལེན་འཐབ། ཧེ་མ་ Claude Code གཞི་བཙུགས་འབད་ཞིནམ་ལས་ ནང་བསྐྱོད་འབད།",
   "provider.connect.claudeAgent.install": "Claude Code གཞི་བཙུགས།",
   "provider.connect.claudeAgent.signIn.command": "ནང་བསྐྱོད་བརྡ་བཀོད།",
-  "provider.connect.claudeAgent.connect": "མཐུད།",
   "provider.connect.claudeAgent.checkAgain": "ལོག་ཞིབ་དཔྱད།",
-  "provider.connect.claudeAgent.checking": "Claude Code ཞིབ་དཔྱད་འབད་དོ།",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Code གྲ་སྒྲིག་ཡོདཔ་ ངེས་གཏན་བཟོ་མ་ཚུགས། དེ་གཞི་བཙུགས་འབད་དེ་ ནང་བསྐྱོད་འབད་ཡོདཔ་ ངེས་གཏན་བཟོ་ཞིནམ་ལས་ ལོག་ཞིབ་དཔྱད་འབད།",
   "provider.connect.command.waiting": "བརྡ་བཀོད་མཇུག་བསྡུ་ནི་ལུ་བསྒུག་དོ།",
   "provider.connect.command.expired": "བདེན་བཤད་ཀྱི་དུས་ཚོད་ཡོལ་ཡོདཔ།",
   "provider.connect.form.required": "ལན་དགོཔ་ཨིན།",

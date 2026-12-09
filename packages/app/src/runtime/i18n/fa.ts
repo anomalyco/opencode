@@ -962,11 +962,7 @@ export const dict = {
     "از طرح Claude خود یا ورود دیگری به Claude Code استفاده کنید. ابتدا Claude Code را نصب کنید و وارد شوید.",
   "provider.connect.claudeAgent.install": "نصب Claude Code",
   "provider.connect.claudeAgent.signIn.command": "دستور ورود",
-  "provider.connect.claudeAgent.connect": "اتصال",
   "provider.connect.claudeAgent.checkAgain": "بررسی دوباره",
-  "provider.connect.claudeAgent.checking": "در حال بررسی Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "آماده بودن Claude Code تأیید نشد. مطمئن شوید نصب شده و وارد آن شده‌اید، سپس دوباره بررسی کنید.",
   "provider.connect.command.waiting": "در انتظار پایان دستور",
   "provider.connect.command.expired": "احراز هویت منقضی شد",
   "provider.connect.form.required": "پاسخ الزامی است",

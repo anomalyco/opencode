@@ -971,11 +971,7 @@ export const dict = {
     "Claude planınızdan və ya başqa Claude Code girişindən istifadə edin. Əvvəlcə Claude Code-u quraşdırıb daxil olun.",
   "provider.connect.claudeAgent.install": "Claude Code-u quraşdır",
   "provider.connect.claudeAgent.signIn.command": "Giriş əmri",
-  "provider.connect.claudeAgent.connect": "Qoş",
   "provider.connect.claudeAgent.checkAgain": "Yenidən yoxla",
-  "provider.connect.claudeAgent.checking": "Claude Code yoxlanılır",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Code-un hazır olduğunu təsdiqləmək mümkün olmadı. Quraşdırıldığından və daxil olunduğundan əmin olun, sonra yenidən yoxlayın.",
   "provider.connect.command.waiting": "Əmrin bitməsi gözlənilir",
   "provider.connect.command.expired": "Autentifikasiyanın vaxtı bitdi",
   "provider.connect.form.required": "Cavab tələb olunur",

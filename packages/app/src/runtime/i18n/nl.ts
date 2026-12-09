@@ -979,11 +979,7 @@ export const dict = {
     "Gebruik je Claude-abonnement of een andere Claude Code-aanmelding. Installeer eerst Claude Code en meld je aan.",
   "provider.connect.claudeAgent.install": "Claude Code installeren",
   "provider.connect.claudeAgent.signIn.command": "Aanmeldopdracht",
-  "provider.connect.claudeAgent.connect": "Verbinden",
   "provider.connect.claudeAgent.checkAgain": "Opnieuw controleren",
-  "provider.connect.claudeAgent.checking": "Claude Code controleren",
-  "provider.connect.claudeAgent.timeout":
-    "Kan niet bevestigen dat Claude Code gereed is. Zorg dat het geïnstalleerd is en dat je bent aangemeld, en controleer het opnieuw.",
   "provider.connect.command.waiting": "Wachten tot de opdracht klaar is",
   "provider.connect.command.expired": "Authenticatie verlopen",
   "provider.connect.form.required": "Antwoord vereist",

@@ -972,11 +972,7 @@ export const dict = {
     "Dùng gói Claude của bạn hoặc thông tin đăng nhập Claude Code khác. Hãy cài đặt Claude Code và đăng nhập trước.",
   "provider.connect.claudeAgent.install": "Cài đặt Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Lệnh đăng nhập",
-  "provider.connect.claudeAgent.connect": "Kết nối",
   "provider.connect.claudeAgent.checkAgain": "Kiểm tra lại",
-  "provider.connect.claudeAgent.checking": "Đang kiểm tra Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Không thể xác nhận Claude Code đã sẵn sàng. Hãy đảm bảo đã cài đặt và đăng nhập, sau đó kiểm tra lại.",
   "provider.connect.command.waiting": "Đang chờ lệnh hoàn tất",
   "provider.connect.command.expired": "Xác thực đã hết hạn",
   "provider.connect.form.required": "Cần có câu trả lời",

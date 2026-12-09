@@ -959,11 +959,7 @@ export const dict = {
     "Claude meýilnamaňyzy ýa-da başga Claude Code girişini ulanyň. Ilki Claude Code-y gurnaň we giriň.",
   "provider.connect.claudeAgent.install": "Claude Code-y gurnaň",
   "provider.connect.claudeAgent.signIn.command": "Giriş buýrugy",
-  "provider.connect.claudeAgent.connect": "Birikdiriň",
   "provider.connect.claudeAgent.checkAgain": "Gaýtadan barlaň",
-  "provider.connect.claudeAgent.checking": "Claude Code barlanýar",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Code-yň taýýardygyny tassyklap bolmady. Onuň gurnalandygyna we giriş edilendigine göz ýetiriň, soňra gaýtadan barlaň.",
   "provider.connect.command.waiting": "Buýrugyň tamamlanmagyna garaşylýar",
   "provider.connect.command.expired": "Tassyklamanyň möhleti geçdi",
   "provider.connect.form.required": "Jogap gerek",

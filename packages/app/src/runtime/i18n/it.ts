@@ -990,11 +990,7 @@ export const dict = {
     "Usa il tuo piano Claude o un altro accesso a Claude Code. Installa Claude Code ed effettua prima l'accesso.",
   "provider.connect.claudeAgent.install": "Installa Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Comando di accesso",
-  "provider.connect.claudeAgent.connect": "Connetti",
   "provider.connect.claudeAgent.checkAgain": "Controlla di nuovo",
-  "provider.connect.claudeAgent.checking": "Verifica di Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Impossibile confermare che Claude Code sia pronto. Assicurati che sia installato e che tu abbia effettuato l'accesso, poi controlla di nuovo.",
   "provider.connect.command.waiting": "In attesa del completamento del comando",
   "provider.connect.command.expired": "Autenticazione scaduta",
   "provider.connect.form.required": "Risposta obbligatoria",

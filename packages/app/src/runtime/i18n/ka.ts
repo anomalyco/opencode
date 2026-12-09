@@ -969,11 +969,7 @@ export const dict = {
     "გამოიყენეთ თქვენი Claude-ის გეგმა ან სხვა Claude Code ანგარიში. ჯერ დააყენეთ Claude Code და შედით სისტემაში.",
   "provider.connect.claudeAgent.install": "Claude Code-ის დაყენება",
   "provider.connect.claudeAgent.signIn.command": "შესვლის ბრძანება",
-  "provider.connect.claudeAgent.connect": "დაკავშირება",
   "provider.connect.claudeAgent.checkAgain": "ხელახლა შემოწმება",
-  "provider.connect.claudeAgent.checking": "Claude Code მოწმდება",
-  "provider.connect.claudeAgent.timeout":
-    "ვერ დადასტურდა, რომ Claude Code მზადაა. დარწმუნდით, რომ ის დაყენებულია და შესული ხართ, შემდეგ ხელახლა შეამოწმეთ.",
   "provider.connect.command.waiting": "ბრძანების დასრულების მოლოდინი",
   "provider.connect.command.expired": "ავთენტიფიკაციას ვადა გაუვიდა",
   "provider.connect.form.required": "საჭიროა პასუხი",

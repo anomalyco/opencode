@@ -976,11 +976,7 @@ export const dict = {
     "Claudeプランまたは他のClaude Codeログインを使用します。先にClaude Codeをインストールしてサインインしてください。",
   "provider.connect.claudeAgent.install": "Claude Codeをインストール",
   "provider.connect.claudeAgent.signIn.command": "サインインコマンド",
-  "provider.connect.claudeAgent.connect": "接続",
   "provider.connect.claudeAgent.checkAgain": "再確認",
-  "provider.connect.claudeAgent.checking": "Claude Codeを確認中",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Codeの準備ができていることを確認できませんでした。インストールとサインインが完了していることを確認してから、もう一度確認してください。",
   "provider.connect.command.waiting": "コマンドの完了を待機中",
   "provider.connect.command.expired": "認証の有効期限が切れました",
   "provider.connect.form.required": "回答が必要です",

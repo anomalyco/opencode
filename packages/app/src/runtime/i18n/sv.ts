@@ -968,11 +968,7 @@ export const dict = {
     "Använd din Claude-plan eller en annan Claude Code-inloggning. Installera Claude Code och logga in först.",
   "provider.connect.claudeAgent.install": "Installera Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Inloggningskommando",
-  "provider.connect.claudeAgent.connect": "Anslut",
   "provider.connect.claudeAgent.checkAgain": "Kontrollera igen",
-  "provider.connect.claudeAgent.checking": "Kontrollerar Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Det gick inte att bekräfta att Claude Code är redo. Se till att det är installerat och att du är inloggad, och kontrollera sedan igen.",
   "provider.connect.command.waiting": "Väntar på att kommandot ska slutföras",
   "provider.connect.command.expired": "Autentiseringen har gått ut",
   "provider.connect.form.required": "Svar krävs",

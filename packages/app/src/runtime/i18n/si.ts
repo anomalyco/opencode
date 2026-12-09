@@ -968,11 +968,7 @@ export const dict = {
     "ඔබගේ Claude සැලැස්ම හෝ වෙනත් Claude Code පිවිසුමක් භාවිතා කරන්න. පළමුව Claude Code ස්ථාපනය කර පුරනය වන්න.",
   "provider.connect.claudeAgent.install": "Claude Code ස්ථාපනය කරන්න",
   "provider.connect.claudeAgent.signIn.command": "පුරනය වීමේ විධානය",
-  "provider.connect.claudeAgent.connect": "සම්බන්ධ කරන්න",
   "provider.connect.claudeAgent.checkAgain": "නැවත පරීක්ෂා කරන්න",
-  "provider.connect.claudeAgent.checking": "Claude Code පරීක්ෂා කරමින්",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Code සූදානම් බව තහවුරු කළ නොහැකි විය. එය ස්ථාපනය කර පුරනය වී ඇති බව සහතික කර, නැවත පරීක්ෂා කරන්න.",
   "provider.connect.command.waiting": "විධානය අවසන් වන තෙක් රැඳී සිටිමින්",
   "provider.connect.command.expired": "සත්‍යාපනය කල් ඉකුත් විය",
   "provider.connect.form.required": "පිළිතුර අවශ්‍යයි",

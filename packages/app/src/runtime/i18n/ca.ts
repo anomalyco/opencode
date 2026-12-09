@@ -994,11 +994,7 @@ export const dict = {
     "Utilitzeu el vostre pla de Claude o un altre inici de sessió de Claude Code. Primer instal·leu Claude Code i inicieu-hi la sessió.",
   "provider.connect.claudeAgent.install": "Instal·la Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Ordre d'inici de sessió",
-  "provider.connect.claudeAgent.connect": "Connecta",
   "provider.connect.claudeAgent.checkAgain": "Torna a comprovar",
-  "provider.connect.claudeAgent.checking": "S'està comprovant Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "No s'ha pogut confirmar que Claude Code estigui a punt. Assegureu-vos que està instal·lat i que hi heu iniciat la sessió, i torneu-ho a comprovar.",
   "provider.connect.command.waiting": "S'està esperant que acabi l'ordre",
   "provider.connect.command.expired": "L'autenticació ha caducat",
   "provider.connect.form.required": "Cal una resposta",

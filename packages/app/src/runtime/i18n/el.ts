@@ -990,11 +990,7 @@ export const dict = {
     "Χρησιμοποιήστε το πρόγραμμα Claude σας ή άλλη σύνδεση Claude Code. Εγκαταστήστε το Claude Code και συνδεθείτε πρώτα.",
   "provider.connect.claudeAgent.install": "Εγκατάσταση Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Εντολή σύνδεσης",
-  "provider.connect.claudeAgent.connect": "Σύνδεση",
   "provider.connect.claudeAgent.checkAgain": "Έλεγχος ξανά",
-  "provider.connect.claudeAgent.checking": "Έλεγχος του Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Δεν ήταν δυνατό να επιβεβαιωθεί ότι το Claude Code είναι έτοιμο. Βεβαιωθείτε ότι είναι εγκατεστημένο και συνδεδεμένο και ελέγξτε ξανά.",
   "provider.connect.command.waiting": "Αναμονή για ολοκλήρωση της εντολής",
   "provider.connect.command.expired": "Ο έλεγχος ταυτότητας έληξε",
   "provider.connect.form.required": "Απαιτείται απάντηση",

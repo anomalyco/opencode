@@ -1007,11 +1007,7 @@ export const dict = {
     "ใช้แพ็กเกจ Claude ของคุณหรือการเข้าสู่ระบบ Claude Code อื่น ติดตั้ง Claude Code และลงชื่อเข้าใช้ก่อน",
   "provider.connect.claudeAgent.install": "ติดตั้ง Claude Code",
   "provider.connect.claudeAgent.signIn.command": "คำสั่งลงชื่อเข้าใช้",
-  "provider.connect.claudeAgent.connect": "เชื่อมต่อ",
   "provider.connect.claudeAgent.checkAgain": "ตรวจสอบอีกครั้ง",
-  "provider.connect.claudeAgent.checking": "กำลังตรวจสอบ Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "ยืนยันไม่ได้ว่า Claude Code พร้อมใช้งาน ตรวจสอบว่าติดตั้งและลงชื่อเข้าใช้แล้ว จากนั้นตรวจสอบอีกครั้ง",
   "provider.connect.command.waiting": "กำลังรอให้คำสั่งทำงานเสร็จ",
   "provider.connect.command.expired": "การตรวจสอบสิทธิ์หมดอายุแล้ว",
   "provider.connect.form.required": "ต้องตอบ",

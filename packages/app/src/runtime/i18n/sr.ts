@@ -980,11 +980,7 @@ export const dict = {
     "Користите свој Claude план или другу Claude Code пријаву. Прво инсталирајте Claude Code и пријавите се.",
   "provider.connect.claudeAgent.install": "Инсталирај Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Команда за пријаву",
-  "provider.connect.claudeAgent.connect": "Повежи",
   "provider.connect.claudeAgent.checkAgain": "Провери поново",
-  "provider.connect.claudeAgent.checking": "Провера Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Није могуће потврдити да је Claude Code спреман. Уверите се да је инсталиран и да сте пријављени, па проверите поново.",
   "provider.connect.command.waiting": "Чека се да се команда заврши",
   "provider.connect.command.expired": "Аутентификација је истекла",
   "provider.connect.form.required": "Одговор је обавезан",

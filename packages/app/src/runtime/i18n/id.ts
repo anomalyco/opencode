@@ -1030,11 +1030,7 @@ export const dict = {
     "Gunakan paket Claude Anda atau login Claude Code lain. Instal Claude Code dan masuk terlebih dahulu.",
   "provider.connect.claudeAgent.install": "Instal Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Perintah masuk",
-  "provider.connect.claudeAgent.connect": "Hubungkan",
   "provider.connect.claudeAgent.checkAgain": "Periksa lagi",
-  "provider.connect.claudeAgent.checking": "Memeriksa Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Tidak dapat memastikan Claude Code siap. Pastikan sudah terinstal dan Anda sudah masuk, lalu periksa lagi.",
   "provider.connect.command.waiting": "Menunggu perintah selesai",
   "provider.connect.command.expired": "Autentikasi kedaluwarsa",
   "provider.connect.form.required": "Jawaban diperlukan",

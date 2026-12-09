@@ -966,11 +966,7 @@ export const dict = {
     "Käytä Claude-tilaustasi tai muuta Claude Code -kirjautumista. Asenna ensin Claude Code ja kirjaudu sisään.",
   "provider.connect.claudeAgent.install": "Asenna Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Kirjautumiskomento",
-  "provider.connect.claudeAgent.connect": "Yhdistä",
   "provider.connect.claudeAgent.checkAgain": "Tarkista uudelleen",
-  "provider.connect.claudeAgent.checking": "Tarkistetaan Claude Codea",
-  "provider.connect.claudeAgent.timeout":
-    "Ei voitu vahvistaa, että Claude Code on valmis. Varmista, että se on asennettu ja olet kirjautunut sisään, ja tarkista sitten uudelleen.",
   "provider.connect.command.waiting": "Odotetaan komennon valmistumista",
   "provider.connect.command.expired": "Todennus vanhentui",
   "provider.connect.form.required": "Vastaus vaaditaan",

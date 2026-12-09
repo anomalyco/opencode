@@ -962,11 +962,7 @@ export const dict = {
     "Brúka Claude-ætlanina ella eina aðra Claude Code innritan. Set Claude Code upp og rita inn fyrst.",
   "provider.connect.claudeAgent.install": "Set Claude Code upp",
   "provider.connect.claudeAgent.signIn.command": "Innritanarskipan",
-  "provider.connect.claudeAgent.connect": "Set samband",
   "provider.connect.claudeAgent.checkAgain": "Kanna aftur",
-  "provider.connect.claudeAgent.checking": "Kannar Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Kundi ikki vátta, at Claude Code er klárt. Tryggja tær at tað er sett upp og innritað, og kanna síðani aftur.",
   "provider.connect.command.waiting": "Bíðar eftir at skipanin verður liðug",
   "provider.connect.command.expired": "Staðfestingin er útgingin",
   "provider.connect.form.required": "Svar krevst",

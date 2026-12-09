@@ -964,11 +964,7 @@ export const dict = {
     "Օգտագործեք ձեր Claude պլանը կամ Claude Code-ի այլ մուտք։ Նախ տեղադրեք Claude Code-ը և մուտք գործեք։",
   "provider.connect.claudeAgent.install": "Տեղադրել Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Մուտքի հրաման",
-  "provider.connect.claudeAgent.connect": "Միացնել",
   "provider.connect.claudeAgent.checkAgain": "Կրկին ստուգել",
-  "provider.connect.claudeAgent.checking": "Claude Code-ը ստուգվում է",
-  "provider.connect.claudeAgent.timeout":
-    "Չհաջողվեց հաստատել, որ Claude Code-ը պատրաստ է։ Համոզվեք, որ այն տեղադրված է և մուտք է գործված, ապա կրկին ստուգեք։",
   "provider.connect.command.waiting": "Սպասում է հրամանի ավարտին",
   "provider.connect.command.expired": "Նույնականացման ժամկետը սպառվեց",
   "provider.connect.form.required": "Պատասխանը պարտադիր է",

@@ -975,11 +975,7 @@ export const dict = {
     "Използвайте своя план за Claude или друг вход в Claude Code. Първо инсталирайте Claude Code и влезте.",
   "provider.connect.claudeAgent.install": "Инсталиране на Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Команда за вход",
-  "provider.connect.claudeAgent.connect": "Свързване",
   "provider.connect.claudeAgent.checkAgain": "Нова проверка",
-  "provider.connect.claudeAgent.checking": "Проверка на Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Не можа да се потвърди, че Claude Code е готов. Уверете се, че е инсталиран и сте влезли, след което проверете отново.",
   "provider.connect.command.waiting": "Изчакване командата да приключи",
   "provider.connect.command.expired": "Удостоверяването е изтекло",
   "provider.connect.form.required": "Изисква се отговор",

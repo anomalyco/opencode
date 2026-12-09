@@ -969,11 +969,7 @@ export const dict = {
     "Përdorni planin tuaj Claude ose një hyrje tjetër në Claude Code. Fillimisht instaloni Claude Code dhe hyni.",
   "provider.connect.claudeAgent.install": "Instalo Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Komanda e hyrjes",
-  "provider.connect.claudeAgent.connect": "Lidhu",
   "provider.connect.claudeAgent.checkAgain": "Kontrollo sërish",
-  "provider.connect.claudeAgent.checking": "Po kontrollohet Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Nuk mund të konfirmohej që Claude Code është gati. Sigurohuni që është i instaluar dhe që keni hyrë, pastaj kontrolloni sërish.",
   "provider.connect.command.waiting": "Në pritje të përfundimit të komandës",
   "provider.connect.command.expired": "Autentifikimi skadoi",
   "provider.connect.form.required": "Kërkohet përgjigje",

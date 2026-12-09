@@ -1002,11 +1002,7 @@ export const dict = {
     "Use seu plano Claude ou outro login do Claude Code. Instale o Claude Code e faça login primeiro.",
   "provider.connect.claudeAgent.install": "Instalar o Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Comando de login",
-  "provider.connect.claudeAgent.connect": "Conectar",
   "provider.connect.claudeAgent.checkAgain": "Verificar novamente",
-  "provider.connect.claudeAgent.checking": "Verificando o Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Não foi possível confirmar que o Claude Code está pronto. Verifique se ele está instalado e com login feito e tente novamente.",
   "provider.connect.command.waiting": "Aguardando o comando terminar",
   "provider.connect.command.expired": "A autenticação expirou",
   "provider.connect.form.required": "Resposta obrigatória",

@@ -984,11 +984,7 @@ export const dict = {
     "Naudokite savo Claude planą arba kitą Claude Code prisijungimą. Pirmiausia įdiekite Claude Code ir prisijunkite.",
   "provider.connect.claudeAgent.install": "Įdiegti Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Prisijungimo komanda",
-  "provider.connect.claudeAgent.connect": "Prijungti",
   "provider.connect.claudeAgent.checkAgain": "Tikrinti dar kartą",
-  "provider.connect.claudeAgent.checking": "Tikrinamas Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Nepavyko patvirtinti, kad Claude Code paruoštas. Įsitikinkite, kad jis įdiegtas ir esate prisijungę, tada patikrinkite dar kartą.",
   "provider.connect.command.waiting": "Laukiama, kol komanda baigs darbą",
   "provider.connect.command.expired": "Autentifikavimas nebegalioja",
   "provider.connect.form.required": "Reikia atsakymo",

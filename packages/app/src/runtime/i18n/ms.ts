@@ -965,11 +965,7 @@ export const dict = {
     "Gunakan pelan Claude anda atau log masuk Claude Code yang lain. Pasang Claude Code dan log masuk terlebih dahulu.",
   "provider.connect.claudeAgent.install": "Pasang Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Arahan log masuk",
-  "provider.connect.claudeAgent.connect": "Sambung",
   "provider.connect.claudeAgent.checkAgain": "Semak semula",
-  "provider.connect.claudeAgent.checking": "Menyemak Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Tidak dapat mengesahkan bahawa Claude Code sudah sedia. Pastikan ia dipasang dan telah log masuk, kemudian semak semula.",
   "provider.connect.command.waiting": "Menunggu arahan selesai",
   "provider.connect.command.expired": "Pengesahan tamat tempoh",
   "provider.connect.form.required": "Jawapan diperlukan",

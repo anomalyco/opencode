@@ -985,11 +985,7 @@ export const dict = {
     "Folosește abonamentul Claude sau altă autentificare Claude Code. Instalează Claude Code și autentifică-te mai întâi.",
   "provider.connect.claudeAgent.install": "Instalează Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Comandă de autentificare",
-  "provider.connect.claudeAgent.connect": "Conectează",
   "provider.connect.claudeAgent.checkAgain": "Verifică din nou",
-  "provider.connect.claudeAgent.checking": "Se verifică Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Nu s-a putut confirma că Claude Code este pregătit. Asigură-te că este instalat și că ești autentificat, apoi verifică din nou.",
   "provider.connect.command.waiting": "Se așteaptă finalizarea comenzii",
   "provider.connect.command.expired": "Autentificarea a expirat",
   "provider.connect.form.required": "Răspuns obligatoriu",

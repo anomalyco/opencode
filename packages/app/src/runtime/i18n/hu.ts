@@ -966,11 +966,7 @@ export const dict = {
     "Claude-előfizetés vagy más Claude Code-bejelentkezés használata. Előbb telepítse a Claude Code-ot, és jelentkezzen be.",
   "provider.connect.claudeAgent.install": "Claude Code telepítése",
   "provider.connect.claudeAgent.signIn.command": "Bejelentkezési parancs",
-  "provider.connect.claudeAgent.connect": "Csatlakozás",
   "provider.connect.claudeAgent.checkAgain": "Újraellenőrzés",
-  "provider.connect.claudeAgent.checking": "Claude Code ellenőrzése",
-  "provider.connect.claudeAgent.timeout":
-    "Nem sikerült megerősíteni, hogy a Claude Code készen áll. Győződjön meg róla, hogy telepítve van és be van jelentkezve, majd ellenőrizze újra.",
   "provider.connect.command.waiting": "Várakozás a parancs befejezésére",
   "provider.connect.command.expired": "A hitelesítés lejárt",
   "provider.connect.form.required": "Válasz szükséges",

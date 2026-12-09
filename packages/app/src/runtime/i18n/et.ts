@@ -956,11 +956,7 @@ export const dict = {
     "Kasuta oma Claude'i paketti või muud Claude Code'i sisselogimist. Paigalda esmalt Claude Code ja logi sisse.",
   "provider.connect.claudeAgent.install": "Paigalda Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Sisselogimiskäsk",
-  "provider.connect.claudeAgent.connect": "Ühenda",
   "provider.connect.claudeAgent.checkAgain": "Kontrolli uuesti",
-  "provider.connect.claudeAgent.checking": "Claude Code'i kontrollimine",
-  "provider.connect.claudeAgent.timeout":
-    "Ei õnnestunud kinnitada, et Claude Code on valmis. Veendu, et see on paigaldatud ja sisse logitud, ning kontrolli uuesti.",
   "provider.connect.command.waiting": "Käsu lõpetamise ootamine",
   "provider.connect.command.expired": "Autentimine aegus",
   "provider.connect.form.required": "Vastus on nõutav",

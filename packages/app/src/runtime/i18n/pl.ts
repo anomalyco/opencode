@@ -1008,11 +1008,7 @@ export const dict = {
     "Użyj planu Claude lub innego logowania Claude Code. Najpierw zainstaluj Claude Code i zaloguj się.",
   "provider.connect.claudeAgent.install": "Zainstaluj Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Polecenie logowania",
-  "provider.connect.claudeAgent.connect": "Połącz",
   "provider.connect.claudeAgent.checkAgain": "Sprawdź ponownie",
-  "provider.connect.claudeAgent.checking": "Sprawdzanie Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Nie udało się potwierdzić, że Claude Code jest gotowy. Upewnij się, że jest zainstalowany i zalogowany, a następnie sprawdź ponownie.",
   "provider.connect.command.waiting": "Oczekiwanie na zakończenie polecenia",
   "provider.connect.command.expired": "Uwierzytelnianie wygasło",
   "provider.connect.form.required": "Odpowiedź jest wymagana",

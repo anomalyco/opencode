@@ -58,29 +58,6 @@ const REMOTE_SERVER: ServerConnection.Http = {
   http: { url: "http://devbox.local:4096" },
 }
 
-const anthropicWithClaude = (connections: IntegrationInfo["connections"]): IntegrationInfo[] => [
-  {
-    id: "anthropic",
-    name: "Anthropic",
-    methods: [
-      { type: "key", label: "API key" },
-      { type: "external", id: "claude-login", label: "Claude Agent" },
-    ],
-    connections,
-  },
-]
-
-const claudeWithProblem = (message: string) =>
-  anthropicWithClaude([
-    {
-      type: "credential",
-      id: "cred_claude",
-      label: "Claude Code",
-      method: "external",
-      status: { status: "needs_auth", message, url: "https://code.claude.com/docs/en/setup" },
-    },
-  ])
-
 export default {
   title: "App/Dialogs/Connect Provider",
   id: "app-dialog-connect-provider",
@@ -121,20 +98,8 @@ export const LoginMethods = {
   render: renderConnection("openai"),
 }
 
-/** Anthropic's sign-in methods: picking Claude Agent connects right away. */
-export const ClaudeAgentSetup = { render: renderConnection("anthropic", { integrations: anthropicWithClaude([]) }) }
-
-export const ClaudeAgentNotInstalled = {
-  render: renderConnection("anthropic", {
-    integrations: claudeWithProblem("Claude Code is not installed. Install it, then run `claude auth login`."),
-  }),
-}
-
-export const ClaudeAgentNotSignedIn = {
-  render: renderConnection("anthropic", {
-    integrations: claudeWithProblem("Claude Code is not logged in. Run `claude auth login` in a terminal."),
-  }),
-}
+/** Anthropic's sign-in methods: Claude Agent next to the API key. */
+export const AnthropicMethods = { render: renderConnection("anthropic") }
 
 /** A device sign-in with a confirmation code. */
 export const AwaitingBrowser = { render: renderConnection("github-copilot") }

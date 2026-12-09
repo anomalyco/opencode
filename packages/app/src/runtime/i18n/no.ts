@@ -1031,11 +1031,7 @@ export const dict = {
     "Bruk Claude-abonnementet ditt eller en annen Claude Code-pålogging. Installer Claude Code og logg på først.",
   "provider.connect.claudeAgent.install": "Installer Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Påloggingskommando",
-  "provider.connect.claudeAgent.connect": "Koble til",
   "provider.connect.claudeAgent.checkAgain": "Sjekk igjen",
-  "provider.connect.claudeAgent.checking": "Sjekker Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Kunne ikke bekrefte at Claude Code er klar. Sørg for at det er installert og at du er pålogget, og sjekk igjen.",
   "provider.connect.command.waiting": "Venter på at kommandoen skal fullføres",
   "provider.connect.command.expired": "Autentiseringen er utløpt",
   "provider.connect.form.required": "Svar kreves",

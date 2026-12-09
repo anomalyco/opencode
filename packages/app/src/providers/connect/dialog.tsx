@@ -26,7 +26,7 @@ import { Persistence } from "@/runtime/persistence/schema"
 import { Schema } from "effect"
 import type { FormField, IntegrationInfo } from "@opencode/client/promise"
 import { createProviderDialogController } from "./controller"
-import { CONSOLE_INTEGRATION, isClaudeMethod, type ProviderDialogBody } from "./dialog-machine"
+import { CONSOLE_INTEGRATION, type ProviderDialogBody } from "./dialog-machine"
 import { connectMethods, selectProviderConnectView, type ProviderConnectMethod } from "./machine"
 import type { ProviderFormInput, ProviderFormView } from "./form-machine"
 import { ConsoleAuthorization } from "./console"
@@ -265,6 +265,9 @@ export const DialogConnectProvider: Component<{
 }
 
 const CLAUDE_CODE_SETUP_URL = "https://code.claude.com/docs/en/setup"
+
+const isClaudeMethod = (method: { type: string; id?: string } | undefined) =>
+  method?.type === "external" && method.id === "claude-login"
 
 const CONSOLE_URL = "https://opencode.ai/console"
 
@@ -1348,16 +1351,12 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
     )
   }
 
-  function ClaudeAgentSetup(input: { body: Extract<ProviderDialogBody, { kind: "claude" }> }) {
-    const problem = () =>
-      input.body.error ??
-      props.controller.claudeProblem()?.message ??
-      (input.body.timedOut ? language.t("provider.connect.claudeAgent.timeout") : undefined)
-
+  // A failed check of `claude` saves nothing, so the way on is to install it or sign in and try again.
+  function ClaudeAgentSetup() {
     return (
       <div data-component="claude-agent-setup" class={STEP_CLASS}>
         <p>{language.t("provider.connect.claudeAgent.description")}</p>
-        <Show when={problem()}>{(message) => <ErrorLine>{message()}</ErrorLine>}</Show>
+        <ErrorLine>{connect().error}</ErrorLine>
         <TextInput
           class="!w-full"
           appearance="large"
@@ -1370,29 +1369,16 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
           classList={{ "[&_input]:font-mono": true }}
         />
         <StepActions>
-          <Button
-            variant="ghost"
-            onClick={() => platform.openExternal(props.controller.claudeProblem()?.url ?? CLAUDE_CODE_SETUP_URL)}
-          >
+          <Button variant="ghost" onClick={() => platform.openExternal(CLAUDE_CODE_SETUP_URL)}>
             {language.t("provider.connect.claudeAgent.install")}
           </Button>
-          <Show
-            when={!input.body.checking}
-            fallback={<WaitingButton>{language.t("provider.connect.claudeAgent.checking")}</WaitingButton>}
+          <Button
+            variant="submit"
+            data-action="provider-connect-submit"
+            onClick={() => props.controller.input({ type: "retry" })}
           >
-            <Button
-              variant="submit"
-              data-action="provider-connect-submit"
-              disabled={!input.body.canCheck}
-              onClick={props.controller.checkClaude}
-            >
-              {language.t(
-                props.controller.accounts().some((account) => account.method === "external")
-                  ? "provider.connect.claudeAgent.checkAgain"
-                  : "provider.connect.claudeAgent.connect",
-              )}
-            </Button>
-          </Show>
+            {language.t("provider.connect.claudeAgent.checkAgain")}
+          </Button>
         </StepActions>
       </div>
     )
@@ -1460,20 +1446,6 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
           </Match>
           <Match when={narrow("console-start")}>{(current) => <ConsoleStart body={current()} />}</Match>
           <Match when={narrow("console-key")}>{(current) => <ConsoleKeyView body={current()} />}</Match>
-          <Match when={narrow("claude")}>
-            {(current) => (
-              <Show
-                when={current().setup}
-                fallback={
-                  <div class="px-2">
-                    <StatusRow>{language.t("provider.connect.claudeAgent.checking")}</StatusRow>
-                  </div>
-                }
-              >
-                <ClaudeAgentSetup body={current()} />
-              </Show>
-            )}
-          </Match>
           <Match when={narrow("accounts")}>{(current) => <AccountsView body={current()} />}</Match>
           <Match when={kind("busy")}>
             <div class="px-2">
@@ -1492,7 +1464,9 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
             <AuthFormView />
           </Match>
           <Match when={kind("failed")}>
-            <ErrorRow />
+            <Show when={isClaudeMethod(connect().method)} fallback={<ErrorRow />}>
+              <ClaudeAgentSetup />
+            </Show>
           </Match>
           <Match when={kind("command")}>
             <CommandView />

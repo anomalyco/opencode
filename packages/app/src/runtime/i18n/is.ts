@@ -949,11 +949,7 @@ export const dict = {
     "Notaðu Claude-áskriftina þína eða aðra Claude Code-innskráningu. Settu fyrst upp Claude Code og skráðu þig inn.",
   "provider.connect.claudeAgent.install": "Setja upp Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Innskráningarskipun",
-  "provider.connect.claudeAgent.connect": "Tengja",
   "provider.connect.claudeAgent.checkAgain": "Athuga aftur",
-  "provider.connect.claudeAgent.checking": "Athugar Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Ekki tókst að staðfesta að Claude Code sé tilbúið. Gakktu úr skugga um að það sé uppsett og innskráð og athugaðu svo aftur.",
   "provider.connect.command.waiting": "Bíður eftir að skipun ljúki",
   "provider.connect.command.expired": "Auðkenning útrunnin",
   "provider.connect.form.required": "Svars krafist",

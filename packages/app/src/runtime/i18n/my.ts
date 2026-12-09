@@ -975,11 +975,7 @@ export const dict = {
     "သင်၏ Claude အစီအစဉ် သို့မဟုတ် အခြား Claude Code အကောင့်ဝင်မှုကို အသုံးပြုပါ။ ဦးစွာ Claude Code ကို ထည့်သွင်းပြီး အကောင့်ဝင်ပါ။",
   "provider.connect.claudeAgent.install": "Claude Code ထည့်သွင်းရန်",
   "provider.connect.claudeAgent.signIn.command": "အကောင့်ဝင် အမိန့်",
-  "provider.connect.claudeAgent.connect": "ချိတ်ဆက်ရန်",
   "provider.connect.claudeAgent.checkAgain": "ထပ်စစ်ရန်",
-  "provider.connect.claudeAgent.checking": "Claude Code ကို စစ်ဆေးနေသည်",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Code အဆင်သင့်ဖြစ်ကြောင်း အတည်ပြု၍ မရပါ။ ထည့်သွင်းပြီး အကောင့်ဝင်ထားကြောင်း သေချာစေပြီး ထပ်စစ်ပါ။",
   "provider.connect.command.waiting": "အမိန့် ပြီးဆုံးရန် စောင့်နေသည်",
   "provider.connect.command.expired": "အထောက်အထားစစ်ဆေးမှု သက်တမ်းကုန်သွားပါပြီ",
   "provider.connect.form.required": "အဖြေ လိုအပ်သည်",

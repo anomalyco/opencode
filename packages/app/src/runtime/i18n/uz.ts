@@ -975,11 +975,7 @@ export const dict = {
     "Claude tarifingiz yoki boshqa Claude Code hisobidan foydalaning. Avval Claude Code’ni o‘rnating va unga kiring.",
   "provider.connect.claudeAgent.install": "Claude Code’ni o‘rnatish",
   "provider.connect.claudeAgent.signIn.command": "Kirish buyrug‘i",
-  "provider.connect.claudeAgent.connect": "Ulanish",
   "provider.connect.claudeAgent.checkAgain": "Qayta tekshirish",
-  "provider.connect.claudeAgent.checking": "Claude Code tekshirilmoqda",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Code tayyorligini tasdiqlab bo‘lmadi. U o‘rnatilgani va unga kirilganiga ishonch hosil qiling, so‘ng qayta tekshiring.",
   "provider.connect.command.waiting": "Buyruq tugashi kutilmoqda",
   "provider.connect.command.expired": "Autentifikatsiya muddati tugadi",
   "provider.connect.form.required": "Javob talab qilinadi",

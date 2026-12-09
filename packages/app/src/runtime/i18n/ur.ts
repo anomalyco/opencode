@@ -981,11 +981,7 @@ export const dict = {
     "اپنا Claude پلان یا کوئی دوسرا Claude Code لاگ ان استعمال کریں۔ پہلے Claude Code انسٹال کریں اور سائن ان کریں۔",
   "provider.connect.claudeAgent.install": "Claude Code انسٹال کریں",
   "provider.connect.claudeAgent.signIn.command": "سائن ان کمانڈ",
-  "provider.connect.claudeAgent.connect": "منسلک کریں",
   "provider.connect.claudeAgent.checkAgain": "دوبارہ چیک کریں",
-  "provider.connect.claudeAgent.checking": "Claude Code چیک کیا جا رہا ہے",
-  "provider.connect.claudeAgent.timeout":
-    "تصدیق نہیں ہو سکی کہ Claude Code تیار ہے۔ یقینی بنائیں کہ یہ انسٹال ہے اور سائن ان ہے، پھر دوبارہ چیک کریں۔",
   "provider.connect.command.waiting": "کمانڈ مکمل ہونے کا انتظار ہے",
   "provider.connect.command.expired": "تصدیق کی میعاد ختم ہو گئی",
   "provider.connect.form.required": "جواب درکار ہے",

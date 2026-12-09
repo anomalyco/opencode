@@ -970,11 +970,7 @@ export const dict = {
     "अपने Claude प्लान या किसी अन्य Claude Code लॉगिन का उपयोग करें। पहले Claude Code इंस्टॉल करें और साइन इन करें।",
   "provider.connect.claudeAgent.install": "Claude Code इंस्टॉल करें",
   "provider.connect.claudeAgent.signIn.command": "साइन-इन कमांड",
-  "provider.connect.claudeAgent.connect": "कनेक्ट करें",
   "provider.connect.claudeAgent.checkAgain": "फिर से जाँचें",
-  "provider.connect.claudeAgent.checking": "Claude Code की जाँच हो रही है",
-  "provider.connect.claudeAgent.timeout":
-    "पुष्टि नहीं हो सकी कि Claude Code तैयार है। सुनिश्चित करें कि यह इंस्टॉल है और साइन इन है, फिर दोबारा जाँचें।",
   "provider.connect.command.waiting": "कमांड पूरी होने की प्रतीक्षा हो रही है",
   "provider.connect.command.expired": "प्रमाणीकरण समाप्त हो गया",
   "provider.connect.form.required": "उत्तर आवश्यक है",

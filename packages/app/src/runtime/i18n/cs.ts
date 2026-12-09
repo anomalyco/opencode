@@ -992,11 +992,7 @@ export const dict = {
     "Použijte svůj plán Claude nebo jiné přihlášení do Claude Code. Nejprve nainstalujte Claude Code a přihlaste se.",
   "provider.connect.claudeAgent.install": "Nainstalovat Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Příkaz pro přihlášení",
-  "provider.connect.claudeAgent.connect": "Připojit",
   "provider.connect.claudeAgent.checkAgain": "Zkontrolovat znovu",
-  "provider.connect.claudeAgent.checking": "Kontrola Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Nepodařilo se ověřit, že je Claude Code připraven. Ujistěte se, že je nainstalován a jste přihlášeni, a zkontrolujte to znovu.",
   "provider.connect.command.waiting": "Čekání na dokončení příkazu",
   "provider.connect.command.expired": "Platnost ověření vypršela",
   "provider.connect.form.required": "Odpověď je povinná",

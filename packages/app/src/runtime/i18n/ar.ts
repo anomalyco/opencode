@@ -1016,11 +1016,7 @@ export const dict = {
     "استخدم خطة Claude أو تسجيل دخول آخر إلى Claude Code. ثبّت Claude Code وسجّل الدخول أولًا.",
   "provider.connect.claudeAgent.install": "تثبيت Claude Code",
   "provider.connect.claudeAgent.signIn.command": "أمر تسجيل الدخول",
-  "provider.connect.claudeAgent.connect": "اتصال",
   "provider.connect.claudeAgent.checkAgain": "تحقق مجددًا",
-  "provider.connect.claudeAgent.checking": "جارٍ التحقق من Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "تعذر التأكد من جاهزية Claude Code. تأكد من تثبيته وتسجيل الدخول، ثم تحقق مجددًا.",
   "provider.connect.command.waiting": "في انتظار انتهاء الأمر",
   "provider.connect.command.expired": "انتهت صلاحية المصادقة",
   "provider.connect.form.required": "الإجابة مطلوبة",

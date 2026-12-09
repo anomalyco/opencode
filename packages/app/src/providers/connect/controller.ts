@@ -17,7 +17,6 @@ import { useTabs } from "@/shell/tabs/tabs"
 import {
   CONSOLE_INTEGRATION,
   createProviderDialogState,
-  isClaudeMethod,
   selectProviderDialogView,
   transitionProviderDialog,
   type ProviderAccounts,
@@ -60,9 +59,8 @@ export function createProviderDialogController(options: {
   const view = createMemo(() => selectProviderDialogView(machine()))
   const queue: ProviderDialogEvent[] = []
   let draining = false
-  // The machine decides when polling and the Claude check stop; these only hold the timers.
+  // The machine decides when polling stops; this only holds the timer.
   let pollTimer: ReturnType<typeof setTimeout> | undefined
-  let claudeTimer: ReturnType<typeof setTimeout> | undefined
 
   const provider = createMemo(() => {
     const state = machine()
@@ -72,7 +70,7 @@ export function createProviderDialogController(options: {
 
   const serverAccounts = (id: string | undefined) => providerAccounts(integrations.list().find((item) => item.id === id))
 
-  // The server lists the active account first. For Claude Agent its status is the latest check of `claude`.
+  // The server lists the active account first.
   const accountsOf = (id: string): ProviderAccounts => {
     const list = serverAccounts(id)
 
@@ -82,17 +80,9 @@ export function createProviderDialogController(options: {
       count: list.length,
       activeID: list[0]?.id,
       problem: !!list[0]?.status,
-      claude: offersClaude(id) && list[0]?.method === "external",
       identity,
     }
   }
-
-  // Claude Agent is the only external sign-in of the integration that offers it.
-  const offersClaude = (id: string) =>
-    !!integrations
-      .list()
-      .find((item) => item.id === id)
-      ?.methods.some(isClaudeMethod)
 
   const providerName = createMemo(() => {
     const id = provider()
@@ -198,53 +188,6 @@ export function createProviderDialogController(options: {
       )
         .catch(() => undefined)
         .then(() => dispatch({ type: "account.remove.settled", session: effect.session, attempt: effect.attempt }))
-
-      return
-    }
-
-    if (effect.type === "claude.replace") {
-      void Promise.all(
-        effect.credentialIDs.map((credentialID) =>
-          serverSDK.api.credential.remove({ credentialID }).catch(() => undefined),
-        ),
-      )
-
-      return
-    }
-
-    if (effect.type === "claude.timer.start") {
-      clearTimeout(claudeTimer)
-      claudeTimer = setTimeout(
-        () => dispatch({ type: "claude.timed-out", session: effect.session, check: effect.check }),
-        effect.timeoutMs,
-      )
-
-      return
-    }
-
-    if (effect.type === "claude.timer.stop") {
-      clearTimeout(claudeTimer)
-      claudeTimer = undefined
-
-      return
-    }
-
-    // A signed-out `claude` still lists its models, and the login problem arrives in a separate event,
-    // so read the connection again before treating the models as a working login.
-    if (effect.type === "claude.confirm") {
-      data.location.integration.invalidate(location)
-      void data.location.integration
-        .sync(location)
-        .catch(() => undefined)
-        .then(() =>
-          dispatch({
-            type: "claude.confirmed",
-            session: effect.session,
-            check: effect.check,
-            hasProblem: !!claudeProblem(),
-            hasModels: hasModels(),
-          }),
-        )
 
       return
     }
@@ -581,27 +524,6 @@ export function createProviderDialogController(options: {
     )
   }
 
-  const claudePhase = createMemo(() => {
-    const state = machine()
-
-    return state.status === "provider" && state.step.kind === "claude" ? state.step.phase.status : undefined
-  })
-
-  const claudeProblem = () => {
-    const id = provider()
-
-    return id && accountsOf(id).claude ? serverAccounts(id)[0]?.status : undefined
-  }
-
-  const checkClaude = () =>
-    dispatch({
-      type: "claude.check",
-      replacing: serverAccounts(provider())
-        // Only earlier Claude Agent logins are replaced; API keys of the same provider stay.
-        .filter((account) => account.method === "external")
-        .map((account) => account.id),
-    })
-
   const initial = untrack(options.selected)
 
   if (initial)
@@ -633,12 +555,6 @@ export function createProviderDialogController(options: {
     untrack(() => dispatch({ type: "accounts.synced", accounts }))
   })
 
-  createEffect(
-    on([claudePhase, () => !!claudeProblem(), hasModels], ([phase, hasProblem, hasModels]) => {
-      if (phase) dispatch({ type: "claude.status.changed", hasProblem, hasModels })
-    }),
-  )
-
   onCleanup(() => dispatch({ type: "disposed" }))
 
   return {
@@ -647,7 +563,6 @@ export function createProviderDialogController(options: {
     providerName,
     connectionModels,
     connectionGroups,
-    claudeProblem,
     // Sorted by name so rows stay put when the server moves the active account first.
     accounts: () => {
       const id = provider()
@@ -656,15 +571,9 @@ export function createProviderDialogController(options: {
     },
     select: (id: string) =>
       dispatch({ type: "provider.selected", provider: id, fromPicker: true, accounts: accountsOf(id) }),
-    input: (event: ProviderConnectEvent) => {
-      // Picking Claude Agent connects right away, like the TUI.
-      if (event.type === "method.selected" && isClaudeMethod(view().connect?.methods[event.index])) return checkClaude()
-
-      dispatch({ type: "connect.input", event })
-    },
+    input: (event: ProviderConnectEvent) => dispatch({ type: "connect.input", event }),
     rename: accountActions.rename,
     navigate: (target: ProviderBackTarget) => dispatch({ type: "navigate", target }),
-    checkClaude,
     // A connection that needs a fresh sign-in either has its own link or signs in again.
     chooseAccount: (account: ProviderAccount) => {
       if (account.status?.url) return void platform.openExternal(account.status.url)

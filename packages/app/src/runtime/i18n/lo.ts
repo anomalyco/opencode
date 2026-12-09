@@ -952,11 +952,7 @@ export const dict = {
     "ໃຊ້ແພັກເກດ Claude ຂອງທ່ານ ຫຼືການເຂົ້າສູ່ລະບົບ Claude Code ອື່ນ. ຕິດຕັ້ງ Claude Code ແລະເຂົ້າສູ່ລະບົບກ່ອນ.",
   "provider.connect.claudeAgent.install": "ຕິດຕັ້ງ Claude Code",
   "provider.connect.claudeAgent.signIn.command": "ຄຳສັ່ງເຂົ້າສູ່ລະບົບ",
-  "provider.connect.claudeAgent.connect": "ເຊື່ອມຕໍ່",
   "provider.connect.claudeAgent.checkAgain": "ກວດສອບອີກຄັ້ງ",
-  "provider.connect.claudeAgent.checking": "ກຳລັງກວດສອບ Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "ບໍ່ສາມາດຢືນຢັນວ່າ Claude Code ພ້ອມແລ້ວ. ກວດໃຫ້ແນ່ໃຈວ່າໄດ້ຕິດຕັ້ງ ແລະເຂົ້າສູ່ລະບົບແລ້ວ, ຈາກນັ້ນກວດສອບອີກຄັ້ງ.",
   "provider.connect.command.waiting": "ກຳລັງລໍຖ້າຄຳສັ່ງເຮັດວຽກສຳເລັດ",
   "provider.connect.command.expired": "ການຢືນຢັນຕົວຕົນໝົດອາຍຸແລ້ວ",
   "provider.connect.form.required": "ຕ້ອງໃສ່ຄຳຕອບ",

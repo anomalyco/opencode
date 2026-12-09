@@ -985,11 +985,7 @@ export const dict = {
     "Izmantojiet savu Claude plānu vai citu Claude Code pierakstīšanos. Vispirms instalējiet Claude Code un pierakstieties.",
   "provider.connect.claudeAgent.install": "Instalēt Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Pierakstīšanās komanda",
-  "provider.connect.claudeAgent.connect": "Savienot",
   "provider.connect.claudeAgent.checkAgain": "Pārbaudīt vēlreiz",
-  "provider.connect.claudeAgent.checking": "Pārbauda Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Neizdevās apstiprināt, ka Claude Code ir gatavs. Pārliecinieties, ka tas ir instalēts un esat pierakstījies, tad pārbaudiet vēlreiz.",
   "provider.connect.command.waiting": "Gaida komandas pabeigšanu",
   "provider.connect.command.expired": "Autentifikācijas termiņš beidzies",
   "provider.connect.form.required": "Nepieciešama atbilde",

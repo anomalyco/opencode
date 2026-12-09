@@ -976,11 +976,7 @@ export const dict = {
     "اپنا Claude پلان یا کوئی ہور Claude Code لاگ ان ورتو۔ پہلاں Claude Code انسٹال کرو تے سائن ان کرو۔",
   "provider.connect.claudeAgent.install": "Claude Code انسٹال کرو",
   "provider.connect.claudeAgent.signIn.command": "سائن ان کمانڈ",
-  "provider.connect.claudeAgent.connect": "جوڑو",
   "provider.connect.claudeAgent.checkAgain": "فیر چیک کرو",
-  "provider.connect.claudeAgent.checking": "Claude Code چیک ہو رہیا اے",
-  "provider.connect.claudeAgent.timeout":
-    "پکا نئیں ہو سکیا کہ Claude Code تیار اے۔ یقینی بناؤ کہ ایہہ انسٹال اے تے سائن ان اے، فیر چیک کرو۔",
   "provider.connect.command.waiting": "کمانڈ مُکن دی اڈیک اے",
   "provider.connect.command.expired": "تصدیق دی میعاد مُک گئی",
   "provider.connect.form.required": "جواب ضروری اے",

@@ -1040,11 +1040,7 @@ export const dict = {
     "Claude planınızı veya başka bir Claude Code oturumunu kullanın. Önce Claude Code'u yükleyip oturum açın.",
   "provider.connect.claudeAgent.install": "Claude Code'u yükle",
   "provider.connect.claudeAgent.signIn.command": "Oturum açma komutu",
-  "provider.connect.claudeAgent.connect": "Bağlan",
   "provider.connect.claudeAgent.checkAgain": "Tekrar kontrol et",
-  "provider.connect.claudeAgent.checking": "Claude Code kontrol ediliyor",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Code'un hazır olduğu doğrulanamadı. Yüklü olduğundan ve oturum açıldığından emin olup tekrar kontrol edin.",
   "provider.connect.command.waiting": "Komutun bitmesi bekleniyor",
   "provider.connect.command.expired": "Kimlik doğrulamanın süresi doldu",
   "provider.connect.form.required": "Yanıt gerekli",

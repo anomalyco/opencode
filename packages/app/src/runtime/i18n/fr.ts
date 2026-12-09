@@ -1010,11 +1010,7 @@ export const dict = {
     "Utilisez votre forfait Claude ou une autre connexion Claude Code. Installez d’abord Claude Code et connectez-vous.",
   "provider.connect.claudeAgent.install": "Installer Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Commande de connexion",
-  "provider.connect.claudeAgent.connect": "Connecter",
   "provider.connect.claudeAgent.checkAgain": "Vérifier à nouveau",
-  "provider.connect.claudeAgent.checking": "Vérification de Claude Code",
-  "provider.connect.claudeAgent.timeout":
-    "Impossible de confirmer que Claude Code est prêt. Vérifiez qu’il est installé et connecté, puis vérifiez à nouveau.",
   "provider.connect.command.waiting": "En attente de la fin de la commande",
   "provider.connect.command.expired": "Authentification expirée",
   "provider.connect.form.required": "Réponse requise",

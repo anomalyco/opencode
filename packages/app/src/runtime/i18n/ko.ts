@@ -965,11 +965,7 @@ export const dict = {
     "Claude 플랜 또는 다른 Claude Code 로그인을 사용합니다. 먼저 Claude Code를 설치하고 로그인하세요.",
   "provider.connect.claudeAgent.install": "Claude Code 설치",
   "provider.connect.claudeAgent.signIn.command": "로그인 명령어",
-  "provider.connect.claudeAgent.connect": "연결",
   "provider.connect.claudeAgent.checkAgain": "다시 확인",
-  "provider.connect.claudeAgent.checking": "Claude Code 확인 중",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Code가 준비되었는지 확인할 수 없습니다. 설치 및 로그인 여부를 확인한 후 다시 확인하세요.",
   "provider.connect.command.waiting": "명령어가 끝나기를 기다리는 중",
   "provider.connect.command.expired": "인증이 만료되었습니다",
   "provider.connect.form.required": "답변이 필요합니다",

@@ -999,11 +999,7 @@ export const dict = {
     "ތިބާގެ Claude ޕްލޭން ނުވަތަ އެހެން Claude Code ލޮގިނެއް ބޭނުންކުރާ. ފުރަތަމަ Claude Code އިންސްޓޯލްކޮށް ސައިން އިން ވާށެވެ.",
   "provider.connect.claudeAgent.install": "Claude Code އިންސްޓޯލް ކުރާ",
   "provider.connect.claudeAgent.signIn.command": "ސައިން އިން ކޮމާންޑް",
-  "provider.connect.claudeAgent.connect": "ގުޅުވާ",
   "provider.connect.claudeAgent.checkAgain": "އަލުން ޗެކްކުރާ",
-  "provider.connect.claudeAgent.checking": "Claude Code ޗެކްކުރަމުން",
-  "provider.connect.claudeAgent.timeout":
-    "Claude Code ތައްޔާރުކަން ޔަޤީން ނުކުރެވުނެވެ. އެއީ އިންސްޓޯލްކޮށް ސައިން އިން ވެފައިވާކަން ކަށަވަރުކޮށް، ދެން އަލުން ޗެކްކުރާށެވެ.",
   "provider.connect.command.waiting": "ކޮމާންޑް ނިމެންދެން އިންތިޒާރުކުރަމުން",
   "provider.connect.command.expired": "އޮތެންޓިކޭޝަންގެ މުއްދަތު ހަމަވެއްޖެ",
   "provider.connect.form.required": "ޖަވާބު ބޭނުންވެއެވެ",

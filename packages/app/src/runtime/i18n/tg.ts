@@ -978,11 +978,7 @@ export const dict = {
     "Нақшаи Claude ё воридшавии дигари Claude Code-ро истифода баред. Аввал Claude Code-ро насб кунед ва ворид шавед.",
   "provider.connect.claudeAgent.install": "Насб кардани Claude Code",
   "provider.connect.claudeAgent.signIn.command": "Фармони воридшавӣ",
-  "provider.connect.claudeAgent.connect": "Пайваст кардан",
   "provider.connect.claudeAgent.checkAgain": "Аз нав санҷед",
-  "provider.connect.claudeAgent.checking": "Claude Code санҷида мешавад",
-  "provider.connect.claudeAgent.timeout":
-    "Омода будани Claude Code-ро тасдиқ карда натавонист. Боварӣ ҳосил кунед, ки он насб шудааст ва шумо ворид шудаед, баъд аз нав санҷед.",
   "provider.connect.command.waiting": "Интизори анҷоми фармон",
   "provider.connect.command.expired": "Мӯҳлати аутентификатсия гузашт",
   "provider.connect.form.required": "Ҷавоб лозим аст",

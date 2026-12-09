@@ -7,7 +7,7 @@ export function StepActions(props: { children: JSX.Element }) {
   return <div class="flex flex-wrap items-center justify-end gap-2 self-stretch">{props.children}</div>
 }
 
-// The main action while the sign-in finishes elsewhere: the browser, a command, or the Claude Code check.
+// The main action while the sign-in finishes elsewhere: the browser or a command.
 export function WaitingButton(props: { children: JSX.Element }) {
   return (
     <Button variant="loading" class="!ps-1.5" aria-live="polite">

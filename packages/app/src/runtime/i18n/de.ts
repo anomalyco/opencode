@@ -995,11 +995,7 @@ export const dict = {
     "Ihr Claude-Abo oder eine andere Claude-Code-Anmeldung verwenden. Installieren Sie zuerst Claude Code und melden Sie sich an.",
   "provider.connect.claudeAgent.install": "Claude Code installieren",
   "provider.connect.claudeAgent.signIn.command": "Anmeldebefehl",
-  "provider.connect.claudeAgent.connect": "Verbinden",
   "provider.connect.claudeAgent.checkAgain": "Erneut prüfen",
-  "provider.connect.claudeAgent.checking": "Claude Code wird geprüft",
-  "provider.connect.claudeAgent.timeout":
-    "Es konnte nicht bestätigt werden, dass Claude Code bereit ist. Stellen Sie sicher, dass es installiert ist und Sie angemeldet sind, und prüfen Sie dann erneut.",
   "provider.connect.command.waiting": "Warten auf Abschluss des Befehls",
   "provider.connect.command.expired": "Authentifizierung abgelaufen",
   "provider.connect.form.required": "Antwort erforderlich",
