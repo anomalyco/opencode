@@ -15,7 +15,7 @@ import { opencode } from "@opencode/ai-sdk-provider"
 import { generateText } from "ai"
 
 const { text } = await generateText({
-  model: opencode("claude-sonnet-5-5"),
+  model: opencode("kimi-k3"),
   prompt: "Say hi",
 })
 ```
@@ -39,14 +39,15 @@ through Messages, GPT models through Responses, Gemini models through `generateC
 Completions, the same [endpoints](/console/api/inference#endpoints) you'd call yourself.
 
 ```ts
-opencode("gpt-6.1-sol")
-opencode("kimi-k3")
+opencode("glm-5.3")
+opencode("deepseek-v4.1-flash")
+opencode("claude-sonnet-5-5")
 ```
 
 Embedding, image and decision models have their own methods.
 
 ```ts
-opencode.embeddingModel("text-embedding-3-small")
+opencode.embeddingModel("qwen3-embedding-8b")
 opencode.imageModel("gemini-nano-banana-2.1")
 opencode.decisionModel("jev-1.14")
 ```
@@ -74,7 +75,7 @@ key. The connection ID (`conn_...`) is on the provider's page in the Console.
 ```ts
 const openrouter = opencode.connection("conn_...")
 
-await generateText({ model: openrouter("anthropic/claude-sonnet-4-6"), prompt: "Say hi" })
+await generateText({ model: openrouter("moonshotai/kimi-k3"), prompt: "Say hi" })
 ```
 
 ## Cost
@@ -83,7 +84,7 @@ Every response carries what the request cost at `providerMetadata.opencode.usage
 [Inference API's cost](/console/api/inference#cost) in camelCase. A stream reports it when it finishes.
 
 ```ts
-const { providerMetadata } = await generateText({ model: opencode("claude-sonnet-5-5"), prompt: "Say hi" })
+const { providerMetadata } = await generateText({ model: opencode("kimi-k3"), prompt: "Say hi" })
 
 providerMetadata?.opencode?.usage
 // { cost: 0.00041, listCost: 0.00041, billingSource: "balance", tokens: { input: 12, output: 24, ... } }
