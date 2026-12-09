@@ -1,4 +1,4 @@
-//! How every popover opens and closes: the ⌃⌥⌘K Popover knobs. [`super::place`] gives the surface
+//! How every popover opens and closes: the ⌥⇧⌘K Popover knobs. [`super::place`] gives the surface
 //! its entrance and exit from them, and the commits that open and close a popover go through
 //! [`opening`] and [`closing`]. By default a popover grows out of the control that opened it
 //! in 0.12 s and is gone in the frame it closes (Kit, t1150).

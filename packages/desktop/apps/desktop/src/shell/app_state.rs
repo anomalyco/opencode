@@ -36,7 +36,7 @@ pub struct DiagState {
     /// `--debug`: the status bar with the edge, the source and the last status.
     pub debug: rune::Tracked<bool>,
     pub status: rune::Tracked<String>,
-    /// Live look-and-feel sliders (⌃⌥⌘K).
+    /// Live look-and-feel sliders (⌥⇧⌘K).
     pub knobs: rune::Tracked<Box<rune_knobs::Knobs>>,
     /// The frame recorder and its scrubber, for animation glitches (⌘⇧⌥R).
     pub glitch: rune::Tracked<glitch::Glitch>,

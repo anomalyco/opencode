@@ -106,7 +106,7 @@ pub fn set_frame(active: bool, dilated: bool) {
     DILATED.set(dilated);
 }
 
-/// Pushes this frame's live ⌃⌥⌘K `Tables` knob values before view and row building.
+/// Pushes this frame's live ⌥⇧⌘K `Tables` knob values before view and row building.
 pub fn sync_table_knobs(look: TableLook, width: TableWidth, hug: bool, fade: TableFade) {
     if matches!(LOOK.get(), LookSource::Knobs(_)) {
         LOOK.set(LookSource::Knobs(look));

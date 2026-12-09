@@ -1,5 +1,5 @@
 //! The storybook (⌘⇧D), on Rune's `App::playground`: one story per component, grouped by type,
-//! each alone on a plain stage with only its knobs (the values ⌃⌥⌘K tunes) and its triggers
+//! each alone on a plain stage with only its knobs (the values ⌥⇧⌘K tunes) and its triggers
 //! beside it. A story is a scene: a fresh fixture world, with its R step setting the component
 //! up and starting its motion, so a replay runs the same every time. The app as it was waits
 //! beside the playground untouched and comes back on Esc or ⌘⇧D, with the knobs as the stories

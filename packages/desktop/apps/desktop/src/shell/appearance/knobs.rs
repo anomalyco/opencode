@@ -1,4 +1,4 @@
-//! Live look-and-feel sliders: ⌃⌥⌘K, pick a region, drag a knob, and Copy puts the values on the
+//! Live look-and-feel sliders: ⌥⇧⌘K, pick a region, drag a knob, and Copy puts the values on the
 //! clipboard to paste back to an agent.
 
 use rune::{El, KeyEvent, Tx};
@@ -519,7 +519,7 @@ fn set_cli_knob(s: &mut App, group: &Group, knob: &Knob, value: f32) {
     note_cli_override(s, group, knob);
 }
 
-/// Restores saved non-default ⌃⌥⌘K knob overrides from `rune.dev` (`knobs`) on live launches.
+/// Restores saved non-default ⌥⇧⌘K knob overrides from `rune.dev` (`knobs`) on live launches.
 pub fn restore(s: &mut App) {
     if let Some(serde_json::Value::Object(map)) = crate::storage::json(crate::storage::DEV, STORAGE_KEY) {
         for g in groups() {
@@ -542,7 +542,7 @@ pub fn mark_synced(s: &App) {
     mark_mirror_synced(s);
 }
 
-/// Saves non-default ⌃⌥⌘K knob overrides to `rune.dev` (`knobs`) when `s.diag.knobs` changes,
+/// Saves non-default ⌥⇧⌘K knob overrides to `rune.dev` (`knobs`) when `s.diag.knobs` changes,
 /// skipping Settings-mirrored experimental knobs and any knob still at its launch CLI override
 /// (`--knob`, `--preset`, `--table-look`). `Reset` (returning knobs to defaults) deletes the
 /// stored entry cleanly.
@@ -632,7 +632,7 @@ pub fn apply_arg(s: &mut App, pair: &str) {
     }
 }
 
-/// Toggles the ⌃⌥⌘K tuning layer when built with the `knobs` feature.
+/// Toggles the ⌥⇧⌘K tuning layer when built with the `knobs` feature.
 pub fn toggle(s: &mut App, tx: &mut Tx) -> bool {
     if !cfg!(feature = "knobs") {
         return false;
@@ -663,7 +663,7 @@ pub fn escape(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// ⌃⌥⌘K (`Ctrl+Alt+Shift+K` on Windows and Linux) toggles the layer; Esc closes an open knobs
+/// ⌥⇧⌘K (`Ctrl+Alt+Shift+K` on Windows and Linux) toggles the layer; Esc closes an open knobs
 /// menu first, then the layer.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !cfg!(feature = "knobs") {
