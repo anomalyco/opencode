@@ -130,11 +130,12 @@ export const rootCause = (error: unknown): unknown =>
 
 const CONNECTION_LOST = "Connection lost while reading the response"
 
-/** The executor's body limits fail the read with these messages, which name the limit once it is a `TransportError`. */
-export const BODY_TIMEOUT_MESSAGES = {
-  chunk: "Timed out waiting for response data",
-  total: "Timed out waiting for the response to complete",
-} as const
+/** One of the executor's body limits elapsed while reading the response; `scope` names which. */
+export class BodyTimeoutError extends Cause.TimeoutError {
+  constructor(readonly scope: "chunk" | "total") {
+    super(scope === "chunk" ? "Timed out waiting for response data" : "Timed out waiting for the response to complete")
+  }
+}
 
 export const httpError = (input: {
   readonly error: unknown
@@ -172,12 +173,7 @@ export const httpError = (input: {
     return transportError({
       message: message ?? "HTTP transport timed out",
       code: code ?? "Timeout",
-      timeout:
-        message === BODY_TIMEOUT_MESSAGES.chunk
-          ? "chunk"
-          : message === BODY_TIMEOUT_MESSAGES.total
-            ? "total"
-            : undefined,
+      timeout: source instanceof BodyTimeoutError ? source.scope : undefined,
     })
   if (!HttpClientError.isHttpClientError(input.error))
     return transportError({ message: message ?? "HTTP transport failed", code })

@@ -1,4 +1,4 @@
-import { Cause, Clock, Context, Duration, Effect, Layer, Stream } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Stream } from "effect"
 import {
   FetchHttpClient,
   Headers,
@@ -18,7 +18,7 @@ import {
 } from "../schema/options.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
 import {
-  BODY_TIMEOUT_MESSAGES,
+  BodyTimeoutError,
   ClientMiddleware,
   composeMiddleware,
   CurrentMiddleware,
@@ -198,12 +198,12 @@ const timeoutError = (
     }),
   })
 
-const bodyTimeoutError = (response: HttpClientResponse.HttpClientResponse, message: string) =>
+const bodyTimeoutError = (response: HttpClientResponse.HttpClientResponse, scope: BodyTimeoutError["scope"]) =>
   new HttpClientError.HttpClientError({
     reason: new HttpClientError.DecodeError({
       request: response.request,
       response,
-      cause: new Cause.TimeoutError(message),
+      cause: new BodyTimeoutError(scope),
     }),
   })
 
@@ -227,7 +227,7 @@ const withBodyTimeouts = (
     ),
     Stream.timeoutOrElse({
       duration: limits.chunk,
-      orElse: () => Stream.fail(bodyTimeoutError(raw, BODY_TIMEOUT_MESSAGES.chunk)),
+      orElse: () => Stream.fail(bodyTimeoutError(raw, "chunk")),
     }),
   )
   const deadline = limits.deadline
@@ -239,7 +239,7 @@ const withBodyTimeouts = (
             chunked.pipe(
               Stream.interruptWhen(
                 Effect.sleep(Duration.millis(Math.max(0, deadline - now))).pipe(
-                  Effect.andThen(Effect.fail(bodyTimeoutError(raw, BODY_TIMEOUT_MESSAGES.total))),
+                  Effect.andThen(Effect.fail(bodyTimeoutError(raw, "total"))),
                 ),
               ),
             ),
