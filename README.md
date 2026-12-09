@@ -69,6 +69,14 @@
 - The speed rules (`.opencode/rules/speed.md`): loaded for every agent; batch reads, one-pass multi-file edits, no re-reading unchanged files, terse replies.
 - The pokecode theme (`.opencode/themes/pokecode.json`): the amber-on-navy look, set as the default in `.opencode/tui.json`.
 
+### Information
+
+- Is it really free? Yes. The fork adds no caps, subscriptions or keys; sign in with Google and your account's own Gemini quotas apply.
+- Does it need an API key? No. The `jenslys/opencode-gemini-auth` plugin handles Google sign-in on first run.
+- Why one model everywhere? Google Gemini 3.8 Flash is the fast tier; the default, small model, background tasks and every agent and command run it, so behavior stays consistent.
+- Where is Safety Mark 58? Not in this fork; it was removed deliberately and lives in the separate Tableboard Mark-LI repo.
+- How does the upstream sync work? `main` tracks the latest upstream `dev`, and FORK-CHANGELOG.md lists what this fork changed on top.
+
 ### Installation
 
 ```bash

@@ -4,6 +4,7 @@ Changes from upstream opencode, newest first.
 
 ## December 9, 2026
 
+- Information: the README's fork section gained an Information block answering the five most common questions (free, keyless, one model everywhere, no Safety Mark 58, upstream sync).
 - Updated description: the repo description now names free, unlimited and keyless, Gemini 3.8 Flash everywhere, the speed rules, the built-in Luau tooling, the pokecode theme and the upstream sync.
 - Detail: the README's fork section now documents every built-in in its own paragraph (tableboard agent, /luau, /poke, ship-systems skill, speed rules, pokecode theme), each with its file path.
 - Upgrades to coding speed: a new .opencode/rules/speed.md loaded for every agent (batch reads, one-pass multi-file edits, no re-reading unchanged files, terse replies), so tasks take fewer turns on the fast Flash tier.
