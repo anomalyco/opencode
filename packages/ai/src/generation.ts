@@ -7,11 +7,10 @@ export interface JobOptions {
   readonly apiKey?: string | Secret
 }
 
-/** Why a generation ended in `error`. */
-export const Reason = Schema.Literals(["failed", "cancelled", "expired"])
-export type Reason = Schema.Schema.Type<typeof Reason>
-
-/** One status read of a submitted generation. `progress` exists only while running and `reason` only on `error`. */
+/**
+ * One status read of a submitted generation. `failed` carries the provider's failure, the same error `result` fails
+ * with; `cancelled` and `expired` jobs will never have a result.
+ */
 export type Status =
   | {
       readonly status: "running"
@@ -19,7 +18,9 @@ export type Status =
       readonly progress?: number
     }
   | { readonly status: "completed" }
-  | { readonly status: "error"; readonly reason: Reason }
+  | { readonly status: "failed"; readonly error: AIError }
+  | { readonly status: "cancelled" }
+  | { readonly status: "expired" }
 
 /** A submitted generation. Store `id` with the model to read the job later, from any process. */
 export interface Job {

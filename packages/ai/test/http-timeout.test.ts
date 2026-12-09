@@ -80,6 +80,7 @@ describe("HTTP transport timeouts", () => {
         operation: "request",
         code: "Timeout",
       })
+      expect(error.details).toEqual({ kind: "timeout", scope: "headers" })
     }),
   )
 
@@ -96,6 +97,7 @@ describe("HTTP transport timeouts", () => {
 
       expect(error.reason).toMatchObject({ _tag: "Transport", transport: "http", operation: "read", code: "Timeout" })
       expect(error.reason.http).toMatchObject({ status: 200 })
+      expect(error.details).toEqual({ kind: "timeout", scope: "chunk" })
     }),
   )
 
@@ -151,6 +153,7 @@ describe("HTTP transport timeouts", () => {
       const error = yield* Fiber.join(fiber)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: "Timeout" })
+      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
     }),
   )
 
@@ -163,6 +166,7 @@ describe("HTTP transport timeouts", () => {
       const error = yield* Fiber.join(fiber)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
+      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
     }),
   )
 

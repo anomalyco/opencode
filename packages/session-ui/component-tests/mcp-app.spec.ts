@@ -2,6 +2,14 @@ import { expect, sourceURL, test } from "../../lab/playwright/test"
 
 const mcpApp = sourceURL(new URL("../src/tools/mcp-app.ts", import.meta.url))
 
+test("a Code Mode script shows the view of the MCP tool it called", async ({ mount }) => {
+  const root = await mount("mcp-app--code-mode")
+  const view = root.frameLocator('[data-slot="mcp-app-frame"]')
+
+  await expect(view.locator("#city")).toHaveText("Oslo")
+  await expect(view.locator("#temp")).toHaveText("2°")
+})
+
 // The document a view runs as the browser parses it: whatever the server's HTML starts with, the policy applies before
 // any of its scripts, so a fetch to an origin the server didn't declare is refused.
 test("an MCP App view's CSP applies before any of the server's markup", async ({ mount, page }) => {

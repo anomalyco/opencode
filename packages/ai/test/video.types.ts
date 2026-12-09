@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import {
+  type AIError,
   Media,
   type VideoModel,
   VideoResponse,
@@ -109,9 +110,9 @@ type GenerateSuccess = Assert<Equal<Success<typeof generatedVideo>, VideoRespons
 void (true satisfies GenerateSuccess)
 
 declare const videoStatus: VideoStatus
-// @ts-expect-error `reason` exists only on an `error` status.
-void videoStatus.reason
-if (videoStatus.status === "error") void (videoStatus.reason satisfies "failed" | "cancelled" | "expired")
+// @ts-expect-error `error` exists only on a `failed` status.
+void videoStatus.error
+if (videoStatus.status === "failed") void (videoStatus.error satisfies AIError)
 if (videoStatus.status === "running") void (videoStatus.progress satisfies number | undefined)
 
 type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.video.status>>, VideoStatus>>

@@ -232,10 +232,14 @@ const layer = Layer.effect(
         ),
       )
       if (status.status === "running") return
-      if (status.status === "error") {
-        const reason = status.reason ?? "failed"
-        return yield* finish(id, job, { status: "error", reason, error: `The provider reported the job as ${reason}` })
-      }
+      if (status.status === "failed")
+        return yield* finish(id, job, { status: "error", reason: "failed", error: status.error.message })
+      if (status.status !== "completed")
+        return yield* finish(id, job, {
+          status: "error",
+          reason: status.status,
+          error: `The provider reported the job as ${status.status}`,
+        })
       const outcome = yield* download(job).pipe(
         Effect.retry({ times: 2, schedule: Schedule.exponential("1 second") }),
         Effect.map((written): Outcome => ({ status: "completed", blobs: written })),
