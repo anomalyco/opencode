@@ -326,15 +326,20 @@ export function createPluginContext(input: {
         },
       },
       slot(value: SlotClaim) {
-        // Keys are counter-suffixed so one plugin may claim several places;
-        // order within the plugin is registration order.
-        const key = `slot#${claims++}`
+        // JavaScript and untyped plugins can bypass the public TypeScript shape.
+        if (typeof value !== "object" || value === null)
+          throw new Error("Slot claim must be an object")
         // Exactly one placement kind, enforced at runtime for untyped plugins.
         const kinds = placements.filter((item) => value[item] !== undefined)
         if (kinds.length !== 1) throw new Error("Slot claim requires exactly one placement key")
         const kind = kinds[0]
+        const target = value[kind]
+        if (typeof target !== "string") throw new Error(`Slot claim "${kind}" target must be a string`)
+        // Keys are counter-suffixed so one plugin may claim several places;
+        // order within the plugin is registration order.
+        const key = `slot#${claims++}`
         input.registry.set("slots", key, {
-          placement: { kind, target: value[kind] as string },
+          placement: { kind, target },
           // The registration map erases the path-specific input type.
           render: (slotInput) => provide(() => (value.render as SlotRender)(slotInput)),
         })
