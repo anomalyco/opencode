@@ -34,7 +34,7 @@ use tungstenite::stream::MaybeTlsStream;
 use crate::connection::{Connection, Effect, Event, Failure, Size, Sizing};
 use crate::core::VtCore;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::inbox::SocketWait;
+use crate::inbox::{SocketWait, WatchedSocket};
 use crate::pty::{
     COALESCE_BUDGET, COALESCE_MAX_BYTES, Screen, SessionStatus, SharedState, TerminalConfig, WorkerCmd,
     apply_worker_cmd, build_core,
@@ -42,7 +42,7 @@ use crate::pty::{
 use crate::types::VtEvent;
 
 #[cfg(not(target_arch = "wasm32"))]
-type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+pub(crate) type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
 // A page's attachment: its own WebSocket, on a task of the page's event loop.
 #[cfg(target_arch = "wasm32")]
@@ -103,16 +103,16 @@ pub(crate) fn run_persistent_worker(
     let Some((mut screen, mut grid)) = restore(&config, &snapshot, &shared, &waker) else { return };
     let mut conn = Connection::new();
     let mut sizing = Sizing::Unmeasured;
-    let mut ws = match connect(&url) {
+    let ws = match connect(&url) {
         Ok(socket) => socket,
         // Setting the socket up failed (`socket.errored`).
         Err(_) => return errored(&mut conn, &shared, &waker),
     };
     // A keystroke is a few bytes: send it now, not after the last one's ACK (Nagle).
     tcp(&ws).set_nodelay(true).ok();
-    if wait.watch(tcp(&ws)).is_err() {
+    let Ok(mut ws) = wait.watch(ws) else {
         return finish(&shared, &waker, failed(Failure::Failed));
-    }
+    };
     shared.set_status(SessionStatus::Connected);
     waker();
 
@@ -127,12 +127,15 @@ pub(crate) fn run_persistent_worker(
         // Asleep in the kernel until the socket has data (or room, while a frame waits to go
         // out), a command or a read of the snapshot wakes it, or a deadline passes.
         let timeout = if more { Some(std::time::Duration::ZERO) } else { worker.next_deadline() };
-        wait.wait(tcp(&ws), worker.unflushed, timeout);
+        ws.wait(worker.unflushed, timeout);
     };
-    wait.forget(tcp(&ws));
     match end {
-        Some(status) => finish(&shared, &waker, status),
+        Some(status) => {
+            drop(ws);
+            finish(&shared, &waker, status);
+        }
         None => {
+            let mut ws = ws.into_inner();
             tcp(&ws).set_nonblocking(false).ok();
             ws.close(None).ok();
             ws.flush().ok();
@@ -212,15 +215,15 @@ trait Link {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Link for Socket {
+impl Link for WatchedSocket<'_> {
     fn read(&mut self) -> tungstenite::Result<Message> {
-        WebSocket::read(self)
+        WatchedSocket::read(self)
     }
     fn send(&mut self, message: Message) -> tungstenite::Result<()> {
-        WebSocket::send(self, message)
+        WatchedSocket::send(self, message)
     }
     fn flush(&mut self) -> tungstenite::Result<()> {
-        WebSocket::flush(self)
+        WatchedSocket::flush(self)
     }
 }
 
@@ -406,7 +409,7 @@ impl Worker<'_> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn tcp(ws: &Socket) -> &TcpStream {
+pub(crate) fn tcp(ws: &Socket) -> &TcpStream {
     match ws.get_ref() {
         MaybeTlsStream::Plain(tcp) => tcp,
         MaybeTlsStream::Rustls(tls) => tls.get_ref(),

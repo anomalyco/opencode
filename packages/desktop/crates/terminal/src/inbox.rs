@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::persistent_pty::{Socket, tcp};
 use crate::pty::WorkerCmd;
 
 #[derive(Clone)]
@@ -61,25 +63,71 @@ impl SocketWait {
         self.poller.notify().ok();
     }
 
-    /// Starts watching `socket` (non-blocking from here on).
-    pub(crate) fn watch(&self, socket: &std::net::TcpStream) -> std::io::Result<()> {
-        socket.set_nonblocking(true)?;
-        // SAFETY: the worker owns the socket for as long as it waits on it and calls `forget`
-        // before the socket closes.
-        unsafe { self.poller.add(socket, polling::Event::readable(Self::KEY)) }
+    /// Starts watching `socket` (non-blocking from here on) and returns an owning guard that
+    /// deregisters it before `socket` is dropped, including when the worker unwinds.
+    pub(crate) fn watch(&self, socket: Socket) -> std::io::Result<WatchedSocket<'_>> {
+        let stream = tcp(&socket);
+        stream.set_nonblocking(true)?;
+        // SAFETY: `WatchedSocket` owns `socket`, never exposes `&mut Socket` so the underlying
+        // `TcpStream` cannot be swapped or closed early, and calls `poller.delete` in `Drop` and
+        // `into_inner` before `socket` is dropped or returned.
+        unsafe { self.poller.add(stream, polling::Event::readable(Self::KEY)) }?;
+        Ok(WatchedSocket {
+            wait: self,
+            socket: std::mem::ManuallyDrop::new(socket),
+        })
+    }
+}
+
+/// Owns a registered persistent PTY [`Socket`] so every exit — normal return or panic unwind —
+/// removes the socket from its [`SocketWait`] poller before dropping the socket handle.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct WatchedSocket<'a> {
+    wait: &'a SocketWait,
+    socket: std::mem::ManuallyDrop<Socket>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WatchedSocket<'_> {
+    pub(crate) fn read(&mut self) -> tungstenite::Result<tungstenite::Message> {
+        self.socket.read()
     }
 
-    pub(crate) fn forget(&self, socket: &std::net::TcpStream) {
-        self.poller.delete(socket).ok();
+    pub(crate) fn send(&mut self, message: tungstenite::Message) -> tungstenite::Result<()> {
+        self.socket.send(message)
+    }
+
+    pub(crate) fn flush(&mut self) -> tungstenite::Result<()> {
+        self.socket.flush()
     }
 
     /// Sleeps until the socket is readable (or writable, with `write`), a notify, or `timeout`.
-    pub(crate) fn wait(&self, socket: &std::net::TcpStream, write: bool, timeout: Option<std::time::Duration>) {
-        if self.poller.modify(socket, polling::Event::new(Self::KEY, true, write)).is_err() {
+    pub(crate) fn wait(&self, write: bool, timeout: Option<std::time::Duration>) {
+        if self.wait.poller.modify(tcp(&self.socket), polling::Event::new(SocketWait::KEY, true, write)).is_err() {
             return;
         }
         let mut events = polling::Events::new();
-        self.poller.wait(&mut events, timeout).ok();
+        self.wait.poller.wait(&mut events, timeout).ok();
+    }
+
+    /// Deregisters the socket from its poller and returns ownership of it.
+    pub(crate) fn into_inner(mut self) -> Socket {
+        self.wait.poller.delete(tcp(&self.socket)).ok();
+        // SAFETY: `self.socket` is initialized and never accessed again because `self` is
+        // forgotten immediately below (`self.wait` is a shared reference with no drop glue).
+        let socket = unsafe { std::mem::ManuallyDrop::take(&mut self.socket) };
+        std::mem::forget(self);
+        socket
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for WatchedSocket<'_> {
+    fn drop(&mut self) {
+        self.wait.poller.delete(tcp(&self.socket)).ok();
+        // SAFETY: `self.socket` is initialized and `drop` runs at most once; `into_inner`
+        // forgets `self` immediately after taking `self.socket`.
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.socket) };
     }
 }
 
