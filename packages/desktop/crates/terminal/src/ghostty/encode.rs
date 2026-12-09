@@ -264,25 +264,36 @@ impl MouseEncoder {
 }
 
 /// Encodes paste payload `text` via `ghostty_paste_encode`, retrying once with a resized output
-/// buffer if `GHOSTTY_OUT_OF_SPACE` is returned.
+/// buffer if `GHOSTTY_OUT_OF_SPACE` is returned. Fails closed with an empty `Vec` if encoding
+/// fails, overflows, or cannot allocate so raw unsanitized bytes are never returned.
 pub(crate) fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     let mut mutable_in = text.as_bytes().to_vec();
-    let mut out = vec![0u8; mutable_in.len().saturating_add(32)];
+    let Some(initial_len) = mutable_in.len().checked_add(32) else {
+        return Vec::new();
+    };
+    let mut out = vec![0u8; initial_len];
     let (rc, written) = try_encode_paste(&mut mutable_in, &mut out, bracketed);
     if rc == GHOSTTY_OUT_OF_SPACE && written > out.len() {
-        let mut retry_in = text.as_bytes().to_vec();
-        out.resize(written.saturating_add(16), 0);
-        let (rc2, written2) = try_encode_paste(&mut retry_in, &mut out, bracketed);
-        if rc2 == GHOSTTY_SUCCESS {
-            out.truncate(written2);
-            return out;
+        let Some(retry_len) = written.checked_add(16) else {
+            return Vec::new();
+        };
+        if out.try_reserve(retry_len - out.len()).is_err() {
+            return Vec::new();
         }
-    }
-    if rc == GHOSTTY_SUCCESS {
+        let mut retry_in = text.as_bytes().to_vec();
+        out.resize(retry_len, 0);
+        let (rc2, written2) = try_encode_paste(&mut retry_in, &mut out, bracketed);
+        if rc2 == GHOSTTY_SUCCESS && written2 <= out.len() {
+            out.truncate(written2);
+            out
+        } else {
+            Vec::new()
+        }
+    } else if rc == GHOSTTY_SUCCESS && written <= out.len() {
         out.truncate(written);
         out
     } else {
-        text.as_bytes().to_vec()
+        Vec::new()
     }
 }
 

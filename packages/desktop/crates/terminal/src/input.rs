@@ -96,6 +96,9 @@ impl VtCore {
         )
     }
 
+    /// Encodes `text` for pasting into the PTY using `libghostty-vt` (applying bracketed-paste
+    /// framing and sanitization when `?2004` is active). Fails closed with an empty `Vec` if
+    /// encoding fails or overflows so raw unsanitized bytes are never written to the PTY.
     pub fn encode_paste(&self, text: &str) -> Vec<u8> {
         if text.is_empty() {
             return Vec::new();
