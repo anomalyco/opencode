@@ -1,13 +1,15 @@
 //! Desktop `Secrets` service adapter over `opencode_plugin_runtime::secrets`
-//! (OS-backed per-plugin keyring, strictly namespaced to `opencode.plugin.<id>`, fail-closed).
-//! Runs OS keyring calls on a dedicated short-lived thread so a locked macOS/Linux keychain prompt
-//! never stalls the shared 4-thread `plugin_host::tasks` worker pool.
+//! (OS-backed per-plugin keyring, strictly namespaced to `opencode.plugin.<id>/<key>`,
+//! fail-closed; isolated in-memory store in headless runs).
+//! Runs persistent OS keyring calls on a dedicated short-lived thread so a locked macOS/Linux
+//! keychain prompt never stalls the shared 4-thread `plugin_host::tasks` worker pool.
 
 #![forbid(unsafe_code)]
 
 use std::rc::Rc;
 
 use opencode_plugin_runtime::bindings::{EncodeData, TypedCompleter, services::secrets as binding};
+use opencode_plugin_runtime::secrets::{self, SecretValue};
 
 use super::{HostCtx, JsResult, Val, spec_half};
 use crate::plugin_host::vm::Vmx;
@@ -50,10 +52,15 @@ fn try_acquire_secret_slot() -> Option<SecretOpGuard> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_secret_op<R: EncodeData + Send + 'static>(
+    persistent: bool,
     done: TypedCompleter<R>,
     fallback: R,
     op: impl FnOnce() -> R + Send + 'static,
 ) {
+    if !persistent {
+        done.resolve(op());
+        return;
+    }
     let Some(guard) = try_acquire_secret_slot() else {
         done.resolve(fallback);
         return;
@@ -78,6 +85,7 @@ fn run_secret_op<R: EncodeData + Send + 'static>(
 
 #[cfg(target_arch = "wasm32")]
 fn run_secret_op<R: EncodeData + Send + 'static>(
+    _persistent: bool,
     done: TypedCompleter<R>,
     _fallback: R,
     op: impl FnOnce() -> R + Send + 'static,
@@ -91,7 +99,7 @@ struct SecretsHost {
 
 impl binding::Service for SecretsHost {
     fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
-        Ok(opencode_plugin_runtime::secrets::available())
+        Ok(secrets::available())
     }
 
     fn get_async(
@@ -101,7 +109,11 @@ impl binding::Service for SecretsHost {
         done: TypedCompleter<Option<String>>,
     ) -> JsResult<()> {
         let plugin = self.plugin.clone();
-        run_secret_op(done, None, move || opencode_plugin_runtime::secrets::get(&plugin, &key));
+        let store = secrets::default_store();
+        let persistent = store.is_persistent();
+        run_secret_op(persistent, done, None, move || {
+            secrets::get_in(&store, &plugin, &key).map(SecretValue::into_unprotected_string)
+        });
         Ok(())
     }
 
@@ -112,9 +124,12 @@ impl binding::Service for SecretsHost {
         value: String,
         done: TypedCompleter<bool>,
     ) -> JsResult<()> {
+        let value = SecretValue::new(value);
         let plugin = self.plugin.clone();
-        run_secret_op(done, false, move || {
-            opencode_plugin_runtime::secrets::set(&plugin, &key, &value)
+        let store = secrets::default_store();
+        let persistent = store.is_persistent();
+        run_secret_op(persistent, done, false, move || {
+            secrets::set_in(&store, &plugin, &key, value.as_str())
         });
         Ok(())
     }
@@ -126,7 +141,11 @@ impl binding::Service for SecretsHost {
         done: TypedCompleter<bool>,
     ) -> JsResult<()> {
         let plugin = self.plugin.clone();
-        run_secret_op(done, false, move || opencode_plugin_runtime::secrets::delete(&plugin, &key));
+        let store = secrets::default_store();
+        let persistent = store.is_persistent();
+        run_secret_op(persistent, done, false, move || {
+            secrets::delete_in(&store, &plugin, &key)
+        });
         Ok(())
     }
 }
