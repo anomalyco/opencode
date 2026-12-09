@@ -51,6 +51,7 @@ pub mod turn_diff;
 pub mod turn_errors;
 pub mod turns;
 pub mod usage;
+pub use timeline::user_markdown;
 pub mod user_parts;
 pub mod user_quotes;
 pub mod working;

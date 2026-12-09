@@ -49,8 +49,16 @@ pub const SOURCES_ICONS: Knob = Knob::choice("Site icons", &["Letters", "Site ic
     .hints(&["Show initials without contacting the site", "Fetch the icon from the site"]);
 pub const EXPERIMENTS: Group = Group::new("Experiments", "sources-chip", &[SOURCES_ENABLED, SOURCES_ICONS]);
 
+/// Render Markdown syntax in user message bubbles while leaving plain human prompts unchanged.
+pub const USER_MARKDOWN: Knob = Knob::choice("User message Markdown", &["Off", "On"], 1)
+    .about("Render Markdown in user message bubbles")
+    .hints(&[
+        "Plain text user bubbles as typed",
+        "Render Markdown syntax in user bubbles",
+    ]);
+
 pub const TIMELINE: &[Knob] = &[
-    GLOW_LENGTH, GLOW_RISE, GLOW_DECAY, GLOW_TAIL, GLOW_FADE, ROW_GROWTH,
+    USER_MARKDOWN, GLOW_LENGTH, GLOW_RISE, GLOW_DECAY, GLOW_TAIL, GLOW_FADE, ROW_GROWTH,
     ACTIONS_TAIL, JUMP_IN, JUMP_OUT, JUMP_RISE, IMAGE_FLIGHT, TILE_STYLE,
 ];
 
@@ -130,6 +138,7 @@ pub fn sync_tables(k: &Knobs) {
         _ => TableFade::Pt56,
     };
     sync_table_knobs(look, width, hug, fade);
+    opencode_ui::readability::set_user_markdown(k.get(&USER_MARKDOWN) > 0.5);
 }
 
 /// Composer chrome (`rune-chrome-live`): the model button's provider icon, path, caret and Go

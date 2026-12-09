@@ -137,66 +137,96 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         );
     }
     let ink = if pending { p.muted } else { p.text };
-    // Mentions read as badges (copying as their text); plain http(s) URLs become clickable links
-    // (`packages/session-ui/src/message/message-content.tsx` `CurrentHighlightedText`,
-    // `packages/session-ui/src/components/message-part.css:195-213`).
-    let (shown, badges, spans, links, paths) = crate::user_parts::bubble_badges(s, p, id, body, ink);
-    let highlights = if !pending { s.find_text_highlights(p, &format!("u-{id}")) } else { Vec::new() };
-    // File and folder badges, and (when the prompt contains RTL text) the paths, calls, flags
-    // and file names typed around them, each keep their own left-to-right order in the line.
-    // Pure-LTR text needs no LRI/PDI isolates around ASCII tokens (`message-part.css:176,192-198`),
-    // avoiding unnecessary run splits that perturb kerning and subpixel glyph placement.
-    let units: Vec<_> = if has_rtl(&shown) {
-        rune::text::ltr_units(&shown)
-            .into_iter()
-            .filter(|u| !badges.iter().any(|(r, _)| r.start < u.end && u.start < r.end))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut words = text(shown.clone()).key(format!("text-{id}")).font(crate::style::bubble_font(p.dark)).color(ink).wrap_anywhere().pills(badges).text_highlights(highlights);
-    if !spans.is_empty() {
-        words = words.spans(spans);
-    }
-    for r in paths.into_iter().chain(units) {
-        words = words.isolate(r, rune::Direction::Ltr);
-    }
-    if !links.is_empty() {
-        for link in links {
-            words = words.link(link);
-        }
-        let msg_session = (!session.is_empty()).then(|| session.to_owned());
-        let msg_id = id.to_owned();
-        words = words
-            .on_link(|s: &mut S, link: &str, tx: &mut Tx| {
-                if let Some(sid) = crate::user_parts::session_of_link(link) {
-                    // A chip, not an address: a middle click on it does nothing.
-                    if tx.button() != rune::PointerButton::Middle {
-                        s.open_session(sid, tx);
-                    }
-                } else {
-                    tx.instant();
-                    s.open_link(link, tx);
-                }
-            })
-            .on_link_secondary(move |s: &mut S, link: &str, press, tx: &mut Tx| {
-                if let Some(sid) = crate::user_parts::session_of_link(link) {
-                    s.session_chip_menu(sid, press, tx);
-                } else if !s.reply_link_menu(link, press, tx) {
-                    let at = crate::images::menu::MenuAt {
-                        session: msg_session.clone().or_else(|| s.active_session_id().map(str::to_owned)),
-                        message: Some(msg_id.clone()),
-                        image: None,
-                    };
-                    s.context_menu(at, press, tx);
-                }
-            });
-    }
-    // Each line reads in the direction of its own words, inside the bubble's
-    // (`message-part.css:176`, `:224`: `unicode-bidi: plaintext`).
-    let words = readable(p, words).dir_by_paragraph();
     let inline = quotes.is_some() && s.inline_quotes();
     let has_body = !body.trim().is_empty();
+    let quotes_beside = !inline && quotes.is_some() && has_body;
+    let use_md = crate::user_markdown::active_on(body);
+    let (words, plain_shown, fold) = if use_md {
+        let resolved_fold = if fold.viewport == 0.0 {
+            let vp = if s.fold_user_messages() && crate::fold::needs_viewport(body) {
+                crate::fold::viewport_for(s, session, body)
+            } else {
+                crate::fold::default_viewport()
+            };
+            crate::fold::Fold { viewport: vp, past: fold.past }
+        } else {
+            fold
+        };
+        let wrap_w = crate::fold::text_width(resolved_fold.viewport, quotes_beside);
+        let md = crate::user_markdown::view::<S>(s, p, session, id, body, pending, ink, wrap_w);
+        (md, None, resolved_fold)
+    } else {
+        // Mentions read as badges (copying as their text); plain http(s) URLs become clickable links
+        // (`packages/session-ui/src/message/message-content.tsx` `CurrentHighlightedText`,
+        // `packages/session-ui/src/components/message-part.css:195-213`).
+        let (shown, badges, spans, links, paths) = crate::user_parts::bubble_badges(s, p, id, body, ink);
+        let highlights = if !pending { s.find_text_highlights(p, &format!("u-{id}")) } else { Vec::new() };
+        // File and folder badges, and (when the prompt contains RTL text) the paths, calls, flags
+        // and file names typed around them, each keep their own left-to-right order in the line.
+        // Pure-LTR text needs no LRI/PDI isolates around ASCII tokens (`message-part.css:176,192-198`),
+        // avoiding unnecessary run splits that perturb kerning and subpixel glyph placement.
+        let units: Vec<_> = if has_rtl(&shown) {
+            rune::text::ltr_units(&shown)
+                .into_iter()
+                .filter(|u| !badges.iter().any(|(r, _)| r.start < u.end && u.start < r.end))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut words = text(shown.clone()).key(format!("text-{id}")).font(crate::style::bubble_font(p.dark)).color(ink).wrap_anywhere().pills(badges).text_highlights(highlights);
+        if !spans.is_empty() {
+            words = words.spans(spans);
+        }
+        for r in paths.into_iter().chain(units) {
+            words = words.isolate(r, rune::Direction::Ltr);
+        }
+        if !links.is_empty() {
+            for link in links {
+                words = words.link(link);
+            }
+            let msg_session = (!session.is_empty()).then(|| session.to_owned());
+            let msg_id = id.to_owned();
+            words = words
+                .on_link(|s: &mut S, link: &str, tx: &mut Tx| {
+                    if let Some(sid) = crate::user_parts::session_of_link(link) {
+                        // A chip, not an address: a middle click on it does nothing.
+                        if tx.button() != rune::PointerButton::Middle {
+                            s.open_session(sid, tx);
+                        }
+                    } else {
+                        tx.instant();
+                        s.open_link(link, tx);
+                    }
+                })
+                .on_link_secondary(move |s: &mut S, link: &str, press, tx: &mut Tx| {
+                    if let Some(sid) = crate::user_parts::session_of_link(link) {
+                        s.session_chip_menu(sid, press, tx);
+                    } else if !s.reply_link_menu(link, press, tx) {
+                        let at = crate::images::menu::MenuAt {
+                            session: msg_session.clone().or_else(|| s.active_session_id().map(str::to_owned)),
+                            message: Some(msg_id.clone()),
+                            image: None,
+                        };
+                        s.context_menu(at, press, tx);
+                    }
+                });
+        }
+        // Each line reads in the direction of its own words, inside the bubble's
+        // (`message-part.css:176`, `:224`: `unicode-bidi: plaintext`).
+        let words = readable(p, words).dir_by_paragraph();
+        // A `0.0` sentinel requests exact boolean threshold evaluation against badge-expanded `shown`.
+        let resolved_fold = if fold.viewport == 0.0 {
+            let vp = if s.fold_user_messages() && crate::fold::needs_viewport(&shown) {
+                crate::fold::viewport_for(s, session, &shown)
+            } else {
+                crate::fold::default_viewport()
+            };
+            crate::fold::Fold { viewport: vp, past: fold.past }
+        } else {
+            fold
+        };
+        (words, Some(shown), resolved_fold)
+    };
     // Inline quotes follow the words inside the fold, 8 pt under them, so Collapse long messages
     // folds the whole bubble; without words they give the message a bubble of its own
     // (`message-content.tsx` `renderBody`, `bubble`).
@@ -205,18 +235,14 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     } else {
         (words, quotes)
     };
-    // A `0.0` sentinel requests exact boolean threshold evaluation against badge-expanded `shown`.
-    let fold = if fold.viewport == 0.0 {
-        let vp = if s.fold_user_messages() && crate::fold::needs_viewport(&shown) {
-            crate::fold::viewport_for(s, session, &shown)
-        } else {
-            crate::fold::default_viewport()
-        };
-        crate::fold::Fold { viewport: vp, past: fold.past }
+    let fold_src = plain_shown.as_deref().unwrap_or(body);
+    let base_surface = opencode_ui::palette::flat(fill, p.bg_base);
+    let surface = if glow > 0.0 {
+        opencode_ui::palette::flat(p.lift.alpha(0.1 * glow), base_surface)
     } else {
-        fold
+        base_surface
     };
-    let words = crate::fold::view(s, p, id, &shown, words, fold, quotes.is_some() && has_body);
+    let words = crate::fold::view(s, p, id, fold_src, words, fold, quotes.is_some() && has_body, surface);
     let mut face = match quotes {
         Some(quotes) if inline => bubble.child(quotes),
         Some(cards) if !has_body => cards.key("bubble"),
@@ -228,7 +254,7 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         // never compete with it (`message-part.css:499-525`).
         // It stands at the end of the first line, on its right when that line reads left to right
         // and on its left when it reads right to left, so it never covers the prompt's first word.
-        let rtl = shown.lines().next().and_then(rune::Direction::of) == Some(rune::Direction::Rtl);
+        let rtl = fold_src.lines().next().and_then(rune::Direction::of) == Some(rune::Direction::Rtl);
         let (from, to) = if rtl { (fill, fill.alpha(0.0)) } else { (fill.alpha(0.0), fill) };
         let fade = el().key("menu-fade").w(16.0).h(20.0).linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, from), (1.0, to)]);
         let under = el().key("menu-under").size(20.0, 20.0).fill(fill).child(button);

@@ -23,6 +23,7 @@ mod row_height;
 mod span;
 mod turn_cache;
 pub mod tail;
+pub mod user_markdown;
 mod wrap;
 
 pub use dividers::divider_runs;

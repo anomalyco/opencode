@@ -286,11 +286,15 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         };
         let quotes = quote_open_stamp(expanded, id)?;
         let mut h = DefaultHasher::new();
+        let md_shape = crate::user_markdown::active_on(text).then(|| {
+            let math_v = if rune_kit::math::may_have_math(text) { record_math_read(); rune_kit::math::version(&r.key) } else { 0 };
+            (super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key), s.diagrams().hidden_in(text), s.media_store().markdown.version(), math_v)
+        });
         (
             layout, &t.session, &r.key, id.as_str(), text.as_str(),
             [*above, *below, fold_user, open, s.assistive()],
             [top.to_bits(), viewport.to_bits(), r.room_under(s).to_bits()],
-            quotes, s.user_status_version(id),
+            quotes, s.user_status_version(id), md_shape,
         )
             .hash(&mut h);
         return Some(h.finish());
@@ -458,7 +462,7 @@ fn plain_visible_tenths(line: &str) -> usize {
 }
 
 fn estimate_user(id: &str, text: &str, col_w: f32, fold_user: bool) -> Option<f32> {
-    if text.is_empty() { return None; }
+    if text.is_empty() || (crate::user_markdown::enabled() && (text.len() > ESTIMATE_MAX_BYTES || crate::user_markdown::has_markdown(text))) { return None; }
     let slice = cap_utf8(text, ESTIMATE_MAX_BYTES).trim_end();
     // Narrow comment-card bubbles use a fixed 342 pt width (`parts.rs`, > `col_w * 0.82` when `col_w < 417.1`).
     if slice.is_empty() || slice.contains("ses_") || !opencode_kit::mention::user_mentions(id).is_empty()

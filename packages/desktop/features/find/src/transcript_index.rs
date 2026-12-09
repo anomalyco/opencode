@@ -36,6 +36,8 @@ pub fn row_hash(ranges: &[Vec<Range<usize>>], active: Option<usize>) -> u64 {
 pub enum Kind {
     /// A user bubble: plain text as shown.
     Bubble,
+    /// A user bubble drawn as Markdown (`session_view::user_markdown::DIALECT`).
+    UserMarkdown,
     /// A reply's text part, drawn as Markdown.
     Reply,
     /// A reply with an outline (```` ```ui ````) while a plugin draws them: matched in the words it shows.
@@ -98,7 +100,7 @@ impl Source {
     /// The timeline's key for the row: `u-{id}` for a bubble, `t-{id}-{n}` for a reply's text.
     pub fn key(&self, row: usize) -> String {
         match self.rows[row].kind {
-            Kind::Bubble => format!("u-{}", self.id(row)),
+            Kind::Bubble | Kind::UserMarkdown => format!("u-{}", self.id(row)),
             Kind::Reply | Kind::Outline => format!("t-{}-{}", self.id(row), self.rows[row].n),
         }
     }
@@ -138,7 +140,11 @@ impl Index {
                 }
                 None => {
                     let body = source.body(i);
-                    let shows = (row.kind == Kind::Reply).then(|| Arc::new(Rendered::new(body)));
+                    let shows = match row.kind {
+                        Kind::Reply => Some(Arc::new(Rendered::new(body))),
+                        Kind::UserMarkdown => Some(Arc::new(Rendered::new_with(body, session_view::user_markdown::DIALECT))),
+                        Kind::Bubble | Kind::Outline => None,
+                    };
                     match &shows {
                         Some(r) => r.texts().for_each(|t| {
                             letters.push_str(&fold.letters(t));
@@ -232,7 +238,10 @@ impl Index {
         let body = self.source.body(row);
         match (self.source.kind(row), &self.rendered[row]) {
             (Kind::Bubble, _) => fold.find(body, query).into_iter().map(|r| vec![r]).collect(),
-            (Kind::Reply, Some(r)) => r.find(body, query, Case::Folded(fold)),
+            (Kind::UserMarkdown, Some(r)) | (Kind::Reply, Some(r)) => r.find(body, query, Case::Folded(fold)),
+            (Kind::UserMarkdown, None) => {
+                Rendered::new_with(body, session_view::user_markdown::DIALECT).find(body, query, Case::Folded(fold))
+            }
             (Kind::Reply, None) => rune_kit::markdown::find(body, query, Case::Folded(fold)),
             (Kind::Outline, _) => session_view::genui::find(body, query),
         }

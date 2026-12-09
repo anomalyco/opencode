@@ -6,7 +6,7 @@
 //! where it is, so a timeline pinned to its end doesn't scroll the prompt's start away. Closing a
 //! prompt whose top is scrolled above the timeline holds the toggle where it was pressed instead.
 
-use rune::{El, Tx, col, icon, row, text};
+use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use crate::TimelineHost;
@@ -19,7 +19,7 @@ use crate::style::{CONTENT_W, UI_MED};
 pub const OVER: usize = 12;
 pub const SHOW: usize = 8;
 /// The fade at the folded edge (Desktop's mask: the last 40 px).
-const FADE: f32 = 40.0;
+pub const FADE: f32 = 40.0;
 
 thread_local! {
     static VIEWPORT_W: std::cell::Cell<f32> = const { std::cell::Cell::new(CONTENT_W + 48.0) };
@@ -44,8 +44,11 @@ pub fn default_viewport() -> f32 {
 }
 
 /// Whether `text` can change fold state with viewport width (`lines` skips measuring when
-/// `text.len() <= 30 * OVER` or `hard > OVER`).
+/// `text.len() <= 30 * OVER` or `hard > OVER` for plain text, or `< 80` bytes for Markdown).
 pub fn needs_viewport(text: &str) -> bool {
+    if crate::user_markdown::active_on(text) {
+        return text.len() > 80;
+    }
     text.len() > 30 * OVER && text.trim_end().split('\n').count() <= OVER
 }
 
@@ -81,7 +84,7 @@ pub fn viewport<S: TimelineHost>(s: &S, session: &str) -> f32 {
 }
 
 const FOLD_THRESHOLD_KEPT: usize = 256;
-type FoldThresholdKey = (u64, usize, [u32; 3], u16, u64);
+type FoldThresholdKey = (u64, usize, [u32; 3], u16, u64, bool);
 
 thread_local! {
     static FOLD_THRESHOLDS: std::cell::RefCell<crate::timeline::lru::SessionLru<FoldThresholdKey, Option<(f32, f32)>, FOLD_THRESHOLD_KEPT>> =
@@ -90,7 +93,7 @@ thread_local! {
 
 /// Cached `(fold_vp, fit_vp)` bracket where `text` crosses [`OVER`] lines inside `[48.0, def]`,
 /// or `None` when `text` has the same fold state across the entire range.
-fn fold_bracket(text: &str, def: f32) -> Option<(f32, f32)> {
+fn fold_bracket(text: &str, def: f32, wrap_code: bool) -> Option<(f32, f32)> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
@@ -99,14 +102,14 @@ fn fold_bracket(text: &str, def: f32) -> Option<(f32, f32)> {
         crate::style::sides().to_bits(),
         crate::style::bubble_max().to_bits(),
     ];
-    let key = (h.finish(), text.len(), geom, opencode_ui::readability::stamp(), rune::text::font_epoch());
+    let key = (h.finish(), text.len(), geom, opencode_ui::readability::stamp(), rune::text::font_epoch(), wrap_code);
     FOLD_THRESHOLDS.with_borrow_mut(|cache| {
         *cache.get_or_insert_with(key, || {
-            if lines(text, text_width(def, false)) > OVER {
+            if lines_with(text, text_width(def, false), wrap_code) > OVER {
                 return None;
             }
             let mut lo = 48.0f32.min(def);
-            if lines(text, text_width(lo, false)) <= OVER {
+            if lines_with(text, text_width(lo, false), wrap_code) <= OVER {
                 return None;
             }
             let mut hi = def;
@@ -115,7 +118,7 @@ fn fold_bracket(text: &str, def: f32) -> Option<(f32, f32)> {
                     break;
                 }
                 let mid = 0.5 * (lo + hi);
-                if lines(text, text_width(mid, false)) > OVER {
+                if lines_with(text, text_width(mid, false), wrap_code) > OVER {
                     lo = mid;
                 } else {
                     hi = mid;
@@ -134,7 +137,10 @@ pub fn viewport_for<S: TimelineHost>(s: &S, session: &str, text: &str) -> f32 {
     if !s.fold_user_messages() {
         return def;
     }
-    let Some((lo, hi)) = fold_bracket(text, def) else {
+    let wrap_code = crate::user_markdown::active_on(text)
+        && crate::user_markdown::has_code_block(text)
+        && s.wrap_code_blocks();
+    let Some((lo, hi)) = fold_bracket(text, def, wrap_code) else {
         return def;
     };
     let pred = move |r: [f32; 4]| r[2].clamp(0.0, def) < hi;
@@ -191,59 +197,157 @@ pub fn measure(text: &str, width: f32) -> (f32, f32) {
     rune::text::measure_with(text, &[], crate::style::bubble_font(true), Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere())
 }
 
-/// How many lines `text` lays out to at `width`: its hard line breaks at least, and its wrapped
-/// height when it could be long.
-pub fn lines(text: &str, width: f32) -> usize {
-    let hard = text.trim_end().split('\n').count();
+/// Cap on `fade_scrim` downward travel during expand springs: past a couple of viewports the
+/// scrim fades to 0 opacity long before reaching the bottom edge, so huge pastes never need full
+/// shaping on the UI thread.
+const MAX_SCRIM_TRAVEL: f32 = 1600.0;
+
+/// Single-pass plain-text fold check returning `(line_count, capped_height)` without shaping
+/// huge pastes (`hard > OVER` or visible ASCII exceeding the `OVER`-line bound).
+fn plain_fold_check(text: &str, width: f32, max_h: f32) -> (usize, f32) {
+    let lh = crate::style::bubble_font(true).line_px().max(1.0);
+    let trimmed = text.trim_end();
     // At 14 pt a line holds 30 characters or more in any bubble; shorter text can't pass 12.
-    if hard > OVER || text.len() <= 30 * OVER {
-        return hard;
+    if trimmed.len() <= 30 * OVER {
+        let hard = trimmed.split('\n').count();
+        return (hard, (hard as f32 * lh).min(max_h));
     }
+    let avail = width.max(1.0);
+    let max_hard = ((max_h / lh).ceil() as usize).max(OVER + 1);
+    let finite_w = width.is_finite();
+    let per_line_min = if finite_w { (avail / 2.5).ceil() as usize } else { usize::MAX };
+    let max_ascii_over = per_line_min.saturating_mul(OVER);
+    let max_ascii_cap = per_line_min.saturating_mul(max_hard);
     // At 14 pt proportional sans every visible non-space ASCII glyph (including narrow `i`/`l`/`.`)
     // is wider than 2.5 pt, so a huge single-line paste (e.g. minified JSON) cannot fit in `OVER`
-    // lines. Count visible non-space ASCII bytes in one early-exit pass over `trim_end()` so
-    // hanging spaces never cause false folds and multi-MB pastes stop as soon as they pass the
-    // bound; bail out to normal shaping on any non-ASCII byte.
-    let trimmed = text.trim_end();
-    if width.is_finite() {
-        let max_ascii = ((width.max(1.0) / 2.5).ceil() as usize).saturating_mul(OVER);
-        if trimmed.len() > max_ascii {
-            let mut visible = 0usize;
-            for &b in trimmed.as_bytes() {
-                if b >= 0x80 {
-                    break;
-                }
-                if b > 0x20 && b != 0x7f {
-                    visible += 1;
-                    if visible > max_ascii {
-                        return OVER + 1;
-                    }
+    // lines. Count newlines and visible non-space ASCII bytes in one early-exit pass over
+    // `trim_end()` so multi-MB pastes stop immediately; bail out to normal shaping on non-ASCII.
+    let (mut hard, mut visible, mut ascii) = (1usize, 0usize, finite_w);
+    for &b in trimmed.as_bytes() {
+        if b == b'\n' {
+            hard += 1;
+            if hard >= max_hard {
+                return (hard, max_h);
+            }
+        } else if ascii {
+            if b >= 0x80 {
+                ascii = false;
+            } else if b > 0x20 && b != 0x7f {
+                visible += 1;
+                if visible > max_ascii_cap {
+                    return (hard.max(OVER + 1), max_h);
                 }
             }
         }
     }
+    if hard > OVER {
+        let cols = (avail / 7.5).max(1.0) as usize;
+        let mut est = 0usize;
+        for line in trimmed.split('\n') {
+            est = est.saturating_add(line.len().div_ceil(cols).max(1));
+            if est >= max_hard {
+                return (hard, max_h);
+            }
+        }
+        return (hard, (est as f32 * lh).min(max_h));
+    }
+    if ascii && visible > max_ascii_over {
+        let cols = (avail / 7.5).max(1.0) as usize;
+        let est_h = (visible.div_ceil(cols).max(OVER + 1) as f32 * lh).min(max_h);
+        return (OVER + 1, est_h);
+    }
     let (_, h) = measure(text, width);
-    hard.max((h / crate::style::bubble_font(true).line_px()).round() as usize)
+    let wrapped = hard.max((h / lh).round() as usize);
+    (wrapped, h.max(hard as f32 * lh).min(max_h))
+}
+
+/// Plain-text line count at `width`, ignoring `User message Markdown` (for callers that already
+/// checked their own Markdown-enabled flag).
+pub fn plain_lines(text: &str, width: f32) -> usize {
+    let lh = crate::style::bubble_font(true).line_px().max(1.0);
+    plain_fold_check(text, width, (OVER as f32 + 2.0) * lh).0
+}
+
+fn lines_with(text: &str, width: f32, wrap_code: bool) -> usize {
+    if crate::user_markdown::active_on(text) {
+        let lh = crate::style::bubble_font(true).line_px().max(1.0);
+        let h = crate::user_markdown::visual_height_capped(text, width, wrap_code, (OVER as f32 + 2.0) * lh);
+        return (h / lh).round() as usize;
+    }
+    plain_lines(text, width)
+}
+
+/// How many lines `text` lays out to at `width`: visual Markdown lines when `User message Markdown`
+/// renders `text`, otherwise its hard line breaks at least and its wrapped height when long.
+pub fn lines(text: &str, width: f32) -> usize {
+    lines_with(text, width, false)
+}
+
+/// Bottom-anchored 40 pt smoothstep fade scrim tied to `mask` (`0.0` expanded, `1.0` collapsed)
+/// and `offset` (riding the expanding row edge downward) on the timeline disclosure fold spring
+/// (`instant` under Reduce Motion or `Instant` disclosures).
+fn fade_scrim<S: TimelineHost>(
+    s: &S,
+    mask: &rune::Live<f32>,
+    offset: &rune::Live<[f32; 2]>,
+    surface: Color,
+    folded_h: f32,
+) -> El {
+    let stops: [(f32, Color); 9] = std::array::from_fn(|i| {
+        let t = i as f32 / 8.0;
+        let a = t * t * (3.0 - 2.0 * t);
+        (t, surface.alpha(a))
+    });
+    let scrim = el()
+        .key("fold-fade")
+        .inert()
+        .a11y_hidden()
+        .pin(Some(0.0), Some((folded_h - FADE).max(0.0)), Some(0.0), None)
+        .h(FADE)
+        .origin(0.5, 1.0)
+        .linear_gradient(std::f32::consts::PI, stops);
+    if crate::disclosure::springing(s) {
+        let spring = crate::disclosure::fold(s.knobs());
+        scrim
+            .live_offset(offset.smooth(spring))
+            .live_h_frac(mask.smooth(spring))
+            .live_opacity(mask.smooth(spring))
+    } else {
+        scrim.live_offset(offset).live_h_frac(mask).live_opacity(mask)
+    }
 }
 
 /// A prompt's words, folded with the toggle under them when they run past [`OVER`] lines.
-/// `quotes`: the bubble holds quote cards.
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, shown: &str, words: El, fold: Fold, quotes: bool) -> Vec<El> {
-    if !s.fold_user_messages() || lines(shown, text_width(fold.viewport, quotes)) <= OVER {
+/// `quotes`: the bubble holds quote cards. `surface`: the bubble's composited opaque background.
+#[allow(clippy::too_many_arguments)]
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color) -> Vec<El> {
+    if !s.fold_user_messages() {
+        return vec![words];
+    }
+    let wrap_w = text_width(fold.viewport, quotes);
+    let lh = crate::style::bubble_font(true).line_px().max(1.0);
+    let folded_h = SHOW as f32 * crate::style::bubble_font(p.dark).line_px();
+    let max_h = folded_h + MAX_SCRIM_TRAVEL;
+    let (count, full_h) = if crate::user_markdown::active_on(shown) {
+        let wrap_code = crate::user_markdown::has_code_block(shown) && s.wrap_code_blocks();
+        let h = crate::user_markdown::visual_height_capped(shown, wrap_w, wrap_code, max_h);
+        ((h / lh).round() as usize, h)
+    } else {
+        plain_fold_check(shown, wrap_w, max_h)
+    };
+    if count <= OVER {
         return vec![words];
     }
     let fold_key = key(id);
     let open = s.expanded().contains(&fold_key);
-    // Shutting, the text takes the eight lines' height on the press frame and nothing else: every
-    // line stays painted, unfaded, under the row's clip (`timeline::wrap` clips the row while
-    // `is_shutting` holds), so the row's fold spring folds lines 9..N away smoothly instead of
-    // this container cutting them at once. Settled shut, the container clips and fades them.
-    let closing = !open && crate::disclosure::is_shutting(s, &fold_key);
-    let mut clip = col().key("fold").child(words);
-    if closing {
-        clip = clip.max_h(SHOW as f32 * crate::style::bubble_font(true).line_px()).clip_soft(0.0);
-    } else if !open {
-        clip = clip.max_h(SHOW as f32 * crate::style::bubble_font(true).line_px()).clip_fade(0.0, 0.0, 0.0, FADE);
+    let travel = (full_h - folded_h + 34.0).clamp(0.0, MAX_SCRIM_TRAVEL);
+    let (mask, offset) = s.expanded().fold_mask(&fold_key, !open, travel);
+    let mut clip = col()
+        .key("fold")
+        .child(words)
+        .child(fade_scrim(s, &mask, &offset, surface, folded_h));
+    if !open {
+        clip = clip.max_h(folded_h).clip_soft(0.0);
     }
     vec![clip, toggle::<S>(p, id, open, fold.past)]
 }

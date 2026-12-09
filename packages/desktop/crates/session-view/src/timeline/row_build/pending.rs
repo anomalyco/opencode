@@ -19,7 +19,7 @@ pub(super) struct PromptLayout {
 
 struct MemoPromptFold {
     fold: crate::fold::Fold,
-    flags: [bool; 5],
+    flags: [bool; 6],
     quotes_spring: (u64, Option<[u32; 2]>),
 }
 
@@ -31,7 +31,11 @@ fn prompt_viewport<S: TimelineHost>(
     fold_user: bool,
     defer_badges: bool,
 ) -> f32 {
-    if fold_user && defer_badges && (!opencode_kit::mention::user_mentions(id).is_empty() || body.contains("ses_")) {
+    if fold_user
+        && defer_badges
+        && !crate::user_markdown::active_on(body)
+        && (!opencode_kit::mention::user_mentions(id).is_empty() || body.contains("ses_"))
+    {
         0.0 // deferred to `user_bubble` against badge-expanded `shown`
     } else if fold_user && crate::fold::needs_viewport(body) {
         crate::fold::viewport_for(s, session, body)
@@ -50,13 +54,14 @@ fn memo_prompt_fold<S: TimelineHost>(s: &S, session: &str, id: &str, body: &str)
     let past = fold_user && open && crate::fold::is_past(session, id);
     let viewport = prompt_viewport(s, session, id, body, fold_user, false);
     let quotes = expanded.stamp_parts("quote-open:", id, ":");
-    let fold_spring = (prompt_present || quotes != 0).then(|| {
+    let springing = crate::disclosure::springing(s);
+    let fold_spring = (fold_user || prompt_present || quotes != 0).then(|| {
         let sp = crate::disclosure::fold(s.knobs());
         [sp.duration.to_bits(), sp.bounce.to_bits()]
     });
     MemoPromptFold {
         fold: crate::fold::Fold { viewport, past },
-        flags: [past, fold_user, prompt_present, open, shutting],
+        flags: [past, fold_user, prompt_present, open, shutting, springing],
         quotes_spring: (quotes, fold_spring),
     }
 }
@@ -93,6 +98,10 @@ impl RowSpec {
             return None;
         }
         let pf = memo_prompt_fold(s, &t.session, id, text);
+        let md_aux = crate::user_markdown::memo_aux(s, &t.session, &self.key, text);
+        if md_aux != 0 && rune_kit::math::may_have_math(text) && let Some(m) = s.math_client() {
+            m.hold();
+        }
         let (turn, more) = if s.assistive() {
             (turn_of(t, message), s.more_above(&t.session))
         } else {
@@ -105,7 +114,7 @@ impl RowSpec {
             ([above, below, s.smooth_timeline(), s.assistive()], pf.flags),
             pf.quotes_spring,
             [pf.fold.viewport.to_bits(), top.to_bits()],
-            s.user_status_version(id),
+            (s.user_status_version(id), md_aux),
             (turn, more),
         );
         Some(self.memo_row(p, shell, ver, || {
@@ -136,6 +145,10 @@ impl RowSpec {
             return None;
         }
         let pf = memo_prompt_fold(s, &t.session, id, &label);
+        let md_aux = crate::user_markdown::memo_aux(s, &t.session, &self.key, &label);
+        if md_aux != 0 && rune_kit::math::may_have_math(&label) && let Some(m) = s.math_client() {
+            m.hold();
+        }
         let ver = (
             cx.base,
             id,
@@ -143,7 +156,7 @@ impl RowSpec {
             ([above, below, s.smooth_timeline()], pf.flags),
             pf.quotes_spring,
             [pf.fold.viewport.to_bits(), top.to_bits()],
-            s.user_status_version(id),
+            (s.user_status_version(id), md_aux),
         );
         Some(self.memo_row(p, shell, ver, || {
             let run = Place { above, below, top, fold: pf.fold };

@@ -101,9 +101,27 @@ pub enum Effect {
     SettleTail(String),
 }
 
+const FOLD_MASK_CAP: usize = 256;
+
+#[derive(Clone, Debug)]
+struct FoldMask {
+    progress: rune::Live<f32>,
+    offset: rune::Live<[f32; 2]>,
+    travel: f32,
+    seq: u64,
+}
+
+#[derive(Debug, Default)]
+struct FoldMaskStore {
+    entries: HashMap<String, FoldMask>,
+    next_seq: u64,
+}
+
+type FoldMaskMap = std::sync::Arc<std::sync::Mutex<FoldMaskStore>>;
+
 /// Every disclosure the reader toggled, by key; one not listed follows its default.
 #[derive(Clone, Debug, Default)]
-pub struct Disclosures(HashMap<String, Disclosure>);
+pub struct Disclosures(HashMap<String, Disclosure>, FoldMaskMap);
 
 impl Disclosures {
     /// One transition of disclosure `key`.
@@ -263,10 +281,57 @@ impl Disclosures {
             })
     }
 
+    /// Live progress (`0.0` open, `1.0` folded shut) and vertical expand travel offset tracks
+    /// for a user prompt's bottom fade mask. Bounded to `FOLD_MASK_CAP` settled entries (active
+    /// open/opening/shutting masks are never evicted).
+    pub fn fold_mask(&self, key: &str, shut: bool, travel: f32) -> (rune::Live<f32>, rune::Live<[f32; 2]>) {
+        let mut store = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.next_seq = store.next_seq.wrapping_add(1);
+        let seq = store.next_seq;
+        let entry = store.entries.entry(key.to_owned()).or_insert_with(|| FoldMask {
+            progress: rune::Live::new(if shut { 1.0 } else { 0.0 }),
+            offset: rune::Live::new([0.0, if shut { 0.0 } else { travel }]),
+            travel,
+            seq,
+        });
+        entry.travel = travel;
+        entry.seq = seq;
+        let out = (entry.progress.clone(), entry.offset.clone());
+        while store.entries.len() > FOLD_MASK_CAP {
+            let victim = store.entries.iter()
+                .filter(|(k, _)| k.as_str() != key && matches!(self.0.get(k.as_str()), None | Some(Disclosure::Shut)))
+                .min_by_key(|(_, e)| e.seq)
+                .map(|(k, _)| k.clone());
+            let Some(victim) = victim else { break };
+            store.entries.remove(&victim);
+        }
+        out
+    }
+
+    /// Drives an existing fold-mask track for `key` toward `shut` (`1.0` shut, `0.0` open),
+    /// springing when `animate` holds and snapping immediately otherwise.
+    pub(crate) fn set_fold_mask(&self, key: &str, shut: bool, animate: bool) {
+        let mut store = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seq = store.next_seq.wrapping_add(1);
+        if let Some(entry) = store.entries.get_mut(key) {
+            entry.seq = seq;
+            let target = if shut { 1.0 } else { 0.0 };
+            if animate {
+                entry.progress.set(target);
+                if shut { entry.offset.snap([0.0, 0.0]); } else { entry.offset.set([0.0, entry.travel]); }
+            } else {
+                entry.progress.snap(target);
+                entry.offset.snap([0.0, if shut { 0.0 } else { entry.travel }]);
+            }
+            store.next_seq = seq;
+        }
+    }
+
     /// Opens `key`; true when it wasn't open.
     pub fn insert(&mut self, key: String) -> bool {
         let was = self.contains(&key);
         self.step(&key, Event::Open);
+        self.set_fold_mask(&key, false, false);
         !was
     }
 
@@ -274,6 +339,7 @@ impl Disclosures {
     pub fn remove(&mut self, key: &str) -> bool {
         let was = self.contains(key);
         self.step(key, Event::Forget);
+        self.set_fold_mask(key, true, false);
         was
     }
 
@@ -300,17 +366,36 @@ impl Disclosures {
     /// Takes back what [`Disclosures::touched`] kept; what the reader toggled since stays.
     pub fn restore(&mut self, touched: impl IntoIterator<Item = (String, bool)>) {
         for (k, open) in touched {
-            self.0.entry(k).or_insert(if open { Disclosure::Open } else { Disclosure::Shut });
+            if let std::collections::hash_map::Entry::Vacant(v) = self.0.entry(k) {
+                let key = v.key().clone();
+                v.insert(if open { Disclosure::Open } else { Disclosure::Shut });
+                self.set_fold_mask(&key, !open, false);
+            }
         }
     }
 
     /// Keeps the toggled disclosures whose key passes `keep`.
     pub fn retain(&mut self, mut keep: impl FnMut(&String) -> bool) {
         self.0.retain(|k, _| keep(k));
+        let mut store = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.entries.retain(|k, entry| {
+            let kept = keep(k);
+            if !kept {
+                entry.progress.snap(1.0);
+                entry.offset.snap([0.0, 0.0]);
+            }
+            kept
+        });
     }
 
     pub fn clear(&mut self) {
         self.0.clear();
+        let mut store = self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for entry in store.entries.values() {
+            entry.progress.snap(1.0);
+            entry.offset.snap([0.0, 0.0]);
+        }
+        store.entries.clear();
     }
 
     /// When the next fold finishes shutting or staged opening.
@@ -357,6 +442,7 @@ pub fn open_tail_secs(k: &Knobs) -> f64 {
 pub fn toggle_expanded<S: TimelineHost>(s: &mut S, key: &str) -> bool {
     let opening = !s.expanded().contains(key);
     s.expanded_mut().step(key, if opening { Event::Open } else { Event::Forget });
+    s.expanded().set_fold_mask(key, !opening, false);
     opening
 }
 
@@ -378,6 +464,7 @@ pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) {
 /// takes the reader's state back to `default_open` otherwise.
 fn shut_or_open<S: TimelineHost>(s: &mut S, key: &str, open: bool, default_open: bool) {
     s.expanded_mut().step(key, if open { Event::Open } else { Event::Shut { default_open } });
+    s.expanded().set_fold_mask(key, !open, false);
 }
 
 /// Whether timeline disclosures spring open and shut: the `Timeline disclosures` knob says so
@@ -588,6 +675,7 @@ fn fold_to<S: TimelineHost>(s: &mut S, key: &str, opening: bool, default_open: b
     let event = if opening { Event::Open } else { Event::Fold { until: s.clock() + shut_secs(s.knobs()), default_open } };
     // The fold's own wake comes from `poll`, which runs after every event.
     let _ = s.expanded_mut().step(key, event);
+    s.expanded().set_fold_mask(key, !opening, true);
     opening
 }
 

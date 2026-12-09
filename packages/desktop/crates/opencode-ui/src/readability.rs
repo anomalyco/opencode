@@ -97,6 +97,7 @@ thread_local! {
     static TABLE_WIDTH: Cell<TableWidth> = const { Cell::new(TableWidth::Column) };
     static TABLE_HUG: Cell<bool> = const { Cell::new(true) };
     static TABLE_FADE: Cell<TableFade> = const { Cell::new(TableFade::Pt56) };
+    static USER_MARKDOWN: Cell<bool> = const { Cell::new(true) };
 }
 
 /// Pushes this frame's readability state before `pal()` and view building.
@@ -161,6 +162,16 @@ pub fn dilated() -> bool {
     DILATED.get()
 }
 
+/// Pushes this frame's `User message Markdown` ⌘⇧K knob state before view and row building.
+pub fn set_user_markdown(on: bool) {
+    USER_MARKDOWN.set(on);
+}
+
+/// Whether user message bubbles render Markdown syntax on this frame.
+pub fn user_markdown() -> bool {
+    USER_MARKDOWN.get()
+}
+
 /// Compact stamp for memoization tuples (`timeline/mod.rs`, `session.rs`, `composer.rs`).
 pub fn stamp() -> u16 {
     u16::from(ACTIVE.get())
@@ -169,4 +180,5 @@ pub fn stamp() -> u16 {
         | ((TABLE_WIDTH.get() as u16) << 5)
         | (u16::from(TABLE_HUG.get()) << 7)
         | ((TABLE_FADE.get() as u16) << 8)
+        | (u16::from(USER_MARKDOWN.get()) << 10)
 }

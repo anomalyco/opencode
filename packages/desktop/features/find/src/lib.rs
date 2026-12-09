@@ -73,6 +73,10 @@ pub trait FindHost: opencode_kernel::AppEnv {
     fn fold_user_messages(&self) -> bool {
         true
     }
+    /// Whether `User message Markdown` (`⌘⇧K` › Timeline) is enabled.
+    fn user_markdown_enabled(&self) -> bool {
+        session_view::user_markdown::enabled()
+    }
 
     /// Mutable access to the composer's focused flag (cleared when Find opens and focuses its input).
     fn composer_focused_mut(&mut self) -> &mut bool;

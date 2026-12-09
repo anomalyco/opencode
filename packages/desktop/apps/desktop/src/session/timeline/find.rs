@@ -68,6 +68,10 @@ impl FindHost for App {
         self.settings.fold_user
     }
 
+    fn user_markdown_enabled(&self) -> bool {
+        self.diag.knobs.get(&session_view::knobs::USER_MARKDOWN) > 0.5
+    }
+
     fn composer_focused_mut(&mut self) -> &mut bool {
         crate::panels::blur_side_focus(self);
         &mut self.composer.focused

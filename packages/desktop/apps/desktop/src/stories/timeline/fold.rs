@@ -13,14 +13,40 @@ pub const KEYS: &[Trigger] = &[
     Trigger { key: 'o', label: "Read more / Show less", run: |s, tx| flip(s, tx) },
     Trigger { key: 's', label: "Send another", run: |s, tx| send(s, tx) },
 ];
-pub const VARIANTS: &[(&str, usize)] = &[("Folded", 0), ("Expanded", 1), ("Fold off", 2), ("Steer", 3), ("Queued", 4), ("Long link", 5)];
+pub const VARIANTS: &[(&str, usize)] = &[
+    ("Folded", 0),
+    ("Expanded", 1),
+    ("Fold off", 2),
+    ("Steer", 3),
+    ("Queued", 4),
+    ("Long link", 5),
+    ("Agent Markdown", 6),
+];
 
 /// A prompt that is only a Slack link: its second line is one long word, which breaks inside itself.
 pub const LINK: &str = "https://acme.slack.com/archives/C0000000001/p1793485494761169?thread_ts=1793300250.459359&channel=C0000000001&message_ts=1793485494.761169";
 
-/// What the story sends: the long call notes, or just the link in the Long link variant.
+/// Plain human prompt without Markdown syntax (`has_markdown == false`), kept pixel-identical.
+pub const PLAIN_HUMAN: &str = "Can you double-check the reconnect backoff against https://github.com/anomalyco/opencode-rune before we ship?\nKeep plain prompts looking identical.";
+
+/// Structured agent/orchestrator handoff prompt exercising headings, inline code, links, lists, and fences.
+pub const AGENT_MARKDOWN: &str = "# Reconnect Handoff
+## Verification Checklist
+- [x] Reset backoff after **60 s** of healthy traffic in `crates/opencode-runtime/src/reconnect.rs`
+- [x] Cap retry delay at `30_000 ms` with *±20% jitter* ([design notes](https://github.com/anomalyco/opencode-rune))
+- [ ] Add fake-clock coverage for immediate wake retry
+
+```rust
+let delay = base.min(Duration::from_secs(30)).with_jitter(0.20);
+```";
+
+/// What the story sends: the long call notes, the Slack link, or the agent Markdown handoff.
 fn prompt(s: &App) -> &'static str {
-    if s.fixture_run.variant == 5 { LINK } else { LONG }
+    match *s.fixture_run.variant {
+        5 => LINK,
+        6 => AGENT_MARKDOWN,
+        _ => LONG,
+    }
 }
 
 /// A long prompt: a call's notes pasted whole, 26 lines.
@@ -51,13 +77,47 @@ pub const LONG: &str = "Notes from the call about the reconnect work, pasted as 
 - no changes to the server for any of this
 That's everything from the call; start with the backoff and the tests.";
 
+const FOLD_KNOBS: &[rune_knobs::Group] = &[
+    rune_knobs::Group::new("User bubbles", "stage", &[crate::knobs::USER_MARKDOWN, crate::knobs::ROW_GROWTH]),
+    crate::disclosure::GROUP,
+];
+
 fn open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
+    if *s.fixture_run.variant == 6 {
+        s.settings.fold_user = false;
+        *s.composer = TextEdit::new("");
+        s.composer.focused = false;
+        let id = sid(s);
+        if let Some(t) = s.transcripts.get_mut(&id) {
+            t.messages = vec![
+                opencode_kit::model::Message::User {
+                    id: "msg_plain_human".into(),
+                    text: PLAIN_HUMAN.into(),
+                },
+                opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant {
+                    id: "msg_plain_ack".into(),
+                    completed: Some(1),
+                    parts: vec![opencode_kit::model::Part::Text {
+                        text: "Checked the backoff bounds — send over the handoff checklist when ready.".into(),
+                    }]
+                    .into(),
+                    ..Default::default()
+                }),
+                opencode_kit::model::Message::User {
+                    id: "msg_agent_md".into(),
+                    text: AGENT_MARKDOWN.into(),
+                },
+            ];
+        }
+        return;
+    }
     s.settings.fold_user = s.fixture_run.variant != 2;
     *s.composer = TextEdit::new(prompt(s));
     if s.fixture_run.variant == 3 || s.fixture_run.variant == 4 {
         // While a run works the prompt waits: as a Pending steer, or in the queue.
-        let id = sid(s);        s.running.insert(id);
+        let id = sid(s);
+        s.running.insert(id);
     }
     tx.after(0.6, |s, tx| send(s, tx));
     if s.fixture_run.variant == 1 {
@@ -73,8 +133,13 @@ fn send(s: &mut App, tx: &mut Tx) {
 /// Opens or closes the last long prompt.
 fn flip(s: &mut App, tx: &mut Tx) {
     let Some(t) = s.transcripts.get(&sid(s)) else { return };
+    let w = crate::fold::text_width(crate::fold::default_viewport(), false);
     let last = t.messages.iter().rev().find_map(|m| match m {
-        opencode_kit::model::Message::User { id, text } if text.lines().count() > crate::fold::OVER => Some(id.clone()),
+        opencode_kit::model::Message::User { id, text }
+            if text.lines().count() > crate::fold::OVER || crate::fold::lines(text, w) > crate::fold::OVER =>
+        {
+            Some(id.clone())
+        }
         _ => None,
     });
     if let Some(id) = last {
@@ -83,5 +148,5 @@ fn flip(s: &mut App, tx: &mut Tx) {
 }
 
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
-    crate::stories::Story::session("Timeline/Long prompt", KEYS).knobs(crate::stories::ROW_KNOBS).variants(VARIANTS),
+    crate::stories::Story::session("Timeline/Long prompt", KEYS).knobs(FOLD_KNOBS).variants(VARIANTS),
 ]);

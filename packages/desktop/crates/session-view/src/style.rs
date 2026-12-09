@@ -310,6 +310,124 @@ pub fn markdown_styled<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
     markdown_styled_wrap::<S, H>(p, src, fade, streaming, style, highlights, copied, media, chips, tentative, code_links, CodeWrap::default())
 }
 
+/// Link-interaction options differing between assistant reply Markdown and user-bubble Markdown.
+pub(crate) struct MarkdownLinkOpts {
+    pub check_can_open_session: bool,
+    pub instant_external: bool,
+    pub session: Option<String>,
+    pub message: Option<std::rc::Rc<str>>,
+}
+
+/// Wires shared timeline Markdown chrome (selection, wide scrolling, code/diagram cards,
+/// per-block wrap overrides, session chips, verified inline-code file links, tooltips, and
+/// primary/secondary link handlers) onto `md`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+    p: &Pal,
+    md: Markdown,
+    style: MarkdownStyle,
+    highlights: Vec<H>,
+    copied: Vec<String>,
+    tips: Vec<(String, String)>,
+    has_session_refs: bool,
+    code_links: Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>>,
+    code_wrap: CodeWrap,
+    link_opts: MarkdownLinkOpts,
+) -> Markdown {
+    use crate::user_parts::{session_of_link, session_of_raw_link};
+    let style = style.math_scale(crate::scroller::device_scale());
+    let full = std::rc::Rc::new(style.clone());
+    let pal = *p;
+    let code_click = code_links.clone();
+    let code_help = code_links.clone();
+    let code_menu = code_links.clone();
+    let wrap_default = code_wrap.default;
+    let wrap_scope = code_wrap.scope.clone();
+    let overflow_frame = code_wrap.overflow_frame.clone();
+    let MarkdownLinkOpts { check_can_open_session, instant_external, session: msg_session, message } = link_opts;
+    let mut md = md
+        .style(style)
+        .highlights(highlights)
+        .selectable(true)
+        .scroll_wide(true)
+        // Official Markdown sets `overflow-wrap: break-word` (`packages/session-ui/src/components/markdown.css:54`)
+        // so long URLs wrap inside the column while `scroll_wide(true)` keeps code and tables scrolling.
+        .wrap_anywhere(true)
+        .wrap_code(wrap_default)
+        .diagram_frame(move |card, d| crate::diagram::frame::<S>(&pal, card, d, &full))
+        .diagram_frame_key((pal.theme, pal.generation, pal.dark, pal.forced, pal.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::diagram::shown_id()))
+        .code_frame_key((
+            pal.theme, pal.generation, pal.dark, pal.forced, pal.readable,
+            opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
+            &copied, wrap_default, &wrap_scope, overflow_frame.as_deref(),
+            crate::scroller::device_scale().to_bits(),
+        ))
+        .code_frame(move |card, c| code_card::<S>(&pal, card, c, &copied, wrap_default, &wrap_scope, overflow_frame.as_deref()))
+        .on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
+            // A session's chip is the app's own address: a middle click opens nothing (Desktop's
+            // window-open handler refuses its own pages).
+            Some(_) if tx.button() == rune::PointerButton::Middle => {}
+            Some(id) if !check_can_open_session || s.can_open_session() => s.open_session(id, tx),
+            Some(_) => {}
+            None if session_of_raw_link(url).is_some() => {}
+            // Block attacker-authored `[click](opencode-code-path:...)` links in Markdown: only
+            // app-verified inline code spans present in `code_links` may use `CODE_LINK`.
+            None if url.strip_prefix(CODE_LINK).is_some_and(|code| !code_click.as_ref().is_some_and(|f| f.contains_key(code))) => {}
+            None => {
+                if instant_external { tx.instant(); }
+                s.open_link(url, tx);
+            }
+        })
+        // A verified inline-code path shows its resolved target when workspace suffix search
+        // redirected a bare/partial name (or when shadowed by an external path), and `None` when
+        // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
+        // NEVER suppress their hover URL.
+        .link_help(move |url| {
+            if let Some(code) = url.strip_prefix(CODE_LINK)
+                && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
+            {
+                return tip.clone();
+            }
+            if session_of_raw_link(url).is_some() { return None; }
+            tips.iter().find(|(l, _)| l == url).map(|(_, t)| t.clone()).or_else(|| S::reply_link_help(url))
+        });
+    if let Some(overrides) = code_wrap.overrides {
+        let scope = code_wrap.scope;
+        let mut scoped: Vec<(&str, bool)> = overrides
+            .iter()
+            .filter_map(|(k, &v)| k.strip_prefix(&*scope).filter(|r| r.starts_with(':')).map(|r| (r, v)))
+            .collect();
+        scoped.sort_unstable_by_key(|(k, _)| *k);
+        md = md
+            .code_wrap_key((wrap_default, &scoped))
+            .code_wrap(move |index, _| overrides.get(&format!("{scope}:{index}")).copied().unwrap_or(wrap_default));
+    }
+    if has_session_refs {
+        md = md.link_style(move |url| crate::session_chips::look(&pal, url));
+    }
+    md = md.on_link_secondary(move |s: &mut S, url: &str, press, tx: &mut Tx| {
+        if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
+            s.session_chip_menu(id, press, tx);
+        } else if (url.strip_prefix(CODE_LINK).is_some_and(|code| !code_menu.as_ref().is_some_and(|f| f.contains_key(code)))
+            || !s.reply_link_menu(url, press, tx))
+            && let Some(mid) = &message
+        {
+            let at = crate::images::menu::MenuAt {
+                session: msg_session.clone().or_else(|| s.active_session_id().map(str::to_owned)),
+                message: Some(mid.to_string()),
+                image: None,
+            };
+            s.context_menu(at, press, tx);
+        }
+    });
+    // A path a finished reply names that the host found is a link in `text-code-path`, without
+    // its chip (`markdown.css:443-450`), underlined under the pointer; a press opens it.
+    if let Some(found) = code_links {
+        md = md.code_link(p.v2.text_code_path, move |code| found.contains_key(code).then(|| format!("{CODE_LINK}{code}")));
+    }
+    md
+}
+
 /// Like [`markdown_styled`], with explicit code-block wrapping preference and per-block overrides.
 #[allow(clippy::too_many_arguments)]
 pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
@@ -326,23 +444,12 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     code_links: Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>>,
     code_wrap: CodeWrap,
 ) -> El {
-    use crate::user_parts::{session_of_link, session_of_raw_link};
     // Its texts join the timeline's selection group rather than forming one of their own, so
     // a drag runs on out of this reply into the rest of the timeline.
-    let style = style.math_scale(crate::scroller::device_scale());
-    let full = std::rc::Rc::new(style.clone());
-    let pal = *p;
     let rewritten = S::rewrite_markdown(src);
     let enhanced = crate::table_fmt::enhance_tables(rewritten.as_deref().unwrap_or(src), streaming);
     let md_src = enhanced.text.as_ref();
     let has_session_refs = !chips.is_empty() || md_src.contains("session-raw:");
-    let tips = chips.to_vec();
-    let code_click = code_links.clone();
-    let code_help = code_links.clone();
-    let code_menu = code_links.clone();
-    let wrap_default = code_wrap.default;
-    let wrap_scope = code_wrap.scope.clone();
-    let overflow_frame = code_wrap.overflow_frame.clone();
     let remapped_highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)> = if enhanced.is_edited() {
         highlights
             .into_iter()
@@ -354,107 +461,20 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     } else {
         highlights.into_iter().map(rune_kit::markdown::HighlightItem::into_ranges).collect()
     };
-    let mut md = Markdown::new(md_src)
-        .style(style)
-        .highlights(remapped_highlights)
-        .streaming(streaming)
-        .selectable(true)
-        .scroll_wide(true)
-        // Official Markdown sets `overflow-wrap: break-word` (`packages/session-ui/src/components/markdown.css:54`)
-        // so long URLs wrap inside the column while `scroll_wide(true)` keeps code and tables scrolling.
-        .wrap_anywhere(true)
-        .wrap_code(wrap_default)
-        .diagram_frame(move |card, d| crate::diagram::frame::<S>(&pal, card, d, &full))
-        .diagram_frame_key((pal.theme, pal.generation, pal.dark, pal.forced, pal.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::diagram::shown_id()))
-        .code_frame_key((
-            pal.theme,
-            pal.generation,
-            pal.dark,
-            pal.forced,
-            pal.readable,
-            opencode_ui::readability::stamp(),
-            opencode_i18n::locale().id(),
-            &copied,
-            wrap_default,
-            &wrap_scope,
-            overflow_frame.as_deref(),
-            crate::scroller::device_scale().to_bits(),
-        ))
-        .code_frame(move |card, c| code_card::<S>(&pal, card, c, &copied, wrap_default, &wrap_scope, overflow_frame.as_deref()))
-        .on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
-            // A session's chip is the app's own address: a middle click opens nothing (Desktop's
-            // window-open handler refuses its own pages).
-            Some(_) if tx.button() == rune::PointerButton::Middle => {}
-            Some(id) => s.open_session(id, tx),
-            None if session_of_raw_link(url).is_some() => {}
-            // Block attacker-authored `[click](opencode-code-path:...)` links in Markdown: only
-            // app-verified inline code spans present in `code_links` may use `CODE_LINK`.
-            None if url
-                .strip_prefix(CODE_LINK)
-                .is_some_and(|code| !code_click.as_ref().is_some_and(|f| f.contains_key(code))) => {}
-            None => s.open_link(url, tx),
-        })
-        // A verified inline-code path shows its resolved target when workspace suffix search
-        // redirected a bare/partial name (or when shadowed by an external path), and `None` when
-        // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
-        // NEVER suppress their hover URL.
-        .link_help(move |url| {
-            if let Some(code) = url.strip_prefix(CODE_LINK)
-                && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
-            {
-                return tip.clone();
-            }
-            if session_of_raw_link(url).is_some() {
-                return None;
-            }
-            tips.iter().find(|(l, _)| l == url).map(|(_, t)| t.clone()).or_else(|| S::reply_link_help(url))
-        });
+    let link_opts = MarkdownLinkOpts {
+        check_can_open_session: false,
+        instant_external: false,
+        session: None,
+        message: media.as_ref().and_then(|m| m.message.clone()),
+    };
+    let mut md = configure_markdown::<S, _>(
+        p, Markdown::new(md_src).streaming(streaming), style, remapped_highlights,
+        copied, chips.to_vec(), has_session_refs, code_links, code_wrap, link_opts,
+    );
     // Leave `Markdown::new`'s `-1.0` sentinel untouched when `fade <= 0.0` so settled
     // replies never register word-reveal state (`rune-kit/src/markdown/render/inline.rs:247`).
     if fade > 0.0 {
         md = md.reveal(fade);
-    }
-    if let Some(overrides) = code_wrap.overrides {
-        let scope = code_wrap.scope;
-        let mut scoped: Vec<(&str, bool)> = overrides
-            .iter()
-            .filter_map(|(k, &v)| k.strip_prefix(&*scope).filter(|r| r.starts_with(':')).map(|r| (r, v)))
-            .collect();
-        scoped.sort_unstable_by_key(|(k, _)| *k);
-        md = md
-            .code_wrap_key((wrap_default, &scoped))
-            .code_wrap(move |index, _| overrides.get(&format!("{scope}:{index}")).copied().unwrap_or(wrap_default));
-    }
-    if has_session_refs {
-        md = md.link_style(move |url| crate::session_chips::look(&pal, url));
-    }
-    let message = media.as_ref().and_then(|m| m.message.clone());
-    md = md.on_link_secondary(move |s: &mut S, url: &str, press, tx: &mut Tx| {
-        if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
-            s.session_chip_menu(id, press, tx);
-        } else if url
-            .strip_prefix(CODE_LINK)
-            .is_some_and(|code| !code_menu.as_ref().is_some_and(|f| f.contains_key(code)))
-        {
-            if let Some(mid) = &message {
-                let at = crate::images::menu::MenuAt {
-                    session: s.active_session_id().map(str::to_owned),
-                    message: Some(mid.to_string()),
-                    image: None,
-                };
-                s.context_menu(at, press, tx);
-            }
-        } else if !s.reply_link_menu(url, press, tx) && let Some(mid) = &message {
-            let at = crate::images::menu::MenuAt {
-                session: s.active_session_id().map(str::to_owned), message: Some(mid.to_string()), image: None,
-            };
-            s.context_menu(at, press, tx);
-        }
-    });
-    // A path a finished reply names that the host found is a link in `text-code-path`, without
-    // its chip (`markdown.css:443-450`), underlined under the pointer; a press opens it.
-    if let Some(found) = code_links {
-        md = md.code_link(p.v2.text_code_path, move |code| found.contains_key(code).then(|| format!("{CODE_LINK}{code}")));
     }
     // Each block reads the way its own words do, code always left to right; until a reply's
     // first words arrive it reads the way its prompt does.

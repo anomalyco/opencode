@@ -273,16 +273,18 @@ pub(crate) fn sync_index_inner(s: &mut dyn FindHost) -> bool {
 /// copied a slice a frame ([`COPY_BUDGET`] rows that changed), so opening Find on 100,000
 /// messages spreads its copy over a few frames; the shape before stays meanwhile.
 fn find_shape(s: &mut dyn FindHost, current: &str) -> Option<u64> {
-    let (key, live, outlines) = {
+    let (key, live, outlines, user_md) = {
         let t = s.transcript(current)?;
         let revert = s.session_revert(current);
         let shown = t.visible_len(revert);
         // Outlines read as their words only while a plugin draws them (Rune UI).
         let outlines = s.code_block_lang("ui");
+        let user_md = s.user_markdown_enabled();
         let live = t.busy() && !s.is_session_stopped(current) && revert.is_none();
         let version = s.transcript_version(current);
-        let key = (current.to_owned(), version << 2 | u64::from(live) << 1 | u64::from(outlines), shown);
-        (key, live, outlines)
+        let flags = u64::from(live) << 2 | u64::from(outlines) << 1 | u64::from(user_md);
+        let key = (current.to_owned(), version << 3 | flags, shown);
+        (key, live, outlines, user_md)
     };
     if let Some((k, shape)) = s.find().open().and_then(|o| o.checked.as_ref())
         && *k == key
@@ -290,7 +292,7 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> Option<u64> {
         return Some(*shape);
     }
     let copying = std::mem::take(&mut s.find_mut().open_mut()?.copying);
-    let copying = copy_rows(s, current, &key, copying, live, outlines);
+    let copying = copy_rows(s, current, &key, copying, live, outlines, user_md);
     let open = s.find_mut().open_mut()?;
     let before = open.checked.as_ref().map(|c| c.1).filter(|_| open.source.as_ref().is_some_and(|src| src.shape != 0));
     match copying {
@@ -315,7 +317,7 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> Option<u64> {
 /// reply still streaming keeps its last part even while empty), [`COPY_BUDGET`] rows a call.
 /// A copy under way goes on over the transcript as it is now, so one that changes every frame
 /// still lands; the next change starts another.
-fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, live: bool, outlines: bool) -> Copying {
+fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, live: bool, outlines: bool, user_md: bool) -> Copying {
     let Some(t) = s.transcript(current) else {
         return Copying::Idle;
     };
@@ -324,7 +326,7 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
         Copying::Running { next, done, hash } => (next, done, hash),
         _ => {
             let mut hash = DefaultHasher::new();
-            (live, outlines).hash(&mut hash);
+            (live, outlines, user_md).hash(&mut hash);
             (Source::new(0), 0, hash)
         }
     };
@@ -354,8 +356,12 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
                 }
             }
             Message::User { id, text } if !text.trim().is_empty() || !opencode_kit::model::user_comments(id).is_empty() => {
-                let shown = s.bubble_text(id, text);
-                push(&mut next, &mut hash, id, 0, Kind::Bubble, &shown);
+                if user_md && session_view::user_markdown::has_markdown(text) {
+                    push(&mut next, &mut hash, id, 0, Kind::UserMarkdown, text);
+                } else {
+                    let shown = s.bubble_text(id, text);
+                    push(&mut next, &mut hash, id, 0, Kind::Bubble, &shown);
+                }
             }
             _ => {}
         }
