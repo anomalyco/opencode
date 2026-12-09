@@ -62,16 +62,10 @@ pub fn setup(app: &mut App, waker: Waker) {
     // (`first_screen`); a headless run (no first-frame hook) starts them all.
     let builtins = sources::builtins();
     app.plugins.dormant.ensure_read();
-    let first = (!crate::headless()).then(|| {
-        first_screen::plugins(app, |id| {
-            let found = builtins.iter().find(|f| f.manifest.id == id)?;
-            let hash = sources::files_hash(id, &found.origin, found.tier)?;
-            app.plugins.dormant.kept(id, &hash).cloned()
-        })
-    });
+    let first = (!crate::headless()).then(|| first_screen::plan(app, &builtins));
     let (now, later): (Vec<_>, Vec<_>) = builtins
         .into_iter()
-        .partition(|f| first.as_ref().is_none_or(|ids| ids.contains(&f.manifest.id.as_str())));
+        .partition(|f| first.as_ref().is_none_or(|p| p.full.contains(&f.manifest.id.as_str())));
     let start_now = known && stores::answers();
     // The ones with a record of this build go to sleep with it just after the first frame
     // (`doze_owed`): nothing they contribute draws in it (`first_screen`).
@@ -86,6 +80,9 @@ pub fn setup(app: &mut App, waker: Waker) {
     app.plugins.boot.step(BootEvent::Start { later, doze });
     if !adopt_now.is_empty() {
         adopt(app, adopt_now);
+    }
+    if start_now && let Some(plan) = first {
+        first_screen::boot_server_app_halves(app, plan.app_only);
     }
     // A side panel open on New tab lists the sleeping built-ins' entries from their records
     // (`first_screen`): those go to sleep before this frame, not after it.
@@ -180,6 +177,7 @@ fn start_later(app: &mut App) {
         // Stage B is in: what the record couldn't say about overrides and trust, it does now.
         refresh_records(app);
         settle_later(app);
+        first_screen::start_dormant_server_app_halves(app);
         if first_screen::debug_bar_shown() {
             adopt_later_id(app, "debug");
             dormant::wake(app, "debug", dormant::Why::Use);
@@ -391,6 +389,7 @@ pub fn doze_owed(app: &mut App) {
     }
     rune::marks::mark("plugins.doze");
     settle_later(app);
+    first_screen::start_dormant_server_app_halves(app);
     if app.settings_open() {
         dormant::wake_settings(app);
     }
@@ -707,7 +706,7 @@ fn adopt(app: &mut App, found: Vec<sources::Found>) {
 }
 
 /// [`adopt`] for one plugin; with `record`, one that may run sleeps until its first use instead.
-fn adopt_one(
+pub(super) fn adopt_one(
     app: &mut App,
     found: sources::Found,
     record: Option<dormant::Record>,

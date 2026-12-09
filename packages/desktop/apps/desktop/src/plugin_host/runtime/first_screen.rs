@@ -3,9 +3,10 @@
 //! late, and the rest start after it (`super::boot::first_frame`). Each plugin's contributions come from
 //! its source at build time (`sources::contributions`).
 //!
-//! - **Every route:** a server source whose servers were listed at the last run (the sidebar and
-//!   Home show their rows; the plugin's state for them would change after the frame otherwise),
-//!   and the debug plugin while its bar (a `window.bottom` slot) is shown.
+//! - **Every route:** a server source whose servers were listed at the last run starts its `app_half`
+//!   before the first frame so live server states publish immediately, while its `window_half` stays
+//!   dormant (when a cached dormant record exists) unless Settings or a non-`Ready` tab cover on
+//!   frame 0 needs it; plus the debug plugin while its bar (a `window.bottom` slot) is shown.
 //! - **Not before the frame on any route:** the updater's titlebar pill shows only once the
 //!   updater's worker, started after the first frame, has an update ready, so it's hidden in the
 //!   first frame and the second either way.
@@ -37,20 +38,116 @@ use super::sources;
 /// exceeding this budget returns conservative `true` so huge transcripts never stall the UI thread.
 pub(super) const CODE_BLOCK_SCAN_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 
-/// The built-in plugins `app`'s first screen shows. `record` is a built-in's record of this build
-/// in this language, when the boot record has one.
-pub fn plugins(app: &App, record: impl Fn(&str) -> Option<opencode_plugin_runtime::dormant::Record>) -> Vec<&'static str> {
+/// First-screen boot split for bundled plugins: full window-half boots plus remembered
+/// `ServerSource` plugins that boot `app_half`-only with their already-resolved dormant records.
+pub(super) struct Plan {
+    pub full: Vec<&'static str>,
+    pub app_only: Vec<(&'static str, opencode_plugin_runtime::dormant::Record)>,
+}
+
+/// Returns the cached dormant `Record` when remembered `ServerSource` plugin `found` should boot
+/// `app_half`-only (leaving its `window_half` dormant until Settings › Servers, a non-`Ready` tab
+/// cover, or an action needs it). First-ever launches (no cached record) and `--plugins-eager`
+/// return `None` so both halves boot normally and record contributions first.
+fn app_half_only_record<'a>(
+    app: &'a App,
+    found: &sources::Found,
+) -> Option<&'a opencode_plugin_runtime::dormant::Record> {
+    if crate::flag("--plugins-eager")
+        || found.tier != crate::plugin_host::Tier::Bundled
+        || found.manifest.app.is_none()
+    {
+        return None;
+    }
+    let id = found.manifest.id.as_str();
+    if !sources::contributions(id).contains(&"ServerSource")
+        || !crate::plugin_host::server_sources::remembers(id)
+        || app.settings_open()
+    {
+        return None;
+    }
+    let hash = sources::files_hash(id, &found.origin, found.tier)?;
+    let rec = app.plugins.dormant.kept(id, &hash)?;
+    (!super::dormant_sweep::route_on_non_ready_server_cover(app, id, Some(rec))).then_some(rec)
+}
+
+/// Adopts the `app_only` server sources selected by [`plan`] into `Life::Dormant` without
+/// re-reading or re-hashing their records, then starts only their `app_half` before frame 0.
+pub(super) fn boot_server_app_halves(
+    app: &mut App,
+    mut app_only: Vec<(&'static str, opencode_plugin_runtime::dormant::Record)>,
+) {
+    if app_only.is_empty() {
+        return;
+    }
+    for found in app.plugins.boot.take_later() {
+        if let Some(pos) = app_only.iter().position(|(id, _)| *id == found.manifest.id) {
+            let (_, rec) = app_only.swap_remove(pos);
+            super::boot::adopt_one(app, found, Some(rec), None);
+        } else {
+            app.plugins.boot.push_later(found);
+        }
+    }
+    start_dormant_server_app_halves(app);
+}
+
+/// Starts `app_half` only (leaving `window_half` dormant) for any dormant bundled `ServerSource`
+/// plugin with remembered servers whose store values are ready. Wakes `window_half` as well if
+/// the active route currently views a non-`Ready` server whose source registers a `cover`.
+pub(super) fn start_dormant_server_app_halves(app: &mut App) {
+    let ids: Vec<String> = app
+        .plugins
+        .list
+        .iter()
+        .filter(|p| {
+            p.tier == crate::plugin_host::Tier::Bundled
+                && matches!(p.life, crate::plugin_host::Life::Dormant)
+                && p.manifest.app.is_some()
+                && sources::contributions(&p.manifest.id).contains(&"ServerSource")
+                && crate::plugin_host::server_sources::remembers(&p.manifest.id)
+        })
+        .map(|p| p.manifest.id.clone())
+        .collect();
+    for id in ids {
+        super::lifecycle::start_app_half(app, &id);
+        if super::dormant_sweep::route_on_non_ready_server_cover(app, &id, None) {
+            super::dormant::wake(app, &id, super::dormant::Why::Use);
+        }
+    }
+}
+
+/// Computes the built-in plugins `app`'s first screen needs: full window-half boots (`full`) and
+/// remembered `ServerSource` plugins that boot `app_half`-only (`app_only`).
+pub(super) fn plan(app: &App, builtins: &[sources::Found]) -> Plan {
+    let record = |id: &str| {
+        let found = builtins.iter().find(|f| f.manifest.id == id)?;
+        let hash = sources::files_hash(id, &found.origin, found.tier)?;
+        app.plugins.dormant.kept(id, &hash)
+    };
     let has = |id: &str, kinds: &[&str]| sources::contributions(id).iter().any(|k| kinds.contains(k));
-    let mut out: Vec<&'static str> = sources::builtin_ids().filter(|id| has(id, &["ServerSource"]) && crate::plugin_host::server_sources::remembers(id)).collect();
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut app_only: Vec<(&'static str, opencode_plugin_runtime::dormant::Record)> = Vec::new();
+    for id in sources::builtin_ids() {
+        if has(id, &["ServerSource"]) && crate::plugin_host::server_sources::remembers(id) {
+            if let Some(rec) = builtins.iter().find(|f| f.manifest.id == id).and_then(|f| app_half_only_record(app, f)) {
+                app_only.push((id, rec.clone()));
+            } else {
+                out.push(id);
+            }
+        }
+    }
     if debug_bar_shown() {
         out.push("debug");
     }
     if let Some(open) = &app.plugins.dialog
         && let Some(id) = sources::builtin_ids().find(|id| *id == &*open.plugin)
     {
+        app_only.retain(|(p, _)| *p != id);
         out.push(id);
     }
-    let Route::Session { server, id: session } = &*app.route else { return out };
+    let Route::Session { server, id: session } = &*app.route else {
+        return Plan { full: out, app_only };
+    };
     // The saved turns on screen: reuse the already-decoded cold transcript when `server` is
     // checked out (avoiding a second zstd decode on frame 0), otherwise decode the boot packet's
     // `session_preview` row (`v2..=v6` raw or `v7` compressed) without touching global stores.
@@ -66,7 +163,7 @@ pub fn plugins(app: &App, record: impl Fn(&str) -> Option<opencode_plugin_runtim
         (None, _) => false,
         (Some(Some(messages)), Some(languages)) => messages_have_code_block(messages, languages, CODE_BLOCK_SCAN_BUDGET_BYTES),
         (Some(Some(messages)), None) => record(id).is_none_or(|rec| {
-            super::dormant::code_block_languages(&rec)
+            super::dormant::code_block_languages(rec)
                 .is_none_or(|languages| messages_have_code_block(messages, &languages, CODE_BLOCK_SCAN_BUDGET_BYTES))
         }),
         // Turns this can't read: it starts, as it did.
@@ -102,19 +199,20 @@ pub fn plugins(app: &App, record: impl Fn(&str) -> Option<opencode_plugin_runtim
     });
     let empty_side = side_open && !has_side_tab;
     if !with_tabs.is_empty() || empty_side {
-        let launcher = |id: &str| (has(id, &["Panel", "MenuItem"]) || id == "browser") && record(id).is_none_or(|record| super::dormant::launcher_needs(&record));
+        let launcher = |id: &str| (has(id, &["Panel", "MenuItem"]) || id == "browser") && record(id).is_none_or(super::dormant::launcher_needs);
         // Only wake FileViewer plugins (e.g. `microsoft-office`) when a shown `file://` tab matches
         // their recorded extensions; opening another file later wakes via `surfaces::file_viewer`.
         let needs_viewer = |id: &str| {
             has_file_path
                 && has(id, &["FileViewer"])
-                && record(id).is_none_or(|rec| super::dormant::needs_file_viewer(&rec, &file_instances))
+                && record(id).is_none_or(|rec| super::dormant::needs_file_viewer(rec, &file_instances))
         };
         out.extend(sources::builtin_ids().filter(|id| with_tabs.contains(id) || needs_viewer(id) || (empty_side && launcher(id))));
     }
     out.sort_unstable();
     out.dedup();
-    out
+    app_only.retain(|(id, _)| !out.contains(id));
+    Plan { full: out, app_only }
 }
 
 /// Whether any user, assistant, reasoning, or note text in `messages` holds an opening fence for

@@ -101,8 +101,19 @@ pub type Settle = Box<dyn FnOnce(bool)>;
 /// hears what it returned once it has (an error is false). False when the source has none.
 pub fn call(app: &mut App, key: &str, name: &str, settle: Option<Settle>, tx: &mut Tx) -> bool {
     let Some((plugin, rec)) = all().into_iter().find(|(plugin, _, r)| format!("{plugin}:{}", r.id) == key).map(|(p, _, r)| (p, r)) else { return false };
+    let is_running = app.plugins.find(&plugin).is_some_and(|i| app.plugins.list[i].running());
+    if !is_running {
+        let source_key = format!("{plugin}.{}", rec.source);
+        let recorded = crate::plugin_host::dormant::recorded_fn(app, &plugin, "server_sources", &source_key, name);
+        let deferred_action = name != "reconnect"
+            && app.plugins.boot.later().iter().any(|f| f.manifest.id == plugin);
+        if recorded || deferred_action {
+            crate::plugin_host::ensure_plugin_running(app, &plugin);
+        }
+    }
     let window = app.plugins.running().find_map(|(i, pl)| (pl.manifest.id == plugin).then(|| source_fn(&pl.half, &rec.source, name).map(|f| (i, f))).flatten());
     if let Some((i, f)) = window {
+        crate::plugin_host::dormant::note_in_use(app, &plugin);
         if let Some(script) = app.plugins.list[i].script() {
             super::cx::enter(app, || run(script, &f, &rec.id, settle, tx));
         }

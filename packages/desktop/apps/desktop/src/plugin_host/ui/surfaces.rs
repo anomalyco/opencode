@@ -357,9 +357,17 @@ pub fn health_data(health: Option<&opencode_servers::health::Health>) -> Data {
 /// source draws none.
 pub fn server_cover(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::ServerRec, tab: &str) -> Option<El> {
     let plugin = key.split_once(':')?.0;
-    let (i, f) = app.plugins.running().find_map(|(i, pl)| {
+    let Some((i, f)) = app.plugins.running().find_map(|(i, pl)| {
         (pl.manifest.id == plugin).then(|| pl.half.contribs.borrow().server_sources.iter().find(|c| c.spec.id == rec.source).and_then(|c| c.f("cover").cloned())).flatten().map(|f| (i, f))
-    })?;
+    }) else {
+        if crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", &format!("{plugin}.{}", rec.source), "cover") {
+            crate::plugin_host::dormant::want_now(app, plugin);
+            // Keep the tab covered with the same base fill while the dormant window VM wakes on
+            // the next available host turn, preventing a flash of the disconnected tab underneath.
+            return Some(col().key(format!("plugin-server-cover-{key}")).fill(p.bg_base).on_press(|_: &mut App| {}));
+        }
+        return None;
+    };
     let props = map([
         ("id", Data::String(rec.id.clone())),
         ("key", Data::String(key.to_owned())),

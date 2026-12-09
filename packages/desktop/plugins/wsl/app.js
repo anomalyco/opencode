@@ -72,6 +72,10 @@ module.exports = plugin.defineApp((ctx) => {
         for (const item of published.servers) {
             const rt = item.runtime;
             const kind = rt.kind;
+            // Report an active CLI update as `starting` on the host entry so dormancy keeps the
+            // window half awake through the `Kill()` -> `Exited` -> `install-cli` handoff while
+            // `published.servers` keeps its unchanged `runtime.kind` for Settings › Servers UI.
+            const updating = published.distroJobs && published.distroJobs[item.config.distro] === "updating";
             const entry = {
                 id: item.config.distro,
                 name: item.config.distro,
@@ -79,7 +83,7 @@ module.exports = plugin.defineApp((ctx) => {
                 state:
                     kind === "ready"
                         ? "ready"
-                        : kind === "starting"
+                        : kind === "starting" || updating
                           ? "starting"
                           : kind === "failed"
                             ? "failed"
