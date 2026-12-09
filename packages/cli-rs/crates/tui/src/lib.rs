@@ -7,6 +7,7 @@ pub mod dialogs;
 pub mod features;
 pub mod frame;
 pub mod local;
+pub mod media;
 pub mod panel;
 pub mod plugins;
 mod prelude;

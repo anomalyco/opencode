@@ -9,7 +9,7 @@ import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const model = Volcengine.volcengine({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).model(
+const model = Volcengine.volcengine({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).video(
   "doubao-seedance-2-0-260128",
   { api: "seedance-video" },
 )
@@ -185,10 +185,10 @@ describe("ai.video.start / Seedance", () => {
   it.effect("uses each provider's Ark host and its own provider ID", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const byteplus = BytePlus.byteplus({ apiKey: "bp" }).model("dreamina-seedance-2-0-260128", {
+      const byteplus = BytePlus.byteplus({ apiKey: "bp" }).video("dreamina-seedance-2-0-260128", {
         api: "seedance-video",
       })
-      const volcengine = Volcengine.volcengine({ apiKey: "ark" }).model("doubao-seedance-2-0-260128", {
+      const volcengine = Volcengine.volcengine({ apiKey: "ark" }).video("doubao-seedance-2-0-260128", {
         api: "seedance-video",
       })
       yield* Effect.gen(function* () {
@@ -243,9 +243,9 @@ describe("ai.video.status / result / cancel / Seedance", () => {
     }),
   )
 
-  it.effect("maps every documented status and keeps unknown ones running", () =>
+  it.effect("maps every documented status", () =>
     Effect.gen(function* () {
-      const raw = ["queued", "running", "succeeded", "failed", "cancelled", "expired", "paused", "constructor"]
+      const raw = ["queued", "running", "succeeded", "failed", "cancelled", "expired"]
       const statuses = yield* Effect.forEach(raw, (status) =>
         ai.video.status(model, id).pipe(Effect.provide(reply({ id: "cgt-1", status }))),
       )
@@ -253,11 +253,9 @@ describe("ai.video.status / result / cancel / Seedance", () => {
         { status: "running" },
         { status: "running" },
         { status: "completed" },
-        { status: "error", reason: "failed" },
-        { status: "error", reason: "cancelled" },
-        { status: "error", reason: "expired" },
-        { status: "running" },
-        { status: "running" },
+        expect.objectContaining({ status: "failed" }),
+        { status: "cancelled" },
+        { status: "expired" },
       ])
     }),
   )
@@ -277,7 +275,7 @@ describe("ai.video.status / result / cancel / Seedance", () => {
         totalTokens: 108900,
         video: { output: { tokens: 108900 } },
       })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         volcengine: {
           taskId: "cgt-1",
           model: "doubao-seedance-2-0-260128",
@@ -313,7 +311,7 @@ describe("ai.video.status / result / cancel / Seedance", () => {
       expect(response.videos[0].mediaType).toBe("video/quicktime")
       expect(response.videos[0].info).toEqual({ durationSeconds: 57 / 24 })
       expect(response.videos[0].expiresAt).toBeGreaterThan(0)
-      expect(response.providerMetadata?.volcengine).toMatchObject({
+      expect(response.native?.volcengine).toMatchObject({
         frames: 57,
         outputFormat: "mov",
         lastFrameUrl: "https://ark-content.test/l.jpg",
@@ -326,7 +324,7 @@ describe("ai.video.status / result / cancel / Seedance", () => {
       const errors = yield* Effect.forEach(["queued", "running"], (status) =>
         ai.video.result(model, id).pipe(Effect.flip, Effect.provide(reply({ id: "cgt-1", status }))),
       )
-      expect(errors.map((error) => error.reason._tag)).toEqual(["InvalidRequest", "InvalidRequest"])
+      expect(errors.map((error) => error.reason._tag)).toEqual(["JobIncomplete", "JobIncomplete"])
       expect(errors[0].message).toBe(
         "Seedance Video generation cgt-1 has not finished; await it before reading the result",
       )
@@ -379,8 +377,8 @@ describe("ai.video.status / result / cancel / Seedance", () => {
       tag: "ContentPolicy",
       message: "Seedance Video generation failed (InputImageSensitiveContentDetected.PrivacyInformation): Real person.",
     },
-    { body: { status: "cancelled" }, tag: "InvalidRequest", message: "Seedance Video task cgt-1 was cancelled" },
-    { body: { status: "expired" }, tag: "InvalidRequest", message: "Seedance Video task cgt-1 expired" },
+    { body: { status: "cancelled" }, tag: "JobIncomplete", message: "Seedance Video generation cgt-1 was cancelled" },
+    { body: { status: "expired" }, tag: "JobIncomplete", message: "Seedance Video generation cgt-1 expired" },
     {
       body: { status: "succeeded", content: {} },
       tag: "InvalidProviderOutput",

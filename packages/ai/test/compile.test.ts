@@ -9,7 +9,7 @@ import { Gemini } from "../src/protocols/gemini.js"
 import { GoogleInteractions } from "../src/protocols/google-interactions.js"
 import { MistralChat } from "../src/protocols/mistral-chat.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
-import { OpenAICompatibleResponses } from "../src/protocols/openai-compatible-responses.js"
+import { OpenResponses } from "../src/protocols/open-responses.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
@@ -95,6 +95,29 @@ describe("request option precedence", () => {
         reasoning_effort: "medium",
       })
       expect(prepared.body.stop).toEqual(["request"])
+    }),
+  )
+
+  it.effect("drops sampling options the model marks unsupported", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: LanguageModel.make({
+            id: "gpt-5.5",
+            provider: "openai",
+            api: openaiChat,
+            capabilities: { temperature: false, topP: false },
+            options: { temperature: 0.5 },
+          }),
+          prompt: "Say hello.",
+          topP: 0.9,
+          maxTokens: 30,
+        }),
+      )
+
+      expect(prepared.body.temperature).toBeUndefined()
+      expect(prepared.body.top_p).toBeUndefined()
+      expect(prepared.body.max_completion_tokens).toBe(30)
     }),
   )
 
@@ -195,7 +218,7 @@ describe("request option precedence", () => {
         GoogleInteractions,
         MistralChat,
         OpenAIChat,
-        OpenAICompatibleResponses,
+        OpenResponses,
       ],
       (protocol) =>
         Effect.gen(function* () {

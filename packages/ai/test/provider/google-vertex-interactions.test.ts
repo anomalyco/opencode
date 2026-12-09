@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Redacted } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -70,10 +71,10 @@ describe("Google Vertex Interactions", () => {
 
       expect(response.text).toBe("Hello.")
       expect(response.usage?.cacheReadInputTokens).toBe(4)
-      expect(response.usage?.providerMetadata).toEqual({
+      expect(response.usage?.native).toEqual({
         vertex: { total_input_tokens: 10, total_cached_tokens: 4, total_output_tokens: 2 },
       })
-      expect(response.events.at(-1)?.providerMetadata).toEqual({ vertex: { interactionId: "interaction_1" } })
+      expect(response.events.at(-1)?.native).toEqual({ vertex: { interactionId: "interaction_1" } })
     }),
   )
 
@@ -147,33 +148,32 @@ describe("Google Vertex Interactions", () => {
       "https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/vertex-project/locations/eu",
     )
     expect(model.provider).toBe("google-vertex")
-    expect(model.api.protocol.id).toBe("google-interactions")
+    expect(internal(model.api).protocol.id).toBe("google-interactions")
   })
 
   it.effect("rejects conflicting credentials", () =>
-    Effect.gen(function* () {
+    Effect.sync(() => {
       const models = [
+        () =>
+          // @ts-expect-error Exercise invalid credentials from untyped callers.
+          GoogleVertex.googleVertex({ apiKey: "key", accessToken: "token" }).model("gemini-3.8-flash", {
+            api: "interactions",
+          }),
         // @ts-expect-error Exercise invalid credentials from untyped callers.
-        GoogleVertex.googleVertex({ apiKey: "key", accessToken: "token" }).model("gemini-3.8-flash", {
-          api: "interactions",
-        }),
-        // @ts-expect-error Exercise invalid credentials from untyped callers.
-        GoogleVertex.model("gemini-3.8-flash", { apiKey: "key", accessToken: "token" }),
+        () => GoogleVertex.model("gemini-3.8-flash", { apiKey: "key", accessToken: "token" }),
       ]
-      for (const model of models) {
-        const error = yield* compileRequest(ai.request({ model, prompt: "Hi" })).pipe(Effect.flip)
-        expect(error.message).toContain("Google Vertex apiKey cannot be combined with accessToken or auth")
-      }
+      for (const model of models)
+        expect(model).toThrow("Google Vertex apiKey cannot be combined with accessToken or auth")
     }),
   )
 
   it.effect("requires a project unless a custom base URL or API key is provided", () =>
-    Effect.gen(function* () {
-      const model = GoogleVertex.googleVertex({ project: "", accessToken: "token" }).model("gemini-3.8-flash", {
-        api: "interactions",
-      })
-      const error = yield* compileRequest(ai.request({ model, prompt: "Hi" })).pipe(Effect.flip)
-      expect(error.message).toContain("Google Vertex requires a project when baseURL is not configured")
+    Effect.sync(() => {
+      expect(() =>
+        GoogleVertex.googleVertex({ project: "", accessToken: "token" }).model("gemini-3.8-flash", {
+          api: "interactions",
+        }),
+      ).toThrow("Google Vertex requires a project when baseURL is not configured")
     }),
   )
 
@@ -256,7 +256,7 @@ describe("Google Vertex Interactions", () => {
         ),
       )
       const call = response.toolCalls[0]
-      expect(call.providerMetadata).toEqual({ vertex: { interactionSignature: "tool_sig" } })
+      expect(call.native).toEqual({ vertex: { interactionSignature: "tool_sig" } })
       const prepared = yield* compileRequest(
         ai.request({
           model,
@@ -286,7 +286,7 @@ describe("Google Vertex Interactions", () => {
                 id: "call_signed",
                 name: "lookup",
                 input: { city: "Lyon" },
-                providerMetadata: { vertex: { interactionSignature: "sig_1" } },
+                native: { vertex: { interactionSignature: "sig_1" } },
               }),
               ToolCallPart.make({ id: "call_sibling", name: "lookup", input: { city: "Nice" } }),
             ]),

@@ -1,16 +1,22 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { model } from "@opencode/ai/providers/openai"
-import { Effect } from "effect"
-import { Api } from "../src/api.js"
 import { ai, type LanguageModel } from "../src/effect.js"
 import { Endpoint } from "../src/route/endpoint.js"
-import { withProcessEnv } from "./lib/env.js"
+import { inProcessEnv } from "./lib/env.js"
 
 const configuration = (provider: string, message: string) =>
   expect.objectContaining({ _tag: "ProviderConfiguration", provider, message })
 
-// Building a model reads nothing; reading its base URL checks the settings and surfaces a bad one as a typed error.
-const failure = (selected: LanguageModel) => Effect.runPromise(Api.resolveBaseURL(selected).pipe(Effect.flip))
+// Making a model checks its settings and reads its base URL; a bad setting throws as a typed error.
+const failure = (make: () => LanguageModel) => {
+  try {
+    make()
+  } catch (error) {
+    return error
+  }
+  throw new Error("expected the model to throw")
+}
 
 describe("provider package entrypoints", () => {
   test("maps Alibaba API entrypoints onto explicit regional routes", async () => {
@@ -95,8 +101,8 @@ describe("provider package entrypoints", () => {
       const selected = module.model("gpt-5.4", settings)
       expect(selected.provider).toBe(provider)
       expect(selected.api.name).toBe("responses")
-      expect(selected.api.protocol.id).toBe(protocol)
-      expect(selected.api).toMatchObject({ baseURL, path: "/responses" })
+      expect(internal(selected.api).protocol.id).toBe(protocol)
+      expect(internal(selected.api)).toMatchObject({ baseURL, path: "/responses" })
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
       expect(selected.options?.native).toEqual({
@@ -285,7 +291,7 @@ describe("provider package entrypoints", () => {
 
     expect(String(selected.provider)).toBe("example")
     expect(selected.api.name).toBe("responses")
-    expect(selected.api).toMatchObject({
+    expect(internal(selected.api)).toMatchObject({
       baseURL: "https://responses.example.test/v1",
       path: "/responses",
     })
@@ -311,13 +317,13 @@ describe("provider package entrypoints", () => {
 
     expect(String(selected.provider)).toBe("example")
     expect(selected.api.name).toBe("messages")
-    expect(selected.api.protocol.id).toBe("anthropic-messages")
+    expect(internal(selected.api).protocol.id).toBe("anthropic-messages")
     expect(selected.api.metadataKey).toBe("example")
-    expect(selected.api).toMatchObject({
+    expect(internal(selected.api)).toMatchObject({
       baseURL: "https://messages.example.test/v1",
     })
     expect(
-      Endpoint.render(selected.api, {
+      Endpoint.render(internal(selected.api), {
         request: ai.request({ model: selected, prompt: "Hello" }),
         body: {},
       }).toString(),
@@ -338,29 +344,30 @@ describe("provider package entrypoints", () => {
     expect(selected.options?.native).toEqual({ thinking: { type: "adaptive" } })
   })
 
-  test("requires an Anthropic-compatible base URL when the URL is read", async () => {
+  test("requires an Anthropic-compatible base URL when the model is made", async () => {
     const AnthropicCompatible = await import("@opencode/ai/providers/anthropic-compatible")
-    // oxlint-disable-next-line no-restricted-globals -- This test intentionally bypasses static required-option checks.
-    const selected = Reflect.apply(AnthropicCompatible.model, undefined, ["compatible-model", { apiKey: "fixture" }])
+    const selected = () =>
+      // oxlint-disable-next-line no-restricted-globals -- This test intentionally bypasses static required-option checks.
+      Reflect.apply(AnthropicCompatible.model, undefined, ["compatible-model", { apiKey: "fixture" }])
     expect(await failure(selected)).toEqual(
       configuration("anthropic-compatible", "Anthropic-compatible providers require a baseURL"),
     )
   })
 
-  test("requires an OpenAI-compatible base URL when the URL is read", async () => {
+  test("requires an OpenAI-compatible base URL when the model is made", async () => {
     const OpenAICompatible = await import("@opencode/ai/providers/openai-compatible")
     // oxlint-disable-next-line no-restricted-globals -- This test intentionally bypasses static required-option checks.
-    const selected = Reflect.apply(OpenAICompatible.model, undefined, ["compatible-model", { apiKey: "fixture" }])
+    const selected = () => Reflect.apply(OpenAICompatible.model, undefined, ["compatible-model", { apiKey: "fixture" }])
     expect(await failure(selected)).toEqual(
       configuration("openai-compatible", "OpenAI-compatible providers require a baseURL"),
     )
   })
 
-  test("rejects conflicting Anthropic-compatible auth settings when the URL is read", async () => {
+  test("rejects conflicting Anthropic-compatible auth settings when the model is made", async () => {
     const Anthropic = await import("@opencode/ai/providers/anthropic")
     const AnthropicCompatible = await import("@opencode/ai/providers/anthropic-compatible")
     expect(
-      await failure(
+      await failure(() =>
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes a statically invalid option combination.
         Reflect.apply(AnthropicCompatible.model, undefined, [
           "compatible-model",
@@ -373,7 +380,7 @@ describe("provider package entrypoints", () => {
       ),
     ).toEqual(configuration("anthropic-compatible", "Anthropic-compatible apiKey cannot be combined with authToken"))
     expect(
-      await failure(
+      await failure(() =>
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes a statically invalid option combination.
         Reflect.apply(Anthropic.model, undefined, ["claude-sonnet-4-6", { apiKey: "fixture", authToken: "token" }]),
       ),
@@ -428,12 +435,12 @@ describe("provider package entrypoints", () => {
       baseURL: "https://gateway.example/azure/",
     })
 
-    expect(deployment.api).toMatchObject({
+    expect(internal(deployment.api)).toMatchObject({
       baseURL: "https://opencode-test.openai.azure.com/openai/deployments/custom-deployment",
       query: { "api-version": "2025-01-01-preview" },
     })
     expect(
-      Endpoint.render(deployment.api, {
+      Endpoint.render(internal(deployment.api), {
         request: ai.request({ model: deployment, prompt: "Hello" }),
         body: {},
       }).toString(),
@@ -441,7 +448,7 @@ describe("provider package entrypoints", () => {
       "https://opencode-test.openai.azure.com/openai/deployments/custom-deployment/responses?api-version=2025-01-01-preview",
     )
     expect(gateway.api.baseURL).toBe("https://gateway.example/azure")
-    expect(gateway.api.query).toBeUndefined()
+    expect(internal(gateway.api).query).toBeUndefined()
   })
 
   test("maps Google package settings onto the Gemini model", async () => {
@@ -469,7 +476,7 @@ describe("provider package entrypoints", () => {
     expect(interactions.api.name).toBe("interactions")
     expect(interactions.api.baseURL).toBe("https://generativelanguage.test/v1beta")
     expect(interactions.options?.native).toEqual({ thinkingLevel: "low", store: true })
-    expect(Google.google().model("gemini-3.8-flash", { api: "interactions" }).api.protocol.id).toBe(
+    expect(internal(Google.google().model("gemini-3.8-flash", { api: "interactions" }).api).protocol.id).toBe(
       "google-interactions",
     )
   })
@@ -501,7 +508,7 @@ describe("provider package entrypoints", () => {
     })
 
     expect(gemini.api.name).toBe("generate-content")
-    expect(gemini.api.protocol.id).toBe("gemini")
+    expect(internal(gemini.api).protocol.id).toBe("gemini")
     expect(gemini.api.baseURL).toBe("https://aiplatform.googleapis.com/v1/publishers/google")
     expect(gemini.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(gemini.options?.http?.body).toEqual({ safetySettings: [] })
@@ -513,19 +520,19 @@ describe("provider package entrypoints", () => {
       }).api.baseURL,
     ).toBe("https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/vertex-project/locations/eu/publishers/google")
     expect(messages.api.name).toBe("messages")
-    expect(messages.api.protocol.id).toBe("anthropic-messages")
+    expect(internal(messages.api).protocol.id).toBe("anthropic-messages")
     expect(messages.api.baseURL).toBe(
       "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/publishers/anthropic/models",
     )
     expect(chat.api.name).toBe("chat-completions")
-    expect(chat.api.protocol.id).toBe("openai-chat")
-    expect(chat.api).toMatchObject({
+    expect(internal(chat.api).protocol.id).toBe("openai-chat")
+    expect(internal(chat.api)).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/endpoints/openapi",
       path: "/chat/completions",
     })
     expect(responses.api.name).toBe("responses")
-    expect(responses.api.protocol.id).toBe("open-responses")
-    expect(responses.api).toMatchObject({
+    expect(internal(responses.api).protocol.id).toBe("open-responses")
+    expect(internal(responses.api)).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/endpoints/openapi",
       path: "/responses",
     })
@@ -547,8 +554,8 @@ describe("provider package entrypoints", () => {
       store: false,
     })
     expect(selected.api.name).toBe("interactions")
-    expect(selected.api.protocol.id).toBe("google-interactions")
-    expect(selected.api).toMatchObject({
+    expect(internal(selected.api).protocol.id).toBe("google-interactions")
+    expect(internal(selected.api)).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1beta1/projects/vertex-project/locations/global",
       path: "/interactions",
       query: { alt: "sse" },
@@ -558,14 +565,14 @@ describe("provider package entrypoints", () => {
     expect(selected.options?.native).toEqual({ thinkingLevel: "low", store: false })
   })
 
-  test("rejects conflicting Vertex auth settings when the URL is read", async () => {
+  test("rejects conflicting Vertex auth settings when the model is made", async () => {
     const GoogleVertex = await import("@opencode/ai/providers/google-vertex")
     const GoogleVertexChat = await import("@opencode/ai/providers/google-vertex/chat")
     const GoogleVertexMessages = await import("@opencode/ai/providers/google-vertex/messages")
     const GoogleVertexResponses = await import("@opencode/ai/providers/google-vertex/responses")
     const Providers = await import("@opencode/ai/providers")
     expect(
-      await failure(
+      await failure(() =>
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes a statically invalid option combination.
         Reflect.apply(GoogleVertex.model, undefined, [
           "gemini-3.5-flash",
@@ -574,7 +581,7 @@ describe("provider package entrypoints", () => {
       ),
     ).toEqual(configuration("google-vertex", "Google Vertex apiKey cannot be combined with accessToken or auth"))
     expect(
-      await failure(
+      await failure(() =>
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
         Reflect.apply(GoogleVertexMessages.model, undefined, [
           "claude-sonnet-4-6",
@@ -583,7 +590,7 @@ describe("provider package entrypoints", () => {
       ),
     ).toEqual(configuration("google-vertex", "Google Vertex Messages does not support API keys"))
     expect(
-      await failure(
+      await failure(() =>
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
         Reflect.apply(Providers.googleVertex, undefined, [{ apiKey: "fixture", project: "vertex-project" }]).model(
           "claude-sonnet-4-6",
@@ -592,7 +599,7 @@ describe("provider package entrypoints", () => {
       ),
     ).toEqual(configuration("google-vertex", "Google Vertex Messages does not support API keys"))
     expect(
-      await failure(
+      await failure(() =>
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
         Reflect.apply(GoogleVertexChat.model, undefined, [
           "deepseek-ai/deepseek-v3.2-maas",
@@ -601,7 +608,7 @@ describe("provider package entrypoints", () => {
       ),
     ).toEqual(configuration("google-vertex", "Google Vertex Chat does not support API keys"))
     expect(
-      await failure(
+      await failure(() =>
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
         Reflect.apply(Providers.googleVertex, undefined, [{ apiKey: "fixture", project: "vertex-project" }]).model(
           "deepseek-ai/deepseek-v3.2-maas",
@@ -610,7 +617,7 @@ describe("provider package entrypoints", () => {
       ),
     ).toEqual(configuration("google-vertex", "Google Vertex Chat does not support API keys"))
     expect(
-      await failure(
+      await failure(() =>
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
         Reflect.apply(GoogleVertexResponses.model, undefined, [
           "xai/grok-4.20-reasoning",
@@ -619,7 +626,7 @@ describe("provider package entrypoints", () => {
       ),
     ).toEqual(configuration("google-vertex", "Google Vertex Responses does not support API keys"))
     expect(
-      await failure(
+      await failure(() =>
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
         Reflect.apply(Providers.googleVertex, undefined, [{ apiKey: "fixture", project: "vertex-project" }]).model(
           "xai/grok-4.20-reasoning",
@@ -649,14 +656,11 @@ const cloudEnv = {
   GOOGLE_VERTEX_API_KEY: undefined,
 }
 
-const inEnv = <A, E>(effect: Effect.Effect<A, E>, env: Record<string, string | undefined>) =>
-  Effect.runPromise(effect.pipe(withProcessEnv({ ...cloudEnv, ...env })))
+const baseURL = (make: () => LanguageModel, env: Record<string, string | undefined> = {}) =>
+  inProcessEnv({ ...cloudEnv, ...env }, make).api.baseURL
 
-const baseURL = (selected: LanguageModel, env: Record<string, string | undefined> = {}) =>
-  inEnv(Api.resolveBaseURL(selected).pipe(Effect.map((api) => api.baseURL)), env)
-
-const failureIn = (selected: LanguageModel, env: Record<string, string | undefined> = {}) =>
-  inEnv(Api.resolveBaseURL(selected).pipe(Effect.flip), env)
+const failureIn = (make: () => LanguageModel, env: Record<string, string | undefined> = {}) =>
+  inProcessEnv({ ...cloudEnv, ...env }, () => failure(make))
 
 const keys = { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" }
 
@@ -669,25 +673,25 @@ describe("provider package settings", () => {
     const runtime = (region: string) => `https://bedrock-runtime.${region}.amazonaws.com`
 
     expect(
-      await baseURL(converse({ region: "eu-west-1", credentials: { ...keys, region: "ap-south-1" } }), {
+      await baseURL(() => converse({ region: "eu-west-1", credentials: { ...keys, region: "ap-south-1" } }), {
         AWS_REGION: "us-west-2",
       }),
     ).toBe(runtime("eu-west-1"))
     expect(
-      await baseURL(converse({ credentials: { ...keys, region: "ap-south-1" } }), { AWS_REGION: "us-west-2" }),
+      await baseURL(() => converse({ credentials: { ...keys, region: "ap-south-1" } }), { AWS_REGION: "us-west-2" }),
     ).toBe(runtime("ap-south-1"))
     // Core passes AI SDK credentials without a region and relies on AWS_REGION.
-    expect(await baseURL(converse({ credentials: keys }), { AWS_REGION: "us-west-2" })).toBe(runtime("us-west-2"))
+    expect(await baseURL(() => converse({ credentials: keys }), { AWS_REGION: "us-west-2" })).toBe(runtime("us-west-2"))
     expect(
-      await baseURL(loose(Mantle.model, "openai.gpt-oss-120b", { credentials: keys }), { AWS_REGION: "us-west-2" }),
+      await baseURL(() => loose(Mantle.model, "openai.gpt-oss-120b", { credentials: keys }), { AWS_REGION: "us-west-2" }),
     ).toBe("https://bedrock-mantle.us-west-2.api.aws/v1")
-    expect(await baseURL(converse({}), { AWS_DEFAULT_REGION: "eu-north-1" })).toBe(runtime("eu-north-1"))
-    expect(await baseURL(converse({}))).toBe(runtime("us-east-1"))
+    expect(await baseURL(() => converse({}), { AWS_DEFAULT_REGION: "eu-north-1" })).toBe(runtime("eu-north-1"))
+    expect(await baseURL(() => converse({}))).toBe(runtime("us-east-1"))
     // A null region or baseURL is treated as omitted.
-    expect(await baseURL(converse({ region: null, baseURL: null }), { AWS_REGION: "us-west-2" })).toBe(
+    expect(await baseURL(() => converse({ region: null, baseURL: null }), { AWS_REGION: "us-west-2" })).toBe(
       runtime("us-west-2"),
     )
-    expect(await baseURL(converse({ baseURL: "https://bedrock.example.test", region: "eu-west-1" }))).toBe(
+    expect(await baseURL(() => converse({ baseURL: "https://bedrock.example.test", region: "eu-west-1" }))).toBe(
       "https://bedrock.example.test",
     )
   })
@@ -698,20 +702,20 @@ describe("provider package settings", () => {
     const converse = (settings: Record<string, unknown>) =>
       loose(Bedrock.model, "anthropic.claude-sonnet-4-6", settings)
 
-    expect(await failureIn(converse({ auth: "sigv4", apiKey: "k" }))).toEqual(
+    expect(await failureIn(() => converse({ auth: "sigv4", apiKey: "k" }))).toEqual(
       configuration("amazon-bedrock", "Amazon Bedrock SigV4 auth does not accept apiKey"),
     )
-    expect(await failureIn(converse({ auth: "bearer", region: "us-east-1" }))).toEqual(
+    expect(await failureIn(() => converse({ auth: "bearer", region: "us-east-1" }))).toEqual(
       configuration("amazon-bedrock", "Amazon Bedrock bearer auth requires apiKey"),
     )
-    expect(await failureIn(loose(Mantle.model, "openai.gpt-5.4", { auth: "bearer" }))).toEqual(
+    expect(await failureIn(() => loose(Mantle.model, "openai.gpt-5.4", { auth: "bearer" }))).toEqual(
       configuration("amazon-bedrock", "Amazon Bedrock Mantle bearer auth requires apiKey"),
     )
-    expect(await baseURL(converse({ auth: "bearer" }), { AWS_BEARER_TOKEN_BEDROCK: "token" })).toBe(
+    expect(await baseURL(() => converse({ auth: "bearer" }), { AWS_BEARER_TOKEN_BEDROCK: "token" })).toBe(
       "https://bedrock-runtime.us-east-1.amazonaws.com",
     )
     // Only an omitted key needs the environment token, so a null key passes the check and signs with SigV4.
-    expect(await baseURL(converse({ auth: "bearer", apiKey: null }))).toBe(
+    expect(await baseURL(() => converse({ auth: "bearer", apiKey: null }))).toBe(
       "https://bedrock-runtime.us-east-1.amazonaws.com",
     )
     // Settings that are only loosely typed still build: dev never validated their types.
@@ -726,7 +730,7 @@ describe("provider package settings", () => {
     const express = "https://aiplatform.googleapis.com/v1/publishers/google"
 
     expect(
-      await baseURL(gemini({ accessToken: "t" }), {
+      await baseURL(() => gemini({ accessToken: "t" }), {
         GOOGLE_VERTEX_PROJECT: "vertex-project",
         GOOGLE_CLOUD_PROJECT: "cloud-project",
         GOOGLE_CLOUD_LOCATION: "europe-west4",
@@ -734,36 +738,36 @@ describe("provider package settings", () => {
       }),
     ).toBe(publisher("europe-west4-aiplatform.googleapis.com", "vertex-project", "europe-west4"))
     expect(
-      await baseURL(gemini({ accessToken: "t" }), { GCLOUD_PROJECT: "gcloud-project", VERTEX_LOCATION: "us" }),
+      await baseURL(() => gemini({ accessToken: "t" }), { GCLOUD_PROJECT: "gcloud-project", VERTEX_LOCATION: "us" }),
     ).toBe(publisher("aiplatform.us.rep.googleapis.com", "gcloud-project", "us"))
     expect(
-      await baseURL(gemini({ accessToken: "t", project: "p", location: "eu" }), {
+      await baseURL(() => gemini({ accessToken: "t", project: "p", location: "eu" }), {
         GOOGLE_VERTEX_PROJECT: "vertex-project",
         GOOGLE_VERTEX_LOCATION: "us-central1",
       }),
     ).toBe(publisher("aiplatform.eu.rep.googleapis.com", "p", "eu"))
     // GOOGLE_VERTEX_API_KEY applies only when no credentials, project or location are configured.
-    expect(await baseURL(gemini({}), { GOOGLE_VERTEX_API_KEY: "key" })).toBe(express)
-    expect(await baseURL(gemini({ project: "p" }), { GOOGLE_VERTEX_API_KEY: "key" })).toBe(
+    expect(await baseURL(() => gemini({}), { GOOGLE_VERTEX_API_KEY: "key" })).toBe(express)
+    expect(await baseURL(() => gemini({ project: "p" }), { GOOGLE_VERTEX_API_KEY: "key" })).toBe(
       publisher("aiplatform.googleapis.com", "p", "global"),
     )
     expect(
-      await baseURL(gemini({ accessToken: "t" }), {
+      await baseURL(() => gemini({ accessToken: "t" }), {
         GOOGLE_VERTEX_API_KEY: "key",
         GOOGLE_VERTEX_PROJECT: "env-project",
       }),
     ).toBe(publisher("aiplatform.googleapis.com", "env-project", "global"))
     // An empty key is still a key for auth, but keeps the project URL.
-    expect(await baseURL(gemini({ apiKey: "", project: "p" }))).toBe(
+    expect(await baseURL(() => gemini({ apiKey: "", project: "p" }))).toBe(
       publisher("aiplatform.googleapis.com", "p", "global"),
     )
-    expect(await baseURL(gemini({ accessToken: "t", project: "p", baseURL: null }))).toBe(
+    expect(await baseURL(() => gemini({ accessToken: "t", project: "p", baseURL: null }))).toBe(
       publisher("aiplatform.googleapis.com", "p", "global"),
     )
-    expect(await failureIn(gemini({ accessToken: "t" }))).toEqual(
+    expect(await failureIn(() => gemini({ accessToken: "t" }))).toEqual(
       configuration("google-vertex", "Google Vertex requires a project when baseURL is not configured"),
     )
-    expect(await baseURL(gemini({ accessToken: "t", baseURL: "https://vertex.example.test/v1" }))).toBe(
+    expect(await baseURL(() => gemini({ accessToken: "t", baseURL: "https://vertex.example.test/v1" }))).toBe(
       "https://vertex.example.test/v1",
     )
   })
@@ -776,15 +780,17 @@ describe("provider package settings", () => {
 
     // Only apiKey, baseURL, headers and body are connection settings; a "query" key is a provider option.
     const groq = loose(Groq.model, "llama-3.3-70b", { apiKey: "k", query: { q: "1" } })
-    expect(groq.api.query).toBeUndefined()
+    expect(internal(groq.api).query).toBeUndefined()
     expect(groq.options?.native).toEqual({ query: { q: "1" } })
-    expect(OpenAI.model("gpt-5.4", { apiKey: "k", queryParams: { a: "b" } }).api.query).toEqual({ a: "b" })
-    expect(OpenAI.openai({ queryParams: { a: "b" } }).model("gpt-5.4", { api: "chat-completions" }).api.query).toEqual({
+    expect(internal(OpenAI.model("gpt-5.4", { apiKey: "k", queryParams: { a: "b" } }).api).query).toEqual({ a: "b" })
+    expect(
+      internal(OpenAI.openai({ queryParams: { a: "b" } }).model("gpt-5.4", { api: "chat-completions" }).api).query,
+    ).toEqual({
       a: "b",
     })
     // Null overlays and base URLs are treated as omitted.
     expect(loose(Bedrock.model, "m", { region: "us-east-1", headers: null, body: null }).options?.http).toBeUndefined()
-    expect(await baseURL(loose(Alibaba.model, "qwen3-max", { region: "us-east-1", baseURL: null }))).toBe(
+    expect(await baseURL(() => loose(Alibaba.model, "qwen3-max", { region: "us-east-1", baseURL: null }))).toBe(
       "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
     )
   })

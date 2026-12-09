@@ -180,7 +180,7 @@ describe("Google Vertex providers", () => {
                 id: "call_1",
                 name: "lookup",
                 input: { query: "weather" },
-                providerMetadata: { vertex: { functionCallId: "provider_call_1" } },
+                native: { vertex: { functionCallId: "provider_call_1" } },
               }),
             ]),
             Message.tool({
@@ -188,7 +188,7 @@ describe("Google Vertex providers", () => {
               name: "lookup",
               result: "sunny",
               resultType: "text",
-              providerMetadata: { vertex: { functionCallId: "provider_call_1" } },
+              native: { vertex: { functionCallId: "provider_call_1" } },
             }),
           ],
         }),
@@ -248,16 +248,16 @@ describe("Google Vertex providers", () => {
       const text = response.events.find((event) => event.type === "text-delta")
       const toolCall = response.toolCalls[0]
 
-      expect(reasoning?.providerMetadata).toEqual({ vertex: { thoughtSignature: "reasoning_sig" } })
-      expect(text?.providerMetadata).toEqual({ vertex: { thoughtSignature: "text_sig" } })
+      expect(reasoning?.native).toEqual({ vertex: { thoughtSignature: "reasoning_sig" } })
+      expect(text?.native).toEqual({ vertex: { thoughtSignature: "text_sig" } })
       expect(toolCall).toMatchObject({
         id: "provider_call_1",
-        providerMetadata: { vertex: { thoughtSignature: "tool_sig" } },
+        native: { vertex: { thoughtSignature: "tool_sig" } },
       })
-      expect(response.usage?.providerMetadata).toEqual({
+      expect(response.usage?.native).toEqual({
         vertex: { promptTokenCount: 5, candidatesTokenCount: 2, thoughtsTokenCount: 1 },
       })
-      expect(response.events.at(-1)?.providerMetadata).toEqual({
+      expect(response.events.at(-1)?.native).toEqual({
         vertex: { promptFeedback: { blockReasonMessage: "Reviewed" } },
       })
 
@@ -266,13 +266,13 @@ describe("Google Vertex providers", () => {
           model,
           messages: [
             Message.assistant([
-              { type: "reasoning", text: "Thinking.", providerMetadata: reasoning?.providerMetadata },
-              { type: "text", text: "Checking.", providerMetadata: text?.providerMetadata },
+              { type: "reasoning", text: "Thinking.", native: reasoning?.native },
+              { type: "text", text: "Checking.", native: text?.native },
               ToolCallPart.make({
                 id: toolCall.id,
                 name: toolCall.name,
                 input: toolCall.input,
-                providerMetadata: toolCall.providerMetadata,
+                native: toolCall.native,
               }),
             ]),
             Message.tool({ id: toolCall.id, name: toolCall.name, result: "sunny", resultType: "text" }),
@@ -354,7 +354,7 @@ describe("Google Vertex providers", () => {
 
       expect(model.provider).toBe("google-vertex")
       expect(response.text).toBe("Hello.")
-      expect(response.usage?.providerMetadata).toHaveProperty("vertex")
+      expect(response.usage?.native).toHaveProperty("vertex")
     }),
   )
 
@@ -589,18 +589,10 @@ describe("Google Vertex providers", () => {
   )
 
   it.effect("rejects tuned Gemini models in express mode", () =>
-    Effect.gen(function* () {
-      const error = yield* generateResponse(
-        ai.request({
-          model: GoogleVertex.googleVertex({ apiKey: "fixture" }).model("endpoints/1234567890"),
-          prompt: "Say hello.",
-        }),
-      ).pipe(Effect.provide(fixedResponse("")), Effect.flip)
-
-      expect(error.reason).toMatchObject({
-        _tag: "InvalidRequest",
-        message: "Google Vertex tuned models do not support Express Mode API keys",
-      })
+    Effect.sync(() => {
+      expect(() => GoogleVertex.googleVertex({ apiKey: "fixture" }).model("endpoints/1234567890")).toThrow(
+        "Google Vertex tuned models do not support Express Mode API keys",
+      )
     }),
   )
 })

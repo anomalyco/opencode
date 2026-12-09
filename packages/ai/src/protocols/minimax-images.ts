@@ -1,7 +1,7 @@
 import { Duration, Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, QuotaExceededError, mergeJsonRecords, type OpenString } from "../schema/index.js"
@@ -170,7 +170,7 @@ const decodeResponse = Effect.fn("MiniMaxImages.decodeResponse")(function* (
     if (status.status_code === CONTENT_POLICY) return yield* output.contentPolicy(message)
     if (status.status_code === INSUFFICIENT_BALANCE)
       return yield* new AIError({ reason: new QuotaExceededError({ message, body: output.body, http: output.http }) })
-    return yield* output.ended("failed", message, MediaProtocol.failure(FAILURE, status.status_code))
+    return yield* output.failed(message, MediaProtocol.failure(FAILURE, status.status_code))
   }
   const images = [
     ...(yield* Effect.forEach(decoded.data?.image_base64 ?? [], (data, index) =>
@@ -187,7 +187,7 @@ const decodeResponse = Effect.fn("MiniMaxImages.decodeResponse")(function* (
   if (images.length === 0) return yield* output.invalid(`${route.name} returned no images`)
   return new ImageResponse({
     images,
-    providerMetadata: {
+    native: {
       minimax: {
         id: decoded.id ?? undefined,
         successCount: decoded.metadata?.success_count ?? undefined,

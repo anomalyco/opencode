@@ -2,8 +2,8 @@ import { Effect } from "effect"
 import { AIError, InvalidRequestError, type LLMRequest, type ProviderConfigurationError } from "../schema/index.js"
 
 /**
- * A base URL, or an effect that builds one when a request is sent: it reads the environment then, and fails on
- * settings that name no valid host.
+ * A base URL, or an effect that builds one when a model is made: it reads the environment then, and fails on settings
+ * that name no valid host.
  */
 export type BaseURL = string | Effect.Effect<string, ProviderConfigurationError>
 
@@ -49,23 +49,8 @@ export function path<Body, Request = LLMRequest>(
   return { ...options, path: value }
 }
 
-export const merge = <Body, Request = LLMRequest>(
-  base: Definition<Body, Request>,
-  patch: EndpointPatch<Body, Request>,
-): Definition<Body, Request> => ({
-  ...base,
-  ...patch,
-  baseURL: patch.baseURL ?? base.baseURL,
-  path: patch.path ?? base.path,
-  query: patch.query === undefined ? base.query : { ...base.query, ...patch.query },
-})
-
 /** A definition whose base URL is known; only these render. */
 export type Resolved<Body, Request = LLMRequest> = Definition<Body, Request> & { readonly baseURL?: string }
-
-/** The base URL, read now. */
-export const baseURL = (value: BaseURL | undefined): Effect.Effect<string | undefined, ProviderConfigurationError> =>
-  value === undefined || typeof value === "string" ? Effect.succeed(value) : value
 
 /** `endpoint` with its base URL read; bad settings fail as an invalid request. */
 export const resolve = <Body, Request>(

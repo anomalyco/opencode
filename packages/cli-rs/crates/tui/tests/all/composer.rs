@@ -460,7 +460,7 @@ fn the_picker_opens_on_the_first_busy_tab() {
 fn the_picker_opens_on_running_subagents_before_a_running_shell() {
     let harness = mount_family();
     shell_started(&harness);
-    assert!(harness.wait(|harness| harness.app.text().contains("3 subagents · 1 shell")), "{}", harness.app.text());
+    assert!(harness.wait(|harness| harness.app.text().contains("3 subagents  1 shell")), "{}", harness.app.text());
     harness.tui.keymap.dispatch("session.child.first", None);
     assert!(harness.wait(|harness| harness.app.text().contains("Scan")), "{}", harness.app.text());
     assert!(!harness.app.text().contains("make watch"));

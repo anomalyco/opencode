@@ -177,7 +177,7 @@ it.effect("Gateway Messages preserves signatures and billing metadata through to
         ),
       ),
     )
-    expect(response.events.find((event) => event.type === "finish")?.providerMetadata?.gateway).toMatchObject({
+    expect(response.events.find((event) => event.type === "finish")?.native?.gateway).toMatchObject({
       cost: "0.001",
       routing: { finalProvider: "bedrock" },
     })
@@ -252,6 +252,7 @@ it.effect("Gateway Responses replays encrypted reasoning alongside tool calls", 
       call_id: "call_1",
       name: "lookup",
       arguments: "{}",
+      status: "completed",
     })
   }),
 )

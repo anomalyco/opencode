@@ -85,9 +85,10 @@ on which the client serves MCP tools to the server.
 (`ts_command.rs`). The rules of `ensure.rs`:
 
 - **It starts a service only when none runs,** and waits for one that is starting.
-- **It never stops a service it did not start,** with one exception: the TUI and `mini` restart a service of another
-  version registered in the client's own channel, as the TypeScript ones do, and hand its terminals over
-  (`handoff.rs`). With `--server` they only warn.
+- **It never stops a service it did not start,** with one exception: the TUI and `mini` restart a service that is
+  older than `<opencode>` and registered in the client's own channel, and hand its terminals over (`handoff.rs`). A
+  service of the same or a newer version is used as it is. The client's own version plays no part: a release ships a
+  published `opencode` under its own version, which `opencode.version` beside it names. With `--server` they only warn.
   [`parity/deviations/S03-never-replace.md`](../parity/deviations/S03-never-replace.md) has the differences from
   TypeScript.
 - **An unresponsive service is left running.** Three failed probes in a row fail the command with a message that
@@ -275,6 +276,7 @@ Generated files are committed. `bun run generate` runs every generator in `scrip
 | `api.ts` | The API types, request builders and methods; the operations table of script plugins' typed client |
 | `commands.ts`, `cli-output.ts` | The CLI's command tree, and its help and usage-error goldens |
 | `config.ts`, `keybinds.ts` | The keybind names of `cli.json`, with each default and description |
+| `flags.ts` | The feature flags, and which are opt-in-only or local-only |
 | `themes.ts` | The built-in themes |
 | `grammars.ts` | The highlight queries (`assets/queries/`) |
 | `plugin-schema.ts`, `plugin-types-ts.ts` | The plugin contract's JSON Schema, and from it the type stubs of script plugins (`opencode-plugin.d.ts`, with psychoscript's `psychoscript.d.ts` copied beside it) |

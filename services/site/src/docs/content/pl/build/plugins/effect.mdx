@@ -285,7 +285,7 @@ effect: (ctx) =>
   }),
 ```
 
-Schemat: [`Agent.Info`](/api#schema-Agent.Info).
+Schemat: [`Agent.Info`](/build/api#schema-Agent.Info).
 
 ```ts
 interface AgentEditor {
@@ -362,7 +362,7 @@ yield* ctx.provider.transform((editor) => {
 })
 ```
 
-Schematy: [`Provider.Info`](/api#schema-Provider.Info), [`Model.Info`](/api#schema-Model.Info).
+Schematy: [`Provider.Info`](/build/api#schema-Provider.Info), [`Model.Info`](/build/api#schema-Model.Info).
 
 ```ts
 interface ProviderRecord {
@@ -441,7 +441,7 @@ effect: (ctx) =>
   }),
 ```
 
-Schemat: [`Model.Info`](/api#schema-Model.Info).
+Schemat: [`Model.Info`](/build/api#schema-Model.Info).
 
 ```ts
 interface ModelEditor {
@@ -502,8 +502,8 @@ effect: (ctx) =>
   }),
 ```
 
-Schematy: [`Command.Info`](/api#schema-Command.Info),
-[`Session.Inbox.Delivery`](/api#schema-Session.Inbox.Delivery).
+Schematy: [`Command.Info`](/build/api#schema-Command.Info),
+[`Session.Inbox.Delivery`](/build/api#schema-Session.Inbox.Delivery).
 
 ```ts
 interface CommandInvocation {
@@ -600,8 +600,8 @@ effect: (ctx) =>
   }),
 ```
 
-Schematy: [`Integration.Info`](/api#schema-Integration.Info), [`Integration.Method`](/api#schema-Integration.Method),
-[`Connection.Info`](/api#schema-Connection.Info), [`Form.Answer`](/api#schema-Form.Answer).
+Schematy: [`Integration.Info`](/build/api#schema-Integration.Info), [`Integration.Method`](/build/api#schema-Integration.Method),
+[`Connection.Info`](/build/api#schema-Connection.Info), [`Form.Answer`](/build/api#schema-Form.Answer).
 
 ```ts
 type IntegrationOAuthAuthorization = {
@@ -688,8 +688,8 @@ effect: (ctx) =>
   }),
 ```
 
-Schematy: [`Mcp.Server`](/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/api#schema-Mcp.LocalConfigEncoded),
-[`Mcp.RemoteConfigEncoded`](/api#schema-Mcp.RemoteConfigEncoded).
+Schematy: [`Mcp.Server`](/build/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/build/api#schema-Mcp.LocalConfigEncoded),
+[`Mcp.RemoteConfigEncoded`](/build/api#schema-Mcp.RemoteConfigEncoded).
 
 ```ts
 interface MCPEditor {
@@ -733,7 +733,7 @@ effect: (ctx) =>
   }),
 ```
 
-Schematy: [`Plugin.Info`](/api#schema-Plugin.Info), [`Plugin.Source`](/api#schema-Plugin.Source).
+Schematy: [`Plugin.Info`](/build/api#schema-Plugin.Info), [`Plugin.Source`](/build/api#schema-Plugin.Source).
 
 ```ts
 interface PluginApi<E = never> {
@@ -775,8 +775,8 @@ effect: (ctx) =>
   }),
 ```
 
-Schematy: [`Reference.Info`](/api#schema-Reference.Info), [`Reference.LocalSource`](/api#schema-Reference.LocalSource),
-[`Reference.GitSource`](/api#schema-Reference.GitSource).
+Schematy: [`Reference.Info`](/build/api#schema-Reference.Info), [`Reference.LocalSource`](/build/api#schema-Reference.LocalSource),
+[`Reference.GitSource`](/build/api#schema-Reference.GitSource).
 
 ```ts
 interface ReferenceEditor {
@@ -881,10 +881,10 @@ effect: (ctx) =>
   }),
 ```
 
-Schematy: [`Session.Info`](/api#schema-Session.Info), [`Model.Ref`](/api#schema-Model.Ref),
-[`Session.Inbox.User`](/api#schema-Session.Inbox.User),
-[`Session.Inbox.Synthetic`](/api#schema-Session.Inbox.Synthetic),
-[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info).
+Schematy: [`Session.Info`](/build/api#schema-Session.Info), [`Model.Ref`](/build/api#schema-Model.Ref),
+[`Session.Inbox.User`](/build/api#schema-Session.Inbox.User),
+[`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic),
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info).
 
 ```ts
 type SessionDomain = Pick<
@@ -945,7 +945,7 @@ effect: (ctx) =>
   }),
 ```
 
-Schemat: [`Skill.Info`](/api#schema-Skill.Info).
+Schemat: [`Skill.Info`](/build/api#schema-Skill.Info).
 
 ```ts
 interface SkillEditor {
@@ -1072,8 +1072,8 @@ a nie na definicje i funkcje wykonawcze zapisane już dla bieżącego żądania.
 domknięcie do zmiennych danych pluginu, nadal widzi ich zmiany. Jeśli wartość ma pozostać związana z daną definicją,
 przechwyć ją w transformacji.
 
-Schematy: [`Tool.Content`](/api#schema-Tool.Content), [`Tool.TextContent`](/api#schema-Tool.TextContent),
-[`Tool.FileContent`](/api#schema-Tool.FileContent).
+Schematy: [`Tool.Content`](/build/api#schema-Tool.Content), [`Tool.TextContent`](/build/api#schema-Tool.TextContent),
+[`Tool.FileContent`](/build/api#schema-Tool.FileContent).
 
 ```ts
 interface ToolEditor {
@@ -1141,8 +1141,8 @@ lokalizacja nie ma jeszcze repozytorium; OpenCode sprawdza, czy katalog istnieje
 wywołaniem, a następnie ponownie odkrywa projekt. Nowe formaty repozytoriów nadal wymagają obsługi odkrywania poza tym
 wywołaniem zwrotnym.
 
-Schematy: [`Vcs.Info`](/api#schema-Vcs.Info), [`Vcs.FileStatus`](/api#schema-Vcs.FileStatus),
-[`FileDiff.Info`](/api#schema-FileDiff.Info).
+Schematy: [`Vcs.Info`](/build/api#schema-Vcs.Info), [`Vcs.FileStatus`](/build/api#schema-Vcs.FileStatus),
+[`FileDiff.Info`](/build/api#schema-FileDiff.Info).
 
 ```ts
 interface VcsEditor {
@@ -1199,8 +1199,8 @@ effect: (ctx) =>
   }),
 ```
 
-Schematy: [`WebSearch.Provider`](/api#schema-WebSearch.Provider),
-[`WebSearch.Result`](/api#schema-WebSearch.Result).
+Schematy: [`WebSearch.Provider`](/build/api#schema-WebSearch.Provider),
+[`WebSearch.Result`](/build/api#schema-WebSearch.Result).
 
 ```ts
 interface WebSearchDefinition {
@@ -1254,7 +1254,7 @@ effect: (ctx) =>
   }),
 ```
 
-Schemat: [`V2EventEncoded`](/api#schema-V2EventEncoded).
+Schemat: [`V2EventEncoded`](/build/api#schema-V2EventEncoded).
 
 ```ts
 type EventType = Exclude<OpenCodeEvent["type"], "server.connected">

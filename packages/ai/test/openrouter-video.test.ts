@@ -10,7 +10,7 @@ const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const openrouter = OpenRouter.openrouter({ apiKey: "test", baseURL: "https://openrouter.test/api/v1" })
-const model = openrouter.model("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })
+const model = openrouter.video("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })
 const id = "gen-vid-1-abc"
 const started = (input: HandlerInput) =>
   json(input, {
@@ -146,10 +146,10 @@ describe("ai.video.start / OpenRouter", () => {
 })
 
 describe("ai.video.status / result / cancel / OpenRouter", () => {
-  it.effect("maps OpenRouter statuses, keeping unknown ones running", () =>
+  it.effect("maps OpenRouter statuses", () =>
     Effect.gen(function* () {
       const statuses = yield* Effect.forEach(
-        ["pending", "in_progress", "completed", "failed", "cancelled", "expired", "warming_up"],
+        ["pending", "in_progress", "completed", "failed", "cancelled", "expired"],
         (status) =>
           ai.video
             .status(model, id)
@@ -159,10 +159,9 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
         { status: "running" },
         { status: "running" },
         { status: "completed" },
-        { status: "error", reason: "failed" },
-        { status: "error", reason: "cancelled" },
-        { status: "error", reason: "expired" },
-        { status: "running" },
+        expect.objectContaining({ status: "failed" }),
+        { status: "cancelled" },
+        { status: "expired" },
       ])
     }),
   )
@@ -197,8 +196,8 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
         mediaType: "video/mp4",
         expiresAt: 1794633487000,
       })
-      expect(response.usage).toEqual({ cost: 0.03 })
-      expect(response.providerMetadata).toEqual({
+      expect(response.usage).toEqual({ cost: { usd: 0.03, source: "provider" } })
+      expect(response.native).toEqual({
         openrouter: { id: "gen-vid-1-abc", generationId: "gen-vid-1-abc", cost: 0.03, isByok: false },
       })
     }),
@@ -250,7 +249,7 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
   it.effect("fails a result read before the job finishes", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.result(model, id).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.reason._tag).toBe("JobIncomplete")
       expect(error.message).toContain("has not finished")
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { id, status: "in_progress" }))))),
   )
@@ -268,13 +267,13 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
     },
     {
       body: { status: "expired", error: "Job exceeded maximum time to live" },
-      tag: "InvalidRequest",
-      message: "OpenRouter Video job gen-vid-1-abc expired: Job exceeded maximum time to live",
+      tag: "JobIncomplete",
+      message: "OpenRouter Video generation gen-vid-1-abc expired: Job exceeded maximum time to live",
     },
     {
       body: { status: "cancelled", error: "Job was cancelled" },
-      tag: "InvalidRequest",
-      message: "OpenRouter Video job gen-vid-1-abc cancelled: Job was cancelled",
+      tag: "JobIncomplete",
+      message: "OpenRouter Video generation gen-vid-1-abc was cancelled: Job was cancelled",
     },
   ]) {
     it.effect(`fails the result of a job that ${terminal.body.status} with "${terminal.body.error}"`, () =>

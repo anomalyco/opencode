@@ -1,28 +1,13 @@
 export * as WorkspaceDriver from "./driver.js"
 
-import { Workspace } from "@opencode/schema/workspace"
-import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer, Schema } from "effect"
+import type { Workspace } from "@opencode/schema/workspace"
+import { Context, Effect } from "effect"
 import type { Scope } from "effect"
 import type { EnvironmentDriver } from "../environment/driver.js"
-import type { Identity } from "../machine/identity.js"
+import { Identity } from "../machine/identity.js"
+import { Binding, Error, ProviderNotFound, WorkspaceProvider } from "./provider.js"
 
-/**
- * Smallest provider-owned JSON value required to reconnect to the same
- * provider resource. Core stores it opaquely and hands it back; only the
- * owning driver reads inside.
- */
-export const Binding = Schema.Record(Schema.String, Schema.Json)
-export type Binding = typeof Binding.Type
-
-export class Error extends Schema.TaggedError<Error>()("WorkspaceDriver.Error", {
-  message: Schema.optional(Schema.String),
-  cause: Schema.optional(Schema.Defect()),
-}) {}
-
-export class ProviderNotFound extends Schema.TaggedError<ProviderNotFound>()("WorkspaceDriver.ProviderNotFound", {
-  provider: Schema.String,
-}) {}
+export { Binding, Error, ProviderNotFound }
 
 export interface Interface {
   /**
@@ -67,16 +52,40 @@ export interface Interface {
   }) => Effect.Effect<void, Error>
 }
 
+const restrictedIdentity = (hostIdentity: WorkspaceProvider.HostIdentity) =>
+  Identity.Service.of({
+    publicKey: hostIdentity.publicKey,
+    sign: hostIdentity.sign,
+    seed: () =>
+      Effect.fail(new Identity.InvalidKey({ file: "workspace", reason: "seed is not exposed to workspace drivers" })),
+  })
+
+/** Adapts a legacy `WorkspaceDriver.Interface` (reading `Identity.Service` from context) to a `WorkspaceProvider.Interface`. */
+export const toProvider = (driver: Interface): WorkspaceProvider.Interface => ({
+  ...(driver.options ? { options: driver.options } : {}),
+  create: ({ workspaceID, hostIdentity }) =>
+    driver.create({ workspaceID }).pipe(Effect.provideService(Identity.Service, restrictedIdentity(hostIdentity))),
+  connect: ({ workspaceID, binding, saveBinding, hostIdentity }) =>
+    driver
+      .connect({ workspaceID, binding, saveBinding })
+      .pipe(Effect.provideService(Identity.Service, restrictedIdentity(hostIdentity))),
+  suspendForIdle: (input) => driver.suspendForIdle(input),
+  destroy: (input) => driver.destroy(input),
+})
+
 export const make = (driver: Interface) => driver
 
+/** @deprecated Use `WorkspaceDriver.registryNode` or `WorkspaceProvider.registryNode`. Removed in the next minor. */
 export interface Registry {
   readonly get: (provider: string) => Effect.Effect<Interface, ProviderNotFound>
 }
 
+/** @deprecated Use `WorkspaceDriver.registryNode` or `WorkspaceProvider.registryNode`. Removed in the next minor. */
 export class RegistryService extends Context.Service<RegistryService, Registry>()(
   "@opencode/WorkspaceDriverRegistry",
 ) {}
 
+/** @deprecated Use `WorkspaceDriver.registryNode` or `WorkspaceProvider.registryNode`. Removed in the next minor. */
 export const registry = (drivers: Readonly<Record<string, Interface>>): Registry => ({
   get: (provider) => {
     const driver = Object.hasOwn(drivers, provider) ? drivers[provider] : undefined
@@ -85,10 +94,8 @@ export const registry = (drivers: Readonly<Record<string, Interface>>): Registry
 })
 
 export const registryNode = (drivers: Readonly<Record<string, Interface>>) =>
-  makeGlobalNode({
-    service: RegistryService,
-    layer: Layer.succeed(RegistryService, RegistryService.of(registry(drivers))),
-    deps: [],
-  })
+  WorkspaceProvider.registryNode(
+    Object.fromEntries(Object.entries(drivers).map(([name, driver]) => [name, toProvider(driver)])),
+  )
 
-export const node = registryNode({})
+export const node = WorkspaceProvider.node

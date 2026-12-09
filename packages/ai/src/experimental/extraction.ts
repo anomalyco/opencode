@@ -1,8 +1,18 @@
 import { Effect, Schema } from "effect"
-import { MediaModel, routeOf, tryRequest } from "../media-model.js"
+import { tryRequest } from "../media-model.js"
 import { RequestExecutor } from "../route/executor.js"
 import type { MediaRoute } from "../route/media.js"
-import { AIError, ProviderMetadata, NativeOptions, Usage, type BaseRequest, type OpenString } from "../schema/index.js"
+import {
+  AIError,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
+  type BaseRequest,
+  type ModelID,
+  type OpenString,
+  type ProviderID,
+  type TransportOptions,
+} from "../schema/index.js"
 
 // ---------------------------------------------------------------------------
 // Answers
@@ -92,15 +102,22 @@ export type ExtractionFields = Readonly<Record<string, ExtractionField>>
 // Model
 // ---------------------------------------------------------------------------
 
-export type ExtractionOptions = MediaModel.Options
+export type ExtractionOptions = NativeOptions
 
 export type ExtractionRoute = MediaRoute.InlineRoute<ExtractionRequest, ExtractionResponse>
 
-export class ExtractionModel<Options extends ExtractionOptions = ExtractionOptions> extends MediaModel<
-  ExtractionRoute,
-  Options
-> {
-  declare protected readonly _ExtractionModel: void
+/** An extraction model: plain data with the route that runs it. */
+export interface ExtractionModel<Options extends ExtractionOptions = ExtractionOptions> {
+  readonly kind: "extraction"
+  readonly id: ModelID
+  readonly provider: ProviderID
+  readonly route: ExtractionRoute
+  /** Deployment `http` settings, below each request's own. */
+  readonly transport?: TransportOptions
+  /** Defaults under each request's `native`. */
+  readonly native?: NativeOptions
+  /** Type only: the provider options requests on this model take. */
+  readonly "~options"?: Options
 }
 
 export type ExtractionModelOptions<Model> = Model extends ExtractionModel<infer Options> ? Options : never
@@ -110,9 +127,11 @@ export type ExtractionModelOptions<Model> = Model extends ExtractionModel<infer 
 // ---------------------------------------------------------------------------
 
 const ExtractionRequestSchema = Schema.Struct({
-  model: Schema.declare((value): value is ExtractionModel => value instanceof ExtractionModel, {
-    expected: "Extraction.Model",
-  }),
+  model: Schema.declare(
+    (value): value is ExtractionModel =>
+      typeof value === "object" && value !== null && "kind" in value && value.kind === "extraction",
+    { expected: "Extraction.Model" },
+  ),
   input: Schema.String,
   fields: Schema.Record(Schema.String, ExtractionFieldSchema).pipe(
     Schema.refine((x): x is typeof x => Object.keys(x).length > 0, { message: "Extraction fields must not be empty" }),
@@ -144,7 +163,7 @@ export type ExtractionRequestInput<
 export class ExtractionResponse extends Schema.Class<ExtractionResponse>("Extraction.Response")({
   answers: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)),
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }) {}
 
 export type ExtractionResponseFor<Fields extends ExtractionFields> = Omit<ExtractionResponse, "answers"> & {
@@ -164,16 +183,16 @@ const validate = Schema.decodeUnknownSync(ExtractionRequestSchema)
 
 export function generate<const Model extends ExtractionModel, const Fields extends ExtractionFields>(
   input: ExtractionRequestInput<Model, Fields>,
-): Effect.Effect<ExtractionResponseFor<Fields>, AIError, RequestExecutor.Service>
+): Effect.Effect<ExtractionResponseFor<Fields>, AIError, RequestExecutor.Http>
 export function generate(input: ExtractionRequestInput) {
   return Effect.gen(function* () {
-    const executor = yield* RequestExecutor.Service
+    const executor = yield* RequestExecutor.current
     const built = yield* tryRequest(() => {
       const normalized = request(input)
       validate(normalized)
       return normalized
     })
-    return yield* routeOf(built.model).generate(built, executor.execute)
+    return yield* built.model.route.generate(built, executor.execute)
   })
 }
 

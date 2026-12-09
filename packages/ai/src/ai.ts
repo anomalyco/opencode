@@ -1,57 +1,60 @@
-import { Context, Effect, Layer } from "effect"
+import { Effect, Layer } from "effect"
+import { AIService } from "./ai-service.js"
 import { DecisionClient } from "./decision-client.js"
 import { EmbeddingClient } from "./embedding-client.js"
-import type { ImageEvent, ImageRequest, ImageResponse } from "./image.js"
+import { collectImageResponse, type ImageEvent, type ImageRequest, type ImageResponse } from "./image.js"
 import { MediaClient } from "./media-client.js"
-import { textOperations, type TextOperations } from "./route/client.js"
-import { RequestExecutor } from "./route/executor.js"
-import type { SpeechEvent, SpeechRequest, SpeechResponse } from "./speech.js"
-import type { TranscriptionEvent, TranscriptionRequest, TranscriptionResponse } from "./transcription.js"
+import { textOperations } from "./route/client.js"
+import { RequestExecutor, type HttpMiddleware } from "./route/executor.js"
+import { collectSpeechResponse, type SpeechEvent, type SpeechRequest, type SpeechResponse } from "./speech.js"
+import {
+  collectTranscriptionResponse,
+  type TranscriptionEvent,
+  type TranscriptionRequest,
+  type TranscriptionResponse,
+} from "./transcription.js"
 import type { VideoEvent, VideoRequest, VideoResponse } from "./video.js"
 
-/** Every operation: text (`stream`, `generate`, `compact`) at the top, media grouped by modality. */
-export interface Interface extends TextOperations {
-  readonly image: MediaClient.Interface<ImageRequest, ImageEvent, ImageResponse>
-  readonly video: MediaClient.Interface<VideoRequest, VideoEvent, VideoResponse>
-  readonly speech: MediaClient.Interface<SpeechRequest, SpeechEvent, SpeechResponse>
-  readonly transcription: MediaClient.Interface<TranscriptionRequest, TranscriptionEvent, TranscriptionResponse>
-  readonly decision: DecisionClient.Interface
-  readonly embedding: EmbeddingClient.Interface
-}
-
-export class AIService extends Context.Service<AIService, Interface>()("@opencode/AI") {}
+export { AIService } from "./ai-service.js"
+export type { Interface } from "./ai-service.js"
 export const Service = AIService
 export type Service = AIService
 
-export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
+/** `AI` over the `HttpClient` in context. `url` asset downloads and Realtime use that client too. */
+export const layer: Layer.Layer<Service, never, RequestExecutor.Http> = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const executor = yield* RequestExecutor.Service
+    const executor = yield* RequestExecutor.current
+    const http = yield* RequestExecutor.httpContext
     return Service.of({
       ...textOperations(executor),
       image: MediaClient.operations<ImageRequest, ImageEvent, ImageResponse>(executor.execute, {
         modality: "image",
+        collect: collectImageResponse,
         responseEvents: (response) => [
           ...response.images.map((image, index) => ({ type: "image" as const, index, image })),
-          { type: "finish" as const, usage: response.usage, providerMetadata: response.providerMetadata },
+          { type: "finish" as const, usage: response.usage, native: response.native },
         ],
       }),
       video: MediaClient.operations<VideoRequest, VideoEvent, VideoResponse>(executor.execute, {
         modality: "video",
+        // Every video API is queued, so no stream is ever collected.
+        collect: () => Effect.die(new Error("Video APIs do not stream")),
         responseEvents: (response) => [
           ...response.videos.map((video, index) => ({ type: "video" as const, index, video })),
-          { type: "finish" as const, usage: response.usage, providerMetadata: response.providerMetadata },
+          { type: "finish" as const, usage: response.usage, native: response.native },
         ],
       }),
       speech: MediaClient.operations<SpeechRequest, SpeechEvent, SpeechResponse>(executor.execute, {
         modality: "speech",
+        collect: collectSpeechResponse,
         responseEvents: (response) => [
           ...(response.timestamps === undefined ? [] : [{ type: "timestamps" as const, items: response.timestamps }]),
           {
             type: "finish" as const,
             audio: response.audio,
             usage: response.usage,
-            providerMetadata: response.providerMetadata,
+            native: response.native,
           },
         ],
       }),
@@ -59,22 +62,47 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
         executor.execute,
         {
           modality: "transcription",
+          collect: collectTranscriptionResponse,
           responseEvents: (response) => [{ type: "finish" as const, ...response }],
         },
       ),
-      decision: DecisionClient.make(executor.execute),
+      decision: DecisionClient.make(executor.execute, http),
       embedding: EmbeddingClient.make(executor.execute),
     })
   }),
 )
 
-/** `AI` over `executor`, which stays in the output so `asset.bytes()` and `Media.write` resolve. */
-export const layerWith = <E, R>(executor: Layer.Layer<RequestExecutor.Service, E, R>) =>
-  layer.pipe(Layer.provideMerge(executor))
+/** `AI` over `http`, which stays in the output so `asset.bytes()`, `Media.write` and Realtime resolve. */
+export const layerWith = <E, R>(http: Layer.Layer<RequestExecutor.Http, E, R>) => layer.pipe(Layer.provideMerge(http))
 
-/** `layerWith(RequestExecutor.fetchLayer)`: the one layer most programs need. */
-export const fetchLayer = layerWith(RequestExecutor.fetchLayer)
+/** `AI` over `fetch`: the one layer most programs need. */
+export const fetchLayer = layerWith(RequestExecutor.fetchHttp)
 
 export type Services = Layer.Success<typeof fetchLayer>
+
+/**
+ * Runs `fn` on every request `base` sends: provider requests and `url` asset downloads. It sees the raw response
+ * before status classification, outside scoped ({@link withMiddleware}) and per-call middleware, and inside
+ * middleware already on `base`.
+ */
+export const middleware = <E = never, R = never>(
+  fn: HttpMiddleware,
+  base: Layer.Layer<Services, E, R> = fetchLayer,
+): Layer.Layer<Services, E, R> =>
+  Layer.effect(
+    RequestExecutor.ClientMiddleware,
+    Effect.gen(function* () {
+      return RequestExecutor.composeMiddleware(yield* RequestExecutor.ClientMiddleware, fn)
+    }),
+  ).pipe(Layer.provideMerge(base))
+
+/** Runs `fn` on every provider request `self` makes, an Effect or a Stream. */
+export const withMiddleware = RequestExecutor.withMiddleware
+
+/**
+ * The client certificate (`http.tls`) of the request being sent. An `HttpClient` that presents client certificates
+ * reads it; the default fetch client ignores it.
+ */
+export const CurrentTls = RequestExecutor.CurrentTls
 
 export * as AI from "./ai.js"

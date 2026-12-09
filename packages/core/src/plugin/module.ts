@@ -3,6 +3,7 @@ export * as PluginModule from "./module.js"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { Host } from "@opencode/plugin/host"
 import { GuiBundle, type Source } from "@opencode/schema/plugin"
+import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { createPluginSources } from "@opencode/plugin/source"
 import { Hash } from "@opencode/util/hash"
 import { Npm } from "@opencode/util/npm"
@@ -15,6 +16,7 @@ import type { Generation } from "../plugin.js"
 import { PluginPromise } from "./promise.js"
 import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
+import { Wildcard } from "../util/wildcard.js"
 import { Watcher } from "../filesystem/watcher.js"
 
 export const make = Effect.fn("PluginModule.make")(function* () {
@@ -42,21 +44,35 @@ export const make = Effect.fn("PluginModule.make")(function* () {
     (sources) => Effect.sync(() => sources.dispose()),
   )
   return {
-    load: (
-      operation: Extract<ConfigPluginSource.Operation, { type: "add" }>,
-      options?: { readonly install?: boolean },
-    ) =>
+    load: (input: Extract<ConfigPluginSource.Operation, { type: "add" }>, options?: { readonly install?: boolean }) =>
       Effect.gen(function* () {
-        const version = operation.target.lastIndexOf("@")
-        const target =
-          path.isAbsolute(operation.target) || version <= 0 ? operation.target : operation.target.slice(0, version)
-        if (ManagedPolicy.decision(ManagedPolicy.statements(yield* config.entries()), "plugin.use", target) === "deny")
-          return { blocked: true as const }
+        // Resolve `..` in a local path so the policy check and the load see the same directory.
+        const operation = path.isAbsolute(input.target) ? { ...input, target: path.resolve(input.target) } : input
+        const policies = ManagedPolicy.statements(yield* config.entries())
+        const target = path.isAbsolute(operation.target)
+          ? operation.target
+          : yield* Effect.promise(() => Npm.installs(operation.target))
+        // A spec npm can't parse names nothing a rule could match, so any plugin.use deny blocks it.
+        const denied =
+          target === undefined
+            ? policies.some((policy) => policy.action === "plugin.use" && policy.effect === "deny")
+            : policies.findLast((policy) => policy.action === "plugin.use" && matches(policy, target, operation.target))
+                ?.effect === "deny"
+        if (denied) return { blocked: true as const }
         return yield* load(operation, sources, watch, options)
       }),
     changes: () => Stream.fromPubSub(changes),
   }
 })
+
+// A deny also matches the spec as written. A Git or URL source, which npm records with a scheme unlike a package name
+// or path, is only allowed by its exact source or a bare `*`, since a wildcard over a URL is not a safe boundary.
+function matches(policy: ConfigPolicy.Info, target: string, spec: string) {
+  if (policy.effect === "deny") return Wildcard.match(target, policy.resource) || Wildcard.match(spec, policy.resource)
+  if (policy.resource !== "*" && /[*?]/.test(policy.resource) && !path.isAbsolute(target) && target.includes(":"))
+    return false
+  return Wildcard.match(target, policy.resource)
+}
 
 // A local plugin's directory (or legacy standalone file), where clients resolve its other parts.
 export function source(target: string, version?: string): Source {

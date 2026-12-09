@@ -62,6 +62,9 @@ pub struct SelectOption<T> {
     pub title: String,
     pub value: T,
     pub description: Option<String>,
+    /// Replaces the description with spans, each in its own color, or in the description's for `None`; a color of
+    /// its own stays on the highlighted row.
+    pub description_spans: Option<Vec<(String, Option<Color>)>>,
     pub search_text: Option<String>,
     /// Replaces the description while the list is flattened by a search (`searchDescription`).
     pub search_description: Option<String>,
@@ -99,6 +102,7 @@ impl<T> SelectOption<T> {
             title: title.into(),
             value,
             description: None,
+            description_spans: None,
             search_text: None,
             search_description: None,
             search_footer: None,
@@ -334,6 +338,15 @@ struct State<T> {
     grouped: Vec<(String, Vec<usize>)>,
     flat: Vec<usize>,
     filtered: Vec<SelectOption<T>>,
+    /// Where each position's entry starts, its category header included, and last the list's height.
+    starts: Vec<u32>,
+    /// Where each position's row starts, below its header.
+    tops: Vec<u32>,
+    /// Whether any option has a detail.
+    detailed: bool,
+    /// The list's rows as TS counts them for its height: a line per option and detail, and the headers. Line breaks
+    /// in titles do not count.
+    rows: u32,
 }
 
 struct Inner<T> {
@@ -344,9 +357,14 @@ struct Inner<T> {
     body: View,
     scroll: ScrollBox,
     footer_slot: View,
-    /// One row per option in list order, kept across renders as TS `<For>` keeps them.
+    /// The rows of the positions in `window`, kept across renders as TS `<For>` keeps them. Only the rows near the
+    /// view are mounted; `above` and `below` stand in for the others at their height.
     rows: RefCell<Vec<Row<T>>>,
-    /// The category rows: name, whether first, and the row.
+    /// The positions `rows` holds, or `None` while the list's children are not in order.
+    window: Cell<Option<(usize, usize)>>,
+    above: View,
+    below: View,
+    /// The mounted category rows: name, whether first, and the row.
     headers: RefCell<Vec<(String, bool, View)>>,
     /// Set when `filtered` changes, so the next render matches rows to it.
     rows_stale: Cell<bool>,
@@ -402,6 +420,7 @@ impl<T: PartialEq> Row<T> {
             && self.footer.as_deref() == footer
             && row.title == option.title
             && row.title_spans == option.title_spans
+            && row.description_spans == option.description_spans
             && row.title_width == option.title_width
             && row.truncate == option.truncate
             && row.fg == option.fg
@@ -465,12 +484,19 @@ pub fn select<T: Clone + PartialEq + 'static>(cx: &Rc<DialogCx>, props: SelectPr
             grouped: Vec::new(),
             flat: Vec::new(),
             filtered: Vec::new(),
+            starts: vec![0],
+            tops: Vec::new(),
+            detailed: false,
+            rows: 0,
         }),
         input: input.clone(),
         body,
         scroll,
         footer_slot,
         rows: RefCell::new(Vec::new()),
+        window: Cell::new(None),
+        above: View::new(app),
+        below: View::new(app),
         headers: RefCell::new(Vec::new()),
         rows_stale: Cell::new(true),
         width: Cell::new(0),
@@ -490,9 +516,30 @@ pub fn select<T: Clone + PartialEq + 'static>(cx: &Rc<DialogCx>, props: SelectPr
     handle.focus_initial();
     handle.register_layer();
     let weak = Rc::downgrade(&handle.0);
+    // A scroll in the middle of layout mounts the rows it reaches, as the frame paints before `on_scroll` would.
     handle.0.scroll.content_view().on_resize(bind!(weak, |inner, _, _| {
         if inner.scroll_after_layout.replace(false) {
-            Select(inner).scroll_to_selection(false);
+            let select = Select(inner);
+            select.scroll_to_selection(false);
+            let covered = {
+                let state = select.0.state.borrow();
+                state.flat.is_empty() || select.covers(&state)
+            };
+            if !covered {
+                select.render();
+            }
+        }
+    }));
+    // A scroll past the mounted rows, by the wheel or a layout that clamped or applied a scroll, mounts the rows it
+    // reaches before the frame paints.
+    handle.0.scroll.on_scroll(bind!(weak, |inner, _, _| {
+        let select = Select(inner);
+        let covered = {
+            let state = select.0.state.borrow();
+            state.flat.is_empty() || select.covers(&state)
+        };
+        if !covered {
+            select.render();
         }
     }));
     // The list's height changed: its box takes the new limits later in this layout, so scroll after it.
@@ -662,6 +709,11 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self.0.scroll.scroll_position().1
     }
 
+    /// How many options have their rows mounted: those near the view.
+    pub fn mounted(&self) -> usize {
+        self.0.rows.borrow().len()
+    }
+
     /// Takes over the filter, selection and scroll of the select this one replaces, without running `on_filter` or
     /// `on_move`, so a dialog built again shows the rows the old one showed.
     fn reapply(&self, kept: Kept<T>) {
@@ -701,6 +753,15 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
     fn index_of(&self, value: &T) -> Option<usize> {
         let state = self.0.state.borrow();
         state.flat.iter().position(|&index| state.filtered[index].value == *value)
+    }
+
+    /// [`Self::index_of`] for a list that shows a value in several categories, such as a model under Recent and
+    /// under its provider: the copy in `category` where there is one.
+    fn index_in(&self, value: &T, category: Option<&str>) -> Option<usize> {
+        let state = self.0.state.borrow();
+        let option = |at: usize| &state.filtered[state.flat[at]];
+        let copies: Vec<usize> = (0..state.flat.len()).filter(|&at| option(at).value == *value).collect();
+        copies.iter().copied().find(|&at| option(at).category.as_deref() == category).or(copies.first().copied())
     }
 
     fn count(&self) -> usize {
@@ -758,9 +819,27 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             groups
         };
         let mut flat = Vec::with_capacity(filtered.len());
-        for (_, members) in &grouped {
-            flat.extend_from_slice(members);
+        let (mut starts, mut tops) = (Vec::with_capacity(filtered.len() + 1), Vec::with_capacity(filtered.len()));
+        let (mut y, mut rows) = (0, 0);
+        for (i, (category, members)) in grouped.iter().enumerate() {
+            for (k, &index) in members.iter().enumerate() {
+                starts.push(y);
+                if k == 0 && !category.is_empty() {
+                    let header = if i > 0 { 2 } else { 1 };
+                    (y, rows) = (y + header + breaks(category), rows + header);
+                }
+                tops.push(y);
+                // TS scrolls by the laid-out row: a title's line breaks add rows, as the queued prompts' do.
+                y += option_rows(look(&filtered[index], flatten));
+                rows += 1 + filtered[index].details.len() as u32;
+                flat.push(index);
+            }
         }
+        starts.push(y);
+        state.rows = rows;
+        state.detailed = filtered.iter().any(|option| option.detail.is_some());
+        state.starts = starts;
+        state.tops = tops;
         state.flat = flat;
         state.grouped = grouped;
         state.filtered = filtered;
@@ -858,7 +937,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             self.remember_selection();
             return;
         };
-        match self.index_of(&value) {
+        match self.index_in(&value, category.as_deref()) {
             Some(index) => {
                 let moved = {
                     let state = self.0.state.borrow();
@@ -1096,16 +1175,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
 
     // The rows of the whole list and the most it shows.
     fn list_rows(&self) -> (u32, u32) {
-        let state = self.0.state.borrow();
-        let headers: u32 = state
-            .grouped
-            .iter()
-            .enumerate()
-            .filter(|(_, (category, _))| !category.is_empty())
-            .map(|(i, _)| if i > 0 { 2 } else { 1 })
-            .sum();
-        let rows: u32 =
-            state.flat.iter().map(|&index| 1 + state.filtered[index].details.len() as u32).sum::<u32>() + headers;
+        let rows = self.0.state.borrow().rows;
         let limit = (i64::from(self.0.cx.app.size().1) / 2 - 6).max(0) as u32;
         (rows, limit)
     }
@@ -1113,22 +1183,29 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
     // The y offset of the selected row inside the list.
     fn selected_y(&self) -> Option<u32> {
         let state = self.0.state.borrow();
-        let mut y = 0;
-        let mut position = 0;
-        for (i, (category, members)) in state.grouped.iter().enumerate() {
-            if !category.is_empty() {
-                y += if i > 0 { 2 } else { 1 };
-            }
-            for &index in members {
-                if position == state.selected {
-                    return Some(y);
-                }
-                // TS scrolls by the laid-out row: a title's line breaks add rows, as the queued prompts' do.
-                y += option_rows(&state.filtered[index]);
-                position += 1;
-            }
-        }
-        None
+        state.tops.get(state.selected).copied()
+    }
+
+    // The positions whose entries meet rows `from..to` of the list.
+    fn span(state: &State<T>, from: u32, to: u32) -> (usize, usize) {
+        let count = state.flat.len();
+        let first = state.starts[1..].partition_point(|&end| end <= from);
+        (first, state.starts[..count].partition_point(|&start| start < to).max(first))
+    }
+
+    // The rows in view: from the scroll offset, as the box clamps it once it lays out the list's height.
+    fn in_view(&self, state: &State<T>) -> (u32, u32) {
+        let (total, height) = (state.starts.last().copied().unwrap_or(0), self.list_height());
+        let top = self.0.scroll.scroll_position().1.clamp(0.0, f64::from(total.saturating_sub(height))) as u32;
+        (top, top + height)
+    }
+
+    // Whether the mounted rows hold every row in view.
+    fn covers(&self, state: &State<T>) -> bool {
+        let Some((lo, hi)) = self.0.window.get() else { return false };
+        let (top, bottom) = self.in_view(state);
+        let (first, end) = Self::span(state, top, bottom);
+        lo <= first && end <= hi
     }
 
     // `scrollToSelection`. The scroll box sums `scroll_by` moves made before a frame and clamps them once, as
@@ -1167,6 +1244,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         if state.grouped.is_empty() {
             body.clear();
             scroll.clear();
+            self.0.window.set(None);
             self.0.rows.borrow_mut().clear();
             self.0.headers.borrow_mut().clear();
             self.0.tail.borrow_mut().clear();
@@ -1192,16 +1270,19 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         if self.0.width.replace(width) != width {
             // Details are cut to the width, so no row is kept.
             self.0.rows.borrow_mut().clear();
+            self.0.window.set(None);
             self.0.rows_stale.set(true);
         }
-        let synced = self.0.rows_stale.replace(false);
+        let synced = self.0.rows_stale.replace(false) | !self.covers(&state);
         if synced {
             self.sync_rows(&state);
         }
         // A move restyles the row it leaves and the row it reaches; matching the rows may have moved or updated any.
         let active = (!self.props().locked && state.selected < state.flat.len()).then_some(state.selected);
         let previous = self.0.active.replace(active);
-        for (position, row) in self.0.rows.borrow_mut().iter_mut().enumerate() {
+        let lo = self.0.window.get().map_or(0, |(lo, _)| lo);
+        for (offset, row) in self.0.rows.borrow_mut().iter_mut().enumerate() {
+            let position = lo + offset;
             let want = Some(position) == active;
             if row.line_stale
                 || (row.active != want && (synced || Some(position) == previous || Some(position) == active))
@@ -1216,11 +1297,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         }
         let selected = state.flat.get(state.selected).copied();
         // Reserved whenever any option has a detail, so the dialog does not resize as the selection moves.
-        let detail = state
-            .flat
-            .iter()
-            .any(|&index| state.filtered[index].detail.is_some())
-            .then(|| selected.and_then(|index| state.filtered[index].detail.clone()));
+        let detail = state.detailed.then(|| selected.and_then(|index| state.filtered[index].detail.clone()));
         drop(state);
         scroll.height(self.list_height());
         let mut tail = self.0.tail.borrow_mut();
@@ -1253,37 +1330,18 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self.render_footer();
     }
 
-    // Matches the rows to `filtered`: a row whose option draws the same stays untouched; one whose outer view matches
-    // (same value and details, as when a filter flips a list between grouped and flat) stays mounted and only rebuilds
-    // its line. The list's children are put in order again only when the rows or categories changed.
+    // Matches the rows to the options near the view: a row whose option draws the same stays untouched; one whose outer
+    // view matches (same value and details, as when a filter flips a list between grouped and flat) stays mounted and
+    // only rebuilds its line. The list's children are put in order again only when the rows or categories changed.
     fn sync_rows(&self, state: &State<T>) {
         let cx = &self.0.cx;
+        let (top, bottom) = self.in_view(state);
+        // A page of rows on each side, so a move or a wheel step mounts rows only every page or so.
+        let margin = (bottom - top).max(10);
+        let (lo, hi) = Self::span(state, top.saturating_sub(margin), bottom + margin);
         let flattened = self.props().search.is_some() || (self.props().flat && !state.filter.is_empty());
-        let wanted: Vec<Look<'_, T>> = state
-            .grouped
-            .iter()
-            .flat_map(|(category, members)| {
-                members.iter().map(move |&index| {
-                    let option = &state.filtered[index];
-                    let description = if flattened {
-                        option
-                            .search_description
-                            .as_deref()
-                            .filter(|description| !description.is_empty())
-                            .or_else(|| option.description.as_deref().filter(|description| !description.is_empty()))
-                    } else {
-                        option.description.as_deref().filter(|description| *description != category)
-                    };
-                    let footer = if flattened {
-                        option.search_footer.as_deref().or(option.category.as_deref()).or(option.footer.as_deref())
-                    } else {
-                        option.footer.as_deref()
-                    }
-                    .filter(|footer| !footer.is_empty());
-                    (option, description, footer)
-                })
-            })
-            .collect();
+        let wanted: Vec<Look<'_, T>> =
+            state.flat[lo..hi].iter().map(|&index| look(&state.filtered[index], flattened)).collect();
         // The positions of each title; options that share a title chain through `next`.
         let mut first: HashMap<&str, usize> = HashMap::with_capacity(wanted.len());
         let mut next = vec![usize::MAX; wanted.len()];
@@ -1293,7 +1351,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             }
         }
         let old = std::mem::take(&mut *self.0.rows.borrow_mut());
-        let mut in_place = old.len() == wanted.len();
+        let mut in_place = self.0.window.replace(Some((lo, hi))) == Some((lo, hi));
         let mut slots: Vec<Option<Row<T>>> = std::iter::repeat_with(|| None).take(wanted.len()).collect();
         for (old_position, mut row) in old.into_iter().enumerate() {
             let mut position = first.get(row.option.title.as_str()).copied().unwrap_or(usize::MAX);
@@ -1329,36 +1387,46 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         }
         let rows: Vec<Row<T>> =
             slots.into_iter().zip(&wanted).map(|(slot, &look)| slot.unwrap_or_else(|| self.new_row(look))).collect();
-        let named = || {
-            state
-                .grouped
-                .iter()
-                .enumerate()
-                .filter(|(_, (category, _))| !category.is_empty())
-                .map(|(i, (category, _))| (category.as_str(), i == 0))
-        };
-        let same_headers = self.0.headers.borrow().iter().map(|(name, first, _)| (name.as_str(), *first)).eq(named());
+        // The mounted headers, each with the position of its group's first row.
+        let mut named = Vec::new();
+        let mut position = 0;
+        for (i, (category, members)) in state.grouped.iter().enumerate() {
+            if !category.is_empty() && (lo..hi).contains(&position) {
+                named.push((category.as_str(), i == 0, position));
+            }
+            position += members.len();
+        }
+        let same_headers = self
+            .0
+            .headers
+            .borrow()
+            .iter()
+            .map(|(name, first, _)| (name.as_str(), *first))
+            .eq(named.iter().map(|&(name, first, _)| (name, first)));
+        // The rows left out keep their place: those above the window's first entry, its header included, and those
+        // below its last.
+        self.0.above.height(state.starts[lo]);
+        self.0.below.height(state.starts[state.flat.len()] - state.starts[hi]);
         if !in_place || !same_headers {
             let scroll = &self.0.scroll;
             scroll.clear();
+            scroll.add(&self.0.above);
             let old_headers = std::mem::take(&mut *self.0.headers.borrow_mut());
             let mut headers = Vec::new();
-            let mut list = rows.iter();
-            for (i, (category, members)) in state.grouped.iter().enumerate() {
-                if !category.is_empty() {
-                    let first = i == 0;
+            let mut named = named.into_iter().peekable();
+            for (offset, row) in rows.iter().enumerate() {
+                if let Some((category, first, _)) = named.next_if(|&(_, _, at)| at == lo + offset) {
                     let header = old_headers
                         .iter()
                         .find(|(name, of, _)| name == category && *of == first)
                         .map(|(_, _, header)| header.clone())
                         .unwrap_or_else(|| category_row(cx, category, first));
                     scroll.add(&header);
-                    headers.push((category.clone(), first, header));
+                    headers.push((category.to_owned(), first, header));
                 }
-                for row in list.by_ref().take(members.len()) {
-                    scroll.add(&row.view);
-                }
+                scroll.add(&row.view);
             }
+            scroll.add(&self.0.below);
             *self.0.headers.borrow_mut() = headers;
         }
         *self.0.rows.borrow_mut() = rows;
@@ -1379,7 +1447,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
                 ),
             );
         }
-        self.row_mouse(&view, option.value.clone());
+        self.row_mouse(&view, option.value.clone(), option.category.clone());
         Row {
             option: option.clone(),
             description: description.map(str::to_owned),
@@ -1398,17 +1466,19 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         footer: Option<&str>,
         active: bool,
     ) -> View {
-        let current = self.props().current.as_ref() == Some(&option.value);
+        // A value shown twice is marked current once, on its first copy.
+        let current = self.props().current.as_ref() == Some(&option.value)
+            && self.index_of(&option.value) == self.index_in(&option.value, option.category.as_deref());
         option_row(&self.0.cx, option, description, footer, active, current)
     }
 
-    fn row_mouse(&self, row: &View, value: T) {
+    fn row_mouse(&self, row: &View, value: T, category: Option<String>) {
         row.mouse_pointer(MousePointer::POINTER).on_mouse(bind!(self.0, |inner, _cx, event| {
             let select = Select(inner);
             if select.props().locked {
                 return;
             }
-            let index = select.index_of(&value);
+            let index = select.index_in(&value, category.as_deref());
             match event.kind {
                 // TS also selects the row on press. Here the press leaves the rows alone: rebuilding them would
                 // detach the widget the release goes to, and the release selects the row anyway.
@@ -1521,20 +1591,65 @@ fn shown_title<T>(option: &SelectOption<T>) -> String {
     }
 }
 
-// The rows an option draws: its title's lines, then its details.
-fn option_rows<T>(option: &SelectOption<T>) -> u32 {
-    let breaks = match &option.title_spans {
-        Some(spans) => spans.iter().map(|(part, _)| part.matches('\n').count()).sum(),
-        None => shown_title(option).matches('\n').count(),
+// An option as its row draws it, in a list flattened by a search or grouped.
+fn look<T>(option: &SelectOption<T>, flattened: bool) -> Look<'_, T> {
+    let description = if flattened {
+        option
+            .search_description
+            .as_deref()
+            .filter(|description| !description.is_empty())
+            .or_else(|| option.description.as_deref().filter(|description| !description.is_empty()))
+    } else {
+        // Grouped, the option's category is its group's name.
+        let category = option.category.as_deref().unwrap_or("");
+        option.description.as_deref().filter(|&description| description != category)
     };
-    1 + breaks as u32 + option.details.len() as u32
+    let footer = if flattened {
+        option.search_footer.as_deref().or(option.category.as_deref()).or(option.footer.as_deref())
+    } else {
+        option.footer.as_deref()
+    }
+    .filter(|footer| !footer.is_empty());
+    (option, description, footer)
 }
 
+fn breaks(text: &str) -> u32 {
+    text.matches('\n').count() as u32
+}
+
+// The rows an option draws: the lines of its title and description, or of its footer beside them if more, then its
+// details.
+fn option_rows<T>((option, description, footer): Look<'_, T>) -> u32 {
+    let title = match &option.title_spans {
+        Some(spans) => spans.iter().map(|(part, _)| breaks(part)).sum(),
+        // The title as `shown_title` cuts it, counted in place.
+        None => {
+            let (count, width) = (option.title.chars().count(), option.title_width.unwrap_or(61));
+            let kept = width.saturating_sub(1);
+            let chars = option.title.chars();
+            let is_break = |c: &char| *c == '\n';
+            (match option.truncate {
+                _ if count <= width => chars.filter(is_break).count(),
+                Truncate::None => chars.filter(is_break).count(),
+                Truncate::Left => chars.skip(count - kept).filter(is_break).count(),
+                Truncate::Right => chars.take(kept).filter(is_break).count(),
+            }) as u32
+        }
+    };
+    let description = match &option.description_spans {
+        Some(parts) => parts.iter().map(|(part, _)| breaks(part)).sum(),
+        None => description.map_or(0, breaks),
+    };
+    let footer = if option.choice.is_some() { 0 } else { footer.map_or(0, breaks) };
+    1 + (title + description).max(footer) + option.details.len() as u32
+}
+
+// A header takes a row per line of its category, which does not wrap, as `recompute` counts them.
 fn category_row(cx: &DialogCx, title: &str, first: bool) -> View {
     View::new(&cx.app)
         .padding_edge(Edge::Top, if first { 0 } else { 1 })
         .padding_edge(Edge::Left, DIALOG_LIST_INSET)
-        .child(&Text::new(&cx.app, title).fg(cx.theme.text.muted).bold())
+        .child(&Text::new(&cx.app, title).fg(cx.theme.text.muted).bold().wrap(WrapMode::None))
 }
 
 // `DialogSelectRow`: rows run edge to edge, and a 1-cell gutter holds the selection bar on the left.
@@ -1574,8 +1689,16 @@ fn option_row<T>(
         Some(spans) => spans.iter().map(|(part, color)| part.clone().fg(color.unwrap_or(text))).collect(),
         None => vec![shown_title(option).fg(text)],
     };
-    if let Some(description) = description {
-        spans.push(format!(" {description}").fg(secondary));
+    match &option.description_spans {
+        Some(parts) => {
+            spans.push(" ".to_owned().fg(secondary));
+            spans.extend(parts.iter().map(|(part, color)| part.clone().fg(color.unwrap_or(secondary))));
+        }
+        None => {
+            if let Some(description) = description {
+                spans.push(format!(" {description}").fg(secondary));
+            }
+        }
     }
     // TS gives the title `paddingLeft={3}`, which Core 0.8.4 lays out but does not paint (anomalyco/opentui#2054). The
     // row grows into the same width without it, so leaving it out draws the title where TS does.

@@ -2,10 +2,9 @@ import { groq } from "@opencode/ai/providers/groq"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
-import { LLMResponse } from "../../src/schema/index.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
-import { generateResponse } from "../lib/response.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.GROQ_API_KEY ?? "fixture"
 const recorded = recordedTests({
@@ -164,16 +163,9 @@ describe("Groq recorded", () => {
         expect(response.text).not.toContain("<think>")
         expect(response.reasoning.length).toBeGreaterThan(0)
         expect(response.events.some((event) => event.type === "reasoning-delta")).toBe(true)
-        expect(response.usage?.providerMetadata).toHaveProperty("groq")
+        expect(response.usage?.native).toHaveProperty("groq")
         expectUsage(response)
       }),
     60_000,
   )
 })
-
-function expectUsage(response: LLMResponse) {
-  expect(response.usage).toBeDefined()
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
-}

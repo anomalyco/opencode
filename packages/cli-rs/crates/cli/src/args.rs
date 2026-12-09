@@ -93,6 +93,8 @@ pub enum Check {
     NonEmpty,
     /// `parseServerURL`: an HTTP(S) URL without credentials, query or fragment, without trailing slashes.
     ServerUrl,
+    /// `inferServerURL`: an HTTP(S) URL as typed, or a host, which gets a scheme.
+    ServerHost,
 }
 
 impl Flag {
@@ -263,7 +265,7 @@ const SERVER_TEXT: &str = "Connect to a server URL instead of the background ser
 const SESSION_TEXT: &str = "Session ID to continue, or to create if it does not exist";
 
 const STANDALONE: Flag = boolean("standalone", STANDALONE_TEXT);
-const SERVER: Flag = string("server", SERVER_TEXT);
+const SERVER: Flag = string("server", SERVER_TEXT).check(Check::ServerHost);
 const PRINT_LOGS: Flag = boolean("print-logs", "Print logs to stderr (server logs require --standalone)");
 const SERVER_FLAGS: &[Flag] = &[STANDALONE, SERVER];
 

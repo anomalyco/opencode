@@ -1,9 +1,8 @@
 import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
-import { emptyInputJsonSchema } from "@opencode/ai/internal"
 import { isRecord } from "@opencode/util/record"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
-import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaIssue, SchemaRepresentation } from "effect"
+import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaAST, SchemaIssue, SchemaRepresentation } from "effect"
 import { $ZodType, toJSONSchema } from "zod/v4/core"
 import { Permission } from "../permission.js"
 
@@ -19,6 +18,27 @@ export const codecFor = (schema: JsonSchema.JsonSchema) => {
   const codec = Result.try(() => jsonSchema(schema)).pipe(Result.getOrUndefined)
   jsonSchemas.set(schema, codec)
   return codec
+}
+
+/**
+ * The schema without `description` annotations at any depth, for a tool that reuses a documented API schema but
+ * needs a shorter signature. Validation is unchanged.
+ */
+export const withoutDescriptions = <S extends Schema.Top>(schema: S) =>
+  Schema.make<
+    Schema.Codec<
+      Schema.Schema.Type<S>,
+      Schema.Codec.Encoded<S>,
+      Schema.Codec.DecodingServices<S>,
+      Schema.Codec.EncodingServices<S>
+    >
+  >(stripDescriptions(schema.ast))
+
+const stripDescriptions = (ast: SchemaAST.AST): SchemaAST.AST => {
+  const inner = "recur" in ast && typeof ast.recur === "function" ? ast.recur(stripDescriptions) : ast
+  return SchemaAST.resolveDescription(inner) === undefined
+    ? inner
+    : Schema.make<Schema.Top>(inner).annotate({ description: undefined }).ast
 }
 
 const codemodeOverrides = (tool: Tool.Info<any, any>, codemode: boolean) =>
@@ -219,6 +239,16 @@ const inputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema =
   if (!Schema.isSchema(schema)) return schema
   return cached(inputJsonSchemas, schema, () => emptyInputJsonSchema(schema) ?? toJsonSchema(schema))
 }
+
+// Effect emits `{ not: { type: "null" } }` for an empty struct; providers need tool parameters to describe an object.
+const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {
+  const { not, ...rest } = Schema.toJsonSchemaDocument(schema, { referencePolicy: () => undefined }).schema
+  if (!isRecord(not) || not.type !== "null" || Object.keys(not).length !== 1) return undefined
+  if (!Object.keys(rest).every((key) => annotationKeywords.has(key))) return undefined
+  return { ...rest, type: "object", properties: {}, additionalProperties: false }
+}
+
+const annotationKeywords = new Set(["title", "description", "default", "examples", "readOnly", "writeOnly"])
 
 const outputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema => {
   if (isStandardSchema(schema)) return cached(outputJsonSchemas, schema, () => standardJsonSchema(schema, "output"))

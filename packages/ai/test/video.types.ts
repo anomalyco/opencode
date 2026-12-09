@@ -1,7 +1,8 @@
 import { Effect } from "effect"
 import {
+  type AIError,
   Media,
-  VideoModel,
+  type VideoModel,
   VideoResponse,
   ai,
   AI,
@@ -43,7 +44,7 @@ ai.video.start({
 })
 ai.video.start({ model: custom, prompt: "A kitten", duration: 2.5, aspect: "auto", resolution: "2k" })
 
-const xai = XAI.xai({ apiKey: "test" }).model("grok-imagine-video-1.5", { api: "xai-video" })
+const xai = XAI.xai({ apiKey: "test" }).video("grok-imagine-video-1.5", { api: "xai-video" })
 ai.video.start({
   model: xai,
   prompt: "Waves",
@@ -66,7 +67,7 @@ ai.video.start({ model: custom, prompt: "A kitten", native: { personGeneration: 
 ai.video.start({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A kitten" })
 ai.video.start({
   // @ts-expect-error Image models cannot be used for video requests.
-  model: OpenAI.openai({ apiKey: "test" }).model("gpt-image-2", { api: "openai-images" }),
+  model: OpenAI.openai({ apiKey: "test" }).image("gpt-image-2", { api: "openai-images" }),
   prompt: "A kitten",
 })
 
@@ -109,9 +110,9 @@ type GenerateSuccess = Assert<Equal<Success<typeof generatedVideo>, VideoRespons
 void (true satisfies GenerateSuccess)
 
 declare const videoStatus: VideoStatus
-// @ts-expect-error `reason` exists only on an `error` status.
-void videoStatus.reason
-if (videoStatus.status === "error") void (videoStatus.reason satisfies "failed" | "cancelled" | "expired")
+// @ts-expect-error `error` exists only on a `failed` status.
+void videoStatus.error
+if (videoStatus.status === "failed") void (videoStatus.error satisfies AIError)
 if (videoStatus.status === "running") void (videoStatus.progress satisfies number | undefined)
 
 type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.video.status>>, VideoStatus>>

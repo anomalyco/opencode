@@ -1,11 +1,29 @@
 import { UpdateMode, UpdateState, Version } from "@opencode/schema/machine"
-import { Schema } from "effect"
+import { base64ToBytes, bytesToBase64 } from "@opencode/util/base64"
+import { Effect, Result, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { FileType } from "../environment/files.js"
 
 // Messages between the home and a machine's worker. Bytes decode to `Uint8Array` and encode to base64, so the JSON
 // form of a message is `Schema.encodeSync(ToWorker)(message)` and `Schema.decodeUnknownSync(FromWorker)(json)` reads it.
-
-const Bytes = Schema.Uint8ArrayFromBase64
+// Uses native base64 codecs (~25x faster than Effect's character-by-character JS loop on multi-MiB chunks).
+const Bytes = Schema.String.pipe(
+  Schema.decodeTo(Schema.Uint8Array, {
+    decode: SchemaGetter.transformEffect((input, options) =>
+      Effect.fromResult(
+        Result.try({
+          try: () => base64ToBytes(input),
+          catch: (error) =>
+            new SchemaIssue.InvalidValue(
+              { message: error instanceof Error ? error.message : "Invalid base64 string" },
+              input,
+              options,
+            ),
+        }),
+      ),
+    ),
+    encode: SchemaGetter.transform(bytesToBase64),
+  }),
+)
 
 /** Names a process between the home and the worker. The home makes it when it starts the process. */
 export const ProcessID = Schema.String.pipe(Schema.brand("Machine.ProcessID"))
@@ -19,14 +37,21 @@ export type Instance = typeof Instance.Type
 export const Signal = Schema.Literals(["SIGTERM", "SIGKILL", "SIGINT"])
 export type Signal = typeof Signal.Type
 
-const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 /** The worker version this home recommends to a worker it refuses, and updates a machine to when none is named. */
 export const WORKER_VERSION = "0.2.0"
 
 export { UpdateMode, UpdateState, Version }
 
-const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
+/** A file's metadata, as `stat` answers it and `read` reports the file it returned. */
+export const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
+/** What `stat` answers. */
+export const StatResult = FileInfo
+/** What `list` answers. */
+export const ListResult = Schema.Array(Schema.Struct({ name: Schema.String, type: FileType }))
+/** What `read` answers. */
+export const ReadResult = Schema.Struct({ info: FileInfo, bytes: Bytes })
 
 const exit = { type: Schema.Literal("exit"), id: ProcessID, bytes: NonNegativeInt }
 const exitOutput = {
@@ -115,12 +140,7 @@ export const FromWorker = Schema.Union([
   Schema.Struct({
     ...fs,
     ok: Schema.Literal(true),
-    result: Schema.Union([
-      Schema.Null,
-      FileInfo,
-      Schema.Array(Schema.Struct({ name: Schema.String, type: FileType })),
-      Schema.Struct({ info: FileInfo, bytes: Bytes }),
-    ]),
+    result: Schema.Union([Schema.Null, StatResult, ListResult, ReadResult]),
   }),
   Schema.Struct({
     ...fs,

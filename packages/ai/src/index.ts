@@ -1,8 +1,9 @@
 import { Effect, ManagedRuntime, Schema, Stream } from "effect"
-import { layerWith, type Services } from "./ai.js"
+import { fetchLayer, layerWith, middleware, withMiddleware, type Services } from "./ai.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
 import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
+import type { JobOptions } from "./generation.js"
 import { Image, type ImageModel, type ImageRequest, type ImageRequestInput } from "./image.js"
 import { Media } from "./promise-media.js"
 import {
@@ -71,7 +72,7 @@ export interface ClientOptions {
 export interface RunOptions {
   readonly signal?: AbortSignal
   /**
-   * Runs on every provider request the call makes, like `RequestExecutor.withMiddleware`: submits, polls, results and
+   * Runs on every provider request the call makes, like `AI.withMiddleware`: submits, polls, results and
    * cancels included.
    */
   readonly middleware?: FetchMiddleware
@@ -110,7 +111,7 @@ const abortEffect = (signal: AbortSignal | undefined) =>
       })
 
 const make = (options: ClientOptions = {}) => {
-  const runtime = ManagedRuntime.make(layerWith(executor(options)))
+  const runtime = ManagedRuntime.make(clientLayer(options))
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
     runtime.runPromise(Effect.raceFirst(scoped(effect, options?.middleware), abortEffect(options?.signal)))
@@ -179,7 +180,16 @@ const make = (options: ClientOptions = {}) => {
     Tools extends LoopTools = LoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S },
+    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: undefined },
+    options?: PromiseOptions<StreamOptions>,
+  ): AsyncIterable<ObjectEvent<OutputType<S>>>
+  function loop<
+    const Model extends LanguageModel,
+    S extends OutputSchema,
+    Tools extends LoopTools = LoopTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(
+    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: LLMLoopInput["until"] },
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<LoopObjectEvent<OutputType<S>>>
   function loop<
@@ -299,10 +309,13 @@ const make = (options: ClientOptions = {}) => {
       start: <const Model extends ImageModel>(input: ImageRequestInput<Model> | ImageRequest, options?: RunOptions) =>
         run(Image.start(input), options),
       /** One status read for a job ID. */
-      status: (model: ImageModel, id: string, options?: RunOptions) => run(Image.status(model, id), options),
+      status: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Image.status(model, id, options), options),
       /** The finished images; fails while the job is still running. */
-      result: (model: ImageModel, id: string, options?: RunOptions) => run(Image.result(model, id), options),
-      cancel: (model: ImageModel, id: string, options?: RunOptions) => run(Image.cancel(model, id), options),
+      result: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Image.result(model, id, options), options),
+      cancel: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Image.cancel(model, id, options), options),
     },
     decision: {
       request: Decision.request,
@@ -332,10 +345,13 @@ const make = (options: ClientOptions = {}) => {
       start: <const Model extends VideoModel>(input: VideoRequestInput<Model> | VideoRequest, options?: RunOptions) =>
         run(Video.start(input), options),
       /** One status read for a job ID. */
-      status: (model: VideoModel, id: string, options?: RunOptions) => run(Video.status(model, id), options),
+      status: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Video.status(model, id, options), options),
       /** The finished videos; fails while the job is still running. */
-      result: (model: VideoModel, id: string, options?: RunOptions) => run(Video.result(model, id), options),
-      cancel: (model: VideoModel, id: string, options?: RunOptions) => run(Video.cancel(model, id), options),
+      result: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Video.result(model, id, options), options),
+      cancel: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Video.cancel(model, id, options), options),
     },
     speech: {
       request: Speech.request,
@@ -364,13 +380,13 @@ const make = (options: ClientOptions = {}) => {
         options?: RunOptions,
       ) => run(Transcription.start(input), options),
       /** One status read for a job ID. */
-      status: (model: TranscriptionModel, id: string, options?: RunOptions) =>
-        run(Transcription.status(model, id), options),
+      status: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Transcription.status(model, id, options), options),
       /** The finished transcript; fails while the job is still running. */
-      result: (model: TranscriptionModel, id: string, options?: RunOptions) =>
-        run(Transcription.result(model, id), options),
-      cancel: (model: TranscriptionModel, id: string, options?: RunOptions) =>
-        run(Transcription.cancel(model, id), options),
+      result: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Transcription.result(model, id, options), options),
+      cancel: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Transcription.cancel(model, id, options), options),
     },
     dispose: () => runtime.dispose(),
   }
@@ -381,15 +397,15 @@ export type Client = ReturnType<typeof make>
 /** Builds a client with its own `fetch` and `middleware`. `dispose()` it when done. */
 export const AI = { make }
 
-const executor = (options: ClientOptions) => {
-  const base = options.fetch === undefined ? RequestExecutor.fetchLayer : RequestExecutor.fetchLayerWith(options.fetch)
-  return options.middleware === undefined ? base : RequestExecutor.middleware(fromFetch(options.middleware), base)
+const clientLayer = (options: ClientOptions) => {
+  const base = options.fetch === undefined ? fetchLayer : layerWith(RequestExecutor.fetchHttpWith(options.fetch))
+  return options.middleware === undefined ? base : middleware(fromFetch(options.middleware), base)
 }
 
 const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.Stream<unknown, unknown, unknown>>(
   self: Self,
   middleware: FetchMiddleware | undefined,
-) => (middleware === undefined ? self : RequestExecutor.withMiddleware(fromFetch(middleware))(self))
+) => (middleware === undefined ? self : withMiddleware(fromFetch(middleware))(self))
 
 const fileError = (message: string, cause: unknown) =>
   new AIError({ reason: new InvalidRequestError({ message, cause }) })
@@ -420,7 +436,7 @@ export const tool = <
   )
 }
 
-/** Default client over `RequestExecutor.fetchLayer`; the runtime builds its layer on first use and holds nothing to dispose. */
+/** Default client over `fetch`; the runtime builds its layer on first use and holds nothing to dispose. */
 export const ai: Omit<Client, "dispose"> = make()
 
 export type { FetchMiddleware } from "./fetch-middleware.js"

@@ -273,18 +273,15 @@ function enterNodeScope(node: AnyNode): Set<string> | undefined {
     if (node.param) collectPattern(node.param, names)
     return names
   }
-  if (node.type === "ForStatement" && node.init?.type === "VariableDeclaration" && node.init.kind !== "var") {
+  const loopHead =
+    node.type === "ForStatement"
+      ? node.init
+      : node.type === "ForInStatement" || node.type === "ForOfStatement"
+        ? node.left
+        : undefined
+  if (loopHead?.type === "VariableDeclaration" && loopHead.kind !== "var") {
     const names = new Set<string>()
-    for (const decl of node.init.declarations) collectPattern(decl.id, names)
-    return names
-  }
-  if (
-    (node.type === "ForInStatement" || node.type === "ForOfStatement") &&
-    node.left.type === "VariableDeclaration" &&
-    node.left.kind !== "var"
-  ) {
-    const names = new Set<string>()
-    for (const decl of node.left.declarations) collectPattern(decl.id, names)
+    for (const decl of loopHead.declarations) collectPattern(decl.id, names)
     return names
   }
   return undefined

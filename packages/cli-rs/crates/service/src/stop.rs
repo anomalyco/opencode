@@ -46,7 +46,31 @@ pub enum Error {
 
 /// Stops the registered service. Never signal a PID that has been reused by another process.
 pub async fn stop(transport: Arc<dyn Transport>, file: &Path, pty: Pty, poll: Poll) -> Result<(), Error> {
-    let info = registration::read(file);
+    stop_info(transport, file, registration::read(file), pty, poll).await
+}
+
+/// Stops `expected`, a service probed earlier, only while `file` still registers it. A service that replaced it
+/// in the meantime may be newer and is left running.
+pub async fn replace(
+    transport: Arc<dyn Transport>,
+    file: &Path,
+    expected: &Registration,
+    pty: Pty,
+    poll: Poll,
+) -> Result<(), Error> {
+    match registration::read(file) {
+        Some(current) if current.same(expected) => stop_info(transport, file, Some(current), pty, poll).await,
+        _ => Ok(()),
+    }
+}
+
+async fn stop_info(
+    transport: Arc<dyn Transport>,
+    file: &Path,
+    info: Option<Registration>,
+    pty: Pty,
+    poll: Poll,
+) -> Result<(), Error> {
     if let Some(info) = &info
         && running(info.pid)
         && !registered_process(transport.as_ref(), info, file).await
@@ -160,6 +184,30 @@ async fn stopped(pid: u32, poll: Poll) -> bool {
         }
     }
     false
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn replace_leaves_a_service_that_took_over_the_registration() {
+        let mut newer = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let file = std::env::temp_dir().join(format!("opencode-stop-replace-{}.json", std::process::id()));
+        let registration = |pid, version: &str| Registration {
+            id: None,
+            version: Some(version.into()),
+            url: "http://127.0.0.1:1".into(),
+            pid,
+            password: None,
+        };
+        std::fs::write(&file, serde_json::to_string(&registration(newer.id(), "2.0.0")).unwrap()).unwrap();
+        let transport: Arc<dyn Transport> = Arc::new(opencode_api::transport::Reqwest::default());
+        replace(transport, &file, &registration(1, "1.0.0"), Pty::Clear, Poll::default()).await.unwrap();
+        assert!(newer.try_wait().unwrap().is_none() && file.exists());
+        newer.kill().unwrap();
+        std::fs::remove_file(file).unwrap();
+    }
 }
 
 #[cfg(all(test, windows))]

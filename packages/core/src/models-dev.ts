@@ -6,6 +6,7 @@ import { ModelsDev } from "@opencode/schema/models-dev"
 import { Money } from "@opencode/schema/money"
 import { FreeformFormat } from "@opencode/schema/tool"
 import { App } from "./app.js"
+import { bytesToBase64 } from "@opencode/util/base64"
 import { Hash } from "@opencode/util/hash"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "./bus.js"
@@ -111,8 +112,6 @@ const SourceModel = Schema.Struct({
     tools: Schema.Struct({ supported: Schema.Boolean }),
     reasoning: ConfigProvider.Reasoning,
     temperature: Schema.optional(Schema.Boolean),
-    // The faster and slower ways the provider serves the model, such as "priority" or "flex".
-    service_tier: Schema.optional(Schema.Array(Schema.String)),
   }),
   limit: Schema.optional(
     Schema.Struct({
@@ -189,7 +188,6 @@ const Subscription = Schema.Struct({
 const decodeSubscription = Schema.decodeUnknownOption(Subscription)
 
 type Route = {
-  readonly protocol: string
   /** Unset for a realtime model: a voice session starts through its API, not a package. */
   readonly package?: string
   readonly freeform?: Model.Capabilities["freeform"]
@@ -217,11 +215,7 @@ const BUILDS_OWN_URL = new Set([
   "aisdk:watsonx-ai-provider",
 ])
 
-const normalize = Effect.fnUntraced(function* (
-  catalog: Record<string, unknown>,
-  speeds: boolean,
-  dateCosts?: DateCost[],
-) {
+const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>, dateCosts?: DateCost[]) {
   const failed: { readonly model: string; readonly issue: unknown }[] = []
   const unknown = new Set<string>()
   const today = utcDay()
@@ -272,7 +266,6 @@ const normalize = Effect.fnUntraced(function* (
       package: packageName,
       ...(baseURL ? { settings: { baseURL } } : {}),
     } satisfies Provider.Info
-    const ids = new Set(sources.map((source) => source.model.id))
     const models = sources.flatMap((source) => {
       const baseCost = cost(source.model.cost)
       const id = Model.ID.make(source.model.id)
@@ -282,49 +275,17 @@ const normalize = Effect.fnUntraced(function* (
         { ...base, package: source.route.package },
         Variant.supports(source.model.capabilities.reasoning),
       )
-      const modes = entries(source.model.experimental?.modes, decodeMode)
-      // Each service tier is a model of its own ("gpt-5.5-fast"), marked as a speed of this one. Only the request
-      // code of an @opencode/ai package knows where a tier goes in the request.
-      const tiers =
-        speeds && !Provider.isAISDK(source.route.package)
-          ? [...(source.model.capabilities.service_tier ?? [])].sort((a, b) => tierRank(a) - tierRank(b))
-          : []
-      const speed = (name: string, tier: string) => ({
-        name: `${source.model.name} ${name.charAt(0).toUpperCase()}${name.slice(1)}`,
-        variants,
-        ...(speeds ? { speed: { base: id, id: name, faster: !SLOWER.has(tier) } } : {}),
-      })
       return [
         { ...base, variants },
-        ...tiers.flatMap((tier) => {
-          // "priority" is the tier people know as fast.
-          const name = tier === "priority" && !tiers.includes("fast") ? "fast" : tier
-          const speedID = Model.ID.make(`${source.model.id}-${name}`)
-          if (ids.has(speedID)) return []
-          // Until every tier has a multiplier, a mode for the tier may still carry its price.
-          const mode = modes.find(([key, options]) => (options.service_tier ?? key) === tier)?.[1]
-          return [
-            modelInfo(providerID, { packageName, baseURL }, speedID, source, {
-              ...speed(name, tier),
-              cost: modeCost(providerID, speedID, source.model, baseCost, tier, { cost: mode?.cost }, today, dateCosts),
-              request: tierRequest(source.route.protocol, tier),
-            }),
-          ]
+        ...entries(source.model.experimental?.modes, decodeMode).map(([mode, options]) => {
+          const modeID = Model.ID.make(`${source.model.id}-${mode}`)
+          return modelInfo(providerID, { packageName, baseURL }, modeID, source, {
+            name: `${source.model.name} ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`,
+            cost: modeCost(providerID, modeID, source.model, baseCost, mode, options, today, dateCosts),
+            request: options,
+            variants,
+          })
         }),
-        // A mode says how to ask for it itself. models.dev keeps the modes of a service tier for versions that
-        // don't read the tiers, so here they only add what the tiers don't cover, such as OpenAI's "pro".
-        ...modes
-          .filter(([mode, options]) => !tiers.includes(options.service_tier ?? mode))
-          .map(([mode, options]) => {
-            const modeID = Model.ID.make(`${source.model.id}-${mode}`)
-            return modelInfo(providerID, { packageName, baseURL }, modeID, source, {
-              ...(TIERS.includes(mode)
-                ? speed(mode, mode)
-                : { name: `${source.model.name} ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, variants }),
-              cost: modeCost(providerID, modeID, source.model, baseCost, mode, options, today, dateCosts),
-              request: options,
-            })
-          }),
       ]
     })
     return [
@@ -350,22 +311,6 @@ const normalize = Effect.fnUntraced(function* (
   return snapshots as readonly Snapshot[]
 })
 
-// The service tiers models.dev names, slowest first. Any other tier counts as faster than the standard one.
-const TIERS = ["standby", "flex", "priority", "fast", "ultrafast"]
-const SLOWER = new Set(["standby", "flex"])
-const tierRank = (tier: string) => (TIERS.includes(tier) ? TIERS.indexOf(tier) : TIERS.length)
-
-// How a model is asked for a service tier. The request code of each API puts the `serviceTier` setting where
-// that API reads it.
-function tierRequest(protocol: string, tier: string) {
-  // The Messages API calls its fast tier a speed.
-  if (protocol === "messages" && tier === "fast") return { settings: { speed: "fast" } }
-  // Converse only names Bedrock's own tiers. A model reads its own tier as one of its request fields.
-  if (protocol === "converse" && tier !== "priority" && tier !== "flex")
-    return { body: { additionalModelRequestFields: { service_tier: tier } } }
-  return { settings: { serviceTier: tier } }
-}
-
 function entries<A>(record: Record<string, unknown> | undefined, decode: (input: unknown) => Option.Option<A>) {
   return Object.entries(record ?? {}).flatMap(([key, value]) =>
     Option.match(decode(value), { onNone: () => [], onSome: (entry) => [[key, entry] as const] }),
@@ -386,9 +331,9 @@ function route(
   )
   // A voice session starts through the model's first API, by the API's name, with no package.
   if (model.type === "realtime") {
-    const [protocol, api] = apis[0] ?? []
-    if (!protocol || !api) return undefined
-    return { protocol, ...(api.base_url ? { baseURL: api.base_url } : {}) }
+    const api = apis[0]?.[1]
+    if (!api) return undefined
+    return api.base_url ? { baseURL: api.base_url } : {}
   }
   // A transcription model names the transcription protocol of its `transcriptions` API
   // (`protocols/openai-transcription`), which isn't a provider package: it's kept for the model's caller to load.
@@ -396,7 +341,6 @@ function route(
     const api = apis.find(([protocol, entry]) => protocol === "transcriptions" && entry.sdk?.opencodeai)?.[1]
     if (!api?.sdk?.opencodeai) return undefined
     return {
-      protocol: "transcriptions",
       package: api.sdk.opencodeai,
       ...(api.base_url ? { baseURL: api.base_url } : {}),
     }
@@ -429,7 +373,6 @@ function route(
     ...(api.capabilities?.system_updates === true ? { supportsSystemUpdates: true } : {}),
   }
   return {
-    protocol,
     package: packageName,
     freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
     // An empty base_url is how models.dev says it has no URL for the API.
@@ -550,8 +493,8 @@ function scaleModeCost(base: Model.Info["cost"], factor: Factor): Model.Info["co
   ]
 }
 
-// A mode (a speed, or a mode listed as its own model) without its own cost takes the base prices scaled by its
-// service tier's multiplier (the mode name by default), or else the tier's own prices, context tiers included. The base
+// A mode without its own cost takes the base prices scaled by its service tier's multiplier
+// (the mode name by default), or else the tier's own prices, context tiers included. The base
 // context tiers are otherwise kept as they are.
 function modeCost(
   providerID: Provider.ID,
@@ -631,21 +574,22 @@ const DateCondition = Schema.Struct({
 type DateRange = typeof DateCondition.Type
 const decodeDate = Schema.decodeUnknownOption(DateCondition)
 
-export type DateCost = {
-  readonly providerID: string
-  readonly modelID: string
-  readonly cases: readonly { readonly date?: DateRange; readonly cost: Model.Info["cost"] }[]
-}
+const DateCostSchema = Schema.Struct({
+  providerID: Schema.String,
+  modelID: Schema.String,
+  cases: Schema.Array(
+    Schema.Struct({
+      date: Schema.optional(DateCondition),
+      cost: Schema.Array(Model.Cost),
+    }),
+  ),
+})
+export type DateCost = typeof DateCostSchema.Type
 
 export type CompiledSnapshot = {
-  /** Base64-encoded gzipped JSON of normalized snapshots with `speeds = false`. */
+  /** Base64-encoded gzipped JSON of normalized snapshots. */
   readonly base: string
-  /** Base64-encoded gzipped JSON of providers that differ when `speeds = true`, or `""` if none differ. */
-  readonly speeds: string
-  readonly dateCosts: {
-    readonly base: readonly DateCost[]
-    readonly speeds: readonly DateCost[]
-  }
+  readonly dateCosts: readonly DateCost[]
 }
 
 // Prices an object factor doesn't name keep factor 1.
@@ -681,12 +625,10 @@ function modelInfo(
     readonly name?: string
     readonly cost?: Model.Info["cost"]
     readonly request?: {
-      readonly settings?: Provider.Settings
       readonly body?: Provider.Settings
       readonly headers?: Readonly<Record<string, string>>
     }
     readonly variants?: NonNullable<Model.Info["variants"]>
-    readonly speed?: NonNullable<Model.Info["experimental"]>["speed"]
   } = {},
 ): Model.Info {
   const model = source.model
@@ -697,7 +639,6 @@ function modelInfo(
       ? { baseURL: source.route.baseURL }
       : {}),
     ...(source.route.package && COMPATIBLE.has(source.route.package) ? { provider: providerID } : {}),
-    ...input.request?.settings,
   }
   return {
     id,
@@ -717,7 +658,6 @@ function modelInfo(
       temperature: model.capabilities.temperature,
     },
     variants: [...(input.variants ?? [])],
-    ...(input.speed ? { experimental: { speed: input.speed } } : {}),
     time: { released: released(model.release_date) },
     cost: (input.cost ?? cost(model.cost)).map((item) => ({
       ...item,
@@ -735,8 +675,7 @@ function modelInfo(
 export { Event } from "@opencode/schema/models-dev"
 
 export interface Interface {
-  /** `speeds` also lists each of a model's service tiers as a model of its own, marked as a speed of it. */
-  readonly get: (speeds?: boolean) => Effect.Effect<readonly Snapshot[]>
+  readonly get: () => Effect.Effect<readonly Snapshot[]>
   readonly refresh: (force?: boolean) => Effect.Effect<void>
 }
 
@@ -757,34 +696,58 @@ const CacheMeta = Schema.Struct({
   updatedAt: Schema.Number,
   digest: Schema.optional(Schema.String),
   etag: Schema.optional(Schema.String),
+  version: Schema.optional(Schema.String),
 })
-const Cache = Schema.Struct({ ...CacheMeta.fields, body: CatalogJson })
+const Cache = Schema.Struct({
+  ...CacheMeta.fields,
+  version: Schema.String,
+  base: Schema.String,
+  dateCosts: Schema.Array(DateCostSchema),
+})
 const defaultSource = "https://models.opencode.ai"
 
 // The experimental v2 API, limited to the model types opencode keeps, with the hidden OpenAI subscription lists included.
 export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&include=${OPENAI_SUBSCRIPTIONS.join(",")}`
 
-export const decodeSnapshot = (text: string, speeds = false) =>
-  decodeCatalog(text).pipe(Effect.flatMap((catalog) => normalize(catalog, speeds)))
+export const decodeSnapshot = (text: string) =>
+  decodeCatalog(text).pipe(Effect.flatMap((catalog) => normalize(catalog)))
 
-export const decodeSnapshotForCompile = (text: string, speeds = false) =>
+export const decodeSnapshotForCompile = (text: string) =>
   decodeCatalog(text).pipe(
     Effect.flatMap((catalog) => {
       const dateCosts: DateCost[] = []
-      return normalize(catalog, speeds, dateCosts).pipe(Effect.map((snapshots) => ({ snapshots, dateCosts })))
+      return normalize(catalog, dateCosts).pipe(Effect.map((snapshots) => ({ snapshots, dateCosts })))
     }),
   )
 
 function decodeBase64(input: string) {
-  const binary = atob(input)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return bytes
+  return Buffer.from(input, "base64")
+}
+
+async function gzipJson(value: unknown): Promise<string> {
+  const stream = new Blob([JSON.stringify(value)]).stream().pipeThrough(new CompressionStream("gzip"))
+  return bytesToBase64(new Uint8Array(await new Response(stream).arrayBuffer()))
 }
 
 async function gunzipJson(input: string): Promise<unknown> {
   const stream = new Blob([decodeBase64(input)]).stream().pipeThrough(new DecompressionStream("gzip"))
   return new Response(stream).json()
+}
+
+function isSnapshotArray(value: unknown): value is readonly Snapshot[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item) => {
+      if (typeof item !== "object" || item === null || !("info" in item) || !("models" in item)) return false
+      return (
+        typeof item.info === "object" &&
+        item.info !== null &&
+        "id" in item.info &&
+        typeof item.info.id === "string" &&
+        Array.isArray(item.models)
+      )
+    })
+  )
 }
 
 function applyDateCosts(snapshots: readonly Snapshot[], overrides: readonly DateCost[], today: string) {
@@ -810,55 +773,40 @@ function applyDateCosts(snapshots: readonly Snapshot[], overrides: readonly Date
   })
 }
 
-export const decodeCompiledSnapshot = (compiled: CompiledSnapshot, speeds = false, today = utcDay()) =>
-  Effect.promise(async () => {
-    const [base, diff] =
-      speeds && compiled.speeds
-        ? await Promise.all([gunzipJson(compiled.base), gunzipJson(compiled.speeds)])
-        : [await gunzipJson(compiled.base), undefined]
-    const baseSnapshots = base as readonly Snapshot[]
-    if (!speeds || !diff) return applyDateCosts(baseSnapshots, compiled.dateCosts[speeds ? "speeds" : "base"], today)
-    const diffSnapshots = diff as readonly Snapshot[]
-    const overrides = new Map(diffSnapshots.map((snapshot) => [snapshot.info.id, snapshot]))
-    const seen = new Set(baseSnapshots.map((snapshot) => snapshot.info.id))
-    const merged = [
-      ...baseSnapshots.map((snapshot) => overrides.get(snapshot.info.id) ?? snapshot),
-      ...diffSnapshots.filter((snapshot) => !seen.has(snapshot.info.id)),
-    ]
-    return applyDateCosts(merged, compiled.dateCosts.speeds, today)
-  })
+export const decodeCompiledSnapshot = (compiled: CompiledSnapshot, today = utcDay()) =>
+  Effect.promise(async () =>
+    applyDateCosts((await gunzipJson(compiled.base)) as readonly Snapshot[], compiled.dateCosts, today),
+  )
 
 // Bundled snapshot of the catalog at `catalogPath`, committed at
 // packages/core/src/models-dev/snapshot.txt and refreshed via
 // `bun run script/update-models-snapshot.ts`. Production builds pre-normalize
 // and gzip it into `models-dev/bundled.ts`, while dev and tests decode the raw
-// snapshot directly. Cached once per flag value per isolate (invalidated on UTC
-// day rollover for date-scoped promo prices) because one isolate can host many
-// runtimes (Cloudflare colocates Durable Object instances).
-const bundledCache: { day?: string; readonly values: Map<boolean, readonly Snapshot[]> } = { values: new Map() }
-const bundledSnapshot = (speeds: boolean) =>
-  Effect.suspend(() => {
-    const day = utcDay()
-    if (bundledCache.day !== day) {
-      bundledCache.day = day
-      bundledCache.values.clear()
-    }
-    const cached = bundledCache.values.get(speeds)
-    if (cached) return Effect.succeed(cached)
-    const load =
-      typeof bundled === "string" ? decodeSnapshot(bundled, speeds) : decodeCompiledSnapshot(bundled, speeds, day)
-    return load.pipe(Effect.tap((snapshot) => Effect.sync(() => bundledCache.values.set(speeds, snapshot))))
-  })
+// snapshot directly. Cached once per isolate (invalidated on UTC day rollover
+// for date-scoped promo prices) because one isolate can host many runtimes
+// (Cloudflare colocates Durable Object instances).
+const bundledCache: { day?: string; value?: readonly Snapshot[] } = {}
+const bundledSnapshot = Effect.suspend(() => {
+  const day = utcDay()
+  if (bundledCache.day !== day) {
+    bundledCache.day = day
+    bundledCache.value = undefined
+  }
+  if (bundledCache.value) return Effect.succeed(bundledCache.value)
+  const load = typeof bundled === "string" ? decodeSnapshot(bundled) : decodeCompiledSnapshot(bundled, day)
+  return load.pipe(Effect.tap((snapshot) => Effect.sync(() => (bundledCache.value = snapshot))))
+})
 
-// Versioned so an entry cached for another catalog query is never read: v1 was the v1 API, v2 had no realtime models,
-// v3 no embedding or transcription models.
+// Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
+// realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v4:catalog" : `models-dev:v4:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v5:catalog" : `models-dev:v5:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
-const metaEntry = (updatedAt: number, digest?: string, etag?: string): typeof CacheMeta.Type => ({
+const metaEntry = (updatedAt: number, version: string, digest?: string, etag?: string): typeof CacheMeta.Type => ({
   updatedAt,
+  version,
   ...(digest ? { digest } : {}),
   ...(etag ? { etag } : {}),
 })
@@ -890,28 +838,49 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["models-dev:", "models-dev:v2:", "models-dev:v3:"].map((prefix) => key.replace("models-dev:v4:", prefix)),
+        ["models-dev:", "models-dev:v2:", "models-dev:v3:", "models-dev:v4:"].map((prefix) =>
+          key.replace("models-dev:v5:", prefix),
+        ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },
       )
 
-      // Hand a refreshed catalog straight to populate() without rereading KV, and
-      // keep working when KV rejects the payload (e.g. DO SQLite row limits).
-      // `populated` resets each refresh so retired flag slots don't retain `pending`.
-      const populated = new Set<boolean>()
+      // Hand a refreshed catalog straight to populate() without rereading KV or re-normalizing,
+      // and keep working when KV rejects the payload (e.g. DO SQLite row limits).
       const memory: {
-        pending?: { catalog: Record<string, unknown>; remaining: Set<boolean> }
+        pending?: {
+          readonly snapshots: readonly Snapshot[]
+          readonly dateCosts: readonly DateCost[]
+        }
         meta?: typeof CacheMeta.Type
       } = {}
+
+      const consumePending = () => {
+        const pending = memory.pending
+        if (!pending) return
+        memory.pending = undefined
+        return applyDateCosts(pending.snapshots, pending.dateCosts, utcDay())
+      }
+
+      const evictCache = () => Effect.andThen(kv.remove(key), kv.remove(metaKey))
 
       const loadFromCache = Effect.fnUntraced(function* () {
         if (!useKV) return
         const value = yield* kv.get(key)
-        const cached = Schema.decodeUnknownOption(Cache)(value)
-        if (Option.isSome(cached)) return cached.value.body
         if (value === undefined) return
-        yield* kv.remove(key)
-        yield* kv.remove(metaKey)
+        const cached = Schema.decodeUnknownOption(Cache)(value)
+        if (Option.isNone(cached) || cached.value.version !== app.version) {
+          yield* evictCache()
+          return
+        }
+        const parsed = yield* Effect.tryPromise(() => gunzipJson(cached.value.base)).pipe(
+          Effect.orElseSucceed(() => undefined),
+        )
+        if (!isSnapshotArray(parsed)) {
+          yield* evictCache()
+          return
+        }
+        return applyDateCosts(parsed, cached.value.dateCosts, utcDay())
       })
 
       const fetchApi = Effect.fn("ModelsDev.fetchApi")(function* (etag?: string) {
@@ -939,7 +908,7 @@ export const layer = (options?: Options) =>
         )
       })
 
-      const tryKV = <A>(message: string, effect: Effect.Effect<A>) =>
+      const tryKV = <A, E>(message: string, effect: Effect.Effect<A, E>) =>
         effect.pipe(
           Effect.as(true),
           Effect.catchCauseIf(
@@ -952,76 +921,82 @@ export const layer = (options?: Options) =>
       // (Durable Object SQLite caps values below the full catalog size); a boot
       // without a cache hit just refetches.
       const writeCache = Effect.fn("ModelsDev.writeCache")(function* (
-        text: string,
+        snapshots: readonly Snapshot[],
+        dateCosts: readonly DateCost[],
         etag: string | undefined,
-        digest = bodyDigest(text),
+        digest: string,
       ) {
-        const entry = metaEntry(yield* Clock.currentTimeMillis, digest, etag)
+        const entry = metaEntry(yield* Clock.currentTimeMillis, app.version, digest, etag)
         const ok = yield* tryKV(
           "Failed to cache models.dev catalog",
-          kv.set(key, { updatedAt: entry.updatedAt, digest, body: text }).pipe(Effect.andThen(kv.set(metaKey, entry))),
+          Effect.tryPromise(() => gzipJson(snapshots)).pipe(
+            Effect.flatMap((base) =>
+              kv.set(key, { updatedAt: entry.updatedAt, digest, version: app.version, base, dateCosts }),
+            ),
+            Effect.andThen(kv.set(metaKey, entry)),
+          ),
         )
         memory.meta = ok ? undefined : entry
       })
 
-      const populate = Effect.fn("ModelsDev.populate")(function* (speeds: boolean) {
-        populated.add(speeds)
+      const populate = Effect.fn("ModelsDev.populate")(function* () {
         const fromFile = options?.file
           ? yield* fs.readJson(options.file).pipe(
               Effect.flatMap(Schema.decodeUnknownEffect(Catalog)),
               Effect.orElseSucceed(() => undefined),
             )
           : undefined
-        if (fromFile) return yield* normalize(fromFile, speeds)
-        if (useKV && memory.pending) {
-          const pending = memory.pending
-          pending.remaining.delete(speeds)
-          if (pending.remaining.size === 0) memory.pending = undefined
-          return yield* normalize(pending.catalog, speeds)
-        }
+        if (fromFile) return yield* normalize(fromFile)
+        const pending = useKV ? consumePending() : undefined
+        if (pending) return pending
         const cached = yield* loadFromCache()
-        if (cached) return yield* normalize(cached, speeds)
-        const bundled = options?.snapshot === false ? undefined : yield* bundledSnapshot(speeds)
+        if (cached) return cached
+        const bundled = options?.snapshot === false ? undefined : yield* bundledSnapshot
         if (bundled) return bundled
         if (!fetch) return []
-        const catalog = yield* lock.withPermit(
+        return yield* lock.withPermit(
           Effect.gen(function* () {
-            const stored = (useKV ? memory.pending?.catalog : undefined) ?? (yield* loadFromCache())
+            const stored = (useKV ? consumePending() : undefined) ?? (yield* loadFromCache())
             if (stored) return stored
             const response = yield* fetchApi()
-            if (!response) return {}
-            const decoded = yield* decodeCatalog(response.text)
-            if (Object.keys(decoded).length === 0) return {}
-            yield* writeCache(response.text, response.etag)
-            return decoded
+            if (!response) return []
+            const catalog = yield* decodeCatalog(response.text)
+            if (Object.keys(catalog).length === 0) return []
+            const dateCosts: DateCost[] = []
+            const snapshots = yield* normalize(catalog, dateCosts)
+            yield* writeCache(snapshots, dateCosts, response.etag, bodyDigest(response.text))
+            return applyDateCosts(snapshots, dateCosts, utcDay())
           }),
         )
-        return yield* normalize(catalog, speeds)
       }, Effect.orDie)
 
-      const caches = yield* Effect.forEach([false, true], (speeds) =>
-        Effect.cachedInvalidateWithTTL(populate(speeds), Duration.infinity),
-      )
-      const get = (speeds = false) => caches[Number(speeds)][0]
+      const [cached, invalidate] = yield* Effect.cachedInvalidateWithTTL(populate(), Duration.infinity)
+      const get = () => cached
 
       const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false) {
         yield* lock
           .withPermit(
             Effect.gen(function* () {
-              const stored =
-                memory.meta ??
-                Option.getOrUndefined(
-                  Schema.decodeUnknownOption(CacheMeta)((yield* kv.get(metaKey)) ?? (yield* kv.get(key))),
-                )
+              const kvMeta = memory.meta
+                ? undefined
+                : Option.getOrUndefined(
+                    Schema.decodeUnknownOption(CacheMeta)((yield* kv.get(metaKey)) ?? (yield* kv.get(key))),
+                  )
+              const stored = memory.meta ?? (kvMeta?.version === app.version ? kvMeta : undefined)
               if (!force && stored && (yield* Clock.currentTimeMillis) - stored.updatedAt < Duration.toMillis(ttl))
                 return
               // Only revalidate with ETag when a digest backs the cached body, so a 304 can't preserve an empty cache.
               const response = yield* fetchApi(!force && stored?.digest ? stored.etag : undefined)
-              const digest = response && bodyDigest(response.text)
+              const digest = response ? bodyDigest(response.text) : undefined
               // Skip invalidation and Refreshed for a byte-identical or 304 response.
               if (!force && stored && (!response || stored.digest === digest)) {
                 memory.pending = undefined
-                const entry = metaEntry(yield* Clock.currentTimeMillis, stored.digest, response?.etag ?? stored.etag)
+                const entry = metaEntry(
+                  yield* Clock.currentTimeMillis,
+                  app.version,
+                  stored.digest,
+                  response?.etag ?? stored.etag,
+                )
                 if (memory.meta) {
                   memory.meta = entry
                   return
@@ -1029,16 +1004,17 @@ export const layer = (options?: Options) =>
                 yield* tryKV("Failed to cache models.dev metadata", kv.set(metaKey, entry))
                 return
               }
-              if (!response) return
+              if (!response || !digest) return
               const catalog = yield* decodeCatalog(response.text)
               if (Object.keys(catalog).length === 0) {
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
                 return
               }
-              yield* writeCache(response.text, response.etag, digest)
-              memory.pending = { catalog, remaining: new Set(populated) }
-              populated.clear()
-              yield* Effect.forEach(caches, ([, invalidate]) => invalidate, { discard: true })
+              const dateCosts: DateCost[] = []
+              const snapshots = yield* normalize(catalog, dateCosts)
+              yield* writeCache(snapshots, dateCosts, response.etag, digest)
+              memory.pending = { snapshots, dateCosts }
+              yield* invalidate
               yield* bus.publish(ModelsDev.Event.Refreshed, {}, { global: true })
             }),
           )

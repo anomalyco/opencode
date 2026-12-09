@@ -2,7 +2,9 @@
 
 use std::sync::LazyLock;
 
-use opencode_api::generated::{PromptFileSource, SessionInboxDelivery, SessionMessageUser};
+use opencode_api::generated::{
+    PromptBase64, PromptFileAttachment, PromptFileSource, SessionInboxDelivery, SessionMessageUser,
+};
 use opencode_ui::theme::ThemeMode;
 use regex::Regex;
 
@@ -26,7 +28,7 @@ pub struct User {
     files: View,
     images: Images,
     color: Cell<Option<Color>>,
-    rendered: RefCell<Option<SessionMessageUser>>,
+    rendered: RefCell<Option<Shown>>,
     find_applied: Cell<bool>,
     find_state: RefCell<Option<Box<UserFind>>>,
     hover: Rc<Cell<bool>>,
@@ -133,12 +135,17 @@ impl User {
         if self.color.replace(Some(color)) != Some(color) {
             self.root.border_color(color);
         }
-        if self.rendered.borrow().as_ref() == Some(message) {
+        let shown = Shown::of(message);
+        if self.rendered.borrow().as_ref() == Some(&shown) {
             self.update_find(cx, message);
             return;
         }
         let files = message.files.as_deref().unwrap_or_default();
-        self.images.update(cx, images::user_images(files));
+        if cx.rich_media {
+            self.images.update_media(cx, crate::media::model::user_media(message));
+        } else {
+            self.images.update(cx, images::user_images(files));
+        }
         let skills = message.skills.as_deref().unwrap_or_default();
         self.root.visible(!message.text.trim().is_empty() || !files.is_empty() || !skills.is_empty());
         self.find_state.take();
@@ -165,7 +172,7 @@ impl User {
             };
             self.files.add(&chip(cx, label, name));
         }
-        *self.rendered.borrow_mut() = Some(message.clone());
+        *self.rendered.borrow_mut() = Some(shown);
     }
 
     pub fn update_find(&self, cx: &Context<'_>, message: &SessionMessageUser) {
@@ -207,6 +214,22 @@ impl User {
                 (rect.height > 0.0).then(|| rect.screen_y + f64::from(wrapped_row(&text, offset, rect.width as u16)))
             });
         }
+    }
+}
+
+/// What a row shows of its message: the message without its files' bytes, which can be megabytes each, and a hash of
+/// each file's bytes in their place.
+#[derive(PartialEq)]
+struct Shown(SessionMessageUser, Vec<u64>);
+
+impl Shown {
+    fn of(message: &SessionMessageUser) -> Self {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let files = message.files.as_deref().unwrap_or_default();
+        let hashes = files.iter().map(|file| BuildHasherDefault::<DefaultHasher>::default().hash_one(&file.data.0));
+        let bare = files.iter().map(|file| PromptFileAttachment { data: PromptBase64::default(), ..file.clone() });
+        let files = message.files.as_ref().map(|_| bare.collect());
+        Self(SessionMessageUser { files, ..message.clone() }, hashes.collect())
     }
 }
 

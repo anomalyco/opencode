@@ -653,6 +653,85 @@ The configuration key becomes the provider prefix and each `models` key becomes 
 }
 ```
 
+## LiteLLM
+
+<Callout type="warning">
+  LiteLLM support is experimental and may change in any release. It's on in development builds; in releases, turn it on
+  with `"experimental": { "litellm": true }` or `OPENCODE_FLAGS=litellm`.
+</Callout>
+
+For a team, put the proxy's URL in the [system config](/config#locations) on every machine. Add
+[policies](/policies#providers) if LiteLLM should be the only provider:
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "litellm": true },
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+Each developer then runs `/connect`, selects LiteLLM, and picks **Sign in with LiteLLM**. The browser opens the proxy's
+sign-in page: your identity provider when LiteLLM has SSO set up, otherwise LiteLLM's username and password. After
+signing in, they pick a team and approve. OpenCode lists the models that user and team can use, and renews the
+sign-in by itself, so nobody pastes a key or signs in daily. Removing the connection signs it out on the proxy too.
+
+Browser sign-in needs LiteLLM v1.99.0 or later. See LiteLLM's
+[CLI sign-in](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) docs for the proxy side, including
+how long a sign-in's key lasts. LiteLLM's [SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso) is free for up to
+5 users and needs a LiteLLM Enterprise license beyond that.
+
+Without the system config, `/connect` asks for the proxy URL first. For a single machine, CI or an older proxy, pick
+**LiteLLM API key** instead and enter a LiteLLM key; a virtual key lists only the models it can call. You can also
+provide `LITELLM_API_KEY` (or `LITELLM_PROXY_API_KEY`) and `LITELLM_BASE_URL` (or `LITELLM_PROXY_URL`) to the
+OpenCode server, or set them in config. The URL works with or without `/v1`. Discovery authenticates like chat
+requests do: with the sign-in or a saved key, the provider's `env` variables or `settings.apiKey`, plus any `headers`
+set on the provider.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "litellm": true },
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+OpenCode reads the proxy's `/v1/model/info` and adds its chat models with their context and output limits, tool calling,
+image and PDF input, reasoning efforts, and prices. Embedding, image, audio and other non-chat models are left out. Tools
+and images stay off for a model unless LiteLLM reports them. Claude models get Anthropic prompt-cache breakpoints. When a
+model name has several deployments, OpenCode uses the smallest limits among them. A key that may not read model info
+falls back to `/v1/models`, which gives limits but no capabilities. Without a cache price, cached tokens are priced as
+input. The list refreshes every 10 minutes and when the key or config changes, and the last list stays during an outage.
+
+Override a discovered model under `models`; your values win and the rest comes from LiteLLM. LiteLLM reports no type
+for some image models, so disable one that shows up as a chat model:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## Errors
 
 Provider and model errors usually identify the failed stage. Check the server process environment and the exact model
