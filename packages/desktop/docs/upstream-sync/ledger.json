@@ -2,28 +2,28 @@
   "generated_at": "2026-12-09",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "9a82d6927689550918da57d84fcde1e125deba52",
+  "upstream_head": "6fc82b578339cb271add3882f803e695b6c4d61f",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "e3f35f4107",
-  "post_1114_commit_count": 1656,
-  "post_1114_in_ledger": 515,
-  "post_1114_skipped": 1141,
+  "rune_desktop_head": "54f4ae4473",
+  "post_1114_commit_count": 1669,
+  "post_1114_in_ledger": 517,
+  "post_1114_skipped": 1152,
   "post_1114_skipped_breakdown": {
-    "test-only": 87,
+    "test-only": 88,
     "ci-bench-deps": 50,
-    "docs-site-data": 157,
+    "docs-site-data": 159,
     "tui-only": 55,
     "cli-acp-only": 125,
-    "server-core-ai-codemode-internal": 667
+    "server-core-ai-codemode-internal": 675
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 536,
+  "total_ledger_rows": 538,
   "status_counts": {
     "have it": 384,
-    "not applicable": 146,
+    "not applicable": 147,
     "differs on purpose": 1,
-    "partly": 1,
+    "partly": 2,
     "missing": 4
   },
   "rows": [
@@ -14240,6 +14240,71 @@
       "depends_on": "UP-509 (#68890 MCP Apps)",
       "risks": "none",
       "workstream": "BROWSER-UI"
+    },
+    {
+      "id": "UP-516",
+      "window": "post-1120",
+      "pr": 69288,
+      "sha": "5dbaf7dd0d",
+      "title": "refactor(core): keep a Code Mode call's metadata on its row",
+      "merged": "2026-12-09",
+      "packages": [
+        "app",
+        "core",
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/core/src/codemode/tool.ts",
+        "packages/core/src/tool/mcp.ts",
+        "packages/session-ui/src/timeline-next/codemode.ts",
+        "packages/session-ui/src/tools/mcp-app.ts",
+        "packages/session-ui/src/tools/mcp-app-panel.ts",
+        "packages/session-ui/src/tools/mcp-app-view.tsx",
+        "packages/app/src/shell/routes/session-ui-provider.tsx",
+        "packages/session-ui/src/context/data.tsx"
+      ],
+      "summary": "Propagates each inner Code Mode tool call's own JSON object metadata onto completed flattened Code Mode timeline rows instead of special-casing mcpApp, and simplifies MCP Apps view/panel helpers to read tool metadata directly.",
+      "size": "M",
+      "status": "partly",
+      "rune_files": [
+        "crates/opencode-kit/src/model/tool/calls_scan.rs",
+        "crates/opencode-kit/src/model/tool/codemode.rs",
+        "crates/opencode-kit/src/model/tool/mod.rs",
+        "crates/opencode-kit/src/model/tool/summary.rs"
+      ],
+      "status_evidence": "Code Mode flattened-row metadata propagation ported in #2883 (54f4ae4473): ExecuteSummaryBuilder captures inner tool call JSON object metadata into CallItemSeed / CollapsedCallSummary and seeds completed flattened ToolPayload rows before inserting synthetic keys. Remaining MCP Apps UI and side-panel hunks (packages/session-ui/src/tools/mcp-app*.{ts,tsx}, packages/app/src/shell/routes/session-ui-provider.tsx, packages/session-ui/src/context/data.tsx) remain blocked on UP-509 (#68890 MCP Apps inline renderer) in BROWSER-UI.",
+      "depends_on": "UP-509 (#68890 MCP Apps)",
+      "risks": "none",
+      "workstream": "BROWSER-UI"
+    },
+    {
+      "id": "UP-517",
+      "window": "post-1120",
+      "pr": 69304,
+      "sha": "6fc82b5783",
+      "title": "feat(core): put the Google AI Ultra plan sign-in back behind its flag",
+      "merged": "2026-12-09",
+      "packages": [
+        "core",
+        "schema",
+        "protocol",
+        "client",
+        "cli-rs"
+      ],
+      "main_files": [
+        "packages/core/src/plugin/provider/google-ai-plan.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Restores the server-side localOnly google_ai_plan feature flag gate around Google AI Ultra plan sign-in and regenerates OpenAPI / TypeScript / cli-rs flag types.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side provider plugin localOnly flag gate and generated API flag types only (inverse of UP-510 #69179; not a UI flag); Rune desktop connects providers dynamically from the server's /api/provider auth methods with no client-side google_ai_plan gate, and packaged Rune releases already pass -google_ai_plan via RELEASE_OFF_FLAGS in apps/desktop/src/workspace/servers/sidecar/shell_env.rs (#2588).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
