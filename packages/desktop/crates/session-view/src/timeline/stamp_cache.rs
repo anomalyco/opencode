@@ -12,7 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
 
 use opencode_kit::model::{self, Message, Transcript};
-use opencode_ui::readability::{TableFade, TableLook, TableWidth};
+use opencode_ui::readability::{TableColumns, TableFade, TableLook, TableWidth};
 
 use super::group_hash::{BaseStamp, LookStamp, TurnStamp};
 use super::lru::{OwnedSessionKey, SessionKey, SessionLru, sync_opt_str};
@@ -54,6 +54,7 @@ pub(super) struct TableKnobs {
     width: TableWidth,
     hug: bool,
     fade: TableFade,
+    columns: TableColumns,
     user_markdown: bool,
 }
 
@@ -76,13 +77,23 @@ impl TableKnobs {
             1 => TableFade::Pt36,
             _ => TableFade::Pt56,
         };
+        let columns = match k.get(&crate::knobs::TABLE_COLUMNS).round() as usize {
+            1 => TableColumns::WidestFirst,
+            _ => TableColumns::Proportional,
+        };
         let user_markdown = k.get(&crate::knobs::USER_MARKDOWN) > 0.5;
-        Self { look, width, hug, fade, user_markdown }
+        Self { look, width, hug, fade, columns, user_markdown }
     }
 
     #[inline]
     pub(super) fn apply(self) {
-        opencode_ui::readability::sync_table_knobs(self.look, self.width, self.hug, self.fade);
+        opencode_ui::readability::sync_table_knobs(
+            self.look,
+            self.width,
+            self.hug,
+            self.fade,
+            self.columns,
+        );
         opencode_ui::readability::set_user_markdown(self.user_markdown);
     }
 }

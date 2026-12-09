@@ -74,6 +74,19 @@ impl TableFade {
     }
 }
 
+/// How the columns of a Markdown table that outgrows its width share what room is left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum TableColumns {
+    /// Share the shortfall in proportion to each column's natural width, as
+    /// `table-layout: auto` does: long prose keeps most of its line and a medium header wraps a
+    /// little instead of leaving a tall empty column.
+    #[default]
+    Proportional = 0,
+    /// Water-fill from the widest column down until the table fits, keeping short headers flat.
+    WidestFirst = 1,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LookSource {
     Knobs(TableLook),
@@ -97,6 +110,7 @@ thread_local! {
     static TABLE_WIDTH: Cell<TableWidth> = const { Cell::new(TableWidth::Column) };
     static TABLE_HUG: Cell<bool> = const { Cell::new(true) };
     static TABLE_FADE: Cell<TableFade> = const { Cell::new(TableFade::Pt56) };
+    static TABLE_COLUMNS: Cell<TableColumns> = const { Cell::new(TableColumns::Proportional) };
     static USER_MARKDOWN: Cell<bool> = const { Cell::new(true) };
 }
 
@@ -107,13 +121,20 @@ pub fn set_frame(active: bool, dilated: bool) {
 }
 
 /// Pushes this frame's live ⌥⇧⌘K `Tables` knob values before view and row building.
-pub fn sync_table_knobs(look: TableLook, width: TableWidth, hug: bool, fade: TableFade) {
+pub fn sync_table_knobs(
+    look: TableLook,
+    width: TableWidth,
+    hug: bool,
+    fade: TableFade,
+    columns: TableColumns,
+) {
     if matches!(LOOK.get(), LookSource::Knobs(_)) {
         LOOK.set(LookSource::Knobs(look));
     }
     TABLE_WIDTH.set(width);
     TABLE_HUG.set(hug);
     TABLE_FADE.set(fade);
+    TABLE_COLUMNS.set(columns);
 }
 
 /// Sets the launch baseline Markdown table look (from `--table-look`) and pins it active.
@@ -152,6 +173,11 @@ pub fn table_fade() -> TableFade {
     TABLE_FADE.get()
 }
 
+/// How the columns of a squeezed Markdown table share its width.
+pub fn table_columns() -> TableColumns {
+    TABLE_COLUMNS.get()
+}
+
 /// Whether the High-readability timeline mode is active on this frame.
 pub fn active() -> bool {
     ACTIVE.get()
@@ -181,4 +207,5 @@ pub fn stamp() -> u16 {
         | (u16::from(TABLE_HUG.get()) << 7)
         | ((TABLE_FADE.get() as u16) << 8)
         | (u16::from(USER_MARKDOWN.get()) << 10)
+        | ((TABLE_COLUMNS.get() as u16) << 11)
 }

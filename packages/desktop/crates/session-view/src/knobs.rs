@@ -130,6 +130,14 @@ pub const TABLE_SURFACE: Knob = Knob::choice(
     "Floating horizontal rules with no card",
 ]);
 
+/// How a squeezed Markdown table's columns share its width.
+pub const TABLE_COLUMNS: Knob = Knob::choice("Columns", &["Proportional", "Widest first"], 0)
+    .about("How wide columns share table width")
+    .hints(&[
+        "Share space proportionally so long text breathes",
+        "Shrink the widest column first, keeping short headers flat",
+    ]);
+
 /// Horizontal breakout width for top-level reply Markdown tables.
 pub const TABLE_WIDTH: Knob = Knob::choice(
     "Width",
@@ -163,19 +171,25 @@ pub const TABLE_FADE: Knob = Knob::choice("Edge fade", &["16 pt", "36 pt", "56 p
 pub const TABLES: Group = Group::new(
     "Tables",
     "timeline",
-    &[TABLE_SURFACE, TABLE_WIDTH, TABLE_HUG, TABLE_FADE],
+    &[TABLE_SURFACE, TABLE_COLUMNS, TABLE_WIDTH, TABLE_HUG, TABLE_FADE],
 )
 .under("Timeline");
 
-/// Pushes the 4 `Tables` knobs into [`opencode_ui::readability`] for this frame's Markdown builds
+/// Pushes the 5 `Tables` knobs into [`opencode_ui::readability`] for this frame's Markdown builds
 /// and row memo stamps.
 pub fn sync_tables(k: &Knobs) {
-    use opencode_ui::readability::{TableFade, TableLook, TableWidth, sync_table_knobs};
+    use opencode_ui::readability::{
+        TableColumns, TableFade, TableLook, TableWidth, sync_table_knobs,
+    };
     let look = match k.get(&TABLE_SURFACE).round() as usize {
         0 => TableLook::Flat,
         2 => TableLook::TonalTray,
         3 => TableLook::Hairline,
         _ => TableLook::ConsoleV2,
+    };
+    let columns = match k.get(&TABLE_COLUMNS).round() as usize {
+        1 => TableColumns::WidestFirst,
+        _ => TableColumns::Proportional,
     };
     let width = match k.get(&TABLE_WIDTH).round() as usize {
         1 => TableWidth::BleedRight,
@@ -188,7 +202,7 @@ pub fn sync_tables(k: &Knobs) {
         1 => TableFade::Pt36,
         _ => TableFade::Pt56,
     };
-    sync_table_knobs(look, width, hug, fade);
+    sync_table_knobs(look, width, hug, fade, columns);
     opencode_ui::readability::set_user_markdown(k.get(&USER_MARKDOWN) > 0.5);
 }
 

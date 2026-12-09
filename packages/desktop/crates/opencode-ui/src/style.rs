@@ -540,13 +540,18 @@ pub fn user_markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
 /// The default (`ConsoleV2`) keeps OpenCode's tactile `layer_01` Console tray
 /// (`packages/session-ui/src/components/markdown.css`) while removing the double parallel outer
 /// border (fill contrast defines the 3 pt bezel; one crisp 0.5 pt inner ring frames the concentric
-/// `bg_base` body card), keeping 18 pt wrapped leading, shrinking widest columns first, letting
-/// narrow tables hug their content, respecting column alignment, fading scrolling edges softly
-/// (`56 pt`), and leaving row hover off for read-only text.
+/// `bg_base` body card), keeping 18 pt wrapped leading, sharing a squeezed table's width by
+/// [`crate::readability::TableColumns`], letting narrow tables hug their content, respecting
+/// column alignment, fading scrolling edges softly (`56 pt`), and leaving row hover off for
+/// read-only text.
 fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownStyle {
     let body_font = TextStyle { weight: 440.0, tracking: -0.04, ..k.ty.ui_compact }.lh(18.0);
     let hug = crate::readability::table_hug();
     let fade = crate::readability::table_fade().points();
+    let shrink = match crate::readability::table_columns() {
+        crate::readability::TableColumns::Proportional => rune_kit::TableShrink::Proportional,
+        crate::readability::TableColumns::WidestFirst => rune_kit::TableShrink::WidestFirst,
+    };
     match crate::readability::table_look() {
         crate::readability::TableLook::ConsoleV2 => {
             // Under forced-colors (`p.forced`), `layer_01` and `bg_base` share the same window
@@ -574,7 +579,7 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
                 .table_cell_padding(12.0, 9.0)
                 .table_font(body_font)
                 .table_tabular_figures(true)
-                .table_shrink(rune_kit::TableShrink::WidestFirst)
+                .table_shrink(shrink)
                 .table_full_width(!hug)
                 .table_column_align(true)
                 .table_margin(16.0, 16.0)
@@ -602,7 +607,7 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
                 .table_cell_padding(12.0, 9.0)
                 .table_font(body_font)
                 .table_tabular_figures(true)
-                .table_shrink(rune_kit::TableShrink::WidestFirst)
+                .table_shrink(shrink)
                 .table_full_width(!hug)
                 .table_column_align(true)
                 .table_margin(16.0, 16.0)
@@ -621,7 +626,7 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
             .table_cell_padding(12.0, 9.0)
             .table_font(body_font)
             .table_tabular_figures(true)
-            .table_shrink(rune_kit::TableShrink::WidestFirst)
+            .table_shrink(shrink)
             .table_full_width(!hug)
             .table_column_align(true)
             .table_margin(16.0, 16.0)
@@ -641,6 +646,7 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
             .table_cell_padding(12.0, 9.0)
             .table_font(body_font)
             .table_tabular_figures(true)
+            .table_shrink(shrink)
             // Keep `Flat` full-width until upstream `anomalyco/rune#4488` shrinks ringed outline frames.
             .table_full_width(true)
             .table_margin(16.0, 16.0)
