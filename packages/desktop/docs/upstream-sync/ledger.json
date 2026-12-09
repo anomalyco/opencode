@@ -5,9 +5,9 @@
   "upstream_head": "65482b93e67aafc6b360623ff8eebb999ae7cb27",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "27b98f42bc",
-  "post_1114_commit_count": 1674,
-  "post_1114_in_ledger": 518,
+  "rune_desktop_head": "7c3c19f9b3",
+  "post_1114_commit_count": 1675,
+  "post_1114_in_ledger": 519,
   "post_1114_skipped": 1156,
   "post_1114_skipped_breakdown": {
     "test-only": 90,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 676
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 539,
+  "total_ledger_rows": 540,
   "status_counts": {
     "have it": 384,
-    "not applicable": 148,
+    "not applicable": 149,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -14325,6 +14325,41 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "[verified-hunks] SolidJS reactive-owner JSX quirk only (packages/app/src/shell/navigation/tabs.tsx:121-136 + packages/app/e2e/regression/new-navigation.spec.ts:104-122): upstream evaluated <PinnedArea orientation=\"vertical\" divider /> inside the leading() accessor read from TitlebarTabStrip DOM key handlers (packages/app/src/shell/titlebar/tab-strip.tsx:897-931) outside any SolidJS owner. Rune native Rust desktop keeps keyboard shortcuts purely data-driven: Bind::TabPrev/TabNext and Bind::Tab1..Tab9 (apps/desktop/src/shell/input/shortcuts.rs:97-104,136-171) invoke App::select_adjacent / App::select_nth (apps/desktop/src/shell/tabs/navigation.rs:155-169), reading App::nav_order() -> NavSurface::NewNavTabs (apps/desktop/src/shell/tabs/actions.rs:580-585,612-652; top and side positions map via effective_tab_layout in features/settings/src/lib.rs:468-474) -> shell::navigation::tabs::visible_uids (apps/desktop/src/shell/navigation/tabs.rs:21-56), which prepends pins::visible_uids(s) (apps/desktop/src/shell/tabs/pins.rs:497-510) ahead of unpinned tabs and resolves closed pinned sessions via resolve_session_uid (apps/desktop/src/shell/tabs/navigation.rs:106-110,142-150), while titlebar top tabs only build pinned_area::horizontal (apps/desktop/src/shell/view/titlebar.rs:69, apps/desktop/src/shell/view/sidebar/pinned_area.rs:141-166) and side tabs build pinned_area::vertical (apps/desktop/src/shell/navigation/tabs.rs:71-73). Independently verified against dev 27b98f42bc.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-519",
+      "window": "post-1120",
+      "pr": 68347,
+      "sha": "278c16f01b",
+      "title": "feat(core): add LiteLLM provider with SSO sign-in and model discovery",
+      "merged": "2026-12-09",
+      "packages": [
+        "core",
+        "schema",
+        "protocol",
+        "client",
+        "cli-rs"
+      ],
+      "main_files": [
+        "packages/core/src/plugin/provider/litellm.ts",
+        "packages/core/src/plugin/provider.ts",
+        "packages/core/src/plugin/internal.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/cli-rs/crates/api-types/src/types.rs",
+        "packages/cli-rs/crates/local/src/generated/flags.rs",
+        "packages/cli-rs/crates/plugin/src/script/opencode-plugin.d.ts",
+        "services/site/src/docs/content/providers.mdx"
+      ],
+      "summary": "Adds the server-side LiteLLM provider plugin with PKCE browser SSO sign-in, API key and env auth, and model discovery behind the experimental litellm server flag, regenerating OpenAPI / TypeScript / cli-rs flag types and provider docs.",
+      "size": "M",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side LiteLLM provider plugin (packages/core/src/plugin/provider/litellm.ts), experimental litellm server flag (packages/schema/src/config/flag.ts; not a UI flag), provider docs (services/site/src/docs/content/providers.mdx), and 1-line generated ConfigEntry.experimental.litellm flag types in packages/client/src/promise/generated/types.ts, packages/protocol/openapi.json, and packages/cli-rs only. Zero desktop/app/UI files changed; Rune desktop renders /connect integration auth methods (OAuth, API key, env, and Form fields) and /api/provider models dynamically from the server with no client-side litellm gate.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
