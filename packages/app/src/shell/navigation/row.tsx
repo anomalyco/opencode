@@ -548,15 +548,6 @@ function RowLines(props: {
 
   const form = (item: Exclude<FormItem, "projectName">) => (props.ctx.narrow ? "icon" : props.layout.forms[item])
 
-  // A branch set to show as an icon still names itself when no project name (only its avatar, or nothing) shares its line.
-  const branchForm = (line: RowItem[]) => {
-    if (form("branch") === "name") return "name"
-
-    const named = line.includes("projectName") && props.layout.forms.projectName !== "icon"
-
-    return !props.ctx.narrow && !named ? "name" : "icon"
-  }
-
   // Beside a project name, the project name truncates first, down to about 56px (80px with its avatar), and only then the branch name. Only a
   // worktree may sit between them; items outside the run (status, time, subagents) keep their place.
   const fitsBranch = (line: RowItem[]) => {
@@ -570,7 +561,7 @@ function RowLines(props: {
       props.layout.forms.projectName !== "icon" &&
       line.slice(start + 1, end).every((item) => item === "worktree") &&
       !line.includes("title") &&
-      branchForm(line) === "name"
+      form("branch") === "name"
     )
   }
 
@@ -685,7 +676,7 @@ function RowLines(props: {
         </>
       )
 
-    if (item === "branch") return <Meta icon="branch" text={branch() ?? ""} form={branchForm(line)} />
+    if (item === "branch") return <Meta icon="branch" text={branch() ?? ""} form={form("branch")} />
 
     // In the branch run a long worktree name truncates rather than squeezing out the project and branch names.
     if (item === "worktree")
