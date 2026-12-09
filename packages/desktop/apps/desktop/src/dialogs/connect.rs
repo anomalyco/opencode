@@ -552,7 +552,7 @@ mod scenes {
             let method = oauth("device", "Sign in with OpenCode");
             let signin = Signin::Key(method.clone());
             super::preview_step(s, "opencode", connect(State::Refreshing(sel(method), signin)));
-            let credential = Connection { credential: true, id: "cred-personal".into(), label: "Personal".into(), method: "oauth".into(), status: None };
+            let credential = Connection { credential: true, id: "cred-personal".into(), label: "Personal".into(), method: "oauth".into(), status: None, identity: None };
             let read = CatalogRead {
                 integrations: Some(vec![Integration { id: "opencode".into(), name: "OpenCode".into(), connections: vec![credential], ..Default::default() }]),
                 providers: Some(serde_json::json!([{ "id": "opencode", "name": "Personal / OpenCode", "integrationID": "opencode" }])),

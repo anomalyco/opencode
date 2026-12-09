@@ -250,7 +250,8 @@ impl Catalogs {
                                 .saturating_add(std::mem::size_of_val(c))
                                 .saturating_add(c.id.capacity())
                                 .saturating_add(c.label.capacity())
-                                .saturating_add(c.method.capacity());
+                                .saturating_add(c.method.capacity())
+                                .saturating_add(c.identity.as_ref().map_or(0, String::capacity));
                         }
                     }
                 }

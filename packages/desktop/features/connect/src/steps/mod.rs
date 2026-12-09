@@ -117,7 +117,7 @@ pub fn body<H: ConnectHost + 'static>(s: &H, p: &Pal, frame: Frame) -> El {
     let is_methods = matches!(kind, Body::Screen(Screen::Methods));
     let content = match kind {
         Body::Models => return col(),
-        Body::Accounts => accounts::view(s, p),
+        Body::Accounts { can_add, identity } => accounts::view(s, p, can_add, identity.as_deref()),
         Body::Claude { checking, can_check, timed_out } => claude(s, p, checking, can_check, timed_out),
         Body::NoModels { pending, refreshing } => no_models::<H>(p, pending, refreshing),
         Body::ConsoleSignIn { copied } => col().px(8.0).child(console_sign_in(s, p, copied)),

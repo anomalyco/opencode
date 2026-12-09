@@ -13,7 +13,6 @@ use opencode_ui::palette::{Pal, kit};
 use super::{open_url, provider_id};
 use crate::catalog;
 use crate::dialog::{AccountAction, Event, Step};
-use crate::machine as conn;
 use crate::run;
 use crate::ui::{self, BODY};
 use crate::{AccountMenu, ConnectHost, ConnectJob, ConnectRequest};
@@ -28,9 +27,21 @@ fn menu_surface_key(id: &str) -> String {
     format!("account-menu-{id}")
 }
 
-fn focused_menu_index(tx: &Tx) -> Option<usize> {
+/// An identity's sign-in is shared, and its label with it.
+fn can_rename(host: &dyn ConnectHost, id: &str) -> bool {
+    let pid = provider_id(host);
+    !catalog::integration_of(host, crate::connect_dir(host), &pid)
+        .and_then(|i| i.connections.iter().find(|c| c.id == id))
+        .is_some_and(|c| c.identity.as_deref().is_some_and(|name| !name.is_empty()))
+}
+
+fn menu_keys(renamable: bool) -> &'static [&'static str] {
+    if renamable { &MENU_KEYS } else { &MENU_KEYS[1..] }
+}
+
+fn focused_menu_index(tx: &Tx, keys: &[&str]) -> Option<usize> {
     let focused = tx.focused()?;
-    MENU_KEYS.iter().position(|&k| k == focused)
+    keys.iter().position(|&k| k == focused)
 }
 
 /// Saves the account's new name (`AccountNameInput`), then leaves the field.
@@ -70,6 +81,8 @@ fn choose_account(host: &mut dyn ConnectHost, a: &Connection, tx: &mut Tx) {
 }
 
 fn open_menu(host: &mut dyn ConnectHost, id: &str, by_keys: bool, entry: usize, tx: &mut Tx) {
+    let keys = menu_keys(can_rename(host, id));
+    let entry = entry.min(keys.len() - 1);
     tx.instant();
     if let Some(o) = host.connect_mut().dialog_mut() {
         o.menu = Some(AccountMenu {
@@ -79,7 +92,7 @@ fn open_menu(host: &mut dyn ConnectHost, id: &str, by_keys: bool, entry: usize, 
         });
     }
     if by_keys {
-        tx.focus(MENU_KEYS[entry], true);
+        tx.focus(keys[entry], true);
     } else {
         tx.focus(menu_surface_key(id), false);
     }
@@ -112,17 +125,18 @@ fn trigger_menu_key(host: &mut dyn ConnectHost, id: &str, ev: &KeyEvent, tx: &mu
     if host.connect().dialog().and_then(|o| o.menu.as_ref()).is_some() {
         return menu_key(host, ev, tx);
     }
-    let entry = if ev.key == Key::Up { MENU_KEYS.len() - 1 } else { 0 };
+    let keys = menu_keys(can_rename(host, id));
+    let entry = if ev.key == Key::Up { keys.len() - 1 } else { 0 };
     open_menu(host, id, true, entry, tx);
     true
 }
 
-fn hover_menu(host: &mut dyn ConnectHost, idx: usize, tx: &mut Tx) {
+fn hover_menu(host: &mut dyn ConnectHost, idx: usize, key: &'static str, tx: &mut Tx) {
     tx.instant();
     if let Some(m) = host.connect_mut().dialog_mut().and_then(|o| o.menu.as_mut()) {
         m.active = Some(idx);
     }
-    tx.focus(MENU_KEYS[idx], false);
+    tx.focus(key, false);
 }
 
 fn sync_menu_active(host: &mut dyn ConnectHost, idx: usize, tx: &mut Tx) {
@@ -159,8 +173,9 @@ pub(crate) fn menu_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -
             true
         }
         Key::Down | Key::Up | Key::Home | Key::End if no_mod => {
-            let n = MENU_KEYS.len();
-            let cur = focused_menu_index(tx).or(menu.active);
+            let keys = menu_keys(can_rename(host, &menu.id));
+            let n = keys.len();
+            let cur = focused_menu_index(tx, keys).or(menu.active.filter(|&i| i < n));
             let next = match &ev.key {
                 Key::Home => 0,
                 Key::End => n - 1,
@@ -171,7 +186,7 @@ pub(crate) fn menu_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -
                 m.active = Some(next);
             }
             tx.instant();
-            tx.focus(MENU_KEYS[next], true);
+            tx.focus(keys[next], true);
             true
         }
         Key::Enter if no_mod => activate_menu_item(host, &menu, tx),
@@ -184,15 +199,19 @@ fn activate_menu_item(host: &mut dyn ConnectHost, menu: &AccountMenu, tx: &mut T
     if tx.key_repeat() {
         return true;
     }
-    match focused_menu_index(tx).or(menu.active) {
-        Some(0) => start_rename(host, &menu.id, tx),
-        Some(1) => prompt_remove(host, &menu.id, tx),
+    let keys = menu_keys(can_rename(host, &menu.id));
+    match focused_menu_index(tx, keys).or(menu.active).and_then(|i| keys.get(i).copied()) {
+        Some("account-rename") => start_rename(host, &menu.id, tx),
+        Some("account-remove") => prompt_remove(host, &menu.id, tx),
         _ => {}
     }
     true
 }
 
 fn start_rename(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
+    if !can_rename(host, id) {
+        return;
+    }
     let pid = provider_id(host);
     let label = catalog::integration_of(host, crate::connect_dir(host), &pid)
         .and_then(|i| i.connections.iter().find(|c| c.id == id).map(|c| c.label.clone()))
@@ -224,7 +243,7 @@ fn add_account(host: &mut dyn ConnectHost, tx: &mut Tx) {
     crate::connect_event(host, Event::AccountAdd, tx);
 }
 
-pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
+pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal, can_add: bool, identity: Option<&str>) -> El {
     let Some(o) = s.connect().dialog() else { return col() };
     let Some(Step::Accounts { action, .. }) = o.dialog.provider.as_ref().map(|p| &p.step) else { return col() };
     let id = provider_id(s);
@@ -245,6 +264,10 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     for a in list {
         if *action == AccountAction::Confirming(a.id.clone()) {
             let confirm = a.id.clone();
+            let prompt = match a.identity.as_deref().filter(|name| !name.is_empty()) {
+                Some(identity) => opencode_i18n::t!("dialog.provider.accounts.signOutIdentity", identity = identity),
+                None => opencode_i18n::t!("dialog.provider.accounts.removeConfirm", account = a.label),
+            };
             rows = rows.child(
                 row()
                     .min_h(28.0)
@@ -253,7 +276,7 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                     .gap(6.0)
                     .center_y()
                     .radius(6.0)
-                    .child(text(opencode_i18n::t!("dialog.provider.accounts.removeConfirm", account = a.label)).role("alert").font(BODY).color(p.text).grow(1.0).shrink().truncate())
+                    .child(text(prompt).role("alert").font(BODY).color(p.text).grow(1.0).shrink().truncate())
                     .child(ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::GhostMuted).on_press(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx)).build(&kit(p)))
                     .child(
                         ui::button(opencode_i18n::t!("dialog.provider.accounts.remove"), ButtonVariant::Neutral)
@@ -343,7 +366,8 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                 .on_secondary_press(|s: &mut H, _: rune::PointerPress, tx: &mut Tx| {
                     close_menu(s, false, tx);
                 });
-            let menu = account_menu::<H>(p, &a.id, &a.label, menu.active, trigger_key);
+            let renamable = a.identity.as_deref().is_none_or(str::is_empty);
+            let menu = account_menu::<H>(p, &a.id, &a.label, renamable, menu.active, trigger_key);
             options = options
                 .portal(opencode_ui::portal::POPOVERS, scrim)
                 .portal(opencode_ui::portal::POPOVERS, menu);
@@ -351,42 +375,45 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         let account_row = row().w_full().min_h(28.0).radius(6.0).center_y().hover(p.hover).child(line).child(options);
         rows = rows.child(account_row);
     }
-    let can_add = !busy && o.dialog.provider.as_ref().and_then(|p| p.step.connect()).and_then(conn::catalog).is_some_and(|c| !c.methods.is_empty());
-    let mut add = row()
-        .key("provider-account-add")
-        .role("button")
-        .label_static(opencode_i18n::t!("dialog.provider.accounts.add"))
-        .w_full()
-        .h(28.0)
-        .pl(6.0)
-        .pr(8.0)
-        .gap(6.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .child(el().size(16.0, 16.0).center().child(icon(&ic::PLUS, 16.0).color(p.icon_muted)))
-        .child(text(opencode_i18n::t!("dialog.provider.accounts.add")).font(BODY).color(p.muted));
-    add = if can_add { add.on_press(|s: &mut H, tx: &mut Tx| add_account(s, tx)) } else { add.opacity(0.5) };
-    col()
+    let mut list_col = col()
         .key("connect-accounts")
         .w_full()
         .gap(2.0)
         .child(el().h(0.5).mt(4.0).mb(6.0).mx(-6.0).fill(p.border_muted))
-        .child(rows)
-        .child(add)
+        .child(rows);
+    if identity.is_none() {
+        let mut add = row()
+            .key("provider-account-add")
+            .role("button")
+            .label_static(opencode_i18n::t!("dialog.provider.accounts.add"))
+            .w_full()
+            .h(28.0)
+            .pl(6.0)
+            .pr(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(6.0)
+            .focus_inset(p)
+            .hover(p.hover)
+            .press(p.pressed)
+            .child(el().size(16.0, 16.0).center().child(icon(&ic::PLUS, 16.0).color(p.icon_muted)))
+            .child(text(opencode_i18n::t!("dialog.provider.accounts.add")).font(BODY).color(p.muted));
+        add = if can_add { add.on_press(|s: &mut H, tx: &mut Tx| add_account(s, tx)) } else { add.opacity(0.5) };
+        list_col = list_col.child(add);
+    }
+    list_col
 }
 
 fn account_menu<H: ConnectHost + 'static>(
     p: &Pal,
     id: &str,
     account_label: &str,
+    renamable: bool,
     active: Option<usize>,
     trigger_key: String,
 ) -> El {
     let (rename, remove) = (id.to_owned(), id.to_owned());
-    let item = |idx: usize, key: &str, label: &str| {
+    let item = |idx: usize, key: &'static str, label: &str| {
         let lit = active == Some(idx);
         row()
             .key(key.to_owned())
@@ -404,7 +431,7 @@ fn account_menu<H: ConnectHost + 'static>(
             .press(p.pressed)
             .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
                 if inside {
-                    hover_menu(s, idx, tx);
+                    hover_menu(s, idx, key, tx);
                 } else {
                     tx.live_only();
                 }
@@ -418,7 +445,7 @@ fn account_menu<H: ConnectHost + 'static>(
             })
             .child(text(label.to_owned()).font(BODY).color(p.text))
     };
-    ui::overlay(p, col())
+    let mut overlay = ui::overlay(p, col())
         .key(menu_surface_key(id))
         .role("menu")
         .label(opencode_i18n::t!("dialog.provider.accounts.options", account = account_label))
@@ -436,10 +463,16 @@ fn account_menu<H: ConnectHost + 'static>(
         .escape_band(EscapeBand::POPOVER)
         .on_escape(|s: &mut H, tx: &mut Tx| {
             close_menu(s, true, tx);
-        })
-        .child(item(0, MENU_KEYS[0], opencode_i18n::t!("common.rename")).on_press(move |s: &mut H, tx: &mut Tx| start_rename(s, &rename, tx)))
-        .child(
-            item(1, MENU_KEYS[1], opencode_i18n::t!("dialog.provider.accounts.remove"))
-                .on_press(move |s: &mut H, tx: &mut Tx| prompt_remove(s, &remove, tx)),
-        )
+        });
+    if renamable {
+        overlay = overlay.child(
+            item(0, MENU_KEYS[0], opencode_i18n::t!("common.rename"))
+                .on_press(move |s: &mut H, tx: &mut Tx| start_rename(s, &rename, tx)),
+        );
+    }
+    let remove_idx = usize::from(renamable);
+    overlay.child(
+        item(remove_idx, MENU_KEYS[1], opencode_i18n::t!("dialog.provider.accounts.remove"))
+            .on_press(move |s: &mut H, tx: &mut Tx| prompt_remove(s, &remove, tx)),
+    )
 }

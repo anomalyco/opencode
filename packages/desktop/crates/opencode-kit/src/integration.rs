@@ -95,6 +95,9 @@ pub struct Connection {
     pub method: String,
     /// Set when the connection needs a fresh sign-in.
     pub status: Option<ConnectionStatus>,
+    /// Experimental: the configured identity this sign-in belongs to (`experimental.identity`),
+    /// shared by every provider and MCP server that uses it.
+    pub identity: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -168,6 +171,13 @@ impl Integration {
     /// The stored credentials, the active one first, as the server lists them.
     pub fn accounts(&self) -> Vec<&Connection> {
         self.connections.iter().filter(|c| c.credential).collect()
+    }
+
+    /// The sign-in of an identity among the accounts, if any: an identity has only that one.
+    pub fn identity_account(&self) -> Option<&Connection> {
+        self.connections
+            .iter()
+            .find(|c| c.credential && c.identity.as_deref().is_some_and(|id| !id.is_empty()))
     }
 }
 
@@ -250,10 +260,11 @@ fn parse_connection(v: &Value) -> Connection {
     let credential = v["type"].as_str() == Some("credential");
     let status = v["status"].is_object().then(|| ConnectionStatus { message: s(&v["status"], "message").unwrap_or_default(), url: s(&v["status"], "url") });
     if credential {
-        return Connection { credential, id: s(v, "id").unwrap_or_default(), label: s(v, "label").unwrap_or_default(), method: s(v, "method").unwrap_or_default(), status };
+        let identity = s(&v["experimental"], "identity").filter(|id| !id.is_empty());
+        return Connection { credential, id: s(v, "id").unwrap_or_default(), label: s(v, "label").unwrap_or_default(), method: s(v, "method").unwrap_or_default(), status, identity };
     }
     let name = s(v, "name").unwrap_or_default();
-    Connection { credential, label: format!("${name}"), id: name, method: String::new(), status }
+    Connection { credential, label: format!("${name}"), id: name, method: String::new(), status, identity: None }
 }
 
 pub fn parse_authorization(v: &Value) -> Authorization {

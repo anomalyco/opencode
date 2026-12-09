@@ -38,7 +38,7 @@ pub enum Accounts {
 #[derive(Clone, Debug)]
 pub enum Removal {
     Provider { id: String, name: String, description: String },
-    Account { credential: String, provider: String, label: String, last: bool },
+    Account { credential: String, provider: String, label: String, last: bool, identity: Option<String> },
 }
 
 pub enum Event {
@@ -172,8 +172,11 @@ pub fn confirmation<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
     let Accounts::Confirm(target) = &s.settings_pages().accounts else { return vec![] };
     let (title, description, action) = match target {
         Removal::Provider { name, description, .. } => (t!("settings.providers.disconnect.title", provider = name), description.clone(), t!("common.disconnect")),
-        Removal::Account { label, provider, last, .. } => {
-            let description = if *last {
+        Removal::Account { label, provider, last, identity, .. } => {
+            // An identity's sign-in is shared, so removing it signs out everything that uses the identity.
+            let description = if let Some(identity) = identity.as_deref().filter(|id| !id.is_empty()) {
+                t!("settings.providers.account.remove.identityDescription", identity = identity)
+            } else if *last {
                 t!("settings.providers.account.remove.finalDescription", provider = provider)
             } else {
                 t!("settings.providers.account.remove.description", provider = provider)
@@ -518,8 +521,9 @@ fn popular_row<H: SettingsHost + 'static>(p: &Pal, id: &str, name: &str) -> El {
 
 fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider: &str, id: &str, name: &str, integration: Option<&Integration>) -> El {
     let accounts = integration.map(Integration::accounts).unwrap_or_default();
-    let active = accounts.first().map(|a| (a.id.clone(), a.label.clone()));
-    if let (Accounts::Renaming { provider: row, credential, field }, Some((active_id, _))) = (&s.settings_pages().accounts, &active)
+    let has_identity = integration.and_then(Integration::identity_account).is_some();
+    let active = accounts.first().map(|a| (a.id.clone(), a.label.clone(), a.identity.clone()));
+    if let (Accounts::Renaming { provider: row, credential, field }, Some((active_id, ..))) = (&s.settings_pages().accounts, &active)
         && row == provider
         && credential == active_id
     {
@@ -549,14 +553,18 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
         .key(accounts_anchor.clone())
         .menu_button(accounts_anchor, move |s: &mut H, tx: &mut Tx| {
             let items = account_list.iter().enumerate().map(|(at, (cid, clabel))| Item::new(format!("acct:{cid}"), clabel.clone()).checked(at == 0));
-            let menu = PopupMenu::new(t!("settings.providers.account.group"))
+            let mut menu = PopupMenu::new(t!("settings.providers.account.group"))
                 .align(Align::End)
                 .gap(6.0)
                 .min_width(220.0)
                 .group(t!("settings.providers.account.group"))
-                .items(items)
-                .separator()
-                .item(Item::new("add", t!("settings.providers.account.add")).slot_icon(&ic::PLUS));
+                .items(items);
+            // An identity has one sign-in, so there is no other account to add.
+            if !has_identity {
+                menu = menu
+                    .separator()
+                    .item(Item::new("add", t!("settings.providers.account.add")).slot_icon(&ic::PLUS));
+            }
             let (account_list, add_id, provider_name) = (account_list.clone(), add_id.clone(), provider_name.clone());
             popup::open(s, menu, accounts_anchor_click.clone(), tx, move |s: &mut H, picked, tx| match picked {
                 Some("add") => add_account(s, &add_id, tx),
@@ -585,18 +593,25 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
         .hover(if options_open { p.pressed } else { p.hover })
         .press(p.pressed)
         .menu_button(options_anchor, move |s: &mut H, tx: &mut Tx| {
-            let Some((cid, clabel)) = opt_active.clone() else { return };
-            let menu = PopupMenu::new(t!("common.moreOptions"))
-                .align(Align::End)
-                .gap(6.0)
-                .item(Item::new("rename", t!("common.rename")))
-                .item(Item::new("remove", t!("dialog.provider.accounts.remove")));
+            let Some((cid, clabel, cidentity)) = opt_active.clone() else { return };
+            let mut menu = PopupMenu::new(t!("common.moreOptions")).align(Align::End).gap(6.0);
+            // An identity's sign-in is shared, and its label with it.
+            if cidentity.as_deref().is_none_or(str::is_empty) {
+                menu = menu.item(Item::new("rename", t!("common.rename")));
+            }
+            menu = menu.item(Item::new("remove", t!("dialog.provider.accounts.remove")));
             let (opt_provider, opt_name) = (opt_provider.clone(), opt_name.clone());
             popup::open(s, menu, options_anchor_click.clone(), tx, move |s: &mut H, picked, tx| match picked {
                 Some("rename") => step_accounts(s, Event::Rename { provider: opt_provider.clone(), credential: cid.clone(), label: clabel.clone() }, tx),
                 Some("remove") => step_accounts(
                     s,
-                    Event::Ask(Removal::Account { credential: cid.clone(), provider: opt_name.clone(), label: clabel.clone(), last: opt_last }),
+                    Event::Ask(Removal::Account {
+                        credential: cid.clone(),
+                        provider: opt_name.clone(),
+                        label: clabel.clone(),
+                        last: opt_last,
+                        identity: cidentity.clone(),
+                    }),
                     tx,
                 ),
                 _ => {}

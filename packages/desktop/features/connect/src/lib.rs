@@ -60,7 +60,7 @@ pub enum AuthHost {
 pub struct AccountMenu {
     /// Account credential id whose options menu is open.
     pub id: String,
-    /// Highlighted item index (`0` = Rename, `1` = Remove).
+    /// Highlighted item index in the open options menu.
     pub active: Option<usize>,
     /// Whether the menu was opened via keyboard (controls focus ring on restore).
     pub by_keys: bool,
@@ -526,10 +526,12 @@ pub fn connect_dir(host: &dyn ConnectHost) -> Option<&str> {
 pub fn accounts_of(host: &dyn ConnectHost, id: &str) -> Accounts {
     let Some(i) = catalog::integration_of(host, connect_dir(host), id) else { return Accounts::default() };
     let list = i.accounts();
+    let identity = i.identity_account().and_then(|a| a.identity.clone());
     Accounts {
         count: list.len(),
         active: list.first().map(|a| a.id.clone()),
         problem: list.first().is_some_and(|a| a.status.is_some()),
+        identity,
     }
 }
 

@@ -83,6 +83,8 @@ pub struct Accounts {
     pub active: Option<String>,
     /// The active account needs a fresh sign-in (for Claude Agent: the latest check of `claude`).
     pub problem: bool,
+    /// The identity whose sign-in this is. An identity has one account, so there is no other to add.
+    pub identity: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -568,7 +570,7 @@ pub fn frame(d: &Dialog) -> Frame {
 pub enum Body {
     Picker,
     Models,
-    Accounts,
+    Accounts { can_add: bool, identity: Option<String> },
     Claude { checking: bool, can_check: bool, timed_out: bool },
     NoModels { pending: bool, refreshing: bool },
     ConsoleSignIn { copied: Option<bool> },
@@ -583,7 +585,12 @@ pub fn body(d: &Dialog) -> Body {
     let Some(p) = &d.provider else { return Body::Picker };
     match &p.step {
         Step::Models => Body::Models,
-        Step::Accounts { .. } => Body::Accounts,
+        Step::Accounts { action, connect } => {
+            let busy = matches!(action, AccountAction::Activating { .. } | AccountAction::Removing { .. });
+            let identity = p.accounts.identity.as_deref().filter(|id| !id.is_empty()).map(str::to_owned);
+            let can_add = !busy && identity.is_none() && conn::catalog(connect).is_some_and(|c| !c.methods.is_empty());
+            Body::Accounts { can_add, identity }
+        }
         _ if matches!(p.step.connect(), Some(Conn::Failed(..))) => Body::Screen(Screen::Failed),
         Step::Claude { phase, connect, .. } => Body::Claude {
             checking: claude_checking(phase, connect),

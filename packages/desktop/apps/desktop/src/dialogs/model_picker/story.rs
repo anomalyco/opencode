@@ -156,7 +156,7 @@ fn seed_free_group_catalog(s: &mut App) {
             Integration {
                 id: "opencode".into(),
                 name: "OpenCode".into(),
-                connections: vec![Connection { credential: true, id: "cred-nvidia".into(), label: "NVIDIA".into(), method: "oauth".into(), status: None }],
+                connections: vec![Connection { credential: true, id: "cred-nvidia".into(), label: "NVIDIA".into(), method: "oauth".into(), status: None, identity: None }],
                 ..Default::default()
             },
             Integration { id: "anthropic".into(), name: "Anthropic".into(), ..Default::default() },
