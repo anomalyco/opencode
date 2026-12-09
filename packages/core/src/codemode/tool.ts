@@ -515,7 +515,7 @@ export const suspend: (
       const bytes = CodeMode.toBytes(outcome.state)
       const suspendedSession = outcome.state.header.session?.suspended === true
       const isReplGroup = group.length > 1 && suspendedSession
-      const targets = isReplGroup ? group.filter(([id]) => CodeModeRepl.snapshotContainsRun(outcome.state, id)) : group
+      const targets = isReplGroup ? group.filter(([id]) => outcome.state.header.session?.runIds?.includes(id)) : group
       const writtenRuns: Array<readonly [string, LiveRun]> = []
       let failed = false
       for (const [id, entry] of targets) {
