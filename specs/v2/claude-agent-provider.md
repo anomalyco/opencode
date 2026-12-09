@@ -15,7 +15,7 @@ Claude Agent is a login method (`claude-login`) of the `anthropic` integration, 
 ### Login
 
 - opencode runs the user's own `claude`, found on `PATH` or set with `OPENCODE_CLAUDE_PATH`. It only uses the public SDK. It never sits between Claude Code and Anthropic or changes Claude Code's requests.
-- opencode never reads Claude Code's saved login. Users sign in with `claude` in their terminal. `/connect` checks that `claude` is installed and signed in, then records that they chose this login method. A failed check saves nothing, so an API key that was active stays active.
+- opencode never reads Claude Code's saved login. Users sign in with `claude` in their terminal. `/connect` checks that `claude` is installed and signed in, then records that they chose this login method. Connecting again replaces the earlier Claude Agent login. A failed check saves nothing, so an API key that was active stays active.
 - Any existing login works: a subscription, an API key or a cloud account.
 
 ## What Claude Sees

@@ -2,6 +2,7 @@ export * as ClaudeIntegration from "./integration.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Equal, Stream, SubscriptionRef } from "effect"
+import { Credential } from "../../../credential.js"
 import { Integration } from "../../../integration.js"
 import type { IntegrationConnection } from "../../../integration/connection.js"
 import { storedCredential } from "../credential-settings.js"
@@ -35,6 +36,7 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
   login: Login,
 ) {
   const integrations = yield* Integration.Service
+  const credentials = yield* Credential.Service
   yield* integrations.transform((editor) => {
     editor.method.update({
       integrationID: Integration.ID.make(ClaudeProvider.ID),
@@ -68,6 +70,16 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
       const previous = login.source
       login.source = yield* active(ctx)
       if (!Equal.equals(previous, login.source)) yield* Effect.andThen(ctx.provider.reload(), ctx.websearch.reload())
+      // Every login is the same `claude`, so connecting again replaces the earlier ones.
+      const current = login.source
+      if (current?.type === "credential")
+        yield* Effect.forEach(
+          (yield* credentials.list(Integration.ID.make(ClaudeProvider.ID))).filter(
+            (entry) => entry.id !== current.id && entry.value.type === "external" && entry.value.methodID === METHOD_ID,
+          ),
+          (entry) => credentials.remove(entry.id),
+          { discard: true },
+        )
       // Check again when the user connects. opencode keeps a problem per connection, so a new connection starts with
       // none, and the user may have just run `claude auth login`.
       if (login.source) yield* status.refresh()

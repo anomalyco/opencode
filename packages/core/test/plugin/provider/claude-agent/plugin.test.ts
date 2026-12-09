@@ -461,6 +461,20 @@ describe("ClaudeAgentPlugin connection", () => {
       expect(yield* connectionStatus).toBeUndefined()
     }),
   )
+
+  it.live("connecting again replaces the earlier login and keeps the API key", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      yield* credentials.create({ integrationID, value: Credential.Key.make({ type: "key", key: "secret" }) })
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([], { probes: true }) }))
+      yield* signIn
+      const first = (yield* credentials.list(integrationID)).find((credential) => credential.value.type === "external")
+      yield* signIn
+      const saved = yield* eventually(credentials.list(integrationID), (list) => list.length === 2)
+      expect(saved.map((credential) => credential.value.type).toSorted()).toEqual(["external", "key"])
+      expect(saved.map((credential) => credential.id)).not.toContain(first?.id)
+    }),
+  )
 })
 
 describe("ClaudeAgentPlugin session hooks", () => {
