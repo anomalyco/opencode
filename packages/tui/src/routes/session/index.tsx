@@ -101,6 +101,7 @@ import { nextThinkingMode, type ThinkingMode } from "../../context/thinking"
 import { getScrollAcceleration } from "../../util/scroll"
 import { collapseShellOutput, collapseToolOutput } from "../../util/collapse-tool-output"
 import { Keymap, type KeymapCommand } from "../../context/keymap"
+import { InteractivityProvider } from "../../context/interactivity"
 import { usePathFormatter } from "../../context/path-format"
 import { useLocation } from "../../context/location"
 import { Slot } from "../../plugin/render"
@@ -266,15 +267,30 @@ export function Session(props: {
     open: false,
     tab: undefined as string | undefined,
   })
+  const pendingRequest = createMemo(() => promptedPermissions().length > 0 || forms().length > 0)
+  // A pending request docks above the composer. The composer keeps focus while typing; the
+  // request only claims keys after an explicit focus (tab).
+  const [requestFocus, setRequestFocus] = createSignal(false)
   const composerVisible = createMemo(
     () => promptedPermissions().length === 0 && (composer.open || (!!session()?.parentID && forms().length === 0)),
   )
+  const locationMissing = createMemo(
+    () => session() !== undefined && currentLocation.error?.location.directory === session()!.location.directory,
+  )
+  const composerShown = createMemo(() => !composerVisible() && !locationMissing() && !session()?.parentID)
+  createEffect(() => {
+    if (!pendingRequest()) {
+      setRequestFocus(false)
+      return
+    }
+    // Without a composer to keep focus, the request is the only input.
+    if (!composerShown()) setRequestFocus(true)
+  })
   props.onTerminalPicker?.(() => setComposer({ open: true, tab: "terminals" }))
   onCleanup(() => props.onTerminalPicker?.(undefined))
   createEffect(() => {
     if (props.promptMuted && composer.open) setComposer("open", false)
   })
-  const disabled = createMemo(() => promptedPermissions().length > 0 || forms().length > 0)
 
   const renderer = useRenderer()
   // Registered before useTerminalDimensions, so off-screen rows unmount before anything reads the new size.
@@ -296,7 +312,7 @@ export function Session(props: {
 
   Keymap.createLayer(() => ({
     priority: 10,
-    enabled: () => props.sidebarVisible && dimensions().width - props.verticalTabsWidth <= 120 && !disabled(),
+    enabled: () => props.sidebarVisible && dimensions().width - props.verticalTabsWidth <= 120 && !pendingRequest(),
     commands: [{ bind: "escape,ctrl+c", title: "Close sidebar", group: "Session", run: props.onToggleSidebar }],
   }))
   const contentWidth = createMemo(() => (props.width ?? dimensions().width - props.verticalTabsWidth) - 4)
@@ -1669,6 +1685,34 @@ export function Session(props: {
     bindings: [...baseAndUnfocusedCommands, ...baseCommands()].map((command) => command.id),
   }))
 
+  Keymap.createLayer(() => ({
+    enabled: () => pendingRequest() && !requestFocus() && !media.viewer(),
+    commands: [
+      {
+        bind: "tab",
+        title: "Focus permission or question",
+        group: "Session",
+        run: () => {
+          setRequestFocus(true)
+        },
+      },
+    ],
+  }))
+
+  Keymap.createLayer(() => ({
+    enabled: () => pendingRequest() && requestFocus() && composerShown() && !media.viewer(),
+    commands: [
+      {
+        bind: "tab",
+        title: "Return to composer",
+        group: "Session",
+        run: () => {
+          setRequestFocus(false)
+        },
+      },
+    ],
+  }))
+
   createEffect(
     on(
       () => route.sessionID,
@@ -1823,7 +1867,7 @@ export function Session(props: {
               </Show>
             </box>
             <box flexShrink={0}>
-              <Show when={!composer.open && !disabled() && queuedPrompts().length > 0}>
+              <Show when={!composer.open && !pendingRequest() && queuedPrompts().length > 0}>
                 <QueuedPromptDock prompts={queuedPrompts()} onOpen={openQueuedPrompts} />
               </Show>
               <Slot path="session.composer.top" input={{ sessionID: route.sessionID }} />
@@ -1849,7 +1893,9 @@ export function Session(props: {
                     {(_) => {
                       const request = promptedPermission()
                       return request ? (
-                        <PermissionPrompt request={request} directory={session()?.location.directory} />
+                        <InteractivityProvider enabled={requestFocus()}>
+                          <PermissionPrompt request={request} directory={session()?.location.directory} />
+                        </InteractivityProvider>
                       ) : null
                     }}
                   </Show>
@@ -1858,51 +1904,51 @@ export function Session(props: {
                   <Show when={forms()[0]?.id} keyed>
                     {(_) => {
                       const form = forms()[0]
-                      return form ? <FormPrompt form={form} /> : null
+                      return form ? (
+                        <InteractivityProvider enabled={requestFocus()}>
+                          <FormPrompt form={form} />
+                        </InteractivityProvider>
+                      ) : null
                     }}
                   </Show>
                 </Match>
-                <Match
-                  when={
-                    session() &&
-                    currentLocation.error?.location.directory === session()!.location.directory
-                  }
-                >
+                <Match when={locationMissing()}>
                   <SessionLocationMissing
                     directory={session()!.location.directory}
                     projectID={session()!.projectID}
                     sessionID={route.sessionID}
                   />
                 </Match>
-                <Match when={!disabled()}>
-                  <Show when={findOpen()}>
-                    <FindBar
-                      query={findQuery()}
-                      index={findIndex()}
-                      count={findList().length}
-                      focus={findFocus()}
-                      onInput={searchFind}
-                      onMove={moveFind}
-                      onClose={closeFind}
-                    />
-                  </Show>
-                  {/* Hidden rather than unmounted, so the draft, cursor and undo history survive Find. */}
-                  <Prompt
-                    visible={!findOpen()}
-                    ref={bind}
-                    muted={props.promptMuted}
-                    onSubmit={() => {
-                      if (config.session?.submit_scroll !== "keep") toBottom()
-                    }}
-                    onEmptySubmit={async () => {
-                      const next = queuedPrompts()[0]
-                      if (!next) return false
-                      return mutatePending("steer", next.id)
-                    }}
-                    sessionID={route.sessionID}
-                  />
-                </Match>
               </Switch>
+              <Show when={composerShown()}>
+                <Show when={!pendingRequest() && findOpen()}>
+                  <FindBar
+                    query={findQuery()}
+                    index={findIndex()}
+                    count={findList().length}
+                    focus={findFocus()}
+                    onInput={searchFind}
+                    onMove={moveFind}
+                    onClose={closeFind}
+                  />
+                </Show>
+                {/* Hidden rather than unmounted, so the draft, cursor and undo history survive Find. */}
+                <Prompt
+                  visible={!findOpen()}
+                  disabled={requestFocus()}
+                  ref={bind}
+                  muted={props.promptMuted}
+                  onSubmit={() => {
+                    if (config.session?.submit_scroll !== "keep") toBottom()
+                  }}
+                  onEmptySubmit={async () => {
+                    const next = queuedPrompts()[0]
+                    if (!next) return false
+                    return mutatePending("steer", next.id)
+                  }}
+                  sessionID={route.sessionID}
+                />
+              </Show>
             </box>
           </Show>
         </box>
