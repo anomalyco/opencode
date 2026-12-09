@@ -65,6 +65,16 @@ pub fn found_count(tui: &Tui) -> usize {
     tui.media.checks.borrow().values().filter(|check| check.found).count()
 }
 
+/// The files the checks have found.
+pub(crate) fn found_files(tui: &Tui) -> std::collections::HashSet<String> {
+    tui.media.checks.borrow().iter().filter(|(_, check)| check.found).map(|(file, _)| file.clone()).collect()
+}
+
+/// Notes that `file` exists, as a check elsewhere found.
+pub(crate) fn note_found(tui: &Tui, file: String) {
+    tui.media.checks.borrow_mut().entry(file).or_default().found = true;
+}
+
 /// Whether `file` is known to exist, without asking.
 pub fn found(tui: &Tui, file: &str) -> bool {
     tui.media.checks.borrow().get(file).is_some_and(|check| check.found)
@@ -127,7 +137,7 @@ fn finish(tui: &Rc<Tui>, file: String, location: LocationRef, result: Result<boo
 
 /// `serverFileExists`: a local server's file is checked here; a remote server is asked for a listing of its
 /// directory, and only inside `location`, the only place this terminal could read it from.
-async fn server_file_exists(
+pub(super) async fn server_file_exists(
     client: opencode_api::client::Client,
     file: String,
     location: LocationRef,

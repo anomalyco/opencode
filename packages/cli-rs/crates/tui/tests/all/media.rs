@@ -1195,28 +1195,90 @@ fn open(width: u16, height: u16, first: Value, tools: Vec<Value>, info: Info) ->
         "time": { "created": 2000, "completed": 3000 }, "content": tools, "finish": "stop",
         "tokens": { "input": 1, "output": 1, "reasoning": 0, "cache": { "read": 0, "write": 0 } }, "cost": 0,
     });
-    let messages = [first, reply];
-    let fake = Fake::new(move |seen| {
-        let path = format!("/api/session/{ID}");
-        match (seen.method.as_str(), seen.path.as_str()) {
-            ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
-            ("GET", p) if p == path => (200, json!({ "data": support::session(ID, "Media") })),
-            ("GET", p) if p == format!("{path}/message") => {
-                (200, json!({ "data": messages.iter().rev().cloned().collect::<Vec<_>>(), "cursor": {} }))
-            }
-            _ => support::base(seen, "/work"),
-        }
+    let messages = json!([reply, first]);
+    let (h, home, _) = mount(width, height, info, move |seen| {
+        seen.path.ends_with("/message").then(|| json!({ "data": messages, "cursor": {} }))
     });
-    let home = opencode_util::temp::tempdir().unwrap();
+    (h, home)
+}
+
+/// The session `ID`, under `info`, whose messages `read` answers, and the requests it got.
+fn mount(
+    width: u16,
+    height: u16,
+    info: Info,
+    read: impl Fn(&support::Seen) -> Option<Value> + Send + Sync + 'static,
+) -> (Harness, TempDir, support::Log) {
+    let fake = Fake::new(move |seen| match seen.path.as_str() {
+        "/api/session" => (200, json!({ "data": [], "cursor": {} })),
+        path if path == format!("/api/session/{ID}") => (200, json!({ "data": support::session(ID, "Media") })),
+        path if path.starts_with(&format!("/api/session/{ID}/")) => {
+            read(seen).map_or_else(|| support::base(seen, "/work"), |data| (200, data))
+        }
+        _ => support::base(seen, "/work"),
+    });
+    let (home, log) = (opencode_util::temp::tempdir().unwrap(), fake.log());
     let deps = Deps {
         config: support::config(Info { animations: Some(false), ..info }),
         route: Route::Session { id: opencode_api::generated::SessionID(ID.into()) },
         roots: support::roots(support::paths(home.path()), "test"),
         ..support::deps(Arc::new(fake))
     };
-    (support::mount(width, height, deps), home)
+    (support::mount(width, height, deps), home, log)
 }
 
 fn rich() -> Info {
     support::decode(r#"{ "experimental": { "rich_media": true }, "session": { "verbosity": "high" } }"#)
+}
+
+/// `<leader>i` adds the media of a page the window left out behind the current item, holding a hash for its image
+/// rather than the bytes, whose message is read once when the image shows.
+#[test]
+fn the_viewer_adds_unloaded_pages_without_their_bytes() {
+    let picture = |id: &str, name: &str, data: &str| {
+        let mut prompt = user(id, 1000, name);
+        prompt["files"] = json!([{ "data": data, "mime": "image/png", "name": name, "source": { "type": "inline" } }]);
+        prompt
+    };
+    let old = picture("msg_1", "old.png", &fixture("image.png"));
+    let new = picture("msg_2", "new.png", &fixture("image.png"));
+    let (h, _home, log) = mount(100, 40, rich(), move |seen| match seen.path.rsplit('/').next() {
+        Some("message") if seen.query.contains("cursor=older") => Some(json!({ "data": [old], "cursor": {} })),
+        Some("message") => Some(json!({ "data": [new], "cursor": { "next": "older" } })),
+        Some("msg_1") => Some(json!({ "data": old })),
+        _ => None,
+    });
+    h.wait_for("new.png");
+    h.dispatch("session.media.view");
+    h.wait_for("2 of 2");
+    let gallery = opencode_tui::media::gallery(&h.tui, &opencode_api::generated::SessionID(ID.into()));
+    assert!(gallery[0].uri.starts_with("lazy:ses_media:") && gallery[1].uri.starts_with("data:"), "{gallery:?}");
+    h.app.press("left");
+    h.wait_for("1 of 2");
+    let reads = || log.lock().unwrap().iter().filter(|seen| seen.path.ends_with("/msg_1")).count();
+    assert!(h.app.wait_until(support::WAIT, || reads() == 1));
+    assert!(!h.app.text().contains("Couldn't load"));
+}
+
+/// `<leader>i` stays on while pages no scan has read may hold media, and goes off once one finds none, as for a whole
+/// session without.
+#[test]
+fn media_view_waits_for_unloaded_pages() {
+    for more in [false, true] {
+        let (h, _home, _) = mount(100, 40, rich(), move |seen| {
+            let (older, next) = (seen.query.contains("cursor="), more.then_some("older"));
+            let data = if older { json!([]) } else { json!([user("msg_1", 1000, "Hi")]) };
+            seen.path
+                .ends_with("/message")
+                .then(|| json!({ "data": data, "cursor": { "next": next.filter(|_| !older) } }))
+        });
+        h.wait_for("Hi");
+        let has_media = || opencode_tui::media::has_media(&h.tui, &opencode_api::generated::SessionID(ID.into()));
+        assert_eq!(has_media(), more);
+        if more {
+            h.dispatch("session.media.view");
+            h.wait_for("No media in this session");
+            assert!(!has_media());
+        }
+    }
 }
