@@ -964,7 +964,7 @@ export const open = <In, Out>(
                   enqueueTier0({ _tag: "OpenAck", channelID: frame.channelID, ack: ackPayload })
                   return makeChannelHandle(ch, ackPayload)
                 }),
-              ).pipe(Effect.catch(() => Effect.succeed(undefined))),
+              ).pipe(Effect.orElseSucceed(() => undefined)),
             reject: (code, message, fsError) => {
               if (settled || closed || tombstones.has(frame.channelID)) return
               settled = true
