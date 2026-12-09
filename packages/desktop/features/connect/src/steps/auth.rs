@@ -159,7 +159,7 @@ fn build_copy_field_layout(
                 .shrink()
                 .min_w(0.0)
                 .center_y()
-                .clip_soft(0.0)
+                .clip_x()
                 .child(text(value).font(FIELD).color(p.standard.text).selectable(true)),
         )
         .child(copy_btn);

@@ -511,8 +511,8 @@ fn tab_trigger<H: PanelsHost + 'static>(
 
     if let Some(label) = lead {
         // Match `[data-slot="tabs-trigger"]` (`packages/ui/src/navigation/tabs/tabs.css:62,202,522-527`):
-        // shrink the label with the tab and clip any excess to the trigger's full height so a
-        // custom tab label never paints over the close button.
+        // shrink the label with the tab and clip horizontal excess so a custom tab label never
+        // paints over the close button (vertical bounds inherit from the `scroll_x()` viewport).
         pill = pill.child(
             row()
                 .key("lead")
@@ -520,7 +520,7 @@ fn tab_trigger<H: PanelsHost + 'static>(
                 .center_y()
                 .shrink()
                 .min_w(0.0)
-                .clip_soft(0.0)
+                .clip_x()
                 .child(label.shrink().min_w(0.0)),
         );
     } else if entry.tab.file.is_some() {

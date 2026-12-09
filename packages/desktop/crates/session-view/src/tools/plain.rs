@@ -86,33 +86,21 @@ pub fn clean(out: &str) -> Cow<'_, str> {
     Cow::Owned(stripped.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-/// `s` on one line, its runs of whitespace one space each, as CSS `white-space: nowrap`
-/// draws a one-line trigger subtitle or arg (`packages/session-ui/src/components/basic-tool.css:107-110, 152-155`).
-/// Rune's `truncate_fade` keeps hard line breaks, so uncollapsed multi-line text stacks past its
-/// fixed-height row and paints over adjacent rows.
+/// `s` on one line, collapsing runs of collapsible Unicode whitespace to single ASCII spaces
+/// while preserving non-breaking and fixed-width spaces (`U+00A0`, `U+2007`, `U+202F`), matching
+/// CSS `white-space: nowrap` for one-line trigger subtitles and args
+/// (`packages/session-ui/src/components/basic-tool.css:107-110, 152-155`). Rune's `truncate_fade`
+/// keeps hard line breaks, so uncollapsed multi-line text stacks past its fixed-height row and
+/// paints over adjacent rows.
 pub fn one_line(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for word in s.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    out
+    rune::text::collapse_whitespace(s).into_owned()
 }
 
 pub use opencode_kit::model::one_line_prefix;
 
 /// Like [`one_line`], reusing `s` without allocating when it is already a single normalized line.
 pub fn one_line_owned(s: String) -> String {
-    let trimmed = s.trim();
-    if trimmed.len() == s.len()
-        && !s.contains("  ")
-        && !s.chars().any(|c| c != ' ' && c.is_whitespace())
-    {
-        return s;
-    }
-    one_line(&s)
+    rune::text::collapse_whitespace_owned(s)
 }
 
 /// Characters that terminate a bare URL in prose: whitespace, control characters, ASCII

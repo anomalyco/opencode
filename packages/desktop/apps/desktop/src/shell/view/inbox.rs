@@ -473,8 +473,8 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
         .shrink()
         .min_w(0.0)
         .gap(8.0)
-        .center_y().py(2.0).mt(-2.0).mb(-2.0)
-        .clip_soft(0.0)
+        .center_y()
+        .clip_x()
         .child(text(name.clone()).font(LINE).color(p.muted).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
     if e.worktree {
         place = place.child(icon(&ic::OUTLINE_WORKTREE, 16.0).key("worktree").color(p.icon_muted).help(info.directory.clone()).help_side(rune::Side::Right));

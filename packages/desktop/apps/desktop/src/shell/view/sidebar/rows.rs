@@ -300,12 +300,9 @@ pub(super) fn recent_tab_row(
             .grow(1.0)
             .shrink()
             .min_w(0.0)
-            .py(2.0)
-            .mt(-2.0)
-            .mb(-2.0)
             .mr(24.0)
             .dir(rune::Direction::Auto)
-            .clip_fade_linear(0.0, 0.0, 16.0, 0.0)
+            .clip_fade_x_linear(0.0, 16.0)
             .child(text(title.clone()).key("label").font(font).color(ink).grow(1.0).shrink().truncate_fade_width(0.0).a11y_hidden()),
         None => row()
             .key("title")

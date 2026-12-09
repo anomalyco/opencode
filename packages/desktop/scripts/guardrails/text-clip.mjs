@@ -3,9 +3,12 @@
 //      combined with `.truncate_fade` or `.live_text`.
 //   2. Single-line `text_input(` / `field(` combining `.single_line()` with `.truncate_fade` without
 //      a `lh >= 20` line box (or explicit `.h(>= 20)` / smaller font with >= 2 pt headroom).
-//   3. Horizontal-only `clip_fade_linear(l, 0.0, r, 0.0)` or tight `row()...clip_soft(0.0)` hugging
-//      `text(...)` without vertical ink clearance (`.h(>= 20)`, `.h_full()`, `.min_h(>= 20)`,
-//      `.py(...)`, `.pt(...)+.pb(...)`, `.size(_, >= 20)`, or top+bottom `.pin(...)`).
+//   3. 2D horizontal-fade `clip_fade_linear(l, 0.0, r, 0.0)` or tight `row()...clip_soft(0.0)`
+//      hugging `text(...)` without vertical ink clearance (`.h(>= 20)`, `.h_full()`,
+//      `.min_h(>= 20)`, `.py(...)`, `.pt(...)+.pb(...)`, `.size(_, >= 20)`, or top+bottom
+//      `.pin(...)`). Single-axis `.clip_x()`, `.clip_fade_x(...)`, `.clip_fade_x_edges(...)`,
+//      and `.clip_fade_x_linear(...)` inherit vertical clip bounds from the enclosing ancestor
+//      and are safe horizontal-only clippers without vertical padding workarounds.
 //
 // Add `// text-clip: ok` on the flagged line (or immediately above it) to opt out intentionally.
 // Runs on Bun or Node >= 18. Usage: node scripts/guardrails/text-clip.mjs
@@ -173,6 +176,20 @@ function collectStyleConsts(src) {
     }
   }
   return styles;
+}
+
+const ANY_CLIP_RE = /\.(clip_x|clip_fade_x(?:_edges|_linear)?|clip_y|clip_soft|clip_fade(?:_linear)?)\s*\(/g;
+const HORIZ_ONLY_CLIP_RE = /^clip_(?:x|fade_x(?:_edges|_linear)?)$/;
+
+// Rune's `set_clip_with_axes` is last-call-wins: single-axis horizontal clips inherit vertical
+// bounds from the enclosing ancestor, whereas 2D `clip_soft`/`clip_fade*` reset `ClipAxes::Both`.
+function lastClipIsHorizontalOnly(chain) {
+  const own = stripChildArgs(chain);
+  let last = null;
+  for (const m of own.matchAll(ANY_CLIP_RE)) {
+    last = m[1];
+  }
+  return last !== null && HORIZ_ONLY_CLIP_RE.test(last);
 }
 
 function hasVerticalClearance(chain, constNums) {
@@ -439,12 +456,12 @@ for (const f of files) {
       if (init) combined = `${init} ${combined}`;
     }
 
-    if (!hasVerticalClearance(combined, numConsts)) {
+    if (!lastClipIsHorizontalOnly(combined) && !hasVerticalClearance(combined, numConsts)) {
       report(
         f,
         rawLines,
         lineOf(m.index),
-        `horizontal-only \`clip_fade_linear\` needs vertical clearance (\`.h(>= 20)\`, \`.h_full()\`, \`.min_h(>= 20)\`, \`.py(...)\`, or vertical \`.pin(...)\`)`,
+        `horizontal-only \`clip_fade_linear\` clips both axes; prefer single-axis \`.clip_fade_x_linear(left, right)\` or add vertical clearance (\`.h(>= 20)\`, \`.h_full()\`, \`.min_h(>= 20)\`, \`.py(...)\`, or vertical \`.pin(...)\`)`,
       );
     }
   }
@@ -455,6 +472,7 @@ for (const f of files) {
     const exprInfo = extractExpr(src, m.index);
     const expr = exprInfo.text;
     if (!/^\s*row\s*\(\s*\)/.test(expr)) continue;
+    if (lastClipIsHorizontalOnly(expr)) continue;
     const textFonts = [...expr.matchAll(/\.child\s*\(\s*(?:text|rich)\s*\([\s\S]*?\.font\s*\(\s*([^)]+)\s*\)/g)].map((x) => x[1].trim());
     if (textFonts.length === 0) continue;
     const allTallFonts = textFonts.every((arg) => {
@@ -472,7 +490,7 @@ for (const f of files) {
         f,
         rawLines,
         lineOf(m.index),
-        `tight \`row().clip_soft(0.0)\` hugging \`text(...)\` needs vertical clearance (\`.h(>= 20)\`, \`.h_full()\`, \`.min_h(>= 20)\`, \`.py(...)\`, or vertical \`.pin(...)\`)`,
+        `tight \`row().clip_soft(0.0)\` hugging \`text(...)\` clips both axes; prefer single-axis \`.clip_x()\` or add vertical clearance (\`.h(>= 20)\`, \`.h_full()\`, \`.min_h(>= 20)\`, \`.py(...)\`, or vertical \`.pin(...)\`)`,
       );
     }
   }

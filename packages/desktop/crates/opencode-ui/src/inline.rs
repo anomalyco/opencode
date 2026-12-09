@@ -23,9 +23,6 @@ const SWAP_OUT: f32 = 0.08;
 const SWAP_IN: f32 = 0.16;
 const SWAP_IN_HOLD: Duration = Duration::from_millis(65);
 const SUFFIX_IN: f32 = 0.18;
-/// Vertical ink clearance above and below `line` (compensated by negative `mt`/`mb`, mirroring
-/// `Drum::WORD_PAD`) so the horizontal trailing clip never shaves ascenders or descenders.
-const INK_PAD_Y: f32 = 4.0;
 
 #[derive(Clone)]
 struct Memory {
@@ -163,7 +160,6 @@ impl InlineSwap {
         let text_w = measure(&self.text);
         let content_w = self.lead + text_w + self.trail;
         let box_w = content_w + EDGE_X;
-        let box_h = line + 2.0 * INK_PAD_Y;
 
         let (base, added, outgoing, outgoing_x, is_suffix_anim, in_op, out_op) = SLOTS.with(|cell| {
             let mut store = cell.borrow_mut();
@@ -288,15 +284,12 @@ impl InlineSwap {
             .role("text")
             .label(self.text)
             .w(box_w)
-            .h(box_h)
-            .py(INK_PAD_Y)
-            .mt(-INK_PAD_Y)
-            .mb(-INK_PAD_Y)
+            .h(line)
             .pr(EDGE_X)
             .mr(-EDGE_X)
             .motion(SLIDE)
             .animated_changes()
-            .clip_fade_linear(0.0, 0.0, EDGE_X, 0.0)
+            .clip_fade_x_linear(0.0, EDGE_X)
             .child(inner)
     }
 }

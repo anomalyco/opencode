@@ -220,10 +220,11 @@ fn build_row_shell(p: &Pal, key: &str, mark: El, command: &str, end_el: El) -> E
 }
 
 /// A command as its row shows it, on one line as the subagents' titles are: each run of
-/// whitespace, line breaks included, as one space (`white-space: nowrap`). A line break would
-/// otherwise start a new line even in unwrapped text and spill over the rows around it.
+/// collapsible whitespace, line breaks included, as one space while preserving non-breaking spaces
+/// (`white-space: nowrap`). A line break would otherwise start a new line even in unwrapped text
+/// and spill over the rows around it.
 pub fn one_line(command: &str) -> String {
-    command.split_whitespace().collect::<Vec<_>>().join(" ")
+    rune::text::collapse_whitespace(command).into_owned()
 }
 
 /// The Stop pill: "Stop", its tooltip saying what it stops; pressed once it turns into a red

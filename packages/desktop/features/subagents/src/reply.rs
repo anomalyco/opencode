@@ -192,7 +192,7 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
     let summary = if fits {
         summary
     } else {
-        summary.clip_fade_linear(0.0, 0.0, if overflows { SUMMARY_FADE } else { 0.0 }, 0.0)
+        summary.clip_fade_x_linear(0.0, if overflows { SUMMARY_FADE } else { 0.0 })
     };
     let mut line = row()
         .key("subagent-bar")

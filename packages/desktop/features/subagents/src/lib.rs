@@ -394,9 +394,9 @@ fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize,
     if !reduced {
         chip = chip.animate_layout().animated_changes().motion(SLIDE);
     }
-    // Clip words at the capsule's animated inner width (full chip height so the odometer's
-    // vertical roll is never cut) while keeping the outer chip's raised box_shadow unclipped.
-    let mut words = row().key(format!("chip-summary-{id}")).h(session_view::jump::chip_height()).gap(0.0).center_y().clip_soft(0.0);
+    // Clip words horizontally at the capsule's animated inner width so the odometer's vertical
+    // roll and glyph ink stay unclipped, while keeping the outer chip's raised box_shadow intact.
+    let mut words = row().key(format!("chip-summary-{id}")).h(session_view::jump::chip_height()).gap(0.0).center_y().clip_x();
     if !reduced {
         words = words.animate_layout().animated_changes().motion(SLIDE);
     }
@@ -542,7 +542,7 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     };
     let label_w = items.iter().map(task_w).fold(0.0, f32::max);
     let commands = scripts.iter().map(|sc| sc.label.as_str()).chain(shell_items.iter().map(|sh| sh.command.as_str()));
-    let command_w = commands.map(|c| width(&shells_view::one_line(c), shells_view::COMMAND)).fold(0.0, f32::max);
+    let command_w = commands.map(|c| width(&rune::text::collapse_whitespace(c), shells_view::COMMAND)).fold(0.0, f32::max);
     let span = label_w.max(command_w);
     let starts = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(shell_items.iter().map(|sh| sh.started));
     let time_w = starts.map(|started| shells_view::time_w((started > 0).then(|| clock - started))).fold(0.0, f32::max);

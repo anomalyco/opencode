@@ -316,14 +316,13 @@ pub(crate) fn option_hover_tx<S: 'static>(p: &Pal, look: Look, o: Opt, hover: im
         let split = row()
             .key("label")
             .dir(rune::Direction::Ltr)
-            .h_full()
             .shrink()
             .min_w(0.0)
-            .clip_soft(0.0)
+            .clip_x()
             .center_y()
             .child(text(head.to_owned()).key("head").font(font).color(ink).shrink().min_w(0.0).truncate())
             .child(text(tail.to_owned()).key("tail").font(font).color(ink));
-        row().key("words").grow(1.0).shrink().min_w(0.0).h_full().gap(look.gap).center_y().child(split).children(o.after)
+        row().key("words").grow(1.0).shrink().min_w(0.0).gap(look.gap).center_y().child(split).children(o.after)
     } else {
         let label = match o.mark.filter(|r| r.end <= o.label.len() && o.label.is_char_boundary(r.start) && o.label.is_char_boundary(r.end)) {
             Some(r) => rich(o.label, vec![Span::new(r.start, r.end).color(p.accent)]),

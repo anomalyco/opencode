@@ -333,7 +333,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
             .h(28.0)
             .center_y()
             .mr(24.0)
-            .clip_fade_linear(0.0, 0.0, 16.0, 0.0)
+            .clip_fade_x_linear(0.0, 16.0)
             .child(make_title().truncate_fade_width(0.0).mr(-24.0)),
         None => {
             let rest = row().key("rest").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center_y().child(make_title().truncate_fade_width(16.0 / UI.size)).group_opacity(1.0, 0.0);
@@ -341,7 +341,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
                 .key("emph")
                 .pin(Some(0.0), Some(0.0), Some(24.0), Some(0.0))
                 .center_y()
-                .clip_fade_linear(0.0, 0.0, 16.0, 0.0)
+                .clip_fade_x_linear(0.0, 16.0)
                 .child(make_title().truncate_fade_width(0.0).mr(-24.0))
                 .group_opacity(0.0, 1.0);
             el().key("title").grow(1.0).shrink().min_w(0.0).h(28.0).child(rest).child(hov)

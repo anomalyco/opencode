@@ -506,7 +506,7 @@ pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key
         .min_w(0.0)
         .child(track);
     let words = if fade_single {
-        words.clip_fade_linear(0.0, 0.0, OVERFLOW_FADE, 0.0)
+        words.clip_fade_x_linear(0.0, OVERFLOW_FADE)
     } else {
         words
     };

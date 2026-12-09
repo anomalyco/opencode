@@ -94,7 +94,7 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
         .gap(8.0)
         .center_y()
         .radius(6.0)
-        .clip_soft(0.0)
+        .clip_x()
         .fill(if d.selected { p.pressed } else { Color::TRANSPARENT })
         .hover(if d.selected { p.pressed } else { p.hover })
         .focus_inset(p)

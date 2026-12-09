@@ -577,7 +577,7 @@ fn location(s: &App, p: &Pal, ses: &SessionInfo, labels_w: f32) -> El {
         .min_w(0.0)
         .gap(6.0)
         .center_y()
-        .clip_soft(0.0)
+        .clip_x()
         .dir(rune::Direction::Ltr)
         .transition(rune::Transition::none())
         .child(icon(&ic::OUTLINE_WORKTREE, 16.0).color(p.icon_muted))
