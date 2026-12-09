@@ -22,24 +22,23 @@ const Response = Schema.Struct({
   truncated: Schema.optional(Schema.Boolean),
 })
 
-const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "google-vertex" }).decodeJson(Response)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "google-vertex" })
+const decodeDocument = route.decodeJson(Response)
 
 /** Vertex `embedContent`: one content per request, with options under `embedContentConfig`. */
-export const protocol: Api.Embedding["protocol"] = {
-  id: ID,
-  name: NAME,
+export const protocol: Api.Embedding["protocol"] = MediaProtocol.inline(route, {
   body: {
     from: Effect.fn("GoogleVertexEmbedContent.fromRequest")(function* (request: EmbeddingRequest) {
       const contents = yield* Effect.forEach(request.values, (value) => GeminiEmbedContent.content(NAME, value))
       const fields = GeminiEmbedContent.config(request)
-      return (
+      return MediaProtocol.json(
         mergeJsonRecords(
           {
             content: contents[0],
             ...(Object.keys(fields).length === 0 ? {} : { embedContentConfig: fields }),
           },
           request.http?.body,
-        ) ?? {}
+        ) ?? {},
       )
     }),
   },
@@ -50,7 +49,7 @@ export const protocol: Api.Embedding["protocol"] = {
         embeddings: [output.value.embedding.values],
         usage: GeminiEmbedContent.usage(output.value.usageMetadata),
         native: {
-          [context.metadataKey]: {
+          [MediaProtocol.metadataKey(context.request.model)]: {
             ...(output.value.usageMetadata === undefined ? {} : { usageMetadata: output.value.usageMetadata }),
             ...(output.value.truncated === undefined ? {} : { truncated: output.value.truncated }),
           },
@@ -58,7 +57,7 @@ export const protocol: Api.Embedding["protocol"] = {
       })
     }),
   },
-}
+})
 
 /** The API any host of this format binds with its own base URL and auth; it embeds one value per request. */
 export const api = Api.http({

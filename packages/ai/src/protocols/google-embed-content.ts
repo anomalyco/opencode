@@ -37,21 +37,20 @@ const BatchResponse = Schema.Struct({
   usageMetadata: Schema.optional(GeminiEmbedContent.UsageMetadata),
 })
 
-const decodeBatch = MediaProtocol.identity({ id: ID, name: NAME, provider: "google" }).decodeJson(BatchResponse)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "google" })
+const decodeBatch = route.decodeJson(BatchResponse)
 
 /** Gemini API `batchEmbedContents`: one request per value, so every value gets its own vector. */
-export const protocol: Api.Embedding["protocol"] = {
-  id: ID,
-  name: NAME,
+export const protocol: Api.Embedding["protocol"] = MediaProtocol.inline(route, {
   body: {
     from: Effect.fn("GoogleEmbedContent.fromRequest")(function* (request: EmbeddingRequest) {
       const contents = yield* Effect.forEach(request.values, (value) => GeminiEmbedContent.content(NAME, value))
       const fields = GeminiEmbedContent.config(request)
-      return (
+      return MediaProtocol.json(
         mergeJsonRecords(
           { requests: contents.map((item) => ({ model: `models/${request.model.id}`, content: item, ...fields })) },
           request.http?.body,
-        ) ?? {}
+        ) ?? {},
       )
     }),
   },
@@ -62,13 +61,13 @@ export const protocol: Api.Embedding["protocol"] = {
         embeddings: output.value.embeddings.map((item) => item.values),
         usage: GeminiEmbedContent.usage(output.value.usageMetadata),
         native: {
-          [context.metadataKey]:
+          [MediaProtocol.metadataKey(context.request.model)]:
             output.value.usageMetadata === undefined ? {} : { usageMetadata: output.value.usageMetadata },
         },
       })
     }),
   },
-}
+})
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({

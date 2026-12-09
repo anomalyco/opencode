@@ -12,7 +12,7 @@ import type {
   DecisionResponseFor,
 } from "./decision.js"
 import { MediaIO } from "./media-io.js"
-import { jsonRouteOf } from "./media-model.js"
+import { inlineRouteOf } from "./media-model.js"
 import { RequestExecutor } from "./route/executor.js"
 import { AIError, InvalidProviderOutputError, mergeTransport, type RequestTimeout } from "./schema/index.js"
 
@@ -26,8 +26,9 @@ export interface Interface {
 
 export const make = (execute: Execute, http: Context.Context<RequestExecutor.Http>): Interface => ({
   generate: Effect.fnUntraced(function* (request) {
-    const route = jsonRouteOf<DecisionRequest, DecisionResponse>(request, internal(request.model.api))
-    const input = internal(request.model.api).protocol.inlineMedia
+    const api = internal(request.model.api)
+    const route = inlineRouteOf<DecisionRequest, DecisionResponse>(request.model, api, request.apiKey)
+    const input = api.protocol.inlineMedia
       ? yield* Effect.forEach(request.input, (part) =>
           materialize(part, http, mergeTransport(request.model.options, request).http?.timeout),
         )

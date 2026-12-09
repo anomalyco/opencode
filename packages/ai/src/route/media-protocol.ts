@@ -79,26 +79,14 @@ export interface Inline<Request, Response> {
   }
 }
 
+/** The `native` namespace a model's API emits and reads. */
+export const metadataKey = (model: { readonly provider: string; readonly api: { readonly metadataKey?: string } }) =>
+  model.api.metadataKey ?? model.provider
+
 export const inline = <Request, Response>(
   route: Identity,
   input: Omit<Inline<Request, Response>, "kind" | "id" | "provider">,
 ): Inline<Request, Response> => ({ kind: "inline", id: route.id, provider: route.provider, ...input })
-
-/**
- * A JSON request and response on one path, as decision and embedding APIs speak: how a request becomes its JSON body
- * and how the response decodes, with the API's `native` namespace.
- */
-export interface Json<Request, Response> {
-  readonly id: string
-  readonly name: string
-  readonly body: { readonly from: (request: Request) => Effect.Effect<Record<string, unknown>, AIError> }
-  readonly response: {
-    readonly decode: (
-      response: HttpClientResponse.HttpClientResponse,
-      context: { readonly request: Request; readonly metadataKey: string },
-    ) => Effect.Effect<Response, AIError>
-  }
-}
 
 /** What `start` learned from the submission response: the job's token plus its first status. */
 export interface Started<Token> {

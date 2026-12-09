@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect"
 import { Api } from "./api.js"
 import type { Model } from "./model.js"
 import { resolve } from "./route/credential.js"
-import { Endpoint } from "./route/endpoint.js"
+import { Endpoint, type EndpointPart } from "./route/endpoint.js"
 import { MediaProtocol } from "./route/media-protocol.js"
 import { MediaRoute } from "./route/media.js"
 import { AIError, HttpTimeout, InvalidRequestError, RequestEncoding, type RequestHttpOptions } from "./schema/index.js"
@@ -19,56 +19,40 @@ export const routeOf = <Request extends MediaRoute.MediaRequest, Event, Response
   apiKey?: MediaRoute.MediaRequest["apiKey"],
 ): MediaRoute.AnyRoute<Request, Event, Response> => {
   const api = internal(model.api)
-  const composition = {
-    endpoint: Endpoint.path(api.path, { baseURL: Api.baseURL(api.baseURL, model.id) }),
-    auth: resolve(api.auth, model.auth, apiKey),
-    headers: api.headers,
-    query: api.query,
-  }
-  const identity = { id: api.name, provider: model.provider }
+  const composition = compose(api, model, apiKey)
   // The protocol was checked against its requests when the API was built; the model's kind decides which they are.
-  const protocol = api.protocol
-  if (protocol.kind === "stream")
-    return MediaRoute.stream({ ...composition, protocol: { ...protocol, ...identity }, collect })
-  if (protocol.kind === "queued") return MediaRoute.queued({ ...composition, protocol: { ...protocol, ...identity } })
-  return MediaRoute.inline({ ...composition, protocol: { ...protocol, ...identity } })
+  const protocol = { ...api.protocol, id: api.name, provider: model.provider }
+  if (protocol.kind === "stream") return MediaRoute.stream({ ...composition, protocol, collect })
+  if (protocol.kind === "queued") return MediaRoute.queued({ ...composition, protocol })
+  return MediaRoute.inline({ ...composition, protocol })
 }
 
-/**
- * The inline route a decision or embedding model runs on: its API's JSON protocol at the API's path, host and query,
- * with its auth. The HTTP plumbing (URL, query, auth, headers, `http` overlays, surrogate sanitizing) is the media one.
- */
-export const jsonRouteOf = <Request extends MediaRoute.MediaRequest, Response>(
-  request: Pick<MediaRoute.MediaRequest, "apiKey"> & { readonly model: Model<"decision" | "embedding"> },
-  api: Api.Connection & {
-    readonly name: string
-    readonly path: Endpoint.EndpointPart<MediaProtocol.Body, Request>
-    readonly headers?: Record<string, string>
-    readonly protocol: MediaProtocol.Json<Request, Response>
-  },
-) => {
-  const model = request.model
-  return MediaRoute.inline({
-    protocol: MediaProtocol.inline<Request, Response>(
-      MediaProtocol.identity({ id: api.name, name: api.protocol.name, provider: model.provider }),
-      {
-        body: {
-          from: (request) => api.protocol.body.from(request).pipe(Effect.map((body) => MediaProtocol.json(body))),
-        },
-        response: {
-          decode: (response, context) =>
-            api.protocol.response.decode(response, {
-              request: context.request,
-              metadataKey: api.metadataKey ?? model.provider,
-            }),
-        },
-      },
-    ),
-    endpoint: Endpoint.path(api.path, { baseURL: Api.baseURL(api.baseURL, model.id), query: api.query }),
-    auth: resolve(api.auth, model.auth, request.apiKey),
-    headers: api.headers,
+/** The inline route a decision or embedding model runs on, composed the way `routeOf` composes a media one. */
+export const inlineRouteOf = <Request extends MediaRoute.MediaRequest, Response>(
+  model: Model<"decision" | "embedding">,
+  api: Host<Request> & { readonly name: string; readonly protocol: MediaProtocol.Inline<Request, Response> },
+  apiKey?: MediaRoute.MediaRequest["apiKey"],
+) =>
+  MediaRoute.inline({
+    ...compose(api, model, apiKey),
+    protocol: { ...api.protocol, id: api.name, provider: model.provider },
   })
+
+type Host<Request> = Api.Connection & {
+  readonly path: EndpointPart<MediaProtocol.Body, Request>
+  readonly headers?: Record<string, string>
 }
+
+const compose = <Request extends MediaRoute.MediaRequest>(
+  api: Host<Request>,
+  model: Model<Exclude<Api.Kind, "language">>,
+  apiKey: MediaRoute.MediaRequest["apiKey"],
+): MediaRoute.Composition<Request> => ({
+  endpoint: Endpoint.path(api.path, { baseURL: Api.baseURL(api.baseURL, model.id) }),
+  auth: resolve(api.auth, model.auth, apiKey),
+  headers: api.headers,
+  query: api.query,
+})
 
 /** Lift a synchronous Schema-class constructor into a typed `InvalidRequest` failure. */
 export const tryRequest = <A>(make: () => A): Effect.Effect<A, AIError> =>

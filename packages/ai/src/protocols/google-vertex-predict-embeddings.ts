@@ -72,12 +72,11 @@ const fromRequest = Effect.fn("GoogleVertexPredictEmbeddings.fromRequest")(funct
   )
 })
 
-const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "google-vertex" }).decodeJson(Response)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "google-vertex" })
+const decodeDocument = route.decodeJson(Response)
 
-export const protocol: Api.Embedding["protocol"] = {
-  id: ID,
-  name: NAME,
-  body: { from: fromRequest },
+export const protocol: Api.Embedding["protocol"] = MediaProtocol.inline(route, {
+  body: { from: (request) => fromRequest(request).pipe(Effect.map((body) => MediaProtocol.json(body))) },
   response: {
     decode: Effect.fn("GoogleVertexPredictEmbeddings.decodeResponse")(function* (response, context) {
       const output = yield* decodeDocument(response)
@@ -89,7 +88,7 @@ export const protocol: Api.Embedding["protocol"] = {
           ? new Usage({ inputTokens: tokens.reduce((sum, count) => sum + count, 0) })
           : undefined,
         native: {
-          [context.metadataKey]: {
+          [MediaProtocol.metadataKey(context.request.model)]: {
             statistics,
             ...(output.value.metadata === undefined ? {} : { metadata: output.value.metadata }),
           },
@@ -97,7 +96,7 @@ export const protocol: Api.Embedding["protocol"] = {
       })
     }),
   },
-}
+})
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({

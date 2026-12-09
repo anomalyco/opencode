@@ -263,7 +263,7 @@ export interface Decision<Name extends string = string, Options extends Decision
     DecisionApi<Name, Options> {
   readonly name: Name
   readonly kind: "decision"
-  readonly protocol: MediaProtocol.Json<DecisionRequest, DecisionResponse> & {
+  readonly protocol: MediaProtocol.Inline<DecisionRequest, DecisionResponse> & {
     /** The host only takes inline data, so URL media is downloaded before `body.from`. */
     readonly inlineMedia?: boolean
   }
@@ -286,7 +286,7 @@ export interface Embedding<Name extends string = string, Options extends Embeddi
     EmbeddingApi<Name, Options> {
   readonly name: Name
   readonly kind: "embedding"
-  readonly protocol: MediaProtocol.Json<EmbeddingRequest, EmbeddingResponse>
+  readonly protocol: MediaProtocol.Inline<EmbeddingRequest, EmbeddingResponse>
   readonly path: EndpointPart<MediaProtocol.Body, EmbeddingRequest>
   /** A copy with `patch` applied; the type argument names the provider options its models take. */
   readonly with: <Next extends EmbeddingOptions = Options>(patch: EmbeddingPatch) => Embedding<Name, Next>

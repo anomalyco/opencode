@@ -142,12 +142,11 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
   )
 }
 
-const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "google" }).decodeJson(Response)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "google" })
+const decodeDocument = route.decodeJson(Response)
 
-export const protocol: Api.Decision["protocol"] = {
-  id: ID,
-  name: NAME,
-  body: { from: fromRequest },
+export const protocol: Api.Decision["protocol"] = MediaProtocol.inline(route, {
+  body: { from: (request) => fromRequest(request).pipe(Effect.map((body) => MediaProtocol.json(body))) },
   response: {
     decode: Effect.fn("GoogleDecisions.decodeResponse")(function* (response, context) {
       const output = yield* decodeDocument(response)
@@ -171,11 +170,14 @@ export const protocol: Api.Decision["protocol"] = {
                 ),
                 ...ProviderShared.modalityUsage(data.usage.input_tokens_by_modality, undefined),
               }),
-        native: data.usage === undefined ? undefined : { [context.metadataKey]: { usage: data.usage } },
+        native:
+          data.usage === undefined
+            ? undefined
+            : { [MediaProtocol.metadataKey(context.request.model)]: { usage: data.usage } },
       })
     }),
   },
-}
+})
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
