@@ -289,6 +289,7 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::speech::SPEECH)
         .register_slot(&crate::crash_notice::CRASH_NOTICE)
         .register_slot(&crate::deep_links::LOOKUPS)
+        .register_slot(&crate::diag_capture::DIAG_CAPTURE)
         .register_slot(&crate::export_logs::EXPORT_LOGS)
         .register_slot(&crate::key_sequence::SEQUENCE)
         .register_slot(&crate::servers::dialog::DIALOG)
@@ -330,6 +331,9 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     });
     b.add_close("perf.closing", |s| {
         crate::shell::perf::on_close(s);
+    });
+    b.add_close("diag_capture.closing", |s| {
+        crate::diag_capture::on_close(s);
     });
     b.add_visibility("status_toast.visibility", |s, shown, tx| {
         crate::status_toast::visibility(s, shown, tx);
@@ -411,9 +415,13 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     language_poll.after("updater.poll");
     #[cfg(target_arch = "wasm32")]
     let _ = language_poll;
-    // Precaution: `export_logs.poll` formats completion/failure toasts via `I18N`.
+    // Precaution: `export_logs.poll` and `diag_capture.poll` format toasts via `I18N`.
     b.schedule(stage::INGEST_LOCAL, "export_logs.poll", |s, _, _| {
         crate::export_logs::poll(s)
+    })
+    .after("language.poll");
+    b.schedule(stage::INGEST_LOCAL, "diag_capture.poll", |s, _, tx| {
+        crate::diag_capture::poll(s, tx)
     })
     .after("language.poll");
 

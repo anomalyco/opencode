@@ -398,6 +398,17 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
         order::LOGS_EXPORT,
         |s, _| s.export_logs(),
     ));
+    // Privacy-safe `.runecap` v1 diagnostic capture (`docs/diagnostic-capture.md`).
+    #[cfg(not(target_arch = "wasm32"))]
+    b.add_command(
+        CommandEntry::<App>::from_key(
+            "diag.save_capture",
+            opencode_i18n::key!("rune.command.diag.saveCapture"),
+            order::DIAG_SAVE_CAPTURE,
+            |s, _| s.save_diagnostic_capture(),
+        )
+        .describe(opencode_i18n::key!("rune.command.diag.saveCapture.description")),
+    );
     b.add_command(
         CommandEntry::<App>::new(
             "perf.toggle",

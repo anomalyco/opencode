@@ -570,6 +570,7 @@ pub fn run_native() {
             }
             if let Some(frame) = telemetry::last_frame() { telemetry::drawn(rt.state.painted_session(), frame); }
             motion_log.frame(rt);
+            diag_capture::on_frame_drawn(rt);
         })
         .on_close(|s, _| {
             plugin_host::on_app_before_quit(Some(s));

@@ -407,7 +407,8 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u8 {
         "windows.persist" | "tab_hibernate.poll" | "annotations.poll_saved"
         | "updater.poll_owed" | "windows.peer.behind" | "reconnect.audit"
         | "free_limit.poll" | "servers.health" | "projects.home" | "launch.trace"
-        | "appearance.poll" | "text_rendering.poll" | "language.poll" | "export_logs.poll"
+        | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"
+        | "export_logs.poll"
         | "updater.poll" | "office.poll" | "glitch.poll" | "open_in.poll" | "tips.poll"
         | "automations.poll" | "auto_tab_groups.poll" | "snooze-tabs.poll" => SKIP_SAME_FRAME,
         "settings.search" | "settings.servers_unavailable" | "settings.worktrees"

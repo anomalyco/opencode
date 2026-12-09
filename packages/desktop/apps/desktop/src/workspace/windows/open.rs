@@ -321,6 +321,7 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             }
             crate::launch::trace::drawn(rt);
             motion_log.frame(rt);
+            crate::diag_capture::on_frame_drawn(rt);
         })
         // Back on screen (the Dock icon, the Window menu): no longer the hidden last window.
         .on_focus(|s, focused, _| {
