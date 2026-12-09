@@ -331,9 +331,9 @@ export const ChatGPTPlugin = define({
       })
     })
     yield* ctx.model.transform((models) => {
+      if (!chatgpt) return
       for (const model of models.list(providerID)) {
         models.update(model.providerID, model.id, (draft) => {
-          if (!chatgpt) return
           draft.compatibility = { ...draft.compatibility, supportsEffortUpdates: false }
           // Token sharing does not support native /responses/compact.
           draft.settings = { ...draft.settings, compaction: { type: "summary" } }

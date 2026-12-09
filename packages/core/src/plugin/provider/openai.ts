@@ -291,11 +291,11 @@ export const OpenAIPlugin = define({
       })
     })
     yield* ctx.model.transform((models) => {
+      if (!chatgpt) return
       for (const model of models.list(Provider.ID.openai)) {
         // ChatGPT-plan tokens only authorize codex-eligible models, and the
         // subscription covers usage, so hide the rest and zero the cost.
         models.update(model.providerID, model.id, (draft) => {
-          if (!chatgpt) return
           if (plan.current) {
             if (plan.current.has(draft.id)) draft.cost = []
             else draft.enabled = false

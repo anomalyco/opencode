@@ -128,8 +128,28 @@ export const resolveRef = Effect.fn("Model.resolveRef")(function* (models: Inter
 })
 
 type Data = {
+  prepared: boolean
   models: Map<Provider.ID, ReadonlyMap<ID, Info>>
   defaultModel?: { providerID: Provider.ID; modelID: ID }
+}
+
+const EMPTY_MODELS: readonly Info[] = Object.freeze([])
+const SMALL_FAMILIES = ["gpt-luna", "gemini-flash-lite", "gemini-flash", "claude-haiku"] as const
+const MAX_TYPES_CACHE_ENTRIES = 32
+
+function cloneValue<T>(value: T): T {
+  if (value === null || typeof value !== "object") return value
+  if (Array.isArray(value)) {
+    const out = new Array<unknown>(value.length)
+    for (let i = 0; i < value.length; i++) out[i] = cloneValue(value[i])
+    return out as T
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return structuredClone(value)
+  const record = value as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  for (const key in record) out[key] = cloneValue(record[key])
+  return out as T
 }
 
 const layer = Layer.effect(
@@ -141,11 +161,16 @@ const layer = Layer.effect(
     const { db } = yield* Database.Service
     const disableFree = ["1", "true"].includes(process.env.OPENCODE_DISABLE_FREE_MODELS?.toLowerCase() ?? "")
     let input: Provider.Snapshot | undefined
+    let prepared = false
     const state: State.Interface<Data, Editor> = State.create<Data, Editor>({
       name: "model",
-      initial: () => ({
-        models: new Map((input?.available ?? []).map((record) => [record.provider.id, record.models])),
-      }),
+      initial: () =>
+        prepared
+          ? {
+              prepared: true,
+              models: new Map((input?.available ?? []).map((record) => [record.provider.id, record.models])),
+            }
+          : { prepared: false, models: new Map() },
       editor: (data) => {
         // Definitions are shared across Locations; a provider's map and a model are copied before their first edit.
         const owned = new WeakSet<ReadonlyMap<ID, Info>>()
@@ -165,7 +190,7 @@ const layer = Layer.effect(
           const current = models.get(modelID)
           if (!current) return undefined
           if (drafts.has(current)) return current as MutableInfo
-          const copy = structuredClone(current) as MutableInfo
+          const copy = cloneValue(current) as MutableInfo
           drafts.add(copy)
           models.set(modelID, copy)
           return copy
@@ -218,13 +243,27 @@ const layer = Layer.effect(
     yield* Effect.addFinalizer(() => State.shutdown(state.reload()))
     let cached:
       | {
+          revision: number
           data: Data
           all: readonly Info[]
           available: readonly Info[]
+          availableByProvider: ReadonlyMap<Provider.ID, readonly Info[]>
           other: ReadonlyMap<Model.Type, readonly Info[]>
           byProvider: ReadonlyMap<Provider.ID, ReadonlyMap<ID, Info>>
+          byTypes: Map<string, readonly Info[]>
         }
       | undefined
+    const materialize = () => {
+      prepared = true
+      try {
+        const candidate = state.get()
+        if (candidate.prepared) return candidate
+        state.invalidate()
+        return state.get()
+      } finally {
+        prepared = false
+      }
+    }
     // An unedited model keeps its shared definition object across rebuilds, so its merged output is reusable.
     const merged = new WeakMap<Info, { provider: Provider.Info | undefined; model: Info }>()
     const read = Effect.fn("Model.snapshot")(function* () {
@@ -234,7 +273,9 @@ const layer = Layer.effect(
           input = current
           state.invalidate()
         }
-        const data = state.get()
+        if (cached && cached.revision === state.revision()) return cached
+        const data = materialize()
+        const revision = state.revision()
         if (cached?.data === data) return cached
         // A failed model transform can remove its plugin's provider/integration registrations.
         // Re-materialize from the surviving inputs, not from the failed candidate's seed.
@@ -282,30 +323,43 @@ const layer = Layer.effect(
           models.forEach((model, id) => {
             if ((model.type ?? "chat") === "chat") return
             models.delete(id)
-            if (model.enabled) other.set(model.type!, [...(other.get(model.type!) ?? []), model])
+            if (!model.enabled) return
+            const type = model.type!
+            const bucket = other.get(type)
+            if (bucket) {
+              bucket.push(model)
+              return
+            }
+            other.set(type, [model])
           }),
         )
         const all = Array.from(byProvider.values())
           .flatMap((models) => Array.from(models.values()))
           .sort((left, right) => right.time.released - left.time.released)
         other.forEach((models) => models.sort((left, right) => right.time.released - left.time.released))
-        cached = freeze(
-          { data, all, available: preferFree(all.filter((model) => model.enabled)), other, byProvider },
-          true,
-        )
+        const available = preferFree(all.filter((model) => model.enabled))
+        const availableByProvider = new Map<Provider.ID, Info[]>()
+        for (const model of available) {
+          const bucket = availableByProvider.get(model.providerID)
+          if (bucket) {
+            bucket.push(model)
+            continue
+          }
+          availableByProvider.set(model.providerID, [model])
+        }
+        cached = {
+          revision,
+          data: freeze(data, true),
+          all: freeze(all, true),
+          available: freeze(available, true),
+          availableByProvider: freeze(availableByProvider, true),
+          other: freeze(other, true),
+          byProvider: freeze(byProvider, true),
+          byTypes: new Map(),
+        }
         return cached
       }
     })
-    const prepare = providers.snapshot().pipe(
-      Effect.tap((current) =>
-        Effect.sync(() => {
-          if (input === current) return
-          input = current
-          state.invalidate()
-        }),
-      ),
-    )
-    const reload = () => prepare.pipe(Effect.andThen(state.reload()))
     let published: typeof cached
     const notify: Effect.Effect<void> = Effect.gen(function* () {
       const value = yield* read()
@@ -324,21 +378,38 @@ const layer = Layer.effect(
       Effect.forkScoped({ startImmediately: true }),
     )
     return Service.of({
-      transform: (update) => prepare.pipe(Effect.andThen(state.transform(update))),
-      reload,
+      // Defer reading Provider.snapshot() until read() so State.batch coalesces transforms into one fold.
+      transform: (update) =>
+        state.transform((editor) => {
+          if (!prepared) return
+          update(editor)
+        }),
+      reload: state.reload,
       get: Effect.fn("Model.get")((providerID, modelID) =>
         read().pipe(Effect.map((value) => value.byProvider.get(providerID)?.get(modelID))),
       ),
       all: Effect.fn("Model.all")(() => read().pipe(Effect.map((value) => value.all))),
       available: Effect.fn("Model.available")((types?: readonly Model.Type[]) =>
         read().pipe(
-          Effect.map((value) =>
-            types === undefined || types.length === 0
-              ? value.available
-              : [...new Set(types)].flatMap((type) =>
-                  type === "chat" ? value.available : (value.other.get(type) ?? []),
-                ),
-          ),
+          Effect.map((value) => {
+            if (types === undefined || types.length === 0) return value.available
+            if (types.length === 1) {
+              const type = types[0]!
+              return type === "chat" ? value.available : (value.other.get(type) ?? EMPTY_MODELS)
+            }
+            const key = types.join("\0")
+            const hit = value.byTypes.get(key)
+            if (hit) return hit
+            const result = freeze(
+              [...new Set(types)].flatMap((type) =>
+                type === "chat" ? value.available : (value.other.get(type) ?? EMPTY_MODELS),
+              ),
+              true,
+            )
+            if (value.byTypes.size >= MAX_TYPES_CACHE_ENTRIES) value.byTypes.clear()
+            value.byTypes.set(key, result)
+            return result
+          }),
         ),
       ),
       default: Effect.fn("Model.default")(function* () {
@@ -366,16 +437,26 @@ const layer = Layer.effect(
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
         const value = yield* read()
-        const models = value.available.filter(
-          (model) =>
-            model.providerID === providerID &&
-            model.status === "active" &&
-            model.capabilities.input.some((item) => item.startsWith("text")) &&
-            model.capabilities.output.some((item) => item.startsWith("text")),
-        )
-        return ["gpt-luna", "gemini-flash-lite", "gemini-flash", "claude-haiku"].flatMap(
-          (family) => models.find((model) => model.family === family) ?? [],
-        )[0]
+        const candidates = value.availableByProvider.get(providerID)
+        if (!candidates) return undefined
+        const matches = new Map<string, Info>()
+        for (const model of candidates) {
+          if (
+            model.status !== "active" ||
+            !model.family ||
+            matches.has(model.family) ||
+            !model.capabilities.input.some((item) => item.startsWith("text")) ||
+            !model.capabilities.output.some((item) => item.startsWith("text"))
+          )
+            continue
+          if (model.family === SMALL_FAMILIES[0]) return model
+          matches.set(model.family, model)
+        }
+        for (const family of SMALL_FAMILIES) {
+          const match = matches.get(family)
+          if (match) return match
+        }
+        return undefined
       }),
     })
   }),

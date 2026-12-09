@@ -1,11 +1,12 @@
 export * as Credential from "./credential.js"
 
-import { asc, desc, eq, type SQL } from "drizzle-orm"
-import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, Schema } from "effect"
+import { asc, desc, eq, sql } from "drizzle-orm"
+import { Cause, Clock, Context, Duration, Effect, Equal, Fiber, Layer, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { CredentialLegacy } from "@opencode/schema/credential-legacy"
 import { Integration } from "@opencode/schema/integration"
 import { Database } from "./database/database.js"
+import { EffectDrizzleSqlite } from "./database/drizzle.js"
 import { Bus } from "./bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { EffectFlock } from "@opencode/util/effect-flock"
@@ -41,6 +42,8 @@ export class Info extends Schema.Class<Info>("Credential.Info")({
 }) {}
 
 export interface Interface {
+  /** Monotonic revision incremented on every credential mutation. Optional for test doubles. */
+  readonly revision?: () => number
   /** Returns every stored credential. */
   readonly all: () => Effect.Effect<Info[]>
   /** Returns stored credentials belonging to one integration. */
@@ -106,11 +109,10 @@ const layer = Layer.effect(
         const credential = stored(row)
         return credential ? [credential] : []
       })
-    const rows = (where?: SQL) =>
+    const rows = () =>
       db
         .select()
         .from(CredentialTable)
-        .where(where)
         .orderBy(asc(CredentialTable.active), asc(CredentialTable.time_created), asc(CredentialTable.id))
         .all()
         .pipe(Effect.orDie, Effect.map(storedRows))
@@ -156,21 +158,101 @@ const layer = Layer.effect(
         }),
       )
 
+    type DbVersion = {
+      readonly dv: number
+      readonly tc: number
+    }
+    type Snapshot = {
+      readonly all: Info[]
+      readonly byID: ReadonlyMap<ID, Info>
+      readonly byIntegration: ReadonlyMap<Integration.ID, Info[]>
+      readonly dbVersion: DbVersion | undefined
+    }
+    const tracksDbVersion = db.$client !== undefined && !EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
+    const readDbVersion = () =>
+      db
+        .get<DbVersion>(sql`SELECT (SELECT data_version FROM pragma_data_version) AS dv, total_changes() AS tc`)
+        .pipe(Effect.orDie)
+    const sameDbVersion = (a: DbVersion | undefined, b: DbVersion | undefined) =>
+      a !== undefined && b !== undefined && a.dv === b.dv && a.tc === b.tc
+    let version = 0
+    let cached: Snapshot | undefined
+    const invalidate = () => {
+      cached = undefined
+      version++
+    }
+    const readRow = (id: ID) =>
+      db
+        .select()
+        .from(CredentialTable)
+        .where(eq(CredentialTable.id, id))
+        .get()
+        .pipe(
+          Effect.orDie,
+          Effect.map((row) => (row ? stored(row) : undefined)),
+        )
+    const syncRow = (id: ID, row: Info | undefined) => {
+      if (!cached) return
+      if (!Equal.equals(cached.byID.get(id), row)) invalidate()
+    }
+    const buildSnapshot = (list: Info[], dbVersion: DbVersion | undefined, started: number): Snapshot => {
+      const byID = new Map<ID, Info>()
+      const byIntegration = new Map<Integration.ID, Info[]>()
+      for (const item of list) {
+        byID.set(item.id, item)
+        const group = byIntegration.get(item.integrationID)
+        if (group) {
+          group.push(item)
+          continue
+        }
+        byIntegration.set(item.integrationID, [item])
+      }
+      const snapshot: Snapshot = { all: list, byID, byIntegration, dbVersion }
+      if (version === started) cached = snapshot
+      return snapshot
+    }
+    const load = (): Effect.Effect<Snapshot> =>
+      Effect.suspend(() => {
+        if (!tracksDbVersion) {
+          if (cached) return Effect.succeed(cached)
+          const started = version
+          return rows().pipe(Effect.map((list) => buildSnapshot(list, undefined, started)))
+        }
+        return Effect.gen(function* () {
+          const dbVersion = yield* readDbVersion()
+          if (cached && sameDbVersion(cached.dbVersion, dbVersion)) return cached
+          if (cached) invalidate()
+          const started = version
+          const list = yield* rows()
+          return buildSnapshot(list, dbVersion, started)
+        })
+      })
+    const emptyList: Info[] = []
+
     const service: Interface = Service.of({
+      revision: () => version,
       refresh: Effect.fn("Credential.refresh")((id, input) =>
         lock(
           id,
           Effect.gen(function* () {
-            const current = yield* service.get(id)
-            if (current?.value.type !== "oauth") return undefined
+            const current = yield* readRow(id)
+            if (current?.value.type !== "oauth") {
+              syncRow(id, current)
+              return undefined
+            }
             if (!input.stale(current.value, yield* Clock.currentTimeMillis)) {
+              syncRow(id, current)
               yield* Effect.logInfo("credential refresh skipped", { credentialID: id, reason: "already_refreshed" })
               return current.value
             }
             const value = yield* input.refresh(current.value).pipe(Effect.timeout("30 seconds"))
-            const latest = yield* service.get(id)
-            if (latest?.value.type !== "oauth") return undefined
+            const latest = yield* readRow(id)
+            if (latest?.value.type !== "oauth") {
+              syncRow(id, latest)
+              return undefined
+            }
             if (latest.value.access !== current.value.access || latest.value.refresh !== current.value.refresh) {
+              syncRow(id, latest)
               yield* Effect.logWarning("credential refresh discarded", {
                 credentialID: id,
                 reason: "changed_meanwhile",
@@ -182,12 +264,11 @@ const layer = Layer.effect(
           }),
         ),
       ),
-      all: () => rows(),
-      list: Effect.fn("Credential.list")((integrationID) => rows(eq(CredentialTable.integration_id, integrationID))),
-      get: Effect.fn("Credential.get")(function* (id) {
-        const row = yield* db.select().from(CredentialTable).where(eq(CredentialTable.id, id)).get().pipe(Effect.orDie)
-        return row ? stored(row) : undefined
-      }),
+      all: () => load().pipe(Effect.map((snapshot) => snapshot.all)),
+      list: Effect.fn("Credential.list")((integrationID) =>
+        load().pipe(Effect.map((snapshot) => snapshot.byIntegration.get(integrationID) ?? emptyList)),
+      ),
+      get: Effect.fn("Credential.get")((id) => load().pipe(Effect.map((snapshot) => snapshot.byID.get(id)))),
       create: Effect.fn("Credential.create")(function* (input) {
         const credential = new Info({
           id: input.id ?? ID.create(),
@@ -223,6 +304,7 @@ const layer = Layer.effect(
               integrationID: credential.integrationID,
             }),
           )
+        invalidate()
         yield* Effect.logInfo("credential created", {
           credentialID: credential.id,
           integrationID: credential.integrationID,
@@ -256,6 +338,7 @@ const layer = Layer.effect(
           )
           .pipe(logFailure("credential activate failed", { credentialID: id }))
         if (integrationID) {
+          invalidate()
           yield* Effect.logInfo("credential activated", { integrationID, credentialID: id })
           yield* bus.publish(Event.Switched, { integrationID, credentialID: id }, { global: true })
         }
@@ -269,6 +352,7 @@ const layer = Layer.effect(
           .get()
           .pipe(logFailure("credential update lookup failed", { credentialID: id }))
         if (!credential?.integrationID) {
+          if (cached?.byID.has(id)) invalidate()
           yield* Effect.logWarning("credential update skipped", { credentialID: id, reason: "credential_missing" })
           return
         }
@@ -281,9 +365,11 @@ const layer = Layer.effect(
           .get()
           .pipe(logFailure("credential update failed", { credentialID: id, integrationID: credential.integrationID }))
         if (!updated) {
+          if (cached?.byID.has(id)) invalidate()
           yield* Effect.logWarning("credential update skipped", { credentialID: id, reason: "credential_removed" })
           return
         }
+        invalidate()
         yield* Effect.logInfo("credential updated", {
           credentialID: id,
           integrationID: credential.integrationID,
@@ -323,6 +409,7 @@ const layer = Layer.effect(
           )
           .pipe(logFailure("credential remove failed", { credentialID: id }))
         if (!removed) return
+        invalidate()
         yield* Effect.logInfo("credential removed", {
           credentialID: id,
           integrationID: removed.integrationID,
