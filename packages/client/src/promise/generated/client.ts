@@ -130,6 +130,8 @@ import type {
   ProviderListOutput,
   ProviderGetInput,
   ProviderGetOutput,
+  ExperimentalProviderDiscoverInput,
+  ExperimentalProviderDiscoverOutput,
   IntegrationListInput,
   IntegrationListOutput,
   IntegrationGetInput,
@@ -1374,6 +1376,20 @@ export function make(options: ClientOptions) {
             requestOptions,
           ).then((value) => value.data),
       },
+      provider: {
+        discover: (input: ExperimentalProviderDiscoverInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalProviderDiscoverOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/provider/discover`,
+              body: { api: input["api"], baseURL: input["baseURL"], key: input["key"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
       integration: {
         wellknown: {
           add: (input: ExperimentalIntegrationWellknownAddInput, requestOptions?: RequestOptions) =>
@@ -2308,7 +2324,12 @@ export function make(options: ClientOptions) {
             {
               method: "PATCH",
               path: `/api/experimental/config`,
-              body: { shell: input?.["shell"], agents: input?.["agents"], experimental: input?.["experimental"] },
+              body: {
+                shell: input?.["shell"],
+                agents: input?.["agents"],
+                experimental: input?.["experimental"],
+                providers: input?.["providers"],
+              },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,

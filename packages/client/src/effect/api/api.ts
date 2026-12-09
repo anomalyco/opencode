@@ -1652,6 +1652,23 @@ export interface ProviderApi<E = never> {
   readonly get: ProviderGetOperation<E>
 }
 
+export type ExperimentalProviderDiscoverInput = {
+  readonly api: "openai" | "anthropic"
+  readonly baseURL: string
+  readonly key?: string | undefined
+}
+export type ExperimentalProviderDiscoverOutput = ReadonlyArray<{
+  readonly id: string
+  readonly name?: string | undefined
+}>
+export type ExperimentalProviderDiscoverOperation<E = never> = (
+  input: ExperimentalProviderDiscoverInput,
+) => Effect.Effect<ExperimentalProviderDiscoverOutput, E>
+
+export interface ExperimentalProviderApi<E = never> {
+  readonly discover: ExperimentalProviderDiscoverOperation<E>
+}
+
 export type IntegrationListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type IntegrationListOutput = {
   readonly location: Location.PublicRef
@@ -3259,6 +3276,134 @@ export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly agents?: { readonly title?: { readonly model?: string | null | undefined } | undefined } | undefined
   readonly experimental?: { readonly mcp_apps?: boolean | null | undefined } | undefined
+  readonly providers?:
+    | {
+        readonly [x: string]: {
+          readonly canonical?: Provider.ID | undefined
+          readonly name?: string | undefined
+          readonly env?: ReadonlyArray<string> | undefined
+          readonly package?: string | undefined
+          readonly compatibility?:
+            | {
+                readonly reasoningField?: Model.ReasoningField | undefined
+                readonly requireReasoning?: boolean | undefined
+                readonly maxTokensField?: Model.MaxTokensField | undefined
+                readonly requireFinishReason?: boolean | undefined
+                readonly requireAssistantAfterTool?: boolean | undefined
+                readonly supportsPromptCacheKey?: boolean | undefined
+                readonly streamUsage?: boolean | undefined
+                readonly cacheFormat?: ("anthropic" | "alibaba") | undefined
+                readonly requireSignature?: boolean | undefined
+                readonly mediaInput?: Model.MediaInput | undefined
+              }
+            | undefined
+          readonly settings?:
+            | ({
+                readonly timeout?: number | false | undefined
+                readonly headerTimeout?: number | false | undefined
+                readonly chunkTimeout?: number | false | undefined
+                readonly compaction?: Provider.Compaction | undefined
+                readonly cache?: Provider.Cache | undefined
+                readonly transport?: Provider.Transport | undefined
+                readonly encoding?: Provider.Encoding | undefined
+                readonly tls?: Provider.Tls | undefined
+              } & { readonly [x: string]: Schema.Json | undefined })
+            | undefined
+          readonly headers?: { readonly [x: string]: string } | undefined
+          readonly body?: { readonly [x: string]: Schema.Json } | undefined
+          readonly identity?: string | undefined
+          readonly models?:
+            | {
+                readonly [x: string]: {
+                  readonly modelID?: string | undefined
+                  readonly type?: Model.Type | undefined
+                  readonly family?: string | undefined
+                  readonly name?: string | undefined
+                  readonly releaseDate?: string | undefined
+                  readonly compatibility?: Model.Compatibility | undefined
+                  readonly package?: string | undefined
+                  readonly settings?:
+                    | ({
+                        readonly compaction?: Provider.Compaction | undefined
+                        readonly cache?: Provider.Cache | undefined
+                        readonly encoding?: Provider.Encoding | undefined
+                      } & { readonly [x: string]: Schema.Json | undefined })
+                    | undefined
+                  readonly headers?: { readonly [x: string]: string } | undefined
+                  readonly body?: { readonly [x: string]: Schema.Json } | undefined
+                  readonly capabilities?:
+                    | {
+                        readonly tools?: boolean | undefined
+                        readonly freeform?: ReadonlyArray<"text" | "regex" | "lark"> | undefined
+                        readonly input?: ReadonlyArray<string> | undefined
+                        readonly output?: ReadonlyArray<string> | undefined
+                        readonly temperature?: boolean | undefined
+                        readonly reasoning?:
+                          | (
+                              | { readonly supported: false }
+                              | {
+                                  readonly supported: true
+                                  readonly toggle?: boolean | undefined
+                                  readonly effort?: ReadonlyArray<string> | undefined
+                                  readonly budget?:
+                                    | { readonly min?: number | undefined; readonly max?: number | undefined }
+                                    | undefined
+                                }
+                            )
+                          | undefined
+                      }
+                    | undefined
+                  readonly variants?:
+                    | ReadonlyArray<{
+                        readonly id: string
+                        readonly settings?:
+                          | ({
+                              readonly compaction?: Provider.Compaction | undefined
+                              readonly encoding?: Provider.Encoding | undefined
+                            } & { readonly [x: string]: Schema.Json | undefined })
+                          | undefined
+                        readonly headers?: { readonly [x: string]: string } | undefined
+                        readonly body?: { readonly [x: string]: Schema.Json } | undefined
+                      }>
+                    | undefined
+                  readonly cost?:
+                    | {
+                        readonly tier?: { readonly type: "context"; readonly size: number } | undefined
+                        readonly input: Money.USDPerMillionTokens
+                        readonly output: Money.USDPerMillionTokens
+                        readonly cache?:
+                          | {
+                              readonly read?: Money.USDPerMillionTokens | undefined
+                              readonly write?: Money.USDPerMillionTokens | undefined
+                            }
+                          | undefined
+                      }
+                    | ReadonlyArray<{
+                        readonly tier?: { readonly type: "context"; readonly size: number } | undefined
+                        readonly input: Money.USDPerMillionTokens
+                        readonly output: Money.USDPerMillionTokens
+                        readonly cache?:
+                          | {
+                              readonly read?: Money.USDPerMillionTokens | undefined
+                              readonly write?: Money.USDPerMillionTokens | undefined
+                            }
+                          | undefined
+                      }>
+                    | undefined
+                  readonly disabled?: boolean | undefined
+                  readonly limit?:
+                    | {
+                        readonly context?: number | undefined
+                        readonly input?: number | undefined
+                        readonly output?: number | undefined
+                      }
+                    | undefined
+                }
+              }
+            | undefined
+        } | null
+      }
+    | undefined
 }
 export type ExperimentalConfigUpdateOutput = void
 export type ExperimentalConfigUpdateOperation<E = never> = (
@@ -3510,6 +3655,7 @@ export interface AppApi<E = never> {
     readonly session: ExperimentalSessionApi<E>
     readonly generate: ExperimentalGenerateApi<E>
     readonly voice: ExperimentalVoiceApi<E>
+    readonly provider: ExperimentalProviderApi<E>
     readonly integration: ExperimentalIntegrationApi<E>
     readonly mcp: ExperimentalMcpApi<E>
     readonly file: ExperimentalFileApi<E>

@@ -2,7 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { Config } from "@opencode/schema/config"
-import { Effect, Schema } from "effect"
+import { Effect, Schedule, Schema } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
@@ -284,3 +284,106 @@ function readConfigDoc(server: { base: string; headers: Record<string, string> }
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
+
+it.live("adds and removes a global custom provider that accepts an API key", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-custom-provider-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  // keep this comment
+  "shell": "bash"
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+    const patch = (body: unknown) =>
+      Effect.promise(() =>
+        fetch(new URL("/api/experimental/config", server.base), {
+          method: "PATCH",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      )
+
+    const provider = {
+      name: "Acme",
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: { baseURL: "https://llm.acme.example/v1" },
+      models: { "qwen3-coder": { name: "qwen3-coder" }, "kimi-k3": {} },
+    }
+    expect((yield* patch({ providers: { acme: provider } })).status).toBe(204)
+    expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).toContain("// keep this comment")
+    expect((yield* readConfigDoc(server, config))?.info.providers?.acme).toMatchObject({
+      name: "Acme",
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: { baseURL: "https://llm.acme.example/v1" },
+    })
+
+    // The provider's integration registers once plugins see the config change, then offers a key method,
+    // so the API key entered next to it can be stored. The app retries the same way.
+    const connectKey = Effect.promise(() =>
+      fetch(new URL("/api/integration/acme/connect/key", server.base), {
+        method: "POST",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ key: "sk-test" }),
+      }),
+    ).pipe(
+      Effect.filterOrFail((response) => response.status !== 404),
+      Effect.retry({ times: 50, schedule: Schedule.spaced("100 millis") }),
+    )
+    expect((yield* connectKey).status).toBe(204)
+    const models = yield* Effect.promise(() =>
+      fetch(new URL("/api/model", server.base), { headers: server.headers }).then((res) => res.text()),
+    )
+    expect(models).toContain("qwen3-coder")
+    expect(models).toContain("kimi-k3")
+
+    expect((yield* patch({ providers: { acme: null } })).status).toBe(204)
+    const text = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(text).not.toContain("acme")
+    expect(text).not.toContain('"providers"')
+    expect(text).toContain('"shell": "bash"')
+  }),
+)
+
+it.live("discovers a custom provider's models through the server", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-provider-discover-")))
+    const upstream = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch: (request) =>
+            request.headers.get("authorization") === "Bearer sk-good"
+              ? Response.json({ data: [{ id: "qwen3-coder" }, { id: "deepseek-v4" }] })
+              : Response.json({ error: { message: "bad key" } }, { status: 401 }),
+        }),
+      ),
+      (server) => Effect.promise(() => server.stop(true)),
+    )
+    const server = yield* startServer(path.join(tmp.path, "global"))
+    const discover = (key: string) =>
+      Effect.promise(() =>
+        fetch(new URL("/api/experimental/provider/discover", server.base), {
+          method: "POST",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify({ api: "openai", baseURL: `http://127.0.0.1:${upstream.port}/v1`, key }),
+        }).then(async (response) => ({ status: response.status, body: await response.json() })),
+      )
+
+    expect(yield* discover("sk-good")).toEqual({
+      status: 200,
+      body: [{ id: "deepseek-v4" }, { id: "qwen3-coder" }],
+    })
+    const rejected = yield* discover("sk-bad")
+    expect(rejected.status).toBe(400)
+    expect(JSON.stringify(rejected.body)).toContain("bad key")
+  }),
+)

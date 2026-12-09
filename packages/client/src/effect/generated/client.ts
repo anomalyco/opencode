@@ -136,6 +136,8 @@ import type {
   ProviderListOutput,
   ProviderGetInput,
   ProviderGetOutput,
+  ExperimentalProviderDiscoverInput,
+  ExperimentalProviderDiscoverOutput,
   IntegrationListInput,
   IntegrationListOutput,
   IntegrationGetInput,
@@ -1132,6 +1134,18 @@ const EndpointProviderGet = (raw: RawClient["server.provider"]) => (input: Provi
 const adaptGroupProvider = (raw: RawClient["server.provider"]) => ({
   list: EndpointProviderList(raw),
   get: EndpointProviderGet(raw),
+})
+
+const EndpointExperimentalProviderDiscover =
+  (raw: RawClient["server.provider"]) => (input: ExperimentalProviderDiscoverInput) =>
+    preserveEffect<ExperimentalProviderDiscoverOutput>()(
+      raw["provider.discover"]({ payload: { api: input["api"], baseURL: input["baseURL"], key: input["key"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const adaptGroupExperimentalProvider = (raw: RawClient["server.provider"]) => ({
+  discover: EndpointExperimentalProviderDiscover(raw),
 })
 
 const EndpointIntegrationList = (raw: RawClient["server.integration"]) => (input?: IntegrationListInput) =>
@@ -2411,7 +2425,12 @@ const adaptGroupConfig = (raw: RawClient["server.config"]) => ({
 const EndpointExperimentalConfigUpdate = (raw: RawClient["server.config"]) => (input?: ExperimentalConfigUpdateInput) =>
   preserveEffect<ExperimentalConfigUpdateOutput>()(
     raw["config.update"]({
-      payload: { shell: input?.["shell"], agents: input?.["agents"], experimental: input?.["experimental"] },
+      payload: {
+        shell: input?.["shell"],
+        agents: input?.["agents"],
+        experimental: input?.["experimental"],
+        providers: input?.["providers"],
+      },
     }).pipe(Effect.mapError(mapClientError)),
   )
 
@@ -2431,6 +2450,7 @@ const adaptClient = (raw: RawClient) => {
       session: adaptGroupExperimentalSession(raw["server.session"]),
       generate: adaptGroupExperimentalGenerate(raw["server.generate"]),
       voice: adaptGroupExperimentalVoice(raw["server.voice"]),
+      provider: adaptGroupExperimentalProvider(raw["server.provider"]),
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),
       mcp: adaptGroupExperimentalMcp(raw["server.mcp"]),
       file: adaptGroupExperimentalFile(raw["server.fs"]),

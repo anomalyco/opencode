@@ -617,8 +617,19 @@ function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
   const withTitle =
     patch.agents?.title?.model === undefined ? withShell : applyTitleModelPatch(withShell, patch.agents.title.model)
-  if (patch.experimental?.mcp_apps === undefined) return withTitle
-  return editConfigJson(withTitle, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
+  const withMcpApps =
+    patch.experimental?.mcp_apps === undefined
+      ? withTitle
+      : editConfigJson(withTitle, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
+  const withProviders = Object.entries(patch.providers ?? {}).reduce(
+    (text, [id, provider]) => editConfigJson(text, ["providers", id], provider ?? undefined),
+    withMcpApps,
+  )
+  const parsed: unknown = parse(withProviders, [], { allowTrailingComma: true })
+  // Removing the last provider leaves no empty `providers` object behind.
+  return patch.providers && isRecord(parsed) && isRecord(parsed.providers) && Object.keys(parsed.providers).length === 0
+    ? editConfigJson(withProviders, ["providers"], undefined)
+    : withProviders
 }
 
 function applyTitleModelPatch(text: string, model: string | null) {
