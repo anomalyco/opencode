@@ -71,6 +71,8 @@ export type ProviderAccounts = {
   readonly problem: boolean
   /** The active account is a Claude Agent login. */
   readonly claude: boolean
+  /** The identity whose sign-in this is. An identity has one account, so there is no other to add. */
+  readonly identity?: string
 }
 
 type DialogMeta = {
@@ -346,6 +348,7 @@ export type ProviderDialogBody =
       readonly busy: boolean
       readonly activeID: string | undefined
       readonly canAdd: boolean
+      readonly identity: string | undefined
     }
   | {
       readonly kind: "claude"
@@ -418,7 +421,8 @@ function selectBody(
       action: step.action,
       busy,
       activeID: step.action.type === "activating" ? step.action.accountID : state.accounts.activeID,
-      canAdd: !busy && (connect?.methods.length ?? 0) > 0,
+      canAdd: !busy && (connect?.methods.length ?? 0) > 0 && state.accounts.identity === undefined,
+      identity: state.accounts.identity,
     }
   }
 

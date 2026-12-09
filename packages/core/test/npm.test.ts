@@ -226,7 +226,9 @@ describe.concurrent("Npm.follows", () => {
   })
 })
 
-describe.concurrent("Npm.add", () => {
+// Serial: each Git install spawns dozens of git processes. Run together on a loaded 4-vCPU Windows runner, they took
+// "checks and updates mutable Git packages" past the 30s timeout.
+describe("Npm.add", () => {
   test("locates cached scoped package specs without reifying", async () => {
     await using tmp = await tmpdir()
     const spec = "@fixture/provider@1.0.0"

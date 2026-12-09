@@ -106,7 +106,7 @@ export function createAutoTabSections(input: {
     // A collapsed group shows what its hidden tabs would: one working, or one waiting on the user or unread.
     const statuses = createMemo(
       mapArray(
-        () => group()?.allTabs ?? [],
+        () => (group()?.collapsed ? (group()?.allTabs ?? []) : []),
         (tab) =>
           tab.type === "session"
             ? useSessionTabAvatarState(

@@ -122,6 +122,8 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | GPT Image 2.5 Sunburst      | gpt-image-2.5-sunburst      | `https://opencode.ai/inference/openai/v1/images/generations`                                | `@ai-sdk/openai`            |
 | Nano Banana 2.1             | gemini-nano-banana-2.1      | `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-2.1:generateContent` | `@ai-sdk/google`            |
 | Grok Imagine Image 2.0      | grok-imagine-image-2.0      | `https://opencode.ai/inference/xai/v1/images/generations`                                   | `@ai-sdk/xai`               |
+| Grok Imagine Video 1.5      | grok-imagine-video-1.5      | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
+| Grok Imagine Video 1.5 Lite | grok-imagine-video-1.5-lite | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
 | text-embedding-3-small      | text-embedding-3-small      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | text-embedding-3-large      | text-embedding-3-large      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Gemini Embedding 2          | gemini-embedding-2          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
@@ -265,6 +267,17 @@ curl https://opencode.ai/inference/openai/v1/images/generations \
 Google takes its native `contents` and `generationConfig`, and xAI its native options such as `resolution` and
 `quality`. OpenAI Images and xAI Images also accept edits at `/images/edits`.
 
+### Video models
+
+`grok-imagine-video-1.5` and `grok-imagine-video-1.5-lite` generate videos on xAI's Grok Imagine API. They aren't chat
+models. The models endpoint lists them with a `type` of `video`, and you call them on the native API with a Console key.
+The `@opencode/ai/providers/xai/videos` package drives the create and poll from an application.
+
+A create posts to `https://opencode.ai/inference/xai/v1/videos/generations` and answers a `request_id`. Poll
+`https://opencode.ai/inference/xai/v1/videos/<request_id>` for `status` and `progress`, and once the job is done, for
+`video.url` and `usage`. xAI offers no cancel for a running job, so a job finishes on its own. xAI retains these
+requests for 30 days, as [Privacy](#privacy) notes.
+
 ### Embedding models
 
 `text-embedding-3-small`, `qwen3-embedding-8b`, and the other embedding models in the table above turn text into
@@ -292,8 +305,8 @@ Vectors from different models aren't comparable, so embed your documents and you
 
 ## Pricing
 
-Console uses pay-as-you-go pricing. Below are the prices **per 1M tokens**, with image models priced per image where
-noted.
+Console uses pay-as-you-go pricing. Below are the prices **per 1M tokens**, with image models priced per image and
+video models priced per second where noted.
 
 <div class="docs-table-scroll" role="region" aria-label="Console model pricing" tabIndex={0}>
 
@@ -430,6 +443,16 @@ models to generate session titles.
 | GPT Image 2.5 Sunburst | $1.00 / image                        | Plus $8 / $30 per 1M input / output tokens, and $2 per 1M cached input tokens.               |
 | Nano Banana 2.1        | $1.50 / $7.50 / $30.00 per 1M tokens | Input / text output / image output. About $0.034 per 1K image, $0.050 per 2K, $0.113 per 4K. |
 | Grok Imagine Image 2.0 | $0.04 / image                        | $0.01 per input image; quality and resolution can raise the output price to $0.05–$0.08.     |
+
+### Video pricing
+
+Grok Imagine Video models charge for the seconds of video they deliver, at the per-second rate for the resolution you
+asked for when you created the job, plus $0.01 for each input image. A job that fails isn't charged.
+
+| Model                       | 480p           | 720p           | 1080p          | Input image   |
+| --------------------------- | -------------- | -------------- | -------------- | ------------- |
+| Grok Imagine Video 1.5      | $0.08 / second | $0.14 / second | $0.25 / second | $0.01 / image |
+| Grok Imagine Video 1.5 Lite | $0.02 / second | $0.03 / second | $0.14 / second | $0.01 / image |
 
 ### Embedding pricing
 

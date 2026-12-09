@@ -421,6 +421,8 @@ const source = {
   "ui.sessionTimeline.notice.restart": "Continuing after restart",
   "ui.message.queued": "Queued",
   "ui.message.attachment.alt": "attachment",
+  "ui.markdownMedia.toggle": "Media for {{files}}",
+  "ui.markdownMedia.more": "Show {{count}} more",
 
   "ui.patch.action.deleted": "Deleted",
   "ui.patch.action.created": "Created",
@@ -435,6 +437,22 @@ const source = {
   "ui.question.classic.multiHint": "Select all answers that apply",
   "ui.question.custom.placeholder": "Type your answer…",
   "ui.question.custom.answerPlaceholder": "Type your own answer…",
+  "ui.secret.scope.global": "Global",
+  "ui.secret.scope.project": "Project",
+  "ui.secret.card.global": "Secret · Global",
+  "ui.secret.card.project": "Secret · Project",
+  "ui.secret.card.tooltip": "Saved to OpenCode Secrets; removing this chip only detaches it from this message.",
+  "ui.secret.status.saved": "Saved · Write-only",
+  "ui.secret.status.alreadySet": "Already set · Write-only",
+  "ui.secret.status.declined": "Declined",
+  "ui.secret.status.waiting": "Waiting for secret…",
+  "ui.secret.placeholder": "Paste secret value",
+  "ui.secret.emptyError": "Enter a secret value",
+  "ui.secret.showValue": "Show secret value",
+  "ui.secret.hideValue": "Hide secret value",
+  "ui.secret.save": "Save",
+  "ui.secret.dismiss": "Dismiss",
+  "ui.secret.add": "Add secret",
 } satisfies Record<string, string>
 
 export type Key = keyof typeof source

@@ -205,7 +205,7 @@ impl State {
 
     /// The incarnation of `id`'s transcript window. A completion publishes into the window only while it is the
     /// incarnation the completion began in (models M2 rule 5, deviation O6-held-message-read).
-    pub(crate) fn incarnation(&self, id: &SessionID) -> u64 {
+    pub fn incarnation(&self, id: &SessionID) -> u64 {
         self.sessions.get(id).map_or(0, |session| session.incarnation)
     }
 

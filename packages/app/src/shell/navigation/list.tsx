@@ -10,6 +10,7 @@ import {
   Switch,
   type JSX,
 } from "solid-js"
+import { ActivityRing } from "@opencode/ui/activity-ring"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
@@ -83,6 +84,8 @@ export type NavigationGroupActions = {
   onUngroup?: (id: string) => void
   onEditProject?: (server: ServerConnection.Key, projectID: string) => void
   onCloseProject?: (server: ServerConnection.Key, projectID: string) => void
+  /** Marks every session a section holds read or unread, from its header's menu. */
+  onMarkSectionRead?: (keys: NavigationKey[], read: boolean) => void
 }
 
 const NEEDS_YOU = new Set(["approval", "question", "unread", "failed"])
@@ -295,7 +298,10 @@ export function NavigationList(props: NavigationListProps) {
       onKeyDown={onKeyDown}
       onFocusIn={onFocusIn}
     >
-      <div class="relative flex w-full shrink-0 flex-col gap-[3px]">
+      <div
+        class="relative flex w-full shrink-0 flex-col gap-[3px]"
+        classList={{ "[&>button:last-of-type]:pe-8": !!props.options }}
+      >
         <div data-slot="navigation-new-session-row" class="relative flex w-full">
           <ListAction
             action="navigation-new-session"
@@ -405,7 +411,11 @@ function SectionView(props: {
       : undefined
   }
 
+  const marks = () =>
+    !!actions().onMarkSectionRead && (props.section.unread.length > 0 || props.section.read.length > 0)
+
   const hasMenu = () =>
+    marks() ||
     (!!group() && !!(actions().onRenameGroup || actions().onRecolorGroup || actions().onUngroup)) ||
     (!!project() && !!(actions().onEditProject || actions().onCloseProject))
 
@@ -420,6 +430,28 @@ function SectionView(props: {
         {(item) => <GroupMenuItems group={item()} actions={actions()} onRename={() => setRenaming(true)} />}
       </Show>
       <Show when={project()}>{(item) => <ProjectMenuItems {...item()} actions={actions()} />}</Show>
+      <Show when={marks() && actions().onMarkSectionRead}>
+        {(mark) => (
+          <>
+            <Show when={group() || project()}>
+              <Menu.Separator />
+            </Show>
+            <Show when={props.section.unread.length > 0}>
+              <Menu.Item data-action="navigation-section-mark-read" onSelect={() => mark()(props.section.unread, true)}>
+                {language.t("navigation.section.markAllRead")}
+              </Menu.Item>
+            </Show>
+            <Show when={props.section.read.length > 0}>
+              <Menu.Item
+                data-action="navigation-section-mark-unread"
+                onSelect={() => mark()(props.section.read, false)}
+              >
+                {language.t("navigation.section.markAllUnread")}
+              </Menu.Item>
+            </Show>
+          </>
+        )}
+      </Show>
     </>
   )
 
@@ -487,14 +519,15 @@ function SectionView(props: {
               id={headerId}
               label={text()}
               leading={leading()}
-              count={
-                ["status", "pinned", "group", "server"].includes(props.section.heading?.type ?? "")
-                  ? undefined
-                  : props.section.total
-              }
               collapsible={props.section.collapsible}
               collapsed={props.section.collapsed}
               mark={props.section.collapsed ? props.section.hiddenMark : undefined}
+              tray={props.section.heading?.type === "running"}
+              trayLabel={
+                props.section.collapsed && props.section.running > 0
+                  ? language.plural("navigation.running", props.section.running)
+                  : undefined
+              }
               menu={hasMenu() ? groupMenu : undefined}
               renaming={renaming()}
               onToggle={props.onToggle}
@@ -581,10 +614,16 @@ function SectionHeader(props: {
   id: string
   label: string
   leading: JSX.Element
-  count?: number
   collapsible: boolean
   collapsed: boolean
-  mark: "attention" | "unread" | undefined
+  mark: "attention" | "unread" | "working" | undefined
+  /**
+   * The Running tray at the bottom: a chevron at the end, in the column of the other headers' marks, that points up
+   * while collapsed; while collapsed it says how many are running, followed by the activity ring.
+   */
+  tray?: boolean
+  /** What a collapsed Running tray says in place of its name, such as "4 running". */
+  trayLabel?: string
   /** The header's menu items, for its options button and its context menu. */
   menu?: () => JSX.Element
   /** Keeps focus off the header while its rename field takes over. */
@@ -624,24 +663,38 @@ function SectionHeader(props: {
           type="button"
           id={props.id}
           aria-expanded={!props.collapsed}
-          class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 pe-8 text-start text-[13px] leading-4 font-medium text-v2-text-text-faint hover:text-v2-text-text-base focus-visible:-outline-offset-2"
+          class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 text-start text-[13px] leading-4 font-medium text-v2-text-text-faint hover:text-v2-text-text-base focus-visible:-outline-offset-2"
+          classList={{ "pe-8": !props.tray, "pe-2": !!props.tray }}
           onClick={() => props.onToggle()}
         >
           {leading()}
           <span class="min-w-0 truncate" classList={{ "ms-1": !!props.leading }}>
-            {props.label}
+            {props.trayLabel ?? props.label}
           </span>
-          <Show when={props.count !== undefined}>
-            <span class="shrink-0 font-normal text-v2-text-text-faint tabular-nums">{props.count}</span>
+          <Show
+            when={props.tray}
+            fallback={
+              <Icon
+                name="fill-triangle-down"
+                class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
+                classList={{ "-rotate-90 rtl:rotate-90": props.collapsed }}
+              />
+            }
+          >
+            <Show when={props.trayLabel}>
+              <ActivityRing class="ms-1 shrink-0 text-v2-icon-icon-muted" />
+            </Show>
+            <span class="min-w-0 flex-1" />
+            <Icon
+              name="chevron-down"
+              size="small"
+              class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
+              classList={{ "rotate-180": props.collapsed }}
+            />
           </Show>
-          <Icon
-            name="fill-triangle-down"
-            class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
-            classList={{ "-rotate-90 rtl:rotate-90": props.collapsed }}
-          />
         </button>
       </Show>
-      <Show when={props.mark}>
+      <Show when={!props.tray && props.mark}>
         {(value) => (
           <span
             aria-hidden="true"
@@ -652,13 +705,15 @@ function SectionHeader(props: {
                 !!props.menu,
             }}
           >
-            <span
-              class="size-[7px] rounded-full"
-              classList={{
-                "bg-v2-background-bg-accent": value() === "unread",
-                "bg-v2-state-fg-warning": value() === "attention",
-              }}
-            />
+            <Show when={value() !== "working"} fallback={<ActivityRing class="shrink-0 text-v2-icon-icon-muted" />}>
+              <span
+                class="size-[7px] rounded-full"
+                classList={{
+                  "bg-v2-background-bg-accent": value() === "unread",
+                  "bg-v2-state-fg-warning": value() === "attention",
+                }}
+              />
+            </Show>
           </span>
         )}
       </Show>
@@ -772,11 +827,7 @@ function GroupMenuItems(props: { group: NavigationGroup; actions: NavigationGrou
 }
 
 /** Edit project and Close, for a project section's header. */
-function ProjectMenuItems(props: {
-  server: ServerConnection.Key
-  projectID: string
-  actions: NavigationGroupActions
-}) {
+function ProjectMenuItems(props: { server: ServerConnection.Key; projectID: string; actions: NavigationGroupActions }) {
   const language = useLanguage()
 
   return (
