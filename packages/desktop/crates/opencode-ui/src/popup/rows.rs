@@ -43,7 +43,7 @@ pub(super) fn detail_row(p: &Pal, look: Look, key: &str, i: &super::menu::Item) 
         .pr(look.pad_r)
         .gap(look.gap)
         .center_y()
-        .children(i.glyph.and_then(super::menu::Glyph::mono).map(|g| icon(g, 16.0).color(p.icon_muted)))
+        .children(i.glyph.as_ref().and_then(super::menu::Glyph::mono).map(|g| icon(g, 16.0).color(p.icon_muted)))
         .child(text(i.title.clone()).font(TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04)).color(p.text).truncate_fade().shrink())
 }
 

@@ -54,10 +54,10 @@ pub struct Item {
 }
 
 /// A row's icon, the same when it's the same icon.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Glyph {
     /// 14 pt, in the title's ink.
-    Ink(&'static Icon),
+    Ink(rune::IconSource),
     /// 14 pt, in `icon-weak` (`text-icon-weak`).
     Weak(&'static Icon),
     /// An app's 16 pt mark in its own colours (`AppIcon`), by its id, in the appearance's variant.
@@ -72,9 +72,10 @@ pub(super) enum Glyph {
 
 impl Glyph {
     /// A one-colour glyph's icon; None for an app's mark or status indicator.
-    pub(super) fn mono(self) -> Option<&'static Icon> {
+    pub(super) fn mono(&self) -> Option<rune::IconSource> {
         match self {
-            Glyph::Ink(g) | Glyph::Weak(g) | Glyph::Slot(g) => Some(g),
+            Glyph::Ink(g) => Some(g.clone()),
+            Glyph::Weak(g) | Glyph::Slot(g) => Some((*g).into()),
             Glyph::App(_) | Glyph::Status(_) | Glyph::Swatch(..) => None,
         }
     }
@@ -83,7 +84,8 @@ impl Glyph {
 impl PartialEq for Glyph {
     fn eq(&self, other: &Glyph) -> bool {
         match (self, other) {
-            (Glyph::Ink(a), Glyph::Ink(b)) | (Glyph::Weak(a), Glyph::Weak(b)) | (Glyph::Slot(a), Glyph::Slot(b)) => std::ptr::eq(*a, *b),
+            (Glyph::Ink(a), Glyph::Ink(b)) => a == b,
+            (Glyph::Weak(a), Glyph::Weak(b)) | (Glyph::Slot(a), Glyph::Slot(b)) => std::ptr::eq(*a, *b),
             (Glyph::App(a), Glyph::App(b)) => a == b,
             (Glyph::Status(a), Glyph::Status(b)) => a == b,
             (Glyph::Swatch(a, x), Glyph::Swatch(b, y)) => a == b && x == y,
@@ -188,8 +190,8 @@ impl Item {
     }
 
     /// A 14 pt icon before the title, as menu-v2's items lead with one (`menu.tsx`).
-    pub fn icon(mut self, glyph: &'static Icon) -> Item {
-        self.glyph = Some(Glyph::Ink(glyph));
+    pub fn icon(mut self, glyph: impl Into<rune::IconSource>) -> Item {
+        self.glyph = Some(Glyph::Ink(glyph.into()));
         self
     }
 
@@ -468,7 +470,7 @@ impl Menu {
     /// [`Menu::submenu`] led by `glyph`, as the location card's branch and folder rows are.
     pub fn submenu_icon(mut self, id: impl Into<String>, title: impl Into<String>, glyph: &'static Icon, menu: Menu) -> Menu {
         self.hug_w.clear();
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: Some(Glyph::Ink(glyph)), enabled: true, split_at: None, note: None })));
+        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: Some(Glyph::Ink(glyph.into())), enabled: true, split_at: None, note: None })));
         self
     }
 
@@ -478,7 +480,7 @@ impl Menu {
         self.hug_w.clear();
         let title = path.into();
         let split_at = title.rfind(['/', '\\']).filter(|&i| i > 0);
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title, menu, glyph: Some(Glyph::Ink(glyph)), enabled: true, split_at, note: None })));
+        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title, menu, glyph: Some(Glyph::Ink(glyph.into())), enabled: true, split_at, note: None })));
         self
     }
 
@@ -645,7 +647,7 @@ pub(super) fn hug_width(menu: &Menu) -> f32 {
         }
         Entry::Group(t) => MENU.pad_l + w(t, GROUP) + MENU.pad_r,
         Entry::Sub(sub) => {
-            let lead = sub.glyph.and_then(Glyph::mono).map_or(0.0, |_| 16.0 + sub_look.gap);
+            let lead = sub.glyph.as_ref().and_then(Glyph::mono).map_or(0.0, |_| 16.0 + sub_look.gap);
             let note = sub.note.as_deref().map_or(0.0, |t| 2.0 * sub_look.gap + w(t, ui));
             sub_look.pad_l + lead + w(&sub.title, ui) + note + sub_look.gap + 16.0 + sub_look.pad_r
         }

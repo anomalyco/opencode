@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use opencode_ui::keymap::Bind;
-use rune::{Anim, Color, Drag, El, Icon, PointerPress, ScrollFade, TextStyle, Tx, WheelEvent, el, icon, row, text};
+use rune::{Anim, Color, Drag, El, IconSource, PointerPress, ScrollFade, TextStyle, Tx, WheelEvent, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
@@ -310,7 +310,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
             .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
                 side_tab_gesture(s, &drag_key, &drag_title, draggable, focused, d, tx);
             });
-        if let Some(glyph) = entry.tab.icon {
+        if let Some(glyph) = &entry.tab.icon {
             grip = grip.child(icon(glyph, 13.0).color(if focused { p.text } else { p.muted }));
         } else {
             grip = grip.child(text("•").font(TAB_SMALL).color(p.muted));
@@ -416,7 +416,7 @@ fn strip_widths(naturals: &[f32], room: f32) -> Vec<f32> {
 fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     let style = if !lead && entry.tab.file.is_some() { FILE_TAB_UI } else { TAB_UI };
     let title = rune::text::measure(&entry.tab.title, &[], style, None).0.ceil();
-    let body = match (lead, entry.tab.icon) {
+    let body = match (lead, entry.tab.icon.as_ref()) {
         (true, _) if matches!(entry.plugin, TERMINAL_PLUGIN | "browser") => 22.0 + title.min(160.0),
         // `packages/gui-plugins/src/context/renderer.tsx:23`: `gap-2` (8 pt) between 16 pt ring and title.
         (true, _) if entry.plugin == "context" => 24.0 + title,
@@ -437,7 +437,7 @@ fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
 
 /// A tab icon's size: Review (`review/renderer.tsx:188`), Files (`file/renderer.tsx:457`),
 /// file badges, and browser page icons all render at 16 pt (`Icon` default `size="small"` = 16 px).
-fn tab_icon_size(_entry: &ResolvedEntry, _glyph: &Icon) -> f32 {
+fn tab_icon_size(_entry: &ResolvedEntry, _glyph: &IconSource) -> f32 {
     16.0
 }
 
@@ -527,7 +527,7 @@ fn tab_trigger<H: PanelsHost + 'static>(
         // `packages/gui-plugins/src/file/label.tsx:8-20`: `<div class="flex items-center gap-x-2 min-w-0">`
         // with 16 pt file icon (`tab-fileicon-color` / `-mono`) and `font-medium` `tracking-normal` label.
         let mut visual = row().gap(8.0).center_y().shrink().min_w(0.0);
-        if let Some(glyph) = entry.tab.icon {
+        if let Some(glyph) = &entry.tab.icon {
             let badge = icon(glyph, 16.0).key("icon").color(label_color);
             visual = visual.child(if active {
                 badge
@@ -554,7 +554,7 @@ fn tab_trigger<H: PanelsHost + 'static>(
         );
         pill = pill.child(visual);
     } else {
-        if let Some(glyph) = entry.tab.icon {
+        if let Some(glyph) = &entry.tab.icon {
             pill = pill.child(icon(glyph, tab_icon_size(entry, glyph)).color(if active { p.icon } else { p.icon_muted }));
         }
         pill = pill.child(

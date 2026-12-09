@@ -121,7 +121,7 @@ fn launcher_card_shell(host: &dyn PanelsHost, p: &Pal, plugin: &'static str, des
         .center_y()
         .grow(1.0)
         .min_w(0.0)
-        .child(icon(desc.icon, 16.0).color(p.icon_muted))
+        .child(icon(&desc.icon, 16.0).color(p.icon_muted))
         .child(text(desc.title.clone()).font(UI).color(p.text));
     if let Some(detail) = &desc.description {
         left = left.child(text(detail.clone()).font(UI).color(p.muted).truncate_fade().shrink());
@@ -242,7 +242,7 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                 let caps = desc.keycaps(host);
                 let lit = active == Some(idx);
                 let mut o = Opt::new(key, desc.title.clone()).role("menuitem").active(lit);
-                o = o.lead(icon(desc.icon, popover::SLOT).color(p.icon_muted));
+                o = o.lead(icon(&desc.icon, popover::SLOT).color(p.icon_muted));
                 if !caps.is_empty() {
                     let tone = if lit { opencode_ui::keycap::Tone::Selected } else { opencode_ui::keycap::Tone::Row };
                     o = o.trailing(opencode_ui::keycap::chord(p, &caps, opencode_ui::keycap::Size::Md, tone).key("hint"));

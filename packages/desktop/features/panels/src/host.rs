@@ -126,9 +126,9 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     }
 
     /// Resolves a stored closed-tab icon without waking dormant plugin VMs.
-    fn resolve_closed_icon(&self, key: &str, name: Option<&str>) -> &'static rune::Icon {
+    fn resolve_closed_icon(&self, key: &str, name: Option<&str>) -> rune::IconSource {
         let _ = key;
-        crate::icon_by_name(name)
+        crate::icon_by_name(name).into()
     }
 
     /// Monotonic version of plugin-contributed panel surfaces for region memoization.

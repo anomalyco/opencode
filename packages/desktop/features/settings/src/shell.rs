@@ -7,7 +7,7 @@
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
-use rune::{Color, Drag, El, Icon, Phase, PointerButton, Tx, col, el, icon, row, text};
+use rune::{Color, Drag, El, Phase, PointerButton, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 
@@ -49,10 +49,10 @@ pub fn label(s: &dyn SettingsHost, page: &Page) -> String {
     }
 }
 
-fn glyph(s: &dyn SettingsHost, page: &Page) -> &'static Icon {
+fn glyph(s: &dyn SettingsHost, page: &Page) -> rune::IconSource {
     match page {
-        Page::Plugin(id) => s.plugin_pages().into_iter().find(|p| p.id == *id).map_or(&ic::EXTENSIONS, |p| p.icon),
-        other => other.icon(),
+        Page::Plugin(id) => s.plugin_pages().into_iter().find(|p| p.id == *id).map_or_else(|| (&ic::EXTENSIONS).into(), |p| p.icon),
+        other => other.icon().into(),
     }
 }
 

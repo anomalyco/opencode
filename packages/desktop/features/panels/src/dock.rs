@@ -96,7 +96,7 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
     for e in &entries {
         let active = focused_key == Some(e.key.as_str());
         (
-            (&e.key, e.plugin, e.pane as u8, &e.tab.id, &e.tab.title, e.tab.icon.map(|ic| ic.name), &e.tab.file),
+            (&e.key, e.plugin, e.pane as u8, &e.tab.id, &e.tab.title, e.tab.icon.as_ref().map(|ic| (ic.name(), ic.as_dynamic().map(rune::OwnedIcon::id))), &e.tab.file),
             (&e.tab.badge, e.tab.group, e.tab.pinned, e.tab.first, e.tab.fallback, e.tab.closable as u8),
             (e.tab.missing, e.tab.hidden, e.tab.transient, e.tab.draggable),
             e.provider.lead_stamp(host, p, &e.tab, active),

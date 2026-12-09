@@ -194,24 +194,24 @@ fn build<S: PopupHost + 'static>(
                     .medium(i.medium);
                 let ink = if i.danger { p.danger } else { p.text };
                 // Menu items draw Desktop's `<Icon>` at its default `size="normal"` (16 pt, `icon.tsx:59`).
-                let o = match i.glyph {
+                let o = match &i.glyph {
                     Some(Glyph::Ink(g)) if menu.card => o.lead(icon(g, 16.0).color(p.icon_muted)),
                     Some(Glyph::Ink(g)) => o.lead(icon(g, 16.0).color(ink)),
-                    Some(Glyph::Weak(g)) => o.lead(icon(g, 14.0).color(crate::palette::token(p.dark, "icon-weak-base").unwrap_or(p.icon_faint))),
+                    Some(Glyph::Weak(g)) => o.lead(icon(*g, 14.0).color(crate::palette::token(p.dark, "icon-weak-base").unwrap_or(p.icon_faint))),
                     Some(Glyph::App(id)) => match rune_theme_opencode::app_icons::named(id, p.dark) {
                         Some(g) => o.lead(icon(g, 16.0)),
                         None => o.lead(el().size(16.0, 16.0)),
                     },
-                    Some(Glyph::Slot(g)) => o.lead(row().size(16.0, 16.0).center().child(icon(g, 16.0).color(p.icon_muted))),
+                    Some(Glyph::Slot(g)) => o.lead(row().size(16.0, 16.0).center().child(icon(*g, 16.0).color(p.icon_muted))),
                     Some(Glyph::Status(ind)) => {
                         let mark = match s {
-                            Some(host) => host.status_indicator(p, ind),
-                            None => rows::status_mark(p, ind),
+                            Some(host) => host.status_indicator(p, *ind),
+                            None => rows::status_mark(p, *ind),
                         };
                         o.lead(row().size(16.0, 16.0).center().child(mark))
                     }
                     Some(Glyph::Swatch(light, dark)) => {
-                        let [fill, edge] = if p.dark { dark } else { light };
+                        let [fill, edge] = if p.dark { *dark } else { *light };
                         o.lead(el().size(10.0, 10.0).radius(2.0).fill(fill).box_shadow(Pal::ring_in(edge)).a11y_hidden())
                     }
                     None => o,
@@ -291,7 +291,7 @@ fn build<S: PopupHost + 'static>(
                     Some(note) => o.after(el().grow(1.0)).after(text(note.clone()).font(TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04)).color(p.muted)),
                     None => o,
                 };
-                let o = match sub.glyph.and_then(Glyph::mono) {
+                let o = match sub.glyph.as_ref().and_then(Glyph::mono) {
                     Some(g) => o.lead(icon(g, 16.0).color(p.icon_muted)),
                     None => o,
                 };

@@ -184,7 +184,7 @@ fn compute_bar_hash(
                 e.plugin,
                 &e.tab.id,
                 &e.tab.title,
-                e.tab.icon.map(|ic| ic.name),
+                e.tab.icon.as_ref().map(|ic| (ic.name(), ic.as_dynamic().map(rune::OwnedIcon::id))),
                 &e.tab.file,
                 &e.tab.badge,
             ),

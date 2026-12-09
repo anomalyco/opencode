@@ -24,7 +24,7 @@ pub mod view;
 pub mod width;
 
 use opencode_ui::keymap::Bind;
-use rune::{El, Icon, Tx};
+use rune::{El, Icon, IconSource, Tx};
 use opencode_ui::palette::Pal;
 
 pub use host::{PanelChrome, PanelsHost};
@@ -108,7 +108,7 @@ pub struct PanelTabDesc {
     /// Accessible title and visible label in the tab strip.
     pub title: String,
     /// Leading 14pt icon in the tab trigger.
-    pub icon: Option<&'static Icon>,
+    pub icon: Option<IconSource>,
     /// Optional short count or status badge after the title (e.g. changed file count).
     pub badge: Option<String>,
     /// Listed before stored tabs without being opened, never closed or dragged.
@@ -153,8 +153,8 @@ impl PanelTabDesc {
         }
     }
 
-    pub fn icon(mut self, icon: &'static Icon) -> Self {
-        self.icon = Some(icon);
+    pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.icon = Some(icon.into());
         self
     }
 
@@ -228,7 +228,7 @@ pub struct PanelLauncherDesc {
     pub id: &'static str,
     pub title: String,
     pub description: Option<String>,
-    pub icon: &'static Icon,
+    pub icon: IconSource,
     /// The commands whose chord the entry shows: the first one bound on this platform.
     pub shortcut: &'static [Bind],
     /// Ascending display order (Desktop: Review = 10, Browser = 15, Terminal = 20, Open file = 30).
@@ -240,8 +240,8 @@ pub struct PanelLauncherDesc {
 }
 
 impl PanelLauncherDesc {
-    pub fn new(id: &'static str, title: impl Into<String>, icon: &'static Icon, order: i32) -> Self {
-        Self { id, title: title.into(), description: None, icon, shortcut: &[], order, opened: false, command: None }
+    pub fn new(id: &'static str, title: impl Into<String>, icon: impl Into<IconSource>, order: i32) -> Self {
+        Self { id, title: title.into(), description: None, icon: icon.into(), shortcut: &[], order, opened: false, command: None }
     }
 
     pub fn description(mut self, description: Option<String>) -> Self {

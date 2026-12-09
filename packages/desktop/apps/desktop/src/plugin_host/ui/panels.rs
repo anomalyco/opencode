@@ -180,7 +180,7 @@ fn owner(all: &[Panel], tab: &str) -> Option<usize> {
     all.iter().position(|p| p.list.is_none() && p.spec.id == tab).or_else(|| all.iter().position(|p| p.list.is_some()))
 }
 
-fn icon_of(plugin: &str, spec: &PanelSpec) -> &'static rune::Icon {
+fn icon_of(plugin: &str, spec: &PanelSpec) -> rune::IconSource {
     resolve(plugin, spec.icon.as_deref().unwrap_or("window-analytics"))
 }
 
@@ -270,7 +270,7 @@ fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, ses
 fn instance_tab(plugin: &str, spec: &PanelSpec, group: &'static str, t: &PanelTab) -> PanelTabDesc {
     let icon = match (&t.icon, &t.file) {
         (Some(name), _) => resolve(plugin, name),
-        (None, Some(file)) => rune_theme_opencode::file_icons::file(opencode_kit::path::basename(file)),
+        (None, Some(file)) => rune_theme_opencode::file_icons::file(opencode_kit::path::basename(file)).into(),
         (None, None) => icon_of(plugin, spec),
     };
     let mut tab = PanelTabDesc::new(t.instance.clone(), t.title.clone()).icon(icon).group(group).missing(t.missing == Some(true));

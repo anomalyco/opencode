@@ -37,7 +37,7 @@ pub struct NarrowView {
     pub title: String,
     pub order: f64,
     pub kind: Kind,
-    pub icon: &'static rune::Icon,
+    pub icon: rune::IconSource,
 }
 
 /// Every narrow view the window offers, in ascending order.
@@ -246,7 +246,7 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
             .hover(if current && !drawer { rune::Color::TRANSPARENT } else { p.hover })
             .hover_motion(INSTANT, INSTANT)
             .on_press_tx(move |s: &mut H, tx: &mut Tx| pick_more_row(s, &view, drawer, tx))
-            .child(icon(v.icon, 16.0).color(p.icon_muted))
+            .child(icon(&v.icon, 16.0).color(p.icon_muted))
             .child(text(v.title.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0));
         if current && !drawer {
             r = r.fill(p.pressed).child(icon(&ic::CHECK, 16.0).color(p.icon_muted).ml(4.0));

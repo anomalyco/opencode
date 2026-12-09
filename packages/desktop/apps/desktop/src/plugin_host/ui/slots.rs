@@ -440,7 +440,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
             let icon = view
                 .icon
                 .as_deref()
-                .map_or(&super::titlebar_pill::DOWNLOAD, |name| crate::plugin_host::icons::resolve(&pl.manifest.id, name));
+                .map_or_else(|| (&super::titlebar_pill::DOWNLOAD).into(), |name| crate::plugin_host::icons::resolve(&pl.manifest.id, name));
             let pressed = view.pressed == Some(true);
             let popover_backed = open_pill == Some(key) || reads_popover || plugins.titlebar_popovers.contains(key);
             let popover_open = open_pill == Some(key) || (popover_backed && pressed);

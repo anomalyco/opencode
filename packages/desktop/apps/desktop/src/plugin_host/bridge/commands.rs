@@ -462,7 +462,7 @@ pub fn panel_menu_items(app: &App, i: usize, session: &str) -> Vec<crate::panels
 pub struct MessageMenuItem {
     pub key: &'static str,
     pub title: String,
-    pub icon: Option<&'static rune::Icon>,
+    pub icon: Option<rune::IconSource>,
     pub enabled: bool,
 }
 

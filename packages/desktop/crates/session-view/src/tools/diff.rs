@@ -167,7 +167,7 @@ pub(super) fn syntax(p: &Pal) -> SyntaxTheme {
 
 /// The highlighter's name for `fd`'s language, from its file name as Desktop's diffs pick it.
 fn language(fd: &FileDiff) -> Option<String> {
-    fd.language().map(str::to_owned)
+    rune_kit::syntax::lang_for_path(fd.path()).map(str::to_owned)
 }
 
 /// One side of a hunk coloured as a whole: its highlights over the side's lines joined by `\n`.

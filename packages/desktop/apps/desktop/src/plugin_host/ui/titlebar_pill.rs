@@ -44,7 +44,7 @@ pub struct Pill {
     pub key: &'static str,
     pub label: String,
     pub title: Option<String>,
-    pub icon: &'static rune::Icon,
+    pub icon: rune::IconSource,
     pub busy: bool,
     pub pressed: bool,
     pub popover_backed: bool,

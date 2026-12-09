@@ -16,7 +16,7 @@ use opencode_servers::health::Health;
 use opencode_servers::settings::Availability;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::keymap::Section as KeymapSection;
-use rune::{Chord, El, Icon, Tx, el, icon};
+use rune::{Chord, El, Tx, el, icon};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 use opencode_kit::model::Model;
@@ -90,7 +90,7 @@ pub struct PluginSearchItem {
 pub struct PluginPageMeta {
     pub id: String,
     pub title: String,
-    pub icon: &'static Icon,
+    pub icon: rune::IconSource,
     /// Placed in the final group before Experimental and About.
     pub in_about_group: bool,
     /// Placed at the end of the server group (e.g. Pairing).

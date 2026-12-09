@@ -105,6 +105,14 @@ pub(super) fn render_opt_lazy(
                 cx::enter(app, || script.render_fn::<App>(surface, version, p.dark, f, std::slice::from_ref(&props)))
             }))),
         );
+        let (built, returned_none) = match built {
+            Ok(Some(node)) => (node, false),
+            Ok(None) => (rune::el(), true),
+            Err(err) => {
+                FAILED.set(true);
+                (script.error_card::<App>(&err, p.dark), false)
+            }
+        };
         let ran = script.metrics().renders > before;
         dnd_guard.finish(app, &id, surface, ran);
         embed_guard.finish(app, id, surface, ran);
@@ -112,7 +120,7 @@ pub(super) fn render_opt_lazy(
         drop(restore);
         if ran {
             executed = true;
-            slot_nil = chrome && opencode_plugin_runtime::contribs::take_last_slot_returned_nil();
+            slot_nil = chrome && (returned_none || opencode_plugin_runtime::contribs::take_last_slot_returned_nil());
             read = rec;
             if let (Some(t0), Some(args_str)) = (t0, trace_args) {
                 crate::files::trace::plugin(&plugin.manifest.id, "render", surface, &args_str, t0.elapsed().as_micros() as u64);
@@ -647,7 +655,7 @@ pub fn settings_page_actions(app: &App, p: &Pal, key: &str) -> Option<El> {
 }
 
 /// A plugin page's rail icon: one of the plugin's own (`icons/<name>.svg`) or a host icon by name.
-pub fn settings_page_icon(app: &App, key: &str) -> Option<&'static rune::Icon> {
+pub fn settings_page_icon(app: &App, key: &str) -> Option<rune::IconSource> {
     own_page(app, key).and_then(|(i, _, spec, _)| Some(icons::resolve(&app.plugins.list[i].manifest.id, &spec.icon?)))
 }
 

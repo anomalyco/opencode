@@ -9,8 +9,8 @@ use std::rc::Rc;
 use opencode_plugin_spec::NodeKind;
 use opencode_ui::palette::{Pal, kit, pal, token};
 use opencode_ui::{keymap, odometer, widgets};
-use rune::{Chord, Color, Direction, El, Icon, Shadow, Spring, TextStyle, col, el, icon as rune_icon, row, text};
-use rune_kit::{ButtonVariant, Loader};
+use rune::{Chord, Color, Direction, DynamicIconId, El, Icon, IconSource, OwnedIcon, Shadow, Spring, TextStyle, col, el, icon as rune_icon, row, text};
+use rune_kit::{ButtonSkin, ButtonVariant, Loader};
 use rune_psychoscript::{Data, HostNode, NodeArgs};
 
 use crate::icons;
@@ -97,7 +97,7 @@ pub fn rendering() -> Option<Rc<str>> {
 }
 
 /// Icon `name`: the rendering plugin's own (`icons/<name>.svg`), else the host's or the app's.
-pub fn named_icon(name: &str) -> &'static Icon {
+pub fn named_icon(name: &str) -> IconSource {
     icons::resolve(rendering().as_deref().unwrap_or_default(), name)
 }
 
@@ -380,9 +380,16 @@ fn button(a: &mut NodeArgs) -> Result<El, String> {
     // (`packages/app/src/runtime/plugin/ui.tsx:25-41`: `disabled={props.disabled || props.busy}`,
     // `icon={props.busy ? undefined : props.icon}`, `<Loader width={14} height={14} />`;
     // `button.css:13`). The SSH cover's and row's own buttons do the same (`ssh/cover.tsx:46-59`).
-    let mut b = widgets::button(words.clone(), variant(a.string("variant"))).size(size).disabled(disabled || loading);
+    let button_variant = variant(a.string("variant"));
+    let mut b = widgets::button(words.clone(), button_variant).size(size).disabled(disabled || loading);
     if let Some(lead) = a.string("icon").filter(|_| !loading) {
-        b = b.icon(named_icon(lead));
+        match named_icon(lead) {
+            IconSource::Static(ic) => b = b.icon(ic),
+            IconSource::Dynamic(ic) => {
+                let ink = ButtonSkin::for_variant(k, button_variant).icon;
+                b = b.leading(rune_icon(ic, k.text_size(16.0)).key("icon").color(ink));
+            }
+        }
     }
     if loading {
         let k_spin = k.clone();
@@ -695,34 +702,40 @@ fn progress_circle(a: &mut NodeArgs) -> Result<El, String> {
     let size = a.number("size").map_or(view, |s| s as f32);
     let percent = a.number("percentage").unwrap_or(0.0).clamp(0.0, 100.0).round() as u32;
     let (track, arc) = ring_icons(view, stroke, percent);
-    let icon = icons::icon;
     let place = |e: El| e.pin(Some(0.0), Some(0.0), None, None);
     let mut out = el().size(size, size);
-    if let Some(track) = icon(track) {
-        out = out.child(place(rune_icon(track, size).color(a.color("track").unwrap_or(pal.q.layer4))));
+    if let Some(track) = track {
+        out = out.child(place(rune_icon(&track, size).color(a.color("track").unwrap_or(pal.q.layer4))));
         if let (true, Some(overlay)) = (indicator, a.color("overlay")) {
             out = out.child(place(rune_icon(track, size).color(overlay)));
         }
     }
-    if let Some(arc) = arc.and_then(icon) {
+    if let Some(arc) = arc {
         out = out.child(place(rune_icon(arc, size).color(a.color("progress").unwrap_or(pal.icon))));
     }
     Ok(out)
 }
 
-/// The ring's track and arc icons (`None` for an empty arc), interned once per look and percent.
-fn ring_icons(view: f32, stroke: f32, percent: u32) -> (u32, Option<u32>) {
-    type RingCache = HashMap<(u32, u32, u32), (u32, Option<u32>)>;
+/// Maximum cached `(view, stroke, percent)` ring handles kept per thread.
+const MAX_RING_CACHE_ENTRIES: usize = 256;
+
+/// The ring's track and arc icons (`None` for an empty arc), cached in the bounded ephemeral
+/// `DynamicIconCache` and regenerated transparently if LRU-evicted.
+fn ring_icons(view: f32, stroke: f32, percent: u32) -> (Option<OwnedIcon>, Option<OwnedIcon>) {
+    type RingCache = HashMap<(u32, u32, u32), (DynamicIconId, Option<DynamicIconId>)>;
     thread_local! {
         static RINGS: RefCell<RingCache> = RefCell::default();
     }
     let key = (view.to_bits(), stroke.to_bits(), percent);
-    if let Some(found) = RINGS.with_borrow(|r| r.get(&key).copied()) {
-        return found;
+    if let Some((tid, aid)) = RINGS.with_borrow(|r| r.get(&key).copied())
+        && let Some(track) = icons::icon(tid)
+        && let Some(arc) = aid.map_or(Some(None), |id| icons::icon(id).map(Some))
+    {
+        return (Some(track), arc);
     }
     let (c, r) = (view / 2.0, view / 2.0 - stroke / 2.0);
     let circle = format!(r#"<circle cx="{c}" cy="{c}" r="{r}" stroke="currentColor" stroke-width="{stroke}"/>"#);
-    let arc = match percent {
+    let arc_body = match percent {
         0 => None,
         100 => Some(circle.clone()),
         _ => {
@@ -731,10 +744,16 @@ fn ring_icons(view: f32, stroke: f32, percent: u32) -> (u32, Option<u32>) {
             Some(format!(r#"<path d="M{c} {top}A{r} {r} 0 {large} 1 {x:.3} {y:.3}" stroke="currentColor" stroke-width="{stroke}"/>"#, top = c - r, large = u8::from(percent > 50)))
         }
     };
-    let track = icons::intern_icon("js", &format!("ring-track-{view}-{stroke}"), &circle, view);
-    let arc = arc.map(|a| icons::intern_icon("js", &format!("ring-arc-{view}-{stroke}-{percent}"), &a, view));
-    RINGS.with_borrow_mut(|r| r.insert(key, (track, arc)));
-    (track, arc)
+    let track = icons::register_ephemeral(&format!("ring-track-{view}-{stroke}"), view, &circle);
+    let arc = arc_body.and_then(|a| icons::register_ephemeral(&format!("ring-arc-{view}-{stroke}-{percent}"), view, &a));
+    if let Some((tid, _)) = &track {
+        let aid = arc.as_ref().map(|(id, _)| *id);
+        RINGS.with_borrow_mut(|c| {
+            if c.len() >= MAX_RING_CACHE_ENTRIES { c.clear(); c.shrink_to(MAX_RING_CACHE_ENTRIES); }
+            c.insert(key, (*tid, aid));
+        });
+    }
+    (track.map(|(_, ic)| ic), arc.map(|(_, ic)| ic))
 }
 
 /// `ui.segmented`: the app's segmented control (`segmented-control-v2`): a 28 pt track on
@@ -757,7 +776,7 @@ fn segmented(a: &mut NodeArgs) -> Result<El, String> {
     Ok(track)
 }
 
-fn segmented_button(p: &Pal, key: String, glyph: &'static Icon, active: bool, help: String) -> El {
+fn segmented_button(p: &Pal, key: String, glyph: IconSource, active: bool, help: String) -> El {
     el().key(key)
         .size(40.0, 28.0)
         .radius(6.0)

@@ -220,7 +220,13 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
             input = input.secure();
         }
         if let Some(name) = a.string("icon") {
-            input = input.leading_icon(named_icon(name));
+            match named_icon(name) {
+                rune::IconSource::Static(ic) => input = input.leading_icon(ic),
+                rune::IconSource::Dynamic(ic) => {
+                    let k = kit(&p(a));
+                    input = input.leading(rune::icon(ic, k.text_size(16.0)).color(k.c.icon_muted).a11y_hidden());
+                }
+            }
         }
         // Desktop's `showClearButton`: the button empties the field, and the editor's watch
         // reports the change to the plugin.
