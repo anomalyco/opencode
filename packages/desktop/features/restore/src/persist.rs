@@ -5,7 +5,8 @@
 //! (`opencode.global.dat`), and per-tab draft documents that actually differ from what was last
 //! persisted.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::servers::TabKey;
@@ -80,10 +81,135 @@ pub(crate) fn hot_side_hash(tabs: &[RestoreTab], route: &RestoreRoute) -> u64 {
     hash_hot_ids(&hot_side_ids(tabs, route))
 }
 
+/// Maximum number of non-hot (closed/historical) session entries persisted in `side.rest`.
+/// Open tabs and the active routed session live in `side` and never count against this cap.
+/// At ~330 B/entry (3,600 sessions made `side.rest` 1.2 MB), 150 keeps the row under ~60 KiB
+/// while retaining recently closed, drafted, pinned, and recently updated sessions.
+const SIDE_REST_MAX_SESSIONS: usize = 150;
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct RestRank<'a> {
+    tier: u8,
+    closed_pos: usize,
+    recency: Reverse<Option<i64>>,
+    key: &'a str,
+    idx: usize,
+}
+
+fn entry_closed_ms(entry: &Value) -> Option<i64> {
+    entry
+        .get("closed")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|c| c.get("closedMs").and_then(Value::as_i64))
+        .max()
+}
+
+/// Bounds `side.rest`'s `sessions` map to the [`SIDE_REST_MAX_SESSIONS`] highest-priority /
+/// most-recent cold entries while preserving canonical ascending key order.
+fn bound_side_rest(host: &dyn RestoreHost, mut value: Value) -> Value {
+    let Some(sessions) = value.get_mut("sessions").and_then(Value::as_object_mut) else {
+        return value;
+    };
+    if sessions.len() <= SIDE_REST_MAX_SESSIONS {
+        return value;
+    }
+
+    // `closed_tabs_doc` is oldest-first; reverse so rank 0 is the most recently closed tab.
+    let mut closed_rank: HashMap<String, usize> = HashMap::new();
+    for (rank, entry) in host.closed_tabs_doc().into_iter().rev().enumerate() {
+        closed_rank.entry(entry.tab.session_id).or_insert(rank);
+        if let Some(routed) = entry.tab.route_session_id {
+            closed_rank.entry(routed).or_insert(rank);
+        }
+        if let Some(parent) = entry.tab.route_parent_id {
+            closed_rank.entry(parent).or_insert(rank);
+        }
+    }
+
+    let mut closed_draft_at: HashMap<String, i64> = HashMap::new();
+    if let Some(arr) = host.closed_drafts_json().as_array() {
+        for item in arr {
+            if let (Some(id), Some(at)) = (
+                item.get("draftID").and_then(Value::as_str),
+                item.get("closedAt").and_then(Value::as_i64),
+            ) {
+                closed_draft_at.entry(id.to_owned()).and_modify(|cur| *cur = (*cur).max(at)).or_insert(at);
+            }
+        }
+    }
+
+    let mut pinned: HashSet<String> = HashSet::new();
+    if let Some(pins) = host.sidebar_recent_json().get("pins").and_then(Value::as_array) {
+        for pin in pins.iter().filter_map(Value::as_str) {
+            if let Some((_, id)) = pin.split_once('\0')
+                && !id.is_empty()
+            {
+                pinned.insert(id.to_owned());
+            }
+        }
+    }
+
+    let routed_child = host.routed_child().map(|(_, sid)| sid);
+    let r = host.restore();
+
+    let keep = {
+        // Every map key is unique, so `RestRank` forms a strict total order and the selected
+        // prefix of length `SIDE_REST_MAX_SESSIONS` is unique under `select_nth_unstable`.
+        let mut ranked: Vec<RestRank<'_>> = sessions
+            .iter()
+            .enumerate()
+            .map(|(idx, (k, entry))| {
+                let key = k.as_str();
+                let draft_at = closed_draft_at.get(key).copied();
+                let (tier, closed_pos) = if routed_child.as_deref() == Some(key)
+                    || r.shown.as_deref() == Some(key)
+                    || r.drafts.contains_key(key)
+                    || r.parked.contains_key(key)
+                    || host.is_session_busy(key)
+                {
+                    (0, 0)
+                } else if let Some(&rank) = closed_rank.get(key) {
+                    (1, rank)
+                } else if draft_at.is_some() {
+                    (2, 0)
+                } else if pinned.contains(key) || host.has_transcript(key) {
+                    (3, 0)
+                } else {
+                    (4, 0)
+                };
+                let recency = [host.session_updated(key), entry_closed_ms(entry), draft_at]
+                    .into_iter()
+                    .flatten()
+                    .max();
+                RestRank { tier, closed_pos, recency: Reverse(recency), key, idx }
+            })
+            .collect();
+        ranked.select_nth_unstable(SIDE_REST_MAX_SESSIONS);
+        let mut mask = vec![false; sessions.len()];
+        for entry in &ranked[..SIDE_REST_MAX_SESSIONS] {
+            mask[entry.idx] = true;
+        }
+        mask
+    };
+
+    let mut idx = 0usize;
+    sessions.retain(|_, _| {
+        let kept = keep[idx];
+        idx += 1;
+        kept
+    });
+    value
+}
+
+fn side_rest_json(host: &dyn RestoreHost, is_rest: &dyn Fn(&str) -> bool) -> Value {
+    bound_side_rest(host, host.side_json_where(is_rest))
+}
+
 /// The window's own rows (Desktop's `opencode.window.<id>.dat` keys) as they stand. The side
 /// panels of sessions with a tab open here are `side` (in the boot record, the first frame
-/// draws them); every other session's are `side.rest`, read after it, so the record doesn't
-/// grow with every session ever opened (3,600 sessions made it 1.2 MB).
+/// draws them); up to [`SIDE_REST_MAX_SESSIONS`] other sessions' are `side.rest`, read after
+/// it, so neither row grows without bound (3,600 sessions made `side.rest` 1.2 MB).
 fn window_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 6] {
     let tabs = host.tabs();
     let route = host.route();
@@ -92,7 +218,7 @@ fn window_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 6] {
         ("lastActiveUrl", json!(page_href(host))),
         ("tabs.recent", tabs_recent_json(host)),
         ("side", host.side_json_where(&hot)),
-        ("side.rest", host.side_json_where(&|k| !hot(k))),
+        ("side.rest", side_rest_json(host, &|k| !hot(k))),
         ("tabs.closed", closed_json(&host.closed_tabs_doc(), &host.restore().unread_closed)),
         ("rune.closedDrafts", host.closed_drafts_json()),
     ]
@@ -411,7 +537,7 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
                             && rest_stamp.is_some()
                             && host.restore().side_rest_stamp.get() == rest_stamp;
                         if !rest_matches {
-                            let side_rest = host.side_json_where(&is_rest);
+                            let side_rest = side_rest_json(host, &is_rest);
                             save_window_if_changed(host, "side.rest", side_rest);
                             host.restore().side_rest_stamp.set(rest_stamp);
                         }

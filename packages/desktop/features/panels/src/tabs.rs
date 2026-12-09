@@ -29,15 +29,18 @@ pub struct SessionTabs {
 
 impl SessionTabs {
     pub fn to_json(&self) -> Value {
-        let panes: serde_json::Map<String, Value> = self
-            .panes
-            .iter()
-            .map(|(k, p)| (k.clone(), Value::String(p.name().into())))
+        // Key-sorted so JSON output stays deterministic across launches under `serde_json`'s
+        // `preserve_order` (matching `SideState::to_json_where` and `hash_session_side_entry`).
+        let mut pane_entries: Vec<(&str, SessionPane)> =
+            self.panes.iter().map(|(k, &p)| (k.as_str(), p)).collect();
+        pane_entries.sort_unstable_by_key(|&(k, _)| k);
+        let panes: serde_json::Map<String, Value> = pane_entries
+            .into_iter()
+            .map(|(k, p)| (k.to_owned(), Value::String(p.name().into())))
             .collect();
-        let selected: serde_json::Map<String, Value> = self
-            .selected
-            .iter()
-            .map(|(p, k)| (p.name().into(), Value::String(k.clone())))
+        let selected: serde_json::Map<String, Value> = SESSION_PANES
+            .into_iter()
+            .filter_map(|p| self.selected.get(&p).map(|k| (p.name().into(), Value::String(k.clone()))))
             .collect();
         json!({
             "active": self.active,
