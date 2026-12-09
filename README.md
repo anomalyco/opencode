@@ -54,6 +54,12 @@
 - Extras: share links disabled, auto-update on, no Safety Mark 58 plugin
 - Sync: `main` tracks the latest upstream `dev`
 
+### Quick start
+
+1. Install opencode (below).
+2. On first run, sign in with your Google account; no API key is needed (the `jenslys/opencode-gemini-auth` plugin handles it).
+3. The config already sets Gemini 3.8 Flash everywhere and the pokecode theme. Type `/poke` anytime to see the fork's state, and `/luau` before committing Roblox changes.
+
 ### Installation
 
 ```bash
