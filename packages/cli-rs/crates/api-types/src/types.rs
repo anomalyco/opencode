@@ -7110,6 +7110,8 @@ pub struct IntegrationAttempt {
     pub mode: IntegrationAttemptMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paste: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     pub time: IntegrationAttemptTime,
 }
 
