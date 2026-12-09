@@ -234,7 +234,6 @@ pub struct PickersState {
     pub prefs: ModelPrefs,
     /// Manage models, while it's open.
     pub manage: Option<manage::Manage>,
-    manage_scratch: TextEdit,
     /// Whether the pointer is currently over the composer box (used to reveal the default effort
     /// chip without lighting on prompt keyboard focus, `editor.css:87`).
     pub composer_hovered: bool,
@@ -339,12 +338,9 @@ impl Pickers {
         cat.agents.first().map_or("build", String::as_str)
     }
 
-    pub(crate) fn manage_search_mut(&mut self) -> &mut TextEdit {
-        let st = &mut *self.state;
-        match &mut st.manage {
-            Some(m) => &mut m.search,
-            None => &mut st.manage_scratch,
-        }
+    pub(crate) fn manage_search_mut(&mut self) -> Option<&mut TextEdit> {
+        Tracked::untracked(&self.state).manage.as_ref()?;
+        self.state.manage.as_mut().map(|m| &mut m.search)
     }
 
     /// Which picker overlay is currently open (`None` when `State::Closed`).

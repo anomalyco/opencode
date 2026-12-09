@@ -368,7 +368,7 @@ fn picker<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal) -> El {
         .width(None)
         .height(32.0)
         .plain()
-        .on_edit(|s: &mut H| s.connect_mut().search_mut())
+        .on_edit_opt(|s: &mut H| s.connect_mut().search_mut())
         .on_change(|s: &mut H, tx: &mut Tx| clear_active(s, tx))
         .on_key(|s: &mut H, ev, tx| crate::key(s, ev, tx))
         .build(kit(p))

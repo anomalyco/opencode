@@ -173,13 +173,7 @@ fn name_field(p: &Pal, field: &rune::TextEdit) -> El {
         .color(p.text)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
-        .on_edit(|s: &mut App| {
-            let st = s.kernel.slots.get_mut(&SECTIONS);
-            match st.naming.field_mut() {
-                Some(f) => f,
-                None => &mut st.scratch,
-            }
-        })
+        .on_edit_opt(|s: &mut App| s.kernel.slots.get_mut(&SECTIONS).naming.field_mut())
         .on_input_key(|s: &mut App, ev, tx| {
             let event = match ev.key {
                 Key::Enter => naming::Event::Commit,

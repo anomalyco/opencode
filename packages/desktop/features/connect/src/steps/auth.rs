@@ -193,7 +193,7 @@ fn entry_form<H: ConnectHost + 'static>(
         .label(label.clone())
         .width(None)
         .invalid(error.is_some())
-        .on_edit(|s: &mut H| s.connect_mut().entry_mut())
+        .on_edit_opt(|s: &mut H| s.connect_mut().entry_mut())
         .on_submit(|s: &mut H, tx: &mut Tx| submit_entry(s, tx));
     let field = if let Some(message) = &error { field.description(message) } else { field };
     let field = field.build(kit(p)).key("connect-entry");
@@ -373,7 +373,7 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                     .spellcheck(false)
                     .disabled(locked)
                     .invalid(err.is_some())
-                    .on_edit(|s: &mut H| s.connect_mut().entry_mut())
+                    .on_edit_opt(|s: &mut H| s.connect_mut().entry_mut())
                     .on_change(|s: &mut H, tx: &mut Tx| input(s, Input::PasteEdited, tx))
                     .on_submit(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx));
                 let field = if let Some(msg) = message { field.description(msg) } else { field };

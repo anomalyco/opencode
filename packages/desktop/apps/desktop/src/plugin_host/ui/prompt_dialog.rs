@@ -256,8 +256,6 @@ pub enum PromptDialogState {
 #[derive(Default)]
 pub struct PromptDialogSlot {
     pub state: PromptDialogState,
-    /// Scratch field returned by `TextInput::on_edit` only if a late input event arrives after close.
-    scratch: TextEdit,
 }
 
 impl Drop for PromptDialogSlot {
@@ -561,12 +559,9 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 .width(None)
                 .placeholder(placeholder.clone())
                 .label(title.clone())
-                .on_edit(|s: &mut App| {
-                    let slot = s.kernel.slots.get_mut(&PROMPT_DIALOG);
-                    match &mut slot.state {
-                        PromptDialogState::Open { active: ActivePromptDialog::Prompt { input, .. }, .. } => input.as_mut(),
-                        _ => &mut slot.scratch,
-                    }
+                .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PROMPT_DIALOG).state {
+                    PromptDialogState::Open { active: ActivePromptDialog::Prompt { input, .. }, .. } => Some(input.as_mut()),
+                    _ => None,
                 })
                 .on_submit(|s: &mut App, tx: &mut Tx| step_tx(s, PromptDialogEvent::Accept, tx));
             if *secret {
@@ -646,12 +641,9 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                     .width(None)
                     .placeholder(ph.clone())
                     .label(title.clone())
-                    .on_edit(|s: &mut App| {
-                        let slot = s.kernel.slots.get_mut(&PROMPT_DIALOG);
-                        match &mut slot.state {
-                            PromptDialogState::Open { active: ActivePromptDialog::Select { filter: Some(ed), .. }, .. } => ed.as_mut(),
-                            _ => &mut slot.scratch,
-                        }
+                    .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PROMPT_DIALOG).state {
+                        PromptDialogState::Open { active: ActivePromptDialog::Select { filter: Some(ed), .. }, .. } => Some(ed.as_mut()),
+                        _ => None,
                     })
                     .on_key(|s: &mut App, ev, tx| key(s, ev, tx))
                     .on_submit(|s: &mut App, tx: &mut Tx| step_tx(s, PromptDialogEvent::Accept, tx))

@@ -199,11 +199,6 @@ impl Modal {
 #[derive(Default)]
 pub struct Connect {
     pub modal: Modal,
-    /// Fallback editor targets so `on_edit` callbacks never panic if fired after close.
-    scratch_search: TextEdit,
-    scratch_entry: TextEdit,
-    scratch_field: TextEdit,
-    scratch_rename: TextEdit,
 }
 
 impl Connect {
@@ -263,32 +258,20 @@ impl Connect {
         }
     }
 
-    pub(crate) fn search_mut(&mut self) -> &mut TextEdit {
-        match &mut self.modal {
-            Modal::Dialog(o) => &mut o.search,
-            _ => &mut self.scratch_search,
-        }
+    pub(crate) fn search_mut(&mut self) -> Option<&mut TextEdit> {
+        self.dialog_mut().map(|o| &mut o.search)
     }
 
-    pub(crate) fn entry_mut(&mut self) -> &mut TextEdit {
-        match &mut self.modal {
-            Modal::Dialog(o) => &mut o.entry,
-            _ => &mut self.scratch_entry,
-        }
+    pub(crate) fn entry_mut(&mut self) -> Option<&mut TextEdit> {
+        self.dialog_mut().map(|o| &mut o.entry)
     }
 
-    pub(crate) fn field_mut(&mut self) -> &mut TextEdit {
-        match &mut self.modal {
-            Modal::Dialog(o) => &mut o.field,
-            _ => &mut self.scratch_field,
-        }
+    pub(crate) fn field_mut(&mut self) -> Option<&mut TextEdit> {
+        self.dialog_mut().map(|o| &mut o.field)
     }
 
-    pub(crate) fn rename_mut(&mut self) -> &mut TextEdit {
-        match &mut self.modal {
-            Modal::Dialog(o) => &mut o.rename,
-            _ => &mut self.scratch_rename,
-        }
+    pub(crate) fn rename_mut(&mut self) -> Option<&mut TextEdit> {
+        self.dialog_mut().map(|o| &mut o.rename)
     }
 }
 

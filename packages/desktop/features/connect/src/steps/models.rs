@@ -140,7 +140,7 @@ pub fn view<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, id: &str, pro
     let field = pop::search_field(p, "connect-models-search", &open.search, &placeholder)
         .label(list_label)
         .active_descendant(active_key.map(|k| format!("connected-model-{k}")).unwrap_or_default())
-        .on_edit(|s: &mut H| s.connect_mut().search_mut())
+        .on_edit_opt(|s: &mut H| s.connect_mut().search_mut())
         .on_input_change(|s: &mut H, tx: &mut Tx| clear_active(s, tx))
         .on_input_key(|s: &mut H, ev, tx| crate::key(s, ev, tx));
 

@@ -208,10 +208,6 @@ pub struct State {
     pub timeline: timeline::State,
     /// A project's own pages.
     pub project: project::State,
-    /// Fallback target so provider rename `on_edit` never panics if fired after close.
-    scratch_account_rename: TextEdit,
-    /// Fallback target so theme picker `on_edit` never panics if fired after close.
-    scratch_theme_query: TextEdit,
 }
 
 impl State {
@@ -227,14 +223,6 @@ impl State {
         self.project.name.focused = false;
         self.project.startup.focused = false;
         self.project.rename.focused = false;
-    }
-
-    pub(crate) fn account_rename_field_mut(&mut self) -> &mut TextEdit {
-        self.accounts.field_mut().unwrap_or(&mut self.scratch_account_rename)
-    }
-
-    pub(crate) fn theme_picker_query_mut(&mut self) -> &mut TextEdit {
-        self.theme_picker.query_mut().unwrap_or(&mut self.scratch_theme_query)
     }
 }
 

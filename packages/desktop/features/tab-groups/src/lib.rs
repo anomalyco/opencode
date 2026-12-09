@@ -18,8 +18,6 @@ pub struct TabGroupsState {
     pub filter: TextEdit,
     pub drag: drag::State,
     pub rename: Rename,
-    /// Dedicated fallback scratch field for late callbacks after rename finishes (never mutates `filter`).
-    pub scratch: TextEdit,
     /// Last tab keys and current tab seen by poll (draft promotion + auto-expand collapsed group).
     pub seen_tabs: Vec<String>,
     pub seen_current: Option<String>,

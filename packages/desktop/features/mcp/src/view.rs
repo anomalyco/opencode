@@ -94,7 +94,7 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2], hover_none: b
 
 fn list<H: McpHost + 'static>(s: &H, p: &Pal, open: &Dialog, tall: bool) -> El {
     let search_input = search_input_shell(&open.search, p)
-        .on_edit(|s: &mut H| s.mcp_mut().search_mut())
+        .on_edit_opt(|s: &mut H| s.mcp_mut().search_mut())
         .on_input_change(|s: &mut H, tx: &mut Tx| crate::clear_active(s, tx))
         .on_input_key(|s: &mut H, ev, tx| crate::key(s, ev, tx));
     let servers = rows(s);

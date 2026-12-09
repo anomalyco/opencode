@@ -458,7 +458,7 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
             .invalid(error.is_some());
         if !locked {
             field = field
-                .on_edit(|s: &mut H| s.mcp_mut().sign_in_field_mut())
+                .on_edit_opt(|s: &mut H| s.mcp_mut().sign_in_field_mut())
                 .on_change(|s: &mut H, _: &mut Tx| paste_changed(s))
                 .on_submit(|s: &mut H, tx: &mut Tx| submit(s, tx));
         }

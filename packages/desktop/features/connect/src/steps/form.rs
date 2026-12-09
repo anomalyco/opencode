@@ -146,7 +146,7 @@ fn multiselect<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form, picked:
             .label(opencode_i18n::t!("ui.messagePart.option.typeOwnAnswer"))
             .width(None)
             .spellcheck(s.spellcheck())
-            .on_edit(|s: &mut H| s.connect_mut().field_mut())
+            .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
             .on_submit(|s: &mut H, tx: &mut Tx| add_custom(s, tx))
             .build(kit(p))
             .grow(1.0)
@@ -204,7 +204,7 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
                         .label(opencode_i18n::t!("ui.messagePart.option.typeOwnAnswer"))
                         .width(None)
                         .spellcheck(s.spellcheck())
-                        .on_edit(|s: &mut H| s.connect_mut().field_mut())
+                        .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
                         .on_change(|s: &mut H, tx: &mut Tx| sync_custom_field(s, tx))
                         .build(kit(p)),
                 ),
@@ -232,7 +232,7 @@ fn text_step<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
         .width(None)
         .spellcheck(false)
         .invalid(f.error().is_some())
-        .on_edit(|s: &mut H| s.connect_mut().field_mut())
+        .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
         .on_change(|s: &mut H, tx: &mut Tx| sync_text_field(s, tx))
         .on_submit(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::Submitted, tx))
         .build(kit(p))

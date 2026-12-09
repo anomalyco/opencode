@@ -61,8 +61,6 @@ pub enum InspectorState {
 #[derive(Default)]
 pub struct InspectorSlot {
     pub state: InspectorState,
-    /// Scratch field returned by `TextInput::on_edit` only if a late edit arrives after close.
-    scratch: TextEdit,
 }
 
 pub enum InspectorEvent {
@@ -720,12 +718,9 @@ fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
         .placeholder(placeholder.to_owned())
         .label(t!("rune.plugins.inspector.repl.placeholder").to_owned())
         .text_style(MONO)
-        .on_edit(|s: &mut App| {
-            let slot = s.kernel.slots.get_mut(&PLUGIN_INSPECTOR);
-            match &mut slot.state {
-                InspectorState::Open(sess) => sess.repl_input.as_mut(),
-                InspectorState::Closed => &mut slot.scratch,
-            }
+        .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state {
+            InspectorState::Open(sess) => Some(sess.repl_input.as_mut()),
+            InspectorState::Closed => None,
         })
         .on_key(|s: &mut App, ev, tx| key(s, ev, tx))
         .on_submit(|s: &mut App, tx: &mut Tx| submit_repl(s, tx))

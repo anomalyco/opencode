@@ -148,7 +148,6 @@ fn start_loaded(app: &mut App, i: usize) {
     crate::plugin_host::aux_windows::reap_plugin(app, &id, vm);
     crate::plugin_host::services::composer_state::reap_plugin(app, &id, vm);
     crate::plugin_host::native::custom_diff::reap_plugin(app, &id, vm);
-    crate::plugin_host::ui::virtual_list::clear_plugin(app, &id);
     app.plugins.clear_model_badges(&id, vm);
     let timed_out = script.error().is_some_and(|e| e.kind == ErrorKind::Timeout);
     let event = match (script.error(), adopted) {
@@ -290,7 +289,6 @@ fn stop(app: &mut App, i: usize, script: Script) {
     crate::plugin_host::aux_windows::reap_plugin(app, &half.id, None);
     crate::plugin_host::services::composer_state::reap_plugin(app, &half.id, None);
     crate::plugin_host::native::custom_diff::reap_plugin(app, &half.id, None);
-    crate::plugin_host::ui::virtual_list::clear_plugin(app, &half.id);
     app.plugins.clear_model_badges(&half.id, None);
     app.plugins.shared.images.borrow_mut().forget(&half.id);
     app.plugins.shared.videos.borrow_mut().forget(&half.id);
@@ -402,7 +400,6 @@ fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>, tx: Option<&mut Tx>)
     crate::plugin_host::aux_windows::reap_plugin(app, &id, vm);
     crate::plugin_host::services::composer_state::reap_plugin(app, &id, vm);
     crate::plugin_host::native::custom_diff::reap_plugin(app, &id, vm);
-    crate::plugin_host::ui::virtual_list::clear_plugin(app, &id);
     app.plugins.clear_model_badges(&id, vm);
     crate::plugin_host::ui::tooltip::clear_plugin(app, &id);
     crate::plugin_host::ui::dnd::clear_plugin(app, &id);

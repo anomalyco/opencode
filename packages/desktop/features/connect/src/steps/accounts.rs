@@ -141,7 +141,7 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                 .plain()
                 .spellcheck(s.spellcheck())
                 .dir(rune::Direction::Auto)
-                .on_edit(|s: &mut H| s.connect_mut().rename_mut())
+                .on_edit_opt(|s: &mut H| s.connect_mut().rename_mut())
                 .on_submit(move |s: &mut H, tx: &mut Tx| rename_account(s, &credential, tx))
                 .on_key(|s: &mut H, ev, tx| rename_key(s, ev, tx))
                 .build(kit(p));

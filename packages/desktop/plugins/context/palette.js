@@ -1,8 +1,4 @@
-// OpenCode v2 (`oc-2`) theme palette resolver with self-calibrating linear->sRGB correction.
-// NOTE: `apps/desktop/src/plugin_host/services/session_peer.rs` currently writes `rune::Color`'s
-// linear floats directly into `#RRGGBBAA` bytes (`#242424` -> `#040404`). We probe `#808080`
-// once per resolve so SVGs and tinted fills always receive true sRGB values — and stay accurate
-// automatically once the host converts to sRGB upstream.
+// OpenCode v2 (`oc-2`) theme palette resolver (`Theme.Resolve` returns sRGB `#RRGGBBAA` hex).
 // For all structural `ui.*` surfaces, prefer semantic token strings (`"bg-base"`, `"surface-1"`,
 // `"surface-2"`, `"surface-3"`, `"border-base"`, `"border-weak"`, `"surface-inverse"`, etc.).
 
@@ -10,12 +6,6 @@ function clamp(x) {
     if (x < 0) return 0;
     if (x > 255) return 255;
     return Math.round(x);
-}
-
-function linToSrgbByte(b) {
-    const u = Math.max(0, Math.min(1, b / 255));
-    const s = u <= 0.0031308 ? 12.92 * u : 1.055 * Math.pow(u, 1 / 2.4) - 0.055;
-    return clamp(s * 255);
 }
 
 function parseRaw(hex) {
@@ -134,35 +124,14 @@ function resolve(theme) {
     const key = `${info.id}:${dark}`;
     if (cached && cached.key === key) return cached;
 
-    // Detect if host's Theme.Resolve outputs linear RGB bytes (`#808080` -> `~#373737`).
-    const probe = parseRaw(theme.Resolve("#808080"));
-    const isLinear = probe.r < 96;
-
-    const tok = (name) => {
-        const raw = parseRaw(theme.Resolve(name));
-        if (!isLinear) return raw;
-        return {
-            r: linToSrgbByte(raw.r),
-            g: linToSrgbByte(raw.g),
-            b: linToSrgbByte(raw.b),
-            a: raw.a,
-        };
-    };
+    const tok = (name) => parseRaw(theme.Resolve(name));
 
     const bg = tok("bg-base");
     const flat = (name) => over(tok(name), bg);
 
-    // Note: linear 8-bit quantization loses a couple counts near #161616; enforce clean minimum step on dark `oc-2`.
-    let layer1 = flat("surface-1");
-    let layer2 = flat("surface-2");
-    let layer3 = flat("surface-3");
-    if (isLinear && dark && info.id === "oc-2") {
-        // Exact `apps/desktop/assets/theme.json` grey ramp (`grey-1100/1000/900/800`) to avoid 8-bit linear stair-stepping.
-        bg.r = 22; bg.g = 22; bg.b = 22;
-        layer1 = { r: 36, g: 36, b: 36, a: 255 };
-        layer2 = { r: 46, g: 46, b: 46, a: 255 };
-        layer3 = { r: 58, g: 58, b: 58, a: 255 };
-    }
+    const layer1 = flat("surface-1");
+    const layer2 = flat("surface-2");
+    const layer3 = flat("surface-3");
 
     const borderWeak = flat("border-weak");
     const borderBase = flat("border-base");

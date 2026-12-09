@@ -39,7 +39,7 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     // `showClearButton`: only while something is typed.
     let input = if o.input.text.is_empty() { input } else { input.clear_button() };
     let input = input
-        .on_edit(|s: &mut H| super::input_edit(s))
+        .on_edit_opt(|s: &mut H| super::input_edit(s))
         .on_change(|s: &mut H, tx: &mut Tx| super::typed(s, tx))
         .on_key(|s: &mut H, ev, tx| super::key(s, ev, tx))
         .build(k)

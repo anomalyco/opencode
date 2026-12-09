@@ -225,12 +225,9 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
             .placeholder(if g.default_name.is_empty() { t!("tabs.groups.name.placeholder").to_owned() } else { g.default_name.clone() }, p.faint)
             .caret(look.fg, p.selection)
             .selection_style(p.field_selection)
-            .on_edit(|s: &mut App| {
-                let st = s.kernel.slots.get_mut(&tg::TAB_GROUPS);
-                match &mut st.rename {
-                    tg::Rename::Arming { field, .. } | tg::Rename::Editing { field, .. } => field,
-                    tg::Rename::Idle => &mut st.scratch,
-                }
+            .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&tg::TAB_GROUPS).rename {
+                tg::Rename::Arming { field, .. } | tg::Rename::Editing { field, .. } => Some(field),
+                tg::Rename::Idle => None,
             })
             .on_input_change(|s: &mut App, tx: &mut Tx| tg::rename_step(s, RenameEvent::Typed, tx))
             .on_input_key(|s: &mut App, ev, tx| {

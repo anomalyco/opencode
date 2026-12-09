@@ -323,9 +323,9 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         .placeholder(hint.clone())
         .label(hint.clone())
         .active_descendant((!active_key.is_empty()).then_some(active_key))
-        .on_edit(|s: &mut App| match &mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser {
-            Browser::Projects { search, .. } | Browser::History { search, .. } => search,
-            Browser::Closed => unreachable!("browser field is mounted while open"),
+        .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser {
+            Browser::Projects { search, .. } | Browser::History { search, .. } => Some(search),
+            Browser::Closed => None,
         })
         .on_change(|s: &mut App, _: &mut Tx| match &mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser {
             Browser::Projects { selected, .. } | Browser::History { selected, .. } => *selected = 0,

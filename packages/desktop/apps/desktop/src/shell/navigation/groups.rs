@@ -195,8 +195,6 @@ impl GroupsDoc {
 pub struct Store {
     pub doc: GroupsDoc,
     pub rename: Rename,
-    /// Fallback scratch field for late edit callbacks after inline rename finishes.
-    pub scratch: TextEdit,
 }
 
 pub fn restore(s: &mut App) {
@@ -360,12 +358,9 @@ pub fn rename_field(p: &Pal, field: &TextEdit, style: TextStyle) -> El {
         .color(p.text)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
-        .on_edit(|s: &mut App| {
-            let store = &mut super::state_mut(s).groups;
-            match &mut store.rename {
-                Rename::Arming { field, .. } | Rename::Editing { field, .. } => field,
-                Rename::Idle => &mut store.scratch,
-            }
+        .on_edit_opt(|s: &mut App| match &mut super::state_mut(s).groups.rename {
+            Rename::Arming { field, .. } | Rename::Editing { field, .. } => Some(field),
+            Rename::Idle => None,
         })
         .on_input_key(|s: &mut App, ev, tx| {
             match ev.key {

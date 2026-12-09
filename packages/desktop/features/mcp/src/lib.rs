@@ -147,9 +147,6 @@ pub struct Mcp {
     issued: Seq,
     /// The sign-in that also takes a pasted redirect URL.
     pub sign_in: Option<sign_in::SignIn>,
-    /// Fallback editor targets so `on_edit` callbacks never panic if fired after close.
-    scratch_search: TextEdit,
-    scratch_sign_in: TextEdit,
 }
 
 impl Mcp {
@@ -176,18 +173,12 @@ impl Mcp {
         self.sign_in.is_some()
     }
 
-    pub(crate) fn search_mut(&mut self) -> &mut TextEdit {
-        match &mut self.open {
-            Some(open) => &mut open.search,
-            None => &mut self.scratch_search,
-        }
+    pub(crate) fn search_mut(&mut self) -> Option<&mut TextEdit> {
+        self.open.as_mut().map(|open| &mut open.search)
     }
 
-    pub(crate) fn sign_in_field_mut(&mut self) -> &mut TextEdit {
-        match &mut self.sign_in {
-            Some(x) => &mut x.field,
-            None => &mut self.scratch_sign_in,
-        }
+    pub(crate) fn sign_in_field_mut(&mut self) -> Option<&mut TextEdit> {
+        self.sign_in.as_mut().map(|x| &mut x.field)
     }
 }
 

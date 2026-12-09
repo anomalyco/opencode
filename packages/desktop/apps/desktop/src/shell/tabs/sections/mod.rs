@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
-use rune::{KeyEvent, Live as RuneLive, ScrollPos, TextEdit, Tx};
+use rune::{KeyEvent, Live as RuneLive, ScrollPos, Tx};
 
 pub use model::{Doc, Drop, Entry, Laid, Section};
 pub use ops::*;
@@ -30,8 +30,6 @@ pub struct SectionsState {
     pub doc: Doc,
     pub selection: select::Selection,
     pub naming: naming::Naming,
-    /// The field a late edit lands in once naming ended.
-    pub scratch: TextEdit,
     pub drag: drag::DragState,
     /// The tabs open when last looked (`Tab::uid`): one gone leaves its section.
     seen: Vec<String>,

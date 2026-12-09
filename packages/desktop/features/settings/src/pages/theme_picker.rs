@@ -451,7 +451,7 @@ pub fn overlay<H: SettingsHost + 'static>(s: &H, p: &Pal, _cx: &Cx<H>) -> Vec<El
     let has_query = !query.text.is_empty();
 
     let input = popover::search_field(p, INPUT_KEY, query, t!("settings.appearance.theme.search"))
-        .on_edit(|s: &mut H| s.settings_pages_mut().theme_picker_query_mut())
+        .on_edit_opt(|s: &mut H| s.settings_pages_mut().theme_picker.query_mut())
         .on_input_change(|s: &mut H, tx: &mut Tx| {
             tx.instant();
             let q = match &s.settings_pages().theme_picker {

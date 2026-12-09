@@ -528,7 +528,7 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
             .width(Some(240.0))
             .spellcheck(s.settings().spellcheck)
             .dir(rune::Direction::Auto)
-            .on_edit(|s: &mut H| s.settings_pages_mut().account_rename_field_mut())
+            .on_edit_opt(|s: &mut H| s.settings_pages_mut().accounts.field_mut())
             .on_submit(|s: &mut H, tx: &mut Tx| step_accounts(s, Event::Submit, tx))
             .on_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| rename_key(s, ev, tx))
             .build(kit(p));
