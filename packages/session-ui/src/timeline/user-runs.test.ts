@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test"
-import type { SessionMessageInfo } from "@opencode/client/promise"
+import type { SessionMessageInfo, SessionMessageUser } from "@opencode/client/promise"
 import { timelinePresets } from "./detail"
 import { Timeline } from "./projection"
 import { userMessageRuns, type UserRunMember } from "./user-runs"
 
-const user = (id: string, created: number) =>
-  ({ id, type: "user", text: id, time: { created } }) satisfies SessionMessageInfo
+const user = (id: string, created: number, metadata?: SessionMessageUser["metadata"]): SessionMessageUser => {
+  const message: SessionMessageUser = { id, type: "user", text: id, time: { created } }
+
+  if (metadata !== undefined) message.metadata = metadata
+
+  return message
+}
 
 const assistant = (id: string, parentID: string, created: number) =>
   ({
@@ -134,5 +139,35 @@ describe("userMessageRuns", () => {
 
   test("a lone message stands alone", () => {
     expect(runs([user("msg_1", 1), assistant("msg_2", "msg_1", 2)])).toEqual({ msg_1: alone })
+  })
+
+  test("origin messages never join adjacent typed user bubbles", () => {
+    expect(
+      runs([
+        user("msg_1", 1),
+        user("msg_2", 2, { origin: { type: "automation", automationID: "aut_1" } }),
+        user("msg_3", 3),
+        user("msg_4", 4),
+      ]),
+    ).toEqual({
+      msg_1: alone,
+      msg_2: alone,
+      msg_3: { above: false, below: true },
+      msg_4: { above: true, below: false },
+    })
+
+    expect(
+      runs([
+        user("msg_1", 1),
+        user("msg_2", 2, { automation: { id: "aut_1" } }),
+        user("msg_3", 3, { origin: { type: "voice" } }),
+        user("msg_4", 4),
+      ]),
+    ).toEqual({
+      msg_1: alone,
+      msg_2: alone,
+      msg_3: alone,
+      msg_4: alone,
+    })
   })
 })

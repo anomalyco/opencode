@@ -563,3 +563,31 @@ test("undo waits for an idle queue and refuses shell mode", () => {
   expect(undone.effects).toContainEqual({ type: "draft.merge", prompt: prompt("inb_1 text"), context: [] })
   expect(rowIDs(undone.state)).toEqual(["inb_2"])
 })
+
+test("incoming origin rows cannot be edited or undone into the composer, while steer and remove still work", () => {
+  const incoming: QueuedPrompt = {
+    ...one,
+    id: "inb_incoming",
+    payload: {
+      ...one.payload,
+      metadata: { origin: { type: "session", sessionID: "ses_other" } },
+    },
+  }
+
+  const state = createQueueState([incoming, two])
+  const rows = selectQueueRows(state)
+
+  expect(rows[0]?.incoming).toBe(true)
+  expect(rows[1]?.incoming).toBeUndefined()
+
+  expect(transitionQueue(state, { type: "edit.start", id: "inb_incoming", reverted: false, draft: draft("") }).state).toBe(
+    state,
+  )
+  expect(transitionQueue(state, { type: "undo.requested", id: "inb_incoming", mode: "normal" }).state).toBe(state)
+
+  const steered = transitionQueue(state, { type: "steer.requested", id: "inb_incoming" })
+  expect(runs(steered.effects)[0]?.type).toBe("steer")
+
+  const removed = transitionQueue(state, { type: "remove.requested", id: "inb_incoming" })
+  expect(runs(removed.effects)[0]?.type).toBe("remove")
+})

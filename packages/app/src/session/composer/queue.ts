@@ -460,7 +460,7 @@ export function createSessionQueue(input: {
       }),
     cancelEdit: () => dispatch({ type: "edit.cancel" }),
     editFirst: () => {
-      const first = view().rows[0]
+      const first = view().rows.find((row) => !row.incoming && !row.pending)
 
       if (!first) return false
 

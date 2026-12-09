@@ -1,6 +1,7 @@
 export * as SubagentTool from "./subagent.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
+import type { MessageOrigin } from "@opencode/schema/message-origin"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Effect, Predicate, Schema } from "effect"
@@ -10,6 +11,7 @@ import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
+import { OriginFormat } from "../../session/origin-format.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
@@ -167,8 +169,12 @@ export const Plugin = {
                   sessionID: child.id,
                   text:
                     existing === undefined
-                      ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
+                      ? [OriginFormat.SUBAGENT_SPAWN_PREFIX, input.prompt].join("\n")
                       : input.prompt,
+                  // Clients show every prompt as coming from the parent; follow-ups also surface sessionID via originFraming (initial spawns keep the spawn prefix).
+                  metadata: {
+                    origin: { type: "session", sessionID: context.sessionID } satisfies MessageOrigin.Session,
+                  },
                   ...(running ? {} : { resume: false }),
                 })
                 .pipe(

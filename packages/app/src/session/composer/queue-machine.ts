@@ -9,6 +9,7 @@ import { deduplicateAttached } from "@opencode/session-ui/message-file"
 import { readPromptPresentation } from "@/composer/comment-note"
 import type { NoteComment, QuoteComment } from "@/composer/schema"
 import type { BlobReference } from "@/runtime/persistence/drafts"
+import { isRestorablePrompt } from "../session-domain"
 
 export type QueuedPrompt = Extract<SessionInboxInfo, { type: "user" }>
 
@@ -35,6 +36,7 @@ export type QueueRow = {
   readonly preview?: QueuePreview
   readonly quotes: number
   readonly attachments: number
+  readonly incoming?: boolean
   readonly pending?: boolean
 }
 
@@ -452,7 +454,7 @@ function startEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "ed
   const row = selectQueueRows(state).find((entry) => entry.id === event.id)
   const item = state.items.find((entry) => entry.id === event.id)
 
-  if (!row || row.pending || !item) return unchanged(state)
+  if (!row || row.incoming || row.pending || !item) return unchanged(state)
 
   // Re-admitting a queued prompt commits a staged revert, which drops every prompt queued after its boundary.
   if (event.reverted) return changed(state, [{ type: "toast", key: "session.queue.reverted" }])
@@ -568,7 +570,7 @@ function undo(state: LiveQueueState, event: Extract<QueueEvent, { type: "undo.re
   const row = selectQueueRows(state).find((entry) => entry.id === event.id)
   const item = state.items.find((entry) => entry.id === event.id)
 
-  if (!row || row.pending || !item) return unchanged(state)
+  if (!row || row.incoming || row.pending || !item) return unchanged(state)
 
   if (event.mode !== "normal") return changed(state, [{ type: "toast", key: "session.queue.undoShell" }])
   const active = { type: "undo" as const, attempt: state.seq + 1, item }
@@ -876,6 +878,7 @@ export function queuedPromptRows(
         attachments: edit
           ? edit.attachments
           : deduplicateAttached(queuedPromptFiles(item)).length + (presentation?.attachments.length ?? 0),
+        ...(!isRestorablePrompt(item.payload) && { incoming: true }),
         pending: moves.some(([old, next]) => old === item.id || next === item.id) ? true : undefined,
       },
     ]

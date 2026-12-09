@@ -2,6 +2,7 @@ import { DataProvider, type McpAppSource, type ToolFileSource, type TurnDiffInpu
 import { MarkdownProvider, type ReadMarkdownImage } from "@opencode/session-ui/context/markdown"
 import { useNavigate, useParams } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type ParentProps } from "solid-js"
+import { useAutomationSource } from "@/automations/source"
 import { useProviders } from "@/providers/catalog/providers"
 import { LocalProvider } from "@/providers/models/selection"
 import type { ServerConnection } from "@/runtime/server/registry"
@@ -45,8 +46,12 @@ export function SessionUIProvider(
   const tabs = useTabs()
   const language = useLanguage()
   const settings = useSettings()
+  const automationSource = useAutomationSource()
   const platform = usePlatform()
   const directory = () => props.directory
+
+  const automationName = (id: string) =>
+    automationSource.entries().find((entry) => entry.server === props.server && entry.row.id === id)?.row.name
 
   const readImage = createMemo<ReadMarkdownImage>(() => {
     const dir = directory()
@@ -100,8 +105,11 @@ export function SessionUIProvider(
     if (effect.type === "child.navigate") {
       // The tab remembers the child only when the screen goes there, so it never disagrees with the route.
       const tab = effect.origin.sessionID ? tabs.sessionTab(effect.origin.server, effect.origin.sessionID) : undefined
+      const target = data.session.get(effect.targetSessionID)
 
-      if (tab?.type === "session") tabs.rememberSessionRoute(tab, effect.targetSessionID, effect.origin.sessionID)
+      // Only a session in this tab's own tree moves the tab; a peer root opens its own, which the route sync does.
+      if (tab?.type === "session" && target && data.session.root(target.id) === tab.sessionId)
+        tabs.rememberSessionRoute(tab, effect.targetSessionID, target.parentID)
       navigate(sessionHref(effect.origin.server, effect.targetSessionID))
 
       return
@@ -207,14 +215,20 @@ export function SessionUIProvider(
   )
   onCleanup(() => dispatchReferenceLookup({ type: "disposed" }))
 
-  const sessionTitle = (id: string) => {
-    if (id === params.id) return
+  const referencedSession = (id: string) => {
     const session = data.session.get(id)
 
-    // Markdown calls this inside its render effect.
+    // Markdown and origin headers call this inside render effects.
     if (!session) untrack(() => dispatchReferenceLookup({ type: "requested", sessionID: id }))
 
-    return session && !session.time.archived ? session.title || language.t("command.session.new") : undefined
+    return session && !session.time.archived ? session : undefined
+  }
+
+  const sessionTitle = (id: string) => {
+    if (id === params.id) return
+    const session = referencedSession(id)
+
+    return session ? session.title || language.t("command.session.new") : undefined
   }
 
   const [referenceMenu, setReferenceMenu] = createSignal<SessionReferenceMenuTarget>()
@@ -292,6 +306,8 @@ export function SessionUIProvider(
         turnDiff={turnDiff()}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}
+        onSessionTitle={(id) => referencedSession(id)?.title}
+        automations={{ href: "/automations", open: () => navigate("/automations"), name: automationName }}
       >
         <MarkdownProvider
           readImage={readImage()}
