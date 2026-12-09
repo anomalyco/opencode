@@ -192,6 +192,7 @@ pub fn index(s: &dyn SettingsHost) -> Vec<Entry> {
             Page::Worktrees => "workspaces disk usage cleanup delete",
             Page::Providers => "connect api key credentials",
             Page::Models => "model picker visibility",
+            Page::Roles => "subagents agents general explore title model",
             _ => "",
         };
         out.push(entry(&page, &label, &label, None, keywords, "", true));
@@ -228,13 +229,50 @@ pub fn index(s: &dyn SettingsHost) -> Vec<Entry> {
         add(row.page.to_page(), row.key.target, row.title, row.section, row.search_description_key(), meta.keywords);
     }
     for (page, target, title, section, description, keywords) in CUSTOM_ROWS {
-        if matches!(page, Page::Servers | Page::Models) && !selected.availability.can_index() {
+        if matches!(page, Page::Servers) && !selected.availability.can_index() {
             continue;
         }
         if (proto || new_nav) && *target == "settings-tab-layout" {
             continue;
         }
         add(page.clone(), target, *title, *section, *description, keywords);
+    }
+    if selected.availability.can_index() {
+        if s.settings().model_roles() {
+            add(
+                Page::Roles,
+                "settings-subagent-model-general",
+                key!("settings.roles.subagent.general.title"),
+                Some(key!("settings.roles.section.subagents")),
+                Some(key!("settings.roles.subagent.general.description")),
+                "subagent general agent model override default session",
+            );
+            add(
+                Page::Roles,
+                "settings-subagent-model-explore",
+                key!("settings.roles.subagent.explore.title"),
+                Some(key!("settings.roles.section.subagents")),
+                Some(key!("settings.roles.subagent.explore.description")),
+                "subagent explore search agent model override default session",
+            );
+            add(
+                Page::Roles,
+                "settings-title-model",
+                key!("settings.models.titleModel.title"),
+                Some(key!("settings.roles.section.background")),
+                Some(key!("settings.models.titleModel.description")),
+                "title name thread regenerate ai model automatic small",
+            );
+        } else {
+            add(
+                Page::Models,
+                "settings-title-model",
+                key!("settings.models.titleModel.title"),
+                None,
+                Some(key!("settings.models.titleModel.description")),
+                "title name thread regenerate ai model automatic small",
+            );
+        }
     }
     if new_nav {
         add(Page::General, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar");
@@ -367,7 +405,6 @@ const CUSTOM_ROWS: &[Row] = &[
     (Page::Appearance, "settings-terminal-font", key!("settings.general.row.terminalFont.title"), None, None, "terminal typeface"),
     (Page::Appearance, "settings-zoom", key!("settings.appearance.row.zoom.title"), None, None, "scale size text font larger bigger accessibility"),
     (Page::Appearance, "settings-text-renderer", key!("rune.textRendering.title"), None, Some(key!("rune.textRendering.description")), "font antialiasing smoothing windfoil directwrite cleartype retina"),
-    (Page::Models, "settings-title-model", key!("settings.models.titleModel.title"), None, Some(key!("settings.models.titleModel.description")), "title name thread regenerate ai model automatic small"),
     (Page::Servers, "settings-shell", key!("settings.general.row.shell.title"), None, Some(key!("settings.general.row.shell.description")), "bash zsh powershell"),
 ];
 

@@ -16,7 +16,7 @@ use crate::pages::extensions;
 use crate::pages::plugin_update;
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
-use crate::pages::models_title::extract_global_title_model;
+use crate::pages::roles::{Snapshot as AgentModelsSnapshot, extract_global_agent_models};
 use crate::pages::servers::global_shell;
 use crate::pages::worktrees::{self, Inspection, Skip, Target};
 
@@ -100,11 +100,12 @@ pub enum SettingsRequest {
         key: ServerKey,
         active_dir: Option<String>,
     },
-    LoadTitleModel {
+    LoadAgentModels {
         key: ServerKey,
     },
-    SetTitleModel {
+    SetAgentModel {
         key: ServerKey,
+        agent_id: String,
         value: String,
         previous: String,
     },
@@ -213,12 +214,13 @@ pub enum SettingsReply {
         key: ServerKey,
         go: Option<opencode_ui::go_meter::GoUsage>,
     },
-    TitleModelLoaded {
+    AgentModelsLoaded {
         key: ServerKey,
-        current: Option<String>,
+        snapshot: Option<AgentModelsSnapshot>,
     },
-    TitleModelSaved {
+    AgentModelSaved {
         key: ServerKey,
+        agent_id: String,
         previous: String,
         failed: Option<WireError>,
     },
@@ -412,16 +414,22 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             let go = srv.get(&path).ok().as_ref().and_then(opencode_ui::go_meter::parse_go_usage);
             SettingsReply::GoUsageLoaded { key, go }
         }
-        SettingsRequest::LoadTitleModel { key } => {
+        SettingsRequest::LoadAgentModels { key } => {
             let config = srv.get("/api/config").ok();
-            let current = config.as_ref().and_then(Value::as_array).map(|entries| extract_global_title_model(entries));
-            SettingsReply::TitleModelLoaded { key, current }
+            let snapshot = config
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .map(extract_global_agent_models);
+            SettingsReply::AgentModelsLoaded { key, snapshot }
         }
-        SettingsRequest::SetTitleModel { key, value, previous } => {
+        SettingsRequest::SetAgentModel { key, agent_id, value, previous } => {
             let model = if value.is_empty() { Value::Null } else { Value::String(value) };
-            let body = json!({ "agents": { "title": { "model": model } } });
+            let mut agents = serde_json::Map::new();
+            agents.insert(agent_id.clone(), json!({ "model": model }));
+            let body = json!({ "agents": Value::Object(agents) });
             let failed = srv.write("PATCH", "/api/experimental/config", Some(body)).err();
-            SettingsReply::TitleModelSaved { key, previous, failed }
+            SettingsReply::AgentModelSaved { key, agent_id, previous, failed }
         }
         SettingsRequest::InspectWorktree { attempt, directory, project_worktree, active, linked } => {
             let inspection = worktrees::inspect_on_server(srv, &directory, &project_worktree, active.as_deref(), linked);
@@ -608,16 +616,16 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 }
             }
         }
-        SettingsReply::TitleModelLoaded { key, current } => {
-            if let Some(current) = current {
+        SettingsReply::AgentModelsLoaded { key, snapshot } => {
+            if let Some(snapshot) = snapshot {
                 tx.instant();
-                host.settings_pages_mut().title_model.values.insert(key, current);
+                host.settings_pages_mut().roles.by_server.insert(key, snapshot);
             }
         }
-        SettingsReply::TitleModelSaved { key, previous, failed } => {
+        SettingsReply::AgentModelSaved { key, agent_id, previous, failed } => {
             if let Some(e) = failed {
                 tx.instant();
-                host.settings_pages_mut().title_model.values.insert(key, previous);
+                host.settings_pages_mut().roles.set_model(key, &agent_id, previous);
                 host.toast_failed_wire(t!("common.requestFailed").into(), &e);
             }
         }

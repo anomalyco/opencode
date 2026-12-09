@@ -251,6 +251,12 @@ impl crate::Settings {
         self.new_code_mode_timeline.unwrap_or(false)
     }
 
+    /// Experimental › Model roles (`general.modelRoles`, `opencode#69420`): dedicated Settings ›
+    /// Roles page for subagent and background task models (off by default).
+    pub fn model_roles(&self) -> bool {
+        self.model_roles.unwrap_or(false)
+    }
+
     /// Experimental › Timeline icon tiles (`timelineTiles`): unified 22 pt whisper-outline tiles
     /// and corner status pips for standalone subagent, script, shell, and notice rows (off by default).
     pub fn timeline_tiles(&self) -> bool {

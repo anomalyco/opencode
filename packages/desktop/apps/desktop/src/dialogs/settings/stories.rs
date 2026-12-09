@@ -82,6 +82,10 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         providers_with_accounts(s);
     }),
     ("settings-models", |s| on(s, Page::Models)),
+    ("settings-roles", |s| {
+        s.settings.model_roles = Some(true);
+        on(s, Page::Roles);
+    }),
     ("settings-extensions", |s| on(s, Page::Extensions)),
     // Extensions > Plugins matching official `app-dialog-settings--plugins` story (#64511).
     ("settings-extensions-plugins", |s| {

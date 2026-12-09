@@ -113,6 +113,15 @@ pub const PREFERENCES: &[PreferenceRow] = &[
     .keywords("new code mode timeline flatten execute scripts tools"),
     PreferenceRow::switch(
         PreferencePage::Experimental,
+        PreferenceKey::new("settings-model-roles", "model-roles-switch"),
+        key!("settings.experimental.row.modelRoles.title"),
+        key!("settings.experimental.row.modelRoles.description"),
+        Settings::model_roles,
+        |x, on| x.model_roles = Some(on),
+    )
+    .keywords("roles subagents general explore title model overrides"),
+    PreferenceRow::switch(
+        PreferencePage::Experimental,
         PreferenceKey::new("settings-timeline-tiles", "timeline-tiles-switch"),
         key!("rune.settings.experimental.row.timelineTiles.title"),
         key!("rune.settings.experimental.row.timelineTiles.description"),

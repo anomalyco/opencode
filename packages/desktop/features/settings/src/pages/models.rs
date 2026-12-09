@@ -283,8 +283,10 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let mut body = col()
         .key("settings-models")
         .w_full()
-        .gap(12.0)
-        .child(super::models_title::section(s, p));
+        .gap(12.0);
+    if !s.settings().model_roles() {
+        body = body.child(super::roles::title_model_section(s, p));
+    }
     if split.groups.is_empty() && split.free.is_none() {
         let status = if searching {
             tab_no_results(p, "settings-models-empty", &s.settings_pages().search.text)
