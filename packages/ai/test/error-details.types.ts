@@ -24,7 +24,8 @@ export type Checks = [
       | "timeout"
       | "network"
       | "unsupported"
-      | "output-limit"
+      | "incomplete"
+      | "structured-output"
       | "job-incomplete"
     >
   }>,
@@ -68,8 +69,12 @@ export const narrowing = (details: AIErrorDetails) => {
       // @ts-expect-error an operation the route lacks never reached the provider
       details.code
       return [details.operation]
-    case "output-limit":
-      return [details.partial, details.maxTokens]
+    case "incomplete":
+      // @ts-expect-error how the model stopped is not an HTTP failure
+      details.status
+      return [details.finish.reason, details.partial.text]
+    case "structured-output":
+      return [details.problem]
     case "job-incomplete":
       return [details.state, details.jobId]
     default: {

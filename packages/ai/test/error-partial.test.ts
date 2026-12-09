@@ -34,10 +34,7 @@ describe("AIError.partial", () => {
       const error = yield* ai.generate({ model, prompt: "Hello" }).pipe(Effect.flip)
 
       expect(error.reason).toBe(overloaded.reason)
-      expect(error.partial && Message.text(error.partial.message)).toBe("Partial answer")
-      expect(error.partial?.message.content).toEqual([{ type: "text", text: "Partial answer" }])
-      expect(error.partial?.usage?.outputTokens).toBe(2)
-      expect(error.partial?.finish).toEqual({ reason: "error" })
+      expect(error.partial?.text).toBe("Partial answer")
     }),
   )
 
@@ -69,9 +66,8 @@ describe("AIError.partial", () => {
         })
         .pipe(Effect.flip)
 
-      expect(error.message).toContain("token limit")
-      expect(error.partial && Message.text(error.partial.message)).toBe("Thinking about the answer")
-      expect(error.partial?.finish?.reason).toBe("length")
+      expect(error.details).toMatchObject({ kind: "incomplete", finish: { reason: "length" } })
+      expect(error.partial?.text).toBe("Thinking about the answer")
     }),
   )
 
@@ -83,7 +79,7 @@ describe("AIError.partial", () => {
       const error = yield* ai.stream({ model, prompt: "Hello" }).pipe(Stream.runDrain, Effect.flip)
 
       expect(error.reason).toBe(overloaded.reason)
-      expect(error.partial && Message.text(error.partial.message)).toBe("Partial answer")
+      expect(error.partial?.text).toBe("Partial answer")
     }),
   )
 
@@ -102,10 +98,18 @@ describe("AIError.partial", () => {
       })
       const error = yield* ai.loop({ model, prompt: "Echo hi.", tools: [echo] }).pipe(Stream.runDrain, Effect.flip)
 
-      expect(error.partial && Message.text(error.partial.message)).toBe("Partial answer")
-      expect(error.partial && Message.toolCalls(error.partial.message)).toEqual([])
+      expect(error.partial).toEqual({ text: "Partial answer" })
     }),
   )
+})
+
+test("AIError encodes and decodes its partial", () => {
+  const error = new AIError({
+    reason: new ProviderInternalError({ message: "Overloaded" }),
+    partial: { text: "Partial answer", refusal: "No." },
+  })
+  const json = Schema.encodeSync(Schema.toCodecJson(AIError))(error)
+  expect(Schema.decodeUnknownSync(Schema.toCodecJson(AIError))(json).partial).toEqual(error.partial)
 })
 
 describe("AIError.partial from the promise client", () => {
@@ -129,7 +133,7 @@ describe("AIError.partial from the promise client", () => {
       .catch((error: unknown) => error)
 
     expect(error).toBeInstanceOf(AIError)
-    expect(error instanceof AIError && error.partial && Message.text(error.partial.message)).toBe("Partial answer")
+    expect(error instanceof AIError && error.partial?.text).toBe("Partial answer")
     await client.dispose()
   })
 })

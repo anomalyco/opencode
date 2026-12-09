@@ -136,7 +136,7 @@ describe("Google Interactions", () => {
         message: "The provider response ended unexpectedly.",
         classification: "incomplete-stream",
       })
-      expect(error.partial && Message.text(error.partial.message)).toBe("Partial")
+      expect(error.partial?.text).toBe("Partial")
       expect(error.isRetryable).toBe(true)
     }),
   )
@@ -193,7 +193,8 @@ describe("Google Interactions", () => {
           classification: "incomplete-stream",
           body: JSON.stringify(completedEvent),
         })
-        expect(fromCompleted.partial && Message.reasoning(fromCompleted.partial.message)).toBe("Planning tool call")
+        // The partial keeps only the answer text, and only reasoning arrived.
+        expect(fromCompleted.partial).toEqual({ text: "" })
         expect(fromCompleted.isRetryable).toBe(true)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream error: ${code}` } }
@@ -747,7 +748,7 @@ describe("Google Interactions response continuation", () => {
       const error = yield* ai.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies).toHaveLength(1)
-      expect(error.partial && Message.text(error.partial.message)).toBe("One, two")
+      expect(error.partial?.text).toBe("One, two")
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(error.isRetryable).toBe(true)
     }),

@@ -346,7 +346,7 @@ describe("TestLLM first-class client", () => {
       expect(observed).toEqual(events)
       const generated = yield* llm.generate(request).pipe(Effect.flip)
       expect(generated.reason).toBe(failure.reason)
-      expect(generated.partial && Message.text(generated.partial.message)).toBe("partial")
+      expect(generated.partial?.text).toBe("partial")
 
       const defect = new Error("Broken fixture responder")
       yield* llm.serve(() => {

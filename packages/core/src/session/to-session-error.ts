@@ -1,4 +1,4 @@
-import { AIError, ToolFailure } from "@opencode/ai/effect"
+import { AIError, ToolFailure, type FinishReason } from "@opencode/ai/effect"
 import { Tool } from "@opencode/schema/tool"
 import { GoRefusal } from "@opencode/schema/go-refusal"
 import { SessionError } from "@opencode/schema/session-error"
@@ -82,12 +82,11 @@ export function toSessionError(cause: unknown): SessionError.Error {
         return providerError("provider.unknown", cause.reason)
       case "Timeout":
         return providerError("provider.timeout", cause.reason)
-      // Only `ai.text` fails this way, and sessions don't call it.
-      case "AnswerCutOff":
-        return providerError(
-          cause.reason.stop === "content-filter" ? "provider.content-filter" : "output-limit",
-          cause.reason,
-        )
+      // Only calls that need a complete answer (`ai.text`, `ai.object`, media) fail these ways; sessions use `generate`.
+      case "Incomplete":
+        return providerError(incompleteType[cause.reason.finish.reason], cause.reason)
+      case "StructuredOutput":
+        return providerError("provider.invalid-output", cause.reason)
       // Only media job results fail this way, and sessions don't read them.
       case "JobIncomplete":
         return providerError("provider.invalid-request", cause.reason)
@@ -126,6 +125,15 @@ export function toSessionError(cause: unknown): SessionError.Error {
   if (cause instanceof Integration.AuthorizationError) return { type: "provider.auth", message: cause.message }
   return { type: "unknown", message: cause instanceof Error ? cause.message : String(cause) }
 }
+
+const incompleteType = {
+  length: "output-limit",
+  "content-filter": "provider.content-filter",
+  "tool-calls": "provider.invalid-output",
+  error: "provider.unknown",
+  unknown: "provider.invalid-output",
+  stop: "provider.invalid-output",
+} satisfies Record<FinishReason, string>
 
 export function contentFilterError(summary: string, detail: string | undefined): SessionError.Error {
   return { type: "provider.content-filter", message: detail ? `${summary}: ${detail}` : summary }

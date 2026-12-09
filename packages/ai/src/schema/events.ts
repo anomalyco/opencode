@@ -1,5 +1,4 @@
 import { Schema } from "effect"
-import { LLM } from "@opencode/schema/llm"
 import { ContentBlockID, ToolCallID } from "./ids.js"
 import {
   AssistantMessage,
@@ -11,10 +10,10 @@ import {
   ToolResultValue,
 } from "./messages.js"
 import { NativeMetadata } from "./options.js"
-import { Media } from "../media.js"
+import { FinishDetails, type PartialResponse } from "./finish.js"
 
-export const FinishReason = LLM.FinishReason
-export type FinishReason = Schema.Schema.Type<typeof FinishReason>
+export { FinishDetails, FinishReason, PartialResponse } from "./finish.js"
+import { Media } from "../media.js"
 
 /** Image usage in the units the provider reported. `tokens` is a subset of `Usage.inputTokens` or `outputTokens`. */
 export const ImageMeter = Schema.Struct({
@@ -268,15 +267,6 @@ export const ToolResult = Schema.Struct({
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ToolResult" })
 export type ToolResult = Schema.Schema.Type<typeof ToolResult>
-
-/** Why a model call stopped: the normalized `reason`, a human-readable `detail`, and the provider's `raw` finish reason. */
-export const FinishDetails = Schema.Struct({
-  reason: FinishReason,
-  /** The provider's human-readable explanation, such as why a content filter stopped the response. */
-  detail: Schema.optional(Schema.String),
-  raw: Schema.optional(Schema.String),
-}).annotate({ identifier: "AI.FinishDetails" })
-export type FinishDetails = Schema.Schema.Type<typeof FinishDetails>
 
 export const StepFinish = Schema.Struct({
   type: Schema.tag("step-finish"),
@@ -635,9 +625,10 @@ export namespace ResponseFold {
   export const result = (message: AssistantMessage, usage: Usage | undefined, finish: FinishDetails): TextResponse =>
     usage === undefined ? { message, finish } : { message, usage, finish }
 
-  /** Output that arrived before a failure, or `undefined` if only `step-start` did; an unfinished response reports `error`. */
-  export const partial = (state: State) =>
-    state.events.every((event) => event.type === "step-start")
-      ? undefined
-      : result(state.message, state.usage, state.finish ?? { reason: "error" })
+  /** Output that arrived before a failure, or `undefined` if only `step-start` did. */
+  export const partial = (state: State): PartialResponse | undefined =>
+    state.events.every((event) => event.type === "step-start") ? undefined : partialOf(state.message)
+
+  /** The serializable part of a response for `AIError.partial`: its answer text. */
+  export const partialOf = (message: AssistantMessage): PartialResponse => ({ text: Message.text(message) })
 }
