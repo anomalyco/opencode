@@ -22,7 +22,14 @@ pub enum Pending {
     /// A form, such as the question tool's or a global MCP elicitation (`session == "global"`).
     /// `directory` preserves `eventLocation.directory` (or the queried `GET /api/form` directory)
     /// so replies to global forms send `x-opencode-directory` (`packages/client/src/solid/data.ts:2320-2352`).
-    Form { id: String, session: String, directory: Option<String>, title: String, fields: Vec<Field> },
+    Form {
+        id: String,
+        session: String,
+        directory: Option<String>,
+        title: String,
+        fields: Vec<Field>,
+        secret: Option<SecretRequestMeta>,
+    },
 }
 
 impl Pending {
@@ -147,5 +154,23 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
                 .flatten(),
         })
         .collect();
-    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields })
+    let secret = parse_secret_request_meta(&v["metadata"]);
+    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, secret })
+}
+
+fn parse_secret_request_meta(meta: &Value) -> Option<SecretRequestMeta> {
+    if meta.get("kind").and_then(Value::as_str) != Some("env-secret") {
+        return None;
+    }
+    let name = meta.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?.to_owned();
+    let reason = meta.get("reason").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let project_id = meta.get("projectID").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let default_scope = match meta.get("defaultScope").and_then(Value::as_str) {
+        Some("global") => EnvSecretScope::Global,
+        Some("project") => EnvSecretScope::Project,
+        _ if project_id.is_some() => EnvSecretScope::Project,
+        _ => EnvSecretScope::Global,
+    };
+    let call_id = meta.get("tool").and_then(|t| t.get("id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(SecretRequestMeta { name, reason, project_id, default_scope, call_id })
 }

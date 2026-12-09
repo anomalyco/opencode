@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use super::Prompt;
-use crate::model::{self, Delivery, Message, ModelRef, Pending, SessionInfo};
+use crate::model::{self, Delivery, EnvSecretScope, Message, ModelRef, Pending, SessionInfo};
 use crate::wire_error::WireError;
 
 /// Outcome of `GET /api/experimental/flag` (`packages/client/src/solid/data.ts:244-252`).
@@ -30,6 +30,8 @@ pub enum Incoming {
     InterruptAcknowledged { session: String, interrupted: bool },
     WorktreeCreated { project: String },
     RequestReplied(String),
+    /// Outcome of saving an environment secret and replying to its `env-secret` form.
+    SecretFormSettled { form: String, name: String, error: Option<WireError> },
     PromptAccepted { session: String, id: String },
     /// Every direct subagent session of `parent` (the reply to `Request::Children`).
     Children { parent: String, sessions: Vec<SessionInfo> },
@@ -161,6 +163,18 @@ pub enum Write {
     Permission { session: String, request: String, decision: String },
     Form { session: String, form: String, answer: Value, directory: Option<String> },
     CancelForm { session: String, form: String, directory: Option<String> },
+    /// Stores a write-only environment secret via `PUT /api/experimental/secret` and replies
+    /// `{ status: "saved", scope }` to the waiting `env-secret` form without ever putting the
+    /// secret value in the form reply or any event.
+    SaveSecretForm {
+        name: String,
+        value: String,
+        scope: EnvSecretScope,
+        project_id: Option<String>,
+        session: String,
+        form: String,
+        directory: Option<String>,
+    },
     /// Stop: interrupts the session's run, which goes on with the steers waiting
     /// (`Server::stop`). `Incoming::InterruptAcknowledged` follows.
     Interrupt(String),
@@ -259,7 +273,8 @@ impl Write {
             | Self::Background { session, .. }
             | Self::Permission { session, .. }
             | Self::Form { session, .. }
-            | Self::CancelForm { session, .. } => WriteLane::Control(session.clone()),
+            | Self::CancelForm { session, .. }
+            | Self::SaveSecretForm { session, .. } => WriteLane::Control(session.clone()),
             Self::Tracked { write, .. } => write.lane(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Gated { write, .. } => write.lane(),
@@ -271,6 +286,7 @@ impl Write {
         match self {
             Self::Prompt { session, .. } | Self::Permission { session, .. }
             | Self::Form { session, .. } | Self::CancelForm { session, .. }
+            | Self::SaveSecretForm { session, .. }
             | Self::Send { session, .. }
             | Self::StartAs { session, .. } | Self::Cancel { session, .. }
             | Self::Deliver { session, .. } | Self::Shell { session, .. }

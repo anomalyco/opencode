@@ -155,6 +155,8 @@ pub struct Dock {
     pub permission: super::permission::QueueState,
     /// Explicit arrival Enter-guard state machine (`TYPING_PAUSE_MS` = 800 ms).
     arrival_guard: RefCell<ArrivalGuardState>,
+    /// Ephemeral masked-input drafts for pending `env-secret` forms (timeline card + dock).
+    pub secret: super::secret::State,
 }
 
 impl Dock {
@@ -198,6 +200,7 @@ impl Dock {
         if matches!(&self.permission, super::permission::QueueState::Showing { request_id, .. } if request_id == form) {
             super::permission::step(&mut self.permission, super::permission::QueueEvent::Clear);
         }
+        self.secret.forget(form);
     }
 
     pub fn typed_mut(&mut self, form: &str, key: &str) -> &mut TextEdit {
@@ -411,7 +414,7 @@ pub fn asking<S: DockHost>(s: &S) -> Option<Form> {
         return None;
     }
     s.dock_pending(id).into_iter().find_map(|p| match p {
-        Pending::Form { id, fields, .. } if !fields.is_empty() => Some(Form { id, fields }),
+        Pending::Form { id, fields, secret: None, .. } if !fields.is_empty() => Some(Form { id, fields }),
         _ => None,
     })
 }

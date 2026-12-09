@@ -194,6 +194,7 @@ pub fn block_row<S: TimelineHost>(
         Some(super::Block::Events { key, steps, .. }) => events(s, p, session, key, steps).pt(pt),
         Some(super::Block::Subagent { step, .. }) => subagent(s, p, session, step, block).pt(pt),
         Some(super::Block::Question { id, status, payload, .. }) => crate::question_row::view(s, p, session, id, status, payload).pt(pt),
+        Some(super::Block::Secret { id, status, payload, .. }) => crate::tools::secret::view(s, p, session, id, status, payload).pt(pt),
         Some(super::Block::Thought { steps, live: thinking, .. }) => thought_row(s, p, steps, live, *thinking, fade, pt),
         Some(super::Block::Calls { kind, steps, .. }) => {
             let after = *kind == Calls::One

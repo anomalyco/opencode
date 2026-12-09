@@ -459,4 +459,28 @@ impl session_view::TimelineHost for App {
     fn message_footer_version(&self) -> u64 {
         plugin_host::message_footer_version(self)
     }
+    fn secret_form_pending(
+        &self,
+        call_id: &str,
+        name: &str,
+    ) -> Option<session_view::dock::secret::PendingSecretForm> {
+        self.pending_secret_form(call_id, name)
+    }
+    fn secret_draft(&self, form_id: &str) -> Option<&session_view::dock::secret::Draft> {
+        self.kernel.slots.get(&crate::question::QUESTION).secret.get(form_id)
+    }
+    fn secret_draft_mut(
+        &mut self,
+        form_id: &str,
+        default_scope: opencode_kit::model::EnvSecretScope,
+    ) -> Option<&mut session_view::dock::secret::Draft> {
+        Some(self.kernel.slots.get_mut(&crate::question::QUESTION).secret.draft_mut(form_id, default_scope))
+    }
+    fn secret_save(&mut self, req: session_view::dock::secret::SaveRequest, _tx: &mut Tx) {
+        self.save_secret_form(req);
+    }
+    fn secret_dismiss(&mut self, form_id: &str, _tx: &mut Tx) {
+        self.kernel.slots.get_mut(&crate::question::QUESTION).secret.forget(form_id);
+        self.dismiss_form(form_id);
+    }
 }

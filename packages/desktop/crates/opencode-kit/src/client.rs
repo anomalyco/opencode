@@ -42,6 +42,7 @@ pub use preview::{PreviewAbort, PreviewHttpHead};
 #[cfg(not(target_arch = "wasm32"))]
 mod reach;
 pub mod rewrite;
+mod secrets;
 mod sse;
 #[cfg(not(target_arch = "wasm32"))]
 mod streams;

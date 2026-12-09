@@ -180,6 +180,9 @@ impl session_view::dock::DockHost for App {
     fn dock_dismiss_form(&mut self, id: &str) {
         self.dismiss_form(id);
     }
+    fn dock_save_secret(&mut self, req: session_view::dock::secret::SaveRequest, _tx: &mut Tx) {
+        self.save_secret_form(req);
+    }
     fn dock_waiting(&self, id: &str) -> bool {
         self.pending.iter().any(|p| p.id() == id)
     }

@@ -55,6 +55,7 @@ pub fn ask(ty: &str, data: &Value) -> Option<Ask> {
             Pending::Form { .. } => None,
         },
         "form.created" => match opencode_kit::model::parse_form(data)? {
+            Pending::Form { id, secret: Some(_), .. } => Some(Ask::Form { request: id }),
             Pending::Form { id, title, fields, .. } => {
                 let [f] = fields.as_slice() else {
                     return Some(Ask::Form { request: id });

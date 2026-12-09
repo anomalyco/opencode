@@ -164,6 +164,8 @@ pub enum Block<'a> {
     Subagent { key: String, step: Step<'a>, at: Loc },
     /// A question call, once answered, dismissed or failed (`question_row`).
     Question { id: &'a str, status: &'a ToolStatus, payload: &'a ToolPayload, at: Loc },
+    /// A `request_secret` call, rendered inline while pending and once settled (`tools::secret`).
+    Secret { id: &'a str, status: &'a ToolStatus, payload: &'a ToolPayload, at: Loc },
     /// Thoughts on a row of their own, one after another with nothing between (`groupContent`'s
     /// `thought`): Thinking separately, or (`live`) the row that stands at the end of a running
     /// turn in place of the status line (`TimelineRow.Thinking`): the thought the model is
@@ -485,9 +487,13 @@ pub fn fold_with_flags<'a>(
                     }
                     ends_on_thought = false;
                     if rule.alone {
-                        if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
+                        let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
+                        if rule.name == "request_secret" {
                             flush_group(scope, &mut out, &mut group, &mut at, &mut key);
-                            out.push(Block::Question { id, status, payload, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct } });
+                            out.push(Block::Secret { id, status, payload, at: loc });
+                        } else if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
+                            flush_group(scope, &mut out, &mut group, &mut at, &mut key);
+                            out.push(Block::Question { id, status, payload, at: loc });
                         }
                         continue;
                     }

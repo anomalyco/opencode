@@ -352,6 +352,12 @@ impl RowSpec {
                                 });
                             }
                         }
+                        TurnRowKind::Secret { loc: at } => {
+                            let mi = *start + at.entry as usize;
+                            if let Some(Step::Tool { id, status, payload, .. }) = at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs) {
+                                return self.wrap(s, crate::tools::secret::view(s, p, &t.session, id, status, payload).pt(*pt));
+                            }
+                        }
                         TurnRowKind::Thought { thinking, group } if !shimmers => {
                             if let Some((first, last)) = group.first().zip(group.last()) {
                                 let range = *start + first.entry as usize..*start + last.entry as usize + 1;
@@ -743,6 +749,11 @@ impl RowSpec {
                     TurnRowKind::Question { loc: at } => {
                         if let Some(Step::Tool { id, status, payload, .. }) = at.step(&t.messages[*start..end], script_diffs) {
                             return self.wrap_question(s, id, status, payload, crate::question_row::view(s, p, &t.session, id, status, payload).pt(*pt));
+                        }
+                    }
+                    TurnRowKind::Secret { loc: at } => {
+                        if let Some(Step::Tool { id, status, payload, .. }) = at.step(&t.messages[*start..end], script_diffs) {
+                            return self.wrap(s, crate::tools::secret::view(s, p, &t.session, id, status, payload).pt(*pt));
                         }
                     }
                     TurnRowKind::Thought { thinking, group } => {

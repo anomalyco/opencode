@@ -84,4 +84,86 @@ impl App {
     pub fn dismiss_form(&mut self, id: &str) {
         self.send_form(id, Action::Dismiss);
     }
+
+    /// Pending primary-session `env-secret` form matching `call_id` or `name` (`request_secret`).
+    pub fn pending_secret_form(
+        &self,
+        call_id: &str,
+        name: &str,
+    ) -> Option<session_view::dock::secret::PendingSecretForm> {
+        let crate::Route::Session { id: active, .. } = &*self.route else {
+            return None;
+        };
+        let mut by_name = None;
+        for p in &self.pending {
+            let Pending::Form { id, session, directory, secret: Some(meta), .. } = p else {
+                continue;
+            };
+            if session != active {
+                continue;
+            }
+            let make = || session_view::dock::secret::PendingSecretForm {
+                form_id: id.clone(),
+                session_id: session.clone(),
+                directory: directory.clone(),
+                name: meta.name.clone(),
+                reason: meta.reason.clone(),
+                default_scope: meta.default_scope,
+                project_id: meta.project_id.clone(),
+                call_id: meta.call_id.clone(),
+            };
+            if !call_id.is_empty() && meta.call_id.as_deref() == Some(call_id) {
+                return Some(make());
+            }
+            if by_name.is_none() && !name.is_empty() && meta.name == name {
+                by_name = Some(make());
+            }
+        }
+        by_name
+    }
+
+    /// Writes a secret via `PUT /api/experimental/secret` and replies to its `env-secret` form.
+    pub fn save_secret_form(&mut self, req: session_view::dock::secret::SaveRequest) {
+        let form = req.form_id.clone();
+        let sent = self.write(opencode_kit::client::Write::SaveSecretForm {
+            name: req.name,
+            value: req.value,
+            scope: req.scope,
+            project_id: req.project_id,
+            session: req.session_id,
+            form: req.form_id,
+            directory: req.directory,
+        });
+        if !sent && let Some(d) = self.kernel.slots.get_mut(&crate::question::QUESTION).secret.get_mut(&form) {
+            d.busy = false;
+            d.error = Some(opencode_i18n::t!("common.requestFailed").to_owned());
+        }
+    }
+
+    /// Applies the worker outcome of `Write::SaveSecretForm` (`Incoming::SecretFormSettled`).
+    pub fn secret_form_settled(
+        &mut self,
+        form: &str,
+        name: &str,
+        error: Option<opencode_kit::wire_error::WireError>,
+    ) {
+        match error {
+            None => {
+                self.forget(form);
+                crate::status_toast::succeed(
+                    self,
+                    opencode_i18n::t!("settings.secrets.toast.saved", name = name),
+                    "",
+                );
+            }
+            Some(err) => {
+                if let Some(d) = self.kernel.slots.get_mut(&crate::question::QUESTION).secret.get_mut(form) {
+                    d.busy = false;
+                    d.error = Some(err.to_string());
+                } else {
+                    crate::status_toast::failed_wire(self, opencode_i18n::t!("common.requestFailed"), &err);
+                }
+            }
+        }
+    }
 }

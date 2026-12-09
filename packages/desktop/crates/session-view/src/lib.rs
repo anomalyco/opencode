@@ -603,6 +603,26 @@ pub trait TimelineHost: Sized + 'static {
     fn content_width(&self) -> f32 {
         style::CONTENT_W
     }
+    /// Pending primary-session `env-secret` form matching `call_id` or `name` (`request_secret`).
+    fn secret_form_pending(&self, _call_id: &str, _name: &str) -> Option<dock::secret::PendingSecretForm> {
+        None
+    }
+    /// Ephemeral masked-input draft for pending `env-secret` form `form_id`.
+    fn secret_draft(&self, _form_id: &str) -> Option<&dock::secret::Draft> {
+        None
+    }
+    /// Mutable ephemeral draft for pending `env-secret` form `form_id`, initializing with `default_scope`.
+    fn secret_draft_mut(
+        &mut self,
+        _form_id: &str,
+        _default_scope: opencode_kit::model::EnvSecretScope,
+    ) -> Option<&mut dock::secret::Draft> {
+        None
+    }
+    /// Saves a write-only environment secret and replies to its `env-secret` form.
+    fn secret_save(&mut self, _req: dock::secret::SaveRequest, _tx: &mut Tx) {}
+    /// Dismisses/cancels a pending `env-secret` form.
+    fn secret_dismiss(&mut self, _form_id: &str, _tx: &mut Tx) {}
 }
 
 /// Full timeline region: virtualized message stack, linear bottom fade, live overlay scroll bar,

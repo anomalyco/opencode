@@ -336,7 +336,7 @@ fn relocate_rows(rows: &mut [RowSpec], start: usize, from: usize, blocks: usize,
                     super::TurnRowKind::Group { group, .. }
                     | super::TurnRowKind::Events { group }
                     | super::TurnRowKind::Thought { group, .. } => shift_group(group),
-                    super::TurnRowKind::Subagent { loc } | super::TurnRowKind::Question { loc } => {
+                    super::TurnRowKind::Subagent { loc } | super::TurnRowKind::Question { loc } | super::TurnRowKind::Secret { loc } => {
                         loc.entry += by;
                     }
                     super::TurnRowKind::Calls { script_loc, group, .. } => {

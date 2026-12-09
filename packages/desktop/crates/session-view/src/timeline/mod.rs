@@ -150,6 +150,7 @@ pub enum TurnRowKind {
     Events { group: std::rc::Rc<[turns::Loc]> },
     Subagent { loc: turns::Loc },
     Question { loc: turns::Loc },
+    Secret { loc: turns::Loc },
     Thought { thinking: bool, group: std::rc::Rc<[turns::Loc]> },
     Calls { kind: turns::Calls, after_changes: bool, script_loc: Option<turns::Loc>, group: std::rc::Rc<[turns::Loc]> },
     Fallback {
@@ -714,6 +715,7 @@ pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: 
                 Block::Events { at, .. } => TurnRowKind::Events { group: take_locs(at) },
                 Block::Subagent { at, .. } => TurnRowKind::Subagent { loc: *at },
                 Block::Question { at, .. } => TurnRowKind::Question { loc: *at },
+                Block::Secret { at, .. } => TurnRowKind::Secret { loc: *at },
                 Block::Thought { at, live: thinking, .. } => TurnRowKind::Thought { thinking: *thinking, group: take_locs(at) },
                 Block::Calls { kind: k, at, .. } => TurnRowKind::Calls { kind: *k, after_changes, script_loc, group: take_locs(at) },
                 Block::Text { .. } => TurnRowKind::Fallback { fold: None },
@@ -750,6 +752,7 @@ pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: 
             }
             Block::Events { key, .. } | Block::Subagent { key, .. } => out.push(RowSpec { key, content, streaming: false }),
             Block::Question { id, .. } => out.push(RowSpec { key: format!("q-{id}"), content, streaming: false }),
+            Block::Secret { id, .. } => out.push(RowSpec { key: format!("sec-{id}"), content, streaming: false }),
             Block::Thought { key, .. } | Block::Calls { key, .. } => out.push(RowSpec { key, content, streaming: false }),
         }
         prev = Some(tool);

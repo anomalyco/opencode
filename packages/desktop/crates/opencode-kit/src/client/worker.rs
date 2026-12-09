@@ -417,6 +417,10 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Write::Form { form, .. } | Write::CancelForm { form, .. } => Some(form.clone()),
                         _ => None,
                     };
+                    let secret_form = match &w {
+                        Write::SaveSecretForm { form, name, .. } => Some((form.clone(), name.clone())),
+                        _ => None,
+                    };
                     // A rename, delete, archive or restore: its answer goes back to the machine that
                     // sent it (`client.session.write`), failures included.
                     let session_write = match &w {
@@ -431,6 +435,18 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Write::Permission { session, request, decision } => server.reply_permission(&session, &request, &decision),
                         Write::Form { session, form, answer, directory } => server.reply_form_in(&session, &form, answer, directory.as_deref()),
                         Write::CancelForm { session, form, directory } => server.cancel_form_in(&session, &form, directory.as_deref()),
+                        Write::SaveSecretForm { name, value, scope, project_id, session, form, directory } => {
+                            server
+                                .set_secret(&name, &value, scope, project_id.as_deref())
+                                .and_then(|_| {
+                                    server.reply_form_in(
+                                        &session,
+                                        &form,
+                                        serde_json::json!({ "status": "saved", "scope": scope.as_str() }),
+                                        directory.as_deref(),
+                                    )
+                                })
+                        }
                         Write::Interrupt(session) => server.stop(&session).map(|interrupted| {
                             if let Some(interrupted) = interrupted {
                                 inbox_tx.send(Incoming::InterruptAcknowledged { session, interrupted }).ok();
@@ -590,6 +606,13 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                     };
                     if let Some(ticket) = ticket {
                         if inbox_tx.send(Incoming::Settled { ticket, result: result.map(|()| forked) }).is_err() {
+                            return ControlFlow::Break(());
+                        }
+                        wake();
+                        return ControlFlow::Continue(());
+                    }
+                    if let Some((form, name)) = secret_form {
+                        if inbox_tx.send(Incoming::SecretFormSettled { form, name, error: result.err() }).is_err() {
                             return ControlFlow::Break(());
                         }
                         wake();

@@ -80,6 +80,7 @@ pub fn rule_bg(name: &str, background: bool) -> Rule {
         "execute" => r("execute", Category::Shell, Mode::Run, Layout::Line),
         "subagent" => r("subagent", Category::Subagents, Mode::Tool, Layout::Event),
         "question" => Rule { alone: true, ..r("question", Category::Tools, Mode::Tool, Layout::Line) },
+        "request_secret" => Rule { alone: true, ..r("request_secret", Category::Tools, Mode::Tool, Layout::Line) },
         "todowrite" => Rule { hidden: true, ..r("todowrite", Category::Tools, Mode::Tool, Layout::Line) },
         _ => r("", Category::Tools, Mode::Tool, Layout::Line),
     }
