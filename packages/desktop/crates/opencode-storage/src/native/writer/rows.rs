@@ -6,7 +6,7 @@ use std::time::Instant;
 use rune::machine::Attempt;
 use rusqlite::Connection;
 
-use super::Batch;
+use super::{Batch, stats};
 use crate::native::sql;
 use crate::Cmd;
 use crate::machine::draft_gc::BLOB_GRACE_MS;
@@ -20,35 +20,55 @@ pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<
     match batch {
         Batch::State(_, rows) => {
             for ((name, key), value) in rows {
+                let before = tx.total_changes();
                 sql::put_state(tx, name, key, value.as_deref(), now)?;
+                if tx.total_changes() != before {
+                    stats::record_state(name.len() + key.len() + value.as_deref().map_or(0, str::len));
+                }
             }
         }
         Batch::Windows(_, rows) => {
             for (id, frame) in rows {
+                let before = tx.total_changes();
                 sql::put_window(tx, id, frame.as_ref(), now)?;
+                if tx.total_changes() != before {
+                    stats::record_window(id.len() + usize::from(frame.is_some()) * 36);
+                }
             }
         }
         Batch::Docs(_, rows) => {
             for (key, (value, rev)) in rows {
-                if *rev > 0 {
-                    crate::native::journal::put_rev(tx, key, *rev)?;
-                }
-                let changed = match value {
-                    None => sql::put_document(tx, key, None)?,
+                let (changed, doc_bytes) = match value {
+                    None => (sql::put_document(tx, key, None)?, key.len()),
                     Some(text) => {
                         let (stored, chunks) = sql::encode_text(text);
                         for (id, data) in &chunks {
                             if touched.get(id).is_some_and(|t| now - t < BLOB_GRACE_MS / 2) {
                                 continue;
                             }
-                            if !sql::insert_blob(tx, id, data, now)? {
+                            if sql::insert_blob(tx, id, data, now)? {
+                                stats::record_blob(data.len());
+                            } else {
                                 sql::touch_blob(tx, id, now)?;
+                                stats::record_blob(0);
                             }
                             fresh.push(id.clone());
                         }
-                        sql::put_document(tx, key, Some(&stored))?
+                        let len = key.len() + stored.len();
+                        (sql::put_document(tx, key, Some(&stored))?, len)
                     }
                 };
+                if changed {
+                    stats::record_doc(doc_bytes);
+                }
+                // Write `draft_rev` after `put_document` inside the same transaction so a rev row
+                // never outruns its document. Always advance `draft_rev` when `*rev > 0` (even on
+                // an A -> B -> A revert within `DOCS_MS` where `document.value` matches) so an
+                // older mmap page cannot resurrect over the reverted text after a power cut;
+                // `put_rev`'s `WHERE excluded.rev > draft_rev.rev` still skips redundant writes.
+                if *rev > 0 && crate::native::journal::put_rev(tx, key, *rev)? {
+                    stats::record_draft_rev();
+                }
                 if changed && crate::native::search::index::draft(tx, key, now)? {
                     search_dirty = true;
                 }
@@ -56,25 +76,41 @@ pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<
         }
         Batch::Previews(_, rows) => {
             for ((server, session), value) in rows {
-                match value {
-                    Some((at, data)) => tx
-                        .prepare_cached("INSERT INTO session_preview (server, session, updated_at, data) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (server, session) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data WHERE session_preview.updated_at != excluded.updated_at OR session_preview.data != excluded.data")?
-                        .execute(rusqlite::params![server, session, at, &**data])?,
-                    None => tx.prepare_cached("DELETE FROM session_preview WHERE server = ?1 AND session = ?2")?.execute([server, session])?,
+                let (changed, bytes) = match value {
+                    Some((at, data)) => (
+                        tx.prepare_cached("INSERT INTO session_preview (server, session, updated_at, data) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (server, session) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data WHERE session_preview.data != excluded.data")?
+                            .execute(rusqlite::params![server, session, at, &**data])?,
+                        server.len() + session.len() + data.len(),
+                    ),
+                    None => (
+                        tx.prepare_cached("DELETE FROM session_preview WHERE server = ?1 AND session = ?2")?.execute([server, session])?,
+                        server.len() + session.len(),
+                    ),
                 };
+                if changed > 0 {
+                    stats::record_preview(bytes);
+                }
             }
         }
         Batch::Caches(_, rows) => {
             for (key, value) in rows {
-                let changed = match value {
-                    Some((version, data)) => tx
-                        .prepare_cached("INSERT INTO cache (key, version, data, touched_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (key) DO UPDATE SET version = excluded.version, data = excluded.data, touched_at = excluded.touched_at WHERE cache.version != excluded.version OR cache.data != excluded.data")?
-                        .execute(rusqlite::params![key, version, &**data, now])?,
-                    None => tx.prepare_cached("DELETE FROM cache WHERE key = ?1")?.execute([key])?,
+                let (changed, bytes) = match value {
+                    Some((version, data)) => (
+                        tx.prepare_cached("INSERT INTO cache (key, version, data, touched_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (key) DO UPDATE SET version = excluded.version, data = excluded.data, touched_at = excluded.touched_at WHERE cache.version != excluded.version OR cache.data != excluded.data")?
+                            .execute(rusqlite::params![key, version, &**data, now])?,
+                        key.len() + data.len(),
+                    ),
+                    None => (
+                        tx.prepare_cached("DELETE FROM cache WHERE key = ?1")?.execute([key])?,
+                        key.len(),
+                    ),
                 };
-                if changed > 0 && key.starts_with("rune.copy\n") {
-                    crate::native::search::index::mark(tx, key, now)?;
-                    search_dirty = true;
+                if changed > 0 {
+                    stats::record_cache(key, bytes);
+                    if key.starts_with("rune.copy\n") {
+                        crate::native::search::index::mark(tx, key, now)?;
+                        search_dirty = true;
+                    }
                 }
             }
         }

@@ -1,8 +1,8 @@
 //! The `opencode-storage` thread: the only owner of the read-write connection once the first
-//! write starts it. It drives the write-behind buffers (state and window frames at 250 ms,
-//! documents and session previews at 500 ms, caches at 1 s), commits Tier 0 rows at once with
-//! `synchronous = FULL`, keeps the boot record current in the same transaction as what it
-//! summarizes, sweeps blobs, checkpoints the WAL when writes go quiet, and loads lazy rows.
+//! write starts it. It drives the write-behind buffers (state and window frames at 2 s,
+//! documents, session previews and caches at 5 s), commits Tier 0 rows at once with
+//! `synchronous = FULL`, rebuilds the boot record on clean quit, sweeps blobs, checkpoints the
+//! WAL when writes go quiet, and loads lazy rows.
 //!
 //! Every flush lands all buffers in one `BEGIN IMMEDIATE … COMMIT`.
 
@@ -27,6 +27,7 @@ use crate::{Cmd, FlushReason, FlushReport, Loaded, StorageError, WindowFrame};
 mod durability;
 mod reserve;
 mod rows;
+pub(in crate::native) mod stats;
 use durability::{SYNCED, UNSYNCED, Wal, WalEvent, WalFile};
 pub(crate) use reserve::OpenJournal;
 use reserve::{Reservation, ReserveStep};
@@ -81,17 +82,17 @@ impl Batch {
     }
 }
 
-const STATE_MS: u64 = 250;
+const STATE_MS: u64 = 2_000;
 /// Drafts already land in the memory-mapped draft journal on each keystroke (and non-journaled
 /// docs still call `commit_soon`, while hide/close/quit flush immediately), so coalescing SQLite
-/// document writes for 2 s avoids rewriting whole B-tree pages during continuous typing.
-const DOCS_MS: u64 = 2_000;
-const WINDOWS_MS: u64 = 250;
-const PREVIEWS_MS: u64 = 500;
-const CACHES_MS: u64 = 1000;
+/// document writes for 5 s avoids rewriting whole B-tree pages during continuous typing.
+const DOCS_MS: u64 = 5_000;
+const WINDOWS_MS: u64 = 2_000;
+const PREVIEWS_MS: u64 = 5_000;
+const CACHES_MS: u64 = 5_000;
 /// Quiet delay before running background FTS5 indexing after a commit dirties a draft or copy;
 /// an active search query promotes `Cooling` to `Pending` immediately.
-const SEARCH_INDEX_DELAY: Duration = Duration::from_secs(5);
+const SEARCH_INDEX_DELAY: Duration = Duration::from_secs(45);
 /// Idle grace period before `opencode-storage` drains its thread-local allocator heap via
 /// `rune::task::idle()` so write/FTS bursts do not each trigger a process-wide purge.
 const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
@@ -175,6 +176,7 @@ pub(crate) struct Writer {
     reservation: Reservation,
     origin: super::search::Origin,
     stamp: Stamp,
+    tracer: stats::Tracer,
 }
 
 /// Whether the stored boot record may still carry the header's generation, which is what a raw
@@ -242,6 +244,7 @@ impl Writer {
             written: 0,
             wal_file: WalFile::Unopened,
             stamp: Stamp::Carried,
+            tracer: stats::Tracer::new(),
         };
         if wal_dirty || boot_stale {
             writer.wal_event(WalEvent::OpenedDirty { boot_stale, now: Instant::now() });
@@ -326,6 +329,7 @@ impl Writer {
                         self.conn.execute_batch(SYNCED).ok();
                         match stepped {
                             Ok(Step::Done { key, work_us, commit_us }) => {
+                                stats::record_search_tx();
                                 self.wal_unsynced(false);
                                 if work_us + commit_us >= 250_000 {
                                     eprintln!("opencode-storage: indexing {key:?} for search took {work_us} us, its commit {commit_us} us");
@@ -398,6 +402,10 @@ impl Writer {
                     self.flush(FlushReason::Quit, Instant::now());
                     self.repage();
                     self.close_machines();
+                    if self.tracer.is_enabled() {
+                        let wal_bytes = self.wal_file.len(&self.conn);
+                        self.tracer.report_final(wal_bytes);
+                    }
                     rune::marks::mark("writer.stopped");
                     return;
                 }
@@ -474,9 +482,9 @@ impl Writer {
 
     /// Writes `batches` in one transaction, the boot record rebuilt in it when they touch it,
     /// then tells each buffer's machine how its batch went.
-    fn commit(&mut self, batches: Vec<Batch>) {
+    fn commit(&mut self, batches: Vec<Batch>) -> bool {
         if batches.is_empty() {
-            return;
+            return true;
         }
         let now = (self.clock)();
         let boot = batches.iter().any(Batch::touches_boot);
@@ -509,11 +517,14 @@ impl Writer {
         })();
         self.conn.execute_batch(SYNCED).ok();
         let wrote = self.conn.total_changes() != changes_before;
-        if result.is_ok() && wrote {
-            if unstamp {
-                self.stamp = Stamp::Moved;
+        if result.is_ok() {
+            stats::record_tx(wrote);
+            if wrote {
+                if unstamp {
+                    self.stamp = Stamp::Moved;
+                }
+                self.wal_unsynced(boot);
             }
-            self.wal_unsynced(boot);
         }
         note(&result);
         let ok = result.is_ok();
@@ -532,7 +543,7 @@ impl Writer {
             }
         }
         if !ok {
-            return;
+            return false;
         }
         if search_dirty { self.arm_search_index(); }
         super::journal::settle(revs.iter().map(|(k, rev)| (k.as_str(), *rev)));
@@ -543,6 +554,7 @@ impl Writer {
             let effects = draft_gc::step(&mut self.seq, &mut self.gc, DraftGcEvent::DocumentsWritten { at_ms: now });
             self.gc_effects(effects);
         }
+        true
     }
 
     /// Runs `cmd`; returns `true` when it asks for a kill-safe commit (`Cmd::CommitSoon`) after
@@ -566,11 +578,15 @@ impl Writer {
                     Ok(deleted)
                 })();
                 note(&done);
-                if matches!(done, Ok(n) if n > 0) {
-                    if unstamp {
-                        self.stamp = Stamp::Moved;
+                if let Ok(n) = done {
+                    stats::record_tx(n > 0);
+                    if n > 0 {
+                        stats::record_state(name.len());
+                        if unstamp {
+                            self.stamp = Stamp::Moved;
+                        }
+                        self.wal_unsynced(boot);
                     }
-                    self.wal_unsynced(boot);
                 }
             }
             Cmd::Doc { key, value, rev } => self.docs_event(WriteBehindEvent::Set { key, value: (value, rev) }),
@@ -583,7 +599,9 @@ impl Writer {
                 note(&inserted);
                 if let Ok(added) = inserted {
                     self.touched.insert(id, now);
+                    stats::record_tx(added);
                     if added {
+                        stats::record_blob(data.len());
                         self.wal_unsynced(false);
                     }
                     let effects = draft_gc::step(&mut self.seq, &mut self.gc, DraftGcEvent::BlobUploaded { at_ms: now });
@@ -596,16 +614,35 @@ impl Writer {
             }
             Cmd::Outbox { op, done } => match outbox::native::prepare(op) {
                 outbox::native::Prepared::Write(w, blobs, clear) => {
-                    // Tier 0: committed and synced (`synchronous = FULL`) before settling the
-                    // draft journal or telling the caller the prompt is saved.
-                    let r = self.durable(false, |c, now| outbox::native::write(c, &w, &blobs, &clear, now));
-                    if r.is_ok() {
+                    // Post-ACK / `Sending` / `Unconfirmed` / `Failed` deletes cannot cause a blind
+                    // auto-resend after a power cut (`Event::Reopened` verifies `Sending` receipts
+                    // against the server transcript), so skip `synchronous = FULL` for them.
+                    // `Waiting` deletes (cancelled/edited before dispatch), missing/unknown rows,
+                    // `Put`, and `Update` stay Tier 0 `FULL`.
+                    let unsynced_delete = matches!(
+                        &*w,
+                        outbox::Written::Delete { server, id }
+                            if outbox::native::delete_can_be_unsynced(&self.conn, server, id)
+                    );
+                    let r = if unsynced_delete {
+                        self.unsynced_write(|c, now| outbox::native::write(c, &w, &blobs, &clear, now))
+                    } else {
+                        self.durable(false, |c, now| outbox::native::write(c, &w, &blobs, &clear, now))
+                    };
+                    if let Ok(counts) = &r {
+                        if let Some(bytes) = counts.outbox_bytes {
+                            stats::record_outbox(bytes);
+                        }
+                        stats::record_blobs(counts.blobs, counts.blob_bytes);
+                        stats::record_draft_revs(counts.revs);
                         outbox::cached(&mut self.cache().outbox, &w);
                         super::journal::settle(clear.iter().filter(|(_, rev)| *rev > 0).map(|(k, rev)| (k.as_str(), *rev)));
                         self.arm_search_index();
-                        rune::marks::mark("outbox.synced");
+                        if !unsynced_delete {
+                            rune::marks::mark("outbox.synced");
+                        }
                     }
-                    answer(done, r);
+                    answer(done, r.map(drop));
                 }
                 outbox::native::Prepared::Read { server, adopt, done } => {
                     let adopted = match outbox::native::has_adoptees(&self.conn, &adopt) {
@@ -675,7 +712,7 @@ impl Writer {
     }
 
     fn arm_search_index(&mut self) {
-        if self.search.changed() {
+        if self.search.changed() && self.timers.get("search").is_none_or(Option::is_none) {
             let attempt = self.seq.next();
             self.timers.insert("search", Some((attempt, Instant::now() + SEARCH_INDEX_DELAY)));
         }

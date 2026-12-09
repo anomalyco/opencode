@@ -155,11 +155,33 @@ pub fn record_journaled(key: &str, text: Option<&str>) -> (u64, bool) {
     (seq, written)
 }
 
+/// Whether the live mmap journal currently holds `key`'s bytes at revision `rev` (or newer).
+/// Returns `false` on clears, oversized drafts, evicted entries, closed journals, or lock
+/// contention so callers fall back to immediate SQLite commits when unsure.
+pub(crate) fn holds(key: &str, rev: u64) -> bool {
+    if rev == 0 {
+        return false;
+    }
+    let Some(j) = JOURNAL.get().filter(|j| j.open.load(Ordering::Acquire)) else {
+        return false;
+    };
+    if j.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        return false;
+    }
+    // SAFETY: `busy` was acquired with `Acquire`, giving exclusive access to `j.inner` until `busy` is released below.
+    #[allow(unsafe_code)]
+    let kept = unsafe { &*j.inner.get() }.index.get(key).is_some_and(|e| e.at.is_some() && e.seq >= rev);
+    j.busy.store(false, Ordering::Release);
+    kept
+}
+
 /// The revision of draft `key`'s newest change (what a send that takes its words settles).
+/// On lock contention returns the journal's monotonic sequence counter (`>= key`'s latest rev)
+/// instead of `0`, so callers such as `hand_off_doc` never skip `put_rev`/`settle`.
 pub fn latest(key: &str) -> u64 {
     let Some(j) = JOURNAL.get() else { return 0 };
     if j.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        return 0;
+        return j.seq.load(Ordering::Acquire);
     }
     // SAFETY: `busy` was acquired with `Acquire`, giving exclusive access to `j.inner` until `busy` is released below.
     #[allow(unsafe_code)]
@@ -268,6 +290,7 @@ impl Inner {
         };
         let active = self.header.active as usize;
         self.region.write_record(start, self.header.gens[active], seq, key, text);
+        super::writer::stats::record_journal_write(len);
         self.head = end;
         Some((active, start, len))
     }
@@ -283,6 +306,13 @@ impl Inner {
         self.header.seq_hint = j.seq.load(Ordering::Acquire);
         self.region.write_header(&self.header);
         self.head = self.region.start(to);
+        // Clear pointers into the overwritten half so `holds()` never inspects an entry whose
+        // generation was just invalidated.
+        for e in self.index.values_mut() {
+            if matches!(e.at, Some((half, _, _)) if half == to) {
+                e.at = None;
+            }
+        }
         let settled = j.settled.try_lock().ok();
         let mut keep: Vec<(&String, &mut Entry)> = self.index.iter_mut().filter(|(k, e)| e.at.is_some() && *k != except && settled.as_ref().is_none_or(|s| s.get(*k).is_none_or(|r| *r < e.seq))).collect();
         keep.sort_by_key(|(_, e)| std::cmp::Reverse(e.seq));
@@ -736,7 +766,11 @@ pub(crate) fn reconcile(conn: &Connection, recovered: &[Recovered], now_ms: i64)
     written
 }
 
-/// Stores draft `key`'s revision (never lowering it).
-pub(crate) fn put_rev(c: &Connection, key: &str, rev: u64) -> rusqlite::Result<()> {
-    c.prepare_cached("INSERT INTO draft_rev (key, rev) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET rev = max(rev, excluded.rev)")?.execute(params![key, rev as i64]).map(drop)
+/// Stores draft `key`'s revision (never lowering it). Returns `true` when a row was inserted
+/// or its stored revision strictly increased.
+pub(crate) fn put_rev(c: &Connection, key: &str, rev: u64) -> rusqlite::Result<bool> {
+    let n = c
+        .prepare_cached("INSERT INTO draft_rev (key, rev) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET rev = excluded.rev WHERE excluded.rev > draft_rev.rev")?
+        .execute(params![key, rev as i64])?;
+    Ok(n > 0)
 }

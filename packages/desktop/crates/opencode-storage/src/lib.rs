@@ -5,9 +5,9 @@
 //! - **Reads come from memory.** [`Storage::open`] hydrates what the first frame draws in one
 //!   read transaction; everything else loads on the storage thread when asked ([`Lookup::Pending`]).
 //! - **Writes go behind.** A write updates memory at once and queues a row: `state` and window
-//!   frames coalesce for 250 ms, documents for 500 ms (Desktop's `WriteBehind`,
-//!   [`machine::write_behind`]). Outbox rows and plugin enable/trust are Tier 0: committed with
-//!   `synchronous = FULL` before their callback runs.
+//!   frames coalesce for 2 s, documents, previews and caches for 5 s (Desktop's `WriteBehind`,
+//!   [`machine::write_behind`]). Outbox admission/updates and plugin enable/trust are Tier 0:
+//!   committed with `synchronous = FULL` before their callback runs.
 //! - **Flush hooks** ([`Storage::flush`]) land every queued row on hide, close, quit, session
 //!   end and update restart; a flush with nothing queued touches nothing.
 
@@ -179,6 +179,9 @@ pub fn is_lazy_plugin_namespace(name: &str) -> bool {
 /// plugin value its plugin slice may carry (any session's: which sessions show changes too).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn in_boot_record(name: &str, key: &str) -> bool {
+    if name.starts_with("opencode.window.") {
+        return !boot_packet::LAZY_KEYS.contains(&key);
+    }
     is_boot_namespace(name)
         || (name.starts_with("plugin.")
             && !is_lazy_plugin_namespace(name)

@@ -164,6 +164,7 @@ pub fn rebuild(tx: &Connection) -> rusqlite::Result<usize> {
     tx.prepare_cached("INSERT INTO boot (id, data) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET data = excluded.data")?.execute([&bytes])?;
     // application_id is a signed 32-bit header field: the same bits.
     tx.execute_batch(&format!("PRAGMA application_id = {}", generation as i32))?;
+    super::writer::stats::record_boot_rebuild(bytes.len());
     Ok(bytes.len())
 }
 
