@@ -286,9 +286,9 @@ fn first_fills_a_view_the_folded_first_page_leaves_short() {
             let message = assistant(&format!("msg_000b{at:03}"), 2 + at, json!([read(&format!("call_0_{at}"), "a")]));
             support::merge(message, json!({ "finish": "tool-calls" }))
         }));
-        // The newest page starts at a prompt, so no older page reads for a cut turn.
-        messages.extend(turns(10));
-        let h = open_until(messages, Info::default(), "Answer 10 three.", 25);
+        // The newest page starts at a prompt, so no older page reads for a cut turn. A third newer page is there.
+        messages.extend(turns(30));
+        let h = open_until(messages, Info::default(), "Answer 30 three.", 25);
         let screen = h.press("ctrl+g");
         assert!(screen.contains("┃  Question 0\n"), "{screen}");
         (h.older.load(Ordering::SeqCst), h.tui.data.read(|state| state.messages(&"ses_n".into()).len()), screen)
@@ -299,6 +299,21 @@ fn first_fills_a_view_the_folded_first_page_leaves_short() {
     let (reads, loaded, screen) = first(600);
     assert!(!screen.contains("Question 1"), "{screen}");
     assert_eq!((reads, loaded), (6, 420), "the reads stop at the window's cap");
+}
+
+/// A Timeline jump to the prompt that ends its page holds the window while newer pages fill the view below the prompt.
+#[test]
+fn a_jump_to_the_end_of_a_page_fills_the_view_below_it() {
+    let messages = [turns(150), vec![user("msg_999a", 9_000_000, "Last prompt")]].concat();
+    let h = open_until(messages, Info::default(), "Last prompt", 25);
+    h.dispatch("session.timeline");
+    h.wait_for("Search timeline");
+    h.app.type_text("Question 51");
+    h.press("return");
+    h.wait_for("Search actions");
+    h.press("escape");
+    let screen = h.wait_for("Answer 51 one.");
+    assert_eq!(Nav::row(&screen, "Question 51"), Some(TOP + 1), "{screen}");
 }
 
 #[test]

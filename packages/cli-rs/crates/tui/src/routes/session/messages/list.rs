@@ -184,8 +184,13 @@ struct Model {
     /// The height of the rows dropped above the view since the last layout, and the frame number then, so a same-frame
     /// resize anchors against the kept rows' future positions.
     dropped_above: Option<(u64, f32)>,
-    /// A page is loading.
-    loading: bool,
+    /// An older page is loading.
+    loading_older: bool,
+    /// A newer page is loading.
+    loading_newer: bool,
+    /// Counts the moves of the window to another page (`Home`) or to the tail: an older page that lands after one is not
+    /// the window's to mount.
+    moves: u64,
     /// The loaded messages stop short of the newest, at the last render: the window's end is not the tail.
     detached: bool,
     /// Message navigation or its slack holds the view, so the bottom it reaches is not the tail.
@@ -805,6 +810,8 @@ impl Transcript {
 
     pub fn to_tail(&self, tui: &Tui) {
         self.clear_resize_pin();
+        self.0.model.borrow_mut().moves += 1;
+        self.0.hint.visible(false);
         self.0.show(tui, Start::Tail, None);
         self.0.scroll.sticky(true);
         self.0.scroll.scroll_to_bottom();
@@ -844,8 +851,8 @@ impl Transcript {
         grew
     }
 
-    /// Loads the next newer page while the loaded messages stop short of the tail, then runs `done` with whether it
-    /// landed. Returns whether a page loads.
+    /// Loads the next newer page while the loaded messages stop short of the tail and no newer page is loading, then
+    /// runs `done` with whether it published. Returns whether a page loads.
     pub fn load_newer(&self, tui: &Tui, done: impl FnOnce(&Tui, bool) + 'static) -> bool {
         self.0.load_newer(tui, done)
     }
@@ -945,6 +952,7 @@ impl Transcript {
             Window::Around(id) => state.message(&session, id).is_some(),
             _ => !state.has_more_messages(&session),
         });
+        self.0.model.borrow_mut().moves += 1;
         if loaded {
             return done(tui, Ok(()));
         }
@@ -952,7 +960,7 @@ impl Transcript {
             tui.data.message_window(&session, window, None),
             bind!(self.0.this, |inner, _, result| {
                 let Some(tui) = inner.tui.upgrade() else { return };
-                done(&tui, result.map_err(|error| error.tui_message()));
+                done(&tui, result.map(drop).map_err(|error| error.tui_message()));
             }),
         );
     }
@@ -1863,7 +1871,7 @@ impl Inner {
     fn complete_group_boundary(&self, tui: &Tui) {
         let mut model = self.model.borrow_mut();
         // Short of the tail, the oldest rows are pages the window dropped, not a cut turn the footer needs.
-        if model.loading || model.detached {
+        if model.loading_older || model.detached {
             return;
         }
         if !matches!(model.specs.first(), Some(Spec::Group(_))) {
@@ -1876,13 +1884,13 @@ impl Inner {
         // A page that adds nothing would otherwise load again forever.
         let Some(count) = count.filter(|count| self.model.borrow().boundary != Some(*count)) else { return };
         let mut model = self.model.borrow_mut();
-        (model.boundary, model.loading) = (Some(count), true);
+        (model.boundary, model.loading_older) = (Some(count), true);
         model.boundary_pages += 1;
         drop(model);
         tui.app.spawn(
             tui.data.message_load_more(&session, LoadMore::default()),
             bind!(self.this, |inner, _, result| {
-                inner.model.borrow_mut().loading = false;
+                inner.model.borrow_mut().loading_older = false;
                 if let Err(error) = result {
                     log::error!("Failed to load older messages: {error}");
                 }
@@ -2107,14 +2115,21 @@ impl Inner {
             model.start = Start::Top;
             self.hint.visible(true);
         }
-        if std::mem::replace(&mut model.loading, true) {
+        if std::mem::replace(&mut model.loading_older, true) {
             return false;
         }
+        let moves = model.moves;
         drop(model);
         tui.app.spawn(
             tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }),
             bind!(self.this, |inner, _, result| {
-                inner.model.borrow_mut().loading = false;
+                let mut model = inner.model.borrow_mut();
+                model.loading_older = false;
+                // `Home` or `End` moved the window meanwhile, and owns the hint and the rows now.
+                if model.moves != moves {
+                    return;
+                }
+                drop(model);
                 inner.hint.visible(false);
                 let Some(tui) = inner.tui.upgrade() else { return };
                 match result {
@@ -2129,17 +2144,17 @@ impl Inner {
         true
     }
 
-    /// Loads the next newer page while the loaded messages stop short of the tail, then runs `done` with whether it
-    /// landed. Returns whether a page loads. Past [`opencode_store::MAX_MESSAGES`], the oldest pages a page above the
-    /// mounted rows drop.
+    /// Loads the next newer page while the loaded messages stop short of the tail and no newer page is loading, then
+    /// runs `done` with whether it published (`End`, a cancel or another window read ends it). Returns whether a page
+    /// loads. Past [`opencode_store::MAX_MESSAGES`], the oldest pages a page above the mounted rows drop.
     fn load_newer(&self, tui: &Tui, done: impl FnOnce(&Tui, bool) + 'static) -> bool {
         let Some(session) = self.model.borrow().session.clone() else { return false };
-        if self.model.borrow().loading || !tui.data.read(|state| state.has_newer_messages(&session)) {
+        if self.model.borrow().loading_newer || !tui.data.read(|state| state.has_newer_messages(&session)) {
             return false;
         }
         let keep = self.keep(tui);
         let mut model = self.model.borrow_mut();
-        model.loading = true;
+        model.loading_newer = true;
         // The page mounts as the reader moves on, not all at once; rows that drop above the window move the index of
         // its end, so the end holds by its row.
         let end = model.window_end();
@@ -2150,12 +2165,12 @@ impl Inner {
         tui.app.spawn(
             tui.data.message_window(&session, Window::Newer, keep),
             bind!(self.this, |inner, _, result| {
-                inner.model.borrow_mut().loading = false;
+                inner.model.borrow_mut().loading_newer = false;
                 let Some(tui) = inner.tui.upgrade() else { return };
                 if let Err(error) = &result {
                     tui.toasts.error(error.tui_message());
                 }
-                done(&tui, result.is_ok());
+                done(&tui, result.is_ok_and(|published| published));
             }),
         );
         true

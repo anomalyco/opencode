@@ -24,7 +24,9 @@ pub(super) struct Inner {
     /// The message navigation aligned last (`navigationMessage`).
     pub(super) navigation: RefCell<Option<String>>,
     /// `session.first` is loading the history.
-    first_jump: Cell<bool>,
+    pub(super) first_jump: Cell<bool>,
+    /// Counts `session.first`'s jumps, so the page read of one that ended ends no later one.
+    jumps: Cell<u64>,
     away: Cell<bool>,
     scrollbar: Cell<bool>,
     /// Do not overwrite the saved position until restoration finishes.
@@ -58,6 +60,7 @@ impl Controls {
             slack_height: Cell::new(0.0),
             navigation: RefCell::default(),
             first_jump: Cell::new(false),
+            jumps: Cell::new(0),
             away: Cell::new(false),
             scrollbar: Cell::new(false),
             restored: Cell::new(false),
@@ -419,6 +422,7 @@ impl Inner {
         }
         self.clear_navigation();
         self.first_jump.set(true);
+        self.jumps.set(self.jumps.get() + 1);
         self.transcript.hint().visible(true);
         self.update_away();
         let weak = self.this.clone();
@@ -458,10 +462,14 @@ impl Inner {
             return;
         }
         self.transcript.scroll().scroll_to(0.0, 0.0);
-        let short = self.rows_height() < self.height();
-        if !short
-            || !self.below(tui, |inner, tui, more| if more { inner.fill_head(tui) } else { inner.end_first_jump() })
-        {
+        let jump = self.jumps.get();
+        let below = self.rows_height() < self.height()
+            && self.below(tui, move |inner, tui, more| match more {
+                true => inner.fill_head(tui),
+                false if inner.jumps.get() == jump => inner.end_first_jump(),
+                false => {}
+            });
+        if !below {
             self.end_first_jump();
         }
     }
@@ -488,7 +496,7 @@ impl Inner {
 
     /// Mounts the rows below the window, or past the loaded ones reads the next newer page while the window stops short
     /// of the tail and holds fewer than [`opencode_store::MAX_MESSAGES`]. `then` runs once what came is laid out, with
-    /// whether anything did (a page that fails does not). Returns false when nothing is below.
+    /// whether anything did (a page that fails or does not publish does not). Returns false when nothing is below.
     pub(super) fn below(&self, tui: &Tui, then: impl FnOnce(&Inner, &Tui, bool) + 'static) -> bool {
         let laid = bind!(self.this, |inner, tui: &Tui, more: bool| {
             after_layout(
