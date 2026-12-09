@@ -616,6 +616,7 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
     let (images, favicons) = (m.clone(), m.store.clone());
     let seen = RefCell::new(HashMap::<String, usize>::new());
     md.images(move |src| images.store.read_image(images.directory.as_deref(), src).ok().flatten())
+        .link_favicon_key(favicons.favicon_key())
         .link_favicon(move |url| favicons.favicon(url))
         .image_frame(move |img, f| {
             let place = format!("{}:{}:{}", m.scope.as_deref().or(m.message.as_deref()).unwrap_or(""), f.src, f.alt);

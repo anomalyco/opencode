@@ -3,17 +3,20 @@
 //! says it points nowhere, as a click would (`links.rs`).
 
 use std::cell::RefCell;
+use std::sync::{Arc, Weak};
 
 use super::links::{Link, classify, is_bare_word, link_directory};
 use crate::FilesHost;
+use crate::path_index::PackedPaths;
 
 /// The open session's folder, and its bare-word files once its file list has loaded.
 #[derive(Default)]
 struct Scope {
     dir: String,
     home: String,
-    known_len: Option<usize>,
+    known_files: Option<Weak<PackedPaths>>,
     bare: Option<Vec<String>>,
+    version: u64,
 }
 
 thread_local! {
@@ -27,14 +30,25 @@ pub fn prepare(host: &dyn FilesHost) {
     let home = host.home_directory();
     let files = host.files_untracked();
     let ws = sid.and_then(|sid| files.sessions.get(sid)).filter(|w| w.tree_load.is_ready());
-    let known_len = ws.map(|w| w.known_files.len());
+    let known = ws.map(|w| &w.known_files);
     SCOPE.with_borrow_mut(|sc| {
-        if sc.dir == dir && sc.home == home && sc.known_len == known_len {
+        let same_files = match (&sc.known_files, known) {
+            (None, None) => true,
+            (Some(prev), Some(next)) => prev.strong_count() > 0 && std::ptr::eq(prev.as_ptr(), Arc::as_ptr(next)),
+            _ => false,
+        };
+        if sc.dir == dir && sc.home == home && same_files {
             return;
         }
-        let bare = ws.map(|w| w.known_files.iter().filter(|f| is_bare_word(f)).map(str::to_owned).collect());
-        *sc = Scope { dir, home: home.into_owned(), known_len, bare };
+        let bare = known.map(|f| f.iter().filter(|f| is_bare_word(f)).map(str::to_owned).collect());
+        let version = sc.version.wrapping_add(1);
+        *sc = Scope { dir, home: home.into_owned(), known_files: known.map(Arc::downgrade), bare, version };
     });
+}
+
+/// Monotonic revision bumped whenever [`prepare`] updates the active link-tip scope.
+pub fn version() -> u64 {
+    SCOPE.with_borrow(|sc| sc.version)
 }
 
 /// The tip for `href` in a reply, or in a file at `base` in the open session's folder.

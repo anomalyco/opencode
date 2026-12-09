@@ -3,6 +3,7 @@
 //! Shared pure UI tokens, typography, layout metrics, Markdown styling, Find marks, and spinners
 //! live in [`opencode_ui::style`] and are re-exported here for compatibility.
 
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
@@ -353,6 +354,14 @@ pub(crate) struct MarkdownLinkOpts {
     pub message: Option<std::rc::Rc<str>>,
 }
 
+fn code_links_key(links: Option<&std::collections::HashMap<String, Option<String>>>) -> Option<u64> {
+    let mut entries: Vec<_> = links?.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
+    entries.sort_unstable_by_key(|(k, _)| *k);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    entries.hash(&mut h);
+    Some(h.finish())
+}
+
 /// Wires shared timeline Markdown chrome (selection, wide scrolling, code/diagram cards,
 /// per-block wrap overrides, session chips, verified inline-code file links, tooltips, and
 /// primary/secondary link handlers) onto `md`.
@@ -371,14 +380,10 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
 ) -> Markdown {
     use crate::user_parts::{session_of_link, session_of_raw_link};
     let style = style.math_scale(crate::scroller::device_scale());
-    let full = std::rc::Rc::new(style.clone());
-    let pal = *p;
-    let code_click = code_links.clone();
-    let code_help = code_links.clone();
-    let code_menu = code_links.clone();
-    let wrap_default = code_wrap.default;
-    let wrap_scope = code_wrap.scope.clone();
-    let overflow_frame = code_wrap.overflow_frame.clone();
+    let (pal, full) = (*p, std::rc::Rc::new(style.clone()));
+    let code_key = code_links_key(code_links.as_deref());
+    let (code_click, code_help, code_menu) = (code_links.clone(), code_links.clone(), code_links.clone());
+    let (wrap_default, wrap_scope, overflow_frame) = (code_wrap.default, code_wrap.scope.clone(), code_wrap.overflow_frame.clone());
     let MarkdownLinkOpts { check_can_open_session, instant_external, session: msg_session, message } = link_opts;
     let mut md = md
         .style(style)
@@ -398,6 +403,7 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
             crate::scroller::device_scale().to_bits(),
         ))
         .code_frame(move |card, c| code_card::<S>(&pal, card, c, &copied, wrap_default, &wrap_scope, overflow_frame.as_deref()))
+        .on_link_key((check_can_open_session, instant_external, code_key))
         .on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
             // A session's chip is the app's own address: a middle click opens nothing (Desktop's
             // window-open handler refuses its own pages).
@@ -412,20 +418,21 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
                 if instant_external { tx.instant(); }
                 s.open_link(url, tx);
             }
-        })
-        // A verified inline-code path shows its resolved target when workspace suffix search
-        // redirected a bare/partial name (or when shadowed by an external path), and `None` when
-        // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
-        // NEVER suppress their hover URL.
-        .link_help(move |url| {
-            if let Some(code) = url.strip_prefix(CODE_LINK)
-                && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
-            {
-                return tip.clone();
-            }
-            if session_of_raw_link(url).is_some() { return None; }
-            tips.iter().find(|(l, _)| l == url).map(|(_, t)| t.clone()).or_else(|| S::reply_link_help(url))
         });
+    if let Some(ver) = S::reply_link_help_version() { md = md.link_help_key((code_key, &tips, ver, opencode_i18n::locale().id())); }
+    // A verified inline-code path shows its resolved target when workspace suffix search
+    // redirected a bare/partial name (or when shadowed by an external path), and `None` when
+    // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
+    // NEVER suppress their hover URL.
+    md = md.link_help(move |url| {
+        if let Some(code) = url.strip_prefix(CODE_LINK)
+            && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
+        {
+            return tip.clone();
+        }
+        if session_of_raw_link(url).is_some() { return None; }
+        tips.iter().find(|(l, _)| l == url).map(|(_, t)| t.clone()).or_else(|| S::reply_link_help(url))
+    });
     if let Some(overrides) = code_wrap.overrides {
         let scope = code_wrap.scope;
         let mut scoped: Vec<(&str, bool)> = overrides
@@ -440,6 +447,7 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
     if has_session_refs {
         md = md.link_style(move |url| crate::session_chips::look(&pal, url));
     }
+    md = md.on_link_secondary_key((code_key, msg_session.as_deref(), message.as_deref()));
     md = md.on_link_secondary(move |s: &mut S, url: &str, press, tx: &mut Tx| {
         if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
             s.session_chip_menu(id, press, tx);
@@ -558,7 +566,8 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
             Some(m) if has_img => crate::images::markdown_pictures::<S>(p, md, m),
             Some(m) if has_link => {
                 let favicons = m.store;
-                md.link_favicon(move |url| favicons.favicon(url))
+                md.link_favicon_key(favicons.favicon_key())
+                    .link_favicon(move |url| favicons.favicon(url))
             }
             _ => md,
         };
@@ -577,7 +586,6 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
 /// border (`anomalyco/opencode#64545`, `#64576`).
 fn code_line_width_cached(source: &str) -> f32 {
     use std::cell::{Cell, RefCell};
-    use std::hash::{Hash, Hasher};
     const KEPT: usize = 512;
     thread_local! {
         static CACHE: RefCell<crate::timeline::lru::SessionLru<(u64, usize, u64), f32, KEPT>> =
@@ -716,8 +724,7 @@ fn wrap_button<S: TimelineHost>(p: &Pal, key: String, wrapped: bool, wrap_defaul
 }
 
 /// A copy button's `copied::mark_copied` mark: `prefix` and a hash of `what`.
-fn copy_key(prefix: &str, what: &impl std::hash::Hash) -> String {
-    use std::hash::Hasher;
+fn copy_key(prefix: &str, what: &impl Hash) -> String {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     what.hash(&mut h);
     format!("{prefix}-{:016x}", h.finish())

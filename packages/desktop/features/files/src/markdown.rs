@@ -266,7 +266,7 @@ pub fn rendered<H: FilesHost + 'static>(
     let shown = view.map_or_else(PropertiesShown::default, |v| v.properties);
     let body = memo(
         format!("md-body-{sid}-{path}"),
-        (doc.keys_rev, doc.rev, p.theme, p.generation, p.dark, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), find_ver, paths.map(|c| c.rev), shown),
+        (doc.keys_rev, doc.rev, p.theme, p.generation, p.dark, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::link_tip::version(), find_ver, paths.map(|c| c.rev), shown),
         || {
             let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
             let base = std::rc::Rc::new(opencode_kit::path::parent(path).to_owned());
@@ -295,9 +295,11 @@ pub fn rendered<H: FilesHost + 'static>(
                 .selectable(true)
                 // Official Markdown sets `overflow-wrap: break-word` (`packages/session-ui/src/components/markdown.css:54`).
                 .wrap_anywhere(true)
+                .on_link_key((sid, path))
                 .on_link_tx(move |s: &mut H, url: &str, tx: &mut Tx| {
                     crate::links::open_link(s, &sid_link, Some(&path_link), url, tx);
                 })
+                .link_help_key((base.as_str(), crate::link_tip::version(), opencode_i18n::locale().id()))
                 .link_help({
                     let base = base.clone();
                     move |url| crate::link_tip::tip(url, base.as_str())

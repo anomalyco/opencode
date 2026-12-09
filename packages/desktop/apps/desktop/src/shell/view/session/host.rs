@@ -277,6 +277,9 @@ impl session_view::TimelineHost for App {
     fn reply_link_help(url: &str) -> Option<String> {
         crate::files::link_tip::tip(url, "")
     }
+    fn reply_link_help_version() -> Option<u64> {
+        Some(crate::files::link_tip::version())
+    }
     fn code_block_actions(p: &palette::Pal, language: Option<&str>, source: &str) -> Vec<rune::El> {
         plugin_host::code_block_actions(p, language, source)
     }

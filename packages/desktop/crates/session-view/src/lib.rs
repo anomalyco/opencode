@@ -353,6 +353,13 @@ pub trait TimelineHost: Sized + 'static {
     fn reply_link_help(_url: &str) -> Option<String> {
         None
     }
+    /// Changes whenever [`TimelineHost::reply_link_help`] may return a different tooltip for the
+    /// same URL (for example when the open session's directory or known file list changes).
+    /// Returning `None` leaves Markdown link tooltips unkeyed so custom dynamic implementations
+    /// stay fresh without explicit invalidation.
+    fn reply_link_help_version() -> Option<u64> {
+        None
+    }
     /// The inline code in finished reply `body` that names a file the host found, mapped to an
     /// optional hover tooltip shown when the resolved target differs from what was written
     /// (Desktop's `markInlineCode`); `None` while there is none or the reply streams.

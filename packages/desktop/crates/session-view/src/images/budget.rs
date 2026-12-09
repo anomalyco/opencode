@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use opencode_kit::model::Attachment;
 
 use super::cache::{self, RefSlot, shrink_store_tables};
-use super::markdown::{self, MdStore};
+use super::markdown::MdStore;
 use super::{Fetched, InlineEntry};
 
 /// Global decoded CPU pixel ceiling (inline + `media:` refs) across all live `MediaStore`s while
@@ -67,6 +67,42 @@ pub(super) const PARKED_REF_BYTES_BUDGET: usize = 4 << 20;
 pub(super) const MD_PARKED_PIXEL_BUDGET: usize = 0;
 /// Warm encoded markdown byte floor kept by a parked server store.
 pub(super) const MD_PARKED_BYTES_BUDGET: usize = 4 << 20;
+/// Maximum decoded CPU pixel bytes kept in `MdStore` (recent-frame images are always pinned).
+pub(super) const MD_PIXEL_BUDGET: usize = 16 << 20;
+/// Tighter decoded pixel budget kept when resting (recent-frame images remain pinned).
+pub(super) const MD_REST_PIXEL_BUDGET: usize = 4 << 20;
+/// Maximum encoded bytes kept in `MdStore` across `Decoding` and `Held` slots while active.
+/// Every `Source` is either `File` or public HTTP(S) `Web` (`image_source` rejects `data:` URIs),
+/// so evicted offscreen bytes cleanly refetch on scroll-back or lightbox `full_load`.
+pub(super) const MD_BYTES_BUDGET: usize = 24 << 20;
+/// Tighter encoded bytes kept in `MdStore` at idle rest (`trim_rest`, keeping recent-frame and
+/// open lightbox entries pinned) and on 0-tab/parked servers (`MdStore::rest`).
+pub(super) const MD_REST_BYTES_BUDGET: usize = 4 << 20;
+/// Cap on cached `Slot::Failed` records (e.g. dead favicons / missing paths).
+pub(super) const MD_MAX_FAILED_ENTRIES: usize = 256;
+
+/// Eviction effects reported by [`super::markdown`]'s `trim_slots`, used to decide whether
+/// `MdStore::version` must bump so memoized Markdown links re-query favicons.
+#[derive(Clone, Copy, Default)]
+pub(super) struct TrimOutcome {
+    pub(super) dropped: bool,
+    pub(super) cancelled_decode: bool,
+    pub(super) cleared_failed: bool,
+}
+
+impl TrimOutcome {
+    pub(super) fn merge(self, other: Self) -> Self {
+        Self {
+            dropped: self.dropped || other.dropped,
+            cancelled_decode: self.cancelled_decode || other.cancelled_decode,
+            cleared_failed: self.cleared_failed || other.cleared_failed,
+        }
+    }
+
+    pub(super) fn should_bump(self, bump_dropped: bool) -> bool {
+        self.cancelled_decode || self.cleared_failed || (self.dropped && bump_dropped)
+    }
+}
 
 /// Whether a store is currently checked out for a visible view (`Active`) or swapped behind
 /// another server (`Parked`).
@@ -357,7 +393,7 @@ impl StoreSlot {
         self.evict_local_and_global_pixels(cache::PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET, viewing.pin(), true, PeerScope::ParkedThenActive);
         self.evict_local_and_global_ref_bytes(cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET, viewing.ref_hash(), true);
         media.prune_orphaned_ready(&self.refs.borrow(), viewing.pin());
-        self.markdown.trim(markdown::MD_PIXEL_BUDGET, markdown::MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, viewing.md(), PeerScope::ParkedThenActive);
+        self.markdown.trim(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, viewing.md(), PeerScope::ParkedThenActive);
         self.shrink_tables(16);
     }
 
@@ -385,7 +421,7 @@ impl StoreSlot {
         self.evict_local_and_global_pixels(cache::PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET, Pin::None, true, PeerScope::ParkedOnly);
         self.evict_local_and_global_ref_bytes(cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET, None, true);
         media.prune_orphaned_ready(&self.refs.borrow(), Pin::None);
-        self.markdown.trim(markdown::MD_PIXEL_BUDGET, markdown::MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, None, PeerScope::ParkedOnly);
+        self.markdown.trim(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, None, PeerScope::ParkedOnly);
         self.shrink_tables(16);
     }
 
@@ -397,7 +433,7 @@ impl StoreSlot {
         let (px_budget, md_budget) = if self.is_parked() {
             (PARKED_PIXEL_BUDGET, MD_PARKED_PIXEL_BUDGET)
         } else {
-            (cache::REST_PIXEL_BUDGET, markdown::MD_REST_PIXEL_BUDGET)
+            (cache::REST_PIXEL_BUDGET, MD_REST_PIXEL_BUDGET)
         };
         let pin = viewing.with_attachments(pinned);
         cache::prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &media.state);
