@@ -1,5 +1,7 @@
 //! A cell's text without a heap allocation for nearly every cell ([`Grapheme`]).
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 
 /// The grapheme cluster a cell shows: up to 15 bytes of UTF-8 inline (every scalar value, and

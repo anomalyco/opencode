@@ -10,6 +10,8 @@
 //!    source tarball (or `GHOSTTY_SOURCE_DIR`), builds static `ReleaseFast` archive, and publishes
 //!    it atomically into the cache.
 
+#![forbid(unsafe_code)]
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 include!("build_support.rs");

@@ -4,6 +4,8 @@
 //! waits without holding the page; the socket is the page's own `WebSocket`, whose listeners
 //! queue what arrives and wake the task (`SocketWait`).
 
+#![forbid(unsafe_code)]
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::ErrorKind;

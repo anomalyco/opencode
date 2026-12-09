@@ -1,6 +1,7 @@
 //! Raw C ABI types and constants for `libghostty-vt` (`v1.4.0`, commit `83fb95624b`).
 //! Function declarations live in [`crate::ffi_fns`].
 
+#![forbid(unsafe_code)]
 #![allow(non_camel_case_types, dead_code)]
 
 use std::ffi::{c_int, c_void};
@@ -98,6 +99,15 @@ pub struct GhosttyStyleColor {
     pub value: GhosttyStyleColorValue,
 }
 
+impl Default for GhosttyStyleColor {
+    fn default() -> Self {
+        Self {
+            tag: GHOSTTY_STYLE_COLOR_NONE,
+            value: GhosttyStyleColorValue { _padding: 0 },
+        }
+    }
+}
+
 pub const GHOSTTY_SGR_UNDERLINE_NONE: c_int = 0;
 pub const GHOSTTY_SGR_UNDERLINE_SINGLE: c_int = 1;
 pub const GHOSTTY_SGR_UNDERLINE_DOUBLE: c_int = 2;
@@ -125,11 +135,21 @@ pub struct GhosttyStyle {
 
 impl Default for GhosttyStyle {
     fn default() -> Self {
-        // SAFETY: `GhosttyStyle` is a `#[repr(C)]` POD struct of integers, bools, and C unions
-        // for which all-zeros is a valid bit pattern.
-        let mut s: Self = unsafe { std::mem::zeroed() };
-        s.size = std::mem::size_of::<Self>();
-        s
+        Self {
+            size: std::mem::size_of::<Self>(),
+            fg_color: GhosttyStyleColor::default(),
+            bg_color: GhosttyStyleColor::default(),
+            underline_color: GhosttyStyleColor::default(),
+            bold: false,
+            italic: false,
+            faint: false,
+            blink: false,
+            inverse: false,
+            invisible: false,
+            strikethrough: false,
+            overline: false,
+            underline: GHOSTTY_SGR_UNDERLINE_NONE,
+        }
     }
 }
 
@@ -161,12 +181,9 @@ pub struct GhosttyPoint {
 
 impl GhosttyPoint {
     pub fn new(tag: c_int, x: u16, y: u32) -> Self {
-        // SAFETY: `GhosttyPoint` is a `#[repr(C)]` POD struct of integers and a C union for
-        // which all-zeros is a valid bit pattern.
-        let mut p: Self = unsafe { std::mem::zeroed() };
-        p.tag = tag;
-        p.value.coordinate = GhosttyPointCoordinate { x, y };
-        p
+        let mut value = GhosttyPointValue { _padding: [0; 2] };
+        value.coordinate = GhosttyPointCoordinate { x, y };
+        Self { tag, value }
     }
 }
 
@@ -363,6 +380,40 @@ pub struct GhosttyTerminalScrollViewport {
     pub value: GhosttyTerminalScrollViewportValue,
 }
 
+impl GhosttyTerminalScrollViewport {
+    pub fn top() -> Self {
+        Self {
+            tag: GHOSTTY_SCROLL_VIEWPORT_TOP,
+            value: GhosttyTerminalScrollViewportValue { _padding: [0; 2] },
+        }
+    }
+
+    pub fn bottom() -> Self {
+        Self {
+            tag: GHOSTTY_SCROLL_VIEWPORT_BOTTOM,
+            value: GhosttyTerminalScrollViewportValue { _padding: [0; 2] },
+        }
+    }
+
+    pub fn delta(delta: isize) -> Self {
+        let mut value = GhosttyTerminalScrollViewportValue { _padding: [0; 2] };
+        value.delta = delta;
+        Self { tag: GHOSTTY_SCROLL_VIEWPORT_DELTA, value }
+    }
+
+    pub fn row(row: usize) -> Self {
+        let mut value = GhosttyTerminalScrollViewportValue { _padding: [0; 2] };
+        value.row = row;
+        Self { tag: GHOSTTY_SCROLL_VIEWPORT_ROW, value }
+    }
+
+    pub fn delta_prompt(delta_prompt: isize) -> Self {
+        let mut value = GhosttyTerminalScrollViewportValue { _padding: [0; 2] };
+        value.delta_prompt = delta_prompt;
+        Self { tag: GHOSTTY_SCROLL_VIEWPORT_DELTA_PROMPT, value }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GhosttyTerminalScrollbar {
@@ -513,11 +564,17 @@ pub struct GhosttyRenderStateCursor {
 
 impl Default for GhosttyRenderStateCursor {
     fn default() -> Self {
-        // SAFETY: `GhosttyRenderStateCursor` is a `#[repr(C)]` POD struct of integers and bools
-        // for which all-zeros is a valid bit pattern.
-        let mut c: Self = unsafe { std::mem::zeroed() };
-        c.size = std::mem::size_of::<Self>();
-        c
+        Self {
+            size: std::mem::size_of::<Self>(),
+            viewport_has_value: false,
+            viewport_x: 0,
+            viewport_y: 0,
+            wide_tail: false,
+            visible: false,
+            blinking: false,
+            password_input: false,
+            visual_style: GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR,
+        }
     }
 }
 
@@ -534,11 +591,14 @@ pub struct GhosttyRenderStateColors {
 
 impl Default for GhosttyRenderStateColors {
     fn default() -> Self {
-        // SAFETY: `GhosttyRenderStateColors` is a `#[repr(C)]` POD struct of integers and bools
-        // for which all-zeros is a valid bit pattern.
-        let mut c: Self = unsafe { std::mem::zeroed() };
-        c.size = std::mem::size_of::<Self>();
-        c
+        Self {
+            size: std::mem::size_of::<Self>(),
+            background: GhosttyColorRgb::default(),
+            foreground: GhosttyColorRgb::default(),
+            cursor: GhosttyColorRgb::default(),
+            cursor_has_value: false,
+            palette: [GhosttyColorRgb::default(); 256],
+        }
     }
 }
 

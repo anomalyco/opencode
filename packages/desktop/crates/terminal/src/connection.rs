@@ -4,6 +4,8 @@
 //! the socket's messages, the pane's measurements and the user's input, and carries out what
 //! they return; an attachment never reconnects (the panel mounts a new one, `surface-machine.ts`).
 
+#![forbid(unsafe_code)]
+
 use std::time::Duration;
 use rune::time::Instant;
 

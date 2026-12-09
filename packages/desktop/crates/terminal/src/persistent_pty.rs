@@ -10,6 +10,8 @@
 //! this worker feeds them and carries out what they return. It sleeps on the socket and its
 //! commands together (`inbox.rs`): an idle terminal's thread never runs.
 
+#![forbid(unsafe_code)]
+
 use std::io::ErrorKind;
 #[cfg(not(target_arch = "wasm32"))]
 use std::net::TcpStream;
@@ -135,10 +137,7 @@ pub(crate) fn run_persistent_worker(
             finish(&shared, &waker, status);
         }
         None => {
-            let mut ws = ws.into_inner();
-            tcp(&ws).set_nonblocking(false).ok();
-            ws.close(None).ok();
-            ws.flush().ok();
+            ws.close_blocking();
         }
     }
 }

@@ -1,8 +1,10 @@
 //! Native Ghostty terminal core (`libghostty-vt` `v1.4.0`) and off-main-thread PTY session
 //! worker for OpenCode (Rune).
 
-// C-FFI wrapper for `libghostty-vt.a`.
-#![allow(unsafe_code)]
+// Unsafe FFI is confined to `ffi_fns`, `ghostty`, and the single native `polling::Poller::add`
+// call in `inbox`; every other module declares `#![forbid(unsafe_code)]`.
+#![deny(unsafe_code)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 mod compress;
 mod connection;
@@ -10,6 +12,7 @@ pub mod core;
 pub mod ffi;
 mod ffi_fns;
 mod find;
+mod ghostty;
 mod grapheme;
 mod inbox;
 mod input;

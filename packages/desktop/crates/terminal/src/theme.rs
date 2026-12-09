@@ -1,8 +1,10 @@
 //! Terminal color types and theme palette generation (`libghostty-vt` harmonious 256-color ramp).
 
+#![forbid(unsafe_code)]
+
 use rune::color::{srgb_decode, srgb_encode};
 
-use crate::ffi::{self, GhosttyColorRgb};
+use crate::ffi::GhosttyColorRgb;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rgb {
@@ -124,10 +126,7 @@ impl TerminalTheme {
     /// Desktop's terminal (ghostty-web) and every xterm-compatible terminal have them, so a
     /// program's `38;5;196` is the red it asked for.
     pub(crate) fn full_palette_ffi(&self) -> [GhosttyColorRgb; 256] {
-        let mut out = [GhosttyColorRgb::default(); 256];
-        // SAFETY: `out` is a valid, aligned 256-element `GhosttyColorRgb` array as required by
-        // `ghostty_color_palette_default`.
-        unsafe { ffi::ghostty_color_palette_default(out.as_mut_ptr()) };
+        let mut out = crate::ghostty::default_palette();
         for (i, c) in self.ansi_base.iter().enumerate() {
             out[i] = c.to_ffi();
         }

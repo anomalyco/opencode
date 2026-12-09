@@ -1,6 +1,8 @@
 //! The way into a terminal's worker: commands on a channel, and a wake for a worker that sleeps
 //! on something else (the persistent PTY's socket) rather than on the channel.
 
+#![cfg_attr(target_arch = "wasm32", forbid(unsafe_code))]
+
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -68,23 +70,32 @@ impl SocketWait {
     pub(crate) fn watch(&self, socket: Socket) -> std::io::Result<WatchedSocket<'_>> {
         let stream = tcp(&socket);
         stream.set_nonblocking(true)?;
-        // SAFETY: `WatchedSocket` owns `socket`, never exposes `&mut Socket` so the underlying
-        // `TcpStream` cannot be swapped or closed early, and calls `poller.delete` in `Drop` and
-        // `into_inner` before `socket` is dropped or returned.
+        // SAFETY: `WatchedSocket` owns `socket`, never exposes `&mut Socket` while registered so
+        // the underlying `TcpStream` cannot be swapped or closed early, and calls `poller.delete`
+        // in `deregister` (invoked from both `close_blocking` and `Drop`) before Rust drops
+        // `self.socket`. If `WatchedSocket` is leaked via `mem::forget`, `socket` leaks with it.
+        #[allow(unsafe_code)]
         unsafe { self.poller.add(stream, polling::Event::readable(Self::KEY)) }?;
         Ok(WatchedSocket {
-            wait: self,
-            socket: std::mem::ManuallyDrop::new(socket),
+            reg: Registration::Registered(self),
+            socket,
         })
     }
+}
+
+/// Explicit poller-registration state for [`WatchedSocket`].
+#[cfg(not(target_arch = "wasm32"))]
+enum Registration<'a> {
+    Registered(&'a SocketWait),
+    Detached,
 }
 
 /// Owns a registered persistent PTY [`Socket`] so every exit — normal return or panic unwind —
 /// removes the socket from its [`SocketWait`] poller before dropping the socket handle.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct WatchedSocket<'a> {
-    wait: &'a SocketWait,
-    socket: std::mem::ManuallyDrop<Socket>,
+    reg: Registration<'a>,
+    socket: Socket,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -103,31 +114,36 @@ impl WatchedSocket<'_> {
 
     /// Sleeps until the socket is readable (or writable, with `write`), a notify, or `timeout`.
     pub(crate) fn wait(&self, write: bool, timeout: Option<std::time::Duration>) {
-        if self.wait.poller.modify(tcp(&self.socket), polling::Event::new(SocketWait::KEY, true, write)).is_err() {
+        let Registration::Registered(wait) = self.reg else {
+            return;
+        };
+        if wait.poller.modify(tcp(&self.socket), polling::Event::new(SocketWait::KEY, true, write)).is_err() {
             return;
         }
         let mut events = polling::Events::new();
-        self.wait.poller.wait(&mut events, timeout).ok();
+        wait.poller.wait(&mut events, timeout).ok();
     }
 
-    /// Deregisters the socket from its poller and returns ownership of it.
-    pub(crate) fn into_inner(mut self) -> Socket {
-        self.wait.poller.delete(tcp(&self.socket)).ok();
-        // SAFETY: `self.socket` is initialized and never accessed again because `self` is
-        // forgotten immediately below (`self.wait` is a shared reference with no drop glue).
-        let socket = unsafe { std::mem::ManuallyDrop::take(&mut self.socket) };
-        std::mem::forget(self);
-        socket
+    fn deregister(&mut self) {
+        if let Registration::Registered(wait) = std::mem::replace(&mut self.reg, Registration::Detached) {
+            wait.poller.delete(tcp(&self.socket)).ok();
+        }
+    }
+
+    /// Deregisters the socket from its poller, switches it back to blocking mode, and sends a
+    /// clean close frame before dropping it.
+    pub(crate) fn close_blocking(mut self) {
+        self.deregister();
+        tcp(&self.socket).set_nonblocking(false).ok();
+        self.socket.close(None).ok();
+        self.socket.flush().ok();
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for WatchedSocket<'_> {
     fn drop(&mut self) {
-        self.wait.poller.delete(tcp(&self.socket)).ok();
-        // SAFETY: `self.socket` is initialized and `drop` runs at most once; `into_inner`
-        // forgets `self` immediately after taking `self.socket`.
-        unsafe { std::mem::ManuallyDrop::drop(&mut self.socket) };
+        self.deregister();
     }
 }
 

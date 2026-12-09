@@ -1,5 +1,7 @@
 //! Shared snapshot, cell, cursor, scrollback, selection, and input types for `crates/terminal`.
 
+#![forbid(unsafe_code)]
+
 use std::ffi::c_int;
 use std::sync::Arc;
 
@@ -242,20 +244,6 @@ pub enum GridPoint {
     Viewport { col: u16, row: u16 },
     Screen { col: u16, row: u32 },
     Active { col: u16, row: u16 },
-}
-
-impl GridPoint {
-    pub(crate) fn to_ffi(self) -> GhosttyPoint {
-        match self {
-            Self::Viewport { col, row } => {
-                GhosttyPoint::new(GHOSTTY_POINT_TAG_VIEWPORT, col, u32::from(row))
-            }
-            Self::Screen { col, row } => GhosttyPoint::new(GHOSTTY_POINT_TAG_SCREEN, col, row),
-            Self::Active { col, row } => {
-                GhosttyPoint::new(GHOSTTY_POINT_TAG_ACTIVE, col, u32::from(row))
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

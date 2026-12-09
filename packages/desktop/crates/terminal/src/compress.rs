@@ -8,6 +8,8 @@
 //! resident and the full scrollback lossless. Once a pass completes, [`Compress::deadline`]
 //! returns `None` so the worker sleeps in the kernel with zero periodic wakeups.
 
+#![forbid(unsafe_code)]
+
 use std::time::Duration;
 
 use rune::time::Instant;

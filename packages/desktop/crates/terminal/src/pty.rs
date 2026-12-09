@@ -6,6 +6,8 @@
 //! unless a program holds its frame (`?2026`), a resize waits out its debounce, or idle
 //! scrollback compression (`compress.rs`) is finishing a pass.
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
