@@ -1,0 +1,816 @@
+{
+  "format": "artifact-merge-vectors/1",
+  "kind": "slides",
+  "vectors": [
+    {
+      "name": "a text box moved on one side and retyped on the other: both land",
+      "class": "disjoint",
+      "base": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hello",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hello",
+                "x": 50,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hi there",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "slides",
+          "slideId": "s1",
+          "elementIds": [
+            "e1"
+          ]
+        }
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Deck",
+          "aspect": "16:9",
+          "slides": [
+            {
+              "id": "s1",
+              "layout": "title",
+              "title": "Intro",
+              "elements": [
+                {
+                  "id": "e1",
+                  "type": "text",
+                  "text": "Hi there",
+                  "x": 50,
+                  "y": 10,
+                  "w": 200,
+                  "h": 40
+                }
+              ]
+            },
+            {
+              "id": "s2",
+              "layout": "title",
+              "title": "Plan",
+              "elements": []
+            }
+          ]
+        },
+        "merged": [
+          "slides/s1/elements/e1"
+        ]
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Deck",
+          "aspect": "16:9",
+          "slides": [
+            {
+              "id": "s1",
+              "layout": "title",
+              "title": "Intro",
+              "elements": [
+                {
+                  "id": "e1",
+                  "type": "text",
+                  "text": "Hi there",
+                  "x": 50,
+                  "y": 10,
+                  "w": 200,
+                  "h": 40
+                }
+              ]
+            },
+            {
+              "id": "s2",
+              "layout": "title",
+              "title": "Plan",
+              "elements": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "the same text box retyped differently",
+      "class": "competing_replacement",
+      "base": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hello",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hey",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Howdy",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "slides",
+          "slideId": "s2"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "slides/s1/elements/e1",
+            "label": "a text box on slide 1 (Intro)",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "e1",
+              "type": "text",
+              "text": "Hello",
+              "x": 10,
+              "y": 10,
+              "w": 200,
+              "h": 40
+            },
+            "mine": {
+              "id": "e1",
+              "type": "text",
+              "text": "Hey",
+              "x": 10,
+              "y": 10,
+              "w": 200,
+              "h": 40
+            },
+            "theirs": {
+              "id": "e1",
+              "type": "text",
+              "text": "Howdy",
+              "x": 10,
+              "y": 10,
+              "w": 200,
+              "h": 40
+            },
+            "inActiveUnit": false
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Deck",
+          "aspect": "16:9",
+          "slides": [
+            {
+              "id": "s1",
+              "layout": "title",
+              "title": "Intro",
+              "elements": [
+                {
+                  "id": "e1",
+                  "type": "text",
+                  "text": "Hey",
+                  "x": 10,
+                  "y": 10,
+                  "w": 200,
+                  "h": 40
+                }
+              ]
+            },
+            {
+              "id": "s2",
+              "layout": "title",
+              "title": "Plan",
+              "elements": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a text box deleted on one side and edited on the other",
+      "class": "delete_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hello",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": []
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hey",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "slides/s1/elements/e1",
+            "label": "a text box on slide 1 (Intro)",
+            "class": "delete_vs_edit",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "e1",
+              "type": "text",
+              "text": "Hello",
+              "x": 10,
+              "y": 10,
+              "w": 200,
+              "h": 40
+            },
+            "theirs": {
+              "id": "e1",
+              "type": "text",
+              "text": "Hey",
+              "x": 10,
+              "y": 10,
+              "w": 200,
+              "h": 40
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Deck",
+          "aspect": "16:9",
+          "slides": [
+            {
+              "id": "s1",
+              "layout": "title",
+              "title": "Intro",
+              "elements": [
+                {
+                  "id": "e1",
+                  "type": "text",
+                  "text": "Hey",
+                  "x": 10,
+                  "y": 10,
+                  "w": 200,
+                  "h": 40
+                }
+              ]
+            },
+            {
+              "id": "s2",
+              "layout": "title",
+              "title": "Plan",
+              "elements": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "slides reordered on one side and a slide edited on the other: both land",
+      "class": "reorder_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hello",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          },
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hello",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hey",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Deck",
+          "aspect": "16:9",
+          "slides": [
+            {
+              "id": "s2",
+              "layout": "title",
+              "title": "Plan",
+              "elements": []
+            },
+            {
+              "id": "s1",
+              "layout": "title",
+              "title": "Intro",
+              "elements": [
+                {
+                  "id": "e1",
+                  "type": "text",
+                  "text": "Hey",
+                  "x": 10,
+                  "y": 10,
+                  "w": 200,
+                  "h": 40
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Deck",
+          "aspect": "16:9",
+          "slides": [
+            {
+              "id": "s2",
+              "layout": "title",
+              "title": "Plan",
+              "elements": []
+            },
+            {
+              "id": "s1",
+              "layout": "title",
+              "title": "Intro",
+              "elements": [
+                {
+                  "id": "e1",
+                  "type": "text",
+                  "text": "Hey",
+                  "x": 10,
+                  "y": 10,
+                  "w": 200,
+                  "h": 40
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Buffy and a person retype the same text box: the person wins",
+      "class": "buffy_vs_person",
+      "base": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hello",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Hey",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Deck",
+        "aspect": "16:9",
+        "slides": [
+          {
+            "id": "s1",
+            "layout": "title",
+            "title": "Intro",
+            "elements": [
+              {
+                "id": "e1",
+                "type": "text",
+                "text": "Howdy",
+                "x": 10,
+                "y": 10,
+                "w": 200,
+                "h": 40
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "layout": "title",
+            "title": "Plan",
+            "elements": []
+          }
+        ]
+      },
+      "options": {
+        "authors": {
+          "mine": "buffy",
+          "theirs": "person"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "slides/s1/elements/e1",
+            "label": "a text box on slide 1 (Intro)",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "e1",
+              "type": "text",
+              "text": "Hello",
+              "x": 10,
+              "y": 10,
+              "w": 200,
+              "h": 40
+            },
+            "mine": {
+              "id": "e1",
+              "type": "text",
+              "text": "Hey",
+              "x": 10,
+              "y": 10,
+              "w": 200,
+              "h": 40
+            },
+            "theirs": {
+              "id": "e1",
+              "type": "text",
+              "text": "Howdy",
+              "x": 10,
+              "y": 10,
+              "w": 200,
+              "h": 40
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "theirs",
+        "liveBody": {
+          "version": 1,
+          "title": "Deck",
+          "aspect": "16:9",
+          "slides": [
+            {
+              "id": "s1",
+              "layout": "title",
+              "title": "Intro",
+              "elements": [
+                {
+                  "id": "e1",
+                  "type": "text",
+                  "text": "Howdy",
+                  "x": 10,
+                  "y": 10,
+                  "w": 200,
+                  "h": 40
+                }
+              ]
+            },
+            {
+              "id": "s2",
+              "layout": "title",
+              "title": "Plan",
+              "elements": []
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

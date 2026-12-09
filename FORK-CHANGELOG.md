@@ -4,6 +4,7 @@ Changes from upstream opencode, newest first.
 
 ## December 9, 2026
 
+- Code base swapped: the fork's source is now the freebuff code base (CodebuffAI/freebuff, Apache-2.0, TypeScript), fetched and reset onto main in one commit. The opencode base is preserved on the `opencode-base` branch, the fork's .opencode/ config, FORK-CHANGELOG.md and README are kept, and Freebuff's own README is kept as FREEBUFF-README.md. The freebuff remote now points the fork's sync at CodebuffAI/freebuff.
 - Freebuff code base: the README's base sections now describe Freebuff Code instead of OpenCode (install with `npm install -g freebuff`, agents on free models with remote sessions and free cloud VMs, docs at freebuff.com/docs, code base and contributing at CodebuffAI/codebuff, community Discord), and the quick start points at the Freebuff install.
 - Updated description with safety and website: the description now names the ship-systems skill's alarm and safety systems, and the repo's website link points to https://freebuff.com/.
 - Major revamp and updated description: the config wires the luau-lsp language server for .luau and .lua files (it activates once luau-lsp is installed, giving typed diagnostics to every agent), the smarts rules joined the built-ins docs, and the repo description now names the speed and smarts rules and /ship.

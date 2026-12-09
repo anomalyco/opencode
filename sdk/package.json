@@ -1,0 +1,89 @@
+{
+  "name": "@codebuff/sdk",
+  "private": false,
+  "version": "0.10.7",
+  "description": "Official SDK for Codebuff — AI coding agent & framework",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "!dist/**/*.map",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../node_modules/.cache/tsbuildinfo/sdk.tsbuildinfo -p .",
+    "test": "bun test $(bun run --silent test:files)",
+    "test:files": "find src e2e/utils -name '*.test.ts' ! -name '*.integration.test.ts' 2>/dev/null | sort",
+    "test:files:integration": "find src -name '*.integration.test.ts' 2>/dev/null | sort",
+    "test:e2e": "bun test e2e/streaming/ e2e/workflows/ e2e/custom-agents/ e2e/features/",
+    "test:integration": "bun test e2e/integration/",
+    "verify": "bun run scripts/verify.ts",
+    "verify:skip-build": "bun run scripts/verify.ts --skip-build",
+    "smoke-test:dist": "bun run smoke-test-dist.ts",
+    "prepare-dist": "bun run scripts/publish.ts --dry-run",
+    "release": "bun run scripts/release.js",
+    "fetch-ripgrep": "bun scripts/fetch-ripgrep.ts",
+    "prepack": "bun run build",
+    "dev": "bun run build"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": [
+    "codebuff",
+    "ai",
+    "code-editing",
+    "assistant",
+    "sdk",
+    "typescript"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CodebuffAI/codebuff.git",
+    "directory": "sdk"
+  },
+  "homepage": "https://codebuff.com",
+  "bugs": {
+    "url": "https://github.com/CodebuffAI/codebuff/issues"
+  },
+  "dependencies": {
+    "@vscode/tree-sitter-wasm": "0.1.4",
+    "ai": "^7.0.59",
+    "diff": "8.0.3",
+    "gray-matter": "^4.0.3",
+    "ignore": "7.0.5",
+    "ipaddr.js": "^1.9.1",
+    "micromatch": "^4.0.8",
+    "undici": "^7.30.1",
+    "web-tree-sitter": "0.25.10",
+    "ws": "^8.23.0",
+    "zod": "^4.2.1"
+  },
+  "devDependencies": {
+    "@types/diff": "8.0.0",
+    "@types/json-schema": "^7.0.15",
+    "@types/lodash": "^4.17.28",
+    "@types/micromatch": "^4.0.9",
+    "@types/node": "^22.20.7",
+    "adm-zip": "0.6.1",
+    "bun-types": "1.3.14",
+    "dts-bundle-generator": "^9.5.1",
+    "node-fetch": "^3.3.2",
+    "typescript": "5.5.4"
+  },
+  "author": ""
+}

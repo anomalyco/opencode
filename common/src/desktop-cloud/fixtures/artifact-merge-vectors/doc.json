@@ -1,0 +1,256 @@
+{
+  "format": "artifact-merge-vectors/1",
+  "kind": "doc",
+  "vectors": [
+    {
+      "name": "disjoint edits in one paragraph both land; the paragraph keeps its id",
+      "class": "disjoint",
+      "base": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "mine": "# Plan\n\nThe swift brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "theirs": "# Plan\n\nThe quick brown fox jumps over the sleepy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "options": {
+        "active": {
+          "kind": "doc",
+          "blockId": "b-1to6tqy"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "body": "# Plan\n\nThe swift brown fox jumps over the sleepy dog.\n\nSecond paragraph stays.\n\nEnd.\n\n[//]: # \"fb-suggestion: eyJpZCI6ImItMXRvNnRxeSIsImtpbmQiOiJpZCIsImhhc2giOiIwejQ4NW8yIn0\"\n",
+        "merged": [
+          "blocks/1-2"
+        ]
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": "# Plan\n\nThe swift brown fox jumps over the sleepy dog.\n\nSecond paragraph stays.\n\nEnd.\n\n[//]: # \"fb-suggestion: eyJpZCI6ImItMXRvNnRxeSIsImtpbmQiOiJpZCIsImhhc2giOiIwejQ4NW8yIn0\"\n"
+      }
+    },
+    {
+      "name": "edits in different paragraphs both land",
+      "class": "disjoint",
+      "base": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "mine": "# Plan\n\nThe swift brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "theirs": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph changed.\n\nEnd.\n",
+      "expect": {
+        "ok": true,
+        "body": "# Plan\n\nThe swift brown fox jumps over the lazy dog.\n\nSecond paragraph changed.\n\nEnd.\n"
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": "# Plan\n\nThe swift brown fox jumps over the lazy dog.\n\nSecond paragraph changed.\n\nEnd.\n"
+      }
+    },
+    {
+      "name": "the same word replaced differently is a competing replacement",
+      "class": "competing_replacement",
+      "base": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "mine": "# Plan\n\nThe swift brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "theirs": "# Plan\n\nThe slow brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "options": {
+        "active": {
+          "kind": "doc",
+          "blockId": "b-1to6tqy"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "blocks/1-2",
+            "label": "block 2 (\"The quick brown fox jumps over the lazy …\")",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": "The quick brown fox jumps over the lazy dog.",
+            "mine": "The swift brown fox jumps over the lazy dog.",
+            "theirs": "The slow brown fox jumps over the lazy dog.",
+            "blockIds": [
+              "b-1to6tqy",
+              "b-1vwf45a",
+              "b-1n6yb64"
+            ],
+            "inActiveUnit": true
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": "# Plan\n\nThe swift brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n"
+      }
+    },
+    {
+      "name": "a competing replacement outside the active paragraph is not in the unit",
+      "class": "competing_replacement",
+      "base": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "mine": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph goes.\n\nEnd.\n",
+      "theirs": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph remains.\n\nEnd.\n",
+      "options": {
+        "active": {
+          "kind": "doc",
+          "blockId": "b-1to6tqy"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "blocks/2-3",
+            "label": "block 3 (\"Second paragraph stays.\")",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": "Second paragraph stays.",
+            "mine": "Second paragraph goes.",
+            "theirs": "Second paragraph remains.",
+            "blockIds": [
+              "b-1cftp09",
+              "b-0afbeej",
+              "b-1w3pwls"
+            ],
+            "inActiveUnit": false
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph goes.\n\nEnd.\n"
+      }
+    },
+    {
+      "name": "a paragraph deleted on one side and edited on the other",
+      "class": "delete_vs_edit",
+      "base": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "mine": "# Plan\n\nSecond paragraph stays.\n\nEnd.\n",
+      "theirs": "# Plan\n\nThe quick brown fox jumps over the sleepy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "blocks/1-2",
+            "label": "block 2 (\"The quick brown fox jumps over the lazy …\")",
+            "class": "delete_vs_edit",
+            "scope": "unit",
+            "settleable": true,
+            "base": "The quick brown fox jumps over the lazy dog.",
+            "theirs": "The quick brown fox jumps over the sleepy dog.",
+            "blockIds": [
+              "b-1to6tqy",
+              "b-1lwr1bi"
+            ]
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "reject",
+        "liveBody": "# Plan\n\nThe quick brown fox jumps over the sleepy dog.\n\nSecond paragraph stays.\n\nEnd.\n"
+      }
+    },
+    {
+      "name": "a paragraph moved on one side and edited on the other",
+      "class": "reorder_vs_edit",
+      "base": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "mine": "# Plan\n\nSecond paragraph stays.\n\nEnd.\n\nThe quick brown fox jumps over the lazy dog.\n",
+      "theirs": "# Plan\n\nThe quick brown fox jumps over the sleepy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "blocks/1-2",
+            "label": "block 2 (\"The quick brown fox jumps over the lazy …\")",
+            "class": "reorder_vs_edit",
+            "scope": "unit",
+            "settleable": true,
+            "base": "The quick brown fox jumps over the lazy dog.",
+            "theirs": "The quick brown fox jumps over the sleepy dog.",
+            "blockIds": [
+              "b-1to6tqy",
+              "b-1lwr1bi"
+            ]
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": "# Plan\n\nSecond paragraph stays.\n\nEnd.\n\nThe quick brown fox jumps over the lazy dog.\n"
+      }
+    },
+    {
+      "name": "Buffy and a person replace the same word: the person wins",
+      "class": "buffy_vs_person",
+      "base": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "mine": "# Plan\n\nThe swift brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "theirs": "# Plan\n\nThe slow brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "options": {
+        "authors": {
+          "mine": "buffy",
+          "theirs": "person"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "blocks/1-2",
+            "label": "block 2 (\"The quick brown fox jumps over the lazy …\")",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": "The quick brown fox jumps over the lazy dog.",
+            "mine": "The swift brown fox jumps over the lazy dog.",
+            "theirs": "The slow brown fox jumps over the lazy dog.",
+            "blockIds": [
+              "b-1to6tqy",
+              "b-1vwf45a",
+              "b-1n6yb64"
+            ]
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "theirs",
+        "liveBody": "# Plan\n\nThe slow brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n"
+      }
+    },
+    {
+      "name": "resolve names the unit and returns the body and what it settled",
+      "class": "competing_replacement",
+      "base": "# Plan\n\nThe quick brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "mine": "# Plan\n\nThe swift brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "theirs": "# Plan\n\nThe slow brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+      "options": {
+        "resolve": {
+          "blocks/1-2": "theirs"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "body": "# Plan\n\nThe slow brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n",
+        "resolved": [
+          {
+            "key": "blocks/1-2",
+            "class": "competing_replacement",
+            "side": "theirs"
+          }
+        ]
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": "# Plan\n\nThe slow brown fox jumps over the lazy dog.\n\nSecond paragraph stays.\n\nEnd.\n"
+      }
+    }
+  ]
+}

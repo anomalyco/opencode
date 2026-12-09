@@ -1,0 +1,759 @@
+{
+  "format": "artifact-merge-vectors/1",
+  "kind": "whiteboard",
+  "vectors": [
+    {
+      "name": "a note dragged on one side and retyped on the other: both land",
+      "class": "disjoint",
+      "base": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 40,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Big idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "whiteboard",
+          "elementIds": [
+            "n1"
+          ]
+        }
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Board",
+          "elements": [
+            {
+              "id": "n1",
+              "type": "note",
+              "x": 40,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Big idea"
+            },
+            {
+              "id": "n2",
+              "type": "note",
+              "x": 200,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Other"
+            }
+          ]
+        },
+        "merged": [
+          "elements/n1"
+        ]
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Board",
+          "elements": [
+            {
+              "id": "n1",
+              "type": "note",
+              "x": 40,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Big idea"
+            },
+            {
+              "id": "n2",
+              "type": "note",
+              "x": 200,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Other"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "the same note retyped differently",
+      "class": "competing_replacement",
+      "base": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "A"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "B"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "whiteboard",
+          "elementIds": [
+            "n2"
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "elements/n1",
+            "label": "element \"n1\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "n1",
+              "type": "note",
+              "x": 0,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Idea"
+            },
+            "mine": {
+              "id": "n1",
+              "type": "note",
+              "x": 0,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "A"
+            },
+            "theirs": {
+              "id": "n1",
+              "type": "note",
+              "x": 0,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "B"
+            },
+            "inActiveUnit": false
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Board",
+          "elements": [
+            {
+              "id": "n1",
+              "type": "note",
+              "x": 0,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "A"
+            },
+            {
+              "id": "n2",
+              "type": "note",
+              "x": 200,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Other"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a note deleted on one side and moved on the other",
+      "class": "delete_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 40,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "elements/n1",
+            "label": "element \"n1\"",
+            "class": "delete_vs_edit",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "n1",
+              "type": "note",
+              "x": 0,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Idea"
+            },
+            "theirs": {
+              "id": "n1",
+              "type": "note",
+              "x": 40,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Idea"
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Board",
+          "elements": [
+            {
+              "id": "n1",
+              "type": "note",
+              "x": 40,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Idea"
+            },
+            {
+              "id": "n2",
+              "type": "note",
+              "x": 200,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Other"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "layers reordered on one side and a note retyped on the other: both land",
+      "class": "reorder_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          },
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Idea"
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Big idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Board",
+          "elements": [
+            {
+              "id": "n2",
+              "type": "note",
+              "x": 200,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Other"
+            },
+            {
+              "id": "n1",
+              "type": "note",
+              "x": 0,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Big idea"
+            }
+          ]
+        }
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Board",
+          "elements": [
+            {
+              "id": "n2",
+              "type": "note",
+              "x": 200,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Other"
+            },
+            {
+              "id": "n1",
+              "type": "note",
+              "x": 0,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Big idea"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Buffy and a person recolour the same note: the person wins",
+      "class": "buffy_vs_person",
+      "base": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Other"
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "blue",
+            "text": "Other"
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Board",
+        "elements": [
+          {
+            "id": "n1",
+            "type": "note",
+            "x": 0,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "yellow",
+            "text": "Idea"
+          },
+          {
+            "id": "n2",
+            "type": "note",
+            "x": 200,
+            "y": 0,
+            "w": 160,
+            "h": 120,
+            "color": "pink",
+            "text": "Other"
+          }
+        ]
+      },
+      "options": {
+        "authors": {
+          "mine": "person",
+          "theirs": "buffy"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "elements/n2",
+            "label": "element \"n2\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "n2",
+              "type": "note",
+              "x": 200,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Other"
+            },
+            "mine": {
+              "id": "n2",
+              "type": "note",
+              "x": 200,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "blue",
+              "text": "Other"
+            },
+            "theirs": {
+              "id": "n2",
+              "type": "note",
+              "x": 200,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "pink",
+              "text": "Other"
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "mine",
+        "liveBody": {
+          "version": 1,
+          "title": "Board",
+          "elements": [
+            {
+              "id": "n1",
+              "type": "note",
+              "x": 0,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "yellow",
+              "text": "Idea"
+            },
+            {
+              "id": "n2",
+              "type": "note",
+              "x": 200,
+              "y": 0,
+              "w": 160,
+              "h": 120,
+              "color": "blue",
+              "text": "Other"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

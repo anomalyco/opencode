@@ -1,0 +1,125 @@
+import { buildStylePack } from './build'
+
+export const PLAYFUL_GAMIFIED = buildStylePack({
+  id: 'playful-gamified',
+  name: 'Playful gamified',
+  version: 1,
+  description: 'Chunky, round and bright: rounded type, solid hues with a hard darker lip under every pressable thing, progress everywhere.',
+  guidelines: `Build like a toy: everything chunky, round, bright and pressable.
+Canvas: white background (dark: deep slate). Text is the warm near-black text token, muted for secondary copy. Never pure black.
+Colour: one hero hue for primary actions (the green primary) plus accent blue for secondary and selected states, the reward gold for XP, coins and badges, the streak orange for streaks and the danger red for mistakes. Lip shades: primary-lip, accent-lip and danger-lip under their hues; white things use border.
+The lip: a hard, zero-blur shadow straight down in the element's darker shade. Primary button [{"x":0,"y":4,"blur":0,"color":"primary-lip"}]; white tiles and cards [{"x":0,"y":4,"blur":0,"color":"border"}] with a 2px border (strokeWidth 2); the secondary button takes the same grey lip under its own 1px outline. Pressed = no lip, moved down 4px. Disabled = flat surface-alt, muted label, no lip. Never a soft or blurred shadow.
+Buttons: large (lg, 48px), radius 16, labels typed in UPPERCASE. Primary is the solid hero hue with the lip; secondary is the white background fill with its 1px outline and the grey lip.
+Cards and tiles: white, 2px border, radius 16, a lip if tappable; list rows sit inside a card with their divider. Selected tile: the accent-soft fill with an accent border and the accent-lip.
+Type: Nunito throughout (headings 800, body 600, numbers 800), mono for scores only. Captions and buttons UPPERCASE with tracking.
+Progress everywhere: 16px pill bars (surface-alt track, coloured fill), a zig-zag path of round lipped level nodes, a stat row at the top (flame + streak number, gems, hearts) with numbers in the icon's colour.
+Mobile: one task per screen, the primary CTA full width pinned to the bottom with 16px gutters. Web: left nav, a centred 600px column, a right rail of cards.
+Feedback: correct = a success-soft bottom sheet with the primary CTA; wrong = a danger-soft sheet with a danger-filled CTA on the danger-lip. Always encouraging.
+Celebrations: full screen, an original mascot centred with sparkle stars, a huge number or bold headline, two or three stat chips, one CTA.
+Icons are filled and multicolour, never thin outline. Copy is short, warm and exclamatory ("Nice!", "Keep it up!").
+Never: soft shadows, blur, glass, grey primary buttons, dense tables.`,
+  tokens: {
+    colors: {
+      background: '#ffffff',
+      surface: '#ffffff',
+      'surface-alt': '#f7f7f7',
+      text: '#3c3c3c',
+      muted: '#6f6f6f',
+      border: '#e5e5e5',
+      primary: '#2f8000',
+      'on-primary': '#ffffff',
+      accent: '#1cb0f6',
+      'primary-lip': '#1f5a00',
+      'accent-lip': '#1480b8',
+      streak: '#ff9600',
+      danger: '#d92626',
+      'danger-lip': '#9a1b1b',
+      'accent-soft': '#ddf4ff',
+      'success-soft': '#d7ffb8',
+      'danger-soft': '#ffdfe0',
+      reward: '#ffc800',
+      'on-reward': '#4b3400',
+    },
+    themes: {
+      dark: {
+        background: '#131f24',
+        surface: '#1b2b32',
+        'surface-alt': '#202f36',
+        text: '#f1f7fb',
+        muted: '#8fa3ad',
+        border: '#37464f',
+        primary: '#93d333',
+        'on-primary': '#131f24',
+        accent: '#49c0f8',
+        'primary-lip': '#79b933',
+        'accent-lip': '#2b8fc4',
+        streak: '#ffab33',
+        danger: '#ff5c5c',
+        'danger-lip': '#c73e3e',
+        'accent-soft': '#16384a',
+        'success-soft': '#1f3a14',
+        'danger-soft': '#3d1d22',
+        reward: '#ffc800',
+        'on-reward': '#4b3400',
+      },
+    },
+    fonts: { heading: 'nunito', body: 'nunito', mono: 'jetbrains-mono' },
+    radius: 16,
+    spacingUnit: 4,
+    spacingScale: [4, 8, 12, 16, 20, 24, 32, 40, 48, 56, 64, 72, 128],
+  },
+  text: {
+    display: { fontSize: 72, weight: 800, lineHeight: 1.05, letterSpacing: -1 },
+    h1: { fontSize: 32, weight: 800, lineHeight: 1.2, letterSpacing: -0.5 },
+    h2: { fontSize: 24, weight: 800, lineHeight: 1.25, letterSpacing: -0.2 },
+    h3: { fontSize: 19, weight: 700, lineHeight: 1.26 },
+    body: { fontSize: 17, weight: 600, lineHeight: 1.41 },
+    small: { fontSize: 15, weight: 600, lineHeight: 1.33 },
+    caption: { fontSize: 13, weight: 800, letterSpacing: 0.8 },
+    mono: { fontSize: 14, weight: 700 },
+  },
+  look: {
+    cardRadius: 16,
+    cardShadow: [{ x: 0, y: 4, blur: 0, color: 'border' }],
+    cardStroke: true,
+    cardStrokeWidth: 2,
+    cardFill: 'surface',
+    cardPadding: 24,
+    badgeRadius: 999,
+    badgeFill: 'reward',
+    badgeText: 'on-reward',
+    navFill: 'surface',
+    tabActive: 'primary',
+    buttonShadow: { primary: [{ x: 0, y: 4, blur: 0, color: 'primary-lip' }], secondary: [{ x: 0, y: 4, blur: 0, color: 'border' }] },
+    rowDividers: true,
+    buttonSize: 'lg',
+    canvas: 'background',
+    kicker: 'primary',
+  },
+  copy: {
+    product: 'Lingo Lane',
+    navLinks: ['Learn', 'Leagues', 'Shop'],
+    primary: 'START LESSON',
+    secondary: 'PRACTICE',
+    ghost: 'SKIP',
+    inputLabel: 'Your name',
+    inputPlaceholder: 'What should we call you?',
+    badge: '+20 XP',
+    cardMeta: 'UNIT 3 · LEVEL 2',
+    cardTitle: 'Order at a café',
+    cardBody: 'Ask for a table, order two drinks and pay the bill. Five minutes, you can do it!',
+    rowTitle: 'Daily quest: 3 perfect lessons',
+    rowMeta: '2 of 3 done',
+    rowValue: '67%',
+    rowIcon: 'flame',
+    tabs: [['Learn', 'home'], ['Quests', 'star'], ['Leagues', 'chart'], ['Profile', 'user']],
+    heroBadge: '12 DAY STREAK',
+    heroTitle: 'Five minutes a day. Fluent by summer.',
+    heroLede: 'Bite-sized lessons, a streak to protect and a league to climb. Nice to see you again!',
+    rows: [
+      ['Order at a café', 'Unit 3 · Level 2', '+20 XP'],
+      ['Daily quest: 3 perfect lessons', '2 of 3 done', '67%'],
+      ['Weekend challenge', 'Ends in 2 days', '+50 XP'],
+    ],
+  },
+})

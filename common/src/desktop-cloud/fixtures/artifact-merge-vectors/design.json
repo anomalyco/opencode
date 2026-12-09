@@ -1,0 +1,1345 @@
+{
+  "format": "artifact-merge-vectors/1",
+  "kind": "design",
+  "vectors": [
+    {
+      "name": "a heading restyled on one side and retyped on the other: both land",
+      "class": "disjoint",
+      "base": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Welcome"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "display",
+                      "text": "Welcome"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Hello"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "design",
+          "nodeId": "h1"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Site",
+          "boards": [
+            {
+              "id": "home",
+              "title": "Home",
+              "x": 0,
+              "y": 0,
+              "w": 1440,
+              "h": 900,
+              "root": {
+                "id": "root",
+                "type": "frame",
+                "layout": "stack-v",
+                "children": [
+                  {
+                    "id": "hero",
+                    "type": "frame",
+                    "layout": "stack-v",
+                    "children": [
+                      {
+                        "id": "h1",
+                        "type": "text",
+                        "style": "display",
+                        "text": "Hello"
+                      },
+                      {
+                        "id": "p1",
+                        "type": "text",
+                        "style": "body",
+                        "text": "Intro"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "foot",
+                    "type": "frame",
+                    "layout": "stack-h",
+                    "children": []
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "merged": [
+          "nodes/h1"
+        ]
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Site",
+          "boards": [
+            {
+              "id": "home",
+              "title": "Home",
+              "x": 0,
+              "y": 0,
+              "w": 1440,
+              "h": 900,
+              "root": {
+                "id": "root",
+                "type": "frame",
+                "layout": "stack-v",
+                "children": [
+                  {
+                    "id": "hero",
+                    "type": "frame",
+                    "layout": "stack-v",
+                    "children": [
+                      {
+                        "id": "h1",
+                        "type": "text",
+                        "style": "display",
+                        "text": "Hello"
+                      },
+                      {
+                        "id": "p1",
+                        "type": "text",
+                        "style": "body",
+                        "text": "Intro"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "foot",
+                    "type": "frame",
+                    "layout": "stack-h",
+                    "children": []
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "the same heading retyped differently",
+      "class": "competing_replacement",
+      "base": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Welcome"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Hi"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Hey"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "design",
+          "nodeId": "p1"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "nodes/h1",
+            "label": "node \"h1\" on board \"Home\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "props": {
+                "id": "h1",
+                "type": "text",
+                "style": "title",
+                "text": "Welcome"
+              },
+              "kids": null,
+              "parent": "hero"
+            },
+            "mine": {
+              "props": {
+                "id": "h1",
+                "type": "text",
+                "style": "title",
+                "text": "Hi"
+              },
+              "kids": null,
+              "parent": "hero"
+            },
+            "theirs": {
+              "props": {
+                "id": "h1",
+                "type": "text",
+                "style": "title",
+                "text": "Hey"
+              },
+              "kids": null,
+              "parent": "hero"
+            },
+            "inActiveUnit": false
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Site",
+          "boards": [
+            {
+              "id": "home",
+              "title": "Home",
+              "x": 0,
+              "y": 0,
+              "w": 1440,
+              "h": 900,
+              "root": {
+                "id": "root",
+                "type": "frame",
+                "layout": "stack-v",
+                "children": [
+                  {
+                    "id": "hero",
+                    "type": "frame",
+                    "layout": "stack-v",
+                    "children": [
+                      {
+                        "id": "h1",
+                        "type": "text",
+                        "style": "title",
+                        "text": "Hi"
+                      },
+                      {
+                        "id": "p1",
+                        "type": "text",
+                        "style": "body",
+                        "text": "Intro"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "foot",
+                    "type": "frame",
+                    "layout": "stack-h",
+                    "children": []
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a heading deleted on one side and edited on the other",
+      "class": "delete_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Welcome"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Hey"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "nodes/h1",
+            "label": "node \"h1\" on board \"Home\"",
+            "class": "delete_vs_edit",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "props": {
+                "id": "h1",
+                "type": "text",
+                "style": "title",
+                "text": "Welcome"
+              },
+              "kids": null,
+              "parent": "hero"
+            },
+            "theirs": {
+              "props": {
+                "id": "h1",
+                "type": "text",
+                "style": "title",
+                "text": "Hey"
+              },
+              "kids": null,
+              "parent": "hero"
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Site",
+          "boards": [
+            {
+              "id": "home",
+              "title": "Home",
+              "x": 0,
+              "y": 0,
+              "w": 1440,
+              "h": 900,
+              "root": {
+                "id": "root",
+                "type": "frame",
+                "layout": "stack-v",
+                "children": [
+                  {
+                    "id": "hero",
+                    "type": "frame",
+                    "layout": "stack-v",
+                    "children": [
+                      {
+                        "id": "h1",
+                        "type": "text",
+                        "style": "title",
+                        "text": "Hey"
+                      },
+                      {
+                        "id": "p1",
+                        "type": "text",
+                        "style": "body",
+                        "text": "Intro"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "foot",
+                    "type": "frame",
+                    "layout": "stack-h",
+                    "children": []
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a heading moved to another frame on one side and retyped on the other: both land",
+      "class": "reorder_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Welcome"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Welcome"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Hey"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Site",
+          "boards": [
+            {
+              "id": "home",
+              "title": "Home",
+              "x": 0,
+              "y": 0,
+              "w": 1440,
+              "h": 900,
+              "root": {
+                "id": "root",
+                "type": "frame",
+                "layout": "stack-v",
+                "children": [
+                  {
+                    "id": "hero",
+                    "type": "frame",
+                    "layout": "stack-v",
+                    "children": [
+                      {
+                        "id": "p1",
+                        "type": "text",
+                        "style": "body",
+                        "text": "Intro"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "foot",
+                    "type": "frame",
+                    "layout": "stack-h",
+                    "children": [
+                      {
+                        "id": "h1",
+                        "type": "text",
+                        "style": "title",
+                        "text": "Hey"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "merged": [
+          "nodes/h1"
+        ]
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Site",
+          "boards": [
+            {
+              "id": "home",
+              "title": "Home",
+              "x": 0,
+              "y": 0,
+              "w": 1440,
+              "h": 900,
+              "root": {
+                "id": "root",
+                "type": "frame",
+                "layout": "stack-v",
+                "children": [
+                  {
+                    "id": "hero",
+                    "type": "frame",
+                    "layout": "stack-v",
+                    "children": [
+                      {
+                        "id": "p1",
+                        "type": "text",
+                        "style": "body",
+                        "text": "Intro"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "foot",
+                    "type": "frame",
+                    "layout": "stack-h",
+                    "children": [
+                      {
+                        "id": "h1",
+                        "type": "text",
+                        "style": "title",
+                        "text": "Hey"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Buffy and a person retype the same paragraph: the person wins",
+      "class": "buffy_vs_person",
+      "base": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Welcome"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Welcome"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro A"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Welcome"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro B"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "options": {
+        "authors": {
+          "mine": "person",
+          "theirs": "buffy"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "nodes/p1",
+            "label": "node \"p1\" on board \"Home\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "props": {
+                "id": "p1",
+                "type": "text",
+                "style": "body",
+                "text": "Intro"
+              },
+              "kids": null,
+              "parent": "hero"
+            },
+            "mine": {
+              "props": {
+                "id": "p1",
+                "type": "text",
+                "style": "body",
+                "text": "Intro A"
+              },
+              "kids": null,
+              "parent": "hero"
+            },
+            "theirs": {
+              "props": {
+                "id": "p1",
+                "type": "text",
+                "style": "body",
+                "text": "Intro B"
+              },
+              "kids": null,
+              "parent": "hero"
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "mine",
+        "liveBody": {
+          "version": 1,
+          "title": "Site",
+          "boards": [
+            {
+              "id": "home",
+              "title": "Home",
+              "x": 0,
+              "y": 0,
+              "w": 1440,
+              "h": 900,
+              "root": {
+                "id": "root",
+                "type": "frame",
+                "layout": "stack-v",
+                "children": [
+                  {
+                    "id": "hero",
+                    "type": "frame",
+                    "layout": "stack-v",
+                    "children": [
+                      {
+                        "id": "h1",
+                        "type": "text",
+                        "style": "title",
+                        "text": "Welcome"
+                      },
+                      {
+                        "id": "p1",
+                        "type": "text",
+                        "style": "body",
+                        "text": "Intro A"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "foot",
+                    "type": "frame",
+                    "layout": "stack-h",
+                    "children": []
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a tree that cannot be flattened (a duplicate node id) is a whole-body conflict",
+      "class": "whole_body",
+      "base": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Welcome"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "children": [
+                {
+                  "id": "dup",
+                  "type": "text",
+                  "text": "a"
+                },
+                {
+                  "id": "dup",
+                  "type": "text",
+                  "text": "b"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Site",
+        "boards": [
+          {
+            "id": "home",
+            "title": "Home",
+            "x": 0,
+            "y": 0,
+            "w": 1440,
+            "h": 900,
+            "root": {
+              "id": "root",
+              "type": "frame",
+              "layout": "stack-v",
+              "children": [
+                {
+                  "id": "hero",
+                  "type": "frame",
+                  "layout": "stack-v",
+                  "children": [
+                    {
+                      "id": "h1",
+                      "type": "text",
+                      "style": "title",
+                      "text": "Hey"
+                    },
+                    {
+                      "id": "p1",
+                      "type": "text",
+                      "style": "body",
+                      "text": "Intro"
+                    }
+                  ]
+                },
+                {
+                  "id": "foot",
+                  "type": "frame",
+                  "layout": "stack-h",
+                  "children": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "whole": true,
+        "conflicts": [
+          {
+            "key": "body",
+            "label": "the whole body",
+            "class": "whole_body",
+            "scope": "whole_body",
+            "settleable": true,
+            "reason": "unkeyable"
+          }
+        ]
+      },
+      "rule": {
+        "live": "reject",
+        "stale": "reject"
+      }
+    }
+  ]
+}

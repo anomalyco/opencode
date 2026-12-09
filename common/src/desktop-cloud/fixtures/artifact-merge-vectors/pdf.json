@@ -1,0 +1,1382 @@
+{
+  "format": "artifact-merge-vectors/1",
+  "kind": "pdf",
+  "vectors": [
+    {
+      "name": "a page rotated on one side and a field filled on the other both land (a mark or a field is one unit: no merge inside it)",
+      "class": "disjoint",
+      "base": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "mine": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 90
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "theirs": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada L."
+        },
+        "flatten": false
+      },
+      "options": {
+        "active": {
+          "kind": "pdf",
+          "pageId": "p2"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "sources": [
+            {
+              "assetId": "00000000-0000-0000-0000-000000000001",
+              "pageCount": 2,
+              "byteSize": 1024,
+              "pageDimensions": [
+                {
+                  "width": 612,
+                  "height": 792
+                },
+                {
+                  "width": 612,
+                  "height": 792
+                }
+              ]
+            }
+          ],
+          "pages": [
+            {
+              "id": "p1",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 0,
+              "rotation": 0
+            },
+            {
+              "id": "p2",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 1,
+              "rotation": 90
+            }
+          ],
+          "marks": [
+            {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "yellow",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            }
+          ],
+          "fields": {
+            "patient.fullName": "Ada L."
+          },
+          "flatten": false
+        }
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "sources": [
+            {
+              "assetId": "00000000-0000-0000-0000-000000000001",
+              "pageCount": 2,
+              "byteSize": 1024,
+              "pageDimensions": [
+                {
+                  "width": 612,
+                  "height": 792
+                },
+                {
+                  "width": 612,
+                  "height": 792
+                }
+              ]
+            }
+          ],
+          "pages": [
+            {
+              "id": "p1",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 0,
+              "rotation": 0
+            },
+            {
+              "id": "p2",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 1,
+              "rotation": 90
+            }
+          ],
+          "marks": [
+            {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "yellow",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            }
+          ],
+          "fields": {
+            "patient.fullName": "Ada L."
+          },
+          "flatten": false
+        }
+      }
+    },
+    {
+      "name": "the same mark recoloured differently",
+      "class": "competing_replacement",
+      "base": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "mine": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "green",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "theirs": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "pink",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "options": {
+        "active": {
+          "kind": "pdf",
+          "markId": "m1"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "marks/m1",
+            "label": "PDF mark \"m1\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "yellow",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            },
+            "mine": {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "green",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            },
+            "theirs": {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "pink",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            },
+            "inActiveUnit": true
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "sources": [
+            {
+              "assetId": "00000000-0000-0000-0000-000000000001",
+              "pageCount": 2,
+              "byteSize": 1024,
+              "pageDimensions": [
+                {
+                  "width": 612,
+                  "height": 792
+                },
+                {
+                  "width": 612,
+                  "height": 792
+                }
+              ]
+            }
+          ],
+          "pages": [
+            {
+              "id": "p1",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 0,
+              "rotation": 0
+            },
+            {
+              "id": "p2",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 1,
+              "rotation": 0
+            }
+          ],
+          "marks": [
+            {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "green",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            }
+          ],
+          "fields": {
+            "patient.fullName": "Ada"
+          },
+          "flatten": false
+        }
+      }
+    },
+    {
+      "name": "a mark deleted on one side and edited on the other",
+      "class": "delete_vs_edit",
+      "base": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "mine": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "theirs": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "pink",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "marks/m1",
+            "label": "PDF mark \"m1\"",
+            "class": "delete_vs_edit",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "yellow",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            },
+            "theirs": {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "pink",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "sources": [
+            {
+              "assetId": "00000000-0000-0000-0000-000000000001",
+              "pageCount": 2,
+              "byteSize": 1024,
+              "pageDimensions": [
+                {
+                  "width": 612,
+                  "height": 792
+                },
+                {
+                  "width": 612,
+                  "height": 792
+                }
+              ]
+            }
+          ],
+          "pages": [
+            {
+              "id": "p1",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 0,
+              "rotation": 0
+            },
+            {
+              "id": "p2",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 1,
+              "rotation": 0
+            }
+          ],
+          "marks": [
+            {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "pink",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            }
+          ],
+          "fields": {
+            "patient.fullName": "Ada"
+          },
+          "flatten": false
+        }
+      }
+    },
+    {
+      "name": "pages reordered on one side and a page rotated on the other: both land",
+      "class": "reorder_vs_edit",
+      "base": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "mine": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          },
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "theirs": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 180
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "sources": [
+            {
+              "assetId": "00000000-0000-0000-0000-000000000001",
+              "pageCount": 2,
+              "byteSize": 1024,
+              "pageDimensions": [
+                {
+                  "width": 612,
+                  "height": 792
+                },
+                {
+                  "width": 612,
+                  "height": 792
+                }
+              ]
+            }
+          ],
+          "pages": [
+            {
+              "id": "p2",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 1,
+              "rotation": 0
+            },
+            {
+              "id": "p1",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 0,
+              "rotation": 180
+            }
+          ],
+          "marks": [
+            {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "yellow",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            }
+          ],
+          "fields": {
+            "patient.fullName": "Ada"
+          },
+          "flatten": false
+        }
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "sources": [
+            {
+              "assetId": "00000000-0000-0000-0000-000000000001",
+              "pageCount": 2,
+              "byteSize": 1024,
+              "pageDimensions": [
+                {
+                  "width": 612,
+                  "height": 792
+                },
+                {
+                  "width": 612,
+                  "height": 792
+                }
+              ]
+            }
+          ],
+          "pages": [
+            {
+              "id": "p2",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 1,
+              "rotation": 0
+            },
+            {
+              "id": "p1",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 0,
+              "rotation": 180
+            }
+          ],
+          "marks": [
+            {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "yellow",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            }
+          ],
+          "fields": {
+            "patient.fullName": "Ada"
+          },
+          "flatten": false
+        }
+      }
+    },
+    {
+      "name": "Buffy and a person fill the same field: the person wins",
+      "class": "buffy_vs_person",
+      "base": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada"
+        },
+        "flatten": false
+      },
+      "mine": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada B"
+        },
+        "flatten": false
+      },
+      "theirs": {
+        "version": 1,
+        "sources": [
+          {
+            "assetId": "00000000-0000-0000-0000-000000000001",
+            "pageCount": 2,
+            "byteSize": 1024,
+            "pageDimensions": [
+              {
+                "width": 612,
+                "height": 792
+              },
+              {
+                "width": 612,
+                "height": 792
+              }
+            ]
+          }
+        ],
+        "pages": [
+          {
+            "id": "p1",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 0,
+            "rotation": 0
+          },
+          {
+            "id": "p2",
+            "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+            "sourcePageIndex": 1,
+            "rotation": 0
+          }
+        ],
+        "marks": [
+          {
+            "id": "m1",
+            "pageId": "p1",
+            "author": "user",
+            "color": "yellow",
+            "kind": "highlight",
+            "rects": [
+              {
+                "x": 12,
+                "y": 15,
+                "width": 20,
+                "height": 10
+              }
+            ]
+          }
+        ],
+        "fields": {
+          "patient.fullName": "Ada P"
+        },
+        "flatten": false
+      },
+      "options": {
+        "authors": {
+          "mine": "buffy",
+          "theirs": "person"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "fields/patient.fullName",
+            "label": "PDF field \"patient.fullName\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": "Ada",
+            "mine": "Ada B",
+            "theirs": "Ada P"
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "theirs",
+        "liveBody": {
+          "version": 1,
+          "sources": [
+            {
+              "assetId": "00000000-0000-0000-0000-000000000001",
+              "pageCount": 2,
+              "byteSize": 1024,
+              "pageDimensions": [
+                {
+                  "width": 612,
+                  "height": 792
+                },
+                {
+                  "width": 612,
+                  "height": 792
+                }
+              ]
+            }
+          ],
+          "pages": [
+            {
+              "id": "p1",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 0,
+              "rotation": 0
+            },
+            {
+              "id": "p2",
+              "sourceAssetId": "00000000-0000-0000-0000-000000000001",
+              "sourcePageIndex": 1,
+              "rotation": 0
+            }
+          ],
+          "marks": [
+            {
+              "id": "m1",
+              "pageId": "p1",
+              "author": "user",
+              "color": "yellow",
+              "kind": "highlight",
+              "rects": [
+                {
+                  "x": 12,
+                  "y": 15,
+                  "width": 20,
+                  "height": 10
+                }
+              ]
+            }
+          ],
+          "fields": {
+            "patient.fullName": "Ada P"
+          },
+          "flatten": false
+        }
+      }
+    }
+  ]
+}

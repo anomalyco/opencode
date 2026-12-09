@@ -1,0 +1,702 @@
+{
+  "format": "artifact-merge-vectors/1",
+  "kind": "data",
+  "vectors": [
+    {
+      "name": "a block resized on one side and retyped on the other: both land",
+      "class": "disjoint",
+      "base": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up",
+            "width": "full"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up 10%",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "data",
+          "blockId": "b1"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Dash",
+          "layout": "grid",
+          "sources": [
+            {
+              "id": "none",
+              "label": "No data yet"
+            }
+          ],
+          "datasets": [],
+          "blocks": [
+            {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "Revenue up 10%",
+              "width": "full"
+            },
+            {
+              "kind": "text",
+              "id": "b2",
+              "markdown": "Costs flat"
+            }
+          ]
+        },
+        "merged": [
+          "blocks/b1"
+        ]
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Dash",
+          "layout": "grid",
+          "sources": [
+            {
+              "id": "none",
+              "label": "No data yet"
+            }
+          ],
+          "datasets": [],
+          "blocks": [
+            {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "Revenue up 10%",
+              "width": "full"
+            },
+            {
+              "kind": "text",
+              "id": "b2",
+              "markdown": "Costs flat"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "the same block retyped differently",
+      "class": "competing_replacement",
+      "base": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "A",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "B",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "data",
+          "blockId": "b1"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "blocks/b1",
+            "label": "block \"b1\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "Revenue up",
+              "width": "half"
+            },
+            "mine": {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "A",
+              "width": "half"
+            },
+            "theirs": {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "B",
+              "width": "half"
+            },
+            "inActiveUnit": true
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Dash",
+          "layout": "grid",
+          "sources": [
+            {
+              "id": "none",
+              "label": "No data yet"
+            }
+          ],
+          "datasets": [],
+          "blocks": [
+            {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "A",
+              "width": "half"
+            },
+            {
+              "kind": "text",
+              "id": "b2",
+              "markdown": "Costs flat"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a block deleted on one side and edited on the other",
+      "class": "delete_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up 10%",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "blocks/b1",
+            "label": "block \"b1\"",
+            "class": "delete_vs_edit",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "Revenue up",
+              "width": "half"
+            },
+            "theirs": {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "Revenue up 10%",
+              "width": "half"
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Dash",
+          "layout": "grid",
+          "sources": [
+            {
+              "id": "none",
+              "label": "No data yet"
+            }
+          ],
+          "datasets": [],
+          "blocks": [
+            {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "Revenue up 10%",
+              "width": "half"
+            },
+            {
+              "kind": "text",
+              "id": "b2",
+              "markdown": "Costs flat"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "blocks reordered on one side and a block edited on the other: both land",
+      "class": "reorder_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          },
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up",
+            "width": "half"
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up 10%",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Dash",
+          "layout": "grid",
+          "sources": [
+            {
+              "id": "none",
+              "label": "No data yet"
+            }
+          ],
+          "datasets": [],
+          "blocks": [
+            {
+              "kind": "text",
+              "id": "b2",
+              "markdown": "Costs flat"
+            },
+            {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "Revenue up 10%",
+              "width": "half"
+            }
+          ]
+        }
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Dash",
+          "layout": "grid",
+          "sources": [
+            {
+              "id": "none",
+              "label": "No data yet"
+            }
+          ],
+          "datasets": [],
+          "blocks": [
+            {
+              "kind": "text",
+              "id": "b2",
+              "markdown": "Costs flat"
+            },
+            {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "Revenue up 10%",
+              "width": "half"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Buffy and a person retype the same block: the person wins",
+      "class": "buffy_vs_person",
+      "base": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs flat"
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs down"
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Dash",
+        "layout": "grid",
+        "sources": [
+          {
+            "id": "none",
+            "label": "No data yet"
+          }
+        ],
+        "datasets": [],
+        "blocks": [
+          {
+            "kind": "text",
+            "id": "b1",
+            "markdown": "Revenue up",
+            "width": "half"
+          },
+          {
+            "kind": "text",
+            "id": "b2",
+            "markdown": "Costs up"
+          }
+        ]
+      },
+      "options": {
+        "authors": {
+          "mine": "buffy",
+          "theirs": "person"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "blocks/b2",
+            "label": "block \"b2\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "kind": "text",
+              "id": "b2",
+              "markdown": "Costs flat"
+            },
+            "mine": {
+              "kind": "text",
+              "id": "b2",
+              "markdown": "Costs down"
+            },
+            "theirs": {
+              "kind": "text",
+              "id": "b2",
+              "markdown": "Costs up"
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "theirs",
+        "liveBody": {
+          "version": 1,
+          "title": "Dash",
+          "layout": "grid",
+          "sources": [
+            {
+              "id": "none",
+              "label": "No data yet"
+            }
+          ],
+          "datasets": [],
+          "blocks": [
+            {
+              "kind": "text",
+              "id": "b1",
+              "markdown": "Revenue up",
+              "width": "half"
+            },
+            {
+              "kind": "text",
+              "id": "b2",
+              "markdown": "Costs up"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

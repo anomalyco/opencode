@@ -1,2 +1,0 @@
-[test]
-preload = ["../../core/test/preload.ts"]

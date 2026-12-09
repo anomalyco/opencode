@@ -1,0 +1,780 @@
+=== offered @ 20 ===
+┌──────────────────┐
+│ SPONSORED        │
+│ Acme Deploys     │
+│ Add one-click    │
+│ dep…             │
+│ [ Set it up ]    │
+│ Not now          │
+│ ⌃O details       │
+└──────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== offered @ 48 ===
+┌──────────────────────────────────────────────┐
+│ Acme Deploys                       SPONSORED │
+│ Add one-click deploys to this project        │
+│ [ Set it up ]  Not now                       │
+│ ⌃O details · /ads:accept-proposal            │
+└──────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== offered @ 60 ===
+┌──────────────────────────────────────────────────────────┐
+│ Acme Deploys                                   SPONSORED │
+│ Add one-click deploys to this project                    │
+│ [ Set it up ]  Not now                                   │
+│ ⌃O details · /ads:accept-proposal                        │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== accepted @ 20 ===
+┌──────────────────┐
+│ SPONSORED        │
+│ Acme Deploys     │
+│ Add one-click    │
+│ dep…             │
+│ Starting         │
+│ ⌃O details       │
+└──────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== accepted @ 48 ===
+┌──────────────────────────────────────────────┐
+│ Acme Deploys                       SPONSORED │
+│ Add one-click deploys to this project        │
+│ Starting                                     │
+│ ⌃O details · /ads:dismiss-proposal           │
+└──────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== accepted @ 60 ===
+┌──────────────────────────────────────────────────────────┐
+│ Acme Deploys                                   SPONSORED │
+│ Add one-click deploys to this project                    │
+│ Starting                                                 │
+│ ⌃O details · /ads:dismiss-proposal                       │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== running @ 20 ===
+┌──────────────────┐
+│ SPONSORED        │
+│ Acme Deploys     │
+│ Add one-click    │
+│ dep…             │
+│ 1/3              │
+│ Done  Install th │
+│ In progress  Wir │
+│ Pending  Open a  │
+│ ⌃O details       │
+└──────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== running @ 48 ===
+┌──────────────────────────────────────────────┐
+│ Acme Deploys                       SPONSORED │
+│ Add one-click deploys to this project        │
+│ 1/3                                          │
+│ Done  Install the SDK                        │
+│ In progress  Wire the deploy hook            │
+│ Pending  Open a pull request                 │
+│ ⌃O details · /ads:dismiss-proposal           │
+└──────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== running @ 60 ===
+┌──────────────────────────────────────────────────────────┐
+│ Acme Deploys                                   SPONSORED │
+│ Add one-click deploys to this project                    │
+│ 1/3                                                      │
+│ Done  Install the SDK                                    │
+│ In progress  Wire the deploy hook                        │
+│ Pending  Open a pull request                             │
+│ ⌃O details · /ads:dismiss-proposal                       │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== committed @ 20 ===
+┌──────────────────┐
+│ SPONSORED        │
+│ Acme Deploys     │
+│ Add one-click    │
+│ dep…             │
+│ Done ✓           │
+│ Committed to     │
+│ sponsored/acme-  │
+│ deploys.         │
+│ Nothing was      │
+│ pushed to your   │
+│ repository.      │
+│ ⌃O details       │
+└──────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+=== committed @ 48 ===
+┌──────────────────────────────────────────────┐
+│ Acme Deploys                       SPONSORED │
+│ Add one-click deploys to this project        │
+│ Done ✓                                       │
+│ Committed to sponsored/acme-deploys.         │
+│ Nothing was pushed to your repository.       │
+│ ⌃O details · /ads:dismiss-proposal           │
+└──────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== committed @ 60 ===
+┌──────────────────────────────────────────────────────────┐
+│ Acme Deploys                                   SPONSORED │
+│ Add one-click deploys to this project                    │
+│ Done ✓                                                   │
+│ Committed to sponsored/acme-deploys. Nothing was pushed  │
+│ to your repository.                                      │
+│ ⌃O details · /ads:dismiss-proposal                       │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== delivered @ 20 ===
+┌──────────────────┐
+│ SPONSORED        │
+│ Acme Deploys     │
+│ Sponsored        │
+│ changes…         │
+│ Done ✓           │
+│ ⌃O details       │
+└──────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== delivered @ 48 ===
+┌──────────────────────────────────────────────┐
+│ Acme Deploys                       SPONSORED │
+│ Sponsored changes applied to your files      │
+│ Done ✓                                       │
+│ ⌃O details · /ads:dismiss-proposal           │
+└──────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== delivered @ 60 ===
+┌──────────────────────────────────────────────────────────┐
+│ Acme Deploys                                   SPONSORED │
+│ Sponsored changes applied to your files                  │
+│ Done ✓                                                   │
+│ ⌃O details · /ads:dismiss-proposal                       │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== landed @ 20 ===
+┌──────────────────┐
+│ SPONSORED        │
+│ Acme Deploys     │
+│ Add one-click    │
+│ dep…             │
+│ Done ✓           │
+│ Review the pull  │
+│ ⌃O details       │
+└──────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== landed @ 48 ===
+┌──────────────────────────────────────────────┐
+│ Acme Deploys                       SPONSORED │
+│ Add one-click deploys to this project        │
+│ Done ✓                                       │
+│ Review the pull request: https://github.com/ │
+│ ⌃O details · /ads:dismiss-proposal           │
+└──────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== landed @ 60 ===
+┌──────────────────────────────────────────────────────────┐
+│ Acme Deploys                                   SPONSORED │
+│ Add one-click deploys to this project                    │
+│ Done ✓                                                   │
+│ Review the pull request: https://github.com/x/y/pull/7   │
+│ ⌃O details · /ads:dismiss-proposal                       │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== failed @ 20 ===
+┌──────────────────┐
+│ SPONSORED        │
+│ Acme Deploys     │
+│ Add one-click    │
+│ dep…             │
+│ Budget exceeded  │
+│ ⌃O details       │
+└──────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== failed @ 48 ===
+┌──────────────────────────────────────────────┐
+│ Acme Deploys                       SPONSORED │
+│ Add one-click deploys to this project        │
+│ Budget exceeded                              │
+│ ⌃O details · /ads:dismiss-proposal           │
+└──────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== failed @ 60 ===
+┌──────────────────────────────────────────────────────────┐
+│ Acme Deploys                                   SPONSORED │
+│ Add one-click deploys to this project                    │
+│ Budget exceeded                                          │
+│ ⌃O details · /ads:dismiss-proposal                       │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== merged @ 20 ===
+┌──────────────────┐
+│ SPONSORED        │
+│ Acme Deploys     │
+│ Add one-click    │
+│ dep…             │
+│ Done ✓           │
+│ view on GitHub:  │
+│ ⌃O details       │
+└──────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== merged @ 48 ===
+┌──────────────────────────────────────────────┐
+│ Acme Deploys                       SPONSORED │
+│ Add one-click deploys to this project        │
+│ Done ✓                                       │
+│ view on GitHub: https://github.com/x/y/pull/ │
+│ ⌃O details · /ads:dismiss-proposal           │
+└──────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== merged @ 60 ===
+┌──────────────────────────────────────────────────────────┐
+│ Acme Deploys                                   SPONSORED │
+│ Add one-click deploys to this project                    │
+│ Done ✓                                                   │
+│ view on GitHub: https://github.com/x/y/pull/7            │
+│ ⌃O details · /ads:dismiss-proposal                       │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== consent @ 20 ===
+┌──────────────────┐
+│ SPONSORED        │
+│ Acme Deploys     │
+│ Add one-click    │
+│ dep…             │
+│ Acme Deploys     │
+│ Edits files      │
+│ here, commits    │
+│ nothing, undo    │
+│ anytime          │
+│ Folder: /home/de │
+│ > No             │
+│   Yes            │
+│ enter · esc      │
+└──────────────────┘
+
+
+
+
+
+
+
+
+
+
+=== consent @ 48 ===
+┌──────────────────────────────────────────────┐
+│ Acme Deploys                       SPONSORED │
+│ Add one-click deploys to this project        │
+│ Acme Deploys  Edits files here, commits      │
+│ nothing, undo anytime                        │
+│ Folder: /home/dev/app                        │
+│ > No                                         │
+│   Yes                                        │
+│ ↑↓ · enter choose · v steps · esc cancel     │
+└──────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== consent @ 60 ===
+┌──────────────────────────────────────────────────────────┐
+│ Acme Deploys                                   SPONSORED │
+│ Add one-click deploys to this project                    │
+│ Acme Deploys  Edits files here, commits nothing, undo    │
+│ anytime                                                  │
+│ Folder: /home/dev/app                                    │
+│ > No                                                     │
+│   Yes                                                    │
+│ ↑↓ · enter choose · v steps · esc cancel                 │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== offered-windows @ 20 ===
+┌──────────────────┐
+│ SPONSORED        │
+│ Acme Deploys     │
+│ Add one-click    │
+│ dep…             │
+│ Sponsored tasks  │
+│ can’t run on     │
+│ Windows yet:     │
+│ Freebuff has no  │
+│ way to keep an   │
+│ advertiser’s     │
+│ commands inside  │
+│ the workspace    │
+│ on this          │
+│ operating        │
+│ system.          │
+│ Not now          │
+│ ⌃O details       │
+└──────────────────┘
+
+
+
+
+
+
+=== offered-windows @ 48 ===
+┌──────────────────────────────────────────────┐
+│ Acme Deploys                       SPONSORED │
+│ Add one-click deploys to this project        │
+│ Sponsored tasks can’t run on Windows yet:    │
+│ Freebuff has no way to keep an advertiser’s  │
+│ commands inside the workspace on this        │
+│ operating system.                            │
+│ Not now                                      │
+│ ⌃O details · /ads:dismiss-proposal           │
+└──────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== offered-windows @ 60 ===
+┌──────────────────────────────────────────────────────────┐
+│ Acme Deploys                                   SPONSORED │
+│ Add one-click deploys to this project                    │
+│ Sponsored tasks can’t run on Windows yet: Freebuff has   │
+│ no way to keep an advertiser’s commands inside the       │
+│ workspace on this operating system.                      │
+│ Not now                                                  │
+│ ⌃O details · /ads:dismiss-proposal                       │
+└──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

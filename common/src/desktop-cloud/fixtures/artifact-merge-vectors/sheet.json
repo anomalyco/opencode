@@ -1,0 +1,1541 @@
+{
+  "format": "artifact-merge-vectors/1",
+  "kind": "sheet",
+  "vectors": [
+    {
+      "name": "one cell: value on one side, format on the other, both land",
+      "class": "disjoint",
+      "base": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 10
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1,
+                "s": {
+                  "bold": true
+                }
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "sheet",
+          "tabId": "data",
+          "range": "B2"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Book",
+          "tabs": [
+            {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A2": {
+                  "v": "Ada"
+                },
+                "B2": {
+                  "v": 10,
+                  "s": {
+                    "bold": true
+                  }
+                },
+                "A3": {
+                  "v": "Bo"
+                },
+                "B3": {
+                  "v": 2
+                },
+                "A4": {
+                  "v": "Cy"
+                },
+                "B4": {
+                  "v": 3
+                }
+              }
+            }
+          ]
+        },
+        "merged": [
+          "tabs/data/cells/B2"
+        ],
+        "anchors": {
+          "base": [],
+          "mine": [],
+          "theirs": [],
+          "wholeTabs": []
+        }
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Book",
+          "tabs": [
+            {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A2": {
+                  "v": "Ada"
+                },
+                "B2": {
+                  "v": 10,
+                  "s": {
+                    "bold": true
+                  }
+                },
+                "A3": {
+                  "v": "Bo"
+                },
+                "B3": {
+                  "v": 2
+                },
+                "A4": {
+                  "v": "Cy"
+                },
+                "B4": {
+                  "v": 3
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a row inserted on one side, a cell edited below it on the other: the edit follows the shift, and so do anchors",
+      "class": "disjoint",
+      "base": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 20
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A3": {
+                "v": "Ada"
+              },
+              "B3": {
+                "v": 1
+              },
+              "A4": {
+                "v": "Bo"
+              },
+              "B4": {
+                "v": 2
+              },
+              "A5": {
+                "v": "Cy"
+              },
+              "B5": {
+                "v": 3
+              }
+            },
+            "rows": 1001
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Book",
+          "tabs": [
+            {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A3": {
+                  "v": "Ada"
+                },
+                "B3": {
+                  "v": 1
+                },
+                "A4": {
+                  "v": "Bo"
+                },
+                "B4": {
+                  "v": 20
+                },
+                "A5": {
+                  "v": "Cy"
+                },
+                "B5": {
+                  "v": 3
+                }
+              },
+              "rows": 1001
+            }
+          ]
+        },
+        "anchors": {
+          "base": [
+            {
+              "tabId": "data",
+              "axis": "row",
+              "op": "insert",
+              "at": 1,
+              "count": 1
+            }
+          ],
+          "mine": [
+            {
+              "tabId": "data",
+              "axis": "row",
+              "op": "insert",
+              "at": 1,
+              "count": 1
+            }
+          ],
+          "theirs": [],
+          "wholeTabs": []
+        }
+      },
+      "anchorChecks": [
+        {
+          "side": "mine",
+          "anchor": {
+            "tabId": "data",
+            "range": "B3"
+          },
+          "expect": {
+            "tabId": "data",
+            "range": "B4"
+          }
+        },
+        {
+          "side": "mine",
+          "anchor": {
+            "tabId": "data",
+            "range": "A1:B4"
+          },
+          "expect": {
+            "tabId": "data",
+            "range": "A1:B5"
+          }
+        },
+        {
+          "side": "theirs",
+          "anchor": {
+            "tabId": "data",
+            "range": "B4"
+          },
+          "expect": {
+            "tabId": "data",
+            "range": "B4"
+          }
+        },
+        {
+          "side": "base",
+          "anchor": {
+            "tabId": "data",
+            "range": "A2"
+          },
+          "expect": {
+            "tabId": "data",
+            "range": "A3"
+          }
+        }
+      ],
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Book",
+          "tabs": [
+            {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A3": {
+                  "v": "Ada"
+                },
+                "B3": {
+                  "v": 1
+                },
+                "A4": {
+                  "v": "Bo"
+                },
+                "B4": {
+                  "v": 20
+                },
+                "A5": {
+                  "v": "Cy"
+                },
+                "B5": {
+                  "v": 3
+                }
+              },
+              "rows": 1001
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "the same cell set to different values",
+      "class": "competing_replacement",
+      "base": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 10
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 11
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "sheet",
+          "tabId": "data",
+          "range": "A1:B2"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "tabs/data/cells/B2",
+            "label": "cell Data!B2",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "v": 1
+            },
+            "mine": {
+              "v": 10
+            },
+            "theirs": {
+              "v": 11
+            },
+            "inActiveUnit": true
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Book",
+          "tabs": [
+            {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A2": {
+                  "v": "Ada"
+                },
+                "B2": {
+                  "v": 10
+                },
+                "A3": {
+                  "v": "Bo"
+                },
+                "B3": {
+                  "v": 2
+                },
+                "A4": {
+                  "v": "Cy"
+                },
+                "B4": {
+                  "v": 3
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a competing cell outside the active range is not in the unit",
+      "class": "competing_replacement",
+      "base": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 10
+              }
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 11
+              }
+            }
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "sheet",
+          "tabId": "data",
+          "range": "A1:B2"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "tabs/data/cells/B4",
+            "label": "cell Data!B4",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "v": 3
+            },
+            "mine": {
+              "v": 10
+            },
+            "theirs": {
+              "v": 11
+            },
+            "inActiveUnit": false
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Book",
+          "tabs": [
+            {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A2": {
+                  "v": "Ada"
+                },
+                "B2": {
+                  "v": 1
+                },
+                "A3": {
+                  "v": "Bo"
+                },
+                "B3": {
+                  "v": 2
+                },
+                "A4": {
+                  "v": "Cy"
+                },
+                "B4": {
+                  "v": 10
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a cell cleared on one side and edited on the other",
+      "class": "delete_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 5
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "tabs/data/cells/B2",
+            "label": "cell Data!B2",
+            "class": "delete_vs_edit",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "v": 1
+            },
+            "theirs": {
+              "v": 5
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Book",
+          "tabs": [
+            {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A2": {
+                  "v": "Ada"
+                },
+                "B2": {
+                  "v": 5
+                },
+                "A3": {
+                  "v": "Bo"
+                },
+                "B3": {
+                  "v": 2
+                },
+                "A4": {
+                  "v": "Cy"
+                },
+                "B4": {
+                  "v": 3
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a row deleted on one side and a cell on it edited on the other",
+      "class": "reorder_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Cy"
+              },
+              "B3": {
+                "v": 3
+              }
+            },
+            "rows": 999
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 99
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "sheet",
+          "tabId": "data",
+          "range": "B3"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "tabs/data:lines",
+            "label": "rows or columns of tab \"Data\"",
+            "class": "reorder_vs_edit",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A2": {
+                  "v": "Ada"
+                },
+                "B2": {
+                  "v": 1
+                },
+                "A3": {
+                  "v": "Bo"
+                },
+                "B3": {
+                  "v": 2
+                },
+                "A4": {
+                  "v": "Cy"
+                },
+                "B4": {
+                  "v": 3
+                }
+              }
+            },
+            "mine": {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A2": {
+                  "v": "Ada"
+                },
+                "B2": {
+                  "v": 1
+                },
+                "A3": {
+                  "v": "Cy"
+                },
+                "B3": {
+                  "v": 3
+                }
+              },
+              "rows": 999
+            },
+            "theirs": {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A2": {
+                  "v": "Ada"
+                },
+                "B2": {
+                  "v": 1
+                },
+                "A3": {
+                  "v": "Bo"
+                },
+                "B3": {
+                  "v": 99
+                },
+                "A4": {
+                  "v": "Cy"
+                },
+                "B4": {
+                  "v": 3
+                }
+              }
+            },
+            "inActiveUnit": true
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Book",
+          "tabs": [
+            {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A2": {
+                  "v": "Ada"
+                },
+                "B2": {
+                  "v": 1
+                },
+                "A3": {
+                  "v": "Cy"
+                },
+                "B3": {
+                  "v": 3
+                }
+              },
+              "rows": 999
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Buffy and a person set the same cell: the person wins",
+      "class": "buffy_vs_person",
+      "base": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 10
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 11
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "options": {
+        "authors": {
+          "mine": "person",
+          "theirs": "buffy"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "tabs/data/cells/B2",
+            "label": "cell Data!B2",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "v": 1
+            },
+            "mine": {
+              "v": 10
+            },
+            "theirs": {
+              "v": 11
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "mine",
+        "liveBody": {
+          "version": 1,
+          "title": "Book",
+          "tabs": [
+            {
+              "id": "data",
+              "name": "Data",
+              "cells": {
+                "A1": {
+                  "v": "Name"
+                },
+                "B1": {
+                  "v": "Score"
+                },
+                "A2": {
+                  "v": "Ada"
+                },
+                "B2": {
+                  "v": 10
+                },
+                "A3": {
+                  "v": "Bo"
+                },
+                "B3": {
+                  "v": 2
+                },
+                "A4": {
+                  "v": "Cy"
+                },
+                "B4": {
+                  "v": 3
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "an unparseable side is a whole-body conflict, never a guess",
+      "class": "whole_body",
+      "base": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 1
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "mine": {
+        "$raw": "{\"version\":1,"
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Book",
+        "tabs": [
+          {
+            "id": "data",
+            "name": "Data",
+            "cells": {
+              "A1": {
+                "v": "Name"
+              },
+              "B1": {
+                "v": "Score"
+              },
+              "A2": {
+                "v": "Ada"
+              },
+              "B2": {
+                "v": 11
+              },
+              "A3": {
+                "v": "Bo"
+              },
+              "B3": {
+                "v": 2
+              },
+              "A4": {
+                "v": "Cy"
+              },
+              "B4": {
+                "v": 3
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "whole": true,
+        "conflicts": [
+          {
+            "key": "body",
+            "label": "the whole body",
+            "class": "whole_body",
+            "scope": "whole_body",
+            "settleable": true,
+            "reason": "unparseable"
+          }
+        ]
+      },
+      "rule": {
+        "live": "reject",
+        "stale": "reject"
+      }
+    }
+  ]
+}

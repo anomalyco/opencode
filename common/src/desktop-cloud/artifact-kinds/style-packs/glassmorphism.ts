@@ -1,0 +1,135 @@
+import { buildStylePack } from './build'
+
+export const GLASSMORPHISM = buildStylePack({
+  id: 'glassmorphism',
+  name: 'Glassmorphism',
+  version: 1,
+  description: 'Frosted translucent panels with backdrop blur over a vivid gradient mesh, hairline white rims, large soft shadows and capsule controls.',
+  guidelines: `Glassmorphism: frosted panels floating over colour.
+Start with the background: a full-bleed photo, album art, a map or a vivid gradient mesh (the canvas gradient: mesh-a, mesh-c and mesh-b stops). Glass with no colour behind it is not this style.
+Glass recipe: fill the translucent surface token (white at 55% in light, plum at 50% in dark), "backdropBlur": 24 (bars 30, sheets 40), a 1px border (the white rim token) and shadows [{"x":0,"y":8,"blur":24,"color":"shadow"},{"x":0,"y":1,"blur":0,"color":"rim","inset":true}]. Translucent tokens only; never a hex fill or shadow colour on a node.
+More text means more opacity: menus, sheets and forms use glass-strong; chips and inactive pills use surface-alt. Keep text at 4.5:1: raise the opacity or add a scrim where the background is busy.
+Every control is a capsule. Cards 24-28px radius; nested radius = outer radius minus padding.
+Icon-only buttons are 40-44px glass circles. The primary CTA is a solid primary capsule with a coloured glow ([{"x":0,"y":8,"blur":24,"color":"glow"}]).
+Tab bars and nav controls float: detached 12-16px from the edges, glass, a large soft shadow, the selected item in a lighter inner pill.
+At most two glass layers deep. Content inside cards (rows, charts, images) is not glass.
+Type: Inter throughout (JetBrains Mono for numbers in tables). Big numerals semibold with tight tracking; uppercase 12px captions for card labels; body 17px.
+Borders are 1px hairlines only. Shadows are large and soft, never hard or dark-offset.
+Default to the dark theme for media, weather and night-time products; light for productivity and daytime.
+Motion: pressed scale 0.97; panels fade and scale in; the tab selection pill slides.`,
+  tokens: {
+    colors: {
+      background: '#dce6f5',
+      surface: '#ffffff8c',
+      'surface-alt': '#ffffff4d',
+      text: '#0b0b0f',
+      muted: '#4a4a52',
+      border: '#ffffff99',
+      primary: '#0066d6',
+      'on-primary': '#ffffff',
+      accent: '#ff6b9a',
+      'glass-strong': '#ffffffc7',
+      'mesh-a': '#8ec5fc',
+      'mesh-b': '#e0c3fc',
+      'mesh-c': '#fbc2eb',
+      'shadow': '#0000001f',
+      'shadow-float': '#0000002e',
+      'rim': '#ffffff73',
+      'glow': '#0066d659',
+    },
+    themes: {
+      dark: {
+        background: '#0b1020',
+        surface: '#1c1f2b80',
+        'surface-alt': '#ffffff1a',
+        text: '#ffffff',
+        muted: '#a3a6b4',
+        border: '#ffffff24',
+        primary: '#64d2ff',
+        'on-primary': '#0b1020',
+        accent: '#bf5af2',
+        'glass-strong': '#2a2d3abf',
+        'mesh-a': '#1e2a78',
+        'mesh-b': '#0f3b4a',
+        'mesh-c': '#5b2a86',
+        'shadow': '#00000059',
+        'shadow-float': '#00000073',
+        'rim': '#ffffff33',
+        'glow': '#64d2ff40',
+      },
+    },
+    fonts: { heading: 'inter', body: 'inter', mono: 'jetbrains-mono' },
+    radius: 24,
+    spacingUnit: 4,
+    spacingScale: [4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 128],
+  },
+  text: {
+    display: { fontSize: 56, weight: 600, lineHeight: 1.07, letterSpacing: -1.1 },
+    h1: { fontSize: 34, weight: 700, lineHeight: 1.2, letterSpacing: -0.3 },
+    h2: { fontSize: 22, weight: 600, lineHeight: 1.27 },
+    h3: { fontSize: 17, weight: 600, lineHeight: 1.3 },
+    body: { fontSize: 17, lineHeight: 1.3 },
+    small: { fontSize: 15, lineHeight: 1.33 },
+    caption: { fontSize: 12, weight: 500, letterSpacing: 0.7 },
+    mono: { fontSize: 13 },
+  },
+  look: {
+    cardRadius: 24,
+    cardShadow: [
+      { x: 0, y: 8, blur: 24, color: 'shadow' },
+      { x: 0, y: 1, blur: 0, color: 'rim', inset: true },
+    ],
+    cardStroke: true,
+    cardFill: 'surface',
+    cardPadding: 24,
+    backdropBlur: 24,
+    badgeRadius: 999,
+    badgeFill: 'surface-alt',
+    badgeText: 'text',
+    badgeStroke: 'border',
+    navFill: 'surface',
+    tabActive: 'text',
+    tabBar: { radius: 999, stroke: 'all', activeFill: 'surface-alt', shadow: [{ x: 0, y: 16, blur: 40, color: 'shadow-float' }] },
+    buttonShadow: { primary: [{ x: 0, y: 8, blur: 24, color: 'glow' }] },
+    rowDividers: true,
+    buttonSize: 'lg',
+    canvas: 'background',
+    canvasGradient: {
+      from: 'mesh-a',
+      to: 'mesh-b',
+      angle: 135,
+      stops: [
+        { color: 'mesh-a', at: 0 },
+        { color: 'mesh-c', at: 0.5 },
+        { color: 'mesh-b', at: 1 },
+      ],
+    },
+    kicker: 'muted',
+  },
+  copy: {
+    product: 'Tidewater',
+    navLinks: ['Forecast', 'Maps', 'Alerts'],
+    primary: 'See the week',
+    secondary: 'Add a place',
+    ghost: 'Details',
+    inputLabel: 'Location',
+    inputPlaceholder: 'Search a harbour or beach',
+    badge: 'LIVE',
+    cardMeta: 'HIGH TIDE',
+    cardTitle: '4.2 m at 14:36',
+    cardBody: 'A calm swell from the south-west. Best for paddling between noon and three.',
+    rowTitle: 'Low tide',
+    rowMeta: 'Falling for 2 h 10 min',
+    rowValue: '0.6 m',
+    rowIcon: 'droplet',
+    tabs: [['Today', 'sun'], ['Map', 'map-pin'], ['Alerts', 'bell'], ['Settings', 'settings']],
+    heroBadge: 'NORTH BEACH · NOW',
+    heroTitle: 'Know the water before you go.',
+    heroLede: 'Tides, swell and wind for every harbour you love, updated every ten minutes.',
+    rows: [
+      ['High tide', 'Rising · peaks at 14:36', '4.2 m'],
+      ['Low tide', 'Falling for 2 h 10 min', '0.6 m'],
+      ['Water temperature', 'Steady since sunrise', '17°'],
+    ],
+  },
+})

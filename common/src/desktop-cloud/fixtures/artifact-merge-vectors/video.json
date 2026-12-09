@@ -1,0 +1,1932 @@
+{
+  "format": "artifact-merge-vectors/1",
+  "kind": "video",
+  "vectors": [
+    {
+      "name": "a clip trimmed on one side and muted on the other: both land",
+      "class": "disjoint",
+      "base": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 20,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": true
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "video",
+          "clipId": "c1"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Cut",
+          "fps": 30,
+          "aspect": "landscape",
+          "clips": [
+            {
+              "id": "c1",
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 20,
+              "muted": true
+            },
+            {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            }
+          ],
+          "media": [
+            {
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One"
+            },
+            {
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two"
+            }
+          ],
+          "titles": [
+            {
+              "id": "t1",
+              "text": "Opening",
+              "startFrame": 0,
+              "durationFrames": 30
+            }
+          ],
+          "captions": [
+            {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hello",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          ]
+        },
+        "merged": [
+          "clips/c1"
+        ]
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Cut",
+          "fps": 30,
+          "aspect": "landscape",
+          "clips": [
+            {
+              "id": "c1",
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 20,
+              "muted": true
+            },
+            {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            }
+          ],
+          "media": [
+            {
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One"
+            },
+            {
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two"
+            }
+          ],
+          "titles": [
+            {
+              "id": "t1",
+              "text": "Opening",
+              "startFrame": 0,
+              "durationFrames": 30
+            }
+          ],
+          "captions": [
+            {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hello",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a title and a caption edited on different sides: separate units, both land",
+      "class": "disjoint",
+      "base": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening night",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello there",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Cut",
+          "fps": 30,
+          "aspect": "landscape",
+          "clips": [
+            {
+              "id": "c1",
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            },
+            {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            }
+          ],
+          "media": [
+            {
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One"
+            },
+            {
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two"
+            }
+          ],
+          "titles": [
+            {
+              "id": "t1",
+              "text": "Opening night",
+              "startFrame": 0,
+              "durationFrames": 30
+            }
+          ],
+          "captions": [
+            {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hello there",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          ]
+        }
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Cut",
+          "fps": 30,
+          "aspect": "landscape",
+          "clips": [
+            {
+              "id": "c1",
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            },
+            {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            }
+          ],
+          "media": [
+            {
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One"
+            },
+            {
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two"
+            }
+          ],
+          "titles": [
+            {
+              "id": "t1",
+              "text": "Opening night",
+              "startFrame": 0,
+              "durationFrames": 30
+            }
+          ],
+          "captions": [
+            {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hello there",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "the same clip trimmed differently",
+      "class": "competing_replacement",
+      "base": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 20,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 25,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "video",
+          "clipId": "c2"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "clips/c2",
+            "label": "clip \"c2\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            },
+            "mine": {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 20,
+              "muted": false
+            },
+            "theirs": {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 25,
+              "muted": false
+            },
+            "inActiveUnit": true
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Cut",
+          "fps": 30,
+          "aspect": "landscape",
+          "clips": [
+            {
+              "id": "c1",
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            },
+            {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 20,
+              "muted": false
+            }
+          ],
+          "media": [
+            {
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One"
+            },
+            {
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two"
+            }
+          ],
+          "titles": [
+            {
+              "id": "t1",
+              "text": "Opening",
+              "startFrame": 0,
+              "durationFrames": 30
+            }
+          ],
+          "captions": [
+            {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hello",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "the same title retyped differently",
+      "class": "competing_replacement",
+      "base": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Open",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Start",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "options": {
+        "active": {
+          "kind": "video",
+          "clipId": "c2"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "titles/t1",
+            "label": "title \"Start\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "t1",
+              "text": "Opening",
+              "startFrame": 0,
+              "durationFrames": 30
+            },
+            "mine": {
+              "id": "t1",
+              "text": "Open",
+              "startFrame": 0,
+              "durationFrames": 30
+            },
+            "theirs": {
+              "id": "t1",
+              "text": "Start",
+              "startFrame": 0,
+              "durationFrames": 30
+            },
+            "inActiveUnit": false
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Cut",
+          "fps": 30,
+          "aspect": "landscape",
+          "clips": [
+            {
+              "id": "c1",
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            },
+            {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            }
+          ],
+          "media": [
+            {
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One"
+            },
+            {
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two"
+            }
+          ],
+          "titles": [
+            {
+              "id": "t1",
+              "text": "Open",
+              "startFrame": 0,
+              "durationFrames": 30
+            }
+          ],
+          "captions": [
+            {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hello",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a clip deleted on one side and trimmed on the other",
+      "class": "delete_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 20,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "clips/c2",
+            "label": "clip \"c2\"",
+            "class": "delete_vs_edit",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            },
+            "theirs": {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 20,
+              "muted": false
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "theirs",
+        "stale": "reject",
+        "liveBody": {
+          "version": 1,
+          "title": "Cut",
+          "fps": 30,
+          "aspect": "landscape",
+          "clips": [
+            {
+              "id": "c1",
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            },
+            {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 20,
+              "muted": false
+            }
+          ],
+          "media": [
+            {
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One"
+            },
+            {
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two"
+            }
+          ],
+          "titles": [
+            {
+              "id": "t1",
+              "text": "Opening",
+              "startFrame": 0,
+              "durationFrames": 30
+            }
+          ],
+          "captions": [
+            {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hello",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "clips reordered on one side and a clip trimmed on the other: both land",
+      "class": "reorder_vs_edit",
+      "base": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 20,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "body": {
+          "version": 1,
+          "title": "Cut",
+          "fps": 30,
+          "aspect": "landscape",
+          "clips": [
+            {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            },
+            {
+              "id": "c1",
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 20,
+              "muted": false
+            }
+          ],
+          "media": [
+            {
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One"
+            },
+            {
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two"
+            }
+          ],
+          "titles": [
+            {
+              "id": "t1",
+              "text": "Opening",
+              "startFrame": 0,
+              "durationFrames": 30
+            }
+          ],
+          "captions": [
+            {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hello",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          ]
+        }
+      },
+      "rule": {
+        "live": "merged",
+        "stale": "merged",
+        "liveBody": {
+          "version": 1,
+          "title": "Cut",
+          "fps": 30,
+          "aspect": "landscape",
+          "clips": [
+            {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            },
+            {
+              "id": "c1",
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 20,
+              "muted": false
+            }
+          ],
+          "media": [
+            {
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One"
+            },
+            {
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two"
+            }
+          ],
+          "titles": [
+            {
+              "id": "t1",
+              "text": "Opening",
+              "startFrame": 0,
+              "durationFrames": 30
+            }
+          ],
+          "captions": [
+            {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hello",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Buffy and a person retype the same caption: the person wins",
+      "class": "buffy_vs_person",
+      "base": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hello",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "mine": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hi",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "theirs": {
+        "version": 1,
+        "title": "Cut",
+        "fps": 30,
+        "aspect": "landscape",
+        "clips": [
+          {
+            "id": "c1",
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          },
+          {
+            "id": "c2",
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 30,
+            "muted": false
+          }
+        ],
+        "media": [
+          {
+            "kind": "image",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "name": "One"
+          },
+          {
+            "kind": "image",
+            "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+            "name": "Two"
+          }
+        ],
+        "titles": [
+          {
+            "id": "t1",
+            "text": "Opening",
+            "startFrame": 0,
+            "durationFrames": 30
+          }
+        ],
+        "captions": [
+          {
+            "id": "k1",
+            "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+            "text": "Hey",
+            "sourceInFrame": 0,
+            "sourceOutFrame": 15
+          }
+        ]
+      },
+      "options": {
+        "authors": {
+          "mine": "person",
+          "theirs": "buffy"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "whole": false,
+        "conflicts": [
+          {
+            "key": "captions/k1",
+            "label": "caption \"k1\"",
+            "class": "competing_replacement",
+            "scope": "unit",
+            "settleable": true,
+            "base": {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hello",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            },
+            "mine": {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hi",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            },
+            "theirs": {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hey",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          }
+        ]
+      },
+      "rule": {
+        "live": "mine",
+        "stale": "mine",
+        "liveBody": {
+          "version": 1,
+          "title": "Cut",
+          "fps": 30,
+          "aspect": "landscape",
+          "clips": [
+            {
+              "id": "c1",
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            },
+            {
+              "id": "c2",
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 30,
+              "muted": false
+            }
+          ],
+          "media": [
+            {
+              "kind": "image",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "name": "One"
+            },
+            {
+              "kind": "image",
+              "assetRef": "/_asset/22222222-1234-1234-1234-123456789abc",
+              "name": "Two"
+            }
+          ],
+          "titles": [
+            {
+              "id": "t1",
+              "text": "Opening",
+              "startFrame": 0,
+              "durationFrames": 30
+            }
+          ],
+          "captions": [
+            {
+              "id": "k1",
+              "assetRef": "/_asset/11111111-1234-1234-1234-123456789abc",
+              "text": "Hi",
+              "sourceInFrame": 0,
+              "sourceOutFrame": 15
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

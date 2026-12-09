@@ -1,0 +1,56 @@
+{
+  "revision": 7,
+  "paused": true,
+  "items": [
+    {
+      "id": "0F8B6C2E-6A1D-4C3B-9E2F-1A2B3C4D5E6F",
+      "prompt": "Then run the tests and fix what fails",
+      "model": "glm-5.3",
+      "mode": "build",
+      "effort": "high",
+      "createdAt": 1795900000123
+    },
+    {
+      "id": "b7d1c0de-2f3a-4b5c-8d9e-0a1b2c3d4e5f",
+      "prompt": "Make the empty state match this 👋",
+      "model": "kimi-k3",
+      "mode": "mission",
+      "attachments": [
+        {
+          "kind": "upload",
+          "id": "3c9d2e1f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+          "name": "image-1.png",
+          "mediaType": "image/png",
+          "bytes": 48213,
+          "sha256": "9f2c1a7b3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8"
+        }
+      ],
+      "documents": [
+        {
+          "kind": "document",
+          "id": "aa11bb22cc33dd44ee55ff6600778899aa11bb22cc33dd44ee55ff6600778899",
+          "name": "notes.md",
+          "mediaType": "text/plain",
+          "bytes": 1200,
+          "truncated": false
+        }
+      ],
+      "createdAt": 1795900004567
+    },
+    {
+      "id": "c1",
+      "prompt": "Tighten this slide",
+      "model": "glm-5.3",
+      "mode": "plan",
+      "artifactContext": {
+        "artifactId": "art-1",
+        "kind": "slides",
+        "title": "Q4 plan",
+        "revision": 3,
+        "mode": "editing",
+        "dirty": false
+      },
+      "createdAt": 1795900009999
+    }
+  ]
+}
