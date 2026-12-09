@@ -281,15 +281,12 @@ pub(crate) fn reply_strip<S: TimelineHost>(s: &S, target_id: &str) -> Option<Gal
                         }
                     }
                 }
-                crate::timeline::RowContent::Turn {
-                    start,
-                    end,
-                    kind: crate::timeline::TurnRowKind::Calls { kind: crate::turns::Calls::One, .. },
-                    group,
-                    ..
-                } => {
+                crate::timeline::RowContent::Turn { start, end, detail, .. } => {
+                    let crate::timeline::TurnRowKind::Calls { kind: crate::turns::Calls::One, group, .. } = &detail.kind else {
+                        continue;
+                    };
                     let (end, _) = proj.turn_bounds(*start, *end, false);
-                    if let Some(first_loc) = group.as_ref().and_then(|at| at.first()) {
+                    if let Some(first_loc) = group.first() {
                         let slice_end = (*start + first_loc.entry as usize + 1).min(end).min(t.messages.len());
                         if let Some(slice) = t.messages.get(*start..slice_end)
                             && let Some(step) = first_loc.step(slice, script_diffs)

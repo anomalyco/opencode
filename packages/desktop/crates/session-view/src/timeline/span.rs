@@ -35,11 +35,11 @@ impl SpanOut {
         for chunk in self.chunks {
             out.extend(chunk.iter().cloned().map(|mut r| {
                 match &mut r.content {
-                    RowContent::Turn { start, end, live, shimmers, .. } => {
+                    RowContent::Turn { start, end, detail, .. } => {
                         if let Ok(i) = turns.binary_search_by_key(start, |m| m.start) {
                             *end = turns[i].end;
-                            *live = turns[i].live;
-                            *shimmers &= turns[i].live;
+                            detail.live = turns[i].live;
+                            detail.shimmers &= turns[i].live;
                         }
                     }
                     RowContent::ToolImages { start, end, .. } => {
@@ -133,7 +133,7 @@ impl SpanBuilder {
     fn tail_at(&self, t: &Transcript, first: usize) -> usize {
         let spacer = |r: &RowSpec| match &r.content {
             RowContent::TurnDiff { .. } | RowContent::Compaction { .. } => true,
-            RowContent::Notice { message, .. } => matches!(&t.messages[*message], Message::Notice(n) if crate::turn_errors::is_divider(n)),
+            RowContent::Notice { message, .. } => matches!(&t.messages[*message as usize], Message::Notice(n) if crate::turn_errors::is_divider(n)),
             _ => false,
         };
         let min_p = first.saturating_sub(self.chunks_rows);
@@ -519,7 +519,16 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             Message::Notice(n) if n.kind == model::NoticeKind::Idle => match run.take().filter(|r| turn_diffs && !r.1.is_empty()) {
                 Some((from, files)) => {
                     turn_build.flush(s, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs);
-                    out.push(RowSpec { key: format!("td-{}", n.id), content: RowContent::TurnDiff { idle: mi, from, files: files.into_iter().collect(), pt: 16.0 }, streaming: false, under: 0.0, divider: None });
+                    out.push(RowSpec {
+                        key: format!("td-{}", n.id),
+                        content: RowContent::TurnDiff {
+                            from,
+                            detail: Box::new(super::TurnDiffDetail { idle: mi as u32, pt: 16.0, files: files.into_iter().collect() }),
+                        },
+                        streaming: false,
+                        under: 0.0,
+                        divider: None,
+                    });
                 }
                 None => turn_build.push_if_open(Entry::Idle),
             },
@@ -532,14 +541,14 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     _ => {
                         turn_build.flush(s, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs);
                         let pt = if crate::turn_errors::is_divider(n) { 0.0 } else { rhythm::NOTICE_PT };
-                        out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: mi, alongside: None, from: None, run: Run::default(), pt }, streaming: false, under: 0.0, divider: None });
+                        out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: mi as u32, alongside: None, from: None, run: Run::default(), pt }, streaming: false, under: 0.0, divider: None });
                     }
                 }
             }
             Message::Notice(n) => {
                 if notice_placement(n, detail) == Placement::Separate {
                     let pt = if crate::turn_errors::is_divider(n) { 0.0 } else { rhythm::NOTICE_PT };
-                    out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: mi, alongside: None, from: None, run: Run::default(), pt }, streaming: false, under: 0.0, divider: None });
+                    out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: mi as u32, alongside: None, from: None, run: Run::default(), pt }, streaming: false, under: 0.0, divider: None });
                 }
             }
             Message::User { id, .. } => {
@@ -569,7 +578,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             Message::Compaction(c) => {
                 turn_build.flush(s, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs);
                 for piece in crate::compaction::pieces(c) {
-                    out.push(RowSpec { key: piece.key(&c.id), content: RowContent::Compaction { message: mi, piece, run: Run::default() }, streaming: false, under: 0.0, divider: None });
+                    out.push(RowSpec { key: piece.key(&c.id), content: RowContent::Compaction { message: mi as u32, piece, run: Run::default() }, streaming: false, under: 0.0, divider: None });
                 }
             }
         }
@@ -593,7 +602,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         Some(i) if inp.revert.is_none() => i.waiting_notices().filter(|n| notice_placement(n, detail) != Placement::Hidden)
             .map(|n| {
                 let subagent = matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent);
-                RowSpec { key: turns::notice_row_key(n, detail), content: RowContent::PendingNotice(n.id.clone(), subagent, rhythm::NOTICE_PT), streaming: false, under: 0.0, divider: None }
+                RowSpec { key: turns::notice_row_key(n, detail), content: RowContent::PendingNotice(Box::from(n.id.as_str()), subagent, rhythm::NOTICE_PT), streaming: false, under: 0.0, divider: None }
             })
             .collect(),
         _ => Vec::new(),
@@ -621,18 +630,26 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             let tail = out.tail_extra(t, at);
             out.pending.insert(at, RowSpec {
                 key: format!("tail-{}", open.turn),
-                content: RowContent::TurnTail { run: run_key(messages, &open.turn), reply: open.reply, anchor: last, busy: tail_busy, tail },
+                content: RowContent::TurnTail {
+                    reply: open.reply,
+                    anchor: last,
+                    detail: Box::new(super::TurnTailDetail {
+                        run: run_key(messages, &open.turn).into_boxed_str(),
+                        tail,
+                        busy: tail_busy,
+                    }),
+                },
                 streaming: false,
                 under: 0.0,
                 divider: None,
             });
-            if let Some(RowSpec { content: RowContent::TurnDiff { pt, .. }, .. }) = out.pending.get_mut(at + 1) {
+            if let Some(RowSpec { content: RowContent::TurnDiff { detail, .. }, .. }) = out.pending.get_mut(at + 1) {
                 let text = open.reply.and_then(|i| super::parts::last_reply_text(&t.messages[i]));
                 let interrupted = !tail_busy && (inp.stopped || crate::run_state::aborted(&t.messages[last]));
                 let sources = !tail_busy && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i).is_some());
                 let footer = super::tail::lane_footer(text, open.reply.is_some(), interrupted, sources);
                 let lane_h = (tail + crate::working::LANE).max(footer);
-                *pt = (*pt - (lane_h - footer).max(0.0)).max(0.0);
+                detail.pt = (detail.pt - (lane_h - footer).max(0.0)).max(0.0);
             }
         }
         None => {

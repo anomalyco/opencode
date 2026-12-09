@@ -50,14 +50,15 @@ impl RowSpec {
     /// opens `r-{msg}-{index}`, a question row (`q-`) opens `question-{id}`, a call's row
     /// (`p-`) opens its call (`tool:{id}`), a notice's event row (`n-`) opens `ev-{id}`, a
     /// changed-files row (`td-`) opens its `turn-diff:{id}`, and a turn's group keeps what its
-    /// block was built with (`RowContent::Turn`'s `fold`: a group of thoughts alone opens by
-    /// its first thought's row, work alone by its events row).
+    /// block was built with (`TurnRowKind::Group`'s / `TurnRowKind::Fallback`'s `fold`: a group of
+    /// thoughts alone opens by its first thought's row, work alone by its events row).
     pub(super) fn disclosure(&self) -> std::borrow::Cow<'_, str> {
         use std::borrow::Cow;
-        if let RowContent::Turn { fold, .. } = &self.content
-            && !fold.is_empty()
+        if let RowContent::Turn { detail, .. } = &self.content
+            && let super::TurnRowKind::Group { fold: Some(fold), .. }
+            | super::TurnRowKind::Fallback { fold: Some(fold) } = &detail.kind
         {
-            return Cow::Borrowed(fold.as_str());
+            return Cow::Borrowed(fold);
         }
         let fit = |head: &str, next: &str| self.key.strip_prefix(head).map(|rest| Cow::Owned(format!("{next}{rest}")));
         fit("th-", "r-")

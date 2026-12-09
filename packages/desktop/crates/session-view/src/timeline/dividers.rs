@@ -15,7 +15,7 @@ use crate::compaction::{Beside, Over, Run};
 pub(super) fn pair_switches(t: &Transcript, out: &mut Vec<RowSpec>) {
     let is_switch = |row: &RowSpec| match row.content {
         RowContent::Notice { message, .. } => matches!(
-            &t.messages[message],
+            &t.messages[message as usize],
             Message::Notice(n) if matches!(n.kind, NoticeKind::Agent { .. } | NoticeKind::Model { .. } | NoticeKind::Moved { .. })
         ),
         _ => false,
@@ -58,6 +58,7 @@ fn flush_switch_run(t: &Transcript, run: &[RowSpec], out: &mut Vec<RowSpec>) {
     let mut moves = Vec::new();
     for (pos, row) in run.iter().enumerate() {
         let RowContent::Notice { message, .. } = row.content else { continue };
+        let message = message as usize;
         let Message::Notice(n) = &t.messages[message] else { continue };
         match &n.kind {
             NoticeKind::Agent { .. } => agents.push((pos, message)),
@@ -91,7 +92,13 @@ fn flush_switch_run(t: &Transcript, run: &[RowSpec], out: &mut Vec<RowSpec>) {
         let id = t.messages[message].id();
         RowSpec {
             key: format!("n-{id}"),
-            content: RowContent::Notice { message, alongside, from, run: Run::default(), pt: 0.0 },
+            content: RowContent::Notice {
+                message: message as u32,
+                alongside: alongside.map(|i| i as u32),
+                from: from.map(|i| i as u32),
+                run: Run::default(),
+                pt: 0.0,
+            },
             streaming: false,
             under: 0.0,
             divider: None,
@@ -206,11 +213,11 @@ enum Kind {
 
 fn kind(t: &Transcript, c: &RowContent) -> Kind {
     match c {
-        RowContent::Notice { message, .. } => match &t.messages[*message] {
+        RowContent::Notice { message, .. } => match &t.messages[*message as usize] {
             Message::Notice(n) if crate::turn_errors::is_divider(n) => Kind::Divider,
             _ => Kind::Other,
         },
-        RowContent::Compaction { message, piece, .. } => match &t.messages[*message] {
+        RowContent::Compaction { message, piece, .. } => match &t.messages[*message as usize] {
             Message::Compaction(_) if crate::compaction::is_divider(*piece) => Kind::Divider,
             _ => Kind::Other,
         },

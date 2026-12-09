@@ -493,22 +493,24 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
 pub(super) fn shifted(r: &RowSpec, by: usize) -> RowSpec {
     use super::RowContent::*;
     let mut r = r.clone();
+    let by32 = u32::try_from(by).unwrap_or(u32::MAX);
     match &mut r.content {
-        User { message, .. } | Error { message, .. } | Compaction { message, .. } | TurnText { message, .. } => *message += by,
+        User { message, .. } | Error { message, .. } | TurnText { message, .. } => *message += by,
+        Compaction { message, .. } => *message = message.saturating_add(by32),
         TurnTail { reply, anchor, .. } | TurnFooter { reply, anchor, .. } => {
             if let Some(r) = reply { *r += by; }
             *anchor += by;
         }
         Notice { message, alongside, from, .. } => {
-            *message += by;
-            if let Some(j) = alongside { *j += by; }
-            if let Some(j) = from { *j += by; }
+            *message = message.saturating_add(by32);
+            if let Some(j) = alongside { *j = j.saturating_add(by32); }
+            if let Some(j) = from { *j = j.saturating_add(by32); }
         }
         Turn { start, end, .. } | ToolImages { start, end, .. } => {
             *start += by;
             *end += by;
         }
-        TurnDiff { idle, .. } => *idle += by,
+        TurnDiff { detail, .. } => detail.idle = detail.idle.saturating_add(by32),
         Pending { .. } | PendingFooter | PendingNotice(..) | CompactionQueued(_) | TurnDivider(_) | UserImages { .. } => {}
     }
     r

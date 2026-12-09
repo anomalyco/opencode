@@ -113,11 +113,16 @@ pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes
 
 struct FlatCall {
     tool: Box<str>,
+    args_summary: Option<Box<str>>,
+    /// Verbatim UTF-8 byte range inside `ToolPayload::raw_metadata()` for a non-empty JSON input
+    /// object, avoiding duplicating raw input JSON slices onto the heap inside `FLAT_CALLS_CACHE`.
+    raw_input_range: Option<(u32, u32)>,
     running: bool,
     failed: bool,
-    raw_input: Option<Box<str>>,
-    args_summary: Option<Box<str>>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<FlatCall>() <= 48);
 
 #[derive(Default)]
 struct FlatCallsPlan {
@@ -132,10 +137,21 @@ impl FlatCallsPlan {
         self.visible.iter().fold(std::mem::size_of::<Self>(), |acc, fc| {
             acc.saturating_add(std::mem::size_of::<FlatCall>())
                 .saturating_add(fc.tool.len())
-                .saturating_add(fc.raw_input.as_deref().map_or(0, str::len))
                 .saturating_add(fc.args_summary.as_deref().map_or(0, str::len))
         })
     }
+}
+
+/// Returns `(start, end)` byte offsets of borrowed subslice `sub` inside `base`, verified safely
+/// without `unsafe` via pointer distance and UTF-8 boundary slicing.
+fn subslice_range(base: &str, sub: &str) -> Option<(u32, u32)> {
+    let start = (sub.as_ptr() as usize).checked_sub(base.as_ptr() as usize)?;
+    let end = start.checked_add(sub.len())?;
+    let slice = base.get(start..end)?;
+    if !std::ptr::eq(slice.as_ptr(), sub.as_ptr()) {
+        return None;
+    }
+    Some((u32::try_from(start).ok()?, u32::try_from(end).ok()?))
 }
 
 fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
@@ -180,10 +196,12 @@ fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
             let has_entries = input.as_object().is_some_and(|e| !e.is_empty());
             FlatCall {
                 tool: tool.into_boxed_str(),
+                args_summary: call_args_summary(&input).map(String::into_boxed_str),
+                raw_input_range: has_entries
+                    .then(|| raw_in.and_then(|rv| subslice_range(raw_meta, rv.get())))
+                    .flatten(),
                 running: status.as_deref() == Some("running"),
                 failed: status.as_deref() == Some("error"),
-                raw_input: has_entries.then(|| raw_in.map(|rv| Box::<str>::from(rv.get()))).flatten(),
-                args_summary: call_args_summary(&input).map(String::into_boxed_str),
             }
         })
         .collect::<Vec<_>>()
@@ -340,7 +358,9 @@ fn chevron(p: &Pal, open: bool) -> El {
 fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: Option<&FlatCall>, error: Option<&str>) -> El {
     let id = c.id;
     let failed = call.is_none_or(|fc| fc.failed);
-    let raw_input = call.and_then(|fc| fc.raw_input.as_deref());
+    let raw_input = call
+        .and_then(|fc| fc.raw_input_range)
+        .and_then(|(start, end)| c.payload.raw_metadata().get(start as usize..end as usize));
     let opens = raw_input.is_some() || error.is_some();
     let k = sub_key(id, format!("call-{n}"));
     let open = opens && s.expanded().contains(&k);

@@ -290,22 +290,38 @@ fn relocate_rows(rows: &mut [RowSpec], start: usize, from: usize, blocks: usize,
     let count = rows.iter().filter(|r| matches!(r.content, RowContent::Turn { .. } | RowContent::TurnText { .. })).count();
     for (i, row) in rows.iter_mut().enumerate() {
         match &mut row.content {
-            RowContent::Turn { start: at, block, kind, loc, group, pt, .. } => {
+            RowContent::Turn { start: at, pt, detail, .. } => {
                 // Preserve full-turn coordinates and block numbers, including the fallback
                 // renderer and jump-to-message behavior. Only the work is chunked.
                 *at = start;
-                *block += blocks;
-                let by = (from - start) as u32;
-                if let Some(loc) = loc {
-                    loc.entry += by;
-                }
-                if let super::TurnRowKind::Calls { script_loc: Some(sl), .. } = kind {
-                    sl.entry += by;
-                }
-                if let Some(group) = group {
-                    for loc in Rc::make_mut(group) {
+                detail.block = detail.block.saturating_add(u32::try_from(blocks).unwrap_or(u32::MAX));
+                let by = u32::try_from(from - start).unwrap_or(u32::MAX);
+                let shift_group = |group: &mut Rc<[crate::turns::Loc]>| {
+                    if let Some(slice) = Rc::get_mut(group) {
+                        for loc in slice {
+                            loc.entry += by;
+                        }
+                    } else {
+                        *group = group
+                            .iter()
+                            .map(|&loc| crate::turns::Loc { entry: loc.entry + by, ..loc })
+                            .collect();
+                    }
+                };
+                match &mut detail.kind {
+                    super::TurnRowKind::Group { group, .. }
+                    | super::TurnRowKind::Events { group }
+                    | super::TurnRowKind::Thought { group, .. } => shift_group(group),
+                    super::TurnRowKind::Subagent { loc } | super::TurnRowKind::Question { loc } => {
                         loc.entry += by;
                     }
+                    super::TurnRowKind::Calls { script_loc, group, .. } => {
+                        if let Some(sl) = script_loc {
+                            sl.entry += by;
+                        }
+                        shift_group(group);
+                    }
+                    super::TurnRowKind::Fallback { .. } => {}
                 }
                 if i == 0 && from > start {
                     *pt = super::part_gap(Some(false), true);

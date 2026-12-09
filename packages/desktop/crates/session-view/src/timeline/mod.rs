@@ -58,6 +58,33 @@ pub struct RowSpec {
     pub divider: Option<crate::compaction::Beside>,
 }
 
+/// Cold payload for [`RowContent::Turn`], boxed so non-turn rows (`User`, `TurnText`,
+/// `TurnFooter`, `Error`, `Notice`) never pay for turn metadata.
+#[derive(Clone, PartialEq)]
+pub struct TurnRow {
+    pub block: u32,
+    pub edges: rhythm::Edges,
+    pub kind: TurnRowKind,
+    pub live: bool,
+    pub shimmers: bool,
+}
+
+/// Cold payload for [`RowContent::TurnTail`] (at most one per active session).
+#[derive(Clone, PartialEq)]
+pub struct TurnTailDetail {
+    pub run: Box<str>,
+    pub tail: f32,
+    pub busy: bool,
+}
+
+/// Cold payload for [`RowContent::TurnDiff`] (at most one per turn with changed files).
+#[derive(Clone, PartialEq)]
+pub struct TurnDiffDetail {
+    pub idle: u32,
+    pub pt: f32,
+    pub files: Box<[String]>,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum RowContent {
     /// `top`: the room over its bubble (`prompt_images`), which the row above holds (`rhythm`).
@@ -71,30 +98,27 @@ pub enum RowContent {
     PendingFooter,
     /// A switched agent or model, a move, updated instructions (`turn_errors`), and what sits
     /// beside it should it draw as a divider, and the room over it as a line (`rhythm`).
-    Notice { message: usize, alongside: Option<usize>, from: Option<usize>, run: Run, pt: f32 },
+    Notice { message: u32, alongside: Option<u32>, from: Option<u32>, run: Run, pt: f32 },
     /// A background shell or subagent that came back, its message still waiting in the inbox:
     /// the notice it shows as once delivered, under the same row key, and the room over it.
-    PendingNotice(String, bool, f32),
+    PendingNotice(Box<str>, bool, f32),
     /// The turn's last step's error. A retry the server waits to try shows in the turn's tail.
     Error { message: usize, pt: f32 },
-    Compaction { message: usize, piece: crate::compaction::Piece, run: Run },
+    Compaction { message: u32, piece: crate::compaction::Piece, run: Run },
     /// A compaction the server admitted but hasn't started.
     CompactionQueued(Run),
     /// Between a stopped step and the steps the run went on with: Interrupted.
     TurnDivider(Run),
     TurnText { message: usize, part: usize, live: bool, pt: f32 },
-    /// Block `block` of the turn in messages `start..end`, and its place in the rhythm from the
-    /// fold that made it, so spacing the rows never folds the turn again. `loc` directly addresses
-    /// a single-step block (such as `Block::Subagent`) without re-folding the turn. `fold`: the
-    /// disclosure the block folds by when that isn't the row's own key; empty for any other block.
-    /// `group` addresses a group's steps directly, just as `loc` addresses a single step.
-    Turn { start: usize, end: usize, block: usize, kind: TurnRowKind, live: bool, shimmers: bool, pt: f32, edges: rhythm::Edges, loc: Option<turns::Loc>, group: Option<std::rc::Rc<Vec<turns::Loc>>>, fold: String },
+    /// Block `detail.block` of the turn in messages `start..end`, and its place in the rhythm from
+    /// the fold that made it (`detail.edges`), so spacing the rows never folds the turn again.
+    Turn { start: usize, end: usize, pt: f32, detail: Box<TurnRow> },
     /// The running turn's tail (`tail::turn_tail`): the status line while it runs (`busy`),
-    /// sealing in place as the reply's footer when it ends. `run`: the run's first prompt, which
-    /// keys its fades, so a steer delivered mid-run keeps them and a new run lands at once.
-    /// `tail`: the clearance Working keeps above the activity pill, held inside this row so it
-    /// glides with the run instead of snapping the room under the timeline.
-    TurnTail { run: String, reply: Option<usize>, anchor: usize, busy: bool, tail: f32 },
+    /// sealing in place as the reply's footer when it ends. `detail.run`: the run's first prompt,
+    /// which keys its fades, so a steer delivered mid-run keeps them and a new run lands at once.
+    /// `detail.tail`: the clearance Working keeps above the activity pill, held inside this row so
+    /// it glides with the run instead of snapping the room under the timeline.
+    TurnTail { reply: Option<usize>, anchor: usize, detail: Box<TurnTailDetail> },
     /// A finished turn's settled footer (`tail::settled_tail`), under the same `tail-{turn}` key.
     /// `sources`: it leads with the Sources chip, read once here so its spacing (`rhythm`) and
     /// what it draws agree.
@@ -102,25 +126,42 @@ pub enum RowContent {
     /// A prompt's images, and a group's tool-result images (by tool call ids in `start..end`):
     /// built, and so fetched and decoded, only when the row mounts.
     UserImages { id: String, pt: f32 },
-    ToolImages { start: usize, end: usize, tools: Vec<String> },
-    /// Changed files: the run that ended at message `idle` (its idle marker), from prompt
-    /// `from`, which changed `files`.
-    /// `pt`: the room over Changed files (`pt-4`, less what the reply's footer leaves under it).
-    TurnDiff { idle: usize, from: String, files: Vec<String>, pt: f32 },
+    ToolImages { start: usize, end: usize, tools: Box<[String]> },
+    /// Changed files: the run that ended at message `detail.idle` (its idle marker), from prompt
+    /// `from`, which changed `detail.files`.
+    /// `detail.pt`: the room over Changed files (`pt-4`, less what the reply's footer leaves under it).
+    TurnDiff { from: String, detail: Box<TurnDiffDetail> },
 }
 
-/// Direct block kind on [`RowContent::Turn`] so virtual rows reconstruct their steps from `loc` /
+/// Direct block kind on [`TurnRow`] so virtual rows reconstruct their steps from `loc` /
 /// `group` without re-folding the turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub enum TurnRowKind {
-    Group { after_changes: bool },
-    Events,
-    Subagent,
-    Question,
-    Thought { thinking: bool },
-    Calls { kind: turns::Calls, after_changes: bool, script_loc: Option<turns::Loc> },
-    Fallback,
+    Group {
+        after_changes: bool,
+        group: std::rc::Rc<[turns::Loc]>,
+        /// Disclosure key when different from [`RowSpec::key`] (thought-only or work-only group);
+        /// `None` when the disclosure key equals `RowSpec::key`.
+        fold: Option<Box<str>>,
+    },
+    Events { group: std::rc::Rc<[turns::Loc]> },
+    Subagent { loc: turns::Loc },
+    Question { loc: turns::Loc },
+    Thought { thinking: bool, group: std::rc::Rc<[turns::Loc]> },
+    Calls { kind: turns::Calls, after_changes: bool, script_loc: Option<turns::Loc>, group: std::rc::Rc<[turns::Loc]> },
+    Fallback {
+        /// Disclosure key when a non-direct `Block::Group` differs from [`RowSpec::key`]
+        /// (thought-only or work-only group); `None` otherwise.
+        fold: Option<Box<str>>,
+    },
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<RowContent>() <= 40);
+    assert!(std::mem::size_of::<RowSpec>() <= 72);
+    assert!(std::mem::size_of::<TurnRow>() <= 64);
+};
 /// A turn's messages as its entries, one for each: its steps, the notices that fold with its
 /// work, and what it passes over.
 pub fn entries<'a>(messages: &'a [Message], detail: &crate::detail::Detail) -> Vec<Entry<'a>> {
@@ -433,11 +474,11 @@ pub fn row_message<S: TimelineHost>(s: &S, t: &Transcript, key: &str) -> Option<
     let rows = rows(s, t);
     let r = rows.iter().find(|r| r.key == key)?;
     match &r.content {
-        RowContent::User { message, .. } | RowContent::Error { message, .. } | RowContent::Compaction { message, .. } | RowContent::TurnText { message, .. } => Some(*message),
+        RowContent::User { message, .. } | RowContent::Error { message, .. } | RowContent::TurnText { message, .. } => Some(*message),
+        RowContent::Compaction { message, .. } | RowContent::Notice { message, .. } => Some(*message as usize),
         RowContent::TurnTail { anchor, .. } | RowContent::TurnFooter { anchor, .. } => Some(*anchor),
-        RowContent::Notice { message, .. } => Some(*message),
         RowContent::Turn { start, .. } | RowContent::ToolImages { start, .. } => Some(*start),
-        RowContent::TurnDiff { idle, .. } => Some(*idle),
+        RowContent::TurnDiff { detail, .. } => Some(detail.idle as usize),
         RowContent::UserImages { id, .. } => t.messages.iter().position(|m| m.id() == id),
         RowContent::Pending { .. } | RowContent::PendingFooter | RowContent::PendingNotice(..) | RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => None,
     }
@@ -492,14 +533,25 @@ pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: 
     let direct = end - start == steps.len();
     // Whether the row above was a tool; `None` above the turn's first row.
     let mut prev: Option<bool> = None;
-    let take_locs = |at: &mut Vec<turns::Loc>| {
-        let mut moved = std::mem::take(at);
-        if moved.capacity() > moved.len().saturating_add(8) { moved.shrink_to_fit(); }
-        Some(std::rc::Rc::new(moved))
+    let take_locs = |at: &mut Vec<turns::Loc>| std::rc::Rc::<[turns::Loc]>::from(std::mem::take(at));
+    let group_fold = |key: &str, steps: &[Step]| {
+        let f = turns::group_disclosure_key(key, steps);
+        (f != key).then(|| f.into_boxed_str())
     };
     for (i, mut b) in blocks.into_iter().enumerate() {
         let tool = !matches!(b, Block::Text { .. });
         let pt = part_gap(prev, tool);
+        if direct && let Block::Text { key, msg, part, live, .. } = b {
+            out.push(RowSpec {
+                content: RowContent::TurnText { message: start + msg, part, live, pt },
+                key,
+                streaming: live,
+                under: 0.0,
+                divider: None,
+            });
+            prev = Some(tool);
+            continue;
+        }
         let shimmers = match &b {
             Block::Thought { live: thinking, steps, .. } => *thinking || (live && steps.iter().any(|st| matches!(st, Step::Thought { took_ms: None, .. }))),
             Block::Group { steps, .. } => {
@@ -510,24 +562,31 @@ pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: 
             _ => false,
         };
         let (after_changes, script_loc) = script_links.get(i).copied().unwrap_or((false, None));
-        let (kind, loc, group) = if direct {
+        let kind = if direct {
             match &mut b {
-                Block::Group { at, .. } => (TurnRowKind::Group { after_changes }, None, take_locs(at)),
-                Block::Events { at, .. } => (TurnRowKind::Events, None, take_locs(at)),
-                Block::Subagent { at, .. } => (TurnRowKind::Subagent, Some(*at), None),
-                Block::Question { at, .. } => (TurnRowKind::Question, Some(*at), None),
-                Block::Thought { at, live: thinking, .. } => (TurnRowKind::Thought { thinking: *thinking }, None, take_locs(at)),
-                Block::Calls { kind: k, at, .. } => (TurnRowKind::Calls { kind: *k, after_changes, script_loc }, None, take_locs(at)),
-                Block::Text { .. } => (TurnRowKind::Fallback, None, None),
+                Block::Group { key, steps, at } => {
+                    TurnRowKind::Group { after_changes, group: take_locs(at), fold: group_fold(key, steps) }
+                }
+                Block::Events { at, .. } => TurnRowKind::Events { group: take_locs(at) },
+                Block::Subagent { at, .. } => TurnRowKind::Subagent { loc: *at },
+                Block::Question { at, .. } => TurnRowKind::Question { loc: *at },
+                Block::Thought { at, live: thinking, .. } => TurnRowKind::Thought { thinking: *thinking, group: take_locs(at) },
+                Block::Calls { kind: k, at, .. } => TurnRowKind::Calls { kind: *k, after_changes, script_loc, group: take_locs(at) },
+                Block::Text { .. } => TurnRowKind::Fallback { fold: None },
             }
         } else {
-            (TurnRowKind::Fallback, None, None)
+            let fold = match &b {
+                Block::Group { key, steps, .. } => group_fold(key, steps),
+                _ => None,
+            };
+            TurnRowKind::Fallback { fold }
         };
-        let fold = match &b {
-            Block::Group { key, steps, .. } => turns::group_disclosure_key(key, steps),
-            _ => String::new(),
+        let content = RowContent::Turn {
+            start,
+            end,
+            pt,
+            detail: Box::new(TurnRow { block: i as u32, edges: rhythm::block_edges(&b, tiles), kind, live, shimmers }),
         };
-        let content = RowContent::Turn { start, end, block: i, kind, live, shimmers, pt, edges: rhythm::block_edges(&b, tiles), loc, group, fold };
         match b {
             Block::Group { key, steps, .. } => {
                 // An open group's steps arrive whole: as a streaming row, opening one paced its
@@ -538,12 +597,11 @@ pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: 
                 let tools = attachments::group_tool_image_ids(&steps);
                 if let Some(first) = tools.first() {
                     let key = format!("ti-{first}");
-                    let content = RowContent::ToolImages { start, end, tools };
+                    let content = RowContent::ToolImages { start, end, tools: tools.into_boxed_slice() };
                     out.push(RowSpec { key, content, streaming: false, under: 0.0, divider: None });
                 }
             }
-            Block::Text { key, msg, part, live, .. } => {
-                let content = if end - start == steps.len() { RowContent::TurnText { message: start + msg, part, live, pt } } else { content };
+            Block::Text { key, live, .. } => {
                 out.push(RowSpec { content, key, streaming: live, under: 0.0, divider: None });
             }
             Block::Events { key, .. } | Block::Subagent { key, .. } => out.push(RowSpec { key, content, streaming: false, under: 0.0, divider: None }),
