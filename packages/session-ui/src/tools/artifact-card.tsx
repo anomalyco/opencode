@@ -56,17 +56,34 @@ function ArtifactCard(props: { artifact: ToolArtifact }) {
           <span data-slot="artifact-card-meta">{meta()}</span>
         </Show>
       </span>
-      {/* A link, so it opens as the session's links do: beside the session where the app's browser can show it. */}
-      <a
-        data-component="button-v2"
-        data-size="small"
-        data-variant="neutral"
-        href={props.artifact.url}
-        target="_blank"
-        rel="noreferrer"
+      {/* Opens as the session's links do: in the session's browser, which also serves a local artifact's page. */}
+      <Show
+        when={data.openLink}
+        fallback={
+          <a
+            data-component="button-v2"
+            data-size="small"
+            data-variant="neutral"
+            href={props.artifact.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {i18n.t("ui.artifact.open")}
+          </a>
+        }
       >
-        {i18n.t("ui.artifact.open")}
-      </a>
+        {(openLink) => (
+          <Button
+            size="small"
+            variant="neutral"
+            onClick={() => {
+              if (!openLink()(props.artifact.url) && web()) data.openExternal?.(props.artifact.url)
+            }}
+          >
+            {i18n.t("ui.artifact.open")}
+          </Button>
+        )}
+      </Show>
       <Show when={web() && data.openExternal}>
         {(openExternal) => (
           <Button size="small" variant="ghost" icon="arrow-up-right" onClick={() => openExternal()(props.artifact.url)}>

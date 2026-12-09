@@ -132,6 +132,7 @@ export function createTimelineCache(
                 toolFile: data.toolFile,
                 mcpApp: data.mcpApp,
                 openExternal: data.openExternal,
+                openLink: data.openLink,
                 shellRunning: data.shellRunning,
                 // A hidden running shell stops polling its output and resumes from its cursor once selected.
                 get shellOutput() {

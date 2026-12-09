@@ -109,6 +109,11 @@ export const {
     mcpApp?: McpAppSource
     /** Opens a web address in the system browser, where the app can. */
     openExternal?: (url: string) => void
+    /**
+     * Opens a link as the session's links open: a web or artifact link in the session's browser. False when nothing
+     * in the app takes it.
+     */
+    openLink?: (href: string) => boolean
     onNavigateToSession?: NavigateToSessionFn
     onSessionHref?: SessionHrefFn
     /** Resolved feature flags of the session's location, from the server's experimental flag endpoint. */
@@ -146,6 +151,7 @@ export const {
       toolFile: props.toolFile,
       mcpApp: props.mcpApp,
       openExternal: props.openExternal,
+      openLink: props.openLink,
     }
   },
 })
