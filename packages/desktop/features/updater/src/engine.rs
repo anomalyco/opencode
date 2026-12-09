@@ -124,12 +124,17 @@ impl Engine {
     }
 
     fn agent(timeout: Duration, https_only: bool, builtin: bool) -> ureq::Agent {
-        (if builtin { net_trust::builtin_agent_config() } else { net_trust::agent_config() })
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .https_only(https_only)
-            .build()
-            .into()
+        let base = if builtin {
+            net_trust::builtin_agent_config()
+        } else {
+            net_trust::with_external_buffers(net_trust::agent_config())
+        };
+        net_trust::build_agent(
+            base.timeout_global(Some(timeout))
+                .http_status_as_error(false)
+                .https_only(https_only)
+                .build(),
+        )
     }
 
     /// The release to install, or `None` when a valid manifest for this platform names no newer

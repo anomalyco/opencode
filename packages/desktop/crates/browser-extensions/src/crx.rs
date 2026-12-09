@@ -256,12 +256,13 @@ pub fn download_crx(target: &StoreTarget, chrome_version: &str) -> Option<Vec<u8
 
     let mut url = store_download_url(target, chrome_version)?;
     let deadline = Instant::now() + Duration::from_secs(DOWNLOAD_TIMEOUT_SECS);
-    let agent: ureq::Agent = net_trust::agent_config()
-        .https_only(true)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent = net_trust::build_agent(
+        net_trust::with_external_buffers(net_trust::agent_config())
+            .https_only(true)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build(),
+    );
 
     for _ in 0..MAX_REDIRECT_HOPS {
         let remaining = deadline.checked_duration_since(Instant::now())?;

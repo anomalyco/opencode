@@ -115,7 +115,11 @@ pub fn poll() -> bool {
 }
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    let agent: ureq::Agent = net_trust::agent_config().timeout_global(Some(std::time::Duration::from_secs(300))).build().into();
+    let agent = net_trust::build_agent(
+        net_trust::with_external_buffers(net_trust::agent_config())
+            .timeout_global(Some(std::time::Duration::from_secs(300)))
+            .build(),
+    );
     let mut resp = agent.get(url).call().map_err(|e| e.to_string())?;
     resp.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(|e| e.to_string())
 }

@@ -17,21 +17,23 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(25);
 const BODY_LIMIT: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
-    net_trust::agent_config()
-        .timeout_connect(Some(timeout))
-        .timeout_recv_response(Some(timeout))
-        .timeout_recv_body(Some(BODY_LIMIT))
-        .build()
-        .new_agent()
+    net_trust::build_agent(
+        net_trust::with_external_buffers(net_trust::agent_config())
+            .timeout_connect(Some(timeout))
+            .timeout_recv_response(Some(timeout))
+            .timeout_recv_body(Some(BODY_LIMIT))
+            .build(),
+    )
 }
 
 pub(crate) fn small_agent(timeout: Duration) -> ureq::Agent {
-    net_trust::agent_config()
-        .timeout_connect(Some(timeout))
-        .timeout_recv_response(Some(timeout))
-        .timeout_recv_body(Some(timeout))
-        .build()
-        .new_agent()
+    net_trust::build_agent(
+        net_trust::with_external_buffers(net_trust::agent_config())
+            .timeout_connect(Some(timeout))
+            .timeout_recv_response(Some(timeout))
+            .timeout_recv_body(Some(timeout))
+            .build(),
+    )
 }
 
 /// Downloads `release` into `partial` (resuming with HTTP `Range` when bytes already exist),

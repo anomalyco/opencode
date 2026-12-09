@@ -74,12 +74,13 @@ pub(crate) fn blocked(code: u16) -> bool {
 /// that inspects TLS with its own root, as companies' do, still works) and the proxy the
 /// environment names.
 pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
-    net_trust::agent_config()
-        .timeout_connect(Some(timeout))
-        .timeout_recv_response(Some(timeout))
-        .timeout_recv_body(Some(BODY_LIMIT))
-        .build()
-        .new_agent()
+    net_trust::build_agent(
+        net_trust::with_external_buffers(net_trust::agent_config())
+            .timeout_connect(Some(timeout))
+            .timeout_recv_response(Some(timeout))
+            .timeout_recv_body(Some(BODY_LIMIT))
+            .build(),
+    )
 }
 
 pub(crate) struct Body<'a> {
