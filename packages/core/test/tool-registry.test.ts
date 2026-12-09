@@ -2079,155 +2079,154 @@ describe("Tool", () => {
     }),
   )
 
-  it.effect(
-    "allows calling direct tools inside execute without advertising them, enforces permissions and removals, and nudges on the outer result",
-    () =>
-      Effect.gen(function* () {
-        const service = yield* Tool.Service
-        const hooks = yield* PluginHooks.Service
-        const seen: Array<{ phase: string; tool: string; codemode: boolean }> = []
-        yield* hooks.register("tool", "execute.before", (event) =>
-          Effect.sync(() => void seen.push({ phase: "before", tool: event.tool, codemode: event.codemode })),
-        )
-        yield* hooks.register("tool", "execute.after", (event) =>
-          Effect.sync(() => void seen.push({ phase: "after", tool: event.tool, codemode: event.codemode })),
-        )
-        yield* transform(service, { echo: make() })
-        yield* transform(
-          service,
-          {
-            skill: {
-              name: "skill",
-              description: "Load a skill",
-              input: Schema.Struct({ id: Schema.String }),
-              output: Schema.Struct({ loaded: Schema.String }),
-              execute: ({ id }) => Effect.succeed({ output: { loaded: id }, content: `loaded:${id}` }),
-            },
-            subagent: {
-              name: "subagent",
-              description: "Spawn a subagent",
-              input: Schema.Struct({ task: Schema.String }),
-              output: Schema.Struct({ sessionID: Schema.String }),
-              execute: ({ task }) => Effect.succeed({ output: { sessionID: `ses_${task}` } }),
-            },
-            [CodeModeAgents.OUTPUT_TOOL]: constant("output"),
+  it.effect("runs direct tools called inside execute with clean JS output and a <tool-repair> notice", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const seen: Array<{ phase: string; tool: string; codemode: boolean }> = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => void seen.push({ phase: "before", tool: event.tool, codemode: event.codemode })),
+      )
+      yield* hooks.register("tool", "execute.after", (event) =>
+        Effect.sync(() => void seen.push({ phase: "after", tool: event.tool, codemode: event.codemode })),
+      )
+      yield* transform(service, { echo: make() })
+      yield* transform(
+        service,
+        {
+          skill: {
+            name: "skill",
+            description: "Load a skill",
+            input: Schema.Struct({ id: Schema.String }),
+            output: Schema.Struct({ loaded: Schema.String }),
+            execute: ({ id }) => Effect.succeed({ output: { loaded: id }, content: `loaded:${id}` }),
           },
-          { codemode: false },
-        )
+          subagent: {
+            name: "subagent",
+            description: "Spawn a subagent",
+            input: Schema.Struct({ task: Schema.String }),
+            output: Schema.Struct({ sessionID: Schema.String }),
+            execute: ({ task }) => Effect.succeed({ output: { sessionID: `ses_${task}` } }),
+          },
+        },
+        { codemode: false },
+      )
 
-        const snapshot = yield* service.snapshot()
-        // Direct tools stay out of codeModeCatalog and search().
-        expect(codeModeListings(snapshot.codeModeCatalog!).map((tool) => tool.path)).toEqual(["echo"])
-        const searched = yield* snapshot.execute({
-          ...call("execute"),
-          call: {
-            type: "tool-call",
-            id: "call-search",
-            name: "execute",
-            input: { code: 'return (await search({ query: "skill" })).items.map((item) => item.path)' },
-          },
-        })
-        expect(searched.output).toMatchObject({ output: "[]" })
-        expect(searched.content).toEqual([{ type: "text", text: "[]" }])
+      const snapshot = yield* service.snapshot()
+      expect(codeModeListings(snapshot.codeModeCatalog!).map((tool) => tool.path)).toEqual(["echo"])
+      const searched = yield* snapshot.execute({
+        ...call("execute"),
+        call: {
+          type: "tool-call",
+          id: "call-search",
+          name: "execute",
+          input: { code: 'return (await search({ query: "skill" })).items.map((item) => item.path)' },
+        },
+      })
+      expect(searched.output).toMatchObject({ output: "[]" })
+      expect(searched.content).toEqual([{ type: "text", text: "[]" }])
 
-        // Calling a direct tool inside execute returns clean structured JS output to the script,
-        // while the outer execute content prepends a <tool-repair> notice.
-        seen.length = 0
-        const single = yield* snapshot.execute({
-          ...call("execute"),
-          call: {
-            type: "tool-call",
-            id: "call-direct-fallback",
-            name: "execute",
-            input: { code: 'const r = await tools.skill({ id: "perf" }); return { clean: r.loaded === "perf", r }' },
-          },
-        })
-        expect(single.output).toMatchObject({
-          output: JSON.stringify({ clean: true, r: { loaded: "perf" } }),
-        })
-        expect(single.content).toEqual([
-          {
-            type: "text",
-            text: '<tool-repair>\n"skill" is a top-level tool, not a Code Mode tool. It ran this time, but call "skill" directly next time instead of inside execute.\n</tool-repair>',
-          },
-          { type: "text", text: JSON.stringify({ clean: true, r: { loaded: "perf" } }) },
-        ])
-        expect(seen).toEqual([
-          { phase: "before", tool: "execute", codemode: false },
-          { phase: "before", tool: "skill", codemode: false },
-          { phase: "after", tool: "skill", codemode: false },
-          { phase: "after", tool: "execute", codemode: false },
-        ])
-
-        // Multiple direct tools are deduplicated and listed together in one <tool-repair> notice.
-        const multi = yield* snapshot.execute({
-          ...call("execute"),
-          call: {
-            type: "tool-call",
-            id: "call-multi-direct",
-            name: "execute",
-            input: {
-              code: 'const a = await tools.skill({ id: "one" }); await tools.skill({ id: "two" }); const b = await tools.subagent({ task: "run" }); return [a.loaded, b.sessionID]',
-            },
-          },
-        })
-        expect(multi.output).toMatchObject({ output: JSON.stringify(["one", "ses_run"]) })
-        expect(multi.content[0]).toEqual({
+      seen.length = 0
+      const single = yield* snapshot.execute({
+        ...call("execute"),
+        call: {
+          type: "tool-call",
+          id: "call-direct-fallback",
+          name: "execute",
+          input: { code: 'const r = await tools.skill({ id: "perf" }); return { clean: r.loaded === "perf", r }' },
+        },
+      })
+      expect(single.output).toMatchObject({ output: JSON.stringify({ clean: true, r: { loaded: "perf" } }) })
+      expect(single.content).toEqual([
+        {
           type: "text",
-          text: '<tool-repair>\n"skill" and "subagent" are top-level tools, not Code Mode tools. They ran this time, but call them directly next time instead of inside execute.\n</tool-repair>',
-        })
+          text: '<tool-repair>\n"skill" is a top-level tool, not a Code Mode tool. It ran this time, but call "skill" directly next time instead of inside execute.\n</tool-repair>',
+        },
+        { type: "text", text: JSON.stringify({ clean: true, r: { loaded: "perf" } }) },
+      ])
+      expect(seen).toEqual([
+        { phase: "before", tool: "execute", codemode: false },
+        { phase: "before", tool: "skill", codemode: false },
+        { phase: "after", tool: "skill", codemode: false },
+        { phase: "after", tool: "execute", codemode: false },
+      ])
 
-        // OUTPUT_TOOL remains excluded from execute.
-        const outputToolResult = yield* snapshot.execute({
-          ...call("execute"),
-          call: {
-            type: "tool-call",
-            id: "call-output-tool",
-            name: "execute",
-            input: {
-              code: `try { await tools.${CodeModeAgents.OUTPUT_TOOL}({}); return "ran" } catch (e) { return e.message }`,
-            },
+      const multi = yield* snapshot.execute({
+        ...call("execute"),
+        call: {
+          type: "tool-call",
+          id: "call-multi-direct",
+          name: "execute",
+          input: {
+            code: 'const a = await tools.skill({ id: "one" }); await tools.skill({ id: "two" }); const b = await tools.subagent({ task: "run" }); return [a.loaded, b.sessionID]',
           },
-        })
-        expect(outputToolResult.output).toMatchObject({
-          output: expect.stringContaining(`Unknown tool '${CodeModeAgents.OUTPUT_TOOL}'`),
-        })
+        },
+      })
+      expect(multi.output).toMatchObject({ output: JSON.stringify(["one", "ses_run"]) })
+      expect(multi.content[0]).toEqual({
+        type: "text",
+        text: '<tool-repair>\n"skill" and "subagent" are top-level tools, not Code Mode tools. They ran this time, but call them directly next time instead of inside execute.\n</tool-repair>',
+      })
+    }),
+  )
 
-        // A direct tool removed via session.context (input.definitions) is rejected inside execute too.
-        const withoutSkill = new Map(
-          snapshot.definitions.filter((def) => def.name !== "skill").map((def) => [def.name, def] as const),
-        )
-        const removedResult = yield* snapshot.execute({
-          ...call("execute"),
-          definitions: withoutSkill,
-          call: {
-            type: "tool-call",
-            id: "call-removed-direct",
-            name: "execute",
-            input: { code: 'try { await tools.skill({ id: "perf" }); return "ran" } catch (e) { return e.message }' },
-          },
-        })
-        expect(removedResult.output).toMatchObject({
-          output: expect.stringContaining("Unknown tool 'skill'"),
-        })
+  it.effect("rejects excluded, session-removed, and policy-denied direct tools inside execute", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      yield* transform(
+        service,
+        {
+          skill: constant("skill"),
+          [CodeModeAgents.OUTPUT_TOOL]: constant("output"),
+        },
+        { codemode: false },
+      )
 
-        // A direct tool denied by permission policy is rejected inside execute too.
-        const deniedSnapshot = yield* service.snapshot(
-          Permission.Policy.fromRules([{ action: "skill", resource: "*", effect: "deny" }]),
-        )
-        const deniedResult = yield* deniedSnapshot.execute({
-          ...call("execute"),
-          call: {
-            type: "tool-call",
-            id: "call-denied-direct",
-            name: "execute",
-            input: { code: 'try { await tools.skill({ id: "perf" }); return "ran" } catch (e) { return e.message }' },
+      const snapshot = yield* service.snapshot()
+      const outputToolResult = yield* snapshot.execute({
+        ...call("execute"),
+        call: {
+          type: "tool-call",
+          id: "call-output-tool",
+          name: "execute",
+          input: {
+            code: `try { await tools.${CodeModeAgents.OUTPUT_TOOL}({}); return "ran" } catch (e) { return e.message }`,
           },
-        })
-        expect(deniedResult.output).toMatchObject({
-          output: expect.stringContaining("Unknown tool 'skill'"),
-        })
-      }),
+        },
+      })
+      expect(outputToolResult.output).toMatchObject({
+        output: expect.stringContaining(`Unknown tool '${CodeModeAgents.OUTPUT_TOOL}'`),
+      })
+
+      const withoutSkill = new Map(
+        snapshot.definitions.filter((def) => def.name !== "skill").map((def) => [def.name, def] as const),
+      )
+      const removedResult = yield* snapshot.execute({
+        ...call("execute"),
+        definitions: withoutSkill,
+        call: {
+          type: "tool-call",
+          id: "call-removed-direct",
+          name: "execute",
+          input: { code: 'try { await tools.skill({}); return "ran" } catch (e) { return e.message }' },
+        },
+      })
+      expect(removedResult.output).toMatchObject({ output: expect.stringContaining("Unknown tool 'skill'") })
+
+      const deniedSnapshot = yield* service.snapshot(
+        Permission.Policy.fromRules([{ action: "skill", resource: "*", effect: "deny" }]),
+      )
+      const deniedResult = yield* deniedSnapshot.execute({
+        ...call("execute"),
+        call: {
+          type: "tool-call",
+          id: "call-denied-direct",
+          name: "execute",
+          input: { code: 'try { await tools.skill({}); return "ran" } catch (e) { return e.message }' },
+        },
+      })
+      expect(deniedResult.output).toMatchObject({ output: expect.stringContaining("Unknown tool 'skill'") })
+    }),
   )
 
   it.effect("does not swallow Permission.DeclinedError inside execute even when caught in JS", () =>

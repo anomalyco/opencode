@@ -378,6 +378,7 @@ const RunState = Schema.Struct({
   before: Schema.Record(Schema.String, Schema.Struct({ callID: CallID, tool: Schema.String, input: Schema.Json })),
   diffs: CodeModeDiffs.State,
   directCalls: Schema.optionalKey(Schema.Array(Schema.String)),
+  allowedDirect: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 type RunState = typeof RunState.Type
 const decodeRunState = Schema.decodeUnknownOption(RunState)
@@ -713,7 +714,8 @@ export const create = (options: {
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
     Effect.gen(function* () {
-      const allowedDirect = yield* AllowedDirect
+      const allowedDirect =
+        restored?.allowedDirect !== undefined ? new Set(restored.allowedDirect) : yield* AllowedDirect
       const directCalls = new Set<string>(restored?.directCalls ?? [])
       const fallbackCache = new Map<string, Tool.Tool<Run>>()
       let fatalDefect: unknown = undefined
@@ -989,6 +991,7 @@ export const create = (options: {
         before: Object.fromEntries(beforeCalls),
         diffs: diffs.state(),
         ...(directCalls.size === 0 ? {} : { directCalls: Array.from(directCalls) }),
+        ...(allowedDirect === undefined ? {} : { allowedDirect: Array.from(allowedDirect) }),
       })
       // The run stays registered after it ends, until its waiter, a cancel or a suspend takes it.
       const local: LiveRun = {
