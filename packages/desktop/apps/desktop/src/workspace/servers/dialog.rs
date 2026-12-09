@@ -13,7 +13,7 @@ use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{ButtonVariant, TextInput};
 use session_view::palette::Elevate;
 
-use super::machine::{self, Effect, Error, Event, Field, Method, Original, Save, State, Target};
+use super::machine::{self, Effect, Error, Event, Field, Method, Original, Save, Secret, State, Target};
 use super::pairing;
 use crate::App;
 use crate::jobs::Apply;
@@ -80,16 +80,49 @@ impl Session {
             (Self::Closed, _) => None,
         }
     }
+
+    fn submit(&mut self, password: &str) -> Option<Vec<Effect>> {
+        match self {
+            Self::Open(open) => Some(open.state.submit(password)),
+            Self::Closed => None,
+        }
+    }
 }
 
 /// The open form and its fields.
-#[derive(Default)]
 pub struct Dialog {
     session: Session,
     pub link: TextEdit,
     pub url: TextEdit,
     pub name: TextEdit,
     pub password: TextEdit,
+}
+
+impl Default for Dialog {
+    fn default() -> Self {
+        Self {
+            session: Session::default(),
+            link: TextEdit::default(),
+            url: TextEdit::default(),
+            name: TextEdit::default(),
+            password: TextEdit::default().secure(),
+        }
+    }
+}
+
+impl Dialog {
+    /// Drops the active session (wiping original password and redeemed token) and replaces the
+    /// password `TextEdit` so its prior heap buffer is volatile-wiped on drop.
+    fn close_session(&mut self) {
+        self.session.step(SessionEvent::Close);
+        self.password = TextEdit::default().secure();
+    }
+}
+
+impl Drop for Dialog {
+    fn drop(&mut self) {
+        self.close_session();
+    }
 }
 
 pub const OVERLAY_ID: &str = "dialog.servers";
@@ -104,8 +137,8 @@ pub fn is_open(s: &App) -> bool {
 /// Opens Add server, or Edit server for saved server `url`.
 pub fn open(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
     tx.instant();
-    let target = match edit.and_then(|url| super::list().into_iter().find(|x| x.url == url)) {
-        Some(server) => Target::Edit(original(&server)),
+    let target = match edit.and_then(|url| super::find_with_health(url, original)) {
+        Some(orig) => Target::Edit(orig),
         None => Target::Add,
     };
     let state = State::new(target);
@@ -113,14 +146,23 @@ pub fn open(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
     d.link = TextEdit::new(&state.draft.link);
     d.url = TextEdit::new(&state.draft.url);
     d.name = TextEdit::new(&state.draft.name);
-    d.password = TextEdit::new(&state.draft.password);
+    let initial_password = match &state.target {
+        Target::Edit(o) => o.password.as_deref().unwrap_or(""),
+        Target::Add => "",
+    };
+    d.password = TextEdit::new(initial_password).secure();
     focus_primary(d, state.method);
     d.session.step(SessionEvent::Open(state));
     opencode_kernel::AppOverlays::on_overlay_opened(s, OVERLAY_ID, None);
 }
 
-fn original(server: &super::Server) -> Original {
-    Original { url: server.url.clone(), name: server.name.clone(), password: server.password.clone(), unauthorized: super::health(&server.url) == Some(super::Health::Unauthorized) }
+fn original(server: &super::Server, health: Option<super::Health>) -> Original {
+    Original {
+        url: server.url.clone(),
+        name: server.name.clone(),
+        password: server.password.as_deref().map(Secret::new),
+        unauthorized: health == Some(super::Health::Unauthorized),
+    }
 }
 
 fn focus_primary(d: &mut Dialog, method: Method) {
@@ -138,17 +180,25 @@ pub fn sync(s: &mut App, tx: &mut Tx) {
     }) else {
         return;
     };
-    let now = super::list().into_iter().find(|x| x.url == url).map(|server| original(&server));
+    let now = super::find_with_health(&url, original);
     dispatch(s, Event::OriginalSynced(now), tx);
 }
 
 fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
+    step_dialog(s, tx, |d| d.session.step(SessionEvent::Step(event)));
+}
+
+fn submit_form(s: &mut App, tx: &mut Tx) {
+    step_dialog(s, tx, |d| d.session.submit(&d.password.text));
+}
+
+fn step_dialog(s: &mut App, tx: &mut Tx, step: impl FnOnce(&mut Dialog) -> Option<Vec<Effect>>) {
     let effects = {
         let d = s.kernel.slots.get_mut(&DIALOG);
         let Some(before) = d.session.state().map(|st| (st.method, st.draft.url.clone(), st.draft.link.clone())) else {
             return;
         };
-        let Some(effects) = d.session.step(SessionEvent::Step(event)) else { return };
+        let Some(effects) = step(d) else { return };
         // The machine moved an address from the link field to the address field.
         if let Some(state) = d.session.state() {
             let (method, url, link) = (state.method, state.draft.url.clone(), state.draft.link.clone());
@@ -178,8 +228,13 @@ fn run(s: &mut App, effect: Effect) {
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run(move || {
                 let healthy = super::check(&http.url, http.password.as_deref(), Duration::from_secs(30)) == super::Health::Healthy;
+                let event = if healthy {
+                    Event::SubmitSucceeded { attempt, http }
+                } else {
+                    drop(http);
+                    Event::SubmitFailed { attempt, error: Error::ConnectionFailed }
+                };
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
-                    let event = if healthy { Event::SubmitSucceeded { attempt, http } } else { Event::SubmitFailed { attempt, error: Error::ConnectionFailed } };
                     dispatch(s, event, tx);
                 }) as Apply);
             });
@@ -211,7 +266,7 @@ fn run(s: &mut App, effect: Effect) {
             // Re-pairing an address already in the registry keeps its display name (#64139).
             if let Some(state) = s.kernel.slots.untracked(&DIALOG).session.state()
                 && state.target == Target::Add && state.draft.name.trim().is_empty()
-                && let Some(existing) = super::list().into_iter().find(|e| e.url == server.http.url).and_then(|e| e.name) {
+                && let Some(existing) = super::find_with_health(&server.http.url, |e, _| e.name.clone()).flatten() {
                 server.name = Some(existing);
             }
             follow(s, &server.http.url);
@@ -220,11 +275,15 @@ fn run(s: &mut App, effect: Effect) {
         // The edit moved the server: the registry keeps it at its new address only.
         Effect::Save(Save::Replace { original, server }) => {
             follow(s, &server.http.url);
-            super::remove(&original);
+            if let Some((mut old, _)) = super::remove(&original)
+                && let Some(pw) = old.password.as_mut()
+            {
+                machine::wipe_string(pw);
+            }
             super::add(s, server);
         }
         Effect::Close { .. } => {
-            s.kernel.slots.get_mut(&DIALOG).session.step(SessionEvent::Close);
+            s.kernel.slots.get_mut(&DIALOG).close_session();
             opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
         }
     }
@@ -257,7 +316,7 @@ fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(Stri
         },
     };
     let redeemed = Some((link.code.clone(), paired.clone()));
-    let healthy = |url: &str| super::check(url, Some(&paired.password), Duration::from_secs(30)) == super::Health::Healthy;
+    let healthy = |url: &str| super::check(url, Some(paired.password.as_str()), Duration::from_secs(30)) == super::Health::Healthy;
     if let Some(url) = preferred.filter(|u| *u != paired.url)
         && healthy(&url)
     {
@@ -271,7 +330,7 @@ fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(Stri
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {
     dispatch(s, Event::Disposed, tx);
-    s.kernel.slots.get_mut(&DIALOG).session.step(SessionEvent::Close);
+    s.kernel.slots.get_mut(&DIALOG).close_session();
     opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
 }
 
@@ -296,18 +355,16 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let label = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
     let hint = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).wrap();
     let error = v.error.as_ref().map(|e| text(error_words(e)).font(rune::TextStyle::new(11.0, 440.0).lh(16.0)).color(token("state-fg-danger", p.danger)).wrap().role("alert").key("dialog-server-error"));
-    let field = |key: &str, edit: &TextEdit, placeholder: &str, invalid: bool, secure: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
-        let mut input = TextInput::new(edit).large().width(None).placeholder(placeholder.to_owned()).label(placeholder.to_owned()).invalid(invalid).disabled(v.disabled)
+    let field = |key: &str, edit: &TextEdit, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
+        TextInput::new(edit).large().width(None).placeholder(placeholder.to_owned()).label(placeholder.to_owned()).invalid(invalid).disabled(v.disabled)
             .on_edit(move |s: &mut App| pick(s))
             .on_change(move |s: &mut App, tx: &mut Tx| {
                 let value = pick(s).text.clone();
                 dispatch(s, Event::FieldChanged(which, value), tx);
             })
-            .on_submit(|s: &mut App, tx: &mut Tx| dispatch(s, Event::Submitted, tx));
-        if secure {
-            input = input.secure();
-        }
-        input.build(k).key(key.to_owned())
+            .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx))
+            .build(k)
+            .key(key.to_owned())
     };
     let group = |children: Vec<El>| col().w_full().min_w(0.0).gap(8.0).children(children);
     let mut body = col().key("dialog-server-form").w_full().min_w(0.0).gap(24.0);
@@ -320,19 +377,27 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     }
     let invalid = v.error.is_some();
     if state.method == Method::Password {
-        let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.placeholder"), invalid, false, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
+        let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
         g.extend(error);
         body = body.child(group(g));
     } else {
-        let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link.placeholder"), invalid, false, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
+        let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
         g.extend(error);
         body = body.child(group(g));
     }
-    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.namePlaceholder"), false, false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
+    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
     if state.method == Method::Password {
+        let placeholder = t!("dialog.server.add.passwordPlaceholder");
+        let password_field = TextInput::new(&d.password).large().width(None).placeholder(placeholder.to_owned()).label(placeholder.to_owned()).disabled(v.disabled)
+            .on_edit(|s: &mut App| &mut s.kernel.slots.get_mut(&DIALOG).password)
+            .on_change(|s: &mut App, tx: &mut Tx| dispatch(s, Event::PasswordChanged, tx))
+            .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx))
+            .secure()
+            .build(k)
+            .key("dialog-server-password".to_owned());
         body = body.child(group(vec![
             label(t!("dialog.server.add.password")),
-            field("dialog-server-password", &d.password, t!("dialog.server.add.passwordPlaceholder"), false, true, |s| &mut s.kernel.slots.get_mut(&DIALOG).password, Field::Password),
+            password_field,
             hint(t!("server.connect.password.hint")),
         ]));
     }
@@ -356,7 +421,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         t!("common.save")
     };
     let cancel = crate::widgets::button(t!("common.cancel"), ButtonVariant::Neutral).disabled(v.disabled).on_press_tx(|s: &mut App, tx: &mut Tx| close(s, tx)).build(k).key("dialog-server-cancel");
-    let submit = crate::widgets::button(submit_label, ButtonVariant::Contrast).disabled(v.disabled).on_press_tx(|s: &mut App, tx: &mut Tx| dispatch(s, Event::Submitted, tx)).build(k).key("dialog-server-submit");
+    let submit = crate::widgets::button(submit_label, ButtonVariant::Contrast).disabled(v.disabled).on_press_tx(|s: &mut App, tx: &mut Tx| submit_form(s, tx)).build(k).key("dialog-server-submit");
     // The clip goes on a child: on the card it would clip the card's own shadow too.
     let card = col().w_full().clip_rounded(12.0)
         .child(row().key("dialog-server-header").w_full().padding(16.0).center_y().child(text(title).font(rune::TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04)).color(p.text)))
