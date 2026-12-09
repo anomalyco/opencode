@@ -14,7 +14,7 @@ import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object
 import { AbsolutePath, Identity, Location } from "../src/effect"
 import { EffectSdk } from "../src/internal/effect"
 import { OpenCodeWorkerd } from "../src/effect/workerd"
-import { Deferred, Effect, Fiber, Latch, Layer, Option, Queue, Stream } from "effect"
+import { Deferred, Effect, Fiber, Latch, Layer, Option, Queue, Schedule, Stream } from "effect"
 import { testEffect } from "../../core/test/lib/effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import type { OpenCodeEvent } from "../src/effect"
@@ -860,10 +860,17 @@ pluginTest("embedded host runs scheduled automations", () =>
         trigger: { type: "at", at: "in 150 millis" },
         action: { type: "code", code: "return { state: { ran: true } }" },
       })
-      const completed = yield* loaded(
-        opencode,
-        opencode.experimental.automation.get({ automationID: created.id }),
-        (info) => info.runCount > 0 && info.status === "done",
+      // The host publishes no event when a run finishes, and the trigger runs on the product's real clock, so this
+      // one still polls. Follow-up: https://github.com/anomalyco/opencode/issues/69464
+      const completed = yield* opencode.experimental.automation.get({ automationID: created.id }).pipe(
+        Effect.repeat({
+          until: (info) => info.runCount > 0 && info.status === "done",
+          schedule: Schedule.spaced("10 millis"),
+        }),
+        Effect.timeoutOrElse({
+          duration: "20 seconds",
+          orElse: () => Effect.die(new Error("embedded automation run never finished")),
+        }),
       )
 
       expect(completed.runCount).toBe(1)
