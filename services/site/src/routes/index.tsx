@@ -233,8 +233,9 @@ export default function Home() {
           card width): here, ahead of the hero, as the carousel's own copy of these rules only arrives
           with the carousel, and the hero would otherwise resize once it has painted. */}
       <style>{carouselCss()}</style>
-      {/* Production keeps the announcement off (Settings › Announcement), so only development renders it. */}
-      {import.meta.env.DEV && <Announcement />}
+      {/* Rendered while the default settings keep it on: production folds settings to their defaults, so a
+          later "off" leaves it out of the build, as it was before. */}
+      {(import.meta.env.DEV || siteSettings.homeAnnouncement === "on") && <Announcement />}
       <section
         data-component="hero"
         data-section="hero"
