@@ -48,13 +48,16 @@ void app.whenReady().then(async () => {
   // rules. The gate's retries and deadline are checked below on mocked timers.
   const rulesReady = async () => {
     const deadline = Date.now() + 20_000
+
     while (Date.now() < deadline) {
       if (await filterReady(profile, dnr, signal, fallback).catch(() => false)) return true
+
       await new Promise(resolve => setTimeout(resolve, 100))
     }
 
     return false
   }
+
   const result = { worker: await filterReady(profile, worker, signal, fallback), emptyRules: await rulesReady() }
 
   const loaded = Promise.withResolvers<WebContents>()
