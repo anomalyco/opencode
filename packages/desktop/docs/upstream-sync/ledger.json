@@ -2,29 +2,29 @@
   "generated_at": "2026-12-09",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "1e6e8dc1ce1a5efa4dc849946fbc963517a6bf37",
+  "upstream_head": "bab170512e3e98a90b84f0afb916dc11ce78d699",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "1086ca67dc",
-  "post_1114_commit_count": 1638,
-  "post_1114_in_ledger": 512,
-  "post_1114_skipped": 1126,
+  "rune_desktop_head": "e519e326ef",
+  "post_1114_commit_count": 1655,
+  "post_1114_in_ledger": 514,
+  "post_1114_skipped": 1141,
   "post_1114_skipped_breakdown": {
-    "test-only": 81,
+    "test-only": 87,
     "ci-bench-deps": 50,
-    "docs-site-data": 156,
+    "docs-site-data": 157,
     "tui-only": 55,
     "cli-acp-only": 125,
-    "server-core-ai-codemode-internal": 659
+    "server-core-ai-codemode-internal": 667
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 533,
+  "total_ledger_rows": 535,
   "status_counts": {
     "have it": 384,
-    "not applicable": 145,
+    "not applicable": 146,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 3
   },
   "rows": [
     {
@@ -14153,6 +14153,58 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "DONE"
+    },
+    {
+      "id": "UP-513",
+      "window": "post-1120",
+      "pr": 69000,
+      "sha": "78d1c75d43",
+      "title": "fix(core): start forks and reverts from the instruction state at their boundary",
+      "merged": "2026-12-08",
+      "packages": [
+        "core"
+      ],
+      "main_files": [
+        "packages/core/src/session/instruction-state.ts",
+        "packages/core/src/session/message-updater.ts",
+        "packages/core/src/session/projector.ts",
+        "packages/core/src/session.ts"
+      ],
+      "summary": "Records instructionDelta on instruction-update system notices in core and rebuilds parent or surviving instruction state at fork and revert boundaries so the prompt cache stays intact.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side core session instruction-state and prompt-cache tracking only (packages/core/src/session/{instruction-state,message-updater,projector}.ts, packages/core/src/session.ts); matched only because message-updater.ts contains 'updater'. instructionDelta is written in message-updater.ts:165 and read exclusively by InstructionState.at in instruction-state.ts:200; Rune desktop's notice parser (crates/opencode-kit/src/model/notice.rs:188-190) only reads instructionSources and notice='instructions' with no client-side instructionDelta usage.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-514",
+      "window": "post-1120",
+      "pr": 69264,
+      "sha": "e513f4abe4",
+      "title": "feat: show MCP Apps of tools called from Code Mode",
+      "merged": "2026-12-09",
+      "packages": [
+        "core",
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/core/src/codemode/tool.ts",
+        "packages/session-ui/src/timeline-next/codemode.ts",
+        "packages/session-ui/src/tools/mcp-app.ts",
+        "packages/session-ui/src/tools/mcp-app-view.tsx",
+        "packages/session-ui/src/tools/mcp-app.lab.tsx"
+      ],
+      "summary": "Attaches mcpApp metadata to Code Mode execute toolCalls entries in core, propagates mcpApp onto completed flattened Code Mode calls, and adds mcpAppViews so ToolMcpApp and GroupMcpApps render MCP App views for tools called inside Code Mode scripts.",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [],
+      "status_evidence": "Blocked on UP-509 (#68890 MCP Apps inline renderer): extends MCP Apps rendering to tools called from Code Mode scripts (execute toolCalls metadata and flattened Code Mode rows); should ship alongside UP-509 in the BROWSER-UI workstream.",
+      "depends_on": "UP-509 (#68890 MCP Apps)",
+      "risks": "none",
+      "workstream": "BROWSER-UI"
     }
   ],
   "browser_security_review": {
