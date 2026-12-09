@@ -9,6 +9,7 @@ mod rows;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use rune::{
     Cursor, El, Family, LineCap, PointerButton, Shape, Span, TextStyle, canvas, col, el, rich,
@@ -65,19 +66,35 @@ fn css_family(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Puts installed family `name` (empty for none) before the terminal's default face. Each
-/// distinct name is kept for the app's life, as a text style names its family.
+/// Cap on distinct custom terminal font families interned for `Family::Named(&'static str)`,
+/// matching `terminal_preview_family` in Settings › Appearance.
+const MAX_CUSTOM_FONTS: usize = 32;
+/// Maximum byte length of a trimmed custom terminal font family name accepted for interning.
+const MAX_CUSTOM_FONT_BYTES: usize = 128;
+
+/// Puts installed family `name` (empty for none) before the terminal's default face. Up to
+/// `MAX_CUSTOM_FONTS` distinct trimmed names (at most `MAX_CUSTOM_FONT_BYTES` bytes each) are
+/// interned for the app's life because `Family::Named` requires `&'static str`; names beyond
+/// either bound fall back to the selected knob face.
 pub fn set_custom_font(name: &str) {
-    thread_local! {
-        static KEPT: RefCell<HashMap<String, &'static str>> = RefCell::new(HashMap::new());
-    }
-    let list = (!name.is_empty()).then(|| {
-        KEPT.with_borrow_mut(|kept| {
-            *kept.entry(name.to_owned()).or_insert_with(|| {
-                Box::leak(format!("{}, OpenMono, OpenMono Icons", css_family(name)).into_boxed_str())
-            })
+    static KEPT: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let name = name.trim();
+    let list = if name.is_empty() || name.len() > MAX_CUSTOM_FONT_BYTES {
+        None
+    } else {
+        KEPT.get_or_init(|| Mutex::new(HashMap::new())).lock().ok().and_then(|mut kept| {
+            if let Some(&cached) = kept.get(name) {
+                return Some(cached);
+            }
+            if kept.len() >= MAX_CUSTOM_FONTS {
+                return None;
+            }
+            let leaked: &'static str =
+                Box::leak(format!("{}, OpenMono, OpenMono Icons", css_family(name)).into_boxed_str());
+            kept.insert(name.to_owned(), leaked);
+            Some(leaked)
         })
-    });
+    };
     CUSTOM.set(list);
 }
 
