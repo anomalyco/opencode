@@ -24,7 +24,9 @@ pub(super) struct Inner {
     /// The message navigation aligned last (`navigationMessage`).
     pub(super) navigation: RefCell<Option<String>>,
     /// `session.first` is loading the history.
-    first_jump: Cell<bool>,
+    pub(super) first_jump: Cell<bool>,
+    /// Counts `session.first`'s jumps, so the page read of one that ended ends no later one.
+    jumps: Cell<u64>,
     away: Cell<bool>,
     scrollbar: Cell<bool>,
     /// Do not overwrite the saved position until restoration finishes.
@@ -58,6 +60,7 @@ impl Controls {
             slack_height: Cell::new(0.0),
             navigation: RefCell::default(),
             first_jump: Cell::new(false),
+            jumps: Cell::new(0),
             away: Cell::new(false),
             scrollbar: Cell::new(false),
             restored: Cell::new(false),
@@ -136,6 +139,18 @@ impl Inner {
         *self.settings.borrow_mut() = Some(tui.settings.subscribe(bind!(weak, |inner, tui| {
             inner.configure(&tui.settings.info());
             inner.register(tui);
+            // A verbosity that folds more can leave the rows shorter than the view. At the tail nothing is below them.
+            if inner.transcript.at_end() {
+                return;
+            }
+            after_layout(
+                &tui.app,
+                bind!(inner.this, |inner| {
+                    if let Some(tui) = inner.tui.upgrade() {
+                        inner.fill(&tui);
+                    }
+                }),
+            );
         })));
         let weak = self.this.clone();
         self.latest.mouse_pointer(MousePointer::POINTER).on_click(bind!(weak, |inner, _, _| {
@@ -407,6 +422,8 @@ impl Inner {
         }
         self.clear_navigation();
         self.first_jump.set(true);
+        self.jumps.set(self.jumps.get() + 1);
+        let jump = self.jumps.get();
         self.transcript.hint().visible(true);
         self.update_away();
         let weak = self.this.clone();
@@ -414,13 +431,17 @@ impl Inner {
             tui,
             None,
             bind!(weak, |inner, tui, result| {
-                if !inner.first_jump.get() {
+                if !inner.jumping(jump) {
                     return;
                 }
-                if let Err(error) = result {
-                    inner.end_first_jump();
-                    tui.toasts.error(error);
-                    return;
+                match result {
+                    Ok(true) => {}
+                    // Another window read ended this one.
+                    Ok(false) => return inner.end_first_jump(),
+                    Err(error) => {
+                        inner.end_first_jump();
+                        return tui.toasts.error(error);
+                    }
                 }
                 inner.transcript.mount_head(tui);
                 let scroll = inner.transcript.scroll();
@@ -429,15 +450,85 @@ impl Inner {
                 after_layout(
                     &tui.app,
                     bind!(inner.this, |inner| {
-                        if !inner.first_jump.get() {
-                            return;
+                        if let Some(tui) = inner.tui.upgrade() {
+                            inner.fill_head(&tui, jump);
                         }
-                        inner.transcript.scroll().scroll_to(0.0, 0.0);
-                        inner.end_first_jump();
                     }),
                 );
             }),
         );
+    }
+
+    /// `session.first`'s jump `jump` runs: no move of the reader's ended it, and no later jump began.
+    fn jumping(&self, jump: u64) -> bool {
+        self.first_jump.get() && self.jumps.get() == jump
+    }
+
+    /// Ends `session.first`'s jump at the top once the head is laid out. Folded turns can leave the head shorter than
+    /// the view: it takes the rows below it first, until it fills (see [`Self::below`]). A move of the reader's
+    /// meanwhile ends the jump, and with it the page read (`clear_navigation`).
+    fn fill_head(&self, tui: &Tui, jump: u64) {
+        if !self.jumping(jump) {
+            return;
+        }
+        self.transcript.scroll().scroll_to(0.0, 0.0);
+        let below = self.rows_height() < self.height()
+            && self.below(tui, move |inner, tui, more| {
+                if !inner.jumping(jump) {
+                    return;
+                }
+                match more {
+                    true => inner.fill_head(tui, jump),
+                    false => inner.end_first_jump(),
+                }
+            });
+        if !below {
+            self.end_first_jump();
+        }
+    }
+
+    /// Takes the rows below while the rows stop short of the view (see [`Self::below`]), once a change shortened them or
+    /// grew the view, unless the reader moves meanwhile. Rows short of the view do not resize the content, so the hint
+    /// follows here.
+    fn fill(&self, tui: &Tui) {
+        if self.first_jump.get() {
+            return;
+        }
+        let (_, at) = self.transcript.scroll().scroll_position();
+        let short = self.rows_height() < self.height();
+        let below = short
+            && self.below(tui, move |inner, tui, more| {
+                if more && inner.transcript.scroll().scroll_position().1 == at {
+                    inner.fill(tui);
+                }
+            });
+        if !below {
+            self.update_away();
+        }
+    }
+
+    /// Mounts the rows below the window, or past the loaded ones reads the next newer page while the window stops short
+    /// of the tail and holds fewer than [`opencode_store::MAX_MESSAGES`]. `then` runs once what came is laid out, with
+    /// whether anything did (a page that fails or does not publish does not). Returns false when nothing is below.
+    pub(super) fn below(&self, tui: &Tui, then: impl FnOnce(&Inner, &Tui, bool) + 'static) -> bool {
+        let laid = bind!(self.this, |inner, tui: &Tui, more: bool| {
+            after_layout(
+                &tui.app,
+                bind!(inner.this, |inner| {
+                    if let Some(tui) = inner.tui.upgrade() {
+                        then(&inner, &tui, more);
+                    }
+                }),
+            )
+        });
+        if self.transcript.mount_newer(tui) {
+            laid(tui, true);
+            return true;
+        }
+        let room = self.transcript.session().is_some_and(|session| {
+            tui.data.read(|state| state.messages(&session).len() < opencode_store::MAX_MESSAGES)
+        });
+        room && self.transcript.load_newer(tui, laid)
     }
 
     fn end_first_jump(&self) {
@@ -506,9 +597,10 @@ impl Inner {
     pub(super) fn clear_navigation(&self) {
         if self.first_jump.replace(false) {
             self.transcript.hint().visible(false);
-            // The first page, if it still comes, moves nothing now.
+            // The first page, if it still comes, moves nothing now, and nor does a newer page.
             if let (Some(tui), Some(session)) = (self.tui.upgrade(), self.transcript.session()) {
                 tui.data.message_window_cancel(&session);
+                self.transcript.cancel_newer();
             }
         }
         let had = self.navigation.replace(None).is_some() || self.slack_height.get() > 0.0;
@@ -538,6 +630,9 @@ impl Inner {
                 return true;
             }
             inner.update_away();
+            if let Some(tui) = inner.tui.upgrade() {
+                inner.fill(&tui);
+            }
             false
         });
     }
