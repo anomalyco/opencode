@@ -449,7 +449,7 @@ pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
         {
             let img_id = super::images::load_src(app, &plugin, &poster);
             cx::read(Dep::Image(plugin.clone(), img_id));
-            let images = app.plugins.shared.images.borrow();
+            let mut images = app.plugins.shared.images.borrow_mut();
             if let Some(pixels) = images.get(&plugin, img_id).and_then(Load::pixels) {
                 let pic = el()
                     .key("video-poster")

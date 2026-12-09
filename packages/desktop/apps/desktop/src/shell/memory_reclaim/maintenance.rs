@@ -41,6 +41,13 @@
 //! 7. **`plugin_host::services::store::rest_parsed_caches()`** — clears and shrinks per-store
 //!    parsed JSON caches (`PARSED_CACHES`, reloaded lazily from SQLite/memory on next read) so
 //!    active sessions that rarely hit `App::on_rest` do not retain stale decoded store values.
+//! 8. **`PluginHostFeature::trim_images_maintenance()`** — dehydrates decoded pixels of unpinned
+//!    source-keyed plugin images (`shared.images`) down to `16 MiB` (capping up to `48 MiB` burst
+//!    retention above rest limits) and unpinned VM-scoped decoded entries idle `>= 5 min` above
+//!    `2 MiB`/plugin (e.g. stale embed captures) into `Load::Dehydrated { bytes, size }`, keeping
+//!    every live `ImageId` handle and dimension intact for transparent on-demand re-decode while
+//!    pinning currently visible surfaces (active-session panels/slots, open aux windows, dialogs,
+//!    popovers, flyouts, pill menus, active Settings page, and visible window-edge slots).
 //!
 //! Intentionally kept strictly `full_rest`-only:
 //! - Active-server `composer_ext.attach.store.rest()` (`is_initial`): spinner redraws bump
@@ -48,8 +55,8 @@
 //!   `trim_active()` ceilings could evict live `media:` ref slots or composer thumbnail decodes.
 //! - Open-document `office::on_rest()`: strips adjacent `+/- 1` scroll-prefetch neighbor pages on
 //!   actively scrolled documents.
-//! - `plugins.shared.images.rest()`: `Images::trim_sources` has no frame/visibility pin and
-//!   removes numeric IDs from `self.map`, risking blanked or orphaned active plugin images.
+//! - Unpinned `plugins.shared.images.rest()`: full rest drops source-keyed images down to `16 MiB`
+//!   without visibility pins once the window is completely idle (`10 s` zero redraws).
 //! - `slot:session.message.footer:` `> 256` wipe: visible timeline rows render footers; wiping
 //!   `empty` bumps `half.epoch`, invalidating every memoized surface of that plugin.
 //! - `session_sweep.clear()` (keeps `Vec` capacity and rebuilds immediately on next poll),
@@ -333,4 +340,5 @@ fn run_quiet_cleanups(s: &mut App) {
         let _ = crate::office::on_rest();
     }
     crate::plugin_host::services::store::rest_parsed_caches();
+    let _ = crate::plugin_host::PluginHostFeature::trim_images_maintenance(s);
 }

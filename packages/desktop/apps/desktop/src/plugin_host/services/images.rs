@@ -55,7 +55,7 @@ impl binding::Service for ImagesHost {
         let plugin = &self.vmx.half.id;
         cx::read(Dep::Image(plugin.clone(), image.0));
         with_app("Images.State", |app| {
-            let images = app.plugins.shared.images.borrow();
+            let mut images = app.plugins.shared.images.borrow_mut();
             let state = match images.get(plugin, image.0) {
                 Some(Load::Loaded { size: [w, h], .. } | Load::Surface { size: [w, h], .. }) => {
                     spec::ImageState {
@@ -71,7 +71,15 @@ impl binding::Service for ImagesHost {
                     height: None,
                     error: Some(why.clone()),
                 },
-                Some(Load::Fetching | Load::Decoding { .. }) => spec::ImageState {
+                Some(Load::Decoding { size: Some([w, h]), .. } | Load::Dehydrated { size: [w, h], .. }) => {
+                    spec::ImageState {
+                        status: spec::ImageStatus::Loading,
+                        width: Some(f64::from(*w)),
+                        height: Some(f64::from(*h)),
+                        error: None,
+                    }
+                }
+                Some(Load::Fetching | Load::Decoding { size: None, .. }) => spec::ImageState {
                     status: spec::ImageStatus::Loading,
                     width: None,
                     height: None,
@@ -335,7 +343,7 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
             (None, None) => return Err("give it an image or a src".into()),
         };
         cx::read(Dep::Image(plugin.clone(), id));
-        let images = app.plugins.shared.images.borrow();
+        let mut images = app.plugins.shared.images.borrow_mut();
         let state = images.get(&plugin, id);
         if matches!(state, None | Some(Load::Failed(_))) && !a.children.is_empty() {
             let mut fallback = std::mem::take(&mut a.children);

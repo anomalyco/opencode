@@ -4,6 +4,7 @@
 //! steps it, so a render only reads it.
 
 pub mod load;
+mod trim;
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -13,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use rune::{Image, ImageCache, Pixels};
 
 use load::{Load, LoadEffect, LoadEvent, Source};
+use trim::SourceTrimPin;
 
 /// Maximum concurrent plugin image fetch+decode tasks.
 const MAX_READERS: usize = 4;
@@ -39,6 +41,10 @@ const MAX_PLUGIN_SURFACE_BYTES: usize = 64 << 20;
 const MAX_PLUGIN_VM_IMAGES: usize = 32;
 /// Maximum combined encoded/decoded bytes for VM-scoped images per plugin (64 MiB: fits 5K captures, -50% from 128 MiB).
 const MAX_PLUGIN_VM_IMAGE_BYTES: usize = 64 << 20;
+/// Maximum decoded/encoded bytes kept per plugin for idle non-visible VM-scoped images across quiet maintenance (2 MiB).
+const MAX_REST_VM_IMAGE_BYTES: usize = 2 << 20;
+/// Idle age after which unpinned non-visible VM-scoped decoded images become eligible for maintenance eviction (5 min).
+const IDLE_VM_IMAGE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
 type ReadPool = Arc<Mutex<(VecDeque<(u32, Source, Option<u32>)>, usize)>>;
 
@@ -67,6 +73,8 @@ enum SurfaceNotify {
 pub struct Images {
     state: StoreState,
     tick: Cell<u64>,
+    /// Monotonic visibility frame generation synced from the host's root view (`sync_frame`).
+    frame_gen: Cell<u64>,
     /// Id → the plugin it belongs to and where it stands.
     map: HashMap<u32, Entry>,
     /// A plugin's loads by `(plugin, source_key, max_size)`, so the same source is the same image.
@@ -86,12 +94,25 @@ pub struct Images {
 /// An image's id and what a reader read for it: its picture, decoding, and its bytes.
 type Fetched = (u32, Result<(Image, Arc<[u8]>), String>);
 
+/// How an entry's `bytes` are decoded by `ImageCache` (governs whether quiet maintenance may
+/// dehydrate decoded pixels and transparently re-decode on demand).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ByteEncoding {
+    /// Encoded image bytes (PNG/JPEG/WebP/GIF/ICO/AVIF/SVG); safe to dehydrate and re-decode.
+    Encoded { max_size: Option<u32> },
+    /// Raw uncompressed RGBA8 pixel bytes or live GPU surface; never dehydrated.
+    RawOrSurface,
+}
+
 struct Entry {
     plugin: String,
     vm: Option<u64>,
     load: Load,
+    encoding: ByteEncoding,
     source_key: Option<(String, Option<u32>)>,
     last_used: Cell<u64>,
+    last_used_gen: Cell<u64>,
+    last_used_at: Cell<rune::time::Instant>,
 }
 
 impl Images {
@@ -99,6 +120,45 @@ impl Images {
         let t = self.tick.get().wrapping_add(1);
         self.tick.set(t);
         t
+    }
+
+    /// Synchronizes the visibility frame generation to a monotonic host frame counter (idempotent within a frame).
+    pub fn sync_frame(&self, frame: u64) {
+        if frame > self.frame_gen.get() {
+            self.frame_gen.set(frame);
+        }
+    }
+
+    /// Current visibility frame generation (`0` before the first frame sync).
+    pub fn frame_gen(&self) -> u64 {
+        self.frame_gen.get()
+    }
+
+    /// Marks `(plugin, id)` as visibly pinned for the current frame generation.
+    pub fn pin(&self, plugin: &str, id: u32) {
+        if let Some(entry) = self.map.get(&id).filter(|e| e.plugin == plugin) {
+            self.touch(entry);
+        }
+    }
+
+    /// Records an LRU tick and, at most once per frame generation, stamps visibility and idle clock.
+    #[inline]
+    fn touch(&self, entry: &Entry) {
+        entry.last_used.set(self.next_tick());
+        let frame = self.frame_gen.get();
+        if frame > 0 && entry.last_used_gen.get() != frame {
+            entry.last_used_gen.set(frame);
+            entry.last_used_at.set(rune::time::Instant::now());
+        }
+    }
+
+    #[inline]
+    fn is_pinned(&self, entry: &Entry) -> bool {
+        let cur = self.frame_gen.get();
+        cur == 0 || {
+            let seen = entry.last_used_gen.get();
+            seen > 0 && seen.saturating_add(1) >= cur
+        }
     }
 
     fn cache(&self) -> Option<&Arc<ImageCache>> {
@@ -140,9 +200,14 @@ impl Images {
         if vm.is_some() {
             self.evict_vm_images(plugin, bytes.len());
         }
+        let encoding = if width == 0 {
+            ByteEncoding::Encoded { max_size: None }
+        } else {
+            ByteEncoding::RawOrSurface
+        };
         let bytes: Arc<[u8]> = bytes.into();
         let image = if width == 0 { cache.load(bytes.clone()) } else { cache.rgba(width, height, bytes.clone()) };
-        self.insert(plugin, vm, Load::Decoding { image, bytes }, None)
+        self.insert(plugin, vm, Load::Decoding { image, bytes, size: None }, encoding, None)
     }
 
     fn evict_vm_images(&mut self, plugin: &str, incoming_bytes: usize) {
@@ -155,7 +220,7 @@ impl Images {
                     Load::Loaded { size: [w, h], bytes, .. } => {
                         (*w as usize).saturating_mul(*h as usize).saturating_mul(4).max(bytes.len())
                     }
-                    Load::Decoding { bytes, .. } => bytes.len(),
+                    Load::Decoding { bytes, .. } | Load::Dehydrated { bytes, .. } => bytes.len(),
                     _ => 0,
                 };
                 (id, e.last_used.get(), sz)
@@ -197,7 +262,7 @@ impl Images {
             self.evict_vm_images(plugin, bytes.len());
         }
         let image = cache.load(bytes.clone());
-        self.insert(plugin, vm, Load::Decoding { image, bytes }, None)
+        self.insert(plugin, vm, Load::Decoding { image, bytes, size: None }, ByteEncoding::Encoded { max_size: None }, None)
     }
 
     /// Clones handles of currently decoding images so a non-realtime headless snapshot run can
@@ -271,7 +336,13 @@ impl Images {
         }
         self.next_surface_gen = self.next_surface_gen.wrapping_add(1).max(1);
         let handle_gen = self.next_surface_gen;
-        self.insert(plugin, vm, Load::Surface { pixels: Pixels::new(), size: [width, height], handle_gen }, None)
+        self.insert(
+            plugin,
+            vm,
+            Load::Surface { pixels: Pixels::new(), size: [width, height], handle_gen },
+            ByteEncoding::RawOrSurface,
+            None,
+        )
     }
 
     /// Updates an existing RGBA image or surface in place (`Images:UpdateRgba`) without allocating
@@ -297,8 +368,13 @@ impl Images {
         let oversized = width > MAX_DIRECT_SURFACE_SIDE || height > MAX_DIRECT_SURFACE_SIDE;
         let cache = oversized.then(|| cache.clone());
         let now = self.next_tick();
+        let frame = self.frame_gen.get();
         let Some(entry) = self.map.get_mut(&id) else { return false };
         entry.last_used.set(now);
+        if frame > 0 && entry.last_used_gen.get() != frame {
+            entry.last_used_gen.set(frame);
+            entry.last_used_at.set(rune::time::Instant::now());
+        }
         let structural = match &mut entry.load {
             Load::Surface { pixels, size, .. } => {
                 let resized = *size != [width, height];
@@ -323,6 +399,7 @@ impl Images {
                 }
                 self.next_surface_gen = self.next_surface_gen.wrapping_add(1).max(1);
                 entry.vm = vm;
+                entry.encoding = ByteEncoding::RawOrSurface;
                 entry.load = Load::Surface { pixels, size: [width, height], handle_gen: self.next_surface_gen };
                 true
             }
@@ -336,9 +413,10 @@ impl Images {
         true
     }
 
-    /// Dependency stamp for `Dep::Image`: changes on status, dimension, or handle-type transitions
-    /// (same-size `UpdateRgba` frames stream straight to the GPU via `Pixels::signature` without
-    /// rebuilding the plugin view tree).
+    /// Pure read-only dependency stamp for `Dep::Image`: changes on status, dimension, or
+    /// handle-type transitions (same-size `UpdateRgba` frames stream straight to the GPU via
+    /// `Pixels::signature` without rebuilding the plugin view tree). Does not stamp visibility so
+    /// off-screen region/settings hash passes never falsely pin hidden images.
     pub fn dep_stamp(&self, plugin: &str, id: u32) -> (&'static str, Option<[u32; 2]>, u64) {
         match self.map.get(&id).filter(|e| e.plugin == plugin) {
             Some(entry) => (entry.load.status(), entry.load.size(), entry.load.handle_gen()),
@@ -364,13 +442,19 @@ impl Images {
         let max_size = max_size.map(|m| m.clamp(16, MAX_SCALED_SIDE));
         let full_key = (plugin.to_owned(), key.clone(), max_size);
         if let Some(&id) = self.by_source.get(&full_key) {
-            let now = self.next_tick();
+            self.rehydrate_if_needed(id);
             if let Some(entry) = self.map.get(&id) {
-                entry.last_used.set(now);
+                self.touch(entry);
             }
             return id;
         }
-        let id = self.insert(plugin, None, Load::Fetching, Some((key, max_size)));
+        let id = self.insert(
+            plugin,
+            None,
+            Load::Fetching,
+            ByteEncoding::Encoded { max_size },
+            Some((key, max_size)),
+        );
         self.by_source.insert(full_key, id);
         let sent = match source() {
             Some(source) => {
@@ -385,18 +469,57 @@ impl Images {
         if let Err(why) = sent {
             self.step(id, LoadEvent::Fetched(Err(why.into())));
         }
-        self.trim_sources(MAX_SOURCE_ENTRIES * 2, MAX_ACTIVE_SOURCE_PIXELS, Some(id));
+        let _ = self.trim_sources(MAX_SOURCE_ENTRIES * 2, MAX_ACTIVE_SOURCE_PIXELS, SourceTrimPin::Single(id));
         id
     }
 
-    fn insert(&mut self, plugin: &str, vm: Option<u64>, load: Load, source_key: Option<(String, Option<u32>)>) -> u32 {
+    fn insert(
+        &mut self,
+        plugin: &str,
+        vm: Option<u64>,
+        load: Load,
+        encoding: ByteEncoding,
+        source_key: Option<(String, Option<u32>)>,
+    ) -> u32 {
         if matches!(load, Load::Decoding { .. }) {
             self.decoding_count += 1;
         }
         let now = self.next_tick();
         self.next += 1;
-        self.map.insert(self.next, Entry { plugin: plugin.to_owned(), vm, load, source_key, last_used: Cell::new(now) });
+        self.map.insert(self.next, Entry {
+            plugin: plugin.to_owned(),
+            vm,
+            load,
+            encoding,
+            source_key,
+            last_used: Cell::new(now),
+            last_used_gen: Cell::new(self.frame_gen.get()),
+            last_used_at: Cell::new(rune::time::Instant::now()),
+        });
         self.next
+    }
+
+    fn rehydrate_if_needed(&mut self, id: u32) {
+        let Some((bytes, max_size)) = self.map.get(&id).and_then(|e| match (&e.load, e.encoding) {
+            (Load::Dehydrated { bytes, .. }, ByteEncoding::Encoded { max_size }) if !bytes.is_empty() => {
+                Some((bytes.clone(), max_size))
+            }
+            _ => None,
+        }) else {
+            return;
+        };
+        let Some(cache) = self.cache().cloned() else { return };
+        let image = match max_size {
+            Some(max_px) if load::mime(&bytes) != "image/svg+xml" => {
+                cache.load_scaled(bytes, max_px as f32, 1.0)
+            }
+            _ => cache.load(bytes),
+        };
+        let ready = image.is_ready();
+        let _ = self.step(id, LoadEvent::Rehydrate(image));
+        if ready {
+            let _ = self.step(id, LoadEvent::Decoded);
+        }
     }
 
     fn enqueue(&mut self, id: u32, source: Source, max_size: Option<u32>) -> bool {
@@ -469,57 +592,6 @@ impl Images {
         true
     }
 
-    /// Evicts oldest source-keyed plugin images (favicons, web/data URLs) above rest limits
-    /// and releases excess hash-table capacity.
-    pub fn rest(&mut self) {
-        self.trim_sources(MAX_SOURCE_ENTRIES, MAX_REST_SOURCE_PIXELS, None);
-        if self.map.capacity() > self.map.len().saturating_mul(2).saturating_add(16) {
-            self.map.shrink_to(self.map.len().max(16));
-        }
-        if self.by_source.capacity() > self.by_source.len().saturating_mul(2).saturating_add(16) {
-            self.by_source.shrink_to(self.by_source.len().max(16));
-        }
-    }
-
-    fn trim_sources(&mut self, max_entries: usize, max_pixels: usize, pin: Option<u32>) {
-        let weight_of = |e: &Entry| match &e.load {
-            Load::Loaded { size: [w, h], .. } => (*w as usize).saturating_mul(*h as usize).saturating_mul(16) / 3,
-            Load::Decoding { bytes, .. } => bytes.len(),
-            _ => 0,
-        };
-        let mut count = self.by_source.len();
-        let mut pixels: usize = self
-            .map
-            .values()
-            .filter(|e| e.source_key.is_some())
-            .map(&weight_of)
-            .sum();
-        while count > 1 && (count > max_entries || pixels > max_pixels) {
-            let need_pixels = count <= max_entries;
-            let oldest = self
-                .map
-                .iter()
-                .filter(|(id, e)| {
-                    e.source_key.is_some()
-                        && pin != Some(**id)
-                        && !matches!(e.load, Load::Fetching)
-                        && (!need_pixels || weight_of(e) > 0)
-                })
-                .min_by_key(|(_, e)| e.last_used.get())
-                .map(|(&id, _)| id);
-            let Some(id) = oldest else { break };
-            if let Some(removed) = self.map.remove(&id) {
-                if matches!(removed.load, Load::Decoding { .. }) {
-                    self.decoding_count = self.decoding_count.saturating_sub(1);
-                }
-                pixels = pixels.saturating_sub(weight_of(&removed));
-                if let Some((key, max_size)) = removed.source_key {
-                    self.by_source.remove(&(removed.plugin, key, max_size));
-                    count = count.saturating_sub(1);
-                }
-            }
-        }
-    }
 
     /// Steps every image whose bytes landed or whose decode settled; true when what a render
     /// reads moved. At rest it does nothing.
@@ -570,7 +642,7 @@ impl Images {
         (changed, changed && only_plugin)
     }
 
-    fn step(&mut self, id: u32, event: LoadEvent) -> bool {
+    pub(super) fn step(&mut self, id: u32, event: LoadEvent) -> bool {
         let Some(entry) = self.map.get_mut(&id) else { return false };
         let was_decoding = matches!(entry.load, Load::Decoding { .. });
         let (next, effect) = std::mem::replace(&mut entry.load, Load::Fetching).step(event);
@@ -583,10 +655,15 @@ impl Images {
         effect == Some(LoadEffect::Changed)
     }
 
-    /// Plugin `plugin`'s image `id`, if it has one by that id.
-    pub fn get(&self, plugin: &str, id: u32) -> Option<&Load> {
-        let entry = self.map.get(&id).filter(|e| e.plugin == plugin)?;
-        entry.last_used.set(self.next_tick());
+    /// Plugin `plugin`'s image `id`, if it has one by that id. Transparently re-hydrates
+    /// [`Load::Dehydrated`] entries on demand so live `ImageId` handles never break.
+    pub fn get(&mut self, plugin: &str, id: u32) -> Option<&Load> {
+        if !self.map.get(&id).is_some_and(|e| e.plugin == plugin) {
+            return None;
+        }
+        self.rehydrate_if_needed(id);
+        let entry = self.map.get(&id)?;
+        self.touch(entry);
         Some(&entry.load)
     }
 
@@ -622,7 +699,9 @@ impl Images {
                 .saturating_add(e.plugin.capacity())
                 .saturating_add(e.source_key.as_ref().map_or(0, |(k, _)| k.capacity()));
             match &e.load {
-                Load::Decoding { bytes, .. } | Load::Loaded { bytes, .. } => {
+                Load::Decoding { bytes, .. }
+                | Load::Loaded { bytes, .. }
+                | Load::Dehydrated { bytes, .. } => {
                     if !bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(bytes).cast::<()>() as usize) {
                         total = total.saturating_add(bytes.len());
                     }

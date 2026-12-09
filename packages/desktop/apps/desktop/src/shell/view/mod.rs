@@ -83,6 +83,7 @@ pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> std::sync::Arc<Pal> 
 /// page zoom into the device scale, so every size, border, icon and motion is the zoomed one.
 pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.bump_view_runs();
+    rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
     cx.zoom(*s.zoom);
     let p = &sync_window_palette(s, cx);
     session_view::knobs::sync_tables(&s.diag.knobs);

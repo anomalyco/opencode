@@ -8,8 +8,8 @@ use std::sync::OnceLock;
 
 use opencode_plugin_runtime::contribs::allowed;
 use opencode_plugin_runtime::js::{
-    Data, HostCtx, JsError, JsObj, JsResult, Val, arg_fn, arg_opt_bool, arg_opt_str, arg_str,
-    arg_val, call_fn_val, method,
+    Data, HostCtx, JsError, JsObj, JsResult, Val, arg_fn, arg_i64, arg_opt_bool, arg_opt_str,
+    arg_str, arg_val, call_fn_val, method,
 };
 use opencode_plugin_spec::{self as spec, ContributionKind, Half as SpecHalf, ServiceName};
 
@@ -69,6 +69,54 @@ return (function(ctx, namesCsv, getService) {
 });
 "#;
 
+/// Installs all allowed `ctx.Add*` contribution methods backed by a single host dispatcher closure
+/// so window VMs do not eagerly allocate 18 separate Rust `local_fn` host closures at boot.
+const ADD_METHODS_JS: &str = r#"
+return (function(ctx, namesCsv, addContrib) {
+  const names = namesCsv.split(",");
+  for (let i = 0; i < names.length; i++) {
+    const idx = i;
+    const key = names[idx];
+    if (!key) continue;
+    ctx[key] = function(spec) {
+      return addContrib(idx, spec);
+    };
+  }
+});
+"#;
+
+fn allowed_kinds(kind: Kind) -> &'static [ContributionKind] {
+    static WINDOW: OnceLock<Vec<ContributionKind>> = OnceLock::new();
+    static APP: OnceLock<Vec<ContributionKind>> = OnceLock::new();
+    let slot = match kind {
+        Kind::Window => &WINDOW,
+        Kind::App => &APP,
+    };
+    slot.get_or_init(|| {
+        ContributionKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| allowed(*k, kind))
+            .collect()
+    })
+}
+
+fn contrib_methods_csv(kind: Kind) -> &'static str {
+    static WINDOW: OnceLock<String> = OnceLock::new();
+    static APP: OnceLock<String> = OnceLock::new();
+    let slot = match kind {
+        Kind::Window => &WINDOW,
+        Kind::App => &APP,
+    };
+    slot.get_or_init(|| {
+        allowed_kinds(kind)
+            .iter()
+            .map(|k| k.method())
+            .collect::<Vec<_>>()
+            .join(",")
+    })
+}
+
 fn service_names_csv(kind: Kind) -> &'static str {
     static WINDOW: OnceLock<String> = OnceLock::new();
     static APP: OnceLock<String> = OnceLock::new();
@@ -90,8 +138,8 @@ fn service_names_csv(kind: Kind) -> &'static str {
 
 /// Builds the `ctx` JS object for VM `vmx`.
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, hot: &JsObj) -> JsResult<Val> {
-    let obj = ctx.new_object(32);
     let half = &vmx.half;
+    let obj = ctx.new_object(if half.kind == Kind::Window { 28 } else { 12 });
 
     let k_id = ctx.key("id");
     let v_id = ctx.new_str(&half.id);
@@ -174,16 +222,29 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, hot: &JsObj) -> JsResult<Val>
     };
     services::lazy_signals(ctx, vmx, obj, "ctx", ctx_signals)?;
 
-    for kind in ContributionKind::ALL.iter().copied().filter(|k| allowed(*k, half.kind)) {
-        let v = vmx.clone();
-        method(ctx, obj, kind.method(), move |ctx, args| {
-            let spec_val = arg_val(args, 0);
-            if !ctx.is_object(spec_val) {
-                return Err(JsError::type_error(format!("{}: spec must be an object", kind.method())));
-            }
-            add(ctx, &v, kind, spec_val)
-        });
-    }
+    let kinds = allowed_kinds(half.kind);
+    let v = vmx.clone();
+    let add_contrib = ctx.new_local_fn("ctx.Add", move |ctx, args| {
+        let idx = arg_i64(args, 0).map_err(|e| e.to_val(ctx))?;
+        let Some(&kind) = usize::try_from(idx).ok().and_then(|i| kinds.get(i)) else {
+            return Err(JsError::runtime("unknown contribution kind").to_val(ctx));
+        };
+        let spec_val = arg_val(args, 1);
+        if !ctx.is_object(spec_val) {
+            return Err(
+                JsError::type_error(format!("{}: spec must be an object", kind.method()))
+                    .to_val(ctx),
+            );
+        }
+        add(ctx, &v, kind, spec_val).map_err(|e| e.to_val(ctx))
+    });
+    let add_names_csv = ctx.new_str(contrib_methods_csv(half.kind));
+    opencode_plugin_runtime::chunk::eval_call(
+        ctx,
+        "=ctx.Add",
+        ADD_METHODS_JS,
+        &[obj, add_names_csv, add_contrib],
+    )?;
 
     Ok(obj)
 }
@@ -208,34 +269,8 @@ fn add(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, spec_val: V
 
 /// The `Contribution` an `Add*` returns: `Withdraw` takes it out, `Refresh` redraws it.
 fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id: String) -> JsResult<Val> {
-    let handle = ctx.new_object(3);
-    let (v, gone) = (vmx.clone(), id.clone());
-    method(ctx, handle, "Withdraw", move |_, _| {
-        let on_close = (kind == ContributionKind::Window)
-            .then(|| {
-                v.with_contribs(|c: &mut Contribs| {
-                    c.windows
-                        .iter()
-                        .find(|w| w.spec.id == gone)
-                        .and_then(|w| w.f("onClose").cloned())
-                })
-            })
-            .flatten();
-        v.with_contribs(|c: &mut Contribs| c.withdraw(kind, &gone));
-        if kind == ContributionKind::Window {
-            super::cx::ask(
-                &v.half.id,
-                super::cx::Request::Window(crate::plugin_host::aux_windows::WindowAction::Withdraw {
-                    id: gone.clone(),
-                    on_close,
-                }),
-            );
-        }
-        v.half.epoch.set(v.half.epoch.get() + 1);
-        crate::plugin_host::contrib::bump();
-        crate::plugin_host::bump();
-        Ok(Val::UNDEFINED)
-    });
+    let is_server_source = kind == ContributionKind::ServerSource;
+    let handle = ctx.new_object(if is_server_source { 3 } else { 2 });
 
     let v = vmx.clone();
     method(ctx, handle, "Refresh", move |_, _| {
@@ -244,7 +279,7 @@ fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id
         Ok(Val::UNDEFINED)
     });
 
-    if kind == ContributionKind::ServerSource {
+    if is_server_source {
         let order = vmx
             .with_contribs(|c| c.server_sources.iter().find(|s| s.spec.id == id).and_then(|s| s.spec.order))
             .unwrap_or(0);
@@ -267,6 +302,36 @@ fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id
             crate::plugin_host::contrib::bump();
             super::server_sources::withdraw(&v.half.id, &source);
             super::cx::ask(&v.half.id, super::cx::Request::ServersChanged);
+            Ok(Val::UNDEFINED)
+        });
+    } else {
+        let (v, gone) = (vmx.clone(), id);
+        method(ctx, handle, "Withdraw", move |_, _| {
+            let on_close = (kind == ContributionKind::Window)
+                .then(|| {
+                    v.with_contribs(|c: &mut Contribs| {
+                        c.windows
+                            .iter()
+                            .find(|w| w.spec.id == gone)
+                            .and_then(|w| w.f("onClose").cloned())
+                    })
+                })
+                .flatten();
+            v.with_contribs(|c: &mut Contribs| c.withdraw(kind, &gone));
+            if kind == ContributionKind::Window {
+                super::cx::ask(
+                    &v.half.id,
+                    super::cx::Request::Window(
+                        crate::plugin_host::aux_windows::WindowAction::Withdraw {
+                            id: gone.clone(),
+                            on_close,
+                        },
+                    ),
+                );
+            }
+            v.half.epoch.set(v.half.epoch.get() + 1);
+            crate::plugin_host::contrib::bump();
+            crate::plugin_host::bump();
             Ok(Val::UNDEFINED)
         });
     }
