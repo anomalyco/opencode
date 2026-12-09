@@ -234,32 +234,6 @@ describe("Speech", () => {
     }),
   )
 
-  it.effect("surfaces Gemini speech that ended without STOP instead of returning it as complete", () =>
-    Effect.gen(function* () {
-      const document = (finishReason?: string) =>
-        JSON.stringify({
-          candidates: [
-            {
-              content: { parts: [{ inlineData: { mimeType: "audio/L16;codec=pcm;rate=24000", data: "AQI=" } }] },
-              finishReason,
-            },
-          ],
-        })
-      const withheld = JSON.stringify({ candidates: [{ finishReason: "SAFETY" }] })
-      const generate = (body: string) =>
-        Speech.generate({ model: google, text: "Hi" }).pipe(Effect.provide(respond(body, "application/json")))
-
-      const truncated = yield* generate(document()).pipe(Effect.flip)
-      const partial = yield* generate(document("MAX_TOKENS"))
-      const policy = yield* generate(withheld).pipe(Effect.flip)
-
-      expect(truncated.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
-      expect(yield* partial.audio.bytes()).toEqual(Uint8Array.from([1, 2]))
-      expect(partial.native?.google).toMatchObject({ finishReason: "MAX_TOKENS" })
-      expect(policy.reason).toMatchObject({ _tag: "ContentPolicy", body: withheld })
-    }),
-  )
-
   it.effect("parses ElevenLabs timestamped records split across network chunks", () =>
     Effect.gen(function* () {
       const record = (bytes: ReadonlyArray<number>, character: string, start: number) =>

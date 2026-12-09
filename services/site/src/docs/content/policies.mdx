@@ -200,6 +200,13 @@ delivers; its own policies keep applying either way.
 | `skill.use`  | A [skill](/skills) by its ID                                      |
 | `plugin.use` | A [plugin](/plugins) by unversioned package name or absolute path |
 
+A Git or URL plugin is allowed by its exact source as npm records it: a plugin listed as
+`https://github.com/acme/plugin` is recorded as `git+https://github.com/acme/plugin.git`,
+and `acme/plugin` as `github:acme/plugin`. Wildcards don't allow these, since a wildcard
+over a URL is not a safe boundary; only a bare `*` does. A `file:` or other local plugin
+is matched by its absolute path, and an npm alias by the package it installs. A deny also
+matches the plugin as written in config.
+
 ```jsonc
 {
   "policies": [

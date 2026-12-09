@@ -140,9 +140,7 @@ impl Inner {
     fn media(&self, tui: &Tui, _: Option<&str>) {
         let Some(tui) = tui.weak().upgrade() else { return };
         tui.dialogs.clear();
-        let gallery = crate::media::gallery(&tui, &self.session);
-        let (items, index) = crate::media::model::viewer_media(&gallery, None);
-        crate::media::viewer::open(&tui, items, index, Default::default());
+        crate::media::open_gallery(&tui, &self.session, None);
     }
 
     /// `session.rename`: the dialog from the palette or a key; `/rename <title>` renames at once, and a bare
