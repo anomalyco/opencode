@@ -589,10 +589,12 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command};
     use std::sync::OnceLock;
 
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -609,30 +611,47 @@ mod platform {
     }
 
     /// The job every plugin process joins: closing it, as the app's exit does, kills them all.
-    fn job() -> Option<isize> {
-        static JOB: OnceLock<Option<isize>> = OnceLock::new();
-        *JOB.get_or_init(|| {
-            // SAFETY: plain Win32 calls with valid, zeroed arguments; the handle stays open for the
-            // app's life on purpose.
-            unsafe {
-                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if job.is_null() {
-                    return None;
-                }
-                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-                (SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const info).cast(), size) != 0).then_some(job as isize)
+    fn job() -> Option<RawHandle> {
+        // A static `OnceLock` never drops, keeping a configured job handle open until process exit;
+        // if configuration fails (or unwinds), the local `OwnedHandle` drops and closes it once.
+        static JOB: OnceLock<Option<OwnedHandle>> = OnceLock::new();
+        JOB.get_or_init(|| {
+            // SAFETY: null security attributes and null name create a new anonymous job object
+            // owned exclusively by this process.
+            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+                return None;
             }
+            // SAFETY: `CreateJobObjectW` returned a non-null, non-invalid kernel handle with sole
+            // ownership transferred into `OwnedHandle`.
+            let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+            // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a Win32 POD struct whose all-zero
+            // bit pattern is valid.
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            // SAFETY: `job` is a live job object handle owned here and `info` is valid for `size`
+            // bytes matching `JobObjectExtendedLimitInformation`.
+            let configured = unsafe {
+                SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    size,
+                ) != 0
+            };
+            configured.then_some(job)
         })
+        .as_ref()
+        .map(OwnedHandle::as_raw_handle)
     }
 
     pub fn adopt(child: &Child) {
-        use std::os::windows::io::AsRawHandle;
         if let Some(job) = job() {
-            // SAFETY: both handles are open; a process already in a job that forbids nesting just
-            // stays out of ours.
-            unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle() as _) };
+            // SAFETY: `job` lives in `JOB` for the process lifetime and `child` keeps its process
+            // handle open across the call; a process already in a job that forbids nesting stays
+            // out of ours.
+            unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) };
         }
     }
 }
