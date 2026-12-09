@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
@@ -46,7 +46,29 @@ fn run(rx: Receiver<Sound>) {
     }
 }
 
+/// Owns a Win32 playback event handle and closes it on drop.
+struct EventHandle(HANDLE);
+
+impl EventHandle {
+    fn new() -> windows::core::Result<Self> {
+        // SAFETY: creating an unnamed auto-reset event with default security borrows no pointers.
+        let handle = unsafe { CreateEventW(None, false, false, None) }?;
+        Ok(Self(handle))
+    }
+}
+
+impl Drop for EventHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: `self.0` came from `CreateEventW`, is valid, and is uniquely owned here.
+            unsafe { CloseHandle(self.0) }.ok();
+        }
+    }
+}
+
 fn stream(rx: &Receiver<Sound>) -> windows::core::Result<()> {
+    // Declared outside the block so `render` and `client` drop before `CloseHandle`.
+    let mut event = None;
     // SAFETY: COM calls on this thread's objects; the format is interleaved stereo float.
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -57,8 +79,8 @@ fn stream(rx: &Receiver<Sound>) -> windows::core::Result<()> {
         let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: rate, nAvgBytesPerSec: rate * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
         let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER.as_nanos() as i64 / 100, 0, &format, None)?;
-        let event = CreateEventW(None, false, false, None)?;
-        client.SetEventHandle(event)?;
+        let handle = event.insert(EventHandle::new()?).0;
+        client.SetEventHandle(handle)?;
         let render: IAudioRenderClient = client.GetService()?;
         let frames = client.GetBufferSize()?;
         // The room and the noise from the numbers the first sound drew for them.
@@ -100,12 +122,11 @@ fn stream(rx: &Receiver<Sound>) -> windows::core::Result<()> {
                     started = client.Start().is_ok();
                 }
             }
-            if WaitForSingleObject(event, 50) != WAIT_OBJECT_0 && !started {
+            if WaitForSingleObject(handle, 50) != WAIT_OBJECT_0 && !started {
                 break;
             }
         }
         client.Stop().ok();
-        CloseHandle(event).ok();
     }
     Ok(())
 }
