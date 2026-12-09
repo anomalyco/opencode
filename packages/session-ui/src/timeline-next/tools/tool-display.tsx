@@ -14,6 +14,7 @@ import {
   ToolRegistry,
   type ToolProps,
 } from "../../tools/tool-renderer"
+import { ToolArtifacts } from "../../tools/artifact-card"
 import { ToolMcpApp } from "../../tools/mcp-app-view"
 import { ToolResultImages, type ToolImage } from "../../tools/tool-result-images"
 import { CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, repeatCountOf, splitToolNamespace } from "../codemode"
@@ -182,6 +183,7 @@ export function ToolDisplay(
         </Switch>
         <Show when={!local.grouped}>
           <ToolMcpApp {...toolProps} />
+          <ToolArtifacts {...toolProps} />
         </Show>
         <ToolResultImages images={toolProps.images ?? []} onContentRendered={toolProps.onContentRendered} />
       </div>

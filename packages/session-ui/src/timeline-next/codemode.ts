@@ -18,6 +18,7 @@ type SyntheticMetadata = {
   repeatCount?: number
   status?: "completed"
   mcpApp?: JsonValue
+  artifact?: JsonValue
 }
 
 /** Maximum distinct (post-dedup) inner calls to flatten into normal timeline rows. Above this stays a Script row. */
@@ -34,6 +35,8 @@ export type CollapsedExecuteCall = {
   count: number
   /** The view an MCP tool attached to the call (`mcpApp`), shown under its row. */
   mcpApp?: JsonValue
+  /** The artifact the call published (`artifact`), shown as a card under its row. */
+  artifact?: JsonValue
 }
 
 export type FlattenedExecutePart = {
@@ -87,6 +90,7 @@ export function collapseExecuteCallsFromMetadata(metadata: ExecuteCallsMetadata)
       previous.count += 1
       previous.status = previous.status === "running" || normalized.status === "running" ? "running" : normalized.status
       previous.mcpApp = normalized.mcpApp ?? previous.mcpApp
+      previous.artifact = normalized.artifact ?? previous.artifact
       continue
     }
 
@@ -260,6 +264,8 @@ function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall,
 
   if (call.mcpApp !== undefined && call.status === "completed") metadata.mcpApp = call.mcpApp
 
+  if (call.artifact !== undefined && call.status === "completed") metadata.artifact = call.artifact
+
   const state = Match.value(call.status).pipe(
     Match.when("running", (): Tool["state"] => ({ status: "running", input: call.input, metadata })),
     Match.when("error", (): Tool["state"] => ({
@@ -332,7 +338,7 @@ function normalizeExecuteCall(raw: JsonValue): Omit<CollapsedExecuteCall, "count
 
   if (raw.tool === "llm") return { tool: CODEMODE_LLM_TOOL, status, input }
 
-  return { tool: toolName(raw.tool), status, input, mcpApp: raw.mcpApp }
+  return { tool: toolName(raw.tool), status, input, mcpApp: raw.mcpApp, artifact: raw.artifact }
 }
 
 function isEditTool(name: string): boolean {

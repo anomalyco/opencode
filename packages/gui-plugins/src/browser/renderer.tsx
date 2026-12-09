@@ -12,8 +12,10 @@ import {
   untrack,
 } from "solid-js"
 import { Button } from "@opencode/ui/button"
+import { Icon } from "@opencode/ui/icon"
 import { Loader } from "@opencode/ui/loader"
-import { Command, createKeyed, LinkHandler, MenuItem, SettingsPage, Style, type Plugin } from "@opencode/plugin/gui"
+import type { ArtifactInfo } from "@opencode/client/promise"
+import { Command, createKeyed, LinkHandler, MenuItem, SettingsPage, Style, type Plugin, type SessionRef } from "@opencode/plugin/gui"
 import { BuiltinAppLink, builtinContext, BuiltinCommand, BuiltinPanel, BuiltinPromptGate, onIdle, type BuiltinPanelTab } from "@opencode/plugin/gui/builtin"
 import { Browser, type ExperimentalBrowserTab } from "@opencode/plugin/gui/browser"
 import type definition from "./index"
@@ -32,6 +34,7 @@ import {
 import { PageIcon } from "./page-icon"
 import { savedTab, tabIcon, tabTitle } from "./saved-tabs"
 import { artifactLink, artifactWebURL } from "./artifact-link"
+import { viewedArtifact } from "./artifact-viewer"
 import { attachable } from "./prompt-gate"
 import { remotePath, workspacePrefix } from "./remote-address"
 import { viewportToolbarAvailable } from "./viewport-toolbar-machine"
@@ -84,6 +87,54 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       }
 
       ctx.toast.show({ variant: "error", title: ctx.t("artifact.unavailable") })
+    },
+  })
+
+  // The artifacts each session's location published, so a tab on one draws as that artifact rather than a web page.
+  // Read when a session first asks, and again when an artifact opens or a tab shows an address they might name.
+  const [published, setPublished] = createSignal<ReadonlyMap<string, readonly ArtifactInfo[]>>(new Map())
+  const listed = new Set<string>()
+
+  const refresh = (session: SessionRef) => {
+    const location = session.location
+
+    if (!location) return
+    listed.add(session.key)
+    void session.server.client.experimental.artifacts
+      .list({ location })
+      .then((result) => setPublished((current) => new Map(current).set(session.key, result.data)))
+      .catch(() => undefined)
+  }
+
+  const viewed = (session: SessionRef, address: string | undefined) => {
+    if (!address) return undefined
+
+    if (!listed.has(session.key)) untrack(() => refresh(session))
+
+    return viewedArtifact(address, published().get(session.key) ?? [], session.server.url)
+  }
+
+  // An address no listed artifact names, on an artifact's site or the local scheme, may be one published since.
+  const unknown = (session: SessionRef, address: string) => {
+    const page = URL.parse(address)
+    const artifacts = published().get(session.key) ?? []
+
+    if (!page || viewedArtifact(address, artifacts, session.server.url)) return
+
+    if (page.protocol === "artifact:" || artifacts.some((item) => URL.parse(item.url)?.origin === page.origin))
+      refresh(session)
+  }
+
+  // The timeline's artifact cards open their artifact here whatever the link setting says: the pane draws it as one.
+  ctx.add(LinkHandler, {
+    priority: 7,
+    match: (link) => link.origin === "artifact" && !!link.session && !!model()?.available(link.session),
+    open(link) {
+      const session = link.session
+
+      if (!session) return
+      refresh(session)
+      model()?.openURL(session, artifactLink(link.href, session.server.url) ?? link.href)
     },
   })
 
@@ -518,14 +569,21 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   // Stable tab objects with live labels, so title and URL changes never remount a trigger.
   const tabs = new Map<string, Map<string, BuiltinPanelTab>>()
 
-  const create = (session: string, id: string): BuiltinPanelTab => {
+  const create = (ref: SessionRef, id: string): BuiltinPanelTab => {
+    const session = ref.key
     // The tab's page as the last run left it. The strip draws it until the desktop reports the tab again, and keeps
     // its title and icon until the tab's page has its own, so the label never changes while a restored page loads.
     const saved = () => savedTab(ctx.stores.tabs.value, session, id)
     const page = () => model()?.tab({ key: session }, id) ?? saved()
 
+    // A tab on a published artifact is labelled as the artifact, not as the page its address loads.
+    const artifact = () => viewed(ref, page()?.url)
+
     const text = () => {
       const tab = page()
+      const shown = artifact()
+
+      if (shown) return shown.title
 
       // A tab a link opened keeps this label until its page names itself, so it is relabelled once: never with
       // Chromium's name for a document that has not named itself, which is its address.
@@ -547,7 +605,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       },
       label: () => (
         <div class="flex items-center gap-1.5">
-          <PageIcon icon={icon()} />
+          <Show when={artifact()} fallback={<PageIcon icon={icon()} />}>
+            <Icon name="globe" class="shrink-0" />
+          </Show>
           <span class="max-w-40 truncate">{text()}</span>
           <Show when={model()?.asking({ key: session }, id) ? "prompt.tab" : model()?.unseen({ key: session }, id) && "tab.activity"}>
             {(status) => <span role="img" aria-label={ctx.t(status())} class="size-1.5 shrink-0 rounded-full" classList={{ "bg-v2-state-fg-warning": status() === "prompt.tab", "bg-v2-state-fg-info": status() === "tab.activity" }} />}
@@ -608,7 +668,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       }
 
       const previous = tabs.get(input.session.key)
-      const next = new Map(ids.map((id) => [id, previous?.get(id) ?? create(input.session.key, id)]))
+      const next = new Map(ids.map((id) => [id, previous?.get(id) ?? create(input.session, id)]))
       tabs.set(input.session.key, next)
 
       return [...next.values()]
@@ -627,6 +687,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
                     session={props.session}
                     screen={props.screen}
                     model={value()}
+                    artifact={(address) => viewed(props.session, address)}
+                    unknown={(address) => unknown(props.session, address)}
                   />
                 </Suspense>
               }

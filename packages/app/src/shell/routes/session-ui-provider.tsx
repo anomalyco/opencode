@@ -9,6 +9,8 @@ import { sessionHref } from "@/shell/routes/session"
 import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { usePlatform } from "@/runtime/platform/platform"
+import { usePluginAttachment } from "@/runtime/plugin/attachment"
+import { usePluginHost } from "@/runtime/plugin/host"
 import { formatServerError, isSessionNotFoundError } from "@/runtime/server/errors"
 import { findSessionTab, useTabs } from "@/shell/tabs/tabs"
 import { readLocalImage } from "@/runtime/server/image"
@@ -46,6 +48,8 @@ export function SessionUIProvider(
   const language = useLanguage()
   const settings = useSettings()
   const platform = usePlatform()
+  const links = usePluginHost().links
+  const attachment = usePluginAttachment()
   const directory = () => props.directory
 
   const readImage = createMemo<ReadMarkdownImage>(() => {
@@ -290,6 +294,8 @@ export function SessionUIProvider(
         peekMedia={(uri, mime) => serverSDK.media.peek(uri, mime)}
         toolFile={toolFile}
         mcpApp={mcpApp()}
+        openExternal={(url) => platform.openExternal(url)}
+        openLink={(href, origin) => links.open({ href, origin, session: attachment.current() })}
         turnDiff={turnDiff()}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}

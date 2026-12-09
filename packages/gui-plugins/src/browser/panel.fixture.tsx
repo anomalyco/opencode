@@ -839,7 +839,14 @@ export function browserPaneFixture(input: PaneHost | LabHost) {
               sent={store.sent}
               external={store.external.at(-1)}
             >
-              <SessionBrowserPane tab={current} session={session()} screen={screen} model={model} />
+              <SessionBrowserPane
+                tab={current}
+                session={session()}
+                screen={screen}
+                model={model}
+                artifact={() => undefined}
+                unknown={() => {}}
+              />
             </input.Frame>
           </PanelContext.Provider>
         </PluginContext.Provider>
@@ -986,7 +993,14 @@ export function browserPaneFixture(input: PaneHost | LabHost) {
           <p>Highlight owners: {store.highlights.map((item) => item.sessionKey).join(",")}</p>
           <div style={{ position: "relative", width: `${store.width}px`, height: "360px", border: "1px solid #555" }}>
             <Show when={store.mounted}>
-              <SessionBrowserPane tab={current} session={session()!} screen={screen} model={model} />
+              <SessionBrowserPane
+                tab={current}
+                session={session()!}
+                screen={screen}
+                model={model}
+                artifact={() => undefined}
+                unknown={() => {}}
+              />
             </Show>
             <ResizeHandle
               data-testid="pane-resize-handle"

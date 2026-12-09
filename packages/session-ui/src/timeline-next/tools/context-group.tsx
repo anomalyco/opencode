@@ -31,6 +31,7 @@ import { sameFileFact, toolStopped } from "../../timeline/facts"
 import { activityLabel, activityText, usedLabel } from "./activity-label"
 import { NamespaceChip } from "./codemode-tools"
 import { FileGroup } from "./file-group"
+import { GroupArtifacts } from "../../tools/artifact-card"
 import { GroupMcpApps } from "../../tools/mcp-app-view"
 import { ToolResultImages } from "../../tools/tool-result-images"
 import { canViewExecuteCode, ExecuteCodeAction } from "./script"
@@ -381,6 +382,7 @@ export function ContextGroup(props: {
             tools={props.parts.flatMap((part) => (part.type === "tool" ? [part] : []))}
             onContentRendered={props.onSizeChange}
           />
+          <GroupArtifacts tools={props.parts.flatMap((part) => (part.type === "tool" ? [part] : []))} />
         </div>
       </Show>
     </Show>

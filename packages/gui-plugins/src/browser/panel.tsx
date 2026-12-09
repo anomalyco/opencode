@@ -27,6 +27,7 @@ import {
   type JSX,
   type ParentProps,
 } from "solid-js"
+import type { ArtifactInfo } from "@opencode/client/promise"
 import type { Browser } from "@opencode/plugin-browser/rpc"
 import {
   createKeyed,
@@ -105,6 +106,10 @@ export default function SessionBrowserPane(props: {
   session: MountedSession
   screen: SessionScreen
   model: Model
+  /** The published artifact an address shows, which the pane draws as that artifact rather than a web page. */
+  artifact: (address: string) => ArtifactInfo | undefined
+  /** An address the pane shows that no artifact it knows names. */
+  unknown: (address: string) => void
 }) {
   const plugin = usePlugin<typeof definition>()
   const keybinds = plugin.keybinds
@@ -116,6 +121,11 @@ export default function SessionBrowserPane(props: {
   const state = () => props.model.tab(props.session, props.tab().id)
   const address = () => (state()?.url === "about:blank" ? "" : (state()?.url ?? ""))
   const failed = () => !!state()?.loadError
+  const artifact = createMemo(() => (address() ? props.artifact(address()) : undefined))
+
+  createKeyed(address, (value) => {
+    if (!untrack(artifact)) props.unknown(value)
+  })
 
   // The page that did not load, as the page area explains it.
   const loadFailed = createMemo(() => {
@@ -815,6 +825,8 @@ export default function SessionBrowserPane(props: {
     >
       <div
         data-component="browser-bar"
+        // A tab on a published artifact is a viewer for it: the tab names it, and the page needs no address bar.
+        style={{ display: artifact() ? "none" : undefined }}
         class="h-11 shrink-0 flex items-center gap-2 px-3 border-b-[0.5px] border-v2-border-border-muted"
       >
         <BrowserNavigation
@@ -1086,7 +1098,7 @@ export default function SessionBrowserPane(props: {
         would search the page behind it, closes while it shows.
       */}
       {/* Above a page, where a signed-out site is the reason to import; the new tab page shows the offer as a card. */}
-      <Show when={offering() && !empty() && !suspended()}>
+      <Show when={offering() && !empty() && !suspended() && !artifact()}>
         <SignInOffer variant="bar" imported={imported} closed={() => setConfirming(false)} />
       </Show>
       <Show when={promptKey(false)} keyed>

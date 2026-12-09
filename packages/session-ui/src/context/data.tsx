@@ -107,6 +107,13 @@ export const {
     peekMedia?: PeekMediaUrlFn
     toolFile?: ToolFileSource
     mcpApp?: McpAppSource
+    /** Opens a web address in the system browser, where the app can. */
+    openExternal?: (url: string) => void
+    /**
+     * Opens a link as the session's links open: a web or artifact link in the session's browser. `origin` names what
+     * wrote it, for the app to open it its own way (`artifact`: in the artifact viewer). False when nothing takes it.
+     */
+    openLink?: (href: string, origin?: string) => boolean
     onNavigateToSession?: NavigateToSessionFn
     onSessionHref?: SessionHrefFn
     /** Resolved feature flags of the session's location, from the server's experimental flag endpoint. */
@@ -143,6 +150,8 @@ export const {
       peekMedia: props.peekMedia,
       toolFile: props.toolFile,
       mcpApp: props.mcpApp,
+      openExternal: props.openExternal,
+      openLink: props.openLink,
     }
   },
 })
