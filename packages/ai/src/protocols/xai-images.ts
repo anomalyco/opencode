@@ -38,6 +38,7 @@ const XAIImageResponse = Schema.Struct({
       url: optionalNull(Schema.String),
       revised_prompt: optionalNull(Schema.String),
       mime_type: optionalNull(Schema.String),
+      respect_moderation: optionalNull(Schema.Boolean),
     }),
   ),
   usage: lenient(JsonObject),
@@ -98,6 +99,9 @@ const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
 ) {
   const output = yield* decodeDocument(response)
   const decoded = output.value
+  // xAI marks an image it withheld for moderation with `respect_moderation: false`.
+  if (decoded.data.length > 0 && decoded.data.every((item) => item.respect_moderation === false))
+    return yield* output.contentPolicy(`${route.name} withheld every image for content moderation`)
   const images = yield* Effect.forEach(decoded.data, (item, index) =>
     MediaInput.imageOutput(output.invalid, `${route.name} result ${index}`, item, item.mime_type ?? undefined, {
       native:

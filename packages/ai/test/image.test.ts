@@ -740,7 +740,7 @@ describe("Image", () => {
       ),
   )
 
-  it.effect("decodes URL images and rejects items with neither data nor a URL", () =>
+  it.effect("decodes URL images, rejects items with neither data nor a URL and reports fully moderated batches", () =>
     Effect.gen(function* () {
       const model = XAI.xai({ apiKey: "test", baseURL: "https://api.xai.test/v1" }).image("future-model", {
         api: "xai-images",
@@ -758,6 +758,11 @@ describe("Image", () => {
         .pipe(Effect.provide(respond([{}])), Effect.flip)
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.message).toContain("xAI Images result 0 has neither image data nor a URL")
+      const moderated = yield* ai.image
+        .generate({ model, prompt: "A kite" })
+        .pipe(Effect.provide(respond([{ respect_moderation: false }, { respect_moderation: false }])), Effect.flip)
+      expect(moderated.reason._tag).toBe("ContentPolicy")
+      expect(moderated.message).toContain("xAI Images withheld every image for content moderation")
     }),
   )
 
