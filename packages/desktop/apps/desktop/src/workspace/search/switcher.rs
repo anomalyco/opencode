@@ -17,6 +17,21 @@ use crate::{App, Route, Source};
 
 pub(crate) static SWITCHER: Slot<Switcher> = Slot::new();
 
+/// Whether any session-search surface in this window is open or active (untracked read for quiet
+/// periodic memory maintenance; mirrors `search_index::is_wanted`).
+pub(crate) fn is_search_open(s: &App) -> bool {
+    let palette = s
+        .kernel
+        .slots
+        .try_untracked(&SWITCHER)
+        .is_some_and(|sw| sw.is_open() && sw.mode != SwitcherMode::Commands);
+    let home = matches!(rune::Tracked::untracked(&s.route), Route::Home) && {
+        let search = rune::Tracked::untracked(&s.search);
+        search.focused || !search.text.is_empty()
+    };
+    palette || home
+}
+
 impl SwitcherHost for App {
     fn switcher(&self) -> &Switcher {
         self.kernel.slots.get(&SWITCHER)

@@ -54,6 +54,12 @@ pub mod registry {
 
 impl opencode_feature_office::OfficeHost for App {}
 
+/// Whether any Office document currently retains document bytes or decoded RGBA bitmaps.
+pub fn is_open() -> bool {
+    let (docs, bitmaps) = memory_bytes();
+    docs > 0 || bitmaps > 0
+}
+
 /// Wires desktop's cache directory and wall clock into the Office feature crate once at startup.
 pub fn init() {
     configure(OfficeEnv {

@@ -1,0 +1,334 @@
+//! Quiet 5-minute periodic maintenance for bounded, strictly non-disruptive `App::on_rest`
+//! cleanups while the window stays continuously active.
+//!
+//! `App::on_rest` (`10 s` with zero redraws) is routinely starved during active multi-hour
+//! sessions by streaming turns, animated spinners, and live diagnostic overlays. This module
+//! steps an explicit [`MaintenanceState`] machine on the existing 30-second periodic sweep clock
+//! (resetting whenever a full `App::on_rest` runs, deferring while `tx.input_waiting()` is true,
+//! and adding zero extra wake timers).
+//!
+//! # Safety Matrix (`full_rest`-only targets)
+//!
+//! Included on the 5-minute quiet maintenance cadence (only when the owning UI surface is inactive):
+//! 1. **`HistoryStore::evict_index()`** (`#[cfg(not(target_arch = "wasm32"))]`) — drops the lazy
+//!    in-memory browser SQLite omnibox `PageIndex` (`~2 MiB` at `10,000` hot rows; `history.sqlite`
+//!    is untouched and reloaded on demand). Guard: no visible browser tab (`visible_tabs().is_empty()`)
+//!    and no focused browser plugin editor (covering blank new-tab address bars). Never detaches
+//!    or alters live browser tabs/panes.
+//! 2. **`office.rest` (no-open-docs GPU pool trim)** (`#[cfg(feature = "office")]`) — Guard:
+//!    `!crate::office::is_open()` (`memory_bytes() == (0, 0)`). Sends `Request::TrimGpuPool` only
+//!    if a sidecar GPU lane epoch is still active (`engine::send` never spawns the sidecar).
+//!    Open Office documents keep their `+/- 1` scroll-prefetch pages untouched (`office::registry::poll`
+//!    already evicts off-page bitmaps after 30 s idle).
+//! 3. **`switcher.rest_search`** (active + parked servers, run in `sweep_current_server`) — Guard:
+//!    `!crate::switcher::is_search_open(s)` plus `search_index::rest`'s own `IDLE` (`10 s`) gate,
+//!    protecting active sibling windows sharing a `ServerPeer`. Reclaims parked servers that
+//!    `switcher.poll` never visits; large (`>= 512`-row) indexes drop off the UI thread.
+//! 4. **`composer_ext.attach.store.rest()` (parked servers only)** — `MediaStore` is separate from
+//!    unsubmitted composer attachments (`AttachQueue` in `composer_ext.attach.state`), which are
+//!    never touched. On parked servers (`!is_initial`), `rest()` invokes `rest_pixels()` to drop
+//!    decoded CPU pixels while keeping encoded bytes warm (`REST_REF_BYTES_BUDGET`) with zero
+//!    visible flicker.
+//! 5. **`review.prune_cache`** — Guard: runs after `collect_all_kept(s, &keys, true)` and checks
+//!    `has_prunable_cache` untracked first so clean windows avoid bumping `REVIEW`. Reclaims
+//!    `cache` snapshots (up to `4 MiB`), `vcs_cache` entries, orphaned `waiting` keys, and unkept
+//!    `full_texts` left behind after `on_tab_closed` / `evict_inactive_sessions`, dropping evicted
+//!    `CachedReview` off the UI thread while keeping every open sidebar tab instant (`0 ms` switch).
+//! 6. **`plugin_host` closed message-menu `reads`** (`CachePruneMode::QuietMaintenance`) — drops
+//!    `slot:session.message.menu:` entries from `reads` when more than 256 menu entries exist and
+//!    `!s.popup.is_open()`, preserving `failed` (suppresses failing renderers until reload) and
+//!    `empty` (avoids bumping `half.epoch` and invalidating visible footer memos).
+//!
+//! Intentionally kept strictly `full_rest`-only:
+//! - Active-server `composer_ext.attach.store.rest()` (`is_initial`): spinner redraws bump
+//!   `MediaStore::frame` past static memoized timeline rows' `last_frame`, so tightening below
+//!   `trim_active()` ceilings could evict live `media:` ref slots or composer thumbnail decodes.
+//! - Open-document `office::on_rest()`: strips adjacent `+/- 1` scroll-prefetch neighbor pages on
+//!   actively scrolled documents.
+//! - `plugins.shared.images.rest()`: `Images::trim_sources` has no frame/visibility pin and
+//!   removes numeric IDs from `self.map`, risking blanked or orphaned active plugin images.
+//! - `slot:session.message.footer:` `> 256` wipe: visible timeline rows render footers; wiping
+//!   `empty` bumps `half.epoch`, invalidating every memoized surface of that plugin.
+//! - `session_sweep.clear()` (keeps `Vec` capacity and rebuilds immediately on next poll),
+//!   `dormant::sleep_unused()` (handled incrementally by `poll_active_sleep`), and
+//!   `memory::collect_garbage()` (stop-the-world all-VM GC; replaced by `step_active_gc`).
+//! - `diagram.rest()` / `MATH.rest()`: stays gated on empty tabs during `full_rest`.
+
+use std::collections::HashSet;
+
+#[cfg(not(target_arch = "wasm32"))]
+use rune::Tracked;
+
+use crate::App;
+
+/// Interval (in `App::clock` seconds) between quiet maintenance runs when `App::on_rest` has
+/// not fired (`5 minutes`).
+const MAINTENANCE_INTERVAL_SECS: f64 = 300.0;
+
+/// Intensity of a single `sweep_all` pass (mutually exclusive so illegal flag pairs cannot exist).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SweepMode {
+    /// Standard 30-second active sweep (or 5-second Linux fast-drop sweep).
+    Active,
+    /// 5-minute active quiet maintenance pass when `App::on_rest` has been starved.
+    Maintenance,
+    /// Full `App::on_rest` idle pass (`10 s` zero redraws).
+    FullRest,
+}
+
+/// Explicit state machine scheduling the 5-minute quiet maintenance cadence across active sweeps.
+///
+/// Preserved across `active == false` 30-second sweep disarms so intermittent activity without a
+/// true 10-second `App::on_rest` still reaches maintenance on time; reset only on `FullRest`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum MaintenanceState {
+    /// Fresh window or full `App::on_rest` completed; waiting for activity to start the clock.
+    #[default]
+    Rested,
+    /// Window active without a `full_rest`; maintenance becomes due at `due` (`App::clock` s).
+    Armed { due: f64 },
+    /// Due threshold elapsed while `tx.input_waiting()` was true; run on the next quiet sweep.
+    Deferred,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum MaintenanceEvent {
+    /// The 30-second periodic sweep transitioned from `Rested` to `Scheduled`.
+    Activity { now: f64 },
+    /// A periodic 30-second active sweep is running (never emitted for 5-second fast-drop sweeps).
+    PeriodicSweep { now: f64, input_waiting: bool },
+    /// A poll ran while `MemorySweep` was `Rested` (`!changed && running.is_empty()`, e.g. under
+    /// visual-only redraws starving `App::on_rest`); never arms from `Rested`.
+    RestedPoll { now: f64, input_waiting: bool },
+    /// A full `App::on_rest` pass started; resets the 5-minute window.
+    FullRest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MaintenanceEffect {
+    None,
+    Run,
+}
+
+pub(super) fn step_maintenance(
+    state: &mut MaintenanceState,
+    event: MaintenanceEvent,
+) -> MaintenanceEffect {
+    match (*state, event) {
+        (_, MaintenanceEvent::FullRest) => {
+            *state = MaintenanceState::Rested;
+            MaintenanceEffect::None
+        }
+        (MaintenanceState::Rested, MaintenanceEvent::Activity { now })
+        | (MaintenanceState::Rested, MaintenanceEvent::PeriodicSweep { now, .. }) => {
+            *state = MaintenanceState::Armed { due: now + MAINTENANCE_INTERVAL_SECS };
+            MaintenanceEffect::None
+        }
+        (MaintenanceState::Rested, MaintenanceEvent::RestedPoll { .. })
+        | (MaintenanceState::Armed { .. } | MaintenanceState::Deferred, MaintenanceEvent::Activity { .. }) => {
+            MaintenanceEffect::None
+        }
+        (
+            MaintenanceState::Armed { due },
+            MaintenanceEvent::PeriodicSweep { now, input_waiting }
+            | MaintenanceEvent::RestedPoll { now, input_waiting },
+        ) if now + 1e-6 >= due => {
+            if input_waiting {
+                *state = MaintenanceState::Deferred;
+                MaintenanceEffect::None
+            } else {
+                *state = MaintenanceState::Armed { due: now + MAINTENANCE_INTERVAL_SECS };
+                MaintenanceEffect::Run
+            }
+        }
+        (
+            MaintenanceState::Armed { .. },
+            MaintenanceEvent::PeriodicSweep { .. } | MaintenanceEvent::RestedPoll { .. },
+        ) => MaintenanceEffect::None,
+        (
+            MaintenanceState::Deferred,
+            MaintenanceEvent::PeriodicSweep { now, input_waiting: false }
+            | MaintenanceEvent::RestedPoll { now, input_waiting: false },
+        ) => {
+            *state = MaintenanceState::Armed { due: now + MAINTENANCE_INTERVAL_SECS };
+            MaintenanceEffect::Run
+        }
+        (
+            MaintenanceState::Deferred,
+            MaintenanceEvent::PeriodicSweep { input_waiting: true, .. }
+            | MaintenanceEvent::RestedPoll { input_waiting: true, .. },
+        ) => MaintenanceEffect::None,
+    }
+}
+
+/// Removes evicted review sessions and runs `review.prune_cache` on `FullRest`, when any session
+/// became stale (`!review_gone.is_empty()`), or on `Maintenance` when `has_prunable_cache` is true
+/// (checked untracked first so clean windows do not bump the `REVIEW` slot).
+pub(super) fn prune_review(
+    s: &mut App,
+    review_gone: &[String],
+    kept_ids: &HashSet<String>,
+    keep_dirs: &HashSet<String>,
+    mode: SweepMode,
+) {
+    let force = mode == SweepMode::FullRest || !review_gone.is_empty();
+    if !force && mode != SweepMode::Maintenance {
+        return;
+    }
+    let shown_refs: HashSet<&str> = kept_ids.iter().map(String::as_str).collect();
+    if !force
+        && !s
+            .kernel
+            .slots
+            .try_untracked(&crate::review::REVIEW)
+            .is_some_and(|r| r.has_prunable_cache(&shown_refs, keep_dirs))
+    {
+        return;
+    }
+    let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
+    for id in review_gone {
+        review.sessions.remove(id);
+    }
+    review.prune_cache(&shown_refs, keep_dirs);
+}
+
+/// Updates the `SWEEP` phase when it changed, arming the 5-minute maintenance clock on the
+/// `Rested -> Scheduled` edge (leaving any existing `Armed`/`Deferred` deadline untouched across
+/// `active == false` sweep disarms).
+pub(super) fn commit_phase(
+    s: &mut App,
+    prev: super::MemorySweep,
+    next: super::MemorySweep,
+    now: f64,
+) {
+    let slot = s.kernel.slots.get_or_default(&super::SWEEP);
+    slot.phase = next;
+    if matches!(prev, super::MemorySweep::Rested)
+        && matches!(next, super::MemorySweep::Scheduled { .. })
+    {
+        let _ = step_maintenance(&mut slot.maintenance, MaintenanceEvent::Activity { now });
+    }
+}
+
+/// Disarms `MemorySweep` and resets `MaintenanceState` back to `Rested` on full `App::on_rest`.
+pub(super) fn reset_on_rest(s: &mut App) {
+    let Some((prev_p, prev_m)) = s
+        .kernel
+        .slots
+        .try_untracked(&super::SWEEP)
+        .map(|sl| (sl.phase, sl.maintenance))
+    else {
+        return;
+    };
+    let (mut next_p, mut next_m) = (prev_p, prev_m);
+    let _ = super::step_sweep(&mut next_p, super::SweepEvent::Rested);
+    let _ = step_maintenance(&mut next_m, MaintenanceEvent::FullRest);
+    if next_p != prev_p || next_m != prev_m {
+        let slot = s.kernel.slots.get_or_default(&super::SWEEP);
+        (slot.phase, slot.maintenance) = (next_p, next_m);
+    }
+}
+
+/// Advances the per-window maintenance machine on a periodic 30-second sweep and returns the
+/// resulting [`SweepMode`] without dirtying `SWEEP` when the state does not change.
+pub(super) fn take_periodic_mode(s: &mut App, now: f64, input_waiting: bool) -> SweepMode {
+    let prev = s
+        .kernel
+        .slots
+        .try_untracked(&super::SWEEP)
+        .map_or(MaintenanceState::Rested, |sl| sl.maintenance);
+    let mut next = prev;
+    let eff = step_maintenance(&mut next, MaintenanceEvent::PeriodicSweep { now, input_waiting });
+    if next != prev {
+        s.kernel.slots.get_or_default(&super::SWEEP).maintenance = next;
+    }
+    match eff {
+        MaintenanceEffect::Run => SweepMode::Maintenance,
+        MaintenanceEffect::None => SweepMode::Active,
+    }
+}
+
+/// Checks an already-armed or deferred maintenance deadline while `MemorySweep` is `Rested`
+/// (`!changed && running.is_empty()`, e.g. visual-only redraws starving `App::on_rest`) without
+/// arming any extra timer. Fast-paths to `false` with one untracked read when not due.
+pub(super) fn take_rested_due(s: &mut App, now: f64, tx: &rune::Tx) -> bool {
+    let Some(prev) = s.kernel.slots.try_untracked(&super::SWEEP).map(|sl| sl.maintenance) else {
+        return false;
+    };
+    let due_now = match prev {
+        MaintenanceState::Rested => false,
+        MaintenanceState::Armed { due } => now + 1e-6 >= due,
+        MaintenanceState::Deferred => true,
+    };
+    if !due_now {
+        return false;
+    }
+    let input_waiting = tx.input_waiting();
+    let mut next = prev;
+    let eff = step_maintenance(&mut next, MaintenanceEvent::RestedPoll { now, input_waiting });
+    if next != prev {
+        s.kernel.slots.get_or_default(&super::SWEEP).maintenance = next;
+    }
+    eff == MaintenanceEffect::Run
+}
+
+/// Runs post-server rest/maintenance/active hooks: browser history index eviction, inactive Office
+/// sidecar GPU pool trim, registered `full_rest` hooks, plugin cache pruning, and incremental GC.
+pub(super) fn run_tail_hooks(
+    s: &mut App,
+    mode: SweepMode,
+    kept_ids: &HashSet<String>,
+    input_waiting: bool,
+) {
+    match mode {
+        SweepMode::FullRest => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Ok(mut h) = Tracked::untracked(&s.workspace_panes.browser).history.try_borrow_mut()
+                && let Some(store) = h.as_mut()
+            {
+                store.evict_index();
+            }
+            let scheduler = s.kernel.scheduler.clone();
+            if scheduler.rest_names().next().is_some() {
+                scheduler.run_rest(s, &|id| kept_ids.contains(id));
+            }
+        }
+        SweepMode::Maintenance => {
+            run_quiet_cleanups(s);
+            let _ = crate::plugin_host::PluginHostFeature::prune_caches_maintenance(
+                s,
+                &|id| kept_ids.contains(id),
+            );
+            let _ = crate::plugin_host::PluginHostFeature::step_active_gc(s, input_waiting);
+        }
+        SweepMode::Active => {
+            let _ = crate::plugin_host::PluginHostFeature::prune_caches(
+                s,
+                &|id| kept_ids.contains(id),
+                false,
+            );
+            let _ = crate::plugin_host::PluginHostFeature::step_active_gc(s, input_waiting);
+        }
+    }
+}
+
+/// Runs window-level, strictly non-disruptive cleanups whose owning UI surface is closed/inactive.
+fn run_quiet_cleanups(s: &mut App) {
+    let _ = s;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let browser = Tracked::untracked(&s.workspace_panes.browser);
+        if browser.host.visible_tabs().is_empty()
+            && !crate::plugin_host::ui::editors::plugin_focused(s, crate::browser::PLUGIN)
+            && let Ok(mut h) = browser.history.try_borrow_mut()
+            && let Some(store) = h.as_mut()
+            && store.index_bytes() > 0
+        {
+            store.evict_index();
+        }
+    }
+    #[cfg(feature = "office")]
+    if !crate::office::is_open() {
+        let _ = crate::office::on_rest();
+    }
+}

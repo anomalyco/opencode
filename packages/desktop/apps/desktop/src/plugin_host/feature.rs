@@ -204,14 +204,32 @@ impl PluginHostFeature {
 
     /// Lightweight, non-STW plugin cache pruning shared by the 30-second active sweep
     /// (`full_rest == false`) and full idle rest (`full_rest == true`). Only `full_rest` trims
-    /// source-keyed plugin images or wipes `> 256` `slot:session.message.*` surface entries;
+    /// source-keyed plugin images or wipes `> 256` `slot:session.message.footer:` surface entries;
     /// full all-VM JS GC, VM dormancy, and `session_sweep` clearing remain in `plugin_host.rest`
     /// (active sweeps stagger shrinking GC and step dirty VMs via `Self::step_active_gc`). Returns `true` when any
     /// memo, resource, or surface entry was evicted.
     pub(crate) fn prune_caches(s: &mut App, keep: &dyn Fn(&str) -> bool, full_rest: bool) -> bool {
-        if !s.popup.is_open() {
+        let mode = if full_rest { CachePruneMode::FullRest } else { CachePruneMode::Active };
+        Self::prune_caches_with_mode(s, keep, mode)
+    }
+
+    /// Quiet 5-minute maintenance prune: runs active session retention and also drops
+    /// `slot:session.message.menu:` entries from `reads` when more than 256 menu entries exist and
+    /// no popup/context menu is open. Preserves `failed` (suppresses failing renderers until reload,
+    /// `surfaces.rs:33-36`) and `empty` (avoids bumping `half.epoch` and invalidating visible footer
+    /// memos); keeps source-keyed plugin images (`trim_sources` lacks frame pins) and
+    /// `slot:session.message.footer:` entries strictly on `full_rest`.
+    pub(crate) fn prune_caches_maintenance(s: &mut App, keep: &dyn Fn(&str) -> bool) -> bool {
+        Self::prune_caches_with_mode(s, keep, CachePruneMode::QuietMaintenance)
+    }
+
+    fn prune_caches_with_mode(s: &mut App, keep: &dyn Fn(&str) -> bool, mode: CachePruneMode) -> bool {
+        let popup_open = s.popup.is_open();
+        if !popup_open {
             crate::popup::context::clear_message_menu_snapshot(s);
         }
+        let full_rest = mode == CachePruneMode::FullRest;
+        let prune_menu_reads = mode == CachePruneMode::QuietMaintenance && !popup_open;
         let plugins = rune::Tracked::untracked(&s.plugins);
         if full_rest {
             plugins.shared.images.borrow_mut().rest();
@@ -275,6 +293,11 @@ impl PluginHostFeature {
             reads.retain(|key, _| keep_surface(key));
             if full_rest && reads.len() > 256 {
                 reads.retain(|key, _| !key.starts_with("slot:session.message."));
+            } else if prune_menu_reads
+                && reads.len() > 256
+                && reads.keys().filter(|k| k.starts_with("slot:session.message.menu:")).count() > 256
+            {
+                reads.retain(|key, _| !key.starts_with("slot:session.message.menu:"));
             }
             if reads.len() != reads_before {
                 pruned = true;
@@ -302,6 +325,13 @@ impl PluginHostFeature {
         }
         pruned
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CachePruneMode {
+    Active,
+    QuietMaintenance,
+    FullRest,
 }
 
 impl opencode_kernel::Feature<App> for PluginHostFeature {
