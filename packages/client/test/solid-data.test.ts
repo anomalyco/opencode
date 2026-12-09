@@ -2452,3 +2452,63 @@ test("a start seen before its message was read does not mark the loaded part as 
     setup.dispose()
   }
 })
+
+test("session.model.selected replaces the stored model without keeping a stale variant", async () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () =>
+      Response.json({
+        data: {
+          id: "ses_model",
+          projectID: "prj_1",
+          agent: "build",
+          model: { providerID: "provider-a", id: "model-one", variant: "high" },
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          location: { directory: "/project" },
+          metadata: {},
+          time: { created: 1, updated: 1 },
+        },
+      }),
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    dispose,
+  }))
+  try {
+    await setup.data.session.sync("ses_model")
+    expect(setup.data.session.get("ses_model")?.model).toEqual({
+      providerID: "provider-a",
+      id: "model-one",
+      variant: "high",
+    })
+    const event: OpenCodeEvent = {
+      id: "evt_switch",
+      created: 2,
+      type: "session.model.selected",
+      durable: { aggregateID: "ses_model", seq: 1, version: 1 },
+      data: {
+        sessionID: "ses_model",
+        model: { providerID: "provider-b", id: "model-two" },
+      },
+    }
+    listeners.forEach((listener) => listener({ name: event.type, details: event }))
+    expect(setup.data.session.get("ses_model")?.model).toEqual({
+      providerID: "provider-b",
+      id: "model-two",
+    })
+  } finally {
+    setup.dispose()
+  }
+})
