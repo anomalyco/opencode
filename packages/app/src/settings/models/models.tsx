@@ -1,18 +1,9 @@
+import { useDialog } from "@opencode/ui/context/dialog"
 import { useFilteredList } from "@opencode/ui/hooks"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Switch } from "@opencode/ui/switch"
-import {
-  batch,
-  type Component,
-  createEffect,
-  createSignal,
-  For,
-  type JSX,
-  onCleanup,
-  Show,
-  untrack,
-} from "solid-js"
+import { batch, type Component, createEffect, createSignal, For, type JSX, onCleanup, Show, untrack } from "solid-js"
 
 import { Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
@@ -62,6 +53,7 @@ export const SettingsModels: Component<{
   headerAction?: JSX.Element
 }> = (props) => {
   const language = useLanguage()
+  const dialog = useDialog()
   const models = useModels()
   const serverSdk = useServerSDK()
   const data = useData()
