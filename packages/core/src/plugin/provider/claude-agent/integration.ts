@@ -2,6 +2,7 @@ export * as ClaudeIntegration from "./integration.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Equal, Stream, SubscriptionRef } from "effect"
+import { Integration } from "../../../integration.js"
 import type { IntegrationConnection } from "../../../integration/connection.js"
 import { storedCredential } from "../credential-settings.js"
 import { ProviderRefresh } from "../refresh.js"
@@ -33,10 +34,12 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
   status: ClaudeStatus.Interface,
   login: Login,
 ) {
-  yield* ctx.integration.transform((editor) => {
+  // Registered with core directly: the plugin API has no check for external methods.
+  const integrations = yield* Integration.Service
+  yield* integrations.transform((editor) => {
     editor.method.update({
-      integrationID: ClaudeProvider.ID,
-      method: { id: METHOD_ID, type: "external", label: "Claude Agent" },
+      integrationID: Integration.ID.make(ClaudeProvider.ID),
+      method: { id: Integration.MethodID.make(METHOD_ID), type: "external", label: "Claude Agent" },
       // Checked before the login is saved, so a failed check leaves the account that was active alone.
       check: () =>
         Effect.gen(function* () {

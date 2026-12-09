@@ -835,7 +835,6 @@ function methodImplementation(input: IntegrationMethodRegistration): Integration
     return {
       integrationID: Integration.ID.make(input.integrationID),
       method: { ...input.method, id: Integration.MethodID.make(input.method.id) },
-      ...("check" in input && input.check ? { check: input.check } : {}),
     }
   }
   return {

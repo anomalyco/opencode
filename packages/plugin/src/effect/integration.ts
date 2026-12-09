@@ -88,8 +88,6 @@ export type IntegrationMethodRegistration =
   | {
       readonly integrationID: string
       readonly method: IntegrationExternalMethod
-      /** Runs before the connection is saved. A failure rejects the connection with its message. */
-      readonly check?: (answer: Form.Answer) => Effect.Effect<void, unknown>
     }
   | {
       readonly integrationID: string
