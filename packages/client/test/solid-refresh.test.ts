@@ -412,3 +412,62 @@ test("delayed metadata and family reads do not resurrect sessions deleted while 
     setup.dispose()
   }
 })
+
+test("retry replaces a stalled family read without applying its late not-found response", async () => {
+  const standaloneStarted = Promise.withResolvers<AbortSignal>()
+  const familyStarted = Promise.withResolvers<AbortSignal>()
+  const oldResponse = Promise.withResolvers<Response>()
+  let requests = 0
+  const session: SessionInfo = {
+    id: "ses_stalled",
+    title: "Recovered session",
+    projectID: "project",
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 0, updated: 0 },
+    location: { directory: "/project" },
+  }
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init)
+
+      if (new URL(request.url).pathname === `/api/session/${session.id}`) {
+        if (++requests === 1) standaloneStarted.resolve(request.signal)
+        if (requests === 2) familyStarted.resolve(request.signal)
+        if (requests > 2) return Response.json({ data: session })
+
+        return (await oldResponse.promise).clone()
+      }
+
+      return Response.json({ data: [], cursor: {} })
+    },
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: { on: () => () => {}, listen: () => () => {} },
+    }),
+    dispose,
+  }))
+  try {
+    const standalone = setup.data.session.sync(session.id)
+    const titlebar = await standaloneStarted.promise
+    const preload = setup.data.session.sync(session.id, { children: true })
+    const original = await familyStarted.promise
+    const retry = setup.data.session.sync(session.id, { children: true, retry: true })
+    expect(original.aborted).toBe(true)
+    expect(titlebar.aborted).toBe(true)
+    await Promise.all([standalone, preload, retry])
+    expect(requests).toBe(3)
+    expect(setup.data.session.get(session.id)).toEqual(session)
+
+    oldResponse.resolve(Response.json({ _tag: "SessionNotFoundError", sessionID: session.id }, { status: 404 }))
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(setup.data.session.get(session.id)).toEqual(session)
+  } finally {
+    oldResponse.resolve(Response.json({ data: session }))
+    setup.dispose()
+  }
+})

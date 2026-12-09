@@ -52,6 +52,13 @@ export function TargetSessionRouteContent() {
   )
 
   const view = createMemo(() => sessionRouteView(resolution(), server.health))
+
+  const retrying = () => {
+    const current = view()
+
+    return current.type === "unreachable" && current.retrying
+  }
+
   const viewed = createMemo(() => viewedSessionID(view()))
   const title = createMemo(() => sessionDocumentTitle(view()))
   const modelDirectory = createMemo(() => sessionModelDirectory(resolution()))
@@ -127,7 +134,12 @@ export function TargetSessionRouteContent() {
               </Match>
               <Match when={view().type === "unreachable"}>
                 <SessionStatePanel>
-                  <ServerUnavailablePanel reason="unreachable" onClose={closeTab} />
+                  <ServerUnavailablePanel
+                    reason="unreachable"
+                    onClose={closeTab}
+                    onRetry={resolution.retry}
+                    retrying={retrying()}
+                  />
                 </SessionStatePanel>
               </Match>
               <Match when={view().type === "resolving"}>
