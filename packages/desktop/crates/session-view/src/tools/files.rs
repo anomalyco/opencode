@@ -140,6 +140,16 @@ fn rest_open_diffs() {
     });
 }
 
+pub(super) fn open_diffs_cache_bytes() -> usize {
+    OPEN_DIFFS.with(|cell| {
+        cell.try_borrow().map_or(0, |v| {
+            v.capacity()
+                .saturating_mul(std::mem::size_of::<(OpenDiffKey, usize, std::rc::Rc<FileDiff>)>())
+                .saturating_add(v.iter().fold(0usize, |a, (_, b, _)| a.saturating_add(*b)))
+        })
+    })
+}
+
 fn file_diff_bytes(fd: &FileDiff) -> usize {
     let hunks = fd.hunks.iter().fold(0usize, |acc, hk| {
         let lines = hk.lines.iter().fold(0usize, |a, l| {

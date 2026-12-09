@@ -528,6 +528,51 @@ impl ToolSummary {
         });
         self.input.boxed_bytes().saturating_add(meta_box).saturating_add(exec_inner)
     }
+
+    /// Full disjoint heap bytes owned by this summary (cold boxes, `ExecuteSummary`, collapsed
+    /// inner call slices, boxed strings, and `Vec` capacities), excluding inline `size_of::<Self>()`.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        use super::input::opt_str_bytes as os;
+        let slice_str = |s: &[Box<str>]| s.iter().fold(s.len().saturating_mul(size_of::<Box<str>>()), |a, x| a.saturating_add(x.len()));
+        let vec_str = |v: &Vec<Box<str>>| v.iter().fold(v.capacity().saturating_mul(size_of::<Box<str>>()), |a, x| a.saturating_add(x.len()));
+        let files_b = |s: &[ToolFileSummary]| s.iter().fold(s.len().saturating_mul(size_of::<ToolFileSummary>()), |a, f| a.saturating_add(f.file.len()));
+        let diags_b = |s: &[ToolDiagnosticSummary]| s.iter().fold(s.len().saturating_mul(size_of::<ToolDiagnosticSummary>()), |a, d| a.saturating_add(d.file.len()).saturating_add(d.message.len()));
+        let exec_b = |opt: &Option<Box<ExecuteSummary>>| opt.as_deref().map_or(0, |e| {
+            let collapsed = e.collapsed.as_deref().map_or(0, |list| {
+                list.iter().fold(list.len().saturating_mul(size_of::<super::codemode::CollapsedCallSummary>()), |a, c| {
+                    let norm = if matches!(&*c.norm_input, "{}" | "null") { 0 } else { c.norm_input.len() };
+                    a.saturating_add(c.tool.len()).saturating_add(norm)
+                        .saturating_add(c.input_summary.heap_bytes()).saturating_add(os(&c.metadata))
+                })
+            });
+            size_of::<ExecuteSummary>()
+                .saturating_add(vec_str(&e.running_shell_commands))
+                .saturating_add(vec_str(&e.script.namespaces))
+                .saturating_add(vec_str(&e.group.reads))
+                .saturating_add(vec_str(&e.group.tools))
+                .saturating_add(collapsed)
+        });
+        let meta = match &self.meta {
+            MetaDetail::None | MetaDetail::Count { .. } => 0,
+            MetaDetail::Loaded { items, .. } => slice_str(items),
+            MetaDetail::Files { items, .. } => files_b(items),
+            MetaDetail::Shell { shell_id, .. } => os(shell_id),
+            MetaDetail::Synthetic { source_call_id, .. } => os(source_call_id),
+            MetaDetail::Subagent { session_id, .. } => session_id.len(),
+            MetaDetail::Skill(s) | MetaDetail::Error(s) => s.len(),
+            MetaDetail::Execute { exec, job_id, .. } => exec_b(exec).saturating_add(os(job_id)),
+            MetaDetail::ExecuteFiles(ef) => size_of::<ExecuteFilesMeta>()
+                .saturating_add(exec_b(&ef.exec)).saturating_add(files_b(&ef.files))
+                .saturating_add(ef.job_id.as_str().map_or(0, str::len)),
+            MetaDetail::Overflow(o) => [&o.error, &o.meta_session_id, &o.shell_id, &o.meta_status, &o.meta_name, &o.meta_command, &o.source_call_id]
+                .into_iter().fold(size_of::<MetaFields>(), |a, s| a.saturating_add(os(s)))
+                .saturating_add(o.job_id.as_str().map_or(0, str::len))
+                .saturating_add(diags_b(&o.diagnostics)).saturating_add(slice_str(&o.loaded))
+                .saturating_add(files_b(&o.files)).saturating_add(exec_b(&o.execute)),
+        };
+        self.input.heap_bytes().saturating_add(meta)
+    }
 }
 
 /// Stack-only accumulator populated during streaming metadata JSON scan, then packed canonically

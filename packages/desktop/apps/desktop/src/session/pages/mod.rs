@@ -80,7 +80,7 @@ impl State {
         self.sync.retain(keep);
         let server = self.server().to_owned();
         if let Some(pool) = &self.pool && let QueueState::Running(q) = &mut *pool.shared.0.lock().unwrap_or_else(PoisonError::into_inner) {
-            q.ready.retain(|e| keep(&e.page().key.id)); q.bridge_users.retain(|id, _| keep(id));
+            q.ready.retain(|e| keep(&e.page().key.id)); q.taken_pending.retain(|w| w.strong_count() > 0); q.bridge_users.retain(|id, _| keep(id));
         }
         self.histories.retain(&server, keep);
         self.gaps.retain(|id, _| keep(id));
@@ -256,6 +256,7 @@ struct Queue {
     jobs: VecDeque<Job>,
     active: HashSet<(u64, Key, Option<String>, bool)>,
     ready: VecDeque<ready::ReadyEntry>,
+    taken_pending: Vec<std::sync::Weak<Page>>,
     bridge_users: HashMap<String, Vec<String>>,
     failed: HashMap<Key, Instant>,
     /// When the open lane's reads began failing to get an answer; cleared by one that does.
@@ -268,6 +269,7 @@ impl Queue {
     fn bump_epoch(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.active.clear();
+        self.taken_pending.clear();
         for j in &mut self.jobs { j.epoch = self.epoch; }
     }
 }
@@ -432,9 +434,10 @@ impl Pages {
         match &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { QueueState::Running(q) => ready::peek(&mut q.ready, id), QueueState::Stopped => None }
     }
     pub(super) fn adopt(&self, page: &Arc<Page>) { if let QueueState::Running(q) = &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { ready::adopt_arc(&mut q.ready, page); } }
+    pub(super) fn consume_taken(&self, page: &Arc<Page>) -> bool { match &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { QueueState::Running(q) => ready::consume_taken(&mut q.taken_pending, page), QueueState::Stopped => false } }
     pub(super) fn set_bridge_users(&self, id: String, uids: Vec<String>) { if let QueueState::Running(q) = &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { if uids.is_empty() { q.bridge_users.remove(&id); } else { q.bridge_users.insert(id, uids); } } }
     pub(super) fn remove_bridge_users(&self, id: &str) { if let QueueState::Running(q) = &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { q.bridge_users.remove(id); } }
-    fn take_for_open(&self, id: &str) -> ready::OpenCache { match &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { QueueState::Running(q) => ready::take_for_open(&mut q.ready, id), QueueState::Stopped => ready::OpenCache::Miss } }
+    fn take_for_open(&self, id: &str) -> ready::OpenCache { match &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { QueueState::Running(q) => ready::take_for_open(&mut q.ready, &mut q.taken_pending, id), QueueState::Stopped => ready::OpenCache::Miss } }
 
     pub fn request(&self, key: Key, foreground: bool) {
         let lane = if foreground { Lane::Foreground } else { Lane::Speculative };
@@ -675,12 +678,14 @@ impl crate::App {
             pool.set_active(active_route);
         }
         let current_epoch = self.pages.pool.as_ref().map_or(0, Pages::epoch);
-        let mut changed = self.read_shown_session(tx);
+        let mut changed = false;
         let (bounded, started, mut shown, mut seen) = (!crate::headless() || crate::harness_writes(), Instant::now(), 0usize, 0usize);
         loop {
-            if bounded && (shown >= 2 || seen >= 32 || (shown >= 1 && started.elapsed() >= Duration::from_millis(3))) { tx.wake_after(Duration::ZERO); break; }
+            // Cap adoption to 1 page per frame and wake immediately so multi-page landings slice cleanly.
+            if bounded && (shown >= 1 || seen >= 32 || (seen > 0 && started.elapsed() >= Duration::from_millis(3))) { tx.wake_after(Duration::ZERO); break; }
             let Some((epoch, result)) = self.pages.pool.as_ref().and_then(|p| p.results.try_recv().ok()) else { break };
             seen += 1;
+            let taken = result.as_ref().ok().is_some_and(|p| self.pages.pool.as_ref().is_some_and(|pool| pool.consume_taken(p)));
             if epoch != current_epoch { changed |= self.discard_obsolete_page(result, tx); continue; }
             // A late speculative response cannot rewind a transcript reconciled by an
             // explicit read while the speculative lane was still in flight.
@@ -690,9 +695,10 @@ impl crate::App {
                 // below, so a later tab visit can reuse it without reading again.
                 changed |= self.judge_sends_by_page(&page.key.id, &page.messages);
                 self.check_sends();
+                if taken { continue; }
             }
             match result {
-                Ok(page) if self.route == crate::Route::here(page.key.id.clone()) || self.opening.as_ref().is_some_and(|o| o.id == page.key.id) || self.transcripts.contains_key(&page.key.id) => { self.show_page_arc(page, tx); shown += 1; changed = true; }
+                Ok(page) if self.route == crate::Route::here(page.key.id.clone()) || self.opening.as_ref().is_some_and(|o| o.id == page.key.id) || self.transcripts.contains_key(&page.key.id) => { self.land_polled_page(page, tx); shown += 1; changed = true; }
                 Ok(page) if !page.history && self.page_key(&page.key.id).updated <= page.key.updated => {
                     changed |= crate::subagents::marks::note_messages(self, &page.key.id, &page.messages);
                 }
@@ -739,6 +745,8 @@ impl crate::App {
                 _ => {}
             }
         }
+        // Run after draining `pool.results` so a ready page in the channel unwraps uniquely instead of cloning.
+        if !bounded || shown == 0 { changed |= self.read_shown_session(tx); }
         changed |= self.poll_open(tx);
         changed |= self.tell_stall();
         // Each timed history (the first page's wait, a slow or stuck older page).

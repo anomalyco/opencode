@@ -354,22 +354,22 @@ impl Link {
         self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize)
     }
 
-    /// Reads this server's `sessions` and `transcripts` without swapping or subscribing when its
-    /// vault is at home (or local before joining a peer).
+    /// Reads this server's `sessions`, `transcripts`, `inboxes`, and `session_search` without
+    /// swapping or subscribing when its vault is at home (or local before joining a peer).
     pub(crate) fn with_home_data<R>(
         &self,
-        f: impl FnOnce(&[SessionInfo], &HashMap<String, Transcript>) -> R,
+        f: impl FnOnce(&[SessionInfo], &HashMap<String, Transcript>, &HashMap<String, Inbox>, &crate::switcher::search_index::SessionSearch) -> R,
     ) -> Option<R> {
         match &self.peer {
             Some(peer) => {
                 let vault = peer.vault.try_borrow().ok()?;
                 (vault.at == At::Home).then(|| {
-                    f(Tracked::untracked(&vault.data.sessions), Tracked::untracked(&vault.data.transcripts))
+                    f(Tracked::untracked(&vault.data.sessions), Tracked::untracked(&vault.data.transcripts), Tracked::untracked(&vault.data.inboxes), &vault.data.session_search)
                 })
             }
             None => {
                 let local = self.local.try_borrow().ok()?;
-                Some(f(Tracked::untracked(&local.sessions), Tracked::untracked(&local.transcripts)))
+                Some(f(Tracked::untracked(&local.sessions), Tracked::untracked(&local.transcripts), Tracked::untracked(&local.inboxes), &local.session_search))
             }
         }
     }

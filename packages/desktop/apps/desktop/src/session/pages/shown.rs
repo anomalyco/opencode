@@ -201,6 +201,40 @@ impl crate::App {
         true
     }
 
+    /// Adopts a `Page` popped from `pool.results` with zero-clone `Arc` unwrap, preserving full
+    /// `open_now` initialization when a restored/imported routed session lands its first page
+    /// before `read_shown_session` runs, and upgrading speculative prefetches to an explicit read.
+    pub(super) fn land_polled_page(&mut self, page: std::sync::Arc<super::Page>, tx: &mut rune::Tx) {
+        let id = page.key.id.clone();
+        let routed = self.route == crate::Route::here(id.clone());
+        let had_transcript = self.transcripts.contains_key(&id);
+        let needs_open = routed
+            && !page.history
+            && !had_transcript
+            && self.opening.is_none()
+            && self.live()
+            && !self.queue.starts.has(&id)
+            && self.launch.shown_read.as_deref() != Some(id.as_str());
+        let speculative_routed = routed && !page.explicit_open && !page.history;
+        if needs_open {
+            self.close_picker(false);
+            crate::subagents::shells::set_open(self, false);
+            *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+            self.launch.shown_read = Some(id.clone());
+            self.open_now(&id, tx);
+        }
+        self.show_page_arc(page, tx);
+        if speculative_routed
+            && self.live()
+            && !self.queue.starts.has(&id)
+            && !self.pages.sync.live(&id)
+            && !self.pages.has_pending_or_ready(&id)
+            && let Some(pool) = &self.pages.pool
+        {
+            pool.request(self.page_key(&id), true);
+        }
+    }
+
     /// The loading row's Retry: the session's messages are read again.
     pub fn retry_open(&mut self, id: &str, tx: &mut rune::Tx) {
         *self.opening = None;

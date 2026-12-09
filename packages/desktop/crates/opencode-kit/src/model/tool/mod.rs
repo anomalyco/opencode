@@ -252,6 +252,21 @@ impl ToolPayload {
             .saturating_add(i.wire_error.as_deref().map_or(0, str::len))
     }
 
+    /// Full export-time heap bytes owned by this payload (including every owned `Box<str>`,
+    /// `Vec`, `ExecuteSummary`, and `CollapsedCallSummary` slice inside `ToolSummary`), skipping
+    /// shared global `"{}"` / `"null"` input singletons so breakdown export never over-counts.
+    pub fn heap_bytes(&self) -> usize {
+        let i = &self.0;
+        let input_len = if matches!(&*i.input, "{}" | "null") { 0 } else { i.input.len() };
+        std::mem::size_of::<ToolPayloadInner>()
+            .saturating_add(i.summary.heap_bytes())
+            .saturating_add(input_len)
+            .saturating_add(i.metadata.len())
+            .saturating_add(i.content_output.as_deref().map_or(0, str::len))
+            .saturating_add(i.meta_output.as_deref().map_or(0, str::len))
+            .saturating_add(i.wire_error.as_deref().map_or(0, str::len))
+    }
+
     /// Materializes `input` as a `serde_json::Value` on demand without pinning it in a cache.
     pub fn input(&self) -> Value {
         self.0.materialize_input()

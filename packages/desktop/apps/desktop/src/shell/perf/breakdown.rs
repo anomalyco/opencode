@@ -6,9 +6,9 @@
 //!   session IDs, or non-byte counts) so callers can compare `sum(app.* + rune.*)` against `heapLive`.
 //! - **Frozen captures:** `app.*` entries are sampled live at export time even when exporting a
 //!   frozen capture, whereas `rune.*` procwatch gauges retain their freeze-time values.
-//! - **Scope mix:** `app.media.*`, `app.storage.cache`, `app.plugins.vm_app`, and `PickerReads`'s
-//!   `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide); the remaining `app.*` keys reflect
-//!   the exporting window (including its active and parked server halves in `App::checkout`).
+//! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.storage.cache`, `app.plugins.vm_app`,
+//!   and `PickerReads`'s `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide); the remaining `app.*`
+//!   keys reflect the exporting window (including its active and parked server halves in `App::checkout`).
 //! - **Calling VM:** because `start_export` runs synchronously inside `Diagnostics.PerfExportAsync`,
 //!   the calling `perf` plugin window VM is currently borrowed and reports `0` safely via `try_borrow`.
 //! - Walks active and parked server halves without swapping or bumping `Tracked` cells,
@@ -19,9 +19,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use opencode_kit::model::{
-    Assistant, Attachment, Compaction, Message, ModelRef, Notice, NoticeKind, Part, SessionInfo,
-    TextPhase, Transcript,
+    Assistant, Attachment, ColdChunk, Compaction, Inbox, InboxItem, Message, ModelRef, Notice,
+    NoticeKind, Part, SessionInfo, TextPhase, Transcript,
 };
+use rune_psychoscript::Data;
 use rune::Tracked;
 use serde_json::Value;
 
@@ -29,7 +30,7 @@ use crate::App;
 
 /// Collects disjoint, non-zero `("app.*", bytes)` rows for `CaptureExport::with_memory_breakdown`.
 pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
-    let mut out = Vec::with_capacity(24);
+    let mut out = Vec::with_capacity(28);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -37,21 +38,26 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     };
 
     let mut seen_bytes: HashSet<usize> = HashSet::new();
-    let (transcripts, pages, sessions, picker_catalogs) = collect_servers(app, &mut seen_bytes);
-    push("app.transcripts", transcripts);
-    push("app.pages", pages);
-    push("app.sessions", sessions);
+    let srv = collect_servers(app, &mut seen_bytes);
+    push("app.transcripts", srv.transcripts);
+    push("app.pages", srv.pages);
+    push("app.sessions", srv.sessions);
+    push("app.servers.search", srv.search);
+    push("app.servers.inboxes", srv.inboxes);
+    let picker_catalogs = srv.pickers;
 
     let media = session_view::images::total_bytes(&mut seen_bytes);
     push("app.media.pixels", media.pixels);
     push("app.media.ref_bytes", media.ref_bytes);
     push("app.media.md_pixels", media.md_pixels);
     push("app.media.md_bytes", media.md_bytes);
+    push("app.session_view.tls", session_view::tools::tls_cache_bytes());
 
-    let (vm_window, vm_app, plugin_resources) = collect_plugins(app);
+    let (vm_window, vm_app, plugin_resources, plugin_host_caches) = collect_plugins(app, &mut seen_bytes);
     push("app.plugins.vm_window", vm_window);
     push("app.plugins.vm_app", vm_app);
     push("app.plugins.resources", plugin_resources);
+    push("app.plugins.host_caches", plugin_host_caches);
 
     if let Some(files) = app.kernel.slots.try_untracked(&crate::files::FILES) {
         let (docs, images, paths) = files.estimated_bytes();
@@ -103,7 +109,16 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     out
 }
 
-fn collect_servers(app: &App, seen_bytes: &mut HashSet<usize>) -> (usize, usize, usize, usize) {
+struct ServerBreakdown {
+    transcripts: usize,
+    pages: usize,
+    sessions: usize,
+    pickers: usize,
+    search: usize,
+    inboxes: usize,
+}
+
+fn collect_servers(app: &App, seen_bytes: &mut HashSet<usize>) -> ServerBreakdown {
     let mut seen_peers: HashSet<usize> = HashSet::new();
     let mut seen_pickers: HashSet<usize> = HashSet::new();
 
@@ -111,35 +126,63 @@ fn collect_servers(app: &App, seen_bytes: &mut HashSet<usize>) -> (usize, usize,
         seen_peers.insert(id);
     }
 
-    let mut transcripts = transcripts_bytes(Tracked::untracked(&app.transcripts), seen_bytes);
-    let mut pages = Tracked::untracked(&app.pages).estimated_bytes();
-    let mut sessions = sessions_vec_bytes(Tracked::untracked(&app.sessions));
-    let mut pickers = Tracked::untracked(&app.composer_ext.pickers.catalog).estimated_bytes(&mut seen_pickers);
+    let cold_flags = &Tracked::untracked(&app.launch).cold_transcripts;
+    let cold_flags_bytes = cold_flags
+        .capacity()
+        .saturating_mul(size_of::<String>() + size_of::<bool>() + 1)
+        .saturating_add(cold_flags.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
+
+    let mut out = ServerBreakdown {
+        transcripts: transcripts_bytes(Tracked::untracked(&app.transcripts), seen_bytes),
+        pages: pages_bytes(Tracked::untracked(&app.pages), seen_bytes).saturating_add(cold_flags_bytes),
+        sessions: sessions_vec_bytes(Tracked::untracked(&app.sessions)),
+        pickers: Tracked::untracked(&app.composer_ext.pickers.catalog).estimated_bytes(&mut seen_pickers),
+        search: app.session_search.estimated_bytes(),
+        inboxes: inboxes_bytes(Tracked::untracked(&app.inboxes), seen_bytes),
+    };
 
     app.checkout.for_each_parked(|link, parked_pages, parked_pickers| {
-        pages = pages.saturating_add(parked_pages.estimated_bytes());
-        pickers = pickers.saturating_add(parked_pickers.estimated_bytes(&mut seen_pickers));
+        out.pages = out.pages.saturating_add(pages_bytes(parked_pages, seen_bytes));
+        out.pickers = out.pickers.saturating_add(parked_pickers.estimated_bytes(&mut seen_pickers));
         if let Some(id) = link.peer_id()
             && !seen_peers.insert(id)
         {
             return;
         }
-        let _ = link.with_home_data(|parked_sessions, parked_transcripts| {
-            sessions = sessions.saturating_add(sessions_slice_bytes(parked_sessions));
-            transcripts = transcripts.saturating_add(transcripts_bytes(parked_transcripts, seen_bytes));
+        let _ = link.with_home_data(|parked_sessions, parked_transcripts, parked_inboxes, parked_search| {
+            out.sessions = out.sessions.saturating_add(sessions_slice_bytes(parked_sessions));
+            out.transcripts = out.transcripts.saturating_add(transcripts_bytes(parked_transcripts, seen_bytes));
+            out.inboxes = out.inboxes.saturating_add(inboxes_bytes(parked_inboxes, seen_bytes));
+            out.search = out.search.saturating_add(parked_search.estimated_bytes());
         });
     });
 
-    (transcripts, pages, sessions, pickers)
+    out
 }
 
-fn collect_plugins(app: &App) -> (usize, usize, usize) {
+fn pages_bytes(pages: &crate::session_pages::State, seen_bytes: &mut HashSet<usize>) -> usize {
+    let mut total = pages
+        .estimated_bytes()
+        .saturating_add(pages.bridge_overhead_bytes());
+    for msg in pages.bridge_messages() {
+        total = total.saturating_add(message_heap_bytes(msg, seen_bytes));
+    }
+    total
+}
+
+fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> (usize, usize, usize, usize) {
+    use crate::plugin_host::cx::{Answer, Dep};
+    use crate::plugin_host::ui::panel_cache::{AnswerEntry, AnswerKey, Listed, ListedKey, ListedKeyRef};
+    use opencode_plugin_spec::PanelTab;
+
     let plugins = Tracked::untracked(&app.plugins);
     let mut seen_halves: HashSet<usize> = HashSet::new();
+    let mut seen_tabs: HashSet<usize> = HashSet::new();
     let mut vm_window = 0usize;
     let mut resources = 0usize;
+    let mut host_caches = 0usize;
 
-    let mut add_half_resources = |half: &Rc<crate::plugin_host::runtime::plugin::Half>| {
+    let mut add_half = |half: &Rc<crate::plugin_host::runtime::plugin::Half>| {
         if !seen_halves.insert(Rc::as_ptr(half) as usize) {
             return;
         }
@@ -153,23 +196,122 @@ fn collect_plugins(app: &App) -> (usize, usize, usize) {
                 }
             }
         }
+        if let Ok(reads) = half.reads.try_borrow() {
+            host_caches = host_caches.saturating_add(
+                reads.capacity().saturating_mul(size_of::<String>() + size_of::<Vec<Dep>>() + 1),
+            );
+            for (k, deps) in reads.iter() {
+                host_caches = host_caches.saturating_add(k.capacity()).saturating_add(deps_bytes(deps));
+            }
+        }
+        if let Ok(empty) = half.empty.try_borrow() {
+            host_caches = host_caches.saturating_add(string_set_bytes(&empty));
+        }
+        if let Ok(failed) = half.failed.try_borrow() {
+            host_caches = host_caches.saturating_add(string_set_bytes(&failed));
+        }
+        if let Ok(seen) = half.seen.try_borrow() {
+            host_caches = host_caches
+                .saturating_add(seen.capacity().saturating_mul(size_of::<String>() + size_of::<u64>() + 1))
+                .saturating_add(seen.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
+        }
     };
 
     for plugin in &plugins.list {
         if let Some(script) = plugin.script() {
             vm_window = vm_window.saturating_add(script.memory());
         }
-        add_half_resources(&plugin.half);
+        add_half(&plugin.half);
     }
 
     let mut vm_app = 0usize;
     let _ = crate::plugin_host::runtime::app_half::each(|half| {
         vm_app = vm_app.saturating_add(half.script.memory());
-        add_half_resources(&half.half);
+        add_half(&half.half);
         None::<()>
     });
 
-    (vm_window, vm_app, resources)
+    if let Ok(listed) = plugins.panel_listed.try_borrow() {
+        host_caches = host_caches.saturating_add(
+            listed.capacity().saturating_mul(size_of::<ListedKey>() + size_of::<Listed>() + 1),
+        );
+        for (k, v) in listed.iter() {
+            let (p, pan, sid) = k.parts();
+            host_caches = host_caches
+                .saturating_add(p.len())
+                .saturating_add(pan.len())
+                .saturating_add(sid.len())
+                .saturating_add(deps_bytes(&v.reads));
+            if !v.tabs.is_empty() && seen_tabs.insert(Rc::as_ptr(&v.tabs).cast::<()>() as usize) {
+                host_caches = host_caches.saturating_add(v.tabs.len().saturating_mul(size_of::<PanelTab>()));
+                for t in v.tabs.iter() {
+                    host_caches = host_caches
+                        .saturating_add(t.instance.capacity())
+                        .saturating_add(t.title.capacity())
+                        .saturating_add(t.file.as_ref().map_or(0, String::capacity))
+                        .saturating_add(t.icon.as_ref().map_or(0, String::capacity));
+                }
+            }
+        }
+    }
+    if let Ok(answers) = plugins.panel_answers.try_borrow() {
+        host_caches = host_caches.saturating_add(
+            answers.capacity().saturating_mul(size_of::<AnswerKey>() + size_of::<AnswerEntry>() + 1),
+        );
+        for (k, (_, val, deps)) in answers.iter() {
+            host_caches = host_caches
+                .saturating_add(k.key().len())
+                .saturating_add(val.as_ref().map_or(0, data_bytes))
+                .saturating_add(deps_bytes(deps));
+        }
+    }
+    if let Ok(cmds) = plugins.command_answers.try_borrow() {
+        host_caches = host_caches
+            .saturating_add(cmds.capacity().saturating_mul(size_of::<String>() + size_of::<Answer>() + 1))
+            .saturating_add(cmds.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
+    }
+    if let Ok(tb) = plugins.titlebar_answers.try_borrow() {
+        host_caches = host_caches.saturating_add(
+            tb.capacity().saturating_mul(size_of::<(&'static str, crate::plugin_host::ui::slots::CachedView<opencode_plugin_spec::TitlebarItemView>)>()),
+        );
+        for (_, entry) in tb.iter() {
+            host_caches = host_caches.saturating_add(deps_bytes(&entry.deps));
+        }
+    }
+    if let Ok(pills) = plugins.pill_answers.try_borrow() {
+        host_caches = host_caches.saturating_add(
+            pills.capacity().saturating_mul(size_of::<((&'static str, String), crate::plugin_host::ui::slots::CachedView<opencode_plugin_spec::ComposerPillView>)>()),
+        );
+        for ((_, sid), entry) in pills.iter() {
+            host_caches = host_caches.saturating_add(sid.capacity()).saturating_add(deps_bytes(&entry.deps));
+        }
+    }
+    if let Ok(usage) = plugins.last_usage.try_borrow() {
+        host_caches = host_caches
+            .saturating_add(usage.capacity().saturating_mul(size_of::<String>() + size_of::<crate::plugin_host::services::CachedUsage>() + 1))
+            .saturating_add(usage.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
+    }
+    if let Ok(drag) = plugins.panel_drag_sizes.try_borrow() {
+        host_caches = host_caches
+            .saturating_add(drag.capacity().saturating_mul(size_of::<String>() + size_of::<(i64, i64)>() + 1))
+            .saturating_add(drag.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
+    }
+    for (pid, (_, badges)) in &plugins.model_badges {
+        host_caches = host_caches
+            .saturating_add(pid.capacity())
+            .saturating_add(badges.capacity().saturating_mul(size_of::<String>() + size_of::<(String, bool, Option<f64>)>() + 1));
+        for (mk, (label, _, _)) in badges {
+            host_caches = host_caches.saturating_add(mk.capacity()).saturating_add(label.capacity());
+        }
+    }
+    if let Ok(sweep) = plugins.session_sweep.try_borrow() {
+        host_caches = host_caches.saturating_add(sweep.estimated_bytes());
+    }
+    if let Ok(images) = plugins.shared.images.try_borrow() {
+        host_caches = host_caches.saturating_add(images.estimated_bytes(seen_bytes));
+    }
+
+    (vm_window, vm_app, resources, host_caches)
 }
 
 fn transcripts_bytes(map: &HashMap<String, Transcript>, seen_bytes: &mut HashSet<usize>) -> usize {
@@ -182,6 +324,48 @@ fn transcripts_bytes(map: &HashMap<String, Transcript>, seen_bytes: &mut HashSet
             .saturating_add(t.messages.capacity().saturating_mul(size_of::<Message>()));
         for msg in &t.messages {
             total = total.saturating_add(message_heap_bytes(msg, seen_bytes));
+        }
+        let cold = t.cold_chunks();
+        if !cold.is_empty() {
+            total = total.saturating_add(cold.len().saturating_mul(size_of::<ColdChunk>()));
+            for chunk in cold {
+                total = total
+                    .saturating_add(chunk.stored_bytes())
+                    .saturating_add(chunk.first_id().len())
+                    .saturating_add(chunk.last_id().len())
+                    .saturating_add(chunk.min_id().len())
+                    .saturating_add(chunk.max_id().len())
+                    .saturating_add(chunk.user_ids().len().saturating_mul(size_of::<Box<str>>()))
+                    .saturating_add(chunk.user_ids().iter().fold(0usize, |a, u| a.saturating_add(u.len())));
+            }
+        }
+    }
+    total
+}
+
+fn inboxes_bytes(map: &HashMap<String, Inbox>, seen_bytes: &mut HashSet<usize>) -> usize {
+    let bucket = size_of::<String>() + size_of::<Inbox>() + 1;
+    let mut total = map.capacity().saturating_mul(bucket);
+    for (k, inbox) in map {
+        total = total
+            .saturating_add(k.capacity())
+            .saturating_add(inbox.compaction.as_ref().map_or(0, String::capacity))
+            .saturating_add(inbox.items.capacity().saturating_mul(size_of::<InboxItem>()));
+        for item in &inbox.items {
+            total = total
+                .saturating_add(item.id.capacity())
+                .saturating_add(item.text.capacity())
+                .saturating_add(item.files.capacity().saturating_mul(size_of::<Attachment>()))
+                .saturating_add(
+                    item.files
+                        .iter()
+                        .fold(0usize, |acc, f| acc.saturating_add(attachment_heap_bytes(f, seen_bytes))),
+                );
+        }
+        for n in inbox.waiting_notices() {
+            total = total
+                .saturating_add(size_of::<Notice>())
+                .saturating_add(notice_heap_bytes(n));
         }
     }
     total
@@ -236,7 +420,7 @@ fn assistant_heap_bytes(a: &Assistant, seen_bytes: &mut HashSet<usize>) -> usize
                         .iter()
                         .fold(0usize, |acc, f| acc.saturating_add(attachment_heap_bytes(f, seen_bytes))),
                 )
-                .saturating_add(payload.retained_bytes()),
+                .saturating_add(payload.heap_bytes()),
         });
     }
     total
@@ -347,6 +531,121 @@ fn json_value_bytes(root: &Value) -> usize {
                 }
             }
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    total
+}
+
+fn string_set_bytes(set: &HashSet<String>) -> usize {
+    set.capacity()
+        .saturating_mul(size_of::<String>() + 1)
+        .saturating_add(set.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
+}
+
+fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
+    use crate::plugin_host::cx::Dep;
+    deps.iter().fold(deps.capacity().saturating_mul(size_of::<Dep>()), |acc, d| {
+        let extra = match d {
+            Dep::Session(s)
+            | Dep::StoredPanels(s)
+            | Dep::SplitPane(s)
+            | Dep::Tooltip(s)
+            | Dep::Contract(s)
+            | Dep::Dev(s)
+            | Dep::Diff(s)
+            | Dep::DiffTotals(s)
+            | Dep::DiffTree(s)
+            | Dep::DiffMeta(s)
+            | Dep::NarrowReview(s)
+            | Dep::Files(s)
+            | Dep::FilesTree(s)
+            | Dep::Terminals(s)
+            | Dep::TerminalScreen(s)
+            | Dep::TimelineTurns(s)
+            | Dep::Comments(s)
+            | Dep::Resource(_, s)
+            | Dep::Popover(_, s)
+            | Dep::Dialog(_, s)
+            | Dep::Panel(_, s)
+            | Dep::LayoutScroll(_, s)
+            | Dep::Embed(_, s)
+            | Dep::AuxWindow(_, s)
+            | Dep::Video(_, s) => s.capacity(),
+            Dep::Model(a, b) | Dep::FilesMissing(a, b) | Dep::FilesDoc(a, b) => {
+                a.capacity().saturating_add(b.capacity())
+            }
+            Dep::Routed
+            | Dep::Sessions
+            | Dep::Models
+            | Dep::Store(_, _)
+            | Dep::MemoryStore(_, _)
+            | Dep::Editor(_, _)
+            | Dep::Flyout(_)
+            | Dep::AnyDialog
+            | Dep::SideWidth
+            | Dep::Narrow
+            | Dep::Locale
+            | Dep::ReducedMotion
+            | Dep::HostWindowCount
+            | Dep::Server
+            | Dep::Servers
+            | Dep::Console
+            | Dep::Perf
+            | Dep::DiffMode
+            | Dep::Sidebar
+            | Dep::Plugin(_)
+            | Dep::Office(_)
+            | Dep::Updater
+            | Dep::Browser
+            | Dep::EmbedEngine
+            | Dep::AuxWindows(_)
+            | Dep::Image(_, _)
+            | Dep::VideoHandle(_, _)
+            | Dep::VideoControls(_, _)
+            | Dep::Composer
+            | Dep::ComposerText
+            | Dep::Tabs
+            | Dep::PeerSessions(_)
+            | Dep::AllSessions
+            | Dep::TimelineActive
+            | Dep::ComposerFocus
+            | Dep::CustomDiff(_) => 0,
+        };
+        acc.saturating_add(extra)
+    })
+}
+
+fn data_bytes(root: &Data) -> usize {
+    if matches!(root, Data::Nil | Data::Bool(_) | Data::Integer(_) | Data::Number(_)) {
+        return 0;
+    }
+    const MAX_NODES: usize = 256;
+    let mut total = 0usize;
+    let mut visited = 0usize;
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        visited += 1;
+        if visited > MAX_NODES {
+            break;
+        }
+        let room = MAX_NODES.saturating_sub(visited.saturating_add(stack.len()));
+        match v {
+            Data::String(s) => total = total.saturating_add(s.capacity()),
+            Data::Bytes(b) => total = total.saturating_add(b.capacity()),
+            Data::List(items) => {
+                total = total.saturating_add(items.capacity().saturating_mul(size_of::<Data>()));
+                for item in items.iter().take(room) {
+                    stack.push(item);
+                }
+            }
+            Data::Map(map) => {
+                total = total.saturating_add(map.len().saturating_mul(size_of::<(String, Data)>()));
+                for (k, val) in map.iter().take(room) {
+                    total = total.saturating_add(k.capacity());
+                    stack.push(val);
+                }
+            }
+            Data::Nil | Data::Bool(_) | Data::Integer(_) | Data::Number(_) => {}
         }
     }
     total

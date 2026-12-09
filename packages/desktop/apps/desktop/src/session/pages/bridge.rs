@@ -67,14 +67,37 @@ impl super::State {
         if removed.is_some() && let Some(pool) = &self.pool { pool.remove_bridge_users(id); }
         removed
     }
+
+    /// Disjoint container/metadata heap bytes of held reconnect bridges (excluding message bodies).
+    pub(crate) fn bridge_overhead_bytes(&self) -> usize {
+        let bucket = size_of::<String>() + size_of::<Held>() + 1;
+        let mut total = self.bridges.capacity().saturating_mul(bucket);
+        for (k, h) in &self.bridges {
+            total = total
+                .saturating_add(k.capacity())
+                .saturating_add(h.newest.key.id.capacity())
+                .saturating_add(h.newest.cursor.as_ref().map_or(0, String::capacity))
+                .saturating_add(h.newest.stubs.capacity().saturating_mul(size_of::<crate::context_window::Stub>()))
+                .saturating_add(h.newest.images.capacity().saturating_mul(size_of::<crate::attachments::PreparedImage>()))
+                .saturating_add(h.messages.capacity().saturating_mul(size_of::<Message>()));
+        }
+        total
+    }
+
+    /// Iterates every message currently held back inside active reconnect bridges.
+    pub(crate) fn bridge_messages(&self) -> impl Iterator<Item = &Message> {
+        self.bridges.values().flat_map(|h| h.messages.iter())
+    }
 }
 
 /// How many loaded messages that were still running are read again after one read.
 const REFRESH: usize = 16;
 
 impl App {
-    /// Shows an owned `Arc<Page>`, moving `page.messages` without cloning when uniquely held
-    /// (all history/single-message reads and any evicted/superseded newest page).
+    /// Shows an owned `Arc<Page>`, first demoting any matching `Pages::ready` `Loaded` slot to a
+    /// metadata stub via `pool.adopt` so `Arc::try_unwrap` moves `page.messages` with zero clone
+    /// unless an external reference remains (such as `open_page` racing an undrained `pool.results`
+    /// entry or a story fixture holding `Arc<Page>`).
     pub(super) fn show_page_arc(&mut self, page: std::sync::Arc<Page>, tx: &mut rune::Tx) {
         if let Some(pool) = &self.pages.pool {
             pool.adopt(&page);

@@ -36,6 +36,13 @@ impl CachedSessionSweep {
         self.unique_ids = false;
         self.list_hash = 0;
     }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        self.rows.iter().fold(
+            self.rows.capacity().saturating_mul(size_of::<(String, u64)>()),
+            |acc, (id, _)| acc.saturating_add(id.capacity()),
+        )
+    }
 }
 
 /// Inputs of `session_version`. A change outside the transcript can affect several rows

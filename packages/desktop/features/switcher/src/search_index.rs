@@ -156,6 +156,26 @@ impl Built {
         built
     }
 
+    fn estimated_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let projects = self.projects.iter().fold(
+            self.projects.len().saturating_mul(size_of::<Box<str>>()),
+            |a, p| a.saturating_add(p.len()),
+        );
+        let first = self.first.as_deref().map_or(0, |arr| {
+            arr.iter().fold(size_of::<[Box<[(i32, i64, u32)]>; 26]>(), |a, b| {
+                a.saturating_add(b.len().saturating_mul(size_of::<(i32, i64, u32)>()))
+            })
+        });
+        self.id_data.len()
+            .saturating_add(self.id_ends.len().saturating_mul(size_of::<u32>()))
+            .saturating_add(self.rows.len().saturating_mul(size_of::<Row>()))
+            .saturating_add(projects)
+            .saturating_add(self.arena.allocated_bytes())
+            .saturating_add(self.recent[0].len().saturating_add(self.recent[1].len()).saturating_mul(size_of::<u32>()))
+            .saturating_add(first)
+    }
+
     fn id(&self, i: usize) -> &str {
         let start = i.checked_sub(1).map_or(0, |p| self.id_ends[p] as usize);
         &self.id_data[start..self.id_ends[i] as usize]
@@ -373,6 +393,19 @@ impl SessionSearch {
     /// Monotonic stamp of landed background index builds and label invalidations.
     pub fn version(&self) -> (u64, u64) {
         (self.generation.get(), self.landed.get())
+    }
+
+    /// Non-blocking export-time estimate of heap bytes held by the built index and cached answers.
+    pub fn estimated_bytes(&self) -> usize {
+        let built = self.state.try_borrow().ok().and_then(|s| s.built().map(Built::estimated_bytes)).unwrap_or(0);
+        let last = self.last.try_borrow().map_or(0, |answers| {
+            answers.iter().fold(answers.capacity().saturating_mul(std::mem::size_of::<CachedAnswer>()), |a, (scope, q, rows)| {
+                let scope_b = match scope { Scope::Home { project: Some(p) } => p.capacity(), _ => 0 };
+                let rows_b = rows.iter().fold(rows.capacity().saturating_mul(std::mem::size_of::<(i32, i64, Box<str>)>()), |r, (_, _, id)| r.saturating_add(id.len()));
+                a.saturating_add(scope_b).saturating_add(q.capacity()).saturating_add(rows_b)
+            })
+        });
+        built.saturating_add(last)
     }
 }
 

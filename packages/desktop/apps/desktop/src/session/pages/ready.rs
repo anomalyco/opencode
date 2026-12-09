@@ -4,7 +4,7 @@
 //! metadata stub needed for `open_page` freshness checks and `schedule_history`.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use opencode_kit::model::Message;
 
@@ -145,7 +145,13 @@ pub(super) fn adopt_arc(ready: &mut VecDeque<ReadyEntry>, page: &Arc<Page>) {
 }
 
 /// Takes a `Loaded` page out for `open_page`, demoting its cache slot to `Adopted` in place.
-pub(super) fn take_for_open(ready: &mut VecDeque<ReadyEntry>, id: &str) -> OpenCache {
+/// Records a weak marker in `taken_pending` when `strong_count > 1` so an undrained duplicate
+/// `Arc<Page>` in `pool.results` is skipped even if a newer read later replaces the stub.
+pub(super) fn take_for_open(
+    ready: &mut VecDeque<ReadyEntry>,
+    taken_pending: &mut Vec<Weak<Page>>,
+    id: &str,
+) -> OpenCache {
     let Some(at) = ready.iter().position(|e| e.page().key.id == id) else {
         return OpenCache::Miss;
     };
@@ -154,6 +160,10 @@ pub(super) fn take_for_open(ready: &mut VecDeque<ReadyEntry>, id: &str) -> OpenC
     };
     match entry {
         ReadyEntry::Loaded(page) => {
+            taken_pending.retain(|w| w.strong_count() > 0);
+            if Arc::strong_count(&page) > 1 {
+                taken_pending.push(Arc::downgrade(&page));
+            }
             ready.push_back(ReadyEntry::Adopted(meta_stub(&page)));
             OpenCache::Loaded(page)
         }
@@ -162,6 +172,27 @@ pub(super) fn take_for_open(ready: &mut VecDeque<ReadyEntry>, id: &str) -> OpenC
             OpenCache::Adopted(stub)
         }
     }
+}
+
+/// Returns `true` once if `page` was already handed to `open_page` via `take_for_open` while
+/// this duplicate `Arc<Page>` waited in `pool.results`, pruning matched and dead weak markers.
+pub(super) fn consume_taken(taken_pending: &mut Vec<Weak<Page>>, page: &Arc<Page>) -> bool {
+    if taken_pending.is_empty() {
+        return false;
+    }
+    let ptr = Arc::as_ptr(page);
+    let mut matched = false;
+    taken_pending.retain(|w| {
+        if !matched && std::ptr::eq(w.as_ptr(), ptr) {
+            matched = true;
+            return false;
+        }
+        w.strong_count() > 0
+    });
+    if taken_pending.is_empty() && taken_pending.capacity() > 8 {
+        taken_pending.shrink_to(0);
+    }
+    matched
 }
 
 pub(super) fn peek(ready: &mut VecDeque<ReadyEntry>, id: &str) -> Option<Arc<Page>> {

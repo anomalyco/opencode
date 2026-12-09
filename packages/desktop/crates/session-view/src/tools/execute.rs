@@ -208,6 +208,16 @@ fn rest_flat_calls_cache() {
     });
 }
 
+pub(super) fn flat_calls_cache_bytes() -> usize {
+    FLAT_CALLS_CACHE.with(|cell| {
+        cell.try_borrow().map_or(0, |v| {
+            v.capacity()
+                .saturating_mul(std::mem::size_of::<(PlanKey, usize, Rc<FlatCallsPlan>)>())
+                .saturating_add(v.iter().fold(0usize, |a, (_, b, _)| a.saturating_add(*b)))
+        })
+    })
+}
+
 fn flat_calls_plan(id: &str, payload: &ToolPayload, limit: usize) -> Rc<FlatCallsPlan> {
     let hash = payload.summary().metadata_hash;
     super::byte_lru_cache(

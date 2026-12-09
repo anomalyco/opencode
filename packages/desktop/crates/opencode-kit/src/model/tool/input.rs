@@ -78,6 +78,21 @@ pub struct CustomInputSummary {
     pub generic_args: Box<[Box<str>]>,
 }
 
+impl CustomInputSummary {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let mcp = self.mcp_args.len().saturating_mul(std::mem::size_of::<(Box<str>, Box<str>)>());
+        let mcp_s = self.mcp_args.iter().fold(0usize, |a, (k, v)| a.saturating_add(k.len()).saturating_add(v.len()));
+        let generic = self.generic_args.len().saturating_mul(std::mem::size_of::<Box<str>>());
+        let generic_s = self.generic_args.iter().fold(0usize, |a, s| a.saturating_add(s.len()));
+        mcp.saturating_add(mcp_s).saturating_add(generic).saturating_add(generic_s)
+    }
+}
+
+#[inline]
+pub(crate) fn opt_str_bytes(s: &Option<Box<str>>) -> usize {
+    s.as_deref().map_or(0, str::len)
+}
+
 const FILE_RAW_PATH: u8 = 1 << 0;
 const FILE_HAS_OFFSET: u8 = 1 << 1;
 const FILE_HAS_LIMIT: u8 = 1 << 2;
@@ -386,6 +401,36 @@ impl InputScanResult {
             InputDetail::Custom(_) => std::mem::size_of::<CustomInputSummary>(),
             InputDetail::Overflow(_) => std::mem::size_of::<InputFields>(),
             _ => 0,
+        }
+    }
+
+    /// Full disjoint heap bytes owned by this input summary (cold boxes, boxed strings, slices),
+    /// excluding `size_of::<Self>()` inline inside `ToolSummary`.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        match &self.detail {
+            InputDetail::None | InputDetail::Question(_) => 0,
+            InputDetail::File { path, .. } | InputDetail::Write { path, .. } => opt_str_bytes(path),
+            InputDetail::Shell { command, description } => opt_str_bytes(command).saturating_add(opt_str_bytes(description)),
+            InputDetail::Execute(s) | InputDetail::Url(s) => s.len(),
+            InputDetail::SearchPath { pattern, path, .. } => opt_str_bytes(pattern).saturating_add(opt_str_bytes(path)),
+            InputDetail::SearchInclude { pattern, include } => opt_str_bytes(pattern).saturating_add(include.len()),
+            InputDetail::SearchFull(b) => size_of::<SearchFullInput>()
+                .saturating_add(b.path.len()).saturating_add(opt_str_bytes(&b.pattern)).saturating_add(b.include.len()),
+            InputDetail::Web { query, namespace } => opt_str_bytes(query).saturating_add(opt_str_bytes(namespace)),
+            InputDetail::Llm { subtitle, prompt_title_line } => opt_str_bytes(subtitle).saturating_add(opt_str_bytes(prompt_title_line)),
+            InputDetail::Skill { name, id } => opt_str_bytes(name).saturating_add(opt_str_bytes(id)),
+            InputDetail::SubagentInline { description, prompt_title_line } => opt_str_bytes(description).saturating_add(opt_str_bytes(prompt_title_line)),
+            InputDetail::Subagent(b) => size_of::<SubagentInput>()
+                .saturating_add(opt_str_bytes(&b.description)).saturating_add(opt_str_bytes(&b.prompt_title_line))
+                .saturating_add(opt_str_bytes(&b.raw_agent)).saturating_add(opt_str_bytes(&b.raw_subagent_type))
+                .saturating_add(opt_str_bytes(&b.input_session_id)),
+            InputDetail::Custom(b) => size_of::<CustomInputSummary>().saturating_add(b.heap_bytes()),
+            InputDetail::Overflow(b) => [&b.file_path, &b.raw_path, &b.command, &b.description, &b.pattern, &b.include,
+                &b.query, &b.namespace, &b.prompt_title_line, &b.llm_subtitle, &b.url, &b.input_name,
+                &b.input_id, &b.raw_agent, &b.raw_subagent_type, &b.input_session_id, &b.code_first_line]
+                .into_iter().fold(size_of::<InputFields>(), |a, s| a.saturating_add(opt_str_bytes(s)))
+                .saturating_add(b.custom.as_ref().map_or(0, CustomInputSummary::heap_bytes)),
         }
     }
 }

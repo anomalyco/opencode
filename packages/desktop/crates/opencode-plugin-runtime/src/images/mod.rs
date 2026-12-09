@@ -613,6 +613,42 @@ impl Images {
         });
     }
 
+    /// Approximate CPU-heap bytes owned by plugin image metadata and encoded `Arc<[u8]>` buffers (deduped via `seen_bytes`).
+    pub fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        let mut total = self.map.capacity().saturating_mul(size_of::<u32>() + size_of::<Entry>() + 1)
+            .saturating_add(self.by_source.capacity().saturating_mul(size_of::<(String, String, Option<u32>)>() + size_of::<u32>() + 1));
+        for e in self.map.values() {
+            total = total
+                .saturating_add(e.plugin.capacity())
+                .saturating_add(e.source_key.as_ref().map_or(0, |(k, _)| k.capacity()));
+            match &e.load {
+                Load::Decoding { bytes, .. } | Load::Loaded { bytes, .. } => {
+                    if !bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(bytes).cast::<()>() as usize) {
+                        total = total.saturating_add(bytes.len());
+                    }
+                }
+                Load::Failed(msg) => total = total.saturating_add(msg.capacity()),
+                Load::Fetching | Load::Surface { .. } => {}
+            }
+        }
+        for (p, s, _) in self.by_source.keys() {
+            total = total.saturating_add(p.capacity()).saturating_add(s.capacity());
+        }
+        if let Ok(q) = self.fetched.try_lock() {
+            total = total.saturating_add(q.capacity().saturating_mul(size_of::<Fetched>()));
+            for (_, res) in q.iter() {
+                match res {
+                    Ok((_, bytes)) if !bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(bytes).cast::<()>() as usize) => {
+                        total = total.saturating_add(bytes.len());
+                    }
+                    Err(msg) => total = total.saturating_add(msg.capacity()),
+                    _ => {}
+                }
+            }
+        }
+        total
+    }
+
     /// Forgets everything plugin `plugin` handed over or loaded (it stopped).
     pub fn forget(&mut self, plugin: &str) {
         let decoding = &mut self.decoding_count;
