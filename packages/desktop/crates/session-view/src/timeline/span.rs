@@ -11,8 +11,8 @@ use std::rc::Rc;
 use opencode_kit::model::{self, InboxItem, Message, Transcript};
 
 use super::{
-    RowContent, RowSpec, TurnMeta, delivery, dividers, entries, interrupted, prompt_images_in,
-    prompts_join, rhythm, turn_cache,
+    RowContent, RowSpec, TurnMeta, UserShells, delivery, dividers, entries_in, interrupted,
+    prompt_images_in, prompts_join, rhythm, turn_cache,
 };
 use crate::TimelineHost;
 use crate::compaction::Run;
@@ -443,6 +443,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     let mut out = SpanBuilder::new(inp.timeline_tiles);
     let shown = inp.shown;
     let messages = &t.messages[..shown];
+    let mut user_shells = UserShells::new(messages);
     let detail = &inp.detail;
     let script_diffs = inp.full_codemode;
     let flatten_cm = inp.flatten_code_mode;
@@ -532,6 +533,9 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 }
                 None => turn_build.push_if_open(Entry::Idle),
             },
+            Message::Notice(n) if user_shells.echoes(n) => {
+                turn_build.push_if_open(Entry::Skip);
+            }
             Message::Notice(n) if turn_build.is_open() || crate::detail::notice_folds(n, detail) => {
                 match notice_placement(n, detail) {
                     _ if crate::detail::notice_folds(n, detail) => {
@@ -554,7 +558,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             Message::User { id, .. } => {
                 run.get_or_insert_with(|| (id.clone(), Default::default()));
                 let end = delivery::end(turn_build.prefix_range(), turn_build.steps(), messages, mi, detail);
-                let extra = if turn_build.is_open() { entries(&messages[mi..end], detail) } else { Vec::new() };
+                let extra = if turn_build.is_open() { entries_in(messages, &messages[mi..end], detail) } else { Vec::new() };
                 turn_build.flush_extended(s, t, &mut out, extra, end, false, detail, script_diffs, flatten_cm, turn_diffs);
                 seal(s, t, &mut out, &open);
                 let has_prior = out.has_prior();
@@ -586,7 +590,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     if !last {
         // The next span's first prompt ends this span's turn, as it would mid-transcript.
         let end = delivery::end(turn_build.prefix_range(), turn_build.steps(), messages, range.end, detail);
-        let extra = if turn_build.is_open() { entries(&messages[range.end..end], detail) } else { Vec::new() };
+        let extra = if turn_build.is_open() { entries_in(messages, &messages[range.end..end], detail) } else { Vec::new() };
         turn_build.flush_extended(s, t, &mut out, extra, end, false, detail, script_diffs, flatten_cm, turn_diffs);
         seal(s, t, &mut out, &open);
         return out.finish(t);
@@ -599,7 +603,8 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     // order the server admitted them (`visibleTimelineMessages`): above the run's tail, where
     // each lands as it is delivered, under the same key.
     let notices: Vec<RowSpec> = match s.inbox_for(&t.session) {
-        Some(i) if inp.revert.is_none() => i.waiting_notices().filter(|n| notice_placement(n, detail) != Placement::Hidden)
+        Some(i) if inp.revert.is_none() => i.waiting_notices()
+            .filter(|n| !user_shells.echoes(n) && notice_placement(n, detail) != Placement::Hidden)
             .map(|n| {
                 let subagent = matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent);
                 RowSpec { key: turns::notice_row_key(n, detail), content: RowContent::PendingNotice(Box::from(n.id.as_str()), subagent, rhythm::NOTICE_PT), streaming: false, under: 0.0, divider: None }

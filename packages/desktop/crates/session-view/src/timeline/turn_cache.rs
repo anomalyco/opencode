@@ -164,10 +164,11 @@ pub(super) fn rows<S: TimelineHost>(
     // With grouped/hidden commentary, future calls can change placement before the suffix.
     // The ordinary fold remains the authority for those turns and for unversioned hosts.
     let tiles = s.timeline_tiles();
+    let visible = &t.messages[..t.visible_len(s.session_revert(&t.session))];
     let Some(version) = s.transcript_version(&t.session) else {
         let fallback;
         let all = if prefix_end > start {
-            fallback = super::entries(&t.messages[start..end], detail);
+            fallback = super::entries_in(visible, &t.messages[start..end], detail);
             &fallback[..]
         } else {
             steps
@@ -177,7 +178,7 @@ pub(super) fn rows<S: TimelineHost>(
     if total_len < CHUNK || end - start != total_len || detail.placement(Category::Commentary) != Placement::Separate {
         let fallback;
         let all = if prefix_end > start {
-            fallback = super::entries(&t.messages[start..end], detail);
+            fallback = super::entries_in(visible, &t.messages[start..end], detail);
             &fallback[..]
         } else {
             steps
@@ -202,7 +203,7 @@ pub(super) fn rows<S: TimelineHost>(
     let mut blocks = turn.chunks.iter().map(|c| c.blocks).sum::<usize>();
     let recovered;
     let (slice_base, slice_entries): (usize, &[Entry]) = if cursor < prefix_end {
-        recovered = super::entries(&t.messages[cursor..prefix_end], detail)
+        recovered = super::entries_in(visible, &t.messages[cursor..prefix_end], detail)
             .into_iter()
             .chain(steps.iter().copied())
             .collect::<Vec<_>>();

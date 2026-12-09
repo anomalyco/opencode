@@ -162,13 +162,65 @@ const _: () = {
     assert!(std::mem::size_of::<RowSpec>() <= 72);
     assert!(std::mem::size_of::<TurnRow>() <= 64);
 };
+/// The shell ID of a composer (`!`) shell command message (`Message::Note`).
+fn user_shell_id(m: &Message) -> Option<&str> {
+    let Message::Note { step, .. } = m else { return None };
+    step.parts.iter().find_map(|p| match p {
+        Part::Tool(t) => t.payload.summary().shell_id().filter(|id| !id.is_empty()),
+        _ => None,
+    })
+}
+
+/// The shell ID carried by a non-subagent finished shell notice.
+fn finished_shell_id(n: &model::Notice) -> Option<&str> {
+    match &n.kind {
+        model::NoticeKind::Finished(f) if !f.subagent => f.shell.as_deref().filter(|id| !id.is_empty()),
+        _ => None,
+    }
+}
+
+/// Lazily indexed composer (`!`) shell IDs in a transcript slice, so shell completion notices
+/// echoing a user shell message (`echoesUserShell`, `timeline-next/rules.ts`) are skipped in
+/// O(1) without scanning transcripts that have no shell notices.
+pub(crate) struct UserShells<'a> {
+    messages: &'a [Message],
+    ids: Option<std::collections::HashSet<&'a str>>,
+}
+
+impl<'a> UserShells<'a> {
+    pub(crate) fn new(messages: &'a [Message]) -> Self {
+        Self { messages, ids: None }
+    }
+
+    pub(crate) fn echoes(&mut self, n: &model::Notice) -> bool {
+        let Some(shell_id) = finished_shell_id(n) else { return false };
+        let ids = self.ids.get_or_insert_with(|| self.messages.iter().filter_map(user_shell_id).collect());
+        ids.contains(shell_id)
+    }
+}
+
+/// Whether `n` is a shell completion notice echoing a composer (`!`) shell command (`Message::Note`)
+/// already present in `messages` (`echoesUserShell`, `timeline-next/rules.ts`).
+pub(crate) fn echoes_user_shell(n: &model::Notice, messages: &[Message]) -> bool {
+    let Some(shell_id) = finished_shell_id(n) else { return false };
+    messages.iter().any(|m| user_shell_id(m) == Some(shell_id))
+}
+
 /// A turn's messages as its entries, one for each: its steps, the notices that fold with its
 /// work, and what it passes over.
 pub fn entries<'a>(messages: &'a [Message], detail: &crate::detail::Detail) -> Vec<Entry<'a>> {
+    entries_in(messages, messages, detail)
+}
+
+/// Like [`entries`], checking echoed composer-shell notices against the full visible transcript
+/// `all` so a delivered notice in a later turn or span still sees its originating `Message::Note`.
+pub(crate) fn entries_in<'a>(all: &[Message], messages: &'a [Message], detail: &crate::detail::Detail) -> Vec<Entry<'a>> {
+    let mut user_shells = UserShells::new(all);
     messages.iter().map(|m| match m {
         Message::Assistant(a) => Entry::Step(a),
         Message::Note { step, .. } => Entry::Step(step),
         Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+        Message::Notice(n) if user_shells.echoes(n) => Entry::Skip,
         Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
         _ => Entry::Skip,
     }).collect()

@@ -362,7 +362,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
 fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
     let sid = &t.session;
     let flags = [inp.stopped, inp.executing, inp.turn_busy, !inp.pending.is_empty(), s.working_label_for(sid).is_some(), s.session_waiting(sid).is_some(), s.subagents_awaited(sid) > 0];
-    Tail { older: inp.older, busy: inp.busy, flags, actions: inp.actions, queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, sid) }
+    Tail { older: inp.older, busy: inp.busy, flags, actions: inp.actions, queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, t, inp.shown) }
 }
 
 /// A session's projection afresh: its newest span, then older ones, all of them, or (`partial`)
@@ -565,14 +565,8 @@ fn same_keys(old: &[Rc<[RowSpec]>], old_len: usize, next: &[Rc<[RowSpec]>], next
         }
         oa += n;
         ob += n;
-        if oa == a.len() {
-            ia += 1;
-            oa = 0;
-        }
-        if ob == b.len() {
-            ib += 1;
-            ob = 0;
-        }
+        if oa == a.len() { ia += 1; oa = 0; }
+        if ob == b.len() { ib += 1; ob = 0; }
     }
     ia == old.len() && ib == next.len()
 }
@@ -649,6 +643,7 @@ fn hasher() -> impl Hasher {
 /// next span, and the run under way where it starts.
 fn stamps_of(t: &Transcript, inp: &Inputs, ranges: &[Range<usize>], from: usize, out: &mut [u64]) {
     let messages = &t.messages[..inp.shown];
+    let mut user_shells = super::UserShells::new(messages);
     for (k, r) in ranges.iter().enumerate() {
         let end = if r.end < messages.len() { super::delivery::end(0..0, &[], messages, r.end, &inp.detail) } else { r.end };
         if end <= from {
@@ -657,7 +652,7 @@ fn stamps_of(t: &Transcript, inp: &Inputs, ranges: &[Range<usize>], from: usize,
         let mut h = hasher();
         (span::run_at(messages, r.start), (r.start == 0).then_some(inp.older)).hash(&mut h);
         for m in &messages[r.start..end.min(messages.len())] {
-            shape(m, &inp.detail, inp.full_codemode, inp.flatten_code_mode).hash(&mut h);
+            shape(m, &inp.detail, inp.full_codemode, inp.flatten_code_mode, &mut user_shells).hash(&mut h);
         }
         out[k] = h.finish();
     }
@@ -668,8 +663,9 @@ fn refresh_shapes(t: &Transcript, inp: &Inputs, range: Range<usize>, from: usize
     let mut changed = old_len != range.len();
     kept.resize(range.len(), 0);
     let from = from.max(range.start).min(range.start + old_len).min(range.end);
+    let mut user_shells = super::UserShells::new(&t.messages[..inp.shown]);
     for i in from..range.end {
-        let value = shape(&t.messages[i], &inp.detail, inp.full_codemode, inp.flatten_code_mode);
+        let value = shape(&t.messages[i], &inp.detail, inp.full_codemode, inp.flatten_code_mode, &mut user_shells);
         let slot = &mut kept[i - range.start];
         changed |= *slot != value;
         *slot = value;
@@ -679,7 +675,7 @@ fn refresh_shapes(t: &Transcript, inp: &Inputs, range: Range<usize>, from: usize
 
 /// What a row shows of message `m`, hashed: its kind and id, what makes its parts show or not
 /// and how they fold, and nothing of what the row draws from it as it builds.
-fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool) -> u64 {
+fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool, user_shells: &mut super::UserShells<'_>) -> u64 {
     let execute_block = script_diffs && !flatten_cm;
     let mut h = hasher();
     let step = |h: &mut _, a: &model::Assistant| {
@@ -729,7 +725,7 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
             step(&mut h, s);
         }
         Message::Notice(n) => {
-            (3u8, &n.id, std::mem::discriminant(&n.kind), crate::detail::notice_placement(n, detail), crate::turn_errors::is_divider(n)).hash(&mut h);
+            (3u8, &n.id, std::mem::discriminant(&n.kind), user_shells.echoes(n), crate::detail::notice_placement(n, detail), crate::turn_errors::is_divider(n)).hash(&mut h);
             match &n.kind {
                 NoticeKind::Finished(f) => (&f.agent, f.subagent, std::mem::discriminant(&f.outcome), &f.shell, &f.child).hash(&mut h),
                 NoticeKind::Job { id, script, required, .. } => (id, script.map(|s| std::mem::discriminant(&s)), required).hash(&mut h),
@@ -741,14 +737,15 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
     h.finish()
 }
 
-fn inbox_hash<S: TimelineHost>(s: &S, session: &str) -> u64 {
+fn inbox_hash<S: TimelineHost>(s: &S, t: &Transcript, shown: usize) -> u64 {
     let mut h = hasher();
-    if let Some(i) = s.inbox_for(session) {
+    if let Some(i) = s.inbox_for(&t.session) {
         for item in &i.items {
             (&item.id, &item.text, std::mem::discriminant(&item.delivery), item.files.len()).hash(&mut h);
         }
         i.compaction.hash(&mut h);
-        for n in i.waiting_notices() {
+        let mut user_shells = super::UserShells::new(&t.messages[..shown]);
+        for n in i.waiting_notices().filter(|n| !user_shells.echoes(n)) {
             (&n.id, matches!(n.kind, NoticeKind::Job { .. })).hash(&mut h);
         }
     }

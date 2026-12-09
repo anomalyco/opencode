@@ -178,7 +178,7 @@ pub(crate) fn walk_trailing_thoughts<'a>(
     for m in messages.iter().rev() {
         let a = match m {
             Message::Assistant(a) => a,
-            Message::Notice(n) if n.kind != NoticeKind::Idle && crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden => continue,
+            Message::Notice(n) if n.kind != NoticeKind::Idle && (crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden || crate::timeline::echoes_user_shell(n, messages)) => continue,
             _ => break,
         };
         if crate::turns::step_halted(a) || (!saw_live && a.completed.is_some() && !executing) {

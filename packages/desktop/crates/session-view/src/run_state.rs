@@ -161,14 +161,14 @@ pub(crate) fn thought_folded_in_group<S: TimelineHost>(s: &S, session: &str, det
             Message::Notice(n) if n.kind == NoticeKind::Idle => s.turn_diffs() && t.messages[..i].iter().rev()
                 .take_while(|m| !matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle))
                 .any(|m| matches!(m, Message::Assistant(a) if !a.changed().is_empty())),
-            Message::Notice(n) => !crate::detail::notice_folds(n, detail) && notice_placement(n, detail) != Placement::Hidden,
+            Message::Notice(n) => !crate::timeline::echoes_user_shell(n, &t.messages) && !crate::detail::notice_folds(n, detail) && notice_placement(n, detail) != Placement::Hidden,
             Message::Assistant(_) => aborted(m) && matches!(t.messages.get(i + 1), Some(Message::Assistant(_))),
         }).map_or(0, |i| i + 1);
         let turn = &t.messages[start..];
         if !turn.iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Reasoning { .. })))) {
             return false;
         }
-        let entries = crate::timeline::entries(turn, detail);
+        let entries = crate::timeline::entries_in(&t.messages, turn, detail);
         let live = entries.iter().rev().find_map(|e| match e {
             Entry::Step(a) => Some(!step_halted(a) && (a.completed.is_none() || executing)),
             Entry::Idle => Some(false),
