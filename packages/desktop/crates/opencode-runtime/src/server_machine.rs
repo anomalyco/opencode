@@ -5,6 +5,7 @@
 //! the form closes at most once. Desktop has no camera, so the scanner never shows.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use rune::SecretString;
 
@@ -13,6 +14,14 @@ use crate::pairing;
 /// A backstop for a check that never answers: above the slowest real path (redeeming a link, then
 /// two 30 s health checks).
 pub const CONNECT_TIMEOUT_MS: u64 = 75_000;
+
+/// Process-scoped monotonic counter for submission attempts so a late async result from a closed
+/// dialog can never collide with a submission started after reopening.
+static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(1);
+
+fn next_attempt() -> u64 {
+    NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Overwrites every byte (including spare capacity) of `s` with volatile zeros and empties it.
 pub fn wipe_string(s: &mut String) {
@@ -115,6 +124,8 @@ pub enum Status {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct State {
+    /// Most recent submission attempt started by this form (`0` before its first submit); issued
+    /// attempts come from a process-wide monotonic counter starting at `1`.
     pub attempt: u64,
     pub target: Target,
     pub method: Method,
@@ -237,12 +248,12 @@ impl State {
             return Vec::new();
         }
         let value = if self.method == Method::Link { self.draft.link.clone() } else { self.draft.url.clone() };
-        let attempt = self.attempt + 1;
         if pairing::pairing_link(&value).is_some() {
             let preferred = match &self.target {
                 Target::Edit(o) => Some(o.url.clone()),
                 Target::Add => None,
             };
+            let attempt = next_attempt();
             self.attempt = attempt;
             self.status = Status::Submitting { attempt };
             return vec![Effect::ConnectLink { attempt, link: value, preferred }, Effect::TimerStart { attempt }];
@@ -283,6 +294,7 @@ impl State {
             self.close();
             return vec![Effect::Close { saved: false }];
         }
+        let attempt = next_attempt();
         self.attempt = attempt;
         self.status = Status::Submitting { attempt };
         vec![
