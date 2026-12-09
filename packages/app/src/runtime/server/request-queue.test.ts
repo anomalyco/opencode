@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { createRequestQueue } from "./request-queue"
 import type { RequestStallSnapshot } from "./request-queue-machine"
 
@@ -311,5 +311,32 @@ describe("createRequestQueue", () => {
     input.tick(10_000)
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(input.logs).toHaveLength(2)
+  })
+
+  test("the default stall log keeps the snapshot readable as plain text", async () => {
+    let clock = 0
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    const queue = createRequestQueue({
+      limit: 1,
+      stallMs: 5,
+      now: () => clock,
+      fetch: Object.assign(() => new Promise<Response>(() => {}), { preconnect() {} }),
+    })
+    queue.fetch("http://server/api/a").catch(() => undefined)
+    queue.fetch("http://server/api/b").catch(() => undefined)
+    clock += 2_000
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const calls = warn.mock.calls
+    warn.mockRestore()
+    queue.dispose()
+    expect(calls).toEqual([
+      [
+        `[server-request-queue] server thrashing detected ${JSON.stringify({
+          limit: 1,
+          inflight: [{ method: "GET", url: "http://server/api/a", ms: 2_000 }],
+          queued: [{ method: "GET", url: "http://server/api/b", ms: 2_000 }],
+        })}`,
+      ],
+    ])
   })
 })
