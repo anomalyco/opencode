@@ -24,6 +24,8 @@ module.exports = plugin.defineWindow((ctx) => {
         Popover: ctx.GetService("Popover"),
         Dialog: ctx.GetService("Dialog"),
         System: ctx.GetService("System"),
+        // ⌘⇧K › Composer chrome › Ring and cost (`Diagnostics.Get("chrome.usage")`).
+        Diagnostics: ctx.GetService("Diagnostics"),
         state,
         refresh: () => {
             if (handle) handle.Refresh();

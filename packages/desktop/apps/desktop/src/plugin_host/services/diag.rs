@@ -203,6 +203,14 @@ pub fn get(app: &App, name: &str) -> Data {
     match name {
         "sources.enabled" => word(if on(k.get(&SOURCES_ENABLED)) { "on" } else { "off" }),
         "sources.icons" => word(if on(k.get(&SOURCES_ICONS)) { "site" } else { "letters" }),
+        // ⌘⇧K › Composer chrome › Ring and cost, for the Context plugin's header button.
+        "chrome.usage" => word(match k.get(&session_view::knobs::USAGE_SPACING).round() as u8 {
+            1 => "airy",
+            2 => "hairline",
+            3 => "wide",
+            4 => "pill",
+            _ => "dot",
+        }),
         "perf.seed" => crate::shell::perf::seed_view_data(app),
         _ if !debug_build() => Data::Nil,
         "speed" => Data::Number(f64::from(k.get(&crate::knobs::SPEED))),

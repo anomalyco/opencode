@@ -2,10 +2,11 @@
 //! over its window ([`layer`]). The model picker is a dialog of its own ([`super::dialog`]).
 
 use crate::focus::FocusExt;
-use opencode_kit::model::{capitalize, effort_label, is_default_effort};
+use opencode_kit::model::{ModelRef, capitalize, effort_label, is_default_effort};
 use rune::{Align, Color, El, Side, Spring, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
+use super::provider_box::Look;
 use super::{ADD_PROJECT_KEY, Kind, PickerHost};
 use crate::palette::Pal;
 use crate::popover::{self as pop, MENU, Opt};
@@ -40,6 +41,8 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 /// clear of `truncate_fade`'s vertical clip at fractional scales (`1.1×`, `1.25×`) while staying
 /// centred inside the 28 pt button.
 const BUTTON: rune::TextStyle = UI.lh(20.0).features("\"tnum\"");
+/// The model button's names once ⌘⇧K › Composer chrome is tuned: [`BUTTON`] less `tnum`.
+const NAME: rune::TextStyle = UI.lh(20.0);
 /// Badge inside the model trigger (`packages/ui/src/data-display/badge/badge.css`, `opencode#66845`).
 pub const TRIGGER_BADGE: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05).features("\"tnum\"");
 
@@ -80,23 +83,49 @@ pub fn model_trigger_badge<S: PickerHost>(s: &S, model_key: &str) -> Option<(Str
     }
 }
 
+/// Effective [`Caret`](crate::knobs::Caret) for `kind` when the toolbar's `chevron` step holds.
+pub fn caret_for(k: &rune_knobs::Knobs, kind: Kind, chevron: bool) -> crate::knobs::Caret {
+    if !chevron {
+        return crate::knobs::Caret::Never;
+    }
+    match kind {
+        Kind::Agent | Kind::Model => crate::knobs::Caret::from_knob(k.get(&crate::knobs::CARET)),
+        Kind::Effort | Kind::Project => crate::knobs::Caret::Always,
+    }
+}
+
 /// A toolbar button that opens the `kind` list, labelled with what's picked.
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
     let open = s.pickers().open() == Some(kind);
+    let caret = caret_for(s.knobs(), kind, chevron);
     let label = text(label.to_owned()).font(BUTTON).color(if open { p.text } else { color }).truncate_fade();
-    wrap(s, p, kind, crate::composer::ghost_with(p, kind.key(), label, chevron, open))
+    wrap(s, p, kind, crate::composer::ghost_caret(p, kind.key(), label, caret, open))
 }
 
 /// The model's button, as Desktop's chip (`composer.tsx:158-204`, `opencode#66845`): its provider
 /// in `text-faint`, a slash, the model, an optional Free or low-budget badge, then the chevron.
 /// It opens a dialog rather than a menu, so it never shows as pressed (`composer.tsx:106-111`).
-pub fn model_trigger<S: PickerHost>(s: &S, p: &Pal, provider: Option<&str>, model: &str, badge: Option<(&str, bool)>, chevron: bool) -> El {
-    let name = text(model.to_owned()).key("model-name").font(BUTTON).color(p.muted).shrink().truncate_fade();
-    let label = row().key("model-label").shrink().min_w(0.0).center_y().children(provider.map(|provider| {
-        text(provider.to_owned()).key("model-provider").font(BUTTON).color(p.faint).shrink().truncate_fade()
-    }));
-    let label = if provider.is_some() { label.child(crate::composer::slash(p, 6.0)) } else { label };
-    let label = label.child(name);
+/// ⌘⇧K › Composer chrome can lead it with the provider's glyph ([`provider_box`]) and name the
+/// model another way; at their defaults it is Desktop's chip.
+pub fn model_trigger<S: PickerHost>(s: &S, p: &Pal, m: &ModelRef, provider: Option<&str>, model: &str, badge: Option<(&str, bool)>, chevron: bool) -> El {
+    let (look, path) = chrome(s.knobs());
+    // Names drop `tnum` once the chrome is tuned: it widened the hyphen in names like `GPT-5`.
+    let font = if look == Look::None && path == 0 { BUTTON } else { NAME };
+    let name = text(model.to_owned()).key("model-name").font(font).color(p.muted).shrink().truncate_fade();
+    let maker = |words: &str| text(words.to_owned()).key("model-provider").font(font).color(p.faint).shrink().truncate_fade();
+    let label = row().key("model-label").shrink().min_w(0.0).center_y();
+    let label = match (path, provider) {
+        (0, Some(provider)) => label.child(maker(provider)).child(crate::composer::slash(p, 6.0)).child(name),
+        // C8: the model, then its maker, 5 after.
+        (2, Some(provider)) => label.gap(6.0).child(name).child(maker(maker_name(provider)).ml(-1.0)),
+        // C9: the maker, a 14 pt chevron 3 either side, the model.
+        (3, Some(provider)) => label.gap(3.0).child(maker(maker_name(provider))).child(icon(&ic::CHEVRON_RIGHT, 14.0).color(p.icon_faint)).child(name),
+        _ => label.child(name),
+    };
+    let label = match super::provider_box::glyph(p, look, &m.provider, &m.id, provider.map_or(model, maker_name)) {
+        Some(mark) => row().key("model-mark").shrink().min_w(0.0).center_y().gap(if look.boxed() { 6.0 } else { 4.0 }).child(mark).child(label),
+        None => label,
+    };
     let body = match badge {
         Some((words, danger)) => {
             let (fill, border, ink) = if danger { (p.danger_bg, p.danger_border, p.danger) } else { (p.layer2, p.border, p.muted) };
@@ -115,7 +144,52 @@ pub fn model_trigger<S: PickerHost>(s: &S, p: &Pal, provider: Option<&str>, mode
         }
         None => label,
     };
-    wrap(s, p, Kind::Model, crate::composer::ghost_with(p, Kind::Model.key(), body, chevron, false))
+    let caret = caret_for(s.knobs(), Kind::Model, chevron);
+    let body = if go_badge(s.knobs(), m) { row().key("model-go").shrink().min_w(0.0).center_y().child(body).child(super::go_badge::badge(p, caret.takes_room())) } else { body };
+    let button = crate::composer::ghost_caret(p, Kind::Model.key(), body, caret, false);
+    // A box sits 4 in, as far from the button's edge as a bare label's ink.
+    let button = if look.boxed() { button.pl(BOXED_IN) } else { button };
+    wrap(s, p, Kind::Model, button)
+}
+
+/// A boxed glyph's inset in the model button, against the ghost's 11.
+const BOXED_IN: f32 = 4.0;
+
+/// The Provider icon and Model path choices.
+fn chrome(k: &rune_knobs::Knobs) -> (Look, u8) {
+    (Look::from_knob(k.get(&crate::knobs::PROVIDER_ICON)), k.get(&crate::knobs::MODEL_PATH).round() as u8)
+}
+
+/// Whether the model's button ends in the GO nameplate: a Go model, with the knob on.
+fn go_badge(k: &rune_knobs::Knobs, m: &ModelRef) -> bool {
+    super::go_badge::is_go(&m.provider) && k.get(&crate::knobs::GO_BADGE) > 0.5
+}
+
+/// The maker in a provider's label: `Google` from `Anomaly / Google`.
+fn maker_name(provider: &str) -> &str {
+    provider.rsplit(" / ").next().unwrap_or(provider)
+}
+
+/// How wide the model button's label is (`[no_chevron, chevron]`), from `measure` for words in its
+/// font: the words, their slash or chevron, the glyph with its gap less the inset a box saves, and
+/// the GO nameplate (`go_badge::room`).
+pub fn model_label_w(k: &rune_knobs::Knobs, m: &ModelRef, provider: Option<&str>, model: &str, measure: impl Fn(&str) -> f32) -> [f32; 2] {
+    let (look, path) = chrome(k);
+    let words = match (path, provider) {
+        // The slash takes its 6 pt either side, a little more than the spaces measured.
+        (0, Some(provider)) => measure(&format!("{provider} / {model}")) + 4.0,
+        (2, Some(provider)) => measure(model) + 5.0 + measure(maker_name(provider)),
+        (3, Some(provider)) => measure(maker_name(provider)) + 3.0 + 14.0 + 3.0 + measure(model),
+        _ => measure(model),
+    };
+    let mark = match look {
+        _ if !super::provider_box::shows(look, &m.provider, &m.id) => 0.0,
+        Look::Bare => super::provider_box::BARE + 4.0,
+        _ => super::provider_box::BOX + 6.0 - (11.0 - BOXED_IN),
+    };
+    let base = words + mark;
+    let go = |chevron: bool| if go_badge(k, m) { super::go_badge::room(chevron) } else { 0.0 };
+    [base + go(false), base + go(true)]
 }
 
 /// A trigger's states: pressed while its list is open (the
@@ -208,7 +282,7 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let name = s.pickers().model_name(&model);
     let provider = s.pickers().provider_label(&model);
     let badge = model_trigger_badge(s, &model.key());
-    out.push(model_trigger(s, p, provider.as_deref(), &name, badge.as_ref().map(|(l, d)| (l.as_str(), *d)), true).shrink().min_w(0.0));
+    out.push(model_trigger(s, p, &model, provider.as_deref(), &name, badge.as_ref().map(|(l, d)| (l.as_str(), *d)), true).shrink().min_w(0.0));
     if s.has_effort() {
         out.push(effort_trigger(s, p, &model.variant, true));
     }

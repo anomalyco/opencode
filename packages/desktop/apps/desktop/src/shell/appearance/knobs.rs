@@ -44,6 +44,7 @@ rune_register::slice!(pub GROUP_LIST: Group);
 rune_register::register!(GROUP_LIST: Group = [
     Group::new("Global", "window", &[SPEED, SLOW]),
     Group::new("Composer", "composer", &[CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING, JUMP_PLACE, COMPOSER_FADE]),
+    session_view::knobs::CHROME,
     TIMELINE_GROUP,
     TABLES,
     crate::disclosure::GROUP,
@@ -56,7 +57,7 @@ rune_register::register!(GROUP_LIST: Group = [
 
 /// The panel's order, which module paths don't give. A group not named here goes after these.
 const ORDER: &[&str] = &[
-    "Global", "Composer", "Question dock", "Timeline", "Tables", "Scroll bar", "Tool groups",
+    "Global", "Composer", "Composer chrome", "Question dock", "Timeline", "Tables", "Scroll bar", "Tool groups",
     "Working", "Terminal", "Header", "Dividers", "Copy", "Popover", "Stream", "Todo pill",
 ];
 
