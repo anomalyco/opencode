@@ -2,6 +2,7 @@ import { Button } from "@opencode/ui/button"
 import { Badge } from "@opencode/ui/badge"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
+import { ProviderIcon } from "@opencode/ui/provider-icon"
 import { RadioGroup, RadioItem } from "@opencode/ui/radio"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { Loader } from "@opencode/ui/loader"
@@ -25,7 +26,7 @@ import { Persistence } from "@/runtime/persistence/schema"
 import { Schema } from "effect"
 import type { FormField, IntegrationInfo } from "@opencode/client/promise"
 import { createProviderDialogController } from "./controller"
-import { CONSOLE_INTEGRATION, type ProviderDialogBody } from "./dialog-machine"
+import { CONSOLE_INTEGRATION, isClaudeMethod, type ProviderDialogBody } from "./dialog-machine"
 import { connectMethods, selectProviderConnectView, type ProviderConnectMethod } from "./machine"
 import type { ProviderFormInput, ProviderFormView } from "./form-machine"
 import { ConsoleAuthorization } from "./console"
@@ -837,7 +838,12 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
               class="group flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] leading-5 tracking-[-0.04px] hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2"
               onClick={() => props.controller.input({ type: "method.selected", index: index() })}
             >
-              <Icon name={METHOD_ICON[item.type]} class="shrink-0 text-v2-icon-icon-muted" />
+              <Show
+                when={isClaudeMethod(item)}
+                fallback={<Icon name={METHOD_ICON[item.type]} class="shrink-0 text-v2-icon-icon-muted" />}
+              >
+                <ProviderIcon id="claude-agent" width={16} height={16} class="shrink-0 text-v2-icon-icon-muted" />
+              </Show>
               <span class="min-w-0 flex-1 truncate font-[530] text-v2-text-text-base">
                 {methodLabel(language, item)}
               </span>
