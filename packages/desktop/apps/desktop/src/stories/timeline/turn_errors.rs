@@ -12,8 +12,20 @@ use crate::stories::{Story, Trigger, emit, replay, sid};
 pub const ERROR_VARIANTS: &[(&str, usize)] =
     &[("Error", 0), ("Provider JSON", 1), ("Free limit", 2), ("Go limit", 3), ("Budget", 4), ("Model budget", 5), ("No reset time", 6)];
 pub const RETRY_VARIANTS: &[(&str, usize)] = &[("Rate limited", 0), ("Gemini", 1), ("Retrying now", 2)];
-pub const NOTICE_VARIANTS: &[(&str, usize)] =
-    &[("All", 0), ("Agent", 1), ("Model", 2), ("Variant", 3), ("Moved", 4), ("Instructions", 5), ("Restart", 6), ("Background", 7)];
+pub const NOTICE_VARIANTS: &[(&str, usize)] = &[
+    ("All", 0),
+    ("Agent", 1),
+    ("Model", 2),
+    ("Variant", 3),
+    ("Moved", 4),
+    ("Instructions", 5),
+    ("Restart", 6),
+    ("Background", 7),
+    ("Silent wakes", 8),
+    ("Silent wakes (open)", 9),
+];
+
+const SILENT_GROUP_KEY: &str = "c-msg_storywake_n1";
 
 const ERROR_KEYS: &[Trigger] = &[replay(error_open)];
 const RETRY_KEYS: &[Trigger] = &[
@@ -28,7 +40,12 @@ const RETRY_KEYS: &[Trigger] = &[
         fail(s, json!({ "type": "provider", "message": RATE }), tx);
     } },
 ];
-const NOTICE_KEYS: &[Trigger] = &[replay(notice_open)];
+const NOTICE_KEYS: &[Trigger] = &[
+    replay(notice_open),
+    Trigger { key: 'o', label: "Open or shut folded notices", run: |s, tx| {
+        crate::disclosure::toggle_group_rows(SILENT_GROUP_KEY.into(), 6.0 * 32.0, 6)(s, tx);
+    } },
+];
 
 const STEP: &str = "msg_storyerrorstep";
 const RATE: &str = "Rate limit exceeded: Too many requests, please slow down.";
@@ -87,6 +104,12 @@ fn notice(s: &mut App, n: usize, ty: &str, data: Value, tx: &mut Tx) {
 
 fn notice_open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
+    if *s.fixture_run.variant >= 8 {
+        silent_wakes(s, *s.fixture_run.variant == 9);
+        tx.instant();
+        tx.scroll_to_bottom(crate::stories::scroll_key(s));
+        return;
+    }
     tx.after(0.3, |s, tx| {
         let v = *s.fixture_run.variant;
         let model = |id: &str, variant: &str| json!({ "id": id, "providerID": "anthropic", "variant": variant });
@@ -146,6 +169,98 @@ fn background(s: &mut App, tx: &mut Tx) {
     for (n, data) in all.into_iter().enumerate() {
         notice(s, 10 + n, "session.synthetic", data, tx);
     }
+}
+
+/// Three consecutive silent watch wakes (`Notice` + settled `Thought` + `Idle`) after a normal
+/// tool call and reply: folds into one `3 Notices` group rather than 6 alternating rows.
+fn silent_wakes(s: &mut App, open: bool) {
+    use opencode_kit::model::{Assistant, Message, Notice, NoticeKind, Part, ToolPayload, ToolStatus};
+    let id = sid(s);
+    s.running.remove(&id);
+    if open {
+        s.timeline_fx.expanded.insert(SILENT_GROUP_KEY.into());
+    } else {
+        s.timeline_fx.expanded.remove(SILENT_GROUP_KEY);
+    }
+    let Some(t) = s.transcripts.get_mut(&id) else { return };
+    let check_call = Part::Tool {
+        id: "call_storywake_sh".into(),
+        name: "shell".into(),
+        status: ToolStatus::Completed,
+        title: "Check canary rollout health".into(),
+        files: vec![],
+        payload: ToolPayload::new(
+            "shell",
+            json!({ "command": "kiln rollout status --canary", "description": "Check canary rollout health" }),
+            json!({ "exit": 0, "output": "canary healthy: error_rate=0.02% p99=41ms\n" }),
+        ),
+    };
+    let mut msgs = vec![
+        Message::User {
+            id: "msg_storywake_u".into(),
+            text: "Watch the canary rollout and only interrupt if an error rate check trips.".into(),
+        },
+        Message::Assistant(Assistant {
+            id: "msg_storywake_a0".into(),
+            completed: Some(2_400),
+            parts: vec![
+                Part::Reasoning {
+                    text: "**Checking Canary Baseline**\n\nInspecting the canary health summary before arming the channel watch.".into(),
+                    started: 1_000,
+                    completed: Some(1_600),
+                },
+                check_call,
+                Part::Text {
+                    text: "Canary error rate is 0.02%. Watching the rollout channel now; I'll stay quiet unless a threshold trips.".into(),
+                },
+            ]
+            .into(),
+            ..Default::default()
+        }),
+        Message::Notice(Notice { id: "msg_storywake_i0".into(), kind: NoticeKind::Idle }),
+    ];
+    let wakes = [
+        (
+            "1",
+            3_000,
+            "Channel update: rollout status heartbeat (0 alerts)",
+            "**Ignoring Irrelevant Input**\n\nRoutine zero-alert heartbeat on the watched channel; ending turn silently.",
+        ),
+        (
+            "2",
+            5_000,
+            "Channel update: unrelated docs deploy finished",
+            "**Discarding irrelevant communication channels**\n\nDocs deploy does not touch the production canary; nothing to report.",
+        ),
+        (
+            "3",
+            7_000,
+            "Channel update: nightly cache trim completed",
+            "**Discarding irrelevant communication channels**\n\nScheduled cache trim notice with no error rate change; staying silent.",
+        ),
+    ];
+    for (k, t0, note, thought) in wakes {
+        msgs.push(Message::Notice(Notice {
+            id: format!("msg_storywake_n{k}"),
+            kind: NoticeKind::Text(note.into()),
+        }));
+        msgs.push(Message::Assistant(Assistant {
+            id: format!("msg_storywake_a{k}"),
+            completed: Some(t0 + 800),
+            parts: vec![Part::Reasoning {
+                text: thought.into(),
+                started: t0,
+                completed: Some(t0 + 700),
+            }]
+            .into(),
+            ..Default::default()
+        }));
+        msgs.push(Message::Notice(Notice {
+            id: format!("msg_storywake_i{k}"),
+            kind: NoticeKind::Idle,
+        }));
+    }
+    t.messages = msgs;
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [

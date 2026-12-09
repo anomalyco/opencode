@@ -518,8 +518,8 @@ pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key
 }
 
 /// The label of a group with no calls and no work that runs on (`usedLabel`):
-/// `ui.messagePart.tools.used` ("Used {count} {title}") over its thoughts,
-/// `ui.messagePart.context.notice` ("{count} Notice(s)") over folded notices, or "Updates" for
+/// `ui.messagePart.context.notice` ("{count} Notice(s)") over folded notices,
+/// `ui.messagePart.tools.used` ("Used {count} {title}") over its thoughts, or "Updates" for
 /// commentary alone.
 #[derive(Debug, PartialEq)]
 pub struct Label {
@@ -568,17 +568,19 @@ impl Label {
     }
 }
 
-/// "Used 2 Thoughts", "1 Notice" / "2 Notices", or "Updates" (`usedLabel`). Thoughts one after
-/// another count as one, as they show (`activity-label.ts:23-25`).
+/// "1 Notice" / "3 Notices", "Used 2 Thoughts", or "Updates" (`usedLabel`). Unlike official's
+/// `usedLabel` (`packages/session-ui/src/timeline-next/tools/activity-label.ts:170-197`), folded
+/// notices take precedence over folded thoughts so silent wakes read as `N Notices`. Thoughts one
+/// after another count as one, as they show (`activity-label.ts:23-25`).
 pub fn label(steps: &[Step]) -> Label {
+    let notices = steps.iter().filter(|s| matches!(s, Step::Notice(_))).count();
+    if notices > 0 {
+        return Label::counted(notices, opencode_i18n::plural!("ui.messagePart.context.notice", notices));
+    }
     let is_thought = |s: &Step| matches!(s, Step::Thought { .. });
     let thoughts = steps.iter().enumerate().filter(|(i, s)| is_thought(s) && !(*i > 0 && is_thought(&steps[i - 1]))).count();
     if thoughts > 0 {
         return Label::used(thoughts, opencode_i18n::plural!("ui.messagePart.context.thought", thoughts));
-    }
-    let notices = steps.iter().filter(|s| matches!(s, Step::Notice(_))).count();
-    if notices > 0 {
-        return Label::counted(notices, opencode_i18n::plural!("ui.messagePart.context.notice", notices));
     }
     let updates = opencode_i18n::t!("ui.messagePart.context.updates");
     Label { count: None, title: String::new(), before: updates.into(), between: String::new(), after: String::new(), text: updates.into() }
