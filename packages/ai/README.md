@@ -146,7 +146,9 @@ const weather = tool({
 
 The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
 `length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
-content filter blocked the response, and the provider's `raw` finish reason. To skip the events, `ai.collect` folds a
+content filter blocked the response, and the provider's `raw` finish reason. A provider's structured refusal (OpenAI's
+`refusal` field, Anthropic's `refusal` stop reason) finishes as `content-filter` with `raw: "refusal"`, its text kept
+as ordinary text; a model that just writes "I can't help with that" as its answer finishes with `stop`. To skip the events, `ai.collect` folds a
 stream from `stream` or `loop` into one result: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
 `usage`, `finish` (`{ reason, detail?, raw? }`), and `object` with `schema`.
