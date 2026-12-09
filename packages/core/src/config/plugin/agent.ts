@@ -51,7 +51,26 @@ export const Plugin = define({
       ).pipe(Effect.map((documents) => documents.filter((document): document is Document => document !== undefined)))
     })
     const load = Effect.fn("ConfigAgentPlugin.load")(function* () {
-      return yield* Effect.forEach(yield* config.entries(), loadEntry).pipe(Effect.map((documents) => documents.flat()))
+      const entries = yield* config.entries()
+      return yield* Effect.forEach(entries, (entry) =>
+        loadEntry(entry).pipe(
+          Effect.map((documents) => {
+            if (entry.type !== "directory") return documents
+            // Agent files load after the config files of their directory, so an agent that those config files
+            // disable would be added back by its own file. Disabling an agent there must also cover its file.
+            const disabled = new Set(
+              entries.flatMap((item) =>
+                item.type === "document" && item.path !== undefined && path.dirname(item.path) === entry.path
+                  ? Object.entries(item.info.agents ?? {}).flatMap(([id, agent]) => (agent.disabled ? [id] : []))
+                  : [],
+              ),
+            )
+            return documents.filter(
+              (document) => !Object.keys(document.info.agents ?? {}).some((id) => disabled.has(id)),
+            )
+          }),
+        ),
+      ).pipe(Effect.map((documents) => documents.flat()))
     })
     const loaded = yield* ConfigEntryObserver.observeSources({
       config,
