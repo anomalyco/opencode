@@ -384,6 +384,20 @@ describe("Code Mode flattening in New timeline", () => {
     expect(running?.mcpApp).toBeUndefined()
   })
 
+  test("shows an artifact card on the flattened row of the call that published it", () => {
+    const artifact = { id: "art_a", title: "Report", url: "https://opencode.ai/a", provider: "console" }
+
+    const script = labTool(
+      "exec_artifact",
+      "execute",
+      "completed",
+      { code: "await tools.opencode.artifact_create({ title: 'Report', directory: 'report' })" },
+      { metadata: { toolCalls: [{ tool: "opencode.artifact_create", status: "completed", artifact }] } },
+    )
+
+    expect(currentToolMetadata(flattenExecuteParts(script).parts[0]!.content).artifact).toEqual(artifact)
+  })
+
   test("findSourceExecute locates the parent execute tool for flattened calls only", () => {
     const exec = labTool(
       "exec_src",

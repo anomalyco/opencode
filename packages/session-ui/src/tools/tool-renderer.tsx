@@ -92,6 +92,7 @@ import {
   type SubagentRunState,
 } from "./run-machine"
 import { LinkedText } from "../components/linked-text"
+import { GroupArtifacts, ToolArtifacts } from "./artifact-card"
 import { GroupMcpApps, ToolMcpApp } from "./mcp-app-view"
 import { ToolResultImages, type ToolImage } from "./tool-result-images"
 
@@ -810,6 +811,7 @@ export function CurrentContextToolGroup(props: {
       </BasicTool>
       <ToolResultImages images={tools().flatMap(currentToolImages)} onContentRendered={props.onSizeChange} />
       <GroupMcpApps tools={tools()} onContentRendered={props.onSizeChange} />
+      <GroupArtifacts tools={tools()} />
     </div>
   )
 }
@@ -1697,6 +1699,7 @@ export function ToolDisplay(
         </Switch>
         <Show when={!props.grouped}>
           <ToolMcpApp {...props} />
+          <ToolArtifacts {...props} />
         </Show>
         <ToolResultImages images={props.images ?? []} onContentRendered={props.onContentRendered} />
       </div>

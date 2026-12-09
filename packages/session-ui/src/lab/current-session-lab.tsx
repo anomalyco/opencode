@@ -18,6 +18,7 @@ export function CurrentSessionProviders(props: {
   readMedia?: ReadMediaUrlFn
   turnDiff?: TurnDiffSource
   mcpApp?: McpAppSource
+  openExternal?: (url: string) => void
   children: JSX.Element
 }) {
   return (
@@ -27,6 +28,7 @@ export function CurrentSessionProviders(props: {
       flags={props.flags}
       readMedia={props.readMedia}
       mcpApp={props.mcpApp}
+      openExternal={props.openExternal}
       data={{
         agent: [
           { name: "build", color: "blue" },

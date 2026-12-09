@@ -290,6 +290,7 @@ export function SessionUIProvider(
         peekMedia={(uri, mime) => serverSDK.media.peek(uri, mime)}
         toolFile={toolFile}
         mcpApp={mcpApp()}
+        openExternal={(url) => platform.openExternal(url)}
         turnDiff={turnDiff()}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}

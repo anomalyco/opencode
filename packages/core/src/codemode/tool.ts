@@ -61,6 +61,8 @@ const ExecuteCall = Schema.Struct({
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   // The MCP App view the call's tool attached (`mcpApp` in its metadata), so the app can show it under the call's row.
   mcpApp: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  // The artifact the call published (`artifact` in its metadata), which the app shows as a card under the call's row.
+  artifact: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
 
 type ExecuteCall = typeof ExecuteCall.Type
@@ -789,6 +791,12 @@ export const create = (options: {
                     shown.chars += size
                     const entry = { ...items[row], mcpApp: view }
                     items[row] = args === undefined ? entry : { ...entry, input: args }
+                  })
+                const artifact = executed.metadata?.artifact
+                if (artifact !== undefined)
+                  yield* record((items) => {
+                    const row = keys.get(key)
+                    if (row !== undefined && row < items.length) items[row] = { ...items[row], artifact }
                   })
                 return resultValue(executed)
               }),

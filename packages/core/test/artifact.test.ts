@@ -234,6 +234,23 @@ describe("experimental.artifacts service and tools", () => {
         expect(Object.keys(content.files).toSorted()).toEqual(["assets/app.js", "index.html"])
         expect(content.files["assets/app.js"]).toBe("console.log('v1')")
 
+        // The app shows a card under the call from the row's `artifact`, also for a call a script makes.
+        expect(
+          (yield* runCodeMode(registry, session.id, "artifact_create", {
+            title: "Card",
+            files: { "index.html": "<h1>Card</h1>" },
+          })).metadata?.toolCalls,
+        ).toMatchObject([
+          {
+            status: "completed",
+            artifact: {
+              title: "Card",
+              provider: "cloudflare",
+              url: expect.stringMatching(/^https:\/\/cf\.example\.test\//),
+            },
+          },
+        ])
+
         // Per-request provider override ("local") stores independently of default ("cloudflare")
         const localInfo = (yield* callCodeMode(registry, session.id, "artifact_create", {
           title: "Local scratch",

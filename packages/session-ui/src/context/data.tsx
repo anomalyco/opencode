@@ -107,6 +107,8 @@ export const {
     peekMedia?: PeekMediaUrlFn
     toolFile?: ToolFileSource
     mcpApp?: McpAppSource
+    /** Opens a web address in the system browser, where the app can. */
+    openExternal?: (url: string) => void
     onNavigateToSession?: NavigateToSessionFn
     onSessionHref?: SessionHrefFn
     /** Resolved feature flags of the session's location, from the server's experimental flag endpoint. */
@@ -143,6 +145,7 @@ export const {
       peekMedia: props.peekMedia,
       toolFile: props.toolFile,
       mcpApp: props.mcpApp,
+      openExternal: props.openExternal,
     }
   },
 })

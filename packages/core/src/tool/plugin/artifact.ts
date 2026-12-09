@@ -228,6 +228,8 @@ export const Plugin = {
                 Effect.map((info) => ({
                   output: info,
                   content: `Published ${info.title} (${info.id} via ${info.provider}): ${info.url}`,
+                  // The app shows the artifact as a card under the call; the model never sees metadata.
+                  metadata: { artifact: info },
                 })),
                 Effect.mapError(failure),
               ),
@@ -277,6 +279,7 @@ export const Plugin = {
                 Effect.map((info) => ({
                   output: info,
                   content: `Updated ${info.title} (${info.id}): ${info.url}`,
+                  metadata: { artifact: info },
                 })),
                 Effect.mapError(failure),
               ),

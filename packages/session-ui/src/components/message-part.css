@@ -821,6 +821,50 @@
   white-space: nowrap;
 }
 
+[data-component="artifact-card"] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 480px;
+  margin-top: 8px;
+  padding: 8px 8px 8px 10px;
+  border: 0.5px solid var(--v2-border-border-base);
+  border-radius: 8px;
+  background: var(--v2-background-bg-layer-01);
+}
+
+[data-slot="artifact-card-icon"] {
+  display: flex;
+  flex: none;
+  color: var(--v2-icon-icon-muted);
+}
+
+[data-slot="artifact-card-text"] {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+[data-slot="artifact-card-title"],
+[data-slot="artifact-card-meta"] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-slot="artifact-card-title"] {
+  font-size: 13px;
+  line-height: var(--line-height-compact);
+  color: var(--v2-text-text-base);
+}
+
+[data-slot="artifact-card-meta"] {
+  font-size: 12px;
+  line-height: var(--line-height-compact);
+  color: var(--v2-text-text-muted);
+}
+
 [data-slot="mcp-app-status"] {
   display: flex;
   flex-wrap: wrap;
