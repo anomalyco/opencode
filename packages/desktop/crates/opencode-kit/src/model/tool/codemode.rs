@@ -83,10 +83,12 @@ pub struct CollapsedCallSummary {
     pub count: u64,
     pub norm_input: Arc<str>,
     pub input_summary: InputScanResult,
+    /// Raw JSON object of the call's own `metadata`, merged under synthetic keys when completed.
+    pub metadata: Option<Box<str>>,
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<CollapsedCallSummary>() <= 104);
+const _: () = assert!(std::mem::size_of::<CollapsedCallSummary>() <= 120);
 
 /// Counts for `ScriptTool`'s collapsed subtitle (`script_summary` in `session-view`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -231,6 +233,7 @@ impl ExecuteSummaryBuilder {
         raw_status: Option<&str>,
         quick: Option<InnerQuickInput>,
         raw_input_json: Option<&str>,
+        raw_metadata_json: Option<&str>,
     ) {
         self.sum.script.total += 1;
         if raw_status == Some("error") {
@@ -277,6 +280,12 @@ impl ExecuteSummaryBuilder {
         let Some(list) = &mut self.collapsed else { return };
         let norm_val = normalize_execute_input_value(tool_str, parsed.as_ref());
         let norm_raw = serde_json::to_string(&norm_val).unwrap_or_else(|_| "{}".into());
+        let call_meta = (!matches!(tool_str, "Bun" | "fetch" | "search" | "agent" | "llm"))
+            .then_some(raw_metadata_json)
+            .flatten()
+            .map(str::trim)
+            .filter(|s| s.starts_with('{'))
+            .map(Box::<str>::from);
         if let Some(prev) = list.last_mut()
             && prev.tool.as_ref() == norm_tool.as_ref()
             && *prev.norm_input == norm_raw
@@ -287,6 +296,9 @@ impl ExecuteSummaryBuilder {
             } else {
                 status
             };
+            if call_meta.is_some() {
+                prev.metadata = call_meta;
+            }
             return;
         }
         if list.len() >= FLATTEN_THRESHOLD {
@@ -300,6 +312,7 @@ impl ExecuteSummaryBuilder {
             count: 1,
             norm_input: shared_raw_json(&norm_raw),
             input_summary,
+            metadata: call_meta,
         });
     }
 

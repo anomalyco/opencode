@@ -520,7 +520,10 @@ impl ToolSummary {
         };
         let exec_inner = self.execute().map_or(0, |e| {
             e.collapsed.as_deref().map_or(0, |list| {
-                list.iter().fold(0usize, |acc, c| acc.saturating_add(c.input_summary.boxed_bytes()))
+                list.iter().fold(0usize, |acc, c| {
+                    acc.saturating_add(c.input_summary.boxed_bytes())
+                        .saturating_add(c.metadata.as_deref().map_or(0, str::len))
+                })
             })
         });
         self.input.boxed_bytes().saturating_add(meta_box).saturating_add(exec_inner)

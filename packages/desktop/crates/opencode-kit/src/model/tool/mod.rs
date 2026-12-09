@@ -173,7 +173,14 @@ impl ToolPayload {
         parent_id: &str,
         call_error: Option<String>,
     ) -> Self {
-        let mut meta = Map::with_capacity(4);
+        let mut meta = if call.status == ToolStatus::Completed
+            && let Some(raw) = call.metadata.as_deref()
+            && let Ok(Value::Object(map)) = crate::json::from_str::<Value>(raw)
+        {
+            map
+        } else {
+            Map::with_capacity(4)
+        };
         meta.insert("fromExecute".into(), Value::Bool(true));
         meta.insert("sourceCallID".into(), Value::String(parent_id.to_owned()));
         if call.count > 1 {

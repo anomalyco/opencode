@@ -308,6 +308,7 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                 let mut raw_tool: Option<Cow<'de, str>> = None;
                 let mut raw_status: Option<Cow<'de, str>> = None;
                 let mut input_raw: Option<&'de str> = None;
+                let mut metadata_raw: Option<&'de str> = None;
                 let mut quick: Option<InnerQuickInput> = None;
 
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
@@ -330,13 +331,22 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                         "input" => {
                             quick = Some(map.next_value::<InnerQuickInput>()?);
                         }
+                        "metadata" if keep_raw => {
+                            metadata_raw = Some(map.next_value::<&'de RawValue>()?.get());
+                        }
                         _ => {
                             map.next_value::<IgnoredAny>()?;
                         }
                     }
                 }
                 let valid = raw_tool.is_some() && raw_status.as_deref().and_then(inner_status).is_some();
-                self.0.push_call(raw_tool.as_deref(), raw_status.as_deref(), quick.filter(|_| valid), input_raw);
+                self.0.push_call(
+                    raw_tool.as_deref(),
+                    raw_status.as_deref(),
+                    quick.filter(|_| valid),
+                    input_raw,
+                    metadata_raw,
+                );
                 Ok(true)
             }
         }
