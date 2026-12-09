@@ -38,8 +38,8 @@ test("home commands do not wait for session search", async ({ page }) => {
     await route.fallback()
   })
   await input.fill("open settings")
-  await expect(dialog.getByRole("option")).toHaveCount(1)
-  await expect(dialog.getByRole("option", { name: /^Open settings/ })).toHaveAttribute("aria-selected", "true")
+  await expect(dialog.getByRole("option")).toHaveText([/^Open settings/, /^Open settings in new window/])
+  await expect(dialog.getByRole("option").first()).toHaveAttribute("aria-selected", "true")
   await input.press("Enter")
   await expect(page).toHaveURL("/settings")
   await expect(page.getByTestId("settings-screen").getByRole("tab", { name: "Preferences", exact: true })).toBeVisible()
@@ -279,11 +279,14 @@ test("Search commands lists only commands and runs the chosen one", async ({ pag
   const search = page.getByRole("dialog").getByRole("combobox")
   await expect(search).toHaveAttribute("placeholder", "Search commands")
   await expect(search).toBeFocused()
-  await expect(page.getByRole("dialog").getByRole("option", { name: /^Open settings/ })).toBeVisible()
+  await expect(page.getByRole("dialog").getByRole("option", { name: /^Open settings/ }).first()).toBeVisible()
   await search.fill("Palette fixture")
   await expect(page.getByRole("dialog").getByText("No results found", { exact: true })).toBeVisible()
   await search.fill("open settings")
-  await expect(page.getByRole("dialog").getByRole("option")).toHaveCount(1)
+  await expect(page.getByRole("dialog").getByRole("option")).toHaveText([
+    /^Open settings/,
+    /^Open settings in new window/,
+  ])
   await search.press("Enter")
   await expect(page).toHaveURL("/settings")
 })
@@ -819,4 +822,51 @@ test("titlebar session search shrinks with results while its field stays anchore
   await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
   await expect.poll(async () => (await geometry()).inputTop).toBeCloseTo(initial.inputTop, 0)
   await expect(input).toBeFocused()
+})
+
+test("command palette finds and opens a session by ID across servers from Home and from a session", async ({
+  page,
+}) => {
+  const remoteID = "ses_dc99b02a4ffewLjRLvd2CpSsmr"
+  await mockRemoteServer(page, {
+    name: "Remote",
+    sessions: [
+      {
+        id: remoteID,
+        title: "Remote server session",
+        time: { created: 1700000000000, updated: 1700000000000 },
+      },
+    ],
+  })
+  await openPaletteWorkspace(page, true)
+
+  const shortcut = (await page.evaluate(() => /(Mac|iPod|iPhone|iPad)/.test(navigator.platform)))
+    ? "Meta+Shift+P"
+    : "Control+Shift+P"
+
+  await page.keyboard.press(shortcut)
+  const dialog = page.getByRole("dialog")
+  const input = dialog.getByRole("combobox")
+  await expect(input).toBeFocused()
+  await expect(input).toHaveAttribute("placeholder", "Search commands and sessions")
+
+  await input.fill(remoteID)
+  const remoteOption = dialog.getByRole("option", { name: /Remote server session/ })
+  await expect(remoteOption).toHaveAttribute("aria-selected", "true")
+  await expect(remoteOption).toContainText("· Remote")
+  await input.press("Enter")
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole("heading", { name: "Remote server session", exact: true })).toBeVisible()
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+
+  await page.keyboard.press(shortcut)
+  await expect(input).toBeFocused()
+  await expect(input).toHaveAttribute("placeholder", "Search files, commands, and sessions")
+  await input.fill(paletteSession.id)
+  const localOption = dialog.getByRole("option", { name: /Palette fixture session/ })
+  await expect(localOption).toHaveAttribute("aria-selected", "true")
+  await expect(localOption).not.toContainText("Remote")
+  await input.press("Enter")
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole("heading", { name: paletteSession.title, exact: true })).toBeVisible()
 })

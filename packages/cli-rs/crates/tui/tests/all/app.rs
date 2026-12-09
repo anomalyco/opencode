@@ -161,11 +161,11 @@ fn run(recording: &Recording) -> (bool, String) {
     let starting = || {
         tui.plugins.entries().iter().any(|entry| match &entry.status {
             opencode_plugin::Status::Skipped(reason) => {
-                #[cfg(luau)]
-                let luau = reason == opencode_plugin::luau::STARTING;
-                #[cfg(not(luau))]
-                let luau = false;
-                luau || reason == opencode_plugin::loader::STARTING
+                #[cfg(script)]
+                let script = reason == opencode_plugin::script::STARTING;
+                #[cfg(not(script))]
+                let script = false;
+                script || reason == opencode_plugin::loader::STARTING
             }
             _ => false,
         })
@@ -188,13 +188,20 @@ fn run(recording: &Recording) -> (bool, String) {
                 app.mouse(MouseEventKind::Down(MouseButton::Right), *x, *y);
                 app.mouse(MouseEventKind::Up(MouseButton::Right), *x, *y);
             }
+            Step::Hover { hover: [x, y] } => {
+                app.render();
+                app.hover(*x, *y);
+            }
             Step::Event { event } => memory.emit(event),
             Step::Release { release } => memory.release(release),
             Step::Wait { wait } => {
                 app.wait_until(Duration::from_millis(*wait), || false);
                 app.advance(Duration::from_millis(*wait));
             }
-            Step::Drag { drag: [from, to] } => app.drag((from[0], from[1]), (to[0], to[1])),
+            Step::Drag { drag: [from, to] } => {
+                app.render();
+                app.drag((from[0], from[1]), (to[0], to[1]));
+            }
             Step::Ide { ide: message } => {
                 let ide = ide.as_ref().expect("an ide step needs `ide` in the scenario");
                 app.wait_until(UNTIL, || ide.initialized());
@@ -202,12 +209,14 @@ fn run(recording: &Recording) -> (bool, String) {
             }
             Step::Pty { .. } => {}
             Step::Checkpoint(checkpoint) => {
+                let compare =
+                    |capture: Fixture| app::compare_checkpoint(&footer_masked(checkpoint, &tui, &capture), capture);
                 let capture = settle(&app, &|| memory.in_flight(), checkpoint.until.as_deref(), |capture| {
-                    app::compare_checkpoint(checkpoint, capture.clone()).is_ok_and(|result| {
+                    compare(capture.clone()).is_ok_and(|result| {
                         result.comparison.is_equal() || app::allows(&checkpoint.deviation, &result.comparison)
                     })
                 });
-                let result = match app::compare_checkpoint(checkpoint, capture) {
+                let result = match compare(capture) {
                     Ok(result) => result,
                     Err(error) => {
                         passed = false;
@@ -297,6 +306,21 @@ fn run(recording: &Recording) -> (bool, String) {
     }
     drop(tui);
     (passed, report)
+}
+
+/// In a session, the checkpoint without the footer's row, which differs by design (Q01-quiet-chrome).
+fn footer_masked(checkpoint: &app::Checkpoint, tui: &opencode_tui::Tui, capture: &Fixture) -> app::Checkpoint {
+    let mut checkpoint = checkpoint.clone();
+    if matches!(*tui.route(), Route::Session { .. }) {
+        checkpoint.masks.push(app::Mask::Rect {
+            x: 0,
+            y: capture.height.saturating_sub(2),
+            width: capture.width,
+            height: 1,
+            reason: "the footer differs by design (Q01-quiet-chrome)".to_owned(),
+        });
+    }
+    checkpoint
 }
 
 /// Deduplicate IDE messages and omit request IDs: reconnects can repeat the handshake.
@@ -513,7 +537,8 @@ fn npm_config(config: &serde_json::Value) -> String {
     config.to_string()
 }
 
-/// The scenario routes first, then each recorded read by its exact query, then by path alone.
+/// The scenario routes first, then each recorded read by its exact query, then by path alone. TS never reads what waits
+/// at a location (O93-asks-by-location); nothing does unless the scenario says so.
 fn routes(recording: &Recording) -> Vec<MemoryRoute> {
     let scenario = recording.routes.iter().map(|route| {
         let method = route.method.as_deref().unwrap_or("GET");
@@ -558,6 +583,12 @@ fn routes(recording: &Recording) -> Vec<MemoryRoute> {
     scenario
         .chain(exchanges().map(|entry| recorded(entry).with_query(entry.query.clone())))
         .chain(exchanges().map(recorded))
+        .chain([MemoryRoute::json(
+            "GET",
+            "/api/permission/request",
+            200,
+            &support::list(&recording.directory, serde_json::json!([])),
+        )])
         .collect()
 }
 

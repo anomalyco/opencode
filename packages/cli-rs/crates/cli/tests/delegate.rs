@@ -10,7 +10,7 @@ use opencode_service::ts_command::write_script;
 const FAKE: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > "$DELEGATE_DIR/args"
 echo "$$" > "$DELEGATE_DIR/pid"
-echo "print-logs=$OPENCODE_PRINT_LOGS" > "$DELEGATE_DIR/env"
+echo "print-logs=$OPENCODE_PRINT_LOGS token=$OSC7577_TOKEN" > "$DELEGATE_DIR/env"
 cat
 echo "to stderr" >&2
 exit "${DELEGATE_EXIT:-0}"
@@ -36,6 +36,7 @@ impl Fake {
             .env("DELEGATE_DIR", self.dir.path())
             .env("DELEGATE_EXIT", exit.to_string())
             .env_remove("OPENCODE_PRINT_LOGS")
+            .env("OSC7577_TOKEN", "dummy-token-replace-me")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -82,7 +83,8 @@ fn the_child_keeps_the_process_stdio_and_exit_code() {
     assert!(stderr.contains("message=\"cli starting\"") && stderr.ends_with("\nto stderr\n"), "{stderr}");
     // On Unix the TypeScript binary replaces the process, so `serve --service` registers this pid.
     assert_eq!(fake.read("pid").trim(), pid.to_string());
-    assert_eq!(fake.read("env"), "print-logs=1\n");
+    // The pane's OSC 7577 token never reaches a child.
+    assert_eq!(fake.read("env"), "print-logs=1 token=\n");
 }
 
 #[test]
@@ -173,9 +175,8 @@ fn usage_errors_and_bare_plugin_never_start_the_binary() {
     assert!(!Path::new(&fake.dir.path().join("args")).exists());
 }
 
-// Expected (native-upgrade): `upgrade` runs nothing and exits 1. Beside a bundled `opencode` it says to run that
-// `opencode upgrade`; with only an `opencode` on `PATH` or in `OPENCODE_TS_BIN`, this source build says to rebuild. In
-// none of them does any `opencode` run, and its flags keep their errors.
+// Expected (native-upgrade): `upgrade` runs nothing and exits 1, with an `opencode` beside it, on `PATH` or in
+// `OPENCODE_TS_BIN`: this source build says to rebuild it. Its flags keep their errors.
 #[test]
 fn upgrade_runs_no_opencode() {
     let separate = Fake::new();
@@ -203,29 +204,20 @@ fn upgrade_runs_no_opencode() {
         assert_eq!(ran, [false, false], "an opencode ran for {args:?}");
         output
     };
-    let bundled = std::fs::canonicalize(install.path().join("opencode")).unwrap();
-    let beside = format!(
-        "This opencode-native is updated with the opencode installed beside it ({}): run `opencode upgrade`.\n",
-        bundled.display()
-    );
     let source = "This opencode-native is a source build; rebuild it to update it.\n\
                   `opencode upgrade` updates a separate TypeScript install, not this one.\n";
-    let rows: [(&Path, &[&str], bool, bool, &str); 4] = [
+    let rows: [(&Path, &[&str], bool, bool); 4] = [
         // Bundled, with a separate install in both lookups too.
-        (&client, &["upgrade", "v1.2.3", "-m", "npm"], true, true, &beside),
-        (&client, &["update", "--method=brew"], true, true, &beside),
+        (&client, &["upgrade", "v1.2.3", "-m", "npm"], true, true),
+        (&client, &["update", "--method=brew"], true, true),
         // `PATH` alone and `OPENCODE_TS_BIN` alone, with nothing beside the binary.
-        (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], false, true, source),
-        (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], true, false, source),
+        (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], false, true),
+        (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], true, false),
     ];
-    for (client, args, ts_bin, path, expected) in rows {
+    for (client, args, ts_bin, path) in rows {
         let output = run(client, args, ts_bin, path);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            expected,
-            "{args:?}, OPENCODE_TS_BIN {ts_bin}, PATH {path}"
-        );
+        assert_eq!(String::from_utf8_lossy(&output.stderr), source, "{args:?}, OPENCODE_TS_BIN {ts_bin}, PATH {path}");
         assert!(output.stdout.is_empty(), "{output:?}");
     }
     // A flag's error comes first, as in TS.

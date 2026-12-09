@@ -1,19 +1,19 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
+import type { EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
-  LLMEvent,
+  StreamEvent,
   Usage,
   type CacheHint,
   type FinishReason,
-  type FinishReasonDetails,
+  type FinishDetails,
   type LLMRequest,
   type LanguageModel,
-  type ProviderMetadata,
-  type ProviderOptions,
+  type NativeMetadata,
+  type NativeOptions,
   type ReasoningPart,
   type ToolCallPart,
   type ToolDefinition,
@@ -21,8 +21,7 @@ import {
 } from "../schema/index.js"
 import { BedrockEventStream } from "./bedrock-event-stream.js"
 import { classifyProviderFailure } from "../provider-error.js"
-import { JsonObject, optionalArray, ProviderShared } from "./shared.js"
-import { BedrockAuth } from "./utils/bedrock-auth.js"
+import { JsonObject, ProviderShared } from "./shared.js"
 import { BedrockCache } from "./utils/bedrock-cache.js"
 import { warnDropped } from "./utils/cache.js"
 import { BedrockMedia } from "./utils/bedrock-media.js"
@@ -37,95 +36,58 @@ const ADAPTER = "bedrock-converse"
 export type { Credentials as BedrockCredentials } from "./utils/bedrock-auth.js"
 
 // =============================================================================
-// Request Body Schema
+// Request Body
 // =============================================================================
-const BedrockTextBlock = Schema.Struct({
-  text: Schema.String,
-})
-type BedrockTextBlock = Schema.Schema.Type<typeof BedrockTextBlock>
+type BedrockTextBlock = { readonly text: string }
 
-const BedrockToolUseBlock = Schema.Struct({
-  toolUse: Schema.Struct({
-    toolUseId: Schema.String,
-    name: Schema.String,
-    input: Schema.Unknown,
-  }),
-})
-type BedrockToolUseBlock = Schema.Schema.Type<typeof BedrockToolUseBlock>
+type BedrockToolUseBlock = {
+  readonly toolUse: { readonly toolUseId: string; readonly name: string; readonly input: unknown }
+}
 
-const BedrockToolResultContentItem = Schema.Union([
-  Schema.Struct({ text: Schema.String }),
-  Schema.Struct({ json: Schema.Unknown }),
-  BedrockMedia.ImageBlock,
-  BedrockMedia.DocumentBlock,
-])
+type BedrockToolResultContentItem =
+  | { readonly text: string }
+  | { readonly json: unknown }
+  | BedrockMedia.ImageBlock
+  | BedrockMedia.DocumentBlock
 
-const BedrockToolResultBlock = Schema.Struct({
-  toolResult: Schema.Struct({
-    toolUseId: Schema.String,
-    content: Schema.Array(BedrockToolResultContentItem),
-    status: Schema.optional(Schema.Literals(["success", "error"])),
-  }),
-})
-type BedrockToolResultBlock = Schema.Schema.Type<typeof BedrockToolResultBlock>
+type BedrockToolResultBlock = {
+  readonly toolResult: {
+    readonly toolUseId: string
+    readonly content: ReadonlyArray<BedrockToolResultContentItem>
+    readonly status?: "success" | "error"
+  }
+}
 
-const BedrockReasoningBlock = Schema.Struct({
-  reasoningContent: Schema.Union([
-    Schema.Struct({
-      reasoningText: Schema.Struct({
-        text: Schema.String,
-        signature: Schema.optional(Schema.String),
-      }),
-    }),
-    Schema.Struct({ redactedContent: Schema.String }),
-  ]),
-})
+type BedrockUserBlock =
+  | BedrockTextBlock
+  | BedrockMedia.ImageBlock
+  | BedrockMedia.DocumentBlock
+  | BedrockToolResultBlock
+  | BedrockCache.CachePointBlock
 
-const BedrockUserBlock = Schema.Union([
-  BedrockTextBlock,
-  BedrockMedia.ImageBlock,
-  BedrockMedia.DocumentBlock,
-  BedrockToolResultBlock,
-  BedrockCache.CachePointBlock,
-])
-type BedrockUserBlock = Schema.Schema.Type<typeof BedrockUserBlock>
+type BedrockAssistantBlock =
+  | BedrockTextBlock
+  | {
+      readonly reasoningContent:
+        | { readonly reasoningText: { readonly text: string; readonly signature?: string } }
+        | { readonly redactedContent: string }
+    }
+  | BedrockToolUseBlock
+  | BedrockCache.CachePointBlock
 
-const BedrockAssistantBlock = Schema.Union([
-  BedrockTextBlock,
-  BedrockReasoningBlock,
-  BedrockToolUseBlock,
-  BedrockCache.CachePointBlock,
-])
-type BedrockAssistantBlock = Schema.Schema.Type<typeof BedrockAssistantBlock>
+type BedrockMessage =
+  | { readonly role: "user"; readonly content: ReadonlyArray<BedrockUserBlock> }
+  | { readonly role: "assistant"; readonly content: ReadonlyArray<BedrockAssistantBlock> }
 
-const BedrockMessage = Schema.Union([
-  Schema.Struct({ role: Schema.Literal("user"), content: Schema.Array(BedrockUserBlock) }),
-  Schema.Struct({ role: Schema.Literal("assistant"), content: Schema.Array(BedrockAssistantBlock) }),
-]).pipe(Schema.toTaggedUnion("role"))
-type BedrockMessage = Schema.Schema.Type<typeof BedrockMessage>
+type BedrockToolSpec = {
+  readonly toolSpec: {
+    readonly name: string
+    readonly description?: string
+    readonly inputSchema: { readonly json: JsonObject }
+  }
+}
 
-const BedrockSystemBlock = Schema.Union([BedrockTextBlock, BedrockCache.CachePointBlock])
-type BedrockSystemBlock = Schema.Schema.Type<typeof BedrockSystemBlock>
-
-const BedrockToolSpec = Schema.Struct({
-  toolSpec: Schema.Struct({
-    name: Schema.String,
-    description: Schema.optional(Schema.String),
-    inputSchema: Schema.Struct({
-      json: JsonObject,
-    }),
-  }),
-})
-type BedrockToolSpec = Schema.Schema.Type<typeof BedrockToolSpec>
-
-const BedrockTool = Schema.Union([BedrockToolSpec, BedrockCache.CachePointBlock])
-type BedrockTool = Schema.Schema.Type<typeof BedrockTool>
-
-const BedrockToolChoice = Schema.Union([
-  Schema.Struct({ auto: Schema.Struct({}) }),
-  Schema.Struct({ any: Schema.Struct({}) }),
-  Schema.Struct({ tool: Schema.Struct({ name: Schema.String }) }),
-])
+type BedrockTool = BedrockToolSpec | BedrockCache.CachePointBlock
 
 // Value sets from the Converse API reference. Unknown values pass through for forward compatibility.
 const ServiceTierType = ProviderShared.knownString<"priority" | "default" | "flex" | "reserved">()
@@ -133,52 +95,41 @@ const GuardrailTrace = ProviderShared.knownString<"enabled" | "disabled" | "enab
 const GuardrailStreamProcessingMode = ProviderShared.knownString<"sync" | "async">()
 const TextFormatType = ProviderShared.knownString<"json_schema">()
 
-const BedrockBodyFields = {
-  modelId: Schema.String,
-  messages: Schema.Array(BedrockMessage),
-  system: optionalArray(BedrockSystemBlock),
-  inferenceConfig: Schema.optional(
-    Schema.Struct({
-      maxTokens: Schema.optional(Schema.Number),
-      temperature: Schema.optional(Schema.Number),
-      topP: Schema.optional(Schema.Number),
-      stopSequences: optionalArray(Schema.String),
-    }),
-  ),
-  toolConfig: Schema.optional(
-    Schema.Struct({
-      tools: Schema.Array(BedrockTool),
-      toolChoice: Schema.optional(BedrockToolChoice),
-    }),
-  ),
-  additionalModelRequestFields: Schema.optional(JsonObject),
-  serviceTier: Schema.optional(Schema.Struct({ type: ServiceTierType })),
-  guardrailConfig: Schema.optional(
-    Schema.Struct({
-      guardrailIdentifier: Schema.String,
-      guardrailVersion: Schema.String,
-      trace: Schema.optional(GuardrailTrace),
-      streamProcessingMode: Schema.optional(GuardrailStreamProcessingMode),
-    }),
-  ),
-  outputConfig: Schema.optional(
-    Schema.Struct({
-      textFormat: Schema.Struct({
-        type: TextFormatType,
-        structure: Schema.Struct({
-          jsonSchema: Schema.Struct({
-            schema: Schema.String,
-            name: Schema.optional(Schema.String),
-            description: Schema.optional(Schema.String),
-          }),
-        }),
-      }),
-    }),
-  ),
-  requestMetadata: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+export type BedrockConverseBody = {
+  readonly modelId: string
+  readonly messages: ReadonlyArray<BedrockMessage>
+  readonly system?: ReadonlyArray<BedrockTextBlock | BedrockCache.CachePointBlock>
+  readonly inferenceConfig?: {
+    readonly maxTokens?: number
+    readonly temperature?: number
+    readonly topP?: number
+    readonly stopSequences?: ReadonlyArray<string>
+  }
+  readonly toolConfig?: {
+    readonly tools: ReadonlyArray<BedrockTool>
+    readonly toolChoice?:
+      | { readonly auto: Record<string, never> }
+      | { readonly any: Record<string, never> }
+      | { readonly tool: { readonly name: string } }
+  }
+  readonly additionalModelRequestFields?: JsonObject
+  readonly serviceTier?: { readonly type: typeof ServiceTierType.Type }
+  readonly guardrailConfig?: {
+    readonly guardrailIdentifier: string
+    readonly guardrailVersion: string
+    readonly trace?: typeof GuardrailTrace.Type
+    readonly streamProcessingMode?: typeof GuardrailStreamProcessingMode.Type
+  }
+  readonly outputConfig?: {
+    readonly textFormat: {
+      readonly type: typeof TextFormatType.Type
+      readonly structure: {
+        readonly jsonSchema: { readonly schema: string; readonly name?: string; readonly description?: string }
+      }
+    }
+  }
+  readonly requestMetadata?: Readonly<Record<string, string>>
 }
-const BedrockConverseBody = Schema.Struct(BedrockBodyFields)
-export type BedrockConverseBody = Schema.Schema.Type<typeof BedrockConverseBody>
 
 const BedrockUsageSchema = Schema.Struct({
   inputTokens: Schema.optional(Schema.Number),
@@ -281,23 +232,23 @@ const textWithCache = (
 }
 
 const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
-  ProviderShared.matchToolChoice("Bedrock Converse", toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ auto: {} }) as const,
     none: () => undefined,
     required: () => ({ any: {} }) as const,
     tool: (name) => ({ tool: { name } }) as const,
   })
 
-const providerMetadata = (key: string, metadata: Record<string, unknown>): ProviderMetadata => ({ [key]: metadata })
+const nativeMetadata = (key: string, metadata: Record<string, unknown>): NativeMetadata => ({ [key]: metadata })
 
-const reasoningSignature = (part: ReasoningPart, providerMetadataKey: string) => {
-  const metadata = part.providerMetadata?.[providerMetadataKey]
+const reasoningSignature = (part: ReasoningPart, metadataKey: string) => {
+  const metadata = part.native?.[metadataKey]
   if (part.encrypted !== undefined) return part.encrypted
   if (typeof metadata?.signature === "string") return metadata.signature
 }
 
-const reasoningRedactedData = (part: ReasoningPart, providerMetadataKey: string) => {
-  const metadata = part.providerMetadata?.[providerMetadataKey]
+const reasoningRedactedData = (part: ReasoningPart, metadataKey: string) => {
+  const metadata = part.native?.[metadataKey]
   if (typeof metadata?.redactedData === "string") return metadata.redactedData
 }
 
@@ -323,7 +274,7 @@ const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart
     return [{ text: ProviderShared.toolResultText(part) }]
   if (part.result.type === "json") return [{ json: part.result.value }]
 
-  const content: Array<Schema.Schema.Type<typeof BedrockToolResultContentItem>> = []
+  const content: Array<BedrockToolResultContentItem> = []
   for (const item of part.result.value) {
     if (item.type === "text") {
       content.push({ text: item.text })
@@ -357,7 +308,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
   const documentNames = new Set<string>()
   // Mistral can reject replay IDs even when they satisfy Converse's broader ID syntax.
   const normalizeID = request.model.id.includes("mistral.") ? MistralToolID.normalizer(request) : (id: string) => id
-  const providerMetadataKey = request.model.route.providerMetadataKey ?? request.model.provider
+  const metadataKey = request.model.api.metadataKey ?? request.model.provider
   const hoistImages = !keepToolImagesInline(request.model.id)
   // Bedrock expects parallel tool results before any images hoisted beside them.
   const pendingImages: BedrockMedia.ImageBlock[] = []
@@ -414,8 +365,8 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
           continue
         }
         if (part.type === "reasoning") {
-          const signature = reasoningSignature(part, providerMetadataKey)
-          const redactedData = reasoningRedactedData(part, providerMetadataKey)
+          const signature = reasoningSignature(part, metadataKey)
+          const redactedData = reasoningRedactedData(part, metadataKey)
           if (signature === undefined && redactedData !== undefined) {
             content.push({ reasoningContent: { redactedContent: redactedData } })
             continue
@@ -534,7 +485,7 @@ const Options = Schema.Struct({
   requestMetadata: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 })
 /** Caller-facing provider options; unknown keys are accepted and ignored. */
-export type OptionsInput = ProviderOptions & typeof Options.Encoded
+export type OptionsInput = NativeOptions & typeof Options.Encoded
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 // Claude on Bedrock requires the thinking budget below `maxTokens`, with a minimum of 1,024.
 const MIN_THINKING_BUDGET = 1_024
@@ -558,10 +509,12 @@ const applyThinkingBindingDefault = (request: LLMRequest, thinking: Readonly<Rec
   }
 }
 
-const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (request: LLMRequest) {
-  const toolChoice = request.toolChoice ? yield* lowerToolChoice(request.toolChoice) : undefined
+const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<BedrockConverseBody, AIError> {
+  const toolChoice = request.toolChoice ? lowerToolChoice(request.toolChoice) : undefined
   const definitions = ProviderShared.flattenTools(request.tools)
-  const options = yield* decodeOptions(request.providerOptions ?? {})
+  const options = yield* decodeOptions(request.native ?? {})
   const maxTokens =
     isNova2(request.model) && (options.effort === "high" || isHighReasoningEffort(request.http?.body))
       ? undefined
@@ -671,7 +624,7 @@ const mapFinishReason = (reason: string): FinishReason => {
 
 // AWS reports inputTokens separately from cache reads and writes.
 // Bedrock does not break reasoning out of outputTokens for current models.
-const mapUsage = (usage: BedrockUsageSchema | undefined, providerMetadataKey: string): Usage | undefined => {
+const mapUsage = (usage: BedrockUsageSchema | undefined, metadataKey: string): Usage | undefined => {
   if (!usage) return undefined
   const inputTokens = ProviderShared.sumTokens(
     usage.inputTokens,
@@ -685,17 +638,17 @@ const mapUsage = (usage: BedrockUsageSchema | undefined, providerMetadataKey: st
     cacheReadInputTokens: usage.cacheReadInputTokens,
     cacheWriteInputTokens: usage.cacheWriteInputTokens,
     totalTokens: ProviderShared.totalTokens(inputTokens, usage.outputTokens, usage.totalTokens),
-    providerMetadata: { [providerMetadataKey]: usage },
+    native: { [metadataKey]: usage },
   })
 }
 
 interface ParserState {
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly tools: ToolStream.State<number>
   // Bedrock splits the finish into `messageStop` (carries `stopReason`) and
   // `metadata` (carries usage). Hold both in state so `onHalt` can emit exactly
   // one finish after both chunks have had a chance to arrive.
-  readonly finishReason: FinishReasonDetails | undefined
+  readonly finish: FinishDetails | undefined
   readonly usage: Usage | undefined
   readonly hasToolCalls: boolean
   readonly lifecycle: Lifecycle.State
@@ -709,8 +662,8 @@ const step = (state: ParserState, event: BedrockEvent) =>
   Effect.gen(function* () {
     if (event.contentBlockStart?.start?.toolUse) {
       const index = event.contentBlockStart.contentBlockIndex
-      const events: LLMEvent[] = []
-      const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+      const events: StreamEvent[] = []
+      const lifecycle = Lifecycle.start(state.lifecycle)
       return [
         {
           ...state,
@@ -722,7 +675,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
         },
         [
           ...events,
-          LLMEvent.toolInputStart({
+          StreamEvent.toolInputStart({
             id: event.contentBlockStart.start.toolUse.toolUseId,
             name: event.contentBlockStart.start.toolUse.name,
           }),
@@ -731,7 +684,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
     }
 
     if (event.contentBlockDelta?.delta?.text) {
-      const events: LLMEvent[] = []
+      const events: StreamEvent[] = []
       return [
         {
           ...state,
@@ -749,7 +702,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
     if (event.contentBlockDelta?.delta?.reasoningContent) {
       const index = event.contentBlockDelta.contentBlockIndex
       const reasoning = event.contentBlockDelta.delta.reasoningContent
-      const events: LLMEvent[] = []
+      const events: StreamEvent[] = []
       const redactedChunk = yield* (() => {
         if (reasoning.redactedContent === undefined) return Effect.succeed(undefined)
         return Effect.fromResult(Base64.decode(reasoning.redactedContent)).pipe(
@@ -766,9 +719,9 @@ const step = (state: ParserState, event: BedrockEvent) =>
       const redactedChunks = state.reasoningRedactedContent[index] ?? []
       if (redactedChunk !== undefined) redactedChunks.push(redactedChunk)
       const metadata = (() => {
-        if (reasoning.signature) return providerMetadata(state.providerMetadataKey, { signature: reasoning.signature })
+        if (reasoning.signature) return nativeMetadata(state.metadataKey, { signature: reasoning.signature })
         if (redactedChunk === undefined && reasoning.data !== undefined)
-          return providerMetadata(state.providerMetadataKey, { redactedData: reasoning.data })
+          return nativeMetadata(state.metadataKey, { redactedData: reasoning.data })
       })()
       const lifecycle = (() => {
         if (reasoning.text !== undefined || metadata !== undefined)
@@ -807,8 +760,8 @@ const step = (state: ParserState, event: BedrockEvent) =>
         event.contentBlockDelta.delta.toolUse.input,
       )
       if (!result) return [state, []] as const
-      const events: LLMEvent[] = []
-      const lifecycle = result.events.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+      const events: StreamEvent[] = []
+      const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
       events.push(...result.events)
       return [{ ...state, lifecycle, tools: result.tools }, events] as const
     }
@@ -816,16 +769,16 @@ const step = (state: ParserState, event: BedrockEvent) =>
     if (event.contentBlockStop) {
       const index = event.contentBlockStop.contentBlockIndex
       const result = yield* ToolStream.finish(ADAPTER, state.tools, index)
-      const events: LLMEvent[] = []
+      const events: StreamEvent[] = []
       const resultEvents = result.events ?? []
       const lifecycle = (() => {
-        if (resultEvents.length) return Lifecycle.stepStart(state.lifecycle, events)
+        if (resultEvents.length) return Lifecycle.start(state.lifecycle)
         const metadata = (() => {
           const signature = state.reasoningSignatures[index]
-          if (signature) return providerMetadata(state.providerMetadataKey, { signature })
+          if (signature) return nativeMetadata(state.metadataKey, { signature })
           const redactedContent = state.reasoningRedactedContent[index]
           if (redactedContent)
-            return providerMetadata(state.providerMetadataKey, {
+            return nativeMetadata(state.metadataKey, {
               redactedData: encodeRedactedContent(redactedContent),
             })
         })()
@@ -841,7 +794,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
         {
           ...state,
           hasToolCalls:
-            resultEvents.some((event) => LLMEvent.is.toolCall(event) || LLMEvent.is.toolInputError(event)) ||
+            resultEvents.some((event) => event.type === "tool-call" || event.type === "tool-input-error") ||
             state.hasToolCalls,
           lifecycle,
           tools: result.tools,
@@ -869,8 +822,8 @@ const step = (state: ParserState, event: BedrockEvent) =>
       return [
         {
           ...state,
-          finishReason: {
-            normalized: mapFinishReason(event.messageStop.stopReason),
+          finish: {
+            reason: mapFinishReason(event.messageStop.stopReason),
             raw: event.messageStop.stopReason,
           },
         },
@@ -879,7 +832,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
     }
 
     if (event.metadata) {
-      const usage = mapUsage(event.metadata.usage, state.providerMetadataKey) ?? state.usage
+      const usage = mapUsage(event.metadata.usage, state.metadataKey) ?? state.usage
       return [
         {
           ...state,
@@ -907,30 +860,22 @@ const step = (state: ParserState, event: BedrockEvent) =>
 
 const framing = BedrockEventStream.framing(ADAPTER)
 
-const onHalt = (state: ParserState): ReadonlyArray<LLMEvent> => {
-  if (!state.finishReason) return []
-  const normalized = (() => {
-    if (state.finishReason.normalized === "stop" && state.hasToolCalls) return "tool-calls"
-    return state.finishReason.normalized
-  })()
-  const events: LLMEvent[] = []
+const onHalt = (state: ParserState): ReadonlyArray<StreamEvent> => {
+  if (!state.finish) return []
+  const reason = state.finish.reason === "stop" && state.hasToolCalls ? "tool-calls" : state.finish.reason
+  const events: StreamEvent[] = []
   const lifecycle = Object.entries(state.reasoningRedactedContent).reduce((current, [index, chunks]) => {
     const signature = state.reasoningSignatures[Number(index)]
     return Lifecycle.reasoningEnd(
       current,
       events,
       `reasoning-${index}`,
-      providerMetadata(
-        state.providerMetadataKey,
-        signature ? { signature } : { redactedData: encodeRedactedContent(chunks) },
-      ),
+      nativeMetadata(state.metadataKey, signature ? { signature } : { redactedData: encodeRedactedContent(chunks) }),
     )
   }, state.lifecycle)
   Lifecycle.finish(lifecycle, events, {
-    reason: {
-      ...state.finishReason,
-      normalized,
-    },
+    ...state.finish,
+    reason,
     usage: state.usage,
   })
   return events
@@ -940,21 +885,20 @@ const onHalt = (state: ParserState): ReadonlyArray<LLMEvent> => {
 // Protocol And Bedrock Route
 // =============================================================================
 /**
- * The Bedrock Converse protocol — request body construction, body schema, and
+ * The Bedrock Converse protocol — request body construction and
  * the streaming-event state machine.
  */
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
-    schema: BedrockConverseBody,
     from: fromRequest,
   },
   stream: {
     event: BedrockEventStream.Frame.pipe(Schema.decodeTo(BedrockEvent)),
     initial: (request) => ({
-      providerMetadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+      metadataKey: request.model.api.metadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
-      finishReason: undefined,
+      finish: undefined,
       usage: undefined,
       hasToolCalls: false,
       lifecycle: Lifecycle.initial(),
@@ -966,19 +910,13 @@ export const protocol = Protocol.make({
   },
 })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "bedrock",
-  providerMetadataKey: "bedrock",
-  protocol,
-  // Bedrock's URL embeds the region in the route endpoint host and the
-  // validated modelId in the path. We read the validated body so the URL
-  // matches the body that gets signed.
-  endpoint: Endpoint.path<BedrockConverseBody>(
-    ({ body }) => `/model/${encodeURIComponent(body.modelId)}/converse-stream`,
-  ),
-  auth: BedrockAuth.auth,
-  framing,
-})
+// Bedrock's URL embeds the region in the route endpoint host and the
+// validated modelId in the path. We read the validated body so the URL
+// matches the body that gets signed.
+const path = ({ body }: EndpointInput<BedrockConverseBody>) =>
+  `/model/${encodeURIComponent(body.modelId)}/converse-stream`
+
+/** The Bedrock Converse API, which any host binds with its own regional base URL and auth. */
+export const api = Api.http({ name: "converse", kind: "language", protocol, path, framing, cachePolicy: "auto" })
 
 export * as BedrockConverse from "./bedrock-converse.js"

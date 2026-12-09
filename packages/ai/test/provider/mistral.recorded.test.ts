@@ -1,10 +1,10 @@
-import { configure } from "@opencode/ai/providers/mistral"
+import { mistral } from "@opencode/ai/providers/mistral"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, SystemPart, ToolChoice, ToolDefinition } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, StreamEvent, Message, SystemPart, ToolDefinition } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.MISTRAL_API_KEY ?? "fixture"
 const recorded = recordedTests({
@@ -37,9 +37,9 @@ describe("Mistral recorded", () => {
     { tags: ["text", "usage"], metadata: { model: "mistral-small-latest" } },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
-            model: configure({ apiKey, providerOptions: { reasoningEffort: "none" } }).model("mistral-small-latest"),
+            model: mistral({ apiKey, reasoningEffort: "none" }).model("mistral-small-latest"),
             prompt: "Reply with exactly one word: hello",
             maxTokens: 40,
             temperature: 0,
@@ -47,7 +47,7 @@ describe("Mistral recorded", () => {
         )
 
         expect(response.text.trim()).toMatch(/^(?:hello|hi)[!.]?$/i)
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expect(response.usage?.inputTokens).toBeGreaterThan(0)
         expect(response.usage?.outputTokens).toBeGreaterThan(0)
       }),
@@ -59,18 +59,18 @@ describe("Mistral recorded", () => {
     { tags: ["reasoning", "replay", "usage"], metadata: { model: "mistral-small-latest" } },
     () =>
       Effect.gen(function* () {
-        const model = configure({ apiKey, providerOptions: { reasoningEffort: "high" } }).model("mistral-small-latest")
+        const model = mistral({ apiKey, reasoningEffort: "high" }).model("mistral-small-latest")
         const firstRequest = ai.request({
           model,
           prompt: "Calculate 17 multiplied by 23. Think briefly, then reply with only the integer.",
           maxTokens: 512,
           temperature: 0,
         })
-        const first = yield* LLMClient.generate(firstRequest)
+        const first = yield* generateResponse(firstRequest)
 
         expect(first.text.trim()).toBe("391")
         expect(first.reasoning.length).toBeGreaterThan(0)
-        expect(first.events.some(LLMEvent.is.reasoningDelta)).toBe(true)
+        expect(first.events.some((event) => event.type === "reasoning-delta")).toBe(true)
 
         const followUp = {
           ...firstRequest,
@@ -86,9 +86,9 @@ describe("Mistral recorded", () => {
           }),
         )
 
-        const second = yield* LLMClient.generate(followUp)
+        const second = yield* generateResponse(followUp)
         expect(second.text.trim()).toMatch(/Done\.?$/)
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
       }),
     60_000,
   )
@@ -98,7 +98,7 @@ describe("Mistral recorded", () => {
     { tags: ["tool", "tool-loop", "usage"], metadata: { model: "mistral-small-latest" } },
     () =>
       Effect.gen(function* () {
-        const model = configure({ apiKey, providerOptions: { reasoningEffort: "none" } }).model("mistral-small-latest")
+        const model = mistral({ apiKey, reasoningEffort: "none" }).model("mistral-small-latest")
         const firstRequest = ai.request({
           model,
           system: [
@@ -111,17 +111,17 @@ describe("Mistral recorded", () => {
           maxTokens: 160,
           temperature: 0,
         })
-        const first = yield* LLMClient.generate(firstRequest)
+        const first = yield* generateResponse(firstRequest)
 
-        expect(first.finishReason.normalized).toBe("tool-calls")
+        expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "lookup_weather", input: { city: "Paris" } }])
-        expect(first.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
+        expect(first.events.filter((event) => event.type === "tool-call")).toHaveLength(1)
 
         const call = first.toolCalls[0]
         if (!call) throw new Error("Mistral did not return a tool call")
         const followUp = {
           ...firstRequest,
-          toolChoice: ToolChoice.make("none"),
+          toolChoice: { type: "none" },
           messages: [
             ...firstRequest.messages,
             first.message,
@@ -130,9 +130,9 @@ describe("Mistral recorded", () => {
           maxTokens: 160,
           temperature: 0,
         }
-        const second = yield* LLMClient.generate(followUp)
+        const second = yield* generateResponse(followUp)
 
-        expect(second.finishReason.normalized).toBe("stop")
+        expect(second.finish.reason).toBe("stop")
         expect(second.toolCalls).toHaveLength(0)
         expect(second.text.toLowerCase()).toContain("sunny")
       }),
@@ -146,9 +146,9 @@ describe("Mistral hosted GLM recorded", () => {
     { tags: ["hosted-model", "tool", "tool-call"], metadata: { model: "zai-glm-5-2" } },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
-            model: configure({ apiKey }).model("zai-glm-5-2"),
+            model: mistral({ apiKey }).model("zai-glm-5-2"),
             system: "Call lookup_weather exactly once with Paris.",
             prompt: "What is the weather?",
             tools: [weather],
@@ -158,12 +158,12 @@ describe("Mistral hosted GLM recorded", () => {
           }),
         )
 
-        expect(response.finishReason.normalized).toBe("tool-calls")
+        expect(response.finish.reason).toBe("tool-calls")
         expect(response.toolCalls).toMatchObject([{ name: "lookup_weather", input: { city: "Paris" } }])
-        expect(response.events.filter(LLMEvent.is.toolInputStart)).toHaveLength(1)
-        expect(response.events.filter(LLMEvent.is.toolInputDelta).length).toBeGreaterThan(0)
-        expect(response.events.filter(LLMEvent.is.toolInputEnd)).toHaveLength(1)
-        expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "tool-input-start")).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "tool-input-delta").length).toBeGreaterThan(0)
+        expect(response.events.filter((event) => event.type === "tool-input-end")).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "tool-call")).toHaveLength(1)
       }),
     60_000,
   )

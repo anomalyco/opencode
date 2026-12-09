@@ -971,7 +971,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode verbonden",
   "provider.connect.console.noModels":
     "Je account is verbonden, maar deze Console-werkruimte heeft geen beschikbare modellen. Controleer de instellingen in Console en vernieuw daarna.",
-  "provider.connect.console.modelsLoading": "Je modellen worden nog geladen. Vernieuw om opnieuw te controleren.",
   "provider.connect.console.refresh": "Modellen vernieuwen",
   "provider.connect.console.openingBrowser": "Browser openen",
   "provider.connect.remote.label": "op {{server}}",
@@ -1391,8 +1390,6 @@ export const dict = {
   "settings.providers.account.switched.description": "{{account}} wordt nu gebruikt.",
   "settings.providers.account.removed.title": "{{account}} verwijderd",
   "settings.providers.account.removed.description": "{{provider}} gebruikt dit account niet meer.",
-  "settings.providers.console.available.one": "{{count}} aanbieder beschikbaar",
-  "settings.providers.console.available.other": "{{count}} aanbieders beschikbaar",
   "settings.providers.tag.account": "Account",
   "settings.models.enableAll": "Alle modellen inschakelen",
   "settings.models.disableAll": "Alle modellen uitschakelen",

@@ -40,11 +40,11 @@ merges into `policies`:
 
 Each statement has three fields:
 
-| Field      | Values                                                                                                                      | Meaning                                              |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `action`   | `provider.use`, `tool.use`, `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`, `websearch.use` | The operation being controlled                       |
-| `resource` | string or wildcard pattern                                                                                                  | What the statement applies to; depends on the action |
-| `effect`   | `allow`, `deny`                                                                                                             | The decision when this statement matches             |
+| Field      | Values                                                                                                                                                  | Meaning                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `action`   | `provider.use`, `tool.use`, `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`, `websearch.use`, `experimental.server.pair` | The operation being controlled                       |
+| `resource` | string or wildcard pattern                                                                                                                              | What the statement applies to; depends on the action |
+| `effect`   | `allow`, `deny`                                                                                                                                         | The decision when this statement matches             |
 
 Statements that fail validation are dropped with a warning in the server log and
 the rest of the list still applies. Check the log after editing a `deny`.
@@ -200,6 +200,13 @@ delivers; its own policies keep applying either way.
 | `skill.use`  | A [skill](/skills) by its ID                                      |
 | `plugin.use` | A [plugin](/plugins) by unversioned package name or absolute path |
 
+A Git or URL plugin is allowed by its exact source as npm records it: a plugin listed as
+`https://github.com/acme/plugin` is recorded as `git+https://github.com/acme/plugin.git`,
+and `acme/plugin` as `github:acme/plugin`. Wildcards don't allow these, since a wildcard
+over a URL is not a safe boundary; only a bare `*` does. A `file:` or other local plugin
+is matched by its absolute path, and an npm alias by the package it installs. A deny also
+matches the plugin as written in config.
+
 ```jsonc
 {
   "policies": [
@@ -266,6 +273,25 @@ the ID of a provider a plugin adds.
 Denied providers are removed even when they work without an API key, such as Exa and
 TinyFish. When every provider is denied, the `websearch` tool is no longer offered.
 Clients older than 2.2.6 ignore `websearch.use`.
+
+## Remote access
+
+`experimental.server.pair` with resource `*` and `deny` turns off remote access to the
+background service. OpenCode refuses pairing links, devices that already paired, and
+connections from other machines, and doesn't start the `opencode pair --remote` tunnel.
+The CLI, desktop app and editors on the same machine keep working.
+
+```jsonc
+{
+  "policies": [{ "action": "experimental.server.pair", "resource": "*", "effect": "deny" }],
+}
+```
+
+Put it in managed configuration to enforce it from the moment the service starts and keep
+the tunnel from starting. A Console workspace policy loads asynchronously after startup,
+so once loaded it refuses pairing, paired sessions, and non-loopback connections without
+preventing the tunnel from starting. Run `opencode service restart` after changing managed
+configuration to stop a running tunnel and close open connections.
 
 ## Precedence
 

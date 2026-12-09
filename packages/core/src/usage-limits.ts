@@ -104,49 +104,45 @@ const GoUsage = Schema.Struct({ usage: Schema.Struct({ rolling: GoMeter, weekly:
 
 /** Every budget covering the member. Console refuses a service account's key with 403, and it has no budgets. */
 function readBudgets(http: HttpClient.HttpClient, server: string, credential: Credential.Key | Credential.OAuth) {
-  return HttpClient.withScope(http)
-    .execute(
-      HttpClientRequest.get(`${server}/api/policies/current-budgets`).pipe(
-        HttpClientRequest.acceptJson,
-        HttpClientRequest.setHeaders(ConsoleAccess.headers(credential)),
-      ),
-    )
-    .pipe(
-      Effect.flatMap((response) =>
-        response.status === 403
-          ? Effect.succeed([])
-          : HttpClientResponse.filterStatusOk(response).pipe(
-              Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(ConsoleBudget))),
-              Effect.map((budgets) =>
-                budgets.map((budget) => ({
-                  id: budget.ruleID,
-                  limit: Money.USD.make(budget.limitDollars),
-                  spent: Money.USD.make(budget.spentDollars),
-                  scope: budget.scope,
-                  per: budget.per,
-                  coverage: budget.coverage,
-                  models: budget.models.map((model) => ({
-                    providerID: Provider.ID.make(model.providerID),
-                    modelID: Model.ID.make(model.modelID),
-                    name: model.name,
-                    ...(model.spentDollars === undefined ? {} : { spent: Money.USD.make(model.spentDollars) }),
-                  })),
-                  vendors: budget.vendors.map((vendor) => vendor.name),
-                  ...(budget.inputPriceAtLeast === undefined
-                    ? {}
-                    : { inputPriceAtLeast: Money.USDPerMillionTokens.make(budget.inputPriceAtLeast) }),
-                  picked: budget.picked,
-                  shared: budget.shared,
-                  resetsAt: budget.resetsAt.getTime(),
+  return ConsoleAccess.request(http, {
+    url: `${server}/api/policies/current-budgets`,
+    headers: ConsoleAccess.headers(credential),
+  }).pipe(
+    Effect.flatMap((response) =>
+      response.status === 403
+        ? Effect.succeed([])
+        : HttpClientResponse.filterStatusOk(response).pipe(
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(ConsoleBudget))),
+            Effect.map((budgets) =>
+              budgets.map((budget) => ({
+                id: budget.ruleID,
+                limit: Money.USD.make(budget.limitDollars),
+                spent: Money.USD.make(budget.spentDollars),
+                scope: budget.scope,
+                per: budget.per,
+                coverage: budget.coverage,
+                models: budget.models.map((model) => ({
+                  providerID: Provider.ID.make(model.providerID),
+                  modelID: Model.ID.make(model.modelID),
+                  name: model.name,
+                  ...(model.spentDollars === undefined ? {} : { spent: Money.USD.make(model.spentDollars) }),
                 })),
-              ),
+                vendors: budget.vendors.map((vendor) => vendor.name),
+                ...(budget.inputPriceAtLeast === undefined
+                  ? {}
+                  : { inputPriceAtLeast: Money.USDPerMillionTokens.make(budget.inputPriceAtLeast) }),
+                picked: budget.picked,
+                shared: budget.shared,
+                resetsAt: budget.resetsAt.getTime(),
+              })),
             ),
-      ),
-      Effect.scoped,
-      Effect.mapError(
-        (error) => new UnavailableError({ message: `OpenCode Console budgets are unavailable: ${error.message}` }),
-      ),
-    )
+          ),
+    ),
+    Effect.scoped,
+    Effect.mapError(
+      (error) => new UnavailableError({ message: `OpenCode Console budgets are unavailable: ${error.message}` }),
+    ),
+  )
 }
 
 /**

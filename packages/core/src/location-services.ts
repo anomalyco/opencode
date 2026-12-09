@@ -16,16 +16,20 @@ import {
 } from "effect"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Instance } from "./instance.js"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
+import { Instance } from "./instance/service.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
 import { LocationServiceMap } from "./location-service-map.js"
+import { lazy } from "./util/lazy.js"
 
 export { LocationServiceMap } from "./location-service-map.js"
 
 export type LocationServices = Instance.Services
 
 const HELD_WARNING_AFTER = "30 seconds"
+
+const loadInstance = lazy(() => import("./instance.js"))
 
 /** A cached instance: a Location's default one, or a private one a registered builder keyed within the Location. */
 interface Key {
@@ -72,10 +76,11 @@ export function buildLocationServiceMap(
         }
         const pending = Deferred.makeUnsafe<LayerNode.Host>()
         deferred = pending
-        const build = Effect.suspend(() => {
+        const build = Effect.gen(function* () {
           buildingFiber = Fiber.getCurrent()
-          return Layer.buildWithMemoMap(
-            LayerNode.compile(Instance.globals(stage1), { replacements: stage1 }),
+          const { globals } = yield* Effect.promise(loadInstance)
+          return yield* Layer.buildWithMemoMap(
+            LayerNode.compile(globals(stage1), { replacements: stage1 }),
             memoMap,
             globalScope,
           )
@@ -95,16 +100,17 @@ export function buildLocationServiceMap(
         // Fork into globalScope so one cancelled Location boot cannot interrupt the shared Stage-1 build,
         // while closing the host cleanly interrupts it.
         return build.pipe(
+          withoutParentSpan,
           Effect.forkIn(globalScope, { startImmediately: true }),
           Effect.andThen(Deferred.await(pending)),
         )
       })
       // Indexed by a Key's `instance.owner`.
       const privateBuilds: LocationServiceMap.PrivateBuild[] = []
-      const boot = (key: Key, resolved: LayerNode.Host) =>
-        key.instance
-          ? privateBuilds[key.instance.owner](key.ref, key.instance.key, resolved)
-          : Instance.layer(key.ref, { host: resolved })
+      const boot = (key: Key, resolved: LayerNode.Host) => {
+        if (key.instance) return Effect.succeed(privateBuilds[key.instance.owner](key.ref, key.instance.key, resolved))
+        return Effect.map(Effect.promise(loadInstance), ({ layer }) => layer(key.ref, { host: resolved }))
+      }
       // Registered when the lookup starts, before any configuration is awaited, so an invalidation that
       // arrives mid-boot detaches it.
       const builds = MutableHashMap.empty<Key, { close?: Effect.Effect<void> }>()
@@ -112,12 +118,14 @@ export function buildLocationServiceMap(
       // Tracking RcMap's own scope (not a child) ensures shutdown also cancels held-warning timers and interrupts
       // detached in-flight builds.
       const live = new Set<Scope.Closeable>()
+      const listeners = new Set<(ref: Location.Ref) => void>()
       const entryScope = (key: Key) => {
         const state = inner.rcMap.state
         return state._tag === "Open" ? Option.getOrUndefined(MutableHashMap.get(state.map, key))?.scope : undefined
       }
       const inner: LayerMap.LayerMap<Key, LocationServices, Instance.Error> = yield* LayerMap.make(
         (key: Key) => {
+          for (const listener of listeners) listener(key.ref)
           const build: { close?: Effect.Effect<void> } = {}
           MutableHashMap.set(builds, key, build)
           const tracked = entryScope(key)
@@ -130,7 +138,8 @@ export function buildLocationServiceMap(
                   Effect.sync(() => live.delete(tracked)),
                 )
               }
-              return yield* Layer.buildWithMemoMap(boot(key, yield* host), memoMap, scope)
+              const layer = yield* boot(key, yield* host)
+              return yield* Layer.buildWithMemoMap(layer, memoMap, scope).pipe(withoutParentSpan)
             }).pipe(
               Effect.onExit((exit) => {
                 const finish = Effect.suspend(() => {
@@ -259,6 +268,12 @@ export function buildLocationServiceMap(
               has: (ref, instance) => RcMap.has(inner.rcMap, key(ref, instance)),
             }
           }),
+        onBoot: (listener) => {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
       }
       // Stage 1 runs lazily on the first Location or private instance boot, into globalScope (which closes last), so
       // hosts that never open a Location skip Location-only globals while hosts that do build them once for life.

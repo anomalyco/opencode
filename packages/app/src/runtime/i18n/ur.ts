@@ -973,7 +973,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode منسلک ہو گیا",
   "provider.connect.console.noModels":
     "آپ کا اکاؤنٹ منسلک ہے، لیکن اس Console ورک اسپیس میں کوئی ماڈل دستیاب نہیں۔ Console میں اس کا سیٹ اپ چیک کریں، پھر تازہ کریں۔",
-  "provider.connect.console.modelsLoading": "آپ کے ماڈلز ابھی لوڈ ہو رہے ہیں۔ دوبارہ چیک کرنے کے لیے تازہ کریں۔",
   "provider.connect.console.refresh": "ماڈلز تازہ کریں",
   "provider.connect.console.openingBrowser": "براؤزر کھل رہا ہے",
   "provider.connect.remote.label": "⁨{{server}}⁩ پر",
@@ -1388,8 +1387,6 @@ export const dict = {
   "settings.providers.account.switched.description": "اب ⁨{{account}}⁩ استعمال ہو رہا ہے۔",
   "settings.providers.account.removed.title": "⁨{{account}}⁩ ہٹا دیا گیا",
   "settings.providers.account.removed.description": "⁨{{provider}}⁩ اب یہ اکاؤنٹ استعمال نہیں کرے گا۔",
-  "settings.providers.console.available.one": "⁨{{count}}⁩ فراہم کنندہ دستیاب",
-  "settings.providers.console.available.other": "⁨{{count}}⁩ فراہم کنندگان دستیاب",
   "settings.providers.tag.account": "اکاؤنٹ",
   "settings.models.enableAll": "تمام ماڈلز فعال کریں",
   "settings.models.disableAll": "تمام ماڈلز غیر فعال کریں",

@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema, SchemaGetter } from "effect"
 import { z } from "zod"
-import { emptyInputJsonSchema } from "@opencode/ai/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
 import { Tool } from "../src/tool"
 import { definition, execute } from "../src/tool/runtime"
+import { noToolCalls } from "./lib/tool"
 
 const context = {
   sessionID: Session.ID.make("ses_tool_schema"),
@@ -15,6 +15,7 @@ const context = {
   messageID: SessionMessage.ID.make("msg_tool_schema"),
   id: Tool.CallID.make("call_tool_schema"),
   progress: () => Effect.void,
+  tool: noToolCalls,
 } satisfies Tool.Context
 
 test("tools are structural values", async () => {
@@ -109,8 +110,8 @@ test("empty input normalization preserves explicit Effect overrides and raw JSON
   }
 })
 
-// Projection rules are covered by @opencode/ai; core must delegate to them and execute the decoded input.
-test("Effect inputs delegate empty-input projection to the shared helper", async () => {
+// Core projects empty Effect inputs the same way @opencode/ai does, and executes the decoded input.
+test("Effect inputs project an empty input as an empty object", async () => {
   // Callers send `{}`; the handler receives a token.
   const defaulted = Schema.Struct({}).pipe(
     Schema.decodeTo(Schema.Struct({ token: Schema.String }), {
@@ -126,13 +127,11 @@ test("Effect inputs delegate empty-input projection to the shared helper", async
     execute: (value) => Effect.succeed({ content: JSON.stringify(value) }),
   })
 
-  expect(emptyInputJsonSchema(defaulted)).toEqual(definition(tool(defaulted)).inputSchema)
   expect(definition(tool(defaulted)).inputSchema).toEqual({
     type: "object",
     properties: {},
     additionalProperties: false,
   })
-  expect(emptyInputJsonSchema(checked)).toBeUndefined()
   expect(definition(tool(checked)).inputSchema).toEqual({ not: { type: "null" }, minProperties: 1 })
   expect(await Effect.runPromise(execute(tool(defaulted), {}, context))).toMatchObject({
     content: [{ type: "text", text: JSON.stringify({ token: "default" }) }],

@@ -21,7 +21,7 @@ use opencode_api::generated::{
 use opencode_local::cli_config::{Markdown as MarkdownMode, Resolved, TurnTokens, Visibility};
 use opencode_plugin::claim::ToolClaims;
 use opencode_store::location::{Catalog, Location};
-use opencode_store::{LoadMore, MessageKey, Parts, State};
+use opencode_store::{Keep, LoadMore, MessageKey, Parts, State, Window};
 use opencode_ui::markdown::CodeBlockRenderers;
 use opencode_ui::theme::ThemeMode;
 use opencode_ui::tool_info::ToolKind;
@@ -29,6 +29,8 @@ use opentui::input::MouseEventKind;
 use opentui::syntax::SyntaxTheme;
 use opentui::widget::{ScrollCause, ScrollEdge};
 
+use super::super::find::{self, FindPart, FindPartId, FindPartKey};
+use super::super::find_view::{FindHandle, FindSnapshot};
 use super::super::tools;
 use super::{assistant, background, compaction, errors, footer, reasoning, revert, shell, skill, user};
 use crate::prelude::*;
@@ -38,6 +40,8 @@ pub const TAIL_ROWS: usize = 40;
 pub const BACKFILL_CHUNK: usize = 60;
 /// The rows, by weight, the window keeps past the edge of the view it moves away from.
 pub const MARGIN: usize = BACKFILL_CHUNK;
+/// Older pages a turn cut by the oldest page boundary reads before it gives up on its prompt.
+const BOUNDARY_PAGES: u8 = 3;
 
 #[derive(Clone)]
 pub struct Transcript(Rc<Inner>);
@@ -57,11 +61,13 @@ struct RowSettings {
     tps: bool,
     turn_tokens: Option<TurnTokens>,
     image_preview: bool,
+    /// The `rich_media` flag.
+    rich_media: bool,
     hide_thinking: bool,
 }
 
 impl RowSettings {
-    fn read(config: &Resolved) -> Self {
+    fn read(config: &Resolved, rich_media: bool) -> Self {
         let session = config.info.session.clone().unwrap_or_default();
         Self {
             conceal: session.markdown.unwrap_or(MarkdownMode::Rendered) == MarkdownMode::Rendered,
@@ -72,7 +78,8 @@ impl RowSettings {
                 .as_ref()
                 .and_then(|debug| debug.turn_tokens)
                 .filter(|tokens| *tokens != TurnTokens::Enabled(false)),
-            image_preview: session.image_preview.unwrap_or(false),
+            image_preview: crate::media::transcript_media(&config.info, rich_media),
+            rich_media,
             hide_thinking: session.thinking.unwrap_or(Visibility::Hide) == Visibility::Hide,
         }
     }
@@ -85,6 +92,8 @@ struct Inner {
     hint_row: View,
     background: background::Hint,
     revert: revert::Banner,
+    /// The open group's header over the first line, while the real one is above the view.
+    stuck: grouping::Stuck,
     limits: errors::LimitWatch,
     tui: Weak<Tui>,
     this: Weak<Inner>,
@@ -96,7 +105,12 @@ struct Inner {
     look: RefCell<Look>,
     /// The mounted rows by key: a render's plan builds and drops them.
     rows: RefCell<HashMap<RowKey, Row>>,
+    /// Off-window rows pinned while Find has an active query matching a plugin-claimed fence,
+    /// adopted into `rows` when the window moves over them and dropped when Find closes.
+    find_pinned: RefCell<HashMap<RowKey, Row>>,
+    find_pinned_keys: RefCell<HashSet<RowKey>>,
     hooks: RefCell<Hooks>,
+    find: RefCell<FindHandle>,
 }
 
 /// What the transcript registered, released when it drops.
@@ -106,6 +120,8 @@ struct Hooks {
     settings: Option<Disposer>,
     /// The terminal resize handler, which pins the reader's row before the layout.
     resize: Option<HandlerId>,
+    /// The layout handler, which places the pinned group header.
+    layout: Option<HandlerId>,
     /// The plugin viewport.
     published: Option<opencode_plugin::behave::Publication>,
 }
@@ -115,10 +131,12 @@ impl Drop for Inner {
         let hooks = self.hooks.get_mut();
         if let Some(tui) = self.tui.upgrade() {
             dispose(&tui, hooks.layer.take());
-            if let Some(id) = hooks.resize.take() {
+            for id in [hooks.resize.take(), hooks.layout.take()].into_iter().flatten() {
                 tui.app.remove_handler(id);
             }
-            crate::features::release::dropped(&tui.app, self.rows.get_mut().len());
+            let dropped = self.rows.get_mut().len() + self.find_pinned.get_mut().len();
+            self.find_pinned.get_mut().clear();
+            crate::features::release::dropped(&tui.app, dropped);
         }
     }
 }
@@ -158,18 +176,33 @@ struct Model {
     resize: Option<ResizePin>,
     /// Monotonic counter identifying the active [`ResizePin`] across `after_layout` callbacks.
     resize_gen: u64,
-    /// The height of the rows dropped since the last layout, and the frame number then. The content's rect still
-    /// counts them, so a pin set before the next layout takes them off.
+    /// Counts the times a toggle stopped following, so only the latest one's release after layout follows again.
+    holds: u64,
+    /// The height of the rows dropped and of the bodies of groups closed since the last layout, and the frame number
+    /// then. The content's rect still counts them, so a pin set before the next layout takes them off.
     dropped: Option<(u64, f32)>,
     /// The height of the rows dropped above the view since the last layout, and the frame number then, so a same-frame
     /// resize anchors against the kept rows' future positions.
     dropped_above: Option<(u64, f32)>,
     /// An older page is loading.
-    loading: bool,
+    loading_older: bool,
+    /// The newer read loading, and the callers waiting for its page.
+    loading_newer: Option<(u64, Vec<Waiter>)>,
+    /// Counts the newer reads, so one a cancel ended does nothing when it lands.
+    newer_reads: u64,
+    /// Counts the moves of the window to another page (`Home`) or to the tail: an older page that lands after one is not
+    /// the window's to mount.
+    moves: u64,
+    /// The move the older page loading serves.
+    older_move: u64,
+    /// The loaded messages stop short of the newest, at the last render: the window's end is not the tail.
+    detached: bool,
     /// Message navigation or its slack holds the view, so the bottom it reaches is not the tail.
     navigating: bool,
     /// Message count at the last group-boundary page request.
     boundary: Option<usize>,
+    /// Group-boundary pages read since the oldest row last was not a group.
+    boundary_pages: u8,
     width: Option<u16>,
     /// Counts the renders.
     revision: u64,
@@ -178,6 +211,9 @@ struct Model {
     /// The row indices a patch updates, kept between patches for their buffer.
     stale: Vec<usize>,
 }
+
+/// A caller waiting for the newer page loading, told whether it published.
+type Waiter = Box<dyn FnOnce(&Tui, bool)>;
 
 /// What rows paint with: the theme's colors and syntax, and the shortcuts read at the keymap revision kept beside them.
 struct Look {
@@ -204,8 +240,11 @@ pub enum RowEvent {
     Switched(MessageKey),
     /// A claimed row whose top is at `top` on screen changed height by `grown`.
     Reflowed { top: f64, grown: f32 },
-    /// The reader opened or closed a group.
-    Toggled,
+    /// The reader opened or closed a group, whose header keeps its line if `held` gives it. A group that closed takes
+    /// `closed` rows of body with it.
+    Toggled { held: Option<grouping::GroupId>, closed: f32 },
+    /// A top-level group's body was laid out, so the group's header and body have their places in this layout round.
+    Placed,
 }
 
 /// Where rows send their [`RowEvent`]s.
@@ -382,6 +421,7 @@ impl Transcript {
             // The rows are a plain column (no grow, auto margin, or percent height), so a frame lays out only the rows
             // that changed.
             .layout_mode(LayoutMode::List);
+        crate::media::Media::watch_scroll(tui, &scroll);
         let hint = Text::new(app, "Loading session history…").fg(theme.text.feedback.info.base).visible(false);
         let status = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&hint);
         let root = View::new(app).column().grow(1.0).basis(Length::Auto).min_height(0).child(&scroll).child(&status);
@@ -389,6 +429,9 @@ impl Transcript {
         let revert = revert::Banner::new(tui, &theme);
         scroll.add(background.root());
         scroll.add(revert.root());
+        // In the box's wrapper, which does not scroll: the wheel over it still reaches the box.
+        let stuck = grouping::Stuck::new(app, tui.live_theme());
+        scroll.wrapper_view().add(stuck.root());
         let inner = Rc::new_cyclic(|this| Inner {
             root,
             scroll,
@@ -396,6 +439,7 @@ impl Transcript {
             hint_row: status.clone(),
             background,
             revert,
+            stuck,
             limits: errors::LimitWatch::default(),
             tui: tui.weak(),
             this: this.clone(),
@@ -403,10 +447,16 @@ impl Transcript {
             claims: crate::plugins::host::tool_claims(tui),
             groups: grouping::Settings::new(&tui.settings.info()),
             toggles: Toggles::default(),
-            model: RefCell::new(Model { settings: RowSettings::read(&tui.config()), ..Model::default() }),
+            model: RefCell::new(Model {
+                settings: RowSettings::read(&tui.config(), tui.rich_media()),
+                ..Model::default()
+            }),
             look: RefCell::new(Look { paint: Rc::new(Paint::new(theme)), keys: (u64::MAX, Rc::default()) }),
             rows: RefCell::default(),
+            find_pinned: RefCell::default(),
+            find_pinned_keys: RefCell::default(),
             hooks: RefCell::default(),
+            find: RefCell::default(),
         });
         inner.install(tui);
         Self(inner)
@@ -421,6 +471,7 @@ impl Transcript {
             self.0.model.borrow_mut().session = Some(session.clone());
             *self.0.groups.expanded.borrow_mut() = tui.tabs.expanded_groups(&session.0);
             self.0.toggles.0.borrow_mut().clear();
+            self.clear_find_pinned(tui);
         }
         self.0.locate(tui, session);
         // The rows read the location's agents and models, what the local selection reads, and, a shell's rows, its
@@ -458,7 +509,17 @@ impl Transcript {
         if top > f64::from(inner.scroll.rect().height) {
             return false;
         }
-        inner.grow(tui, false) || inner.load_older(tui)
+        if inner.grow(tui, false) {
+            // A page ahead loads while the reader reads the rows that mounted, so reaching the top does not wait for it.
+            let model = inner.model.borrow();
+            let near = grouping::rows_before(&model.weights, model.window_start(), BACKFILL_CHUNK) == 0;
+            drop(model);
+            if near {
+                inner.load_older(tui, true);
+            }
+            return true;
+        }
+        inner.load_older(tui, false)
     }
 
     /// Publishes the transcript with `scroll` as its mover. Its moves, whatever moved it, and its resizes run the
@@ -493,6 +554,155 @@ impl Transcript {
         self.0.model.borrow().session.clone()
     }
 
+    pub fn set_find(&self, handle: FindHandle) {
+        *self.0.find.borrow_mut() = handle;
+    }
+
+    pub fn conceal(&self) -> bool {
+        self.0.model.borrow().settings.conceal
+    }
+
+    pub fn renderers(&self) -> &CodeBlockRenderers {
+        &self.0.renderers
+    }
+
+    pub fn syntax(&self) -> Arc<SyntaxTheme> {
+        self.0.look.borrow().paint.syntax.clone()
+    }
+
+    /// Searchable transcript parts across all loaded rows (mounted and unmounted) in transcript order.
+    pub fn find_parts(&self, tui: &Tui) -> Vec<FindPart> {
+        let Some(session) = self.session() else { return Vec::new() };
+        let specs = self.0.model.borrow().specs.clone();
+        tui.data.read(|state| find::find_parts(&specs, Visible::of(state, &session).lookup))
+    }
+
+    /// Refreshes Find highlights on mounted searchable rows (`User`, `TextPart`, `Compaction`).
+    pub fn refresh_find(&self, tui: &Tui) {
+        self.0.each_row(tui, Row::update_find, false);
+    }
+
+    /// Mounts `BACKFILL_CHUNK` rows on each side of the row owning `key`, unless already mounted.
+    pub fn mount_find_row(&self, tui: &Tui, key: &FindPartKey) -> bool {
+        self.clear_resize_pin();
+        let inner = &self.0;
+        let Some(session) = self.session() else { return false };
+        let Some(msg_key) = tui.data.read(|state| state.transcript(&session)?.key(&key.message_id)) else {
+            return false;
+        };
+        let target = match key.part {
+            FindPartId::Message => RowKey::Message(msg_key),
+            FindPartId::Text(ordinal) => RowKey::Part(msg_key, Part::Text(ordinal)),
+        };
+        let window = {
+            let model = inner.model.borrow();
+            let Some(index) = model.specs.iter().position(|spec| spec.key() == target) else { return false };
+            let start = model.window_start();
+            let mounted = start <= index && index < model.window_end();
+            (!mounted).then(|| {
+                let start = grouping::rows_before(&model.weights, index, BACKFILL_CHUNK);
+                let end = grouping::rows_after(&model.weights, index, BACKFILL_CHUNK);
+                let start = if start == 0 { Start::Top } else { Start::Row(model.specs[start].key()) };
+                (start, (end < model.specs.len()).then_some(End::Index(end)))
+            })
+        };
+        if let Some((start, end)) = window {
+            inner.scroll.sticky(false);
+            inner.show(tui, start, end);
+        }
+        true
+    }
+
+    /// Ensures every row in `keys` is mounted (in `rows` or in `find_pinned`) and updated with
+    /// active Find state, dropping any previously pinned rows no longer in `keys`.
+    pub fn pin_find_rows(&self, tui: &Tui, keys: &[FindPartKey]) {
+        if keys.is_empty() {
+            self.clear_find_pinned(tui);
+            return;
+        }
+        let Some(session) = self.session() else { return };
+        let wanted: HashSet<RowKey> = tui.data.read(|state| {
+            let Some(transcript) = state.transcript(&session) else { return HashSet::new() };
+            keys.iter()
+                .filter_map(|key| {
+                    let msg_key = transcript.key(&key.message_id)?;
+                    Some(match key.part {
+                        FindPartId::Message => RowKey::Message(msg_key),
+                        FindPartId::Text(ordinal) => RowKey::Part(msg_key, Part::Text(ordinal)),
+                    })
+                })
+                .collect()
+        });
+        *self.0.find_pinned_keys.borrow_mut() = wanted.clone();
+        // Drop any previously pinned rows no longer needed for this query.
+        let dropped = {
+            let mut pinned = self.0.find_pinned.borrow_mut();
+            let before = pinned.len();
+            let rows = self.0.rows.borrow();
+            pinned.retain(|key, _| wanted.contains(key) && !rows.contains_key(key));
+            before - pinned.len()
+        };
+        if dropped > 0 {
+            crate::features::release::dropped(&tui.app, dropped);
+        }
+        let (paint, key_shortcuts) = self.0.look(tui);
+        let find = self.0.find.borrow().snapshot();
+        let (specs, legacy) = {
+            let model = self.0.model.borrow();
+            (model.specs.clone(), model.legacy)
+        };
+        tui.data.read(|state| {
+            let visible = Visible::of(state, &session);
+            let cx = self.0.context(tui, state, &visible, (&paint, &key_shortcuts), legacy, find.as_ref());
+            for spec in specs.iter() {
+                let key = spec.key();
+                if !wanted.contains(&key) {
+                    continue;
+                }
+                if let Some(row) = self.0.rows.borrow().get(&key) {
+                    row.update_find(&cx, spec);
+                    continue;
+                }
+                if let Some(row) = self.0.find_pinned.borrow().get(&key) {
+                    row.update_find(&cx, spec);
+                    continue;
+                }
+                let row = Row::new(&cx, spec);
+                self.0.hold(&row.wrapper, key);
+                row.update(&cx, spec);
+                self.0.find_pinned.borrow_mut().insert(key, row);
+            }
+        });
+    }
+
+    /// Drops all off-window rows pinned by Find.
+    pub fn clear_find_pinned(&self, tui: &Tui) {
+        if self.0.find_pinned_keys.borrow().is_empty() && self.0.find_pinned.borrow().is_empty() {
+            return;
+        }
+        self.0.find_pinned_keys.borrow_mut().clear();
+        let count = {
+            let mut pinned = self.0.find_pinned.borrow_mut();
+            let count = pinned.len();
+            pinned.clear();
+            count
+        };
+        if count > 0 {
+            crate::features::release::dropped(&tui.app, count);
+        }
+    }
+
+    /// Screen rect of the mounted row for `key`, if currently mounted.
+    pub fn find_row_rect(&self, tui: &Tui, key: &FindPartKey) -> Option<Rect> {
+        let session = self.session()?;
+        let msg_key = tui.data.read(|state| state.transcript(&session)?.key(&key.message_id))?;
+        let target = match key.part {
+            FindPartId::Message => RowKey::Message(msg_key),
+            FindPartId::Text(ordinal) => RowKey::Part(msg_key, Part::Text(ordinal)),
+        };
+        self.0.rows.borrow().get(&target).map(|row| row.wrapper.rect())
+    }
+
     /// The rows outside the window are not built, so they mount in the new theme.
     pub fn restyle(&self, tui: &Tui) {
         let paint = Rc::new(Paint::new(tui.page()));
@@ -500,6 +710,7 @@ impl Transcript {
         self.0.hint.fg(paint.theme.text.feedback.info.base);
         self.0.background.restyle(&paint.theme);
         self.0.revert.restyle(&paint.theme);
+        self.0.stuck.restyle();
         self.0.each_row(tui, Row::restyle, false);
     }
 
@@ -600,8 +811,15 @@ impl Transcript {
         self.0.grow(tui, down)
     }
 
+    /// The oldest and newest message of the mounted rows (see [`opencode_store::LoadMore::keep`]).
+    pub fn keep(&self, tui: &Tui) -> Option<Keep> {
+        self.0.keep(tui)
+    }
+
     pub fn to_tail(&self, tui: &Tui) {
         self.clear_resize_pin();
+        self.0.model.borrow_mut().moves += 1;
+        self.0.hint.visible(false);
         self.0.show(tui, Start::Tail, None);
         self.0.scroll.sticky(true);
         self.0.scroll.scroll_to_bottom();
@@ -611,7 +829,18 @@ impl Transcript {
         self.0.model.borrow().at_end()
     }
 
-    /// Near the bottom of the mounted rows, mounts newer ones and drops the rows far above the view.
+    /// Whether the first line shows an open group's header, which [`Self::collapse_group`] closes.
+    pub fn collapsible(&self) -> bool {
+        self.0.stuck.group().is_some()
+    }
+
+    /// Closes the open group the first line shows, as a click on that line does.
+    pub fn collapse_group(&self, tui: &Tui) {
+        self.0.unstick(tui);
+    }
+
+    /// Near the bottom of the mounted rows, mounts newer ones and drops the rows far above the view. Short of the tail, a
+    /// newer page loads once the window comes near the last loaded row.
     pub fn reveal_newer(&self, tui: &Tui) -> bool {
         let inner = &self.0;
         let (_, top) = inner.scroll.scroll_position();
@@ -620,7 +849,25 @@ impl Transcript {
         if top + viewport < content - viewport {
             return false;
         }
-        inner.grow(tui, true)
+        let grew = inner.grow(tui, true);
+        let model = inner.model.borrow();
+        let near = grouping::rows_after(&model.weights, model.window_end(), BACKFILL_CHUNK) >= model.specs.len();
+        drop(model);
+        if near {
+            inner.load_newer(tui, |_, _| {});
+        }
+        grew
+    }
+
+    /// Loads the next newer page while the loaded messages stop short of the tail, or waits for the one loading, then
+    /// runs `done` with whether it published. Returns whether a page loads.
+    pub fn load_newer(&self, tui: &Tui, done: impl FnOnce(&Tui, bool) + 'static) -> bool {
+        self.0.load_newer(tui, done)
+    }
+
+    /// Forgets the newer read a cancel ended, and the callers waiting for it, so the next [`Self::load_newer`] reads.
+    pub fn cancel_newer(&self) {
+        self.0.model.borrow_mut().loading_newer = None;
     }
 
     /// Mounted rows with their message and content y, top to bottom (`anchors.messagePositions`
@@ -693,7 +940,7 @@ impl Transcript {
     /// view must reach past the window's end before it can move. Returns whether there were rows to mount.
     pub fn mount_newer(&self, tui: &Tui) -> bool {
         let model = self.0.model.borrow();
-        if model.at_end() {
+        if model.rows_end() {
             return false;
         }
         let next = grouping::rows_after(&model.weights, model.window_end(), BACKFILL_CHUNK);
@@ -703,12 +950,27 @@ impl Transcript {
         true
     }
 
-    /// Loads every older page in one publication (`session.first`). The window stays until `done`
-    /// mounts the head; a failure reaches it as the error's message alone (`toast.error`).
-    pub fn load_all(&self, tui: &Tui, done: impl FnOnce(&Tui, Result<(), String>) + 'static) {
+    /// Moves the loaded messages to the first page (`session.first`), or to the page that holds message `around`,
+    /// unless they hold it already. The window stays until `done` mounts what loaded; a failure reaches it as the
+    /// error's message alone (`toast.error`).
+    pub fn load_window(
+        &self,
+        tui: &Tui,
+        around: Option<String>,
+        done: impl FnOnce(&Tui, Result<bool, String>) + 'static,
+    ) {
         let Some(session) = self.session() else { return };
+        let window = around.map_or(Window::First, Window::Around);
+        let loaded = tui.data.read(|state| match &window {
+            Window::Around(id) => state.message(&session, id).is_some(),
+            _ => !state.has_more_messages(&session),
+        });
+        self.0.model.borrow_mut().moves += 1;
+        if loaded {
+            return done(tui, Ok(true));
+        }
         tui.app.spawn(
-            tui.data.message_load_more(&session, LoadMore { all: true, ..LoadMore::default() }),
+            tui.data.message_window(&session, window, None),
             bind!(self.0.this, |inner, _, result| {
                 let Some(tui) = inner.tui.upgrade() else { return };
                 done(&tui, result.map_err(|error| error.tui_message()));
@@ -727,7 +989,13 @@ impl Model {
         window_end(self.end.map(|end| end.index(&self.specs)), self.window_start(), self.specs.len())
     }
 
+    /// The window reaches the newest row, and the loaded messages reach the tail.
     fn at_end(&self) -> bool {
+        !self.detached && self.rows_end()
+    }
+
+    /// The window reaches the newest loaded row.
+    fn rows_end(&self) -> bool {
         self.end.is_none() || self.window_end() >= self.specs.len()
     }
 
@@ -775,8 +1043,7 @@ impl Model {
         let mut specs = grouping::project(rows, lookup, groups.verbosity.get());
         let blocked: HashSet<&str> = state
             .permissions(visible.session)
-            .unwrap_or_default()
-            .iter()
+            .into_iter()
             .filter_map(|request| request.source.as_ref().filter(|source| source.r#type == "tool"))
             .map(|source| source.id.as_str())
             .collect();
@@ -847,13 +1114,100 @@ impl Inner {
                     self.scroll.scroll_by(0.0, f64::from(grown));
                 }
             }
-            RowEvent::Toggled => {
+            RowEvent::Toggled { held, closed } => {
                 if let Some(session) = self.model.borrow().session.as_ref() {
                     tui.tabs.set_expanded_groups(&session.0, self.groups.expanded.borrow().clone());
                 }
+                // The closed body leaves in this render, which may also mount rows above as the group's weight falls.
+                self.dropped(&tui, closed);
+                if let Some(group) = held {
+                    self.keep_header(&tui, group);
+                }
                 self.render(&tui, |_| true);
             }
+            RowEvent::Placed => self.update_stuck(),
         }
+    }
+
+    /// Keeps a toggled group's header on its line through the render that opens or closes it (`scroll.anchor`): the
+    /// view stops following the bottom, so the body opens below the header, and the window stops following the tail,
+    /// whose start moves with the group's weight and would drop the rows above. Once that is laid out, a view left at
+    /// the bottom follows it again, as the anchor's release does. A group that ends the transcript, while the reader
+    /// follows the bottom, opens there instead, followed.
+    fn keep_header(&self, tui: &Tui, group: grouping::GroupId) {
+        let model = self.model.borrow();
+        let last = model.specs.iter().rfind(|spec| !matches!(spec, Spec::Footer(_) | Spec::TurnUsage { .. }));
+        let ending = last.is_some_and(|spec| spec.key() == RowKey::Group(group));
+        let (_, top) = self.scroll.scroll_position();
+        let bottom = f64::from((self.scroll.content_view().rect().height - self.scroll.rect().height).max(0.0));
+        if ending && top >= bottom.floor() && model.at_end() && !model.navigating {
+            return;
+        }
+        drop(model);
+        self.stop_following(tui);
+    }
+
+    /// Stops following the bottom and the tail until the next layout, after which a view at the bottom follows again.
+    fn stop_following(&self, tui: &Tui) {
+        let mut model = self.model.borrow_mut();
+        model.start = model.held();
+        model.holds += 1;
+        let hold = model.holds;
+        drop(model);
+        self.scroll.sticky(false);
+        crate::routes::session::scroll::after_layout(
+            &tui.app,
+            bind!(self.this, |inner| {
+                let Some(tui) = inner.tui.upgrade() else { return };
+                if inner.model.borrow().holds != hold {
+                    return;
+                }
+                Transcript(inner.clone()).follow(&tui, true);
+                if inner.model.borrow().start == Start::Tail && !inner.resizing() {
+                    inner.scroll.sticky(true);
+                }
+            }),
+        );
+    }
+
+    /// Shows the open group whose header is above the view and whose body reaches into it on the first line, or hides
+    /// the line. The rows are in order, so the walk stops at the first group row that starts in the view.
+    fn update_stuck(&self) {
+        let (_, top) = self.scroll.scroll_position();
+        let origin = self.scroll.content_view().rect().screen_y;
+        let rows = self.rows.borrow();
+        let model = self.model.borrow();
+        let groups = model.mounted.iter().filter(|key| matches!(key, RowKey::Group(_))).filter_map(|key| rows.get(key));
+        let mut stuck = None;
+        for row in groups {
+            if row.wrapper.rect().screen_y - origin > top {
+                break;
+            }
+            let Body::Group(view) = &row.body else { continue };
+            if let Some(open) = view.open().filter(|open| open.top - origin < top && open.end - origin > top) {
+                stuck = Some(open);
+                break;
+            }
+        }
+        let left = self.scroll.wrapper_view().rect().screen_x;
+        self.stuck.show(stuck.map(|open| {
+            let indent = open.x - left;
+            (open, indent)
+        }));
+    }
+
+    /// Closes the group the first line shows, with its header on that line: the view moves to the header before the
+    /// body goes, so it clamps only when too little follows the header to fill the view.
+    fn unstick(&self, tui: &Tui) {
+        let Some(group) = self.stuck.group() else { return };
+        let view = match self.rows.borrow().get(&RowKey::Group(group)).map(|row| &row.body) {
+            Some(Body::Group(view)) => view.clone(),
+            _ => return,
+        };
+        let Some(open) = view.open() else { return };
+        self.stop_following(tui);
+        self.scroll.scroll_to(0.0, open.top - self.scroll.content_view().rect().screen_y);
+        view.close();
     }
 
     /// The row `saveScrollAnchor` keeps and its distance below the view's top.
@@ -881,6 +1235,14 @@ impl Inner {
     fn row_y(&self, key: &RowKey) -> Option<f64> {
         let rect = self.rows.borrow().get(key)?.wrapper.rect();
         (rect.height > 0.0).then(|| rect.screen_y - self.scroll.content_view().rect().screen_y)
+    }
+
+    /// Scrolls by what the rows mounted above added to the content, now `height` tall (`pinAbove`).
+    fn release(&self, pin: &Pin, height: f32) {
+        let grown = height - pin.height;
+        if grown > 0.0 {
+            self.scroll.scroll_by(0.0, f64::from(grown));
+        }
     }
 
     /// Whether a live mount-above [`Pin`] holds the view.
@@ -1011,7 +1373,7 @@ impl Inner {
     fn install(&self, tui: &Tui) {
         let weak = self.this.clone();
         let settings = tui.settings.subscribe(bind!(weak, |inner, tui| {
-            let view = RowSettings::read(&tui.config());
+            let view = RowSettings::read(&tui.config(), tui.rich_media());
             let before = std::mem::replace(&mut inner.model.borrow_mut().settings, view);
             let groups = inner.groups.read(&tui.settings.info());
             if before.hide_thinking != view.hide_thinking {
@@ -1078,14 +1440,27 @@ impl Inner {
                 return;
             }
             drop(model);
-            let grown = rect.height - pin.height;
-            if grown > 0.0 {
-                inner.scroll.scroll_by(0.0, f64::from(grown));
+            inner.release(&pin, rect.height);
+        }));
+        // The pinned header follows what the view shows: after a frame's layout changed (rows mounted, opened, closed or
+        // grown, the view followed new rows, the terminal resized), on a scroll below, and when a group's body is laid
+        // out (`RowEvent::Placed`). The first two can run in a layout round before a group that grew has its new place,
+        // and the round may end without another layout change, so the group's own resize places it too.
+        let layout = tui.app.on_layout_changed(bind!(self.this, |inner, _, _, _| inner.update_stuck()));
+        self.hooks.borrow_mut().layout = Some(layout);
+        let weak = self.this.clone();
+        self.stuck.root().on_click(bind!(weak, |inner, cx, _| {
+            if cx.app().selected_text().is_some_and(|text| !text.is_empty()) {
+                return;
+            }
+            if let Some(tui) = inner.tui.upgrade() {
+                inner.unstick(&tui);
             }
         }));
         // Explicit user moves via scrollbar or box keys release any active resize anchor.
         let weak = self.this.clone();
         self.scroll.on_scroll(bind!(weak, |inner, _, event| {
+            inner.update_stuck();
             if matches!(event.cause, ScrollCause::Wheel | ScrollCause::Key | ScrollCause::Pointer) {
                 Transcript(inner).clear_resize_pin();
             }
@@ -1237,12 +1612,14 @@ impl Inner {
     fn render(&self, tui: &Tui, changed: impl Fn(MessageKey) -> bool) {
         let Some(session) = self.model.borrow().session.clone() else { return };
         let (paint, keys) = self.look(tui);
+        let find = self.find.borrow().snapshot();
         let layout = (self.scroll.content_view().rect().height, tui.app.frame_number());
         let stops = tui.data.read(|state| {
             let visible = Visible::of(state, &session);
+            self.model.borrow_mut().detached = state.has_newer_messages(&session);
             let plan = self.model.borrow().plan(state, &visible, &self.groups, layout);
             let mut mounted = std::mem::take(&mut self.model.borrow_mut().mounted);
-            let cx = self.context(tui, state, &visible, &keys, &paint, plan.legacy);
+            let cx = self.context(tui, state, &visible, (&paint, &keys), plan.legacy, find.as_ref());
             self.apply(&cx, &plan, changed, &mut mounted);
             self.model.borrow_mut().commit(plan, mounted, visible.lookup);
             self.trailing(tui, &visible, &keys);
@@ -1258,15 +1635,36 @@ impl Inner {
     /// messages `changed`, and orders them. `mounted` holds the children's keys before and after.
     fn apply(&self, cx: &Context<'_>, plan: &Plan, changed: impl Fn(MessageKey) -> bool, mounted: &mut Vec<RowKey>) {
         let mut rows = self.rows.borrow_mut();
-        let before = rows.len();
-        rows.retain(|key, row| {
-            let keep = plan.wanted.contains(key);
-            if !keep {
-                row.wrapper.detach();
+        let mut pinned = self.find_pinned.borrow_mut();
+        let pinned_keys = self.find_pinned_keys.borrow();
+        let dropped_count = if pinned_keys.is_empty() {
+            let before = rows.len();
+            rows.retain(|key, row| {
+                let keep = plan.wanted.contains(key);
+                if !keep {
+                    row.wrapper.detach();
+                }
+                keep
+            });
+            before - rows.len()
+        } else {
+            let gone: Vec<RowKey> = rows.keys().copied().filter(|key| !plan.wanted.contains(key)).collect();
+            let mut count = 0usize;
+            for key in gone {
+                if let Some(row) = rows.remove(&key) {
+                    row.wrapper.detach();
+                    if pinned_keys.contains(&key) {
+                        pinned.insert(key, row);
+                    } else {
+                        count += 1;
+                    }
+                }
             }
-            keep
-        });
-        crate::features::release::dropped(cx.app, before - rows.len());
+            count
+        };
+        if dropped_count > 0 {
+            crate::features::release::dropped(cx.app, dropped_count);
+        }
         mounted.retain(|key| plan.wanted.contains(key));
         let window = &plan.specs[plan.window.clone()];
         for spec in window {
@@ -1274,13 +1672,40 @@ impl Inner {
             let mut touched = false;
             spec.messages(&mut |message| touched = touched || changed(message));
             let fresh = !rows.contains_key(&key);
+            let adopted = fresh && pinned.contains_key(&key);
             let row = rows.entry(key).or_insert_with(|| {
+                if let Some(row) = pinned.remove(&key) {
+                    return row;
+                }
                 let row = Row::new(cx, spec);
                 self.hold(&row.wrapper, key);
                 row
             });
-            if fresh || touched {
+            if adopted {
+                if touched {
+                    row.update(cx, spec);
+                } else {
+                    row.update_find(cx, spec);
+                }
+            } else if fresh || touched {
                 row.update(cx, spec);
+            }
+        }
+        if !pinned.is_empty() {
+            let valid: HashSet<RowKey> = plan.specs.iter().map(Spec::key).collect();
+            let before = pinned.len();
+            pinned.retain(|key, _| valid.contains(key));
+            if before > pinned.len() {
+                crate::features::release::dropped(cx.app, before - pinned.len());
+            }
+            for spec in &plan.specs {
+                if let Some(row) = pinned.get(&spec.key()) {
+                    let mut touched = false;
+                    spec.messages(&mut |message| touched = touched || changed(message));
+                    if touched {
+                        row.update(cx, spec);
+                    }
+                }
             }
         }
         for (index, key) in window.iter().map(Spec::key).enumerate() {
@@ -1300,7 +1725,18 @@ impl Inner {
         if self.model.borrow().settings.turn_tokens.is_some() {
             return false;
         }
+        if !self.find_pinned.borrow().is_empty()
+            && tui.data.read(|state| {
+                let pinned = self.find_pinned.borrow();
+                changes
+                    .message_keys(state, session)
+                    .any(|msg| pinned.keys().any(|row_key| row_key.message() == Some(msg)))
+            })
+        {
+            return false;
+        }
         let (paint, keys) = self.look(tui);
+        let find = self.find.borrow().snapshot();
         tui.data.read(|state| {
             let visible = Visible::of(state, session);
             let lookup = visible.lookup;
@@ -1321,7 +1757,7 @@ impl Inner {
             };
             stale.sort_unstable();
             stale.dedup();
-            let cx = self.context(tui, state, &visible, &keys, &paint, legacy);
+            let cx = self.context(tui, state, &visible, (&paint, &keys), legacy, find.as_ref());
             self.update(&cx, stale.iter().map(|index| &specs[*index]), Row::update);
             self.trailing(tui, &visible, &keys);
             stale.clear();
@@ -1357,13 +1793,14 @@ impl Inner {
     fn each_row(&self, tui: &Tui, each: fn(&Row, &Context<'_>, &Spec), check: bool) -> Vec<errors::Stop> {
         let Some(session) = self.model.borrow().session.clone() else { return Vec::new() };
         let (paint, keys) = self.look(tui);
+        let find = self.find.borrow().snapshot();
         let (specs, legacy) = {
             let model = self.model.borrow();
             (model.specs.clone(), model.legacy)
         };
         tui.data.read(|state| {
             let visible = Visible::of(state, &session);
-            let cx = self.context(tui, state, &visible, &keys, &paint, legacy);
+            let cx = self.context(tui, state, &visible, (&paint, &keys), legacy, find.as_ref());
             self.update(&cx, specs.iter(), each);
             self.trailing(tui, &visible, &keys);
             let check = check.then(|| self.limits.check(visible.lookup.visible, &|id| state.has_input(&session, id)));
@@ -1371,11 +1808,16 @@ impl Inner {
         })
     }
 
-    /// Runs `each` on the mounted rows of `specs`, in order.
+    /// Runs `each` on the mounted (and Find-pinned) rows of `specs`, in order.
     fn update<'s>(&self, cx: &Context<'_>, specs: impl Iterator<Item = &'s Spec>, each: fn(&Row, &Context<'_>, &Spec)) {
         let rows = self.rows.borrow();
+        let pinned = self.find_pinned.borrow();
+        let has_pinned = !pinned.is_empty();
         for spec in specs {
-            if let Some(row) = rows.get(&spec.key()) {
+            let key = spec.key();
+            if let Some(row) = rows.get(&key) {
+                each(row, cx, spec);
+            } else if has_pinned && let Some(row) = pinned.get(&key) {
                 each(row, cx, spec);
             }
         }
@@ -1384,12 +1826,16 @@ impl Inner {
     /// The background hint and the revert banner after the rows.
     fn trailing(&self, tui: &Tui, visible: &Visible<'_>, keys: &Keys) {
         self.background.update(visible.lookup.visible, keys.background.as_deref(), errors::now());
+        // Short of the tail, the banner shows only when the loaded messages reach what a staged revert takes back, and
+        // counts those as the least it takes back.
+        let detached = self.model.borrow().detached;
         let revert = visible
             .info
             .and_then(|info| info.revert.as_ref())
+            .filter(|revert| !detached || visible.all.iter().any(|message| message.id() == revert.message_id.as_str()))
             .map(|revert| (revert.message_id.as_str(), revert.files.as_deref().unwrap_or_default()));
         let width = usize::from(self.model.borrow().content_width(tui));
-        self.revert.update(visible.session, revert, visible.all, keys.redo.as_deref(), width);
+        self.revert.update(visible.session, revert, visible.all, detached, keys.redo.as_deref(), width);
     }
 
     fn context<'a>(
@@ -1397,9 +1843,9 @@ impl Inner {
         tui: &'a Tui,
         state: &'a State,
         visible: &Visible<'a>,
-        keys: &'a Keys,
-        paint: &'a Paint,
+        (paint, keys): (&'a Paint, &'a Keys),
         legacy: bool,
+        find: Option<&'a FindSnapshot>,
     ) -> Context<'a> {
         let model = self.model.borrow();
         let view = model.settings;
@@ -1411,6 +1857,7 @@ impl Inner {
             keys,
             directory: info.map(|info| info.location.directory.as_str()),
             image_preview: view.image_preview,
+            rich_media: view.rich_media,
             session: visible.session,
             agents: catalogs.and_then(|data| data.agent.as_deref()).unwrap_or_default(),
             models: catalogs.and_then(|data| data.model.as_deref()).unwrap_or_default(),
@@ -1434,26 +1881,36 @@ impl Inner {
             session_agent: info.and_then(|info| info.agent.as_ref()).map(|agent| agent.as_str()),
             lookup: visible.lookup,
             legacy,
+            find,
         }
     }
 
     /// `completeGroupBoundary`: a page boundary can cut the oldest group in half, so while the oldest row is a
-    /// group, older pages load until something precedes it. The footer's turn duration needs that turn's prompt.
+    /// group, older pages load until something precedes it, at most [`BOUNDARY_PAGES`] of them (a deviation: TS reads
+    /// on). The footer's turn duration needs that turn's prompt.
     fn complete_group_boundary(&self, tui: &Tui) {
-        let model = self.model.borrow();
-        let group = !model.loading && matches!(model.specs.first(), Some(Spec::Group(_)));
-        let Some(session) = group.then(|| model.session.clone()).flatten() else { return };
+        let mut model = self.model.borrow_mut();
+        // Short of the tail, the oldest rows are pages the window dropped, not a cut turn the footer needs.
+        if model.loading_older || model.detached {
+            return;
+        }
+        if !matches!(model.specs.first(), Some(Spec::Group(_))) {
+            model.boundary_pages = 0;
+            return;
+        }
+        let Some(session) = model.session.clone().filter(|_| model.boundary_pages < BOUNDARY_PAGES) else { return };
         drop(model);
         let count = tui.data.read(|state| state.has_more_messages(&session).then(|| state.messages(&session).len()));
         // A page that adds nothing would otherwise load again forever.
         let Some(count) = count.filter(|count| self.model.borrow().boundary != Some(*count)) else { return };
         let mut model = self.model.borrow_mut();
-        (model.boundary, model.loading) = (Some(count), true);
+        (model.boundary, model.loading_older) = (Some(count), true);
+        model.boundary_pages += 1;
         drop(model);
         tui.app.spawn(
             tui.data.message_load_more(&session, LoadMore::default()),
             bind!(self.this, |inner, _, result| {
-                inner.model.borrow_mut().loading = false;
+                inner.model.borrow_mut().loading_older = false;
                 if let Err(error) = result {
                     log::error!("Failed to load older messages: {error}");
                 }
@@ -1466,11 +1923,19 @@ impl Inner {
 
     /// While a [`ResizePin`] holds the reader's row, updates the scroll target from `anchor`'s own settled geometry or
     /// shifts it when a row above changes height during `refit`, scrolling to the absolute target so an earlier clamp
-    /// by `ScrollBox` never double-shifts the view.
+    /// by `ScrollBox` never double-shifts the view. The window's first row, laid out for the first time, takes a
+    /// [`Pin`] that the content's resize, which comes before it, left.
     fn hold(&self, wrapper: &View, key: RowKey) {
         let laid = Cell::new(None);
         wrapper.on_resize(bind!(self.this, |inner, cx, rect| {
             let before = laid.replace(Some(rect.height));
+            // Rows mounted above as tall as a body closed below leave the content's size, so it does not resize.
+            if before.is_none() && inner.model.borrow().mounted.first() == Some(&key) {
+                let pin = inner.model.borrow_mut().pin.take_if(|pin| pin.live(cx.app().frame_number()));
+                if let Some(pin) = pin {
+                    inner.release(&pin, inner.scroll.content_view().rect().height);
+                }
+            }
             if inner.model.borrow().resize.is_none() {
                 return;
             }
@@ -1512,7 +1977,7 @@ impl Inner {
     /// row that way.
     fn grow(&self, tui: &Tui, down: bool) -> bool {
         let model = self.model.borrow();
-        if if down { model.at_end() } else { model.window_start() == 0 } {
+        if if down { model.rows_end() } else { model.window_start() == 0 } {
             return false;
         }
         drop(model);
@@ -1630,6 +2095,10 @@ impl Inner {
         let mut model = self.model.borrow_mut();
         let before = model.dropped.filter(|(at, _)| *at == frame).map_or(0.0, |(_, before)| before);
         model.dropped = Some((frame, before + height));
+        // A pin set earlier in this frame measured the content with them.
+        if let Some(pin) = model.pin.as_mut().filter(|pin| pin.frame == frame) {
+            pin.height -= height;
+        }
     }
 
     /// Notes rows of `height` dropped above the kept rows before the next layout (see `Model::dropped_above`).
@@ -1664,19 +2133,36 @@ impl Inner {
         visible
     }
 
-    fn load_older(&self, tui: &Tui) -> bool {
+    /// Loads an older page, which mounts at once unless it is a `prefetch` the window reaches later. Past
+    /// [`opencode_store::MAX_MESSAGES`], the newest pages a page below the mounted rows drop.
+    fn load_older(&self, tui: &Tui, prefetch: bool) -> bool {
         let Some(session) = self.model.borrow().session.clone() else { return false };
-        if self.model.borrow().loading || !tui.data.read(|state| state.has_more_messages(&session)) {
+        if !tui.data.read(|state| state.has_more_messages(&session)) {
             return false;
         }
+        let keep = self.keep(tui);
         let mut model = self.model.borrow_mut();
-        (model.loading, model.start) = (true, Start::Top);
+        if !prefetch {
+            // A page already loading mounts when it lands, also one an earlier window asked for.
+            model.start = Start::Top;
+            model.older_move = model.moves;
+            self.hint.visible(true);
+        }
+        if std::mem::replace(&mut model.loading_older, true) {
+            return false;
+        }
+        model.older_move = model.moves;
         drop(model);
-        self.hint.visible(true);
         tui.app.spawn(
-            tui.data.message_load_more(&session, LoadMore::default()),
+            tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }),
             bind!(self.this, |inner, _, result| {
-                inner.model.borrow_mut().loading = false;
+                let mut model = inner.model.borrow_mut();
+                model.loading_older = false;
+                // `Home` or `End` moved the window meanwhile, and owns the hint and the rows now.
+                if model.moves != model.older_move {
+                    return;
+                }
+                drop(model);
                 inner.hint.visible(false);
                 let Some(tui) = inner.tui.upgrade() else { return };
                 match result {
@@ -1689,6 +2175,66 @@ impl Inner {
             }),
         );
         true
+    }
+
+    /// Loads the next newer page while the loaded messages stop short of the tail, or waits for the one loading, then
+    /// runs `done` with whether it published (`End`, a cancel or another window read ends it). Returns whether a page
+    /// loads. Past [`opencode_store::MAX_MESSAGES`], the oldest pages a page above the mounted rows drop.
+    fn load_newer(&self, tui: &Tui, done: impl FnOnce(&Tui, bool) + 'static) -> bool {
+        let Some(session) = self.model.borrow().session.clone() else { return false };
+        if !tui.data.read(|state| state.has_newer_messages(&session)) {
+            return false;
+        }
+        if let Some((_, waiters)) = &mut self.model.borrow_mut().loading_newer {
+            waiters.push(Box::new(done));
+            return true;
+        }
+        let keep = self.keep(tui);
+        let mut model = self.model.borrow_mut();
+        model.newer_reads += 1;
+        let read = model.newer_reads;
+        model.loading_newer = Some((read, Vec::new()));
+        // The page mounts as the reader moves on, not all at once; rows that drop above the window move the index of
+        // its end, so the end holds by its row.
+        let end = model.window_end();
+        if let Some(last) = end.checked_sub(1).and_then(|last| model.specs.get(last)) {
+            model.end = Some(End::After(last.key(), end));
+        }
+        drop(model);
+        tui.app.spawn(
+            tui.data.message_window(&session, Window::Newer, keep),
+            bind!(self.this, |inner, _, result| {
+                let loading = inner.model.borrow_mut().loading_newer.take_if(|(at, _)| *at == read);
+                let (Some((_, waiters)), Some(tui)) = (loading, inner.tui.upgrade()) else { return };
+                if let Err(error) = &result {
+                    tui.toasts.error(error.tui_message());
+                }
+                let published = result.is_ok_and(|published| published);
+                done(&tui, published);
+                waiters.into_iter().for_each(|waiter| waiter(&tui, published));
+            }),
+        );
+        true
+    }
+
+    /// The oldest and newest message of the mounted rows: a page that loads drops pages only past these.
+    fn keep(&self, tui: &Tui) -> Option<Keep> {
+        let model = self.model.borrow();
+        let session = model.session.as_ref()?;
+        tui.data.read(|state| {
+            let transcript = state.transcript(session)?;
+            let mut span: Option<(usize, usize)> = None;
+            for spec in &model.specs[model.window_start()..model.window_end()] {
+                spec.messages(&mut |key| {
+                    if let Some(at) = transcript.position(key) {
+                        span = Some(span.map_or((at, at), |(first, last)| (first.min(at), last.max(at))));
+                    }
+                });
+            }
+            let (first, last) = span?;
+            let id = |at: usize| transcript.items()[at].id().to_owned();
+            Some(Keep { oldest: id(first), newest: id(last) })
+        })
     }
 }
 
@@ -1741,7 +2287,12 @@ impl<'a> Visible<'a> {
         let messages = match info.and_then(|info| info.revert.as_ref()) {
             Some(revert) => {
                 let boundary = revert.message_id.as_str();
-                &all[..all.iter().position(|message| message.id() >= boundary).unwrap_or(all.len())]
+                // IDs don't follow the transcript (queued prompts keep their admission ID, automation prompts are
+                // `msg_aut_*`), so hide from the boundary's place. Only a boundary that isn't loaded falls back to IDs.
+                let position = all.iter().position(|message| message.id() == boundary);
+                &all[..position
+                    .or_else(|| all.iter().position(|message| message.id() >= boundary))
+                    .unwrap_or(all.len())]
             }
             None => all,
         };
@@ -1880,7 +2431,10 @@ pub struct Context<'a> {
     pub tps: bool,
     /// `debug.turn_tokens` is `verbose`.
     pub verbose_tokens: bool,
+    /// Whether the transcript shows images, and with rich media the files tools return (`useTranscriptMedia`).
     pub image_preview: bool,
+    /// The `rich_media` flag: images and videos show as media tiles.
+    pub rich_media: bool,
     pub directory: Option<&'a str>,
     pub mode: ThemeMode,
     pub width: u16,
@@ -1893,6 +2447,8 @@ pub struct Context<'a> {
     /// The visible messages, oldest first.
     pub lookup: Messages<'a>,
     pub legacy: bool,
+    /// Active Find state when Find is open with a query; `None` while closed.
+    pub find: Option<&'a FindSnapshot>,
 }
 
 impl Context<'_> {
@@ -2220,8 +2776,8 @@ impl Row {
                 }
             }
             (Body::Compaction(view), Spec::Message(id)) => {
-                if let Some(SessionMessageInfo::Compaction(message)) = cx.message(*id) {
-                    view.update(cx, message);
+                if let Some(info @ SessionMessageInfo::Compaction(message)) = cx.message(*id) {
+                    view.update(cx, info.id(), message);
                 }
             }
             (Body::Error(view), Spec::Message(id)) => {
@@ -2230,10 +2786,11 @@ impl Row {
                 }
             }
             (Body::Text(view), Spec::Part { message, part }) => {
-                if let Some(assistant) = cx.assistant(*message)
+                if let Part::Text(ordinal) = *part
+                    && let Some(assistant) = cx.assistant(*message)
                     && let Some(SessionMessageAssistantContentItem::Text(text)) = part.resolve(assistant)
                 {
-                    view.update(assistant, text, cx.conceal, cx.content);
+                    view.update(cx, assistant, ordinal, text);
                 }
             }
             (Body::Reasoning(view), Spec::Part { message, part }) => {
@@ -2257,6 +2814,30 @@ impl Row {
             }
             (Body::Usage(view), Spec::TurnUsage { messages, previous }) => {
                 view.update(cx, messages, previous.as_ref());
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn update_find(&self, cx: &Context<'_>, spec: &Spec) {
+        match (&self.body, spec) {
+            (Body::User(view), Spec::Message(id)) => {
+                if let Some(SessionMessageInfo::User(message)) = cx.message(*id) {
+                    view.update_find(cx, message);
+                }
+            }
+            (Body::Compaction(view), Spec::Message(id)) => {
+                if let Some(info @ SessionMessageInfo::Compaction(_)) = cx.message(*id) {
+                    view.update_find(cx, info.id());
+                }
+            }
+            (Body::Text(view), Spec::Part { message, part }) => {
+                if let Part::Text(ordinal) = *part
+                    && let Some(assistant) = cx.assistant(*message)
+                    && let Some(SessionMessageAssistantContentItem::Text(text)) = part.resolve(assistant)
+                {
+                    view.update_find(cx, assistant, ordinal, text);
+                }
             }
             _ => {}
         }
