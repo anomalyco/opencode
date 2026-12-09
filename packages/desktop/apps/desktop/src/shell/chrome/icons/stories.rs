@@ -1,4 +1,4 @@
-//! `Sidebar/Project icons`: the sidebar's tabs in each icon finish (⌘⇧K, Project icons), with
+//! `Sidebar/Project icons`: the sidebar's tabs in each icon finish (⌃⌥⌘K, Project icons), with
 //! a full-bleed image, a mark on its tile, a chosen colour and neutral letter tiles, as a real
 //! sidebar mixes them. Every one sits on the same squircle; holding ⌘ (H) snaps 1 to 9 to soft
 //! candy keycaps; rows 10 and up stay as they are.

@@ -1,5 +1,5 @@
 //! The Working row under a running turn: Desktop's label, with a smooth sweep
-//! of light across the words, tuned by the Working knobs (⌘⇧K, Working).
+//! of light across the words, tuned by the Working knobs (⌃⌥⌘K, Working).
 //!
 //! The sweep is loops the renderer runs by itself, so nothing lays out again per frame. Its
 //! rhythm is keyed to the run rather than to when a node mounted: [`sync`] notes when each

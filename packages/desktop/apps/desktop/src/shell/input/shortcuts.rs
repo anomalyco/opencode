@@ -182,6 +182,7 @@ const TABLE: &[Entry] = &[
         }
         true
     }),
+    direct(Bind::Knobs, Phase::Global, cfg!(feature = "knobs"), crate::knobs::toggle),
 ];
 
 // Compile-time check: a `Bind` can appear at most once in `TABLE`.
@@ -250,7 +251,7 @@ pub(crate) fn is_navigation(ev: &KeyEvent, tx: &Tx) -> bool {
         .iter().any(|bind| bind.matches_tx(ev, tx))
 }
 
-/// Runs `Phase::Global` window commands (`Bind::Sidebar`, `Bind::Home`), trying each matching entry
+/// Runs `Phase::Global` window commands (`Bind::Sidebar`, `Bind::Home`, `Bind::Knobs`), trying each matching entry
 /// in order so a disabled `Bind::Sidebar` on top tabs still lets `Bind::Home` match if overridden.
 pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     for &entry in TABLE {
@@ -262,13 +263,17 @@ pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Whether `ev` is a window-wide shortcut that a focused browser page yields to the shell
-/// (every `Phase::AfterPlugins` entry in [`TABLE`] except in-page zoom).
+/// (every `Phase::AfterPlugins` entry in [`TABLE`] except in-page zoom, and `Phase::Global`
+/// entries marked `claims_from_browser`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn claims_from_browser(ev: &KeyEvent) -> bool {
     TABLE
         .iter()
         .find(|e| e.phase == Phase::AfterPlugins && e.bind.matches(ev))
         .is_some_and(|e| e.claims_from_browser)
+        || TABLE
+            .iter()
+            .any(|e| e.phase == Phase::Global && e.claims_from_browser && e.bind.matches(ev))
 }
 
 /// The nearest other tab in `offset`'s direction, wrapping, that `include` accepts

@@ -93,7 +93,7 @@ fn crosses(was: Place, now: Place) -> bool {
 pub const GLIDE: Knob = Knob::new("Comment glide", 0.1, 0.8, 0.32).step(0.01).label("Changes side in").about("Seconds the comment takes to change side");
 pub const BOUNCE: Knob = Knob::new("Comment bounce", 0.0, 0.5, 0.0).step(0.01).label("Bounce").about("How far it overshoots its new side");
 
-/// Knob group registered by the host shell into its ⌘⇧K tuning panel.
+/// Knob group registered by the host shell into its ⌃⌥⌘K tuning panel.
 pub const GROUP: Group = Group::new("Quote comment", "quote-comment", &[GLIDE, BOUNCE]).under("Timeline");
 
 pub fn spring(knobs: &rune_knobs::Knobs) -> Spring {

@@ -1,4 +1,4 @@
-//! Live look-and-feel sliders: ⌘⇧K, pick a region, drag a knob, and Copy puts the values on the
+//! Live look-and-feel sliders: ⌃⌥⌘K, pick a region, drag a knob, and Copy puts the values on the
 //! clipboard to paste back to an agent.
 
 use rune::{El, KeyEvent, Tx};
@@ -93,7 +93,7 @@ fn set_cli_knob(s: &mut App, group: &Group, knob: &Knob, value: f32) {
     note_cli_override(s, group, knob);
 }
 
-/// Restores saved non-default ⌘⇧K knob overrides from `rune.dev` (`knobs`) on live launches.
+/// Restores saved non-default ⌃⌥⌘K knob overrides from `rune.dev` (`knobs`) on live launches.
 pub fn restore(s: &mut App) {
     if let Some(serde_json::Value::Object(map)) = crate::storage::json(crate::storage::DEV, STORAGE_KEY) {
         for g in groups() {
@@ -115,7 +115,7 @@ pub fn mark_synced(s: &App) {
     s.kernel.slots.untracked(&SAVED_KNOBS).synced.set(synced_mark(s));
 }
 
-/// Saves non-default ⌘⇧K knob overrides to `rune.dev` (`knobs`) when `s.diag.knobs` changes,
+/// Saves non-default ⌃⌥⌘K knob overrides to `rune.dev` (`knobs`) when `s.diag.knobs` changes,
 /// skipping any knob still at its launch CLI override (`--knob`, `--preset`, `--table-look`).
 /// `Reset` (returning knobs to defaults) deletes the stored entry cleanly.
 pub fn persist(s: &App) {
@@ -204,16 +204,49 @@ pub fn apply_arg(s: &mut App, pair: &str) {
     }
 }
 
-/// ⌘⇧K toggles the layer; Esc closes it.
-pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let ours = crate::keymap::Bind::Knobs.matches_tx(ev, tx) || (ev.key == rune::Key::Escape && !ev.mods.alt && !ev.mods.ctrl);
-    if !ours || !rune_knobs::key(&mut s.diag.knobs, ev) {
+/// Toggles the ⌃⌥⌘K tuning layer when built with the `knobs` feature.
+pub fn toggle(s: &mut App, tx: &mut Tx) -> bool {
+    if !cfg!(feature = "knobs") {
+        return false;
+    }
+    s.diag.knobs.toggle();
+    tx.instant();
+    true
+}
+
+/// Closes an open knobs dropdown/picker menu first, then the tuning layer itself, on unmodified
+/// `Escape`.
+pub fn escape(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !cfg!(feature = "knobs")
+        || ev.key != rune::Key::Escape
+        || !s.diag.knobs.open
+        || ev.mods.cmd
+        || ev.mods.alt
+        || ev.mods.ctrl
+        || ev.mods.shift
+    {
+        return false;
+    }
+    if !rune_knobs::key(&mut s.diag.knobs, ev) {
         return false;
     }
     tx.instant();
     true
 }
 
-pub fn layer(s: &App) -> El {
-    rune_knobs::layer(&s.diag.knobs, groups(), rune_knobs::Style::dark(), |s: &mut App| &mut s.diag.knobs)
+/// ⌃⌥⌘K (`Ctrl+Alt+Shift+K` on Windows and Linux) toggles the layer; Esc closes an open knobs
+/// menu first, then the layer.
+pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !cfg!(feature = "knobs") {
+        return false;
+    }
+    if crate::keymap::Bind::Knobs.matches_tx(ev, tx) {
+        return toggle(s, tx);
+    }
+    escape(s, ev, tx)
+}
+
+pub fn layer(s: &App, dark: bool) -> El {
+    let style = if dark { rune_knobs::Style::dark() } else { rune_knobs::Style::light() };
+    rune_knobs::layer(&s.diag.knobs, groups(), style, |s: &mut App| &mut s.diag.knobs)
 }

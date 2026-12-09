@@ -2,7 +2,7 @@
 //! open session waits on a question, the composer's surface morphs into it (`ComposerMorph`,
 //! `spring-height.tsx`): one card whose height springs on Desktop's `docks.morph` (0.4 s, no
 //! bounce) while the composer's face fades out and the question's fades up. The curves and
-//! timings are knobs (⌘⇧K → Question dock, `dock::knobs`) whose defaults are Desktop's.
+//! timings are knobs (⌃⌥⌘K → Question dock, `dock::knobs`) whose defaults are Desktop's.
 //! Answering or dismissing it, here or anywhere else, morphs it back with the draft as it was.
 //!
 //! Keys: ↑/↓ (Home/End, plus ←/→ step-by-step in Classic) move the highlight, 1–9 pick (and
@@ -14,7 +14,7 @@
 //! Esc dismisses), and ↑ on its first line goes up to the answer above. Submitting with a required
 //! question unanswered goes to that question.
 //!
-//! A long question keeps to part of the pane (p273): the dock is at most ⌘⇧K → Question dock →
+//! A long question keeps to part of the pane (p273): the dock is at most ⌃⌥⌘K → Question dock →
 //! Max height of the pane it sits in, so the timeline still shows above it.
 
 use std::cell::RefCell;

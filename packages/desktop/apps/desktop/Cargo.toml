@@ -32,7 +32,7 @@ browser-faults = ["browser-pane/faults"]
 alloc-sites = ["procwatch/alloc-sites", "rune/alloc-sites"]
 # Per-frame stage timings for a live window, written to RUNE_FRAME_LOG (a diagnostic build).
 frame-profile = ["rune/frame-profile"]
-# The ⌘⇧K tuning layer.
+# The ⌃⌥⌘K tuning layer.
 knobs = ["rune-knobs/panel"]
 
 [dependencies]

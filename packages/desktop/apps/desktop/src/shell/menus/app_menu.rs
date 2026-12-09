@@ -102,7 +102,7 @@ const MENUS: [(&str, opencode_i18n::Key, &[Row]); 6] = [
         it(opencode_i18n::key!("desktop.menu.toggleTerminal"), Act::ToggleTerminal, Keys::Plugin(crate::keymap::TERMINAL_TOGGLE)),
         None,
         it(opencode_i18n::key!("desktop.menu.reload"), Act::Reload, Keys::None),
-        it(opencode_i18n::key!("desktop.menu.toggleDeveloperTools"), Act::DevTools, Keys::None),
+        it(opencode_i18n::key!("desktop.menu.toggleDeveloperTools"), Act::DevTools, Keys::Command(Bind::Knobs)),
         None,
         it(opencode_i18n::key!("desktop.menu.actualSize"), Act::ActualSize, Keys::Fixed("Ctrl+0")),
         it(opencode_i18n::key!("desktop.menu.zoomIn"), Act::ZoomIn, Keys::Fixed("Ctrl++")),
@@ -356,8 +356,7 @@ pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
             s.resync_view();
         }
         Act::DevTools => {
-            tx.instant();
-            s.diag.knobs.toggle();
+            crate::knobs::toggle(s, tx);
         }
         Act::ActualSize => s.zoom_by(0, tx),
         Act::ZoomIn => s.zoom_by(1, tx),

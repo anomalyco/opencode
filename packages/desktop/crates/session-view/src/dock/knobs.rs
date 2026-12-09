@@ -1,4 +1,4 @@
-//! The composer ⇄ dock morph's knobs (⌘⇧K → Question dock), whose defaults are Desktop's
+//! The composer ⇄ dock morph's knobs (⌃⌥⌘K → Question dock), whose defaults are Desktop's
 //! `docks.morph`.
 
 use rune::{Anim, Curve, Easing, Spring};

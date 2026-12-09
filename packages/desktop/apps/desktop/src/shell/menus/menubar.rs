@@ -221,15 +221,15 @@ fn edit() -> Vec<MenuItem<App>> {
     vec![MenuItem::new(t!("desktop.menu.delete"), |s: &mut App, tx: &mut Tx| run(s, Act::Edit(EditKey::Delete), tx)).id("Edit/Delete").menu("Edit").after("paste:")]
 }
 
-/// Reload, Toggle Developer Tools and Toggle Full Screen take the keys Electron's roles give
-/// them; Developer Tools are Rune's knobs.
+/// Reload and Toggle Full Screen take the keys Electron's roles give them; Developer Tools are
+/// Rune's knobs (`Bind::Knobs`).
 fn view() -> Vec<MenuItem<App>> {
     vec![
         keyed(MenuItem::new(t!("desktop.menu.toggleSidebar"), |s: &mut App, tx: &mut Tx| run(s, Act::ToggleSidebar, tx)).id("View/ToggleSidebar").menu("View"), Bind::Sidebar).keys_first(),
         keyed_plugin(MenuItem::new(t!("desktop.menu.toggleTerminal"), |s: &mut App, tx: &mut Tx| run(s, Act::ToggleTerminal, tx)).id("View/ToggleTerminal").menu("View"), crate::keymap::TERMINAL_TOGGLE).keys_first(),
         MenuItem::separator().menu("View"),
         fixed(MenuItem::new(t!("desktop.menu.reload"), |s: &mut App, tx: &mut Tx| run(s, Act::Reload, tx)).id("View/Reload").menu("View"), "mod+r").keys_first(),
-        fixed(MenuItem::new(t!("desktop.menu.toggleDeveloperTools"), |s: &mut App, tx: &mut Tx| run(s, Act::DevTools, tx)).id("View/ToggleDeveloperTools").menu("View"), "mod+alt+i").keys_first(),
+        keyed(MenuItem::new(t!("desktop.menu.toggleDeveloperTools"), |s: &mut App, tx: &mut Tx| run(s, Act::DevTools, tx)).id("View/ToggleDeveloperTools").menu("View"), Bind::Knobs).keys_first(),
         MenuItem::separator().menu("View"),
         fixed(MenuItem::new(t!("desktop.menu.actualSize"), |s: &mut App, tx: &mut Tx| run(s, Act::ActualSize, tx)).id("View/ActualSize").menu("View"), "mod+0").keys_first(),
         fixed(MenuItem::new(t!("desktop.menu.zoomIn"), |s: &mut App, tx: &mut Tx| run(s, Act::ZoomIn, tx)).id("View/ZoomIn").menu("View"), "mod+=").keys_first(),

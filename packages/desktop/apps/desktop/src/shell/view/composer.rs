@@ -491,6 +491,7 @@ impl ComposerHost for App {
             || self.suggest_key(ev, tx)
             || self.add_key(ev, tx)
             || self.draft_location_key(ev, tx)
+            || crate::knobs::escape(self, ev, tx)
             || crate::subagents::reply::esc(self, ev, tx)
             || self.queue_edit_key(ev, tx)
             || crate::stop::key(self, ev, tx)

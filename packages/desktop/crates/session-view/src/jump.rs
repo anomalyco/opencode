@@ -492,7 +492,7 @@ pub fn timeline_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll: El, ha
 /// The timeline `scroll` with the button and the `pills` (the subagent capsule, the todo pill)
 /// floating over its bottom edge. The timeline runs down to the composer and fades out into its
 /// top edge, under the pills (p248); at its end its last row stands clear over them (t1129), and
-/// they ride up as the docks under it grow. At the right (the ⌘⇧K Composer default) the button
+/// they ride up as the docks under it grow. At the right (the ⌃⌥⌘K Composer default) the button
 /// ends where the composer ends, on the capsule's row; centred, it's Desktop's.
 ///
 /// `top`: the height of the session header stuck over the timeline's top, which the

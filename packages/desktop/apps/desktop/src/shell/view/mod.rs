@@ -222,7 +222,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .child(crate::glitch::wrap(s, el().key("zoomed").w_full().h_full().child(inner)))
         // Stays outside `OverlayDispatcher` and `glitch::wrap(zoomed(inner))`: the developer knobs
         // panel must draw above the paused glitch scrubber and outside the zoomed shell subtree.
-        .child(crate::knobs::layer(s))
+        .child(crate::knobs::layer(s, p.dark))
 }
 
 /// Skips `DerefMut` on `Tracked<BrowserPane>` when the root window size is invalid or unchanged.

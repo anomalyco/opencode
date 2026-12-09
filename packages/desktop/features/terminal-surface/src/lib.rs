@@ -85,7 +85,7 @@ pub const TERM_SIZE: Knob = Knob::new("Font size", 11.0, 18.0, 14.0)
 
 pub const TERMINAL_KNOBS: &[Knob] = &[TERM_FONT, TERM_SIZE];
 
-/// Knob group registered by the host app in its `⌘⇧K` tuning panel.
+/// Knob group registered by the host app in its `⌃⌥⌘K` tuning panel.
 pub const TERMINAL_GROUP: Group = Group::new("Terminal", "terminal", TERMINAL_KNOBS);
 
 /// Target pane slot inside a session's side/split/bottom regions.

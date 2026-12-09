@@ -196,7 +196,7 @@ impl<S> CommandEntry<S> {
         self
     }
 
-    /// Attaches a default shortcut spec (for example `"mod+shift+k"`), overridable by command id.
+    /// Attaches a default shortcut spec (for example `"ctrl+alt+mod+k"`), overridable by command id.
     pub const fn keybind(mut self, spec: &'static str) -> Self {
         self.keybind = Some(spec);
         self
