@@ -4,6 +4,7 @@ Changes from upstream opencode, newest first.
 
 ## December 9, 2026
 
+- New features: a `tableboard` agent (Roblox Luau copilot for Tableboard Studios projects) and a `/luau` command (Roblox-specific code review), both on Gemini 3.8 Flash.
 - Brand: fork renamed Poke Code, by Roblox Tableboard Studios, with its own amber-on-navy theme (pokecode) set as the default.
 - One format: the whole fork identity lives in one labeled spec block in the README and as a comment header in the config.
 - Free, keyless, unlimited: Google sign-in auth plugin (jenslys/opencode-gemini-auth), no API key, no fork-side usage caps.
