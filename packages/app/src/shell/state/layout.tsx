@@ -47,6 +47,8 @@ import {
 
 const DEFAULT_SIDEBAR_WIDTH = 344
 
+const DEFAULT_TABS_SIDEBAR_WIDTH = 240
+
 const DEFAULT_FILE_TREE_WIDTH = 200
 
 const DEFAULT_SESSION_WIDTH = 600
@@ -177,6 +179,9 @@ export const layoutSchema = Persistence.struct({
   session: Persistence.struct({ width: Schema.Finite }),
   // The side region's width per panel (`${plugin}:${panel id}`) that sizes itself, app-wide.
   panelWidths: Schema.optional(Persistence.record(Schema.Finite)),
+  // The vertical tabs sidebar's width. `sidebar.width` belonged to the legacy sidebar; layouts still carry its stale
+  // value, so it is not reused.
+  tabsSidebarWidth: Schema.optional(Schema.Finite),
   mobileSidebar: Persistence.struct({ opened: Schema.Boolean }),
   sessionTabs: Persistence.record(Persistence.fallback(sessionTabsSchema, () => ({ all: [] }))),
   sessionView: Persistence.record(Persistence.fallback(sessionViewSchema, () => ({ scroll: {} }))),
@@ -584,6 +589,12 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           }
 
           setStore("panelWidths", panel, width)
+        },
+      },
+      tabsSidebar: {
+        width: createMemo(() => store.tabsSidebarWidth ?? DEFAULT_TABS_SIDEBAR_WIDTH),
+        resize(width: number) {
+          setStore("tabsSidebarWidth", width)
         },
       },
       mobileSidebar: {

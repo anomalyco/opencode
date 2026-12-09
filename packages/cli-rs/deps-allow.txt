@@ -10,25 +10,34 @@
 # leaves this file in the same commit.
 
 aho-corasick
+allocator-api2
 atomic-waker
 autocfg
 base64
 bitflags
 block-buffer
-bstr
+bytecount
 bytes
+calendrical_calculations
+castaway
 cc
 cfg-if
 chacha20
+compact_str
 const-oid
+core_maths
+cow-utils
 cpufeatures
 crypto-common
 data-encoding
 digest
+displaydoc proc-macro
 either
 equivalent
 errno
+fastrand
 find-msvc-tools
+fixed_decimal
 foldhash
 form_urlencoded
 futures-channel
@@ -46,37 +55,79 @@ hybrid-array
 hyper
 hyper-rustls
 hyper-util
+icu_calendar
+icu_calendar_data build
+icu_collator
+icu_collator_data build
+icu_collections
+icu_datetime
+icu_datetime_data build
+icu_decimal
+icu_decimal_data build
+icu_locale_core
+icu_locale_fallback
+icu_locale_fallback_data build
+icu_normalizer
+icu_normalizer_data build
+icu_pattern
+icu_plurals
+icu_plurals_data build
+icu_properties
+icu_provider
+icu_segmenter
+icu_segmenter_data build
+icu_time
+icu_time_data build
 idna
 idna_adapter
 indexmap
 ipnet
+itertools
 itoa
-jobserver
 libc build
+libm build
 linux-raw-sys
-lock_api
+litemap
 log
-luau0-src git
-maybe-dangling
 memchr
 mio
-mlua git
-mlua-sys build cc git
+nonmax
+num-bigint
+num-integer
 num-traits build
 once_cell
 openssl-probe
-parking_lot
-parking_lot_core build
+oxc_allocator
+oxc_ast
+oxc_ast_macros proc-macro
+oxc_ast_visit
+oxc_data_structures
+oxc_diagnostics
+oxc_ecmascript
+oxc_estree
+oxc_index
+oxc_parser
+oxc_regular_expression
+oxc_semantic
+oxc_span
+oxc_str
+oxc_syntax
 percent-encoding
+phf
+phf_generator
+phf_macros proc-macro
+phf_shared
 pin-project-lite
-pkg-config
+potential_utf
 proc-macro2 build
+psychoscript build git
 quote build
 rand
 rand_core
 regex
 regex-automata
 regex-syntax
+regress git
 reqwest
 ring build cc
 rustc-hash
@@ -86,7 +137,9 @@ rustls-native-certs
 rustls-pki-types
 rustls-platform-verifier
 rustls-webpki
-scopeguard
+rustversion build proc-macro
+self_cell
+seq-macro proc-macro
 serde build
 serde_core build
 serde_derive proc-macro
@@ -94,15 +147,23 @@ serde_json build
 sha1
 shlex
 signal-hook-registry
+siphasher
 slab
 smallvec
+smawk
 socket2
+stable_deref_trait
+static_assertions
 streaming-iterator
 subtle
 syn
 sync_wrapper
+synstructure
+textwrap
 thiserror build
 thiserror-impl proc-macro
+tinystr
+tinyvec
 tokio
 tokio-macros proc-macro
 tokio-rustls
@@ -153,16 +214,30 @@ tree-sitter-zig build cc
 try-lock
 tungstenite
 typenum
+tz-rs
+unicode-id-start
 unicode-ident
+unicode-normalization
 unicode-segmentation
 unicode-width
 untrusted
 url
+utf16_iter
 utf8_iter
 utf_types
 want
+write16
+writeable
+yoke
+yoke-derive proc-macro
+zerofrom
+zerofrom-derive proc-macro
 zeroize
+zerotrie
+zerovec
+zerovec-derive proc-macro
 zmij build
+zmij_ecma build
 
 [tests]
 # Third-party crates only the rest of the workspace reaches, over normal, build and dev edges with default features:
@@ -171,7 +246,4 @@ zmij build
 
 [optional]
 # Third-party crates only non-default features bring in, over normal, build and dev edges of the whole workspace
-# with --all-features. The same rules apply. Empty: the `luau` feature is on by default, so the crates it brings
-# in are in the shipped graph above, among them mlua and mlua-sys from mlua's git at Luau 747, maybe-dangling, which
-# that mlua adds, and luau0-src from the git of a Luau fork with fixes not yet upstream.
-
+# with --all-features. Empty: all optional features are on by default.

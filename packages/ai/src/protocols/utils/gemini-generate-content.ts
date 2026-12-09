@@ -5,13 +5,13 @@ import { Framing } from "../../route/framing.js"
 import type { MediaProtocol } from "../../route/media-protocol.js"
 import {
   AIError,
+  AnswerCutOffError,
   ContentPolicyError,
   ProviderID,
-  tokenUsage,
-  type MediaUsage,
-  type ProviderMetadata,
+  Usage,
+  type NativeMetadata,
 } from "../../schema/index.js"
-import { knownString, ProviderShared } from "../shared.js"
+import { knownString, lenient, ProviderShared } from "../shared.js"
 import { MediaInput } from "./media-input.js"
 
 const PROVIDER = ProviderID.make("google")
@@ -35,10 +35,17 @@ export const SafetySetting = Schema.Struct({
   >(),
 })
 
+/** Gemini's per-modality token counts (`promptTokensDetails`, `candidatesTokensDetails`); malformed ones decode as absent. */
+export const ModalityTokenCounts = lenient(
+  Schema.Array(Schema.Struct({ modality: Schema.String, tokenCount: Schema.optional(Schema.Number) })),
+)
+
 const UsageMetadata = Schema.Struct({
   promptTokenCount: Schema.optional(Schema.Number),
   candidatesTokenCount: Schema.optional(Schema.Number),
   totalTokenCount: Schema.optional(Schema.Number),
+  promptTokensDetails: ModalityTokenCounts,
+  candidatesTokensDetails: ModalityTokenCounts,
 })
 type UsageMetadata = Schema.Schema.Type<typeof UsageMetadata>
 
@@ -116,26 +123,58 @@ const CONTENT_FILTER_REASONS = new Set([
 export const contentFiltered = (finishReason: string | undefined) =>
   finishReason !== undefined && CONTENT_FILTER_REASONS.has(finishReason)
 
-/** Callers check that the response produced no output: a policy stop after output is a partial result instead. */
-export const withheld = (name: string, chunk: Chunk, frame: string) => {
+/**
+ * A media answer that stopped before finishing, at a safety or policy filter or at the output token limit, even when
+ * part of it already arrived: a cut-off transcript or clip is not a complete result. `partial` is the text that
+ * arrived, empty for audio.
+ */
+export const stopped = (name: string, chunk: Chunk, frame: string, partial: string) => {
   const finishReason = chunk.candidates?.[0]?.finishReason
-  if (!contentFiltered(finishReason)) return undefined
-  return new AIError({
-    reason: new ContentPolicyError({ message: `${name} withheld its output (${finishReason})`, body: frame }),
-  })
+  if (contentFiltered(finishReason))
+    return new AIError({
+      reason: new ContentPolicyError({ message: `${name} withheld its output (${finishReason})`, body: frame }),
+    })
+  if (finishReason === "MAX_TOKENS")
+    return new AIError({
+      reason: new AnswerCutOffError({
+        message: `${name} stopped at its output token limit (${finishReason})`,
+        body: frame,
+        stop: "output-limit",
+        partial,
+        raw: finishReason,
+      }),
+    })
+  return undefined
 }
 
-export const usage = (usage: UsageMetadata | undefined): MediaUsage | undefined =>
+export const usage = (usage: UsageMetadata | undefined) =>
   usage === undefined
     ? undefined
-    : tokenUsage({
-        input: usage.promptTokenCount,
-        output: usage.candidatesTokenCount,
-        total: ProviderShared.totalTokens(usage.promptTokenCount, usage.candidatesTokenCount, usage.totalTokenCount),
-        details: { google: usage },
+    : new Usage({
+        inputTokens: usage.promptTokenCount,
+        outputTokens: usage.candidatesTokenCount,
+        totalTokens: ProviderShared.totalTokens(
+          usage.promptTokenCount,
+          usage.candidatesTokenCount,
+          usage.totalTokenCount,
+        ),
+        ...modalityUsage(usage.promptTokensDetails, usage.candidatesTokensDetails),
+        native: { google: usage },
       })
 
-export const providerMetadata = (state: Metadata): ProviderMetadata => ({
+type ModalityTokenCount = { readonly modality: string; readonly tokenCount?: number }
+
+/** Image, audio and video token meters from Gemini's per-modality prompt and candidate counts. */
+export const modalityUsage = (
+  prompt: ReadonlyArray<ModalityTokenCount> | undefined,
+  candidates: ReadonlyArray<ModalityTokenCount> | undefined,
+) =>
+  ProviderShared.modalityUsage(
+    prompt?.map((item) => ({ modality: item.modality, tokens: item.tokenCount })),
+    candidates?.map((item) => ({ modality: item.modality, tokens: item.tokenCount })),
+  )
+
+export const nativeMetadata = (state: Metadata): NativeMetadata => ({
   google: { finishReason: state.finishReason, modelVersion: state.modelVersion, responseId: state.responseId },
 })
 

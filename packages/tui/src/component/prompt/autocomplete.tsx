@@ -263,7 +263,7 @@ export function Autocomplete(props: {
     const urlObj = pathToFileURL(filePath)
     const filename =
       lineRange && item.type !== "directory"
-        ? `${item.path}#${lineRange.startLine}${lineRange.endLine ? `-${lineRange.endLine}` : ""}`
+        ? `${item.path}#${lineRange.startLine}${lineRange.endLine === undefined ? "-" : lineRange.endLine !== lineRange.startLine ? `-${lineRange.endLine}` : ""}`
         : item.path
 
     if (lineRange && item.type !== "directory") {
@@ -313,7 +313,7 @@ export function Autocomplete(props: {
     const item = normalizeMentionPath(input.filePath)
     const lineRange = {
       startLine: input.lineStart,
-      endLine: input.lineEnd > input.lineStart ? input.lineEnd : undefined,
+      endLine: input.lineEnd,
     }
     const { filename, part } = createFilePart({ path: item, type: "file" }, input.filePath, lineRange)
     const index = store.visible === "reference" ? store.index : props.input().cursorOffset
@@ -485,14 +485,15 @@ export function Autocomplete(props: {
     const results: AutocompleteOption[] = keymapCommands().flatMap((command) => {
       const slash = command.slash
       if (!slash) return []
-      return [slash.name, ...(slash.aliases ?? [])].map((name) => {
-        commandNames.add(name)
-        return {
-          display: `/${name}`,
+      for (const name of [slash.name, ...(slash.aliases ?? [])]) commandNames.add(name)
+      return [
+        {
+          display: `/${slash.name}`,
+          aliases: slash.aliases,
           description: command.description ?? command.title,
-          onSelect: slash.arguments ? () => insertSlash(name) : command.run,
-        }
-      })
+          onSelect: slash.arguments ? () => insertSlash(slash.name) : command.run,
+        },
+      ]
     })
 
     for (const serverCommand of data.location.command.list(location.current) ?? []) {
@@ -508,7 +509,11 @@ export function Autocomplete(props: {
 
     results.sort((a, b) => a.display.localeCompare(b.display))
 
-    const max = firstBy(results, [(x) => x.display.length, "desc"])?.display.length
+    // Pad for aliases too, since a row shows the alias the search matched.
+    const max = firstBy(
+      results.flatMap((x) => [x.display, ...(x.aliases ?? []).map((alias) => `/${alias}`)]),
+      [(x) => x.length, "desc"],
+    )?.length
     if (!max) return results
     return results.map((item) => ({
       ...item,
@@ -576,14 +581,20 @@ export function Autocomplete(props: {
           const displayResult = objResults[0]
           let score = objResults.score
           const prefix = store.visible === "reference" ? "@" : store.visible === "command" ? "/" : ""
-          if (displayResult && displayResult.target.startsWith(prefix + searchValue)) {
+          if (
+            (displayResult && displayResult.target.startsWith(prefix + searchValue)) ||
+            matchedAlias(objResults.obj, searchValue)
+          ) {
             score *= 2
           }
           const frecencyScore = objResults.obj.path ? frecency.getFrecency(objResults.obj.path) : 0
           return score * (1 + frecencyScore)
         },
       })
-      .map((arr) => arr.obj)
+      .map((arr) => {
+        const alias = matchedAlias(arr.obj, searchValue)
+        return alias ? { ...arr.obj, display: `/${alias}`.padEnd(arr.obj.display.length) } : arr.obj
+      })
 
     return [...fuzziedNonFiles, ...fileOptions].slice(0, 10)
   })
@@ -886,7 +897,7 @@ export function Autocomplete(props: {
         scrollAcceleration={scrollAcceleration()}
       >
         <Index
-          each={options()}
+          each={store.visible ? options() : []}
           fallback={
             <AutocompleteRail enabled={newDesigns()}>
               <box
@@ -1006,4 +1017,11 @@ function AutocompleteRail(props: { enabled: boolean; color?: RGBA; children: JSX
       </box>
     </Show>
   )
+}
+
+// Slash commands list one row per command. When the search names an alias rather than the command,
+// the row shows that alias so typing /quit lists /quit, not /exit.
+function matchedAlias(option: AutocompleteOption, search: string) {
+  if (!option.aliases || option.display.startsWith(`/${search}`)) return
+  return option.aliases.find((alias) => alias === search) ?? option.aliases.find((alias) => alias.startsWith(search))
 }

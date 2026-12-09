@@ -20,7 +20,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 export type Subscriber<D extends Event.Definition = Event.Definition> = (event: Event.Payload<D>) => Effect.Effect<void>
 export type Unsubscribe = Effect.Effect<void>
 
-export const latestSequence = Effect.fn("Bus.latestSequence")(function* (
+export const latestSequence = Effect.fnUntraced(function* (
   db: Database.Interface["db"],
   aggregateID: string,
 ) {
@@ -185,7 +185,8 @@ export interface Interface {
   }) => Stream.Stream<LogItem>
   /** @deprecated Use `subscribe()` and consume the returned stream. */
   readonly listen: (listener: Subscriber) => Effect.Effect<Unsubscribe>
-  readonly project: <D extends Event.Definition>(definition: D, projector: Subscriber<D>) => Effect.Effect<void>
+  /** Registers a projector run inside each event's commit; the returned effect unregisters it. */
+  readonly project: <D extends Event.Definition>(definition: D, projector: Subscriber<D>) => Effect.Effect<Unsubscribe>
   readonly replay: (
     event: SerializedEvent,
     options?: { readonly publish?: boolean; readonly ownerID?: string; readonly strictOwner?: boolean },
@@ -302,7 +303,7 @@ export function configured(options?: Options) {
         )
 
         function commitDurableEvent<E = never>(
-          definition: Event.Definition,
+          definition: Event.DurableDefinition,
           event: Event.Payload,
           input?: {
             readonly seq: number
@@ -314,7 +315,6 @@ export function configured(options?: Options) {
         ) {
           return Effect.gen(function* () {
             const durable = definition.durable
-            if (!durable) return yield* Effect.void
             const aggregateID = yield* requireAggregateID(event.type, durable.aggregate, event.data)
             if (input && input.aggregateID !== aggregateID) {
               yield* Effect.die(
@@ -476,11 +476,7 @@ export function configured(options?: Options) {
                 }),
               )
             if (definition.durable) {
-              const aggregateID = (event.data as Record<string, unknown>)[definition.durable.aggregate]
-              if (typeof aggregateID !== "string")
-                return yield* commitDurableEvent(definition, event as Event.Payload, undefined, commit).pipe(
-                  Effect.as(event),
-                )
+              const aggregateID = yield* requireAggregateID(event.type, definition.durable.aggregate, event.data)
               return yield* durableLocks.withLock(aggregateID)(
                 Effect.gen(function* () {
                   const committed = yield* commitDurableEvent(definition, event as Event.Payload, undefined, commit)
@@ -903,14 +899,20 @@ export function configured(options?: Options) {
             })
           })
 
-        const project = <D extends Event.Definition>(definition: D, projector: Subscriber<D>): Effect.Effect<void> =>
+        const project = <D extends Event.Definition>(definition: D, projector: Subscriber<D>): Effect.Effect<Unsubscribe> =>
           Effect.sync(() => {
             const key = definition.durable
               ? versionedType(definition.type, definition.durable.version)
               : definition.type
             const list = projectors.get(key) ?? []
-            list.push((event) => projector(event as Event.Payload<D>))
+            const registered: Subscriber = (event) => projector(event as Event.Payload<D>)
+            list.push(registered)
             projectors.set(key, list)
+            return Effect.sync(() => {
+              const current = projectors.get(key)
+              const index = current?.indexOf(registered) ?? -1
+              if (index >= 0) current?.splice(index, 1)
+            })
           })
 
         return Service.of({

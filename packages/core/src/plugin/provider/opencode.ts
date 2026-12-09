@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util"
 import { Duration, Effect, Equal, FiberHandle, Option, Random, Schema, Scope, Semaphore, Stream } from "effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
@@ -312,11 +311,10 @@ export const OpencodePlugin = define<
     // while the rest of the document merges through config.
     let integrated: ConfigIntegration.Document | undefined
     const integrate = Effect.fnUntraced(function* (document: ConfigIntegration.Document | undefined) {
-      yield* config.integration?.(Integration.ID.make("opencode"), document) ?? Effect.void
-      integrated = (yield* config.entries()).find(
-        (entry): entry is ConfigIntegration.Document =>
-          entry instanceof ConfigIntegration.Document && entry.integrationID === Integration.ID.make("opencode"),
-      )
+      const result = yield* config.integration?.(Integration.ID.make("opencode"), document) ??
+        Effect.succeed({ _tag: "Cleared" as const })
+      integrated = result._tag === "Cleared" ? undefined : result.document
+      return result
     })
     // Policies and providers ride on the snapshot, so a credential switch, disconnect, or 404 replaces them too.
     const publish = Effect.fnUntraced(function* (next: typeof snapshot) {
@@ -334,11 +332,8 @@ export const OpencodePlugin = define<
           // `make` keeps only the standard config keys, so instructions and skills stay here.
           info: next.remote,
         })
-      yield* integrate(document)
-      // Managed `integration.use: deny` makes config layer a policies-only copy, which withholds instructions,
-      // skills and event watches too. Config keeps the document it holds when handed a deep-equal one, so compare by
-      // content.
-      const allowed = document !== undefined && (!config.integration || isDeepStrictEqual(integrated, document))
+      const result = yield* integrate(document)
+      const allowed = result._tag === "Applied"
       yield* syncInstructionsAndSkills(next, allowed)
       const watching = allowed && next.remote?.watches === true && (yield* flags.enabled("console_watches"))
       yield* syncWatches(watching ? next.connection : undefined)
@@ -593,42 +588,37 @@ export const OpencodePlugin = define<
 })
 
 function fetchConfig(http: HttpClient.HttpClient, value: Credential.Key | Credential.OAuth) {
-  // Scoped so responses whose body is never read (404, errors) are released here instead of by a GC-time abort.
-  return HttpClient.withScope(http)
-    .execute(
-      HttpClientRequest.get(`${ConsoleAccess.server(value)}/api/v2/config`).pipe(
-        HttpClientRequest.acceptJson,
-        HttpClientRequest.setHeaders(ConsoleAccess.headers(value)),
-      ),
-    )
-    .pipe(
-      Effect.flatMap((response) =>
-        Effect.gen(function* () {
-          if (response.status === 404) return undefined
-          if (response.status === 401) {
-            const body = yield* HttpClientResponse.schemaBodyJson(Unauthorized)(response).pipe(Effect.option)
-            if (Option.isSome(body)) return yield* new SignedOutError()
-          }
-          if (response.status === 403) {
-            const body = yield* HttpClientResponse.schemaBodyJson(SsoRequired)(response).pipe(Effect.option)
-            if (Option.isSome(body))
-              return yield* new SsoRequiredError({
-                organization: organizationName(value),
-                url: yield* ssoUrl(ConsoleAccess.server(value), body.value.connectionId),
-              })
-          }
-          const watches = response.headers[OpencodeWatches.header] !== undefined
-          const lists = response.headers[listsHeader] !== undefined
-          const artifacts = response.headers[OpencodeArtifacts.header] !== undefined
-          const body = yield* HttpClientResponse.filterStatusOk(response).pipe(Effect.flatMap((ok) => ok.json))
-          return { ...(yield* Schema.decodeUnknownEffect(ConfigIntegration.Remote)(body)), watches, lists, artifacts }
-        }),
-      ),
-      Effect.scoped,
-      // A Console that accepts the connection but never answers would otherwise hold the load, including the one at
-      // startup, indefinitely. A timeout is a transient failure, which `SharedCache` retries.
-      Effect.timeout(Duration.seconds(5)),
-    )
+  return ConsoleAccess.request(http, {
+    url: `${ConsoleAccess.server(value)}/api/v2/config`,
+    headers: ConsoleAccess.headers(value),
+  }).pipe(
+    Effect.flatMap((response) =>
+      Effect.gen(function* () {
+        if (response.status === 404) return undefined
+        if (response.status === 401) {
+          const body = yield* HttpClientResponse.schemaBodyJson(Unauthorized)(response).pipe(Effect.option)
+          if (Option.isSome(body)) return yield* new SignedOutError()
+        }
+        if (response.status === 403) {
+          const body = yield* HttpClientResponse.schemaBodyJson(SsoRequired)(response).pipe(Effect.option)
+          if (Option.isSome(body))
+            return yield* new SsoRequiredError({
+              organization: organizationName(value),
+              url: yield* ssoUrl(ConsoleAccess.server(value), body.value.connectionId),
+            })
+        }
+        const watches = response.headers[OpencodeWatches.header] !== undefined
+        const lists = response.headers[listsHeader] !== undefined
+        const artifacts = response.headers[OpencodeArtifacts.header] !== undefined
+        const body = yield* HttpClientResponse.filterStatusOk(response).pipe(Effect.flatMap((ok) => ok.json))
+        return { ...(yield* Schema.decodeUnknownEffect(ConfigIntegration.Remote)(body)), watches, lists, artifacts }
+      }),
+    ),
+    Effect.scoped,
+    // A Console that accepts the connection but never answers would otherwise hold the load, including the one at
+    // startup, indefinitely. A timeout is a transient failure, which `SharedCache` retries.
+    Effect.timeout(Duration.seconds(5)),
+  )
 }
 
 // A 404 (none in the workspace) or a 403 other than SSO (the sign-in may not read them) is an empty list. Any other
@@ -639,28 +629,24 @@ function fetchList<A>(
   path: string,
   schema: Schema.Decoder<A>,
 ) {
-  return HttpClient.withScope(http)
-    .execute(
-      HttpClientRequest.get(`${ConsoleAccess.server(value)}${path}`).pipe(
-        HttpClientRequest.acceptJson,
-        HttpClientRequest.setHeaders(ConsoleAccess.headers(value)),
-      ),
-    )
-    .pipe(
-      Effect.flatMap((response) =>
-        Effect.gen(function* () {
-          if (response.status === 404) return undefined
-          if (
-            response.status === 403 &&
-            Option.isNone(yield* HttpClientResponse.schemaBodyJson(SsoRequired)(response).pipe(Effect.option))
-          )
-            return undefined
-          return yield* HttpClientResponse.schemaBodyJson(schema)(yield* HttpClientResponse.filterStatusOk(response))
-        }),
-      ),
-      Effect.scoped,
-      Effect.timeout(Duration.seconds(5)),
-    )
+  return ConsoleAccess.request(http, {
+    url: `${ConsoleAccess.server(value)}${path}`,
+    headers: ConsoleAccess.headers(value),
+  }).pipe(
+    Effect.flatMap((response) =>
+      Effect.gen(function* () {
+        if (response.status === 404) return undefined
+        if (
+          response.status === 403 &&
+          Option.isNone(yield* HttpClientResponse.schemaBodyJson(SsoRequired)(response).pipe(Effect.option))
+        )
+          return undefined
+        return yield* HttpClientResponse.schemaBodyJson(schema)(yield* HttpClientResponse.filterStatusOk(response))
+      }),
+    ),
+    Effect.scoped,
+    Effect.timeout(Duration.seconds(5)),
+  )
 }
 
 function ssoUrl(server: string, connectionID: string) {

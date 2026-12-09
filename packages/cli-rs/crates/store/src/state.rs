@@ -5,10 +5,10 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
-use opencode_api::generated::{JobInfo, Project, ProjectID, SessionID, SessionMessageID};
+use opencode_api::generated::{FormInfo, JobInfo, PermissionRequest, Project, ProjectID, SessionID, SessionMessageID};
 
+use crate::asks::Pending;
 use crate::changes::{Log, Touched};
-use crate::forms::Form;
 use crate::location::{Location, LocationData};
 use crate::reads::{ReadKey, ReadState};
 use crate::sessions::{SessionKey, Sessions};
@@ -44,8 +44,8 @@ pub enum SessionStatus {
 #[derive(Default)]
 pub struct State {
     pub(crate) sessions: Sessions,
-    /// Pending forms of [`crate::forms::GLOBAL`]; `None` until read or created. A session's own are in its record.
-    pub(crate) global_forms: Option<Vec<Form>>,
+    pub(crate) permissions: Pending<PermissionRequest>,
+    pub(crate) forms: Pending<FormInfo>,
     /// In insertion order, as the TS store's keys: projects that sort equal keep it.
     pub(crate) projects: IndexMap<ProjectID, Project>,
     pub(crate) locations: HashMap<Location, LocationData>,
@@ -75,9 +75,6 @@ pub struct State {
     ended: IndexSet<SessionKey>,
     /// The token of the newest trailing refetch timer, by the read it refetches.
     pub(crate) settling: HashMap<ReadKey, u64>,
-    /// The form read in flight per owner (and location, for [`crate::forms::GLOBAL`]), with the
-    /// forms created and settled that overtook it.
-    pub(crate) form_reads: HashMap<crate::forms::FormRead, Overlay<Form>>,
     /// Running background jobs by ID, of the trees synced and of job events since (`store.job`).
     pub(crate) jobs: IndexMap<String, JobInfo>,
     /// The session and position of the message an event edited last.
@@ -126,7 +123,7 @@ impl<V> Overlay<V> {
 
     /// Applies the changes over the snapshot `list`, keeping its order and appending new items in
     /// arrival order. `None` when the overlay overflowed.
-    pub(crate) fn apply(self, mut list: Vec<V>, id: impl Fn(&V) -> &str) -> Option<Vec<V>> {
+    pub(crate) fn apply(self, mut list: Vec<V>, id: impl Fn(&V) -> String) -> Option<Vec<V>> {
         for (key, change) in self.changes? {
             match change {
                 Some(item) if list.iter().all(|old| id(old) != key) => list.push(item),
@@ -203,7 +200,7 @@ impl State {
 
     /// True when `id` was deleted after the epoch a read started at.
     pub(crate) fn deleted_since(&self, id: &(impl AsRef<str> + ?Sized), started: u64) -> bool {
-        self.sessions.get(id).and_then(|session| session.life.deleted()).unwrap_or(0) > started
+        self.sessions.deleted_since(id, started)
     }
 
     /// The incarnation of `id`'s transcript window. A completion publishes into the window only while it is the

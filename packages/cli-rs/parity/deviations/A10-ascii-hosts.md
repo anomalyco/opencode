@@ -12,10 +12,10 @@ rejects a host that is not ASCII after percent-decoding before `url` sees it (th
 some such hosts, for example `https://Bücher.example`). The message is "<url>: a host name must be
 ASCII; write an international name in its punycode (xn--) form", from:
 
-- `--server` and any other base URL given to `opencode_api::Client`;
+- any base URL given to `opencode_api::Client`;
 - `auth login <url>`, `mcp add --url`, `session import <url>` and opening a link in the TUI;
-- `pair --url`, as a usage error: "Invalid value for flag --url: "<url>". Expected: a host name
-  must be ASCII; ...";
+- `--server` and `pair --url`, as a usage error: "Invalid value for flag --url: "<url>". Expected: a
+  host name must be ASCII; ...";
 - MCP and form URL fields (`format: uri`), in the CLI prompt and the TUI form.
 
 A pasted `file://` path with a non-ASCII host stays as typed, as any other non-local host does.
@@ -27,6 +27,7 @@ and `clippy.toml` forbids calling `url`'s parsers anywhere else:
   discovery treats it as not answering;
 - a server URL with a non-ASCII host (`pair`, `/pair`) gets no link in the TUI, and in the CLI
   keeps the `<url>/auth/connect/<code>` fallback;
+- a bare URL with a non-ASCII host in a user prompt stays plain text in the transcript;
 - an ACP resource or link whose URI has a non-ASCII host is treated as an unparsable URI: its
   name comes from the last path segment, and an embedded text resource is labelled with the URI;
 - an OTLP endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`) with a non-ASCII host exports nothing;

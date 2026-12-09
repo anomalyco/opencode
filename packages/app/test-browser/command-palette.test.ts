@@ -228,6 +228,9 @@ describe("command palette sessions", () => {
         expect(sessions.items("palette")).toMatchObject([
           { sessionID: session.id, title: session.title, category: "Session" },
         ])
+        expect(sessions.items(session.id)).toMatchObject([
+          { sessionID: session.id, title: session.title, category: "Session" },
+        ])
 
         await sessions.search("remote")
         expect(sessions.items("palette")).toMatchObject([

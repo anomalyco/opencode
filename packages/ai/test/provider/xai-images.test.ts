@@ -1,9 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
-import { ai, ImageClient } from "../../src/effect.js"
-import { XAI } from "../../src/providers.js"
-import { Auth } from "../../src/route.js"
+import { AI, ai, ModelID, ProviderID } from "../../src/effect.js"
+import { XAIImages } from "../../src/protocols/xai-images.js"
+import { XAI } from "../../src/providers/xai.js"
+import { Auth } from "../../src/route/auth.js"
+import { custom } from "../../src/auth-source.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 
@@ -11,24 +13,23 @@ describe("xAI Images", () => {
   it.effect("generates through the OpenAI-compatible Images API", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: XAI.configure({
+        model: XAI.xai({
           apiKey: "test",
           baseURL: "https://api.xai.test/v1",
           headers: { "x-default": "yes" },
-          http: { body: { configured: true } },
-        }).image("grok-imagine-image"),
+          body: { configured: true },
+        }).image("grok-imagine-image", { api: "xai-images" }),
         prompt: "A robot tending a rooftop garden",
         n: 2,
         aspect: "16:9",
         resolution: "4K",
-        providerOptions: {
+        native: {
           aspect_ratio: "4:3",
           responseFormat: "url",
           response_format: "b64_json",
           future_option: true,
         },
-        headers: { "x-request": "yes" },
-        http: { body: { future_option: "http" }, query: { trace: "1" } },
+        http: { headers: { "x-request": "yes" }, body: { future_option: "http" }, query: { trace: "1" } },
       })
 
       expect(response.images).toHaveLength(2)
@@ -37,10 +38,10 @@ describe("xAI Images", () => {
       expect(response.images[1].mediaType).toBe("application/octet-stream")
       expect(response.images[1].source).toEqual({ type: "url", url: "https://api.xai.test/image.jpg" })
       expect(response.usage).toBeUndefined()
-      expect(response.providerMetadata).toEqual({ xai: { usage: { num_images: 2 } } })
+      expect(response.native).toEqual({ xai: { usage: { num_images: 2 } } })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provideMerge(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -80,17 +81,22 @@ describe("xAI Images", () => {
   it.effect("supports request-level custom auth", () =>
     ai.image
       .generate({
-        model: XAI.configure({
-          baseURL: "https://api.xai.test/v1",
-          auth: Auth.custom((input) =>
-            Effect.succeed(Headers.set(input.headers, "x-custom-auth", new URL(input.url).hostname)),
+        model: {
+          kind: "image",
+          id: ModelID.make("grok-imagine-image"),
+          provider: ProviderID.make("xai"),
+          api: XAIImages.api.with({ baseURL: "https://api.xai.test/v1" }),
+          auth: custom(
+            Auth.custom((input) =>
+              Effect.succeed(Headers.set(input.headers, "x-custom-auth", new URL(input.url).hostname)),
+            ),
           ),
-        }).image("grok-imagine-image"),
+        },
         prompt: "A robot tending a rooftop garden",
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {

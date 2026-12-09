@@ -2,7 +2,7 @@
 
 ## POST /api/session/{sessionID}/command
 
-Run a named command in the session. Most commands send a prompt, so like session.prompt this returns before the agent finishes. An archived session is unarchived.
+Run a named command in the session. Most commands send a prompt, so like session.prompt this returns before the agent finishes.
 
 Body:
 - `name: string`

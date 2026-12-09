@@ -1,5 +1,6 @@
-import { Effect, Layer, Scope } from "effect"
-import { OtlpLogger } from "effect/observability"
+import { Layer, Tracer } from "effect"
+import { FetchHttpClient } from "effect/http"
+import { OtlpExporter, OtlpLogger, OtlpSerialization, OtlpTracer } from "effect/observability"
 import { runID } from "./shared.js"
 
 export interface Options {
@@ -71,39 +72,20 @@ export function loggers(options: Options | undefined, app: App) {
   ]
 }
 
-export const tracingLayer = Effect.fnUntraced(function* (options: Options | undefined, app: App) {
+export function tracingLayer(options: Options | undefined, app: App) {
   if (!options?.endpoint) return Layer.empty
-  const [{ layer }, { OTLPTraceExporter }, { BatchSpanProcessor }, { AsyncLocalStorageContextManager }, { context }] =
-    yield* Effect.all(
-      [
-        Effect.promise(() => import("@effect/opentelemetry/NodeSdk")),
-        Effect.promise(() => import("@opentelemetry/exporter-trace-otlp-http")),
-        Effect.promise(() => import("@opentelemetry/sdk-trace-base")),
-        Effect.promise(() => import("@opentelemetry/context-async-hooks")),
-        Effect.promise(() => import("@opentelemetry/api")),
-      ],
-      { concurrency: "unbounded" },
-    )
-
-  // The Effect Node SDK does not register a global context manager, but the AI SDK uses it to parent spans.
-  const manager = new AsyncLocalStorageContextManager()
-  manager.enable()
-  context.setGlobalContextManager(manager)
-
-  const tracing = layer(() => ({
-    resource: resource(app),
-    spanProcessor: new BatchSpanProcessor(
-      new OTLPTraceExporter({
-        url: `${options.endpoint}/v1/traces`,
-        headers: parseHeaders(options.headers),
-      }),
-    ),
-  }))
-  return Layer.effectContext(
-    Effect.acquireRelease(Scope.make(), (scope, exit) => Scope.close(scope, exit).pipe(Effect.ignoreCause)).pipe(
-      Effect.flatMap((scope) => Layer.buildWithScope(tracing, scope)),
-    ),
+  return Layer.effect(
+    Tracer.Tracer,
+    OtlpTracer.make({
+      url: `${options.endpoint}/v1/traces`,
+      resource: resource(app),
+      headers: parseHeaders(options.headers),
+    }),
+  ).pipe(
+    Layer.provide(OtlpSerialization.layerJson),
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(OtlpExporter.layerFlusher),
   )
-})
+}
 
 export * as Otlp from "./otlp.js"

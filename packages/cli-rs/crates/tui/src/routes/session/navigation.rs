@@ -2,8 +2,9 @@
 
 use std::collections::HashSet;
 
+use futures_util::FutureExt;
 use opencode_api::generated::SessionMessageAssistantContentItem;
-use opencode_store::LoadMore;
+use opencode_store::{LoadMore, Window};
 
 use super::scroll::{Inner, after_layout};
 
@@ -97,11 +98,21 @@ impl Inner {
             );
             return;
         }
-        if next || !tui.data.read(|state| state.has_more_messages(&session)) {
+        let more = tui.data.read(|state| match next {
+            true => state.has_newer_messages(&session),
+            false => state.has_more_messages(&session),
+        });
+        if !more {
             return;
         }
+        // Pages of `PAGE_SIZE` that drop the far pages past the mounted rows, as a scroll's do.
+        let keep = self.transcript.keep(tui);
+        let load = match next {
+            true => tui.data.message_window(&session, Window::Newer, keep),
+            false => tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }).boxed().shared(),
+        };
         tui.app.spawn(
-            tui.data.message_load_more(&session, LoadMore::default()),
+            load,
             bind!(self.this, |inner, _, result| {
                 let Some(tui) = inner.tui.upgrade() else { return };
                 match result {
@@ -112,8 +123,21 @@ impl Inner {
         );
     }
 
+    /// `session.messages_last_user`. Short of the tail, the window returns to it first.
     pub(super) fn last_user(&self, tui: &Tui) {
         let Some(session) = self.transcript.session() else { return };
+        if tui.data.read(|state| state.has_newer_messages(&session)) {
+            self.to_bottom(tui);
+            tui.app.spawn(
+                tui.data.message_latest(&session),
+                bind!(self.this, |inner, _, result: Result<(), opencode_store::Error>| {
+                    if let (Ok(()), Some(tui)) = (result, inner.tui.upgrade()) {
+                        after_layout(&tui.app.clone(), move || inner.last_user(&tui));
+                    }
+                }),
+            );
+            return;
+        }
         let id = tui.data.read(|state| {
             state.messages(&session).iter().rev().find_map(|message| match message {
                 SessionMessageInfo::User(user) if !user.text.trim().is_empty() => Some(user.id.0.clone()),
@@ -149,6 +173,33 @@ impl Inner {
                 inner.align(&tui, id, top);
             }),
         );
+    }
+
+    /// `centerFind`: scrolls the transcript so screen row `screen_y` sits at the middle of the
+    /// viewport, mounting newer rows first if the bounded window stops short of the target.
+    pub(super) fn center_find(&self, tui: &Tui, id: String, screen_y: f64) {
+        let scroll = self.transcript.scroll();
+        let (_, scroll_top) = scroll.scroll_position();
+        let viewport = scroll.rect();
+        let top = scroll_top + screen_y - viewport.screen_y - (f64::from(viewport.height) / 2.0).floor();
+        self.center_find_top(tui, id, top);
+    }
+
+    fn center_find_top(&self, tui: &Tui, id: String, top: f64) {
+        let viewport = self.height();
+        let max_top = (self.rows_height() - viewport).max(0.0);
+        if top > max_top && self.transcript.mount_newer(tui) {
+            after_layout(
+                &tui.app,
+                bind!(self.this, |inner| {
+                    if let Some(tui) = inner.tui.upgrade() {
+                        inner.center_find_top(&tui, id, top);
+                    }
+                }),
+            );
+            return;
+        }
+        self.align(tui, id, top.clamp(0.0, max_top));
     }
 
     /// `alignMessage`: stops following the bottom, adds the slack the target needs, and scrolls once
