@@ -879,6 +879,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                   <div data-slot="mobile-tabs-drawer-list">
                                     <TitlebarTabStrip
                                       orientation="vertical"
+                                      mobileDrawer
                                       tabs={tabs.visible}
                                       currentTab={currentTab()}
                                       onNavigate={(tab) => {
