@@ -125,13 +125,12 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     // `reasoningHeading`) while shut (`!open`): shown via `heading_row` in `p.muted` beside
     // shimmering "Thinking" while streaming and kept under the same drum key beside "Thought"
     // once settled (hidden when open so the trigger never repeats the bold heading in the body).
-    let heading = (!open)
-        .then(|| parts.iter().rev().find_map(|part| crate::working::reasoning_heading(part.body)))
-        .flatten();
+    let raw_heading = parts.iter().rev().find_map(|part| crate::working::reasoning_heading(part.body));
+    let heading = (!open).then_some(raw_heading.as_deref()).flatten();
     let settled_secs = (!streaming).then_some(secs).flatten().filter(|&n| n > 0);
     let duration = settled_secs.map(|n| crate::turns::elapsed(n * 1000));
     let long_duration = settled_secs.is_some_and(|n| n >= 10);
-    let label = match (streaming, heading.as_deref(), duration.as_deref()) {
+    let label = match (streaming, heading, duration.as_deref()) {
         (true, Some(head), _) => format!("{thinking_word} {head}"),
         (true, None, _) => thinking_word.to_string(),
         (false, Some(head), Some(took)) => format!("{thought_word} {head} \u{00b7} {took}"),
@@ -149,27 +148,33 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
         .w_full()
         .min_w(0.0)
         .h(28.0)
-        .gap(6.0)
+        .gap(0.0)
         .center_y()
         .radius(4.0)
-        // "Thinking" crossfades to "Thought" while the triangle slides over.
+        // Keep the heading drum mounted across open/close on `SLIDE` (`tail::status_row`) so its
+        // clipped width leads `▾` instead of leaving an unmounted heading fading underneath it.
         .animate_layout()
+        .animated_changes()
+        .motion(opencode_ui::roll::SLIDE)
         .child(title.key(if streaming { "thinking" } else { "thought" }));
-    match heading.as_deref() {
-        Some(head) => {
-            trigger = trigger.child(crate::working::heading_row(s, p, key, head));
-            if long_duration && let Some(took) = &duration {
-                trigger = trigger
-                    .child(text("\u{00b7}").key("sep").font(UI).color(p.faint))
-                    .child(text(took.clone()).key("tail-duration").font(tnum).color(p.faint));
-            }
+    if raw_heading.is_some() || duration.is_some() {
+        let secondary = match (open, raw_heading.as_deref(), duration.as_deref()) {
+            (false, Some(head), _) => head,
+            (false, None, Some(took)) if long_duration => took,
+            (true, _, Some(took)) => took,
+            _ => "",
+        };
+        trigger = trigger.child(crate::working::heading_row_with(s, p, key, secondary, 6.0, 0.0).key("heading"));
+        if raw_heading.is_some() && long_duration && let Some(took) = &duration {
+            let tail_dur = if open { String::new() } else { format!("\u{00b7} {took}") };
+            trigger = trigger.child(
+                opencode_ui::drum::Drum::new(format!("tail-dur/{key}"), tail_dur, tnum, p.faint)
+                    .lead(6.0)
+                    .reduced(s.reduced_motion())
+                    .build()
+                    .key("tail-duration"),
+            );
         }
-        None if open || long_duration => {
-            if let Some(took) = &duration {
-                trigger = trigger.child(text(took.clone()).key("subtitle").font(tnum).color(p.muted).shrink().min_w(0.0).truncate_fade());
-            }
-        }
-        None => {}
     }
     if !open && let Some(took) = &duration {
         trigger = trigger.help(format!("{thought_word} \u{00b7} {took}")).help_above().help_anchor("thought");
@@ -180,7 +185,7 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     // Collapse-only fallback for `sweeps_end`: skip walking reasoning text while shut or closing.
     let hint = if open { thought_height_hint(parts) } else { 0.0 };
     let trigger = if has_details {
-        let a = el().key("arrow").w(16.0).h(24.0).center().child(arrow(p, open));
+        let a = el().key("arrow").w(16.0).h(24.0).ml(6.0).center().child(arrow(p, open));
         trigger
             .role("button")
             .expanded(open)

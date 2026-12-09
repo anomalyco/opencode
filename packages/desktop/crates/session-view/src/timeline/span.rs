@@ -305,6 +305,9 @@ pub(super) struct Inputs<'a> {
     pub busy: bool,
     /// Whether this session's own server execution is active (`TimelineHost::is_session_executing`).
     pub executing: bool,
+    /// Whether this session's own last turn can still stream or hold a live trailing thought
+    /// (false when reverted, preparing, awaiting only detached subagents, or blocked on user wait/retry).
+    pub turn_busy: bool,
     pub stopped: bool,
     /// A staged revert's boundary: it hides its message, all after it and the waiting steers.
     pub revert: Option<&'a str>,
@@ -345,9 +348,20 @@ impl<'a> Inputs<'a> {
         // A new session's first prompt has no reply above it yet, and Working (or Interrupted if
         // stopped before the first reply arrives) shows under it all the same.
         let actions = last_assistant.or_else(|| ((busy || stopped) && revert.is_none() && shown > 0).then(|| last_turn.unwrap_or(shown - 1)));
+        let detail = s.timeline_detail();
+        let blocked_thinking = matches!(
+            run.activity(),
+            Some(crate::run_state::LiveActivity::WaitingUser(_) | crate::run_state::LiveActivity::Retrying)
+        );
+        let turn_busy = busy
+            && revert.is_none()
+            && s.working_label_for(&t.session).is_none()
+            && s.subagents_awaited(&t.session) == 0
+            && !(blocked_thinking && turns::ends_in_thought(&t.messages[..shown], &detail, executing));
         Inputs {
             busy,
             executing,
+            turn_busy,
             stopped,
             revert,
             shown,
@@ -357,7 +371,7 @@ impl<'a> Inputs<'a> {
             runs_off: actions.is_some() || queued.is_some(),
             // Not the session's start while older messages remain to land above.
             older: s.more_above(&t.session),
-            detail: s.timeline_detail(),
+            detail,
             turn_diffs: s.turn_diffs(),
             full_codemode: s.full_codemode(&t.session),
             flatten_code_mode: s.flatten_code_mode(),
@@ -569,10 +583,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         return out.finish(t);
     }
     let had_open_turn = turn_build.is_open();
-    let trailing_live = inp.busy
-        && inp.revert.is_none()
-        && s.working_label_for(&t.session).is_none()
-        && s.subagents_awaited(&t.session) == 0
+    let trailing_live = inp.turn_busy
         && turn_build.has_live_step_since_idle(messages, inp.executing);
     turn_build.flush(s, t, &mut out, shown, trailing_live, detail, script_diffs, flatten_cm, turn_diffs);
     // Background shells and subagents that came back wait, each a notice of its own, in the
@@ -664,6 +675,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
 
 fn assistant_step_live(a: &model::Assistant, executing: bool) -> bool {
     (a.error.is_none() || a.retry.is_some())
+        && !a.failure.as_ref().is_some_and(|f| crate::timeline::interrupted(&f.kind))
         && (a.completed.is_none() || executing)
 }
 

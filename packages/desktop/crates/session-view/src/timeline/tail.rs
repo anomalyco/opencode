@@ -231,9 +231,32 @@ pub(super) fn sync_fades<S: TimelineHost>(
     Some(f.visible_mask(tk))
 }
 
+/// Trailing live thoughts owned by `TurnTail` when `Category::Thinking` is `Placement::Grouped`:
+/// strictly gated on the exact turn-liveness conditions under which `span::project` and
+/// `turns::fold_with_flags` withhold those thoughts (`inp.turn_busy`), so a reasoning part is
+/// never rendered by both a timeline row and `TurnTail`.
+pub(crate) fn grouped_live_thoughts<'a, S: TimelineHost>(
+    s: &S,
+    t: &'a Transcript,
+    turn_running: bool,
+    is_thinking: bool,
+    detail: &crate::detail::Detail,
+) -> Option<crate::working::LiveThoughts<'a>> {
+    let session = t.session.as_str();
+    if !turn_running
+        || !is_thinking
+        || detail.placement(crate::detail::Category::Thinking) != crate::detail::Placement::Grouped
+        || s.session_revert(session).is_some()
+        || s.subagents_awaited(session) > 0
+    {
+        return None;
+    }
+    crate::working::live_thoughts(&t.messages, detail, s.is_session_executing(session))
+}
+
 /// Inline heading for a grouped `Thinking` status line when collapsed (`!thought_open`): the live
 /// trailing thought's heading if present, else the heading `working::Steady` holds across its dwell
-/// after the thought ended.
+/// after the thought folded into an activity group.
 pub(super) fn thought_heading<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -257,6 +280,7 @@ pub(super) fn thought_heading<S: TimelineHost>(
 pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &str, run_key: &str, reply: Option<usize>, anchor: usize, busy: bool, tail_extra: f32, fade: f32) -> (El, TailFold) {
     let session = t.session.as_str();
     let anchor_msg = &t.messages[anchor];
+    let turn_running = busy;
     // Copy and Working share a footprint: Copy waits for Working to fade out, since a crossfade
     // would lay the copy icon's outline over the W in Working.
     let last_text = reply.and_then(|i| last_reply_text(&t.messages[i]));
@@ -304,9 +328,7 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     let footer = lane_footer(last_text, has_text, interrupted, sources.is_some());
     let delay_working_in = fades.is_some_and(|f| f.footer.is_visible_for(&tk) || f.interrupted.is_visible_for(&tk));
     let grouped_thinking = is_thinking && detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Grouped;
-    let live_thought = grouped_thinking
-        .then(|| crate::working::live_thoughts(&t.messages[..t.visible_len(revert)], &detail))
-        .flatten();
+    let live_thought = grouped_live_thoughts(s, t, turn_running, is_thinking, &detail);
     let default_open = detail.expanded(crate::detail::Category::Thinking);
     let thought_open = live_thought.as_ref().is_some_and(|lt| lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open));
     let thought_closing = live_thought.as_ref().is_some_and(|lt| lt.has_details && !thought_open && crate::disclosure::is_shutting(s, &lt.key));

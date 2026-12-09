@@ -135,11 +135,52 @@ pub fn open_retry<'a>(t: &'a Transcript, revert: Option<&str>) -> Option<&'a Ret
 pub fn derive<S: TimelineHost>(s: &S, session: &str) -> SessionRunState {
     match derive_raw(s, session) {
         SessionRunState::Running(raw) => {
-            let separate = s.timeline_detail().placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
-            SessionRunState::Running(s.working_state().steady.borrow().read(session, raw, separate))
+            let detail = s.timeline_detail();
+            let separate = detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
+            let holds = s.working_state().steady.borrow().holds_thinking(session, raw, separate);
+            let thought_folded = holds && thought_folded_in_group(s, session, &detail);
+            SessionRunState::Running(s.working_state().steady.borrow().read(session, raw, separate, thought_folded))
         }
         run => run,
     }
+}
+
+/// Whether the active unended run's latest thought folded into a mixed activity group
+/// (`Explored ...`) rather than settling onto its own visible `Thought` row (`turns::view::group`).
+pub(crate) fn thought_folded_in_group<S: TimelineHost>(s: &S, session: &str, detail: &crate::detail::Detail) -> bool {
+    use crate::detail::{Category, Placement, notice_placement};
+    use crate::turns::{Block, Entry, Step, all_thoughts, fold_with_flags, step_halted};
+    use opencode_kit::model::NoticeKind;
+    if detail.placement(Category::Thinking) != Placement::Grouped || s.session_revert(session).is_some() || s.subagents_awaited(session) > 0 {
+        return false;
+    }
+    let executing = s.is_session_executing(session);
+    s.with_transcript(session, |t| {
+        let start = t.messages.iter().enumerate().rposition(|(i, m)| match m {
+            Message::User { .. } | Message::Note { .. } | Message::Compaction(_) => true,
+            Message::Notice(n) if n.kind == NoticeKind::Idle => s.turn_diffs() && t.messages[..i].iter().rev()
+                .take_while(|m| !matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle))
+                .any(|m| matches!(m, Message::Assistant(a) if !a.changed.is_empty())),
+            Message::Notice(n) => !crate::detail::notice_folds(n, detail) && notice_placement(n, detail) != Placement::Hidden,
+            Message::Assistant(_) => aborted(m) && matches!(t.messages.get(i + 1), Some(Message::Assistant(_))),
+        }).map_or(0, |i| i + 1);
+        let turn = &t.messages[start..];
+        if !turn.iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Reasoning { .. })))) {
+            return false;
+        }
+        let entries = crate::timeline::entries(turn, detail);
+        let live = entries.iter().rev().find_map(|e| match e {
+            Entry::Step(a) => Some(!step_halted(a) && (a.completed.is_none() || executing)),
+            Entry::Idle => Some(false),
+            Entry::Notice(_) | Entry::Skip => None,
+        }).unwrap_or(false);
+        let blocks = fold_with_flags((session, start), &entries, live, detail, s.full_codemode(session), s.flatten_code_mode());
+        blocks.iter().rev().find_map(|b| match b {
+            Block::Group { steps, .. } if steps.iter().any(|st| matches!(st, Step::Thought { .. })) => Some(!all_thoughts(steps)),
+            Block::Thought { .. } => Some(false),
+            _ => None,
+        }).unwrap_or(true)
+    }) == Some(true)
 }
 
 /// [`derive`] as the run reads this instant, before the status line holds it steady.
@@ -174,6 +215,12 @@ fn activity<S: TimelineHost>(s: &S, session: &str) -> LiveActivity {
     if s.with_transcript(session, |t| open_retry(t, revert).is_some()) == Some(true) {
         return LiveActivity::Retrying;
     }
+    // Once the session's own run has ended and only background subagents keep the subtree busy,
+    // its own steps are settled (`TimelineHost::subagents_awaited`).
+    let awaited = s.subagents_awaited(session);
+    if awaited > 0 {
+        return LiveActivity::WaitingSubagents { count: awaited };
+    }
     if crate::working::thinking(s, session) {
         return LiveActivity::Thinking;
     }
@@ -193,14 +240,10 @@ fn activity<S: TimelineHost>(s: &S, session: &str) -> LiveActivity {
         Some((last, subagents))
     }).flatten();
     match step {
-        Some((Call::Shell, _)) => return LiveActivity::WaitingShell,
-        Some((Call::Script, _)) => return LiveActivity::WaitingScript,
-        Some((Call::Subagent, count)) => return LiveActivity::WaitingSubagents { count },
-        Some((Call::Other, _)) | None => {}
-    }
-    match s.subagents_awaited(session) {
-        0 => LiveActivity::Working,
-        count => LiveActivity::WaitingSubagents { count },
+        Some((Call::Shell, _)) => LiveActivity::WaitingShell,
+        Some((Call::Script, _)) => LiveActivity::WaitingScript,
+        Some((Call::Subagent, count)) => LiveActivity::WaitingSubagents { count },
+        Some((Call::Other, _)) | None => LiveActivity::Working,
     }
 }
 

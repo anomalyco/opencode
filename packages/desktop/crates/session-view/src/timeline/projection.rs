@@ -206,7 +206,7 @@ struct Global {
 struct Tail {
     older: bool,
     busy: bool,
-    flags: [bool; 6],
+    flags: [bool; 7],
     actions: Option<usize>,
     queued: Option<String>,
     inbox: u64,
@@ -361,7 +361,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
 
 fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
     let sid = &t.session;
-    let flags = [inp.stopped, inp.executing, !inp.pending.is_empty(), s.working_label_for(sid).is_some(), s.session_waiting(sid).is_some(), s.subagents_awaited(sid) > 0];
+    let flags = [inp.stopped, inp.executing, inp.turn_busy, !inp.pending.is_empty(), s.working_label_for(sid).is_some(), s.session_waiting(sid).is_some(), s.subagents_awaited(sid) > 0];
     Tail { older: inp.older, busy: inp.busy, flags, actions: inp.actions, queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, sid) }
 }
 

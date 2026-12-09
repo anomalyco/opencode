@@ -443,8 +443,7 @@ impl RowSpec {
                     let live_thought_ver = (is_thinking
                         && detail.placement(Category::Thinking) == crate::detail::Placement::Grouped)
                         .then(|| {
-                            let revert = s.session_revert(session);
-                            let lt = crate::working::live_thoughts(&t.messages[..t.visible_len(revert)], &detail);
+                            let lt = super::tail::grouped_live_thoughts(s, t, *busy, is_thinking, &detail);
                             let default_open = detail.expanded(Category::Thinking);
                             let open = lt.as_ref().is_some_and(|lt| lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open));
                             let heading = super::tail::thought_heading(s, session, lt.as_ref(), open);

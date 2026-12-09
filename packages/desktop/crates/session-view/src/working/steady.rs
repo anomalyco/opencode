@@ -60,6 +60,10 @@ pub(crate) enum Event<'a> {
         now: f64,
         timing: Timing,
         separate: bool,
+        /// Whether a just-finished thought folded into an activity group (`Explored 1 search`).
+        /// When false, the thought settled onto its own visible `Thought` row above `TurnTail`,
+        /// so `Steady` releases `Thinking` at once without dwelling on a duplicate heading.
+        thought_folded: bool,
     },
 }
 
@@ -74,6 +78,12 @@ fn urgent(a: LiveActivity, separate: bool) -> bool {
         || (separate && a == LiveActivity::Thinking)
 }
 
+fn immediate(old_shown: LiveActivity, raw: LiveActivity, separate: bool, thought_folded: bool) -> bool {
+    urgent(raw, separate)
+        || urgent(old_shown, separate)
+        || (old_shown == LiveActivity::Thinking && !thought_folded)
+}
+
 fn same(a: LiveActivity, b: LiveActivity) -> bool {
     a == b
         || (!matches!(a, LiveActivity::Retrying | LiveActivity::Preparing(_))
@@ -82,7 +92,7 @@ fn same(a: LiveActivity, b: LiveActivity) -> bool {
 }
 
 pub(crate) fn step(state: &mut Steady, event: Event<'_>) -> Effects {
-    let Event::Seen { active, heading: seen_heading, now, timing, separate } = event;
+    let Event::Seen { active, heading: seen_heading, now, timing, separate, thought_folded } = event;
     let Some((session, raw)) = active else {
         let changed = !matches!(state, Steady::Idle);
         *state = Steady::Idle;
@@ -126,7 +136,7 @@ pub(crate) fn step(state: &mut Steady, event: Event<'_>) -> Effects {
     let (next_state, next_shown, heading_changed) = if old_shown == raw {
         let (heading, hc) = keep_heading(raw, old_heading, seen_heading);
         (Steady::Showing { session: session_owned, shown: raw, since, heading }, raw, hc)
-    } else if urgent(raw, separate) || urgent(old_shown, separate) {
+    } else if immediate(old_shown, raw, separate, thought_folded) {
         let (heading, hc) = keep_heading(raw, old_heading, seen_heading);
         (Steady::Showing { session: session_owned, shown: raw, since: now, heading }, raw, hc)
     } else if same(old_shown, raw) {
@@ -155,12 +165,27 @@ pub(crate) fn step(state: &mut Steady, event: Event<'_>) -> Effects {
 }
 
 impl Steady {
+    /// Whether `self` is currently holding `Thinking` for `session` while `raw` transitions to a
+    /// non-`Thinking`, non-urgent activity under grouped thinking (`!separate`) — the only case
+    /// where [`step`] and [`Steady::read`] consult `thought_folded`.
+    pub fn holds_thinking(&self, session: &str, raw: LiveActivity, separate: bool) -> bool {
+        !separate
+            && raw != LiveActivity::Thinking
+            && !urgent(raw, separate)
+            && matches!(
+                self,
+                Steady::Showing { session: s, shown: LiveActivity::Thinking, .. }
+                    | Steady::Settling { session: s, shown: LiveActivity::Thinking, .. }
+                    if s == session
+            )
+    }
+
     /// What `session`'s line shows while its run reads as `raw`: holds `shown` until settle and
-    /// dwell elapse unless `raw` or `shown` is urgent or shares the same status words.
-    pub fn read(&self, session: &str, raw: LiveActivity, separate: bool) -> LiveActivity {
+    /// dwell elapse unless the change is immediate or shares the same status words.
+    pub fn read(&self, session: &str, raw: LiveActivity, separate: bool, thought_folded: bool) -> LiveActivity {
         match self {
             Steady::Showing { session: s, shown, .. } | Steady::Settling { session: s, shown, .. }
-                if s == session && !same(*shown, raw) && !urgent(raw, separate) && !urgent(*shown, separate) =>
+                if s == session && !same(*shown, raw) && !immediate(*shown, raw, separate, thought_folded) =>
             {
                 *shown
             }
