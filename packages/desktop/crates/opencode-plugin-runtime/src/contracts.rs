@@ -60,6 +60,21 @@ pub fn withdraw_owner(owner: &str, kind: Kind, keep: Option<u64>) -> bool {
     })
 }
 
+/// Forgets what plugin `owner`'s `kind` half provided specifically from `vm`, leaving sibling
+/// windows' contracts untouched. Returns `true` when at least one contract was removed.
+pub fn withdraw_vm(owner: &str, kind: Kind, vm: u64) -> bool {
+    CONTRACTS.with_borrow_mut(|c| {
+        let before = c.len();
+        c.retain(|_, p| !(&*p.owner == owner && p.kind == kind && p.vm == vm));
+        before != c.len()
+    })
+}
+
+/// Whether plugin `owner`'s `kind` half currently provides any contract from `vm`.
+pub fn owns_any_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
+    CONTRACTS.with_borrow(|c| c.values().any(|p| &*p.owner == owner && p.kind == kind && p.vm == vm))
+}
+
 struct ContractsHost;
 
 impl binding::Service for ContractsHost {

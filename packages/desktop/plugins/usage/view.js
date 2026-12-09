@@ -50,24 +50,7 @@ const DIVIDER = Object.freeze({ w: "full", h: 0.5, fill: "border-base" });
 const ITEM = Object.freeze({ w: "full", gap: 16, px: 16 });
 const TRACK = Object.freeze({ w: "full", h: 8, radius: 2, fill: "surface-3", clip: true });
 
-// `format.money` (`packages/app/src/usage/format.ts`, `opencode#66845`): US dollars in the
-// locale's currency pattern, cents always or (`auto`) only off a whole amount; a sliver
-// below a cent reads `<$0.01` rather than `$0.00`.
-function money(I18n, value, auto) {
-    if (value > 0 && value < 0.01) {
-        return (
-            "<" +
-            I18n.Number(0.01, { style: "currency", currency: "USD", maxFraction: 2, localePattern: true })
-        );
-    }
-    const whole = auto && value % 1 === 0;
-    return I18n.Number(value, {
-        style: "currency",
-        currency: "USD",
-        maxFraction: whole ? 0 : 2,
-        localePattern: true,
-    });
-}
+const money = limits.money;
 view.money = money;
 
 // `format.time`: `Nov 1 at 12:00 AM (GMT-7)`.

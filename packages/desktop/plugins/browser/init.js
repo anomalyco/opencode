@@ -7,20 +7,29 @@
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const address = require("./address");
-const createDevice = require("./device");
-const extensions = require("./extensions");
 const failure = require("./failure");
 const find = require("./find");
 const history = require("./history");
 const hostDisplay = require("./host_display");
 const mcp = require("./mcp");
-const options = require("./options");
 const panel = require("./panel");
 const refusal = require("./refusal");
 const savedTabs = require("./saved_tabs");
 const settings = require("./settings");
-const signins = require("./signins");
 const site = require("./site");
+
+let _extensions = null;
+function getExtensions() {
+    return _extensions || (_extensions = require("./extensions.js"));
+}
+let _options = null;
+function getOptions() {
+    return _options || (_options = require("./options.js"));
+}
+let _signins = null;
+function getSignins() {
+    return _signins || (_signins = require("./signins.js"));
+}
 
 // The panel's id: its tabs key as `browser:<page id>`, as Desktop's.
 const PANEL = "main";
@@ -140,7 +149,7 @@ module.exports = plugin.defineWindow((ctx) => {
         return value != null && typeof value === "object" && Array.isArray(value.visits) ? value.visits : [];
     }
 
-    const device = (App.Channel === "local" || App.Channel === "dev") ? createDevice(ctx, I18n, Popover, refresh) : null;
+    const device = (App.Channel === "local" || App.Channel === "dev") ? require("./device.js")(ctx, I18n, Popover, refresh) : null;
 
     function pageUrl(tab) {
         const url = tab.Url();
@@ -1125,13 +1134,13 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddPopover({
         id: "options",
         title: I18n.T("options"),
-        render: (view, props) => options.renderMain(optionsCb, view, (props && props.data) || {}),
+        render: (view, props) => getOptions().renderMain(optionsCb, view, (props && props.data) || {}),
     });
 
     ctx.AddPopover({
         id: "more-tools",
         title: I18n.T("menu.more"),
-        render: (view, props) => options.renderMore(optionsCb, view, (props && props.data) || {}),
+        render: (view, props) => getOptions().renderMore(optionsCb, view, (props && props.data) || {}),
     });
 
     function enabledExtActions() {
@@ -1157,7 +1166,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("settings.extensions.title"),
         render: (view, props) => {
             const tabId = (props != null && props.data != null && typeof props.data === "object") ? props.data.tabId : null;
-            return extensions.renderToolbarMenu(
+            return getExtensions().renderToolbarMenu(
                 enabledExtActions(),
                 I18n,
                 view,
@@ -1848,7 +1857,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 return;
             }
         }
-        const choices = signins.choices(importSources);
+        const choices = getSignins().choices(importSources);
         let at = -1;
         for (let i = 0; i < choices.length; i++) {
             const choice = choices[i];
@@ -1960,7 +1969,7 @@ module.exports = plugin.defineWindow((ctx) => {
         // The "From" picker only where the dialog has several profiles to offer, as the pane's offer
         // and a passkey notice do; a Settings row has picked its profile already
         // (`settings.tsx:72` `choices={[choice]}`, `site-chooser.tsx:380`).
-        const choices = signins.choices(importSources);
+        const choices = getSignins().choices(importSources);
         let profiles = null;
         if (choices.length > 1 && (importOffer != null || importSite != null)) {
             const profileOptions = [];
@@ -2164,7 +2173,7 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     function reloadExtCandidates() {
-        const choice = extensions.findChoice(extDialogState.choices, extDialogState.selectedKey);
+        const choice = getExtensions().findChoice(extDialogState.choices, extDialogState.selectedKey);
         if (choice == null) {
             extDialogState.candidates = [];
             extDialogState.candidatesLoaded = true;
@@ -2187,12 +2196,13 @@ module.exports = plugin.defineWindow((ctx) => {
                 sources.push({ id: browser.id, name: browser.name, profiles: browser.profiles });
             }
         }
-        const choices = extensions.flattenChoices(sources);
+        const ext = getExtensions();
+        const choices = ext.flattenChoices(sources);
         extDialogState = {
             busy: null,
             installingId: null,
             choices,
-            selectedKey: choices.length > 0 ? extensions.choiceKey(choices[0]) : null,
+            selectedKey: choices.length > 0 ? ext.choiceKey(choices[0]) : null,
             candidates: [],
             candidatesLoaded: false,
             review: null,
@@ -2217,7 +2227,7 @@ module.exports = plugin.defineWindow((ctx) => {
             // User dismissed folder dialog or superseded an older stage.
         } else if (res != null && typeof res === "object" && res.type === "failed") {
             extDialogState.message = {
-                text: extensions.failureMessage(I18n, res.reason),
+                text: getExtensions().failureMessage(I18n, res.reason),
                 error: true,
                 compatibility: null,
             };
@@ -2318,14 +2328,14 @@ module.exports = plugin.defineWindow((ctx) => {
                     Browser.ExtSync(res.records, true);
                 }
                 if (res.extension != null && typeof res.extension === "object") {
-                    extDialogState.message = extensions.installedMessage(I18n, res.extension);
+                    extDialogState.message = getExtensions().installedMessage(I18n, res.extension);
                 }
                 reloadExtCandidates();
                 refreshSettings();
             } else {
                 const reason = (ok && res != null && typeof res === "object") ? res.reason : null;
                 extDialogState.message = {
-                    text: extensions.failureMessage(I18n, reason),
+                    text: getExtensions().failureMessage(I18n, reason),
                     error: true,
                     compatibility: null,
                 };
@@ -2346,7 +2356,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddPopover({
         id: "ext-browser-profile",
         title: I18n.T("settings.extensions.browser.select"),
-        render: (view) => extensions.renderProfileMenu(extDialogState.choices, extDialogState.selectedKey, view, (key) => {
+        render: (view) => getExtensions().renderProfileMenu(extDialogState.choices, extDialogState.selectedKey, view, (key) => {
             Popover.Close();
             extDialogState.selectedKey = key;
             reloadExtCandidates();
@@ -2358,7 +2368,7 @@ module.exports = plugin.defineWindow((ctx) => {
         id: "add-extension",
         title: I18n.T("settings.extensions.add.title"),
         size: "normal",
-        render: (view) => extensions.renderAddDialog({
+        render: (view) => getExtensions().renderAddDialog({
             I18n,
             linkEditor: extLinkEditor,
             state: extDialogState,
@@ -2559,13 +2569,13 @@ module.exports = plugin.defineWindow((ctx) => {
     async function openImportSite(name, choose, tab) {
         // The host lists the browsers off the UI thread, and the first ask in a run only starts that:
         // the dialog waits for the listing as official's does (`site-chooser.tsx:758`), up to 5 s.
-        let choices = signins.choices(listImportSources());
+        let choices = getSignins().choices(listImportSources());
         for (let i = 0; i < 50; i++) {
             if (choices.length > 0) {
                 break;
             }
             await task.wait(0.1);
-            choices = signins.choices(listImportSources());
+            choices = getSignins().choices(listImportSources());
         }
         const first = choices[0];
         if (first == null) {
@@ -2663,7 +2673,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             const rawList = typeof Browser.ExtList === "function" ? Browser.ExtList(storedExtensions()) : [];
             const list = Array.isArray(rawList) ? rawList : [];
-            return extensions.renderSettingsSection({
+            return getExtensions().renderSettingsSection({
                 I18n,
                 available: Browser.Available(),
                 busy: extDialogState.busy != null || extDialogState.approving,
@@ -2985,10 +2995,11 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!offering && signInConfirmed == null) {
             return null;
         }
-        return signins.render({
+        const mod = getSignins();
+        return mod.render({
             I18n,
             Menu,
-            choices: () => signins.choices(listImportSources()),
+            choices: () => mod.choices(listImportSources()),
             icon: importIcon,
             blocked: () => signInRunning != null || offerImporting,
             importing: (choice) => signInRunning != null && signInRunning.sourceId === choice.sourceId && signInRunning.profileId === choice.profileId,

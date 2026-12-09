@@ -87,7 +87,8 @@ impl ParsedCache {
     }
 }
 
-fn rest_parsed_caches() {
+/// Clears and shrinks all live per-store parsed JSON caches on this UI thread.
+pub(crate) fn rest_parsed_caches() {
     PARSED_CACHES.with_borrow_mut(|list| {
         list.retain(|weak| {
             let Some(rc) = weak.upgrade() else { return false };
@@ -467,6 +468,18 @@ pub fn withdraw_owner(owner: &str, kind: Kind, keep: Option<u64>) {
     if opencode_plugin_runtime::contracts::withdraw_owner(owner, kind, keep) {
         crate::plugin_host::bump();
     }
+}
+
+/// Forgets what plugin `owner`'s `kind` half provided specifically from `vm`.
+pub fn withdraw_vm(owner: &str, kind: Kind, vm: u64) {
+    if opencode_plugin_runtime::contracts::withdraw_vm(owner, kind, vm) {
+        crate::plugin_host::bump();
+    }
+}
+
+/// Whether plugin `owner`'s `kind` half currently provides any contract from `vm`.
+pub fn owns_contract_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
+    opencode_plugin_runtime::contracts::owns_any_from_vm(owner, kind, vm)
 }
 
 fn invoke_contract_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String> {

@@ -532,9 +532,14 @@ pub fn dialog_view_in(app: &App, p: &Pal, cx: &rune::Cx<App>, target: opencode_p
 /// Settings › Servers, with its latest health check.
 pub fn server_row(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::ServerRec) -> Option<El> {
     let plugin = key.split_once(':')?.0;
-    let (i, f) = app.plugins.running().find_map(|(i, pl)| {
+    let Some((i, f)) = app.plugins.running().find_map(|(i, pl)| {
         (pl.manifest.id == plugin).then(|| pl.half.contribs.borrow().server_sources.iter().find(|c| c.spec.id == rec.source).and_then(|c| c.f("row").cloned())).flatten().map(|f| (i, f))
-    })?;
+    }) else {
+        if crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", &format!("{plugin}.{}", rec.source), "row") {
+            crate::plugin_host::dormant::want_now(app, plugin);
+        }
+        return None;
+    };
     let health = health_data(crate::servers::health::get(&opencode_kit::servers::ServerKey::new(key)).as_ref());
     let props = map([("id", Data::String(rec.id.clone())), ("key", Data::String(key.to_owned())), ("health", health)]);
     Some(render(app, p, i, &format!("server:{key}"), &f, props))

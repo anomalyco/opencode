@@ -13,7 +13,6 @@ use rune::Tx;
 
 use super::dormant::{code_block_languages, doze, is_new_tab_slot, launcher_needs, needs_file_viewer, shows_launchers};
 use super::first_screen::{CODE_BLOCK_SCAN_BUDGET_BYTES, messages_have_code_block};
-use super::plugin::Contribs;
 use crate::App;
 use crate::plugin_host::{Life, LifeEvent, Overlay, Tier, drive};
 
@@ -172,8 +171,13 @@ pub fn note_in_use(app: &App, id: &str) {
 }
 
 fn sleep_one(app: &mut App, i: usize, id: &str, record: Record, now: f64, reason: &str) {
+    // Only tear down the process-wide `app_half` when no other live window exists and nothing in
+    // `app_half` is busy; this window's private `window_half` VM can always sleep independently.
+    let stop_app = !app_half_busy(app, id);
     drive(app, i, LifeEvent::Sleep);
-    super::app_half::stop(id);
+    if stop_app {
+        super::app_half::stop(id);
+    }
     doze(app, i, record, false);
     rune::Tracked::untracked(&app.plugins).dormant.active.note_slept(id, now);
     eprintln!("plugins: {id} sleeps again ({reason})");
@@ -186,7 +190,6 @@ fn sleep_one(app: &mut App, i: usize, id: &str, record: Record, now: f64, reason
 pub(super) fn sleep_recorded(app: &mut App, id: &str) -> bool {
     if crate::flag("--plugins-eager")
         || crate::headless()
-        || app.any_other_live_window()
         || app.settings_open()
         || super::boot::background(id)
         || !rune::Tracked::untracked(&app.plugins).events.borrow().is_empty()
@@ -207,8 +210,11 @@ pub(super) fn sleep_recorded(app: &mut App, id: &str) -> bool {
     if busy(app, i, id) || shown_in_window(app, i, id, &record) {
         return false;
     }
+    let stop_app = !app_half_busy(app, id);
     drive(app, i, LifeEvent::Sleep);
-    super::app_half::stop(id);
+    if stop_app {
+        super::app_half::stop(id);
+    }
     doze(app, i, record, false);
     rune::Tracked::untracked(&app.plugins).dormant.active.forget(id);
     eprintln!("plugins: {id} sleeps again (recorded at boot)");
@@ -216,12 +222,12 @@ pub(super) fn sleep_recorded(app: &mut App, id: &str) -> bool {
 }
 
 /// A window at rest showing no session (`App::rest`): sleeps every non-busy, non-background
-/// bundled plugin using its recorded contributions so commands, keys, and menus stay listed.
-/// Skips whenever any other live window exists (main, popped-out Settings, or torn) because all
-/// windows share `app_half`.
+/// bundled plugin's private window half using its recorded contributions so commands, keys, and
+/// menus stay listed. Process-wide `app_half` VMs stay alive while another live window exists or
+/// while they hold active work (`app_half_busy`).
 pub fn sleep_unused(app: &mut App) {
     rune::Tracked::untracked(&app.plugins).dormant.active.reset_sweep();
-    if app.any_other_live_window() || app.settings_open() {
+    if app.settings_open() {
         return;
     }
     let now = *app.clock;
@@ -238,11 +244,12 @@ pub fn sleep_unused(app: &mut App) {
         let Some(record) = app.plugins.dormant.record(&id, &hash) else { continue };
         sleep_one(app, i, &id, record, now, "nothing shows it");
     }
+    reclaim_orphaned_app_halves(app);
 }
 
 /// Runs at the end of `lifecycle::poll` (after server event delivery and `requests::carry_out`):
 /// at most once per [`ACTIVE_SWEEP_SECS`] with zero idle wakes, puts at most one unused, non-busy,
-/// cold (`>= COLD_AFTER_SECS`) bundled plugin VM back to sleep.
+/// cold (`>= COLD_AFTER_SECS`) bundled plugin window half VM back to sleep.
 pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
     if tx.input_waiting() || crate::launch::trace::held().is_some() {
         return false;
@@ -254,7 +261,6 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
     plugins.dormant.active.sweep.set(phase);
     if !matches!(effect, SweepEffect::Check)
         || crate::headless()
-        || app.any_other_live_window()
         || app.settings_open()
         || !plugins.boot.later().is_empty()
         || !plugins.events.borrow().is_empty()
@@ -286,11 +292,20 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
         }
     }
     drop(warmth);
-    let Some((i, id, _)) = coldest else { return false };
-    let p = &app.plugins.list[i];
-    let Some(hash) = super::sources::files_hash(&id, &p.origin, p.tier) else { return false };
-    let Some(record) = app.plugins.dormant.record(&id, &hash) else { return false };
-    sleep_one(app, i, &id, record, now, "cold while active");
+    let mut slept = false;
+    if let Some((i, id, _)) = coldest {
+        let p = &app.plugins.list[i];
+        if let Some(hash) = super::sources::files_hash(&id, &p.origin, p.tier)
+            && let Some(record) = app.plugins.dormant.record(&id, &hash)
+        {
+            sleep_one(app, i, &id, record, now, "cold while active");
+            slept = true;
+        }
+    }
+    let reclaimed = reclaim_orphaned_app_halves(app);
+    if !slept && !reclaimed {
+        return false;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     crate::purge_free_pages_soft();
     true
@@ -459,7 +474,84 @@ fn shown_in_window(app: &App, i: usize, id: &str, record: &Record) -> bool {
     }
 }
 
-/// Whether plugin `i` is doing something a stop would end.
+/// Whether server-source plugin `id` has remembered, currently listed, or pending servers.
+pub(super) fn source_active(id: &str) -> bool {
+    crate::plugin_host::server_sources::remembers(id)
+        || crate::plugin_host::server_sources::all().iter().any(|(p, _, _)| p == id)
+        || crate::plugin_host::server_sources::pending_sources().iter().any(|(p, _)| p == id)
+}
+
+/// Whether plugin `id`'s process-wide `app_half` must stay running even if this window's private
+/// `window_half` sleeps (another live window may share it, or it owns active server sources / I/O).
+fn app_half_busy(app: &App, id: &str) -> bool {
+    if app.any_other_live_window() {
+        return true;
+    }
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let calls = plugins.mcp_calls.borrow();
+    let app_mcp_busy = !calls.is_empty()
+        && super::app_half::each(|a| {
+            (&*a.half.id == id).then(|| {
+                let c = a.half.contribs.borrow();
+                calls.values().any(|(call, _)| c.mcp_tools.iter().any(|t| t.spec.name == call.name))
+            })
+        })
+        .into_iter()
+        .any(|b| b);
+    drop(calls);
+    let app_has_source = super::app_half::each(|a| {
+        (&*a.half.id == id).then(|| !a.half.contribs.borrow().server_sources.is_empty())
+    })
+    .into_iter()
+    .any(|b| b);
+    app_mcp_busy || (app_has_source && source_active(id)) || app_io_busy(id)
+}
+
+/// Whether plugin `id`'s running `app_half` has active processes, sockets, watchers, held refs,
+/// or unsettled host async Promises in flight.
+fn app_io_busy(id: &str) -> bool {
+    super::app_half::each(|a| {
+        (&*a.half.id == id).then(|| {
+            a.half.procs.is_busy()
+                || a.half.sockets.is_busy()
+                || a.half.watchers.is_busy()
+                || !a.half.held.borrow().is_empty()
+                || a.half.has_in_flight_async()
+        })
+    })
+    .into_iter()
+    .any(|b| b)
+}
+
+/// When no sibling window remains, stops any running bundled `app_half` whose `window_half` is
+/// not active in this window (kept alive earlier for a sibling window) and is no longer busy.
+fn reclaim_orphaned_app_halves(app: &App) -> bool {
+    if app.any_other_live_window() {
+        return false;
+    }
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let candidates: Vec<String> = super::app_half::each(|a| {
+        if a.half.tier != Tier::Bundled {
+            return None;
+        }
+        let id = &*a.half.id;
+        let active_in_window = plugins.find(id).is_some_and(|i| {
+            matches!(plugins.list[i].life, Life::Loading | Life::Running(_) | Life::Reloading(_))
+        });
+        (!active_in_window && !super::boot::background(id)).then(|| id.to_owned())
+    });
+    let mut stopped = false;
+    for id in candidates {
+        if !app_half_busy(app, &id) {
+            super::app_half::stop(&id);
+            eprintln!("plugins: {id} app half stops (orphaned)");
+            stopped = true;
+        }
+    }
+    stopped
+}
+
+/// Whether plugin `i`'s private `window_half` VM is doing something a stop would end.
 fn busy(app: &App, i: usize, id: &str) -> bool {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let half = &plugins.list[i].half;
@@ -482,40 +574,48 @@ fn busy(app: &App, i: usize, id: &str) -> bool {
                 crate::plugin_host::ui::inspector::InspectorState::Open(sess) if sess.plugin_id == id
             )
         });
-    let app_any = |f: &dyn Fn(&Contribs) -> bool| {
-        super::app_half::each(|a| (&*a.half.id == id).then(|| f(&a.half.contribs.borrow())))
-            .into_iter()
-            .any(|b| b)
-    };
     let calls = plugins.mcp_calls.borrow();
     let mcp_busy = !calls.is_empty() && {
-        let owns = |c: &Contribs| calls.values().any(|(call, _)| c.mcp_tools.iter().any(|t| t.spec.name == call.name));
-        owns(&half.contribs.borrow()) || app_any(&owns)
+        let c = half.contribs.borrow();
+        calls.values().any(|(call, _)| c.mcp_tools.iter().any(|t| t.spec.name == call.name))
     };
     drop(calls);
-    let has_source = !half.contribs.borrow().server_sources.is_empty()
-        || app_any(&|c| !c.server_sources.is_empty());
-    let source_busy = has_source
-        && (crate::plugin_host::server_sources::remembers(id)
-            || crate::plugin_host::server_sources::all().iter().any(|(p, _, _)| p == id)
-            || crate::plugin_host::server_sources::pending_sources().iter().any(|(p, _)| p == id));
-    let app_half_busy = super::app_half::each(|a| {
-        (&*a.half.id == id).then(|| {
-            a.half.procs.is_busy()
-                || a.half.sockets.is_busy()
-                || a.half.watchers.is_busy()
-                || !a.half.held.borrow().is_empty()
-                || a.half.has_in_flight_async()
-        })
-    })
-    .into_iter()
-    .any(|b| b);
+    // `server_sources::call` and `surfaces::server_cover` only inspect running window halves
+    // (without waking dormant plugins). Keep a window half awake while its server source is active
+    // if it owns `cover`, `connect`, `reconnect`, or `remove` (e.g. `ssh`), while its `app_half`
+    // has in-flight I/O (e.g. `wsl` install/retry settling error toasts), or while Settings is open
+    // with an active source. Otherwise row-only window halves sleep freely while `app_half` watches.
+    let (has_server_source, window_source_has_runtime_hook) = {
+        let sources = &half.contribs.borrow().server_sources;
+        (
+            !sources.is_empty(),
+            sources.iter().any(|c| {
+                c.f("cover").is_some()
+                    || c.f("connect").is_some()
+                    || c.f("reconnect").is_some()
+                    || c.f("remove").is_some()
+            }),
+        )
+    };
+    let source_busy = (window_source_has_runtime_hook && source_active(id))
+        || (has_server_source && (app_io_busy(id) || (app.settings_open() && source_active(id))));
+    // `opencode_plugin_runtime::contracts::CONTRACTS` is thread-local: if this window's VM is the
+    // active provider of any `Kind::Window` contract (e.g. `review.*`, `browser.chrome`), keep it
+    // awake while another live window exists so sleeping it cannot withdraw a sibling window's
+    // contract. Non-provider VMs sleep freely because `lifecycle::stop` withdraws only `vm`.
+    let shared_window_contract_busy = app.any_other_live_window()
+        && half.adopted_vm.get().is_some_and(|vm| {
+            crate::plugin_host::services::store::owns_contract_from_vm(
+                id,
+                crate::plugin_host::plugin::Kind::Window,
+                vm,
+            )
+        });
     half.procs.is_busy()
         || half.sockets.is_busy()
         || half.watchers.is_busy()
         || !half.held.borrow().is_empty()
         || half.has_in_flight_async()
-        || app_half_busy
         || plugins.shared.audio.borrow().is_busy_for(id)
         || (id == "debug" && crate::plugin_host::services::diag::memory_log_active())
         || has_native_browser_tabs(app, id)
@@ -525,6 +625,7 @@ fn busy(app: &App, i: usize, id: &str) -> bool {
         || inspector_open
         || mcp_busy
         || source_busy
+        || shared_window_contract_busy
         || crate::plugin_host::native::embeds::has_any(app, id)
         || crate::plugin_host::ui::prompt_dialog::is_open(app)
         || plugins.pending_requests.borrow().iter().any(|(p, _)| &**p == id)

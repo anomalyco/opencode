@@ -5,10 +5,22 @@
 // contract.
 
 const plugin = require("@opencode/plugin");
-const dialog = require("./dialog");
-const row = require("./row");
-const cover = require("./cover");
-const command = require("./command");
+let _dialog = null;
+function getDialog() {
+    return _dialog || (_dialog = require("./dialog.js"));
+}
+let _row = null;
+function getRow() {
+    return _row || (_row = require("./row.js"));
+}
+let _cover = null;
+function getCover() {
+    return _cover || (_cover = require("./cover.js"));
+}
+let _command = null;
+function getCommand() {
+    return _command || (_command = require("./command.js"));
+}
 
 function sshId(key) {
     if (typeof key !== "string") {
@@ -122,7 +134,7 @@ module.exports = plugin.defineWindow((ctx) => {
             return;
         }
         const before = controller.state;
-        const [nextState, effects] = dialog.transition(before, event);
+        const [nextState, effects] = getDialog().transition(before, event);
         controller.state = nextState;
         if (
             (before.challenge && nextState.challenge && before.challenge.prompt.id !== nextState.challenge.prompt.id) ||
@@ -147,7 +159,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 controller.state = null;
                 controller.openProject = false;
                 if (open && it) {
-                    Layout.OpenProject(`ssh:${nextState.id}`, I18n.T("project", { host: command.name(it.config) }));
+                    Layout.OpenProject(`ssh:${nextState.id}`, I18n.T("project", { host: getCommand().name(it.config) }));
                 }
             }
         }
@@ -177,7 +189,7 @@ module.exports = plugin.defineWindow((ctx) => {
         target.SetText(config ? config.target : "");
         name.SetText(config ? config.name : "");
         response.SetText("");
-        controller.state = dialog.create(id, config, promptOnly);
+        controller.state = getDialog().create(id, config, promptOnly);
         Dialog.Open("connect");
         dispatch({ type: "synced", snapshot: controller.snapshot() });
     }
@@ -291,8 +303,8 @@ module.exports = plugin.defineWindow((ctx) => {
         id: "ssh",
         title: I18n.T("label"),
         order: 2,
-        row: (v, props) => row.render(env, v, props),
-        cover: (v, props) => cover.render(env, v, props),
+        row: (v, props) => getRow().render(env, v, props),
+        cover: (v, props) => getCover().render(env, v, props),
         connect: connectAndWait,
         remove: (id) => {
             env.forget(id);
@@ -368,7 +380,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("add"),
         render: (v) =>
             v.Memo("dialog", `${env.version()}|${target.Version()}|${name.Version()}|${response.Version()}`, () =>
-                dialog.render(env, v)
+                getDialog().render(env, v)
             ),
         onDismiss: () => {
             dispatch({ type: "disposed" });

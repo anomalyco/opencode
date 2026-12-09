@@ -4,10 +4,22 @@
 // answers through the `wsl` contract.
 
 const plugin = require("@opencode/plugin");
-const dialog = require("./dialog");
-const view = require("./view");
-const row = require("./row");
-const model = require("./model");
+let _dialog = null;
+function getDialog() {
+    return _dialog || (_dialog = require("./dialog.js"));
+}
+let _view = null;
+function getView() {
+    return _view || (_view = require("./view.js"));
+}
+let _row = null;
+function getRow() {
+    return _row || (_row = require("./row.js"));
+}
+let _model = null;
+function getModel() {
+    return _model || (_model = require("./model.js"));
+}
 
 function wslDistro(key) {
     if (typeof key !== "string") {
@@ -49,9 +61,19 @@ module.exports = plugin.defineWindow((ctx) => {
         },
         version: () => `${wsl.Generation()}|${rev.Version()}`,
     };
-    env.controller = dialog.controller(env);
+    let _controller = null;
+    function getController() {
+        if (_controller === null) {
+            _controller = getDialog().controller(env);
+            env.controller = _controller;
+        }
+        return _controller;
+    }
+    env.controller = null;
     env.close = () => {
-        env.controller.dispose();
+        if (_controller !== null) {
+            _controller.dispose();
+        }
         Dialog.Close();
     };
 
@@ -87,22 +109,26 @@ module.exports = plugin.defineWindow((ctx) => {
         const now = wsl.State() === "active";
         if (now !== available) {
             available = now;
-            env.controller.availability(now);
+            if (_controller !== null) {
+                _controller.availability(now);
+            }
         }
         settleRows();
-        if (Dialog.IsOpen("add")) {
-            env.controller.refresh();
+        if (_controller !== null && Dialog.IsOpen("add")) {
+            _controller.refresh();
         }
     });
     search.Changed.Connect(() => {
-        env.controller.refresh();
+        if (_controller !== null) {
+            _controller.refresh();
+        }
     });
 
     ctx.AddServerSource({
         id: "wsl",
         title: I18n.T("server.label"),
         order: 1,
-        row: (v, props) => row.render(env, v, props),
+        row: (v, props) => getRow().render(env, v, props),
     });
 
     ctx.AddMenuItem({
@@ -112,7 +138,7 @@ module.exports = plugin.defineWindow((ctx) => {
         order: 2,
         run: () => {
             search.SetText("");
-            env.controller.open();
+            getController().open();
             Dialog.Open("add");
         },
     });
@@ -124,7 +150,7 @@ module.exports = plugin.defineWindow((ctx) => {
         when: (key) => {
             const distro = wslDistro(key);
             const a = api();
-            return distro !== null && model.row(a ? a.state : null, distro).retry;
+            return distro !== null && getModel().row(a ? a.state : null, distro).retry;
         },
         run: (key) => {
             const distro = wslDistro(key);
@@ -137,10 +163,14 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddDialog({
         id: "add",
         title: I18n.T("server.add"),
-        render: (v) =>
-            v.Memo("dialog", `${env.version()}|${search.Version()}`, () => view.dialog(env, v)),
+        render: (v) => {
+            getController();
+            return v.Memo("dialog", `${env.version()}|${search.Version()}`, () => getView().dialog(env, v));
+        },
         onDismiss: () => {
-            env.controller.dispose();
+            if (_controller !== null) {
+                _controller.dispose();
+            }
         },
     });
 

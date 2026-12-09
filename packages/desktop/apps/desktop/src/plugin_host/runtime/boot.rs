@@ -531,7 +531,7 @@ fn adopt_pipelined(app: &mut App, found: Vec<sources::Found>) {
     let builtins: HashSet<&str> = sources::builtin_ids().collect();
     let mut seen_ids: HashSet<&str> = HashSet::with_capacity(found.len());
     let mut slot_of: Vec<Option<usize>> = vec![None; found.len()];
-    let mut jobs: Vec<(rune_psychoscript::Sources, Option<rune_psychoscript::Compiled>)> =
+    let mut jobs: Vec<(rune_psychoscript::Sources, Option<rune_psychoscript::Compiled>, bool)> =
         Vec::with_capacity(found.len());
     for (idx, f) in found.iter().enumerate() {
         let id = f.manifest.id.as_str();
@@ -561,8 +561,9 @@ fn adopt_pipelined(app: &mut App, found: Vec<sources::Found>) {
         let folder = super::lifecycle::plugin_folder(&f.origin, id);
         let sources = f.origin.own_scripts(&folder, &f.manifest.entry);
         let prev = app_half::compiled_for(id, &f.origin);
+        let embedded = matches!(f.origin, crate::plugin_host::Origin::Embedded { .. });
         slot_of[idx] = Some(jobs.len());
-        jobs.push((sources, prev));
+        jobs.push((sources, prev, embedded));
     }
     if jobs.len() < 2 {
         for f in found {
@@ -574,9 +575,11 @@ fn adopt_pipelined(app: &mut App, found: Vec<sources::Found>) {
     let bg_workers = available.saturating_sub(1).clamp(1, 3).min(jobs.len() - 1);
     let ready: Vec<(Mutex<CompileSlot>, Condvar)> =
         (0..jobs.len()).map(|_| (Mutex::new(CompileSlot::Pending), Condvar::new())).collect();
-    let compile_job = |(sources, prev): &(rune_psychoscript::Sources, Option<rune_psychoscript::Compiled>)| match prev {
-        Some(p) => sources.compile_from(p).ok(),
-        None => sources.compile().ok(),
+    let compile_job = |(sources, prev, embedded): &(rune_psychoscript::Sources, Option<rune_psychoscript::Compiled>, bool)| match (embedded, prev) {
+        (true, Some(p)) => sources.compile_lazy_from(p).ok(),
+        (true, None) => sources.compile_lazy().ok(),
+        (false, Some(p)) => sources.compile_from(p).ok(),
+        (false, None) => sources.compile().ok(),
     };
     let next = AtomicUsize::new(1);
     // Sentinel `1` represents the spawn loop itself so a fast worker exiting early cannot

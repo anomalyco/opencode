@@ -255,11 +255,14 @@ pub fn dispose_window(app: &mut App, reason: opencode_plugin_spec::DisposeReason
     *slot = WindowDisposePhase::Disposed;
     for i in 0..app.plugins.list.len() {
         let half = app.plugins.list[i].half.clone();
+        let vm = app.plugins.list[i].script().and_then(|s| s.vm_id()).or_else(|| half.adopted_vm.get());
         if let Some(script) = app.plugins.list[i].script() {
             fire_disposing(app, &half, script, reason);
         }
         services::reap(&half, None);
-        services::store::withdraw_owner(&half.id, plugin::Kind::Window, None);
+        if let Some(vm) = vm {
+            services::store::withdraw_vm(&half.id, plugin::Kind::Window, vm);
+        }
         services::browser_contract::revoke_half(&half.token, None);
     }
     opencode_plugin_runtime::process::flush_detached(std::time::Duration::from_millis(300));
@@ -272,6 +275,7 @@ fn stop(app: &mut App, i: usize, script: Script) {
     let id = app.plugins.list[i].manifest.id.clone();
     app.plugins.restarts.due.retain(|(k, _)| *k != id);
     let half = app.plugins.list[i].half.clone();
+    let vm = script.vm_id().or_else(|| half.adopted_vm.get());
     fire_disposing(app, &half, &script, opencode_plugin_spec::DisposeReason::Disable);
     drop(script);
     half.adopted_vm.set(None);
@@ -279,7 +283,9 @@ fn stop(app: &mut App, i: usize, script: Script) {
     *half.contribs.borrow_mut() = plugin::Contribs::default();
     crate::plugin_host::contrib::bump();
     services::reap(&half, None);
-    services::store::withdraw_owner(&half.id, plugin::Kind::Window, None);
+    if let Some(vm) = vm {
+        services::store::withdraw_vm(&half.id, plugin::Kind::Window, vm);
+    }
     services::browser_contract::revoke_half(&half.token, None);
     crate::plugin_host::native::embeds::reap_plugin(app, &half.id, None);
     crate::plugin_host::aux_windows::reap_plugin(app, &half.id, None);

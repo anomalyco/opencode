@@ -5,7 +5,10 @@
 
 const ui = require("@opencode/ui");
 const machine = require("./machine");
-const signin = require("./signin");
+let _signin = null;
+function getSignin() {
+    return _signin || (_signin = require("./signin.js"));
+}
 
 const mcp = {};
 
@@ -220,7 +223,7 @@ mcp.signInStep = function (env, event) {
     if (s == null) {
         return;
     }
-    const [state, effects] = signin.step(s.state, event);
+    const [state, effects] = getSignin().step(s.state, event);
     s.state = state;
     runSignIn(env, s, effects);
     env.redraw();
@@ -318,7 +321,7 @@ mcp.signInDismissed = function (env) {
 // the attempt's deadline and its first status poll (`startMcpSignIn`).
 function startSignIn(env, directory, name, s) {
     mcp.signInDismissed(env);
-    const [state, effects] = signin.start(s.url, s.lifetime);
+    const [state, effects] = getSignin().start(s.url, s.lifetime);
     const current = {
         name,
         directory,
@@ -358,7 +361,7 @@ mcp.renderSignIn = function (env, view) {
         return null;
     }
     const I18n = env.I18n;
-    const v = signin.view(s.state);
+    const v = getSignin().view(s.state);
     const children = [body(I18n.T("mcp.signIn.description", { name: s.name }))];
     const failure = v.failure;
     if (failure) {

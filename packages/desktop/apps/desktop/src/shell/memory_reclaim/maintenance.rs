@@ -38,6 +38,9 @@
 //!    `slot:session.message.menu:` entries from `reads` when more than 256 menu entries exist and
 //!    `!s.popup.is_open()`, preserving `failed` (suppresses failing renderers until reload) and
 //!    `empty` (avoids bumping `half.epoch` and invalidating visible footer memos).
+//! 7. **`plugin_host::services::store::rest_parsed_caches()`** — clears and shrinks per-store
+//!    parsed JSON caches (`PARSED_CACHES`, reloaded lazily from SQLite/memory on next read) so
+//!    active sessions that rarely hit `App::on_rest` do not retain stale decoded store values.
 //!
 //! Intentionally kept strictly `full_rest`-only:
 //! - Active-server `composer_ext.attach.store.rest()` (`is_initial`): spinner redraws bump
@@ -329,4 +332,5 @@ fn run_quiet_cleanups(s: &mut App) {
     if !crate::office::is_open() {
         let _ = crate::office::on_rest();
     }
+    crate::plugin_host::services::store::rest_parsed_caches();
 }

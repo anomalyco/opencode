@@ -8,8 +8,11 @@ const ui = require("@opencode/ui");
 const palette = require("./palette");
 const sprites = require("./sprites");
 const analyze = require("./analyze");
-const exporter = require("./export");
-const rawModalMod = require("./raw_modal");
+let _exporter = null;
+function getExporter() {
+    return _exporter || (_exporter = require("./export.js"));
+}
+let _rawModal = null;
 
 const LINE = Object.freeze({ size: 13, weight: "regular", lineHeight: 16, tracking: -0.04 });
 const LINE_MED = Object.freeze({ size: 13, weight: "medium", lineHeight: 16, tracking: -0.04 });
@@ -407,7 +410,12 @@ function layoutTreemap(items, x0, y0, w0, h0) {
     return out;
 }
 
-const rawModal = rawModalMod.create({ CAT_ICON, SUB, rText, compact, bump, fmtNum, HOVER_IDLE, hoverId, stepHover, runHoverEffects, clearHover });
+function getRawModal() {
+    if (_rawModal === null) {
+        _rawModal = require("./raw_modal.js").create({ CAT_ICON, SUB, rText, compact, bump, fmtNum, HOVER_IDLE, hoverId, stepHover, runHoverEffects, clearHover });
+    }
+    return _rawModal;
+}
 
 // ============================================================================
 // COMPACT PROPORTIONAL MAP
@@ -1016,7 +1024,7 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
                                 press: clickable ? "surface-press" : undefined,
                                 hoverTransition: 0.14,
                                 hoverGroup: clickable,
-                                onPress: clickable ? view.Handler(() => rawModal.openRawModal(env, snap.sid, it)) : undefined,
+                                onPress: clickable ? view.Handler(() => getRawModal().openRawModal(env, snap.sid, it)) : undefined,
                             },
                             compact([
                                 ui.text(it.label, {
@@ -1049,7 +1057,7 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
                         }));
                     }
                     if (b.count > b.items.length && b.items.length > 0) {
-                        subNodes.push(subFooter(`ulxr-${b.id}`, `Largest ${b.items.length} of ${b.count} \u00b7 View all in Raw`, "text-weak", () => rawModal.openRawModal(env, snap.sid), `View all ${b.count} in Raw`));
+                        subNodes.push(subFooter(`ulxr-${b.id}`, `Largest ${b.items.length} of ${b.count} \u00b7 View all in Raw`, "text-weak", () => getRawModal().openRawModal(env, snap.sid), `View all ${b.count} in Raw`));
                     }
                     return ui.col(
                         { key: `ulx-${b.id}`, w: "full", py: 3, fill: "surface-1", corners: expLast ? [0, 0, 5.5, 5.5] : undefined },
@@ -1277,7 +1285,7 @@ function panel(env, view, props) {
                                 fill: rawOpen ? "surface-2" : undefined,
                                 hover: "surface-hover",
                                 hoverTransition: 0.18,
-                                onPress: sid === "" ? undefined : view.Handler(() => rawModal.openRawModal(env, sid)),
+                                onPress: sid === "" ? undefined : view.Handler(() => getRawModal().openRawModal(env, sid)),
                             },
                             [ui.text("Raw", { size: 11, color: rawOpen ? "text-chrome" : "text-faint", opacity: rawOpening ? 0.45 : 1, noWrap: true })]
                         ),
@@ -1294,7 +1302,7 @@ function panel(env, view, props) {
                                 hoverTransition: 0.18,
                                 label: "Export session JSON",
                                 help: "Export session JSON",
-                                onPress: exporting || sid === "" ? undefined : view.Handler(() => exporter.startExport(env, sid, bump)),
+                                onPress: exporting || sid === "" ? undefined : view.Handler(() => getExporter().startExport(env, sid, bump)),
                             },
                             [ui.icon("download", { size: 13, color: "icon-weak" })]
                         ),
@@ -1446,6 +1454,10 @@ function panel(env, view, props) {
 module.exports = {
     newState,
     panel,
-    rawDialog: rawModal.rawDialog,
-    closeRawModal: rawModal.closeRawModal,
+    rawDialog: (env, view) => getRawModal().rawDialog(env, view),
+    closeRawModal: (env) => {
+        if (_rawModal !== null) {
+            _rawModal.closeRawModal(env);
+        }
+    },
 };

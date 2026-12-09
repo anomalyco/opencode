@@ -1,6 +1,7 @@
 //! Off-thread module precompilation for speculative dormant plugin wakes (`Wait::Next` and
-//! `Wait::Idle`). Moves eager `.psbc` bytecode decoding and JS compilation off the UI thread so
-//! `dormant::poll` never stalls frames inside `poll.plugins.media_req`.
+//! `Wait::Idle`). For `Origin::Embedded`, uses `compile_lazy()` to warm the entry module
+//! off-thread while non-entry `.psbc` modules decode on first `require()`; for disk plugins,
+//! compiles JS off-thread so `dormant::poll` never stalls frames inside `poll.plugins.media_req`.
 //!
 //! State lives behind `RefCell` inside `Dormant` and is accessed via `Tracked::untracked` so
 //! worker completion never invalidates `Tracked<PluginHost>` before the plugin actually wakes.
@@ -172,8 +173,10 @@ mod imp {
             }));
         };
         let mut guard = FinishOnDrop(Some(finish));
+        let embedded = matches!(origin, Origin::Embedded { .. });
         tasks::run(move || {
-            let compiled = origin.own_scripts(&folder, &entry).compile().ok();
+            let sources = origin.own_scripts(&folder, &entry);
+            let compiled = if embedded { sources.compile_lazy() } else { sources.compile() }.ok();
             if let Some(f) = guard.0.take() {
                 f(compiled);
             }
