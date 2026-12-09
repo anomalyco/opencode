@@ -22,8 +22,10 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Deref;
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub use rune::credentials::Credentials;
 use rune::edit::Wiped;
@@ -94,6 +96,45 @@ fn valid_ident(s: &str, max_len: usize) -> bool {
         && !s.starts_with('-')
         && !s.contains("..")
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Per-service mutation locks (`opencode.plugin.<id>/<key>` -> lock) that serialize `set_in` and
+/// `delete_in` on the same credential without blocking unrelated plugins or keys. Entries are
+/// removed as soon as the last in-flight caller for a service exits (including on unwind).
+static SERVICE_LOCKS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+struct ServiceLockCleanup<'a> {
+    service: &'a str,
+}
+
+impl Drop for ServiceLockCleanup<'_> {
+    fn drop(&mut self) {
+        let mut map = SERVICE_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+        if map.get(self.service).is_some_and(|lock| Arc::strong_count(lock) == 1) {
+            map.remove(self.service);
+        }
+    }
+}
+
+/// Runs `op` while holding the exclusive per-service lock for `service`.
+fn with_service_lock<R>(service: &str, op: impl FnOnce() -> R) -> R {
+    // Declaration order guarantees reverse drop order on both normal return and unwind:
+    // `_guard` releases the per-service mutex, `entry` decrements the `Arc` count, and
+    // `_cleanup` prunes the map entry once only the map's own reference remains.
+    let _cleanup = ServiceLockCleanup { service };
+    let entry = {
+        let mut map = SERVICE_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+        match map.get(service) {
+            Some(existing) => Arc::clone(existing),
+            None => {
+                let lock = Arc::new(Mutex::new(()));
+                map.insert(service.to_owned(), Arc::clone(&lock));
+                lock
+            }
+        }
+    };
+    let _guard = entry.lock().unwrap_or_else(PoisonError::into_inner);
+    op()
 }
 
 /// Validates `plugin_id` and `key` and builds the isolated keyring service name
@@ -171,7 +212,7 @@ pub fn set_in(store: &Credentials, plugin_id: &str, key: &str, value: &str) -> b
     if !available_in(store) {
         return false;
     }
-    store.write(&service, key, value.as_bytes()).is_ok()
+    with_service_lock(&service, || store.write(&service, key, value.as_bytes()).is_ok())
 }
 
 /// Stores a secret in `plugin_id`'s isolated namespace. Fail-closed on invalid input or backend
@@ -181,7 +222,11 @@ pub fn set(plugin_id: &str, key: &str, value: &str) -> bool {
 }
 
 /// Deletes a secret in `plugin_id`'s isolated namespace from `store`. Returns `false` if absent,
-/// invalid, or the backend is unavailable.
+/// invalid, unavailable, or on backend error.
+///
+/// Serializes same-service mutations (`delete_in` and `set_in`) so concurrent removals of one
+/// stored credential cannot both observe it present before either deletes it (upstream
+/// `Credentials::delete` treats a missing entry as `Ok(())`).
 pub fn delete_in(store: &Credentials, plugin_id: &str, key: &str) -> bool {
     let Some(service) = entry_service(plugin_id, key) else {
         return false;
@@ -189,11 +234,14 @@ pub fn delete_in(store: &Credentials, plugin_id: &str, key: &str) -> bool {
     if !available_in(store) {
         return false;
     }
-    // `Credentials::delete` treats a missing entry as `Ok(())`; check presence first (dropping
-    // and zeroizing the read `Credential` before deleting) so `Secrets.DeleteAsync` keeps
-    // returning `false` when the key does not exist.
-    let existed = matches!(store.read(&service), Ok(Some(_)));
-    existed && store.delete(&service).is_ok()
+    with_service_lock(&service, || match store.read(&service) {
+        Ok(Some(cred)) => {
+            // Drop and zeroize the read `Credential` before deleting the entry.
+            drop(cred);
+            store.delete(&service).is_ok()
+        }
+        Ok(None) | Err(_) => false,
+    })
 }
 
 /// Deletes a secret in `plugin_id`'s isolated namespace. Returns `false` if absent, invalid, or
