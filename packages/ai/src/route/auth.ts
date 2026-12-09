@@ -43,7 +43,7 @@ export interface Definition {
 const credential = (load: Effect.Effect<Redacted.Redacted, CredentialError>): Credential => {
   const self: Credential = {
     load,
-    orElse: (that) => credential(load.pipe(Effect.catch(() => that.load))),
+    orElse: (that) => credential(load.pipe(Effect.catchTag("MissingCredentialError", () => that.load))),
     bearer: () => fromCredential(self, (secret) => ({ authorization: `Bearer ${secret}` })),
     header: (name) => fromCredential(self, (secret) => ({ [name]: secret })),
     pipe: (f) => f(self),
@@ -56,7 +56,8 @@ const auth = (apply: Definition["apply"]): Definition => {
     apply,
     andThen: (that) =>
       auth((input) => apply(input).pipe(Effect.flatMap((headers) => that.apply({ ...input, headers })))),
-    orElse: (that) => auth((input) => apply(input).pipe(Effect.catch(() => that.apply(input)))),
+    orElse: (that) =>
+      auth((input) => apply(input).pipe(Effect.catchTag("MissingCredentialError", () => that.apply(input)))),
     pipe: (f) => f(self),
   }
   return self

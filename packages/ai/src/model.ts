@@ -1,5 +1,6 @@
 import type { Api } from "./api.js"
 import type { AuthSource } from "./auth-source.js"
+import { isRecord } from "./utils/record.js"
 import type { DecisionModelCompatibility } from "./decision.js"
 import type {
   Capabilities,
@@ -69,4 +70,9 @@ export interface Deployment<K extends Exclude<Api.Kind, "language">> {
 
 /** Whether `value` is a model of `kind`. */
 export const isModel = <K extends Api.Kind>(value: unknown, kind: K): value is Model<K> =>
-  typeof value === "object" && value !== null && "kind" in value && value.kind === kind
+  isRecord(value) &&
+  value.kind === kind &&
+  typeof value.id === "string" &&
+  typeof value.provider === "string" &&
+  isRecord(value.api) &&
+  typeof value.api.name === "string"

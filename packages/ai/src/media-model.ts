@@ -7,7 +7,7 @@ import { resolve } from "./route/credential.js"
 import { Endpoint } from "./route/endpoint.js"
 import { MediaProtocol } from "./route/media-protocol.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, InvalidRequestError, type RequestHttpOptions } from "./schema/index.js"
+import { AIError, HttpTimeout, InvalidRequestError, RequestEncoding, type RequestHttpOptions } from "./schema/index.js"
 import { Secret } from "./secret.js"
 
 /**
@@ -95,8 +95,28 @@ export const tryRequest = <A>(make: () => A): Effect.Effect<A, AIError> =>
           }),
   })
 
-// `http` can carry `fetch`, so it passes through unchecked.
-const RequestHttp = Schema.declare((_: unknown): _ is RequestHttpOptions => true)
+const StringRecord = Schema.Record(Schema.String, Schema.String)
+
+const RequestHttp: Schema.Codec<RequestHttpOptions> = Schema.Struct({
+  headers: Schema.optional(StringRecord),
+  timeout: Schema.optional(
+    Schema.Union([
+      HttpTimeout,
+      Schema.Struct({
+        total: Schema.optional(HttpTimeout),
+        headers: Schema.optional(HttpTimeout),
+        chunk: Schema.optional(HttpTimeout),
+      }),
+    ]),
+  ),
+  query: Schema.optional(StringRecord),
+  body: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  encoding: Schema.optional(RequestEncoding),
+  tls: Schema.optional(
+    Schema.Struct({ cert: Schema.String, key: Schema.String, passphrase: Schema.optional(Schema.String) }),
+  ),
+  fetch: Schema.optional(Schema.declare((value): value is typeof globalThis.fetch => typeof value === "function")),
+})
 
 // A secret is kept as the instance it is, so its value stays hidden.
 const RequestApiKey = Schema.declare(

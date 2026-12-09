@@ -661,7 +661,7 @@ const requireThinkingSignature = (request: LLMRequest, signature: string | undef
   if (signature === "") return false
   const provider = request.model.provider.toLowerCase()
   const model = request.model.id.toLowerCase()
-  const baseURL = (ProviderShared.baseURL(request.model) ?? "").toLowerCase()
+  const baseURL = (request.model.api.baseURL ?? "").toLowerCase()
   if (
     provider === "kimi-for-coding" ||
     provider === "moonshotai" ||

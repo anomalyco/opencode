@@ -8,7 +8,6 @@ import {
   UnsupportedOperationError,
   AIError,
   AssistantMessage,
-  type LanguageModel,
   type LLMRequest,
   SystemMessage,
   ToolMessage,
@@ -509,7 +508,7 @@ const formatContentTypes = (types: ReadonlyArray<ContentType>) => {
 export const supportsContent = <const Type extends ContentType>(
   part: ContentPart,
   types: ReadonlyArray<Type>,
-): part is Extract<ContentPart, { readonly type: Type }> => (types as ReadonlyArray<ContentType>).includes(part.type)
+): part is Extract<ContentPart, { readonly type: Type }> => types.some((type) => type === part.type)
 
 export const unsupportedContent = (
   route: string,
@@ -610,12 +609,6 @@ function compressBodyAsync(
       resume(Effect.succeed(undefined))
     }
   })
-}
-
-/** The model's base URL once it is read; protocols see requests whose model URL is resolved. */
-export const baseURL = (model: LanguageModel) => {
-  const url = model.api.baseURL
-  return typeof url === "string" ? url : undefined
 }
 
 export * as ProviderShared from "./shared.js"

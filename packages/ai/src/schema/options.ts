@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Schema, Struct } from "effect"
 import { ModelID, ProviderID } from "./ids.js"
 import type { Api } from "../api.js"
 import { internal, view } from "../api-internal.js"
@@ -165,12 +165,10 @@ export const GenerationOptions = Schema.Struct({
 export interface GenerationOptionsFields extends Schema.Schema.Type<typeof GenerationOptions> {}
 
 /** Pick the generation knobs out of each item; later items win per knob. */
+// `Object.fromEntries` can't carry the field names back to the type.
 export const mergeGeneration = (...items: ReadonlyArray<GenerationOptionsFields | undefined>) =>
   Object.fromEntries(
-    Object.keys(GenerationOptions.fields).map((key) => [
-      key,
-      last(items.map((item) => item?.[key as keyof GenerationOptionsFields])),
-    ]),
+    Struct.keys(GenerationOptions.fields).map((key) => [key, last(items.map((item) => item?.[key]))]),
   ) as GenerationOptionsFields
 
 /** Request options a model applies under each request: the same keys as a request, and the request wins. */
@@ -187,6 +185,7 @@ export const mergeRequestOptions = (
     ...mergeGeneration(...items),
     native: mergeNativeOptions(...items.map((item) => item?.native)),
   }).filter(([, value]) => value !== undefined)
+  // Dropping unset keys keeps `RequestOptions`' fields, which `Object.fromEntries` can't show.
   return merged.length === 0 ? undefined : (Object.fromEntries(merged) as RequestOptions)
 }
 
@@ -314,9 +313,9 @@ export const mergeCapabilities = (...layers: ReadonlyArray<Capabilities | undefi
   return defined.reduce<Capabilities>(
     (merged, layer) =>
       Object.fromEntries(
-        [...new Set([...Object.keys(merged), ...Object.keys(layer)])].flatMap((key) => {
-          const before = merged[key as keyof Capabilities]
-          const after = layer[key as keyof Capabilities]
+        [...new Set([...Struct.keys(merged), ...Struct.keys(layer)])].flatMap((key) => {
+          const before = merged[key]
+          const after = layer[key]
           if (after === undefined) return before === undefined ? [] : [[key, before]]
           if (isRecord(before) && isRecord(after)) return [[key, { ...before, ...after }]]
           return [[key, after]]

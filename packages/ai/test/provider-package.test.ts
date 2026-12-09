@@ -390,6 +390,13 @@ describe("provider package entrypoints", () => {
     ).toEqual(configuration("anthropic", "Anthropic apiKey cannot be combined with authToken"))
   })
 
+  test("rejects an authToken that isn't a string when the model is made", async () => {
+    const Anthropic = await import("@opencode/ai/providers/anthropic")
+    expect(await failure(() => loose(Anthropic.model, "claude-sonnet-4-6", { authToken: 123 }))).toEqual(
+      configuration("anthropic", "Anthropic authToken must be a string"),
+    )
+  })
+
   test("maps legacy OpenAI organization and project settings to headers", () => {
     const selected = model("gpt-5", {
       apiKey: "fixture",
@@ -688,7 +695,9 @@ describe("provider package settings", () => {
     // Core passes AI SDK credentials without a region and relies on AWS_REGION.
     expect(await baseURL(() => converse({ credentials: keys }), { AWS_REGION: "us-west-2" })).toBe(runtime("us-west-2"))
     expect(
-      await baseURL(() => loose(Mantle.model, "openai.gpt-oss-120b", { credentials: keys }), { AWS_REGION: "us-west-2" }),
+      await baseURL(() => loose(Mantle.model, "openai.gpt-oss-120b", { credentials: keys }), {
+        AWS_REGION: "us-west-2",
+      }),
     ).toBe("https://bedrock-mantle.us-west-2.api.aws/v1")
     expect(await baseURL(() => converse({}), { AWS_DEFAULT_REGION: "eu-north-1" })).toBe(runtime("eu-north-1"))
     expect(await baseURL(() => converse({}))).toBe(runtime("us-east-1"))

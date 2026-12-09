@@ -400,6 +400,7 @@ export function http(
     | DecisionInput<string>
     | EmbeddingInput<string>,
 ): Any {
+  // This signature can't tie each input's protocol to its kind's requests; the overloads do.
   if (input.kind !== "language") return { ...input, with: withMedia } as Media | Decision | Embedding
   return {
     name: input.name,

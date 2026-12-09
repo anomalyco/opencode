@@ -1,4 +1,4 @@
-import { Config, Effect, Redacted } from "effect"
+import { Config, Effect, Redacted, Struct } from "effect"
 import { Api } from "./api.js"
 import { internal, view } from "./api-internal.js"
 import { DecisionModelCompatibility } from "./decision.js"
@@ -7,6 +7,7 @@ import type { Model } from "./model.js"
 import type { ProviderPackage } from "./provider-package.js"
 import { Auth } from "./route/auth.js"
 import { Secret } from "./secret.js"
+import { isRecord } from "./utils/record.js"
 import {
   AIError,
   type Capabilities,
@@ -90,7 +91,7 @@ const ACCESSORS: { readonly [K in Api.Kind]: AccessorName<K> } = {
   language: "model",
 }
 
-const KINDS = Object.keys(ACCESSORS) as ReadonlyArray<Api.Kind>
+const KINDS = Struct.keys(ACCESSORS)
 
 type KindApi<A extends Apis, K extends Api.Kind> = Listed<NonNullable<A[K]>>
 
@@ -277,7 +278,8 @@ const identify = <A extends Apis, C extends Catalog>(
  */
 const credential = <A extends Apis>(input: Input<A>, settings: Settings & ProviderPackage.Settings) => {
   const token = input.auth?.authToken === true ? settings.authToken : undefined
-  const bearer = token === undefined ? undefined : custom(Auth.bearer(token as string))
+  // A token that isn't a string fails when the model is made, in `bind`.
+  const bearer = typeof token === "string" ? custom(Auth.bearer(token)) : undefined
   const key = keySource(settings.apiKey)
   const env = new Map<ReadonlyArray<string>, AuthSource>()
   return (auth: Auth.Authentication | undefined): AuthSource => {
@@ -330,6 +332,7 @@ export const entrypoint =
         : apis.find((item) => item.name === options.api)
     // A name outside the provider's APIs is a type error; only untyped callers reach this.
     if (api === undefined) throw unsupported(built.id, "model", `${built.id} serves no API named ${options?.api}`)
+    // Every accessor takes a model ID and a definition; the provider's type lists them by name.
     const accessors = built as Record<string, (modelID: string, definition: Definition) => unknown>
     // Hosts that load package paths bring their own catalog, so the definition is always explicit and the bundled one
     // is never read.
@@ -375,14 +378,16 @@ const bind = <A extends Apis, K extends Api.Kind>(
   const takesToken = input.auth?.authToken === true
   const { authToken, ...rest } = flat
   const token = takesToken ? authToken : undefined
-  const native = { ...(takesToken ? rest : flat), ...(earlier as NativeOptions | undefined), ...named }
+  const native = { ...(takesToken ? rest : flat), ...(isRecord(earlier) ? earlier : undefined), ...named }
   const connection = {
     baseURL:
-      apiKey !== undefined && token !== undefined
-        ? invalid(input, "apiKey cannot be combined with authToken")
-        : input.requireBaseURL
-          ? baseURL || invalid(input, "providers require a baseURL")
-          : (baseURL ?? Api.baseURL(api.baseURL, modelID) ?? input.baseURL),
+      token !== undefined && typeof token !== "string"
+        ? invalid(input, "authToken must be a string")
+        : apiKey !== undefined && token !== undefined
+          ? invalid(input, "apiKey cannot be combined with authToken")
+          : input.requireBaseURL
+            ? baseURL || invalid(input, "providers require a baseURL")
+            : (baseURL ?? Api.baseURL(api.baseURL, modelID) ?? input.baseURL),
     // How the API sends a key; the key itself is the model's `auth`.
     auth: api.auth ?? input.auth,
     metadataKey: api.metadataKey ?? input.metadataKey ?? input.id,
