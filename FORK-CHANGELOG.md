@@ -4,6 +4,7 @@ Changes from upstream opencode, newest first.
 
 ## December 9, 2026
 
+- Major revamp systems: a new `/ship` command that scaffolds Cruise Ship Simulator Luau modules straight from the ship-systems skill architecture, and the tableboard agent now loads the skill whenever a task touches ship alarms or safety systems.
 - Information: the README's fork section gained an Information block answering the five most common questions (free, keyless, one model everywhere, no Safety Mark 58, upstream sync).
 - Updated description: the repo description now names free, unlimited and keyless, Gemini 3.8 Flash everywhere, the speed rules, the built-in Luau tooling, the pokecode theme and the upstream sync.
 - Detail: the README's fork section now documents every built-in in its own paragraph (tableboard agent, /luau, /poke, ship-systems skill, speed rules, pokecode theme), each with its file path.
