@@ -211,6 +211,13 @@ pub struct State {
 }
 
 impl State {
+    /// True when Settings has in-flight background work (worktree delete timers or an armed
+    /// unavailable-server retry probe) that must continue polling after Settings closes.
+    pub fn has_background_work(&self) -> bool {
+        self.worktrees.has_pending_work()
+            || matches!(self.server.wait, servers::unavailable::Wait::Armed { .. })
+    }
+
     /// Takes focus out of every field on the pages.
     pub fn blur_fields(&mut self) {
         self.search.focused = false;
@@ -292,7 +299,8 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         host.settings_pages_mut().models_paint.reset();
     }
     if host.settings_pages().page == Page::About {
-        host.settings_pages_mut().wordmark.activate(false);
+        let now = host.clock();
+        host.settings_pages_mut().wordmark.activate(false, now);
         about::close_notices(host);
     }
     host.settings_pages_mut().page = page;
@@ -306,7 +314,8 @@ pub fn open_page(host: &mut dyn SettingsHost, page: Page, tx: &mut Tx) {
     let about = page == Page::About;
     show_page(host, page);
     if about {
-        host.settings_pages_mut().wordmark.activate(true);
+        let now = host.clock();
+        host.settings_pages_mut().wordmark.activate(true, now);
     }
 }
 

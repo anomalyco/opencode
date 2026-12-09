@@ -11,7 +11,7 @@ use std::time::Duration;
 use opencode_kernel::{LifecycleScheduler, Phase, Stage};
 use opencode_kit::model::Delivery;
 use rune::time::Instant;
-use rune::{Tx, Waker};
+use rune::{Tracked, Tx, Waker};
 use rune_perf_monitor::{HostSpanHandle, HostSpanId, HostSpanToken};
 
 use crate::{
@@ -78,24 +78,17 @@ pub(crate) mod stage {
     ];
 }
 
-/// Maximum interval (seconds) between full background system polls while a pane or sidebar
-/// resize handle is actively dragged so long drags never starve deferred polls.
-const DRAG_BG_INTERVAL_SECS: f64 = 0.10;
-/// Trailing single-shot flush delay (seconds) armed only when a same-clock follow-up poll
-/// (`now.to_bits() == prev.to_bits()`) defers background work, guaranteeing deferred systems run
-/// promptly if the window goes idle after that frame without spinning at the same clock.
-const SAME_FRAME_FLUSH_DELAY_SECS: f64 = 0.016;
 /// Minimum interval (seconds) between launch first-screen snapshot writes (`saved_list`,
 /// `saved_catalog`, `saved_gutters`) triggered by window hide / occlusion (`Cmd+Tab`).
 /// `save_on_close` and `save_on_quit` always save unconditionally.
 const HIDE_SNAPSHOT_COOLDOWN_SECS: f64 = 180.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PollMode {
-    Full,
-    Drag,
-    SameFrame,
-}
+use crate::shell::tick_cadence::{
+    BG_SRV_WAKE_KEY, BgServerCadence, BgServerEvent, CADENCE_WAKE_KEY, PollCadence,
+    PollCadenceDecision, PollCadenceEvent, PollCadenceInput, PollMode, QuietStamp, apply_wake,
+    capture_quiet_stamp, skip_mask_for, step_bg_server_cadence, step_poll_cadence,
+    system_skip_flags,
+};
 
 /// Precomputed per-system deferral bitmasks (`1 B` per system) keyed by resolved `schedule_id`.
 struct SkipPlan {
@@ -116,18 +109,14 @@ struct SpanPlan {
     entries: Box<[SystemSpanPlan]>,
 }
 
-/// Per-frame tick handoff slot carrying the pre-stream `dock_face` snapshot from `tick.stream`
-/// into Derive's `timeline.dock_morph` and untracked `Cell`s for drag / same-frame poll throttling.
-///
-/// Storing `asked_dock_face` in a `Cell` avoids two `Tracked<TickFrame>` version bumps per poll.
+/// Per-frame tick handoff slot carrying `asked_dock_face`, explicit cadence state machines, and
+/// cached scheduler plans in untracked `Cell`s (zero `Tracked` bumps per poll).
 #[derive(Default)]
 struct TickFrame {
     asked_dock_face: Cell<Option<String>>,
-    last_bg_at: Cell<Option<f64>>,
-    last_drag_bg_at: Cell<Option<f64>>,
-    was_dragging: Cell<bool>,
-    last_bg_srv_at: Cell<Option<f64>>,
-    bg_srv_was_dragging: Cell<bool>,
+    cadence: Cell<PollCadence>,
+    bg_srv_cadence: Cell<BgServerCadence>,
+    current_mode: Cell<PollMode>,
     last_hide_save_at: Cell<Option<f64>>,
     skip_plan: Cell<Option<SkipPlan>>,
     span_plan: Cell<Option<SpanPlan>>,
@@ -140,7 +129,7 @@ static TICK_FRAME: opencode_kernel::Slot<TickFrame> = opencode_kernel::Slot::new
 pub(crate) fn is_resize_dragging(s: &App) -> bool {
     s.kernel.slots.untracked(&crate::panels::SIDE).is_resizing()
         || matches!(
-            rune::Tracked::untracked(&s.gestures.sidebar_drag),
+            Tracked::untracked(&s.gestures.sidebar_drag),
             crate::view::sidebar::Resize::Dragging(_)
         )
 }
@@ -156,120 +145,62 @@ fn ensure_tick_frame(s: &mut App) -> &TickFrame {
 }
 
 /// Decides whether parked background server halves (`poll.bg_servers`) should swap in and poll
-/// on this tick. Throttles to `DRAG_BG_INTERVAL_SECS` during active resize drags and coalesces
-/// back-to-back same-frame `pollCount: 2` re-polls, flushing immediately when a drag ends and
-/// always arming `tx.wake_at` so no deferred server update is ever dropped.
+/// on this tick via [`BgServerCadence`], throttling quiet animation frames and resize drags while
+/// flushing immediately on `PollMode::Full` and drag release.
 pub(crate) fn should_poll_bg_servers(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    let dragging = is_resize_dragging(s);
-    if !can_throttle(s) {
-        let tf = ensure_tick_frame(s);
-        tf.last_bg_srv_at.set(Some(now));
-        tf.bg_srv_was_dragging.set(dragging);
-        return true;
-    }
+    let (dragging, throttle) = (is_resize_dragging(s), can_throttle(s));
     let tf = ensure_tick_frame(s);
-    let was_dragging = tf.bg_srv_was_dragging.replace(dragging);
-    let last = tf.last_bg_srv_at.get();
-    if was_dragging && !dragging {
-        tf.last_bg_srv_at.set(Some(now));
-        return true;
-    }
-    if dragging {
-        if let Some(prev) = last && now >= prev && (now - prev) + 1e-4 < DRAG_BG_INTERVAL_SECS {
-            tx.wake_at(prev + DRAG_BG_INTERVAL_SECS);
-            return false;
-        }
-    } else if last.is_some_and(|prev| prev.to_bits() == now.to_bits()) {
-        tx.wake_at(now + SAME_FRAME_FLUSH_DELAY_SECS);
-        return false;
-    }
-    tf.last_bg_srv_at.set(Some(now));
-    true
+    let mut state = tf.bg_srv_cadence.get();
+    let event = BgServerEvent::Poll { now, throttle, dragging, mode: tf.current_mode.get() };
+    let (should_poll, wake) = step_bg_server_cadence(&mut state, event);
+    tf.bg_srv_cadence.set(state);
+    apply_wake(tx, BG_SRV_WAKE_KEY, wake);
+    should_poll
 }
 
-fn select_poll_mode(s: &mut App, now: f64, tx: &mut Tx) -> PollMode {
-    let dragging = is_resize_dragging(s);
-    if !can_throttle(s) {
-        let tf = ensure_tick_frame(s);
-        tf.last_bg_at.set(Some(now));
-        tf.last_drag_bg_at.set(Some(now));
-        tf.was_dragging.set(dragging);
-        return PollMode::Full;
-    }
+/// Resets [`BgServerCadence`] and cancels any pending `BG_SRV_WAKE_KEY` when zero parked servers remain.
+pub(crate) fn cancel_bg_servers_wake(s: &mut App, tx: &mut Tx) {
+    let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) else { return };
+    let mut state = tf.bg_srv_cadence.get();
+    let (_, wake) = step_bg_server_cadence(&mut state, BgServerEvent::Empty);
+    tf.bg_srv_cadence.set(state);
+    apply_wake(tx, BG_SRV_WAKE_KEY, wake);
+}
+
+fn select_poll_cadence(s: &mut App, now: f64, tx: &mut Tx) -> (PollCadenceDecision, QuietStamp) {
+    let stamp = capture_quiet_stamp(s, tx);
+    let settings_busy = s
+        .kernel
+        .slots
+        .try_untracked(&crate::settings::SETTINGS_PAGES)
+        .is_some_and(|sp| sp.has_background_work());
+    let input = PollCadenceInput {
+        now,
+        throttle: can_throttle(s),
+        dragging: is_resize_dragging(s),
+        input_active: tx.input_waiting() || tx.is_app_dragging(),
+        settings_active: s.settings_open() || settings_busy,
+        stamp,
+    };
     let tf = ensure_tick_frame(s);
-    let was_dragging = tf.was_dragging.replace(dragging);
-    if was_dragging && !dragging {
-        tf.last_bg_at.set(Some(now));
-        tf.last_drag_bg_at.set(Some(now));
-        return PollMode::Full;
-    }
-    if dragging {
-        if let Some(prev) = tf.last_drag_bg_at.get() && now >= prev && (now - prev) + 1e-4 < DRAG_BG_INTERVAL_SECS {
-            tx.wake_at(prev + DRAG_BG_INTERVAL_SECS);
-            return PollMode::Drag;
-        }
-        tf.last_bg_at.set(Some(now));
-        tf.last_drag_bg_at.set(Some(now));
-        return PollMode::Full;
-    }
-    if tf.last_bg_at.get().is_some_and(|prev| prev.to_bits() == now.to_bits()) {
-        tx.wake_at(now + SAME_FRAME_FLUSH_DELAY_SECS);
-        return PollMode::SameFrame;
-    }
-    tf.last_bg_at.set(Some(now));
-    tf.last_drag_bg_at.set(Some(now));
-    PollMode::Full
+    let mut state = tf.cadence.get();
+    let decision = step_poll_cadence(&mut state, PollCadenceEvent::Begin(input));
+    tf.cadence.set(state);
+    tf.current_mode.set(decision.mode);
+    apply_wake(tx, CADENCE_WAKE_KEY, decision.wake);
+    (decision, stamp)
 }
 
-const SKIP_SAME_FRAME: u8 = 1 << 0;
-const SKIP_SETTINGS_CLOSED: u8 = 1 << 1;
-const SKIP_DRAG: u8 = 1 << 2;
-
-#[inline]
-const fn skip_mask_for(mode: PollMode, settings_open: bool) -> u8 {
-    match mode {
-        PollMode::Full => 0,
-        PollMode::SameFrame => {
-            if settings_open { SKIP_SAME_FRAME } else { SKIP_SAME_FRAME | SKIP_SETTINGS_CLOSED }
-        }
-        PollMode::Drag => {
-            let base = SKIP_SAME_FRAME | SKIP_DRAG;
-            if settings_open { base } else { base | SKIP_SETTINGS_CLOSED }
-        }
-    }
-}
-
-/// Purely periodic/background systems safe to skip on same-clock follow-up polls
-/// (`PollMode::SameFrame`) and active resize drags (`PollMode::Drag`). Evaluated once per
-/// resolved schedule to build the dense `SkipPlan` byte table.
-/// `tab-groups.poll` stays always-live (O(1) via `AutoGroupStamp`) so input-to-commit tab
-/// reconciliation/expansion never flickers; `restore.persist` stays live on `SameFrame` so
-/// immediate composer draft journaling never lags a poll (deferred only in `Drag`).
-fn system_skip_flags(name: &'static str) -> u8 {
-    match name {
-        "windows.persist" | "tab_hibernate.poll" | "annotations.poll_saved"
-        | "updater.poll_owed" | "windows.peer.behind" | "reconnect.audit"
-        | "free_limit.poll" | "servers.health" | "projects.home" | "project_switcher.poll"
-        | "launch.trace" | "appearance.poll" | "text_rendering.poll" | "language.poll"
-        | "export_logs.poll" | "updater.poll" | "egg.poll" | "office.poll" | "glitch.poll"
-        | "open_in.poll" | "tips.poll" | "automations.poll" | "auto_tab_groups.poll"
-        | "snooze-tabs.poll" | "workspace_tools.rune_mcp" => SKIP_SAME_FRAME,
-        "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
-        | "settings.project" | "settings.about" | "settings.theme_picker"
-        | "settings.projects" => SKIP_SETTINGS_CLOSED,
-        "restore.persist" | "session_menu.unread" | "session_menu.preferences"
-        | "restore.places" | "restore.undo" | "dictation.poll" | "appearance.icons"
-        | "speech.poll" | "notifications.poll" | "deep_links.drain" | "flags.poll"
-        | "quote.poll" | "line_comments.poll" | "history.message_nav" | "files.reply_links"
-        | "turn_errors.poll" | "copied.poll" | "diagram.poll" | "model_picker.hover"
-        | "background.poll" | "find.poll" | "workspace_tools.home_search" | "switcher.poll"
-        | "location_missing.poll" | "mentions.poll" | "session_menu.poll_rename"
-        | "session_menu.poll_delete" | "workspace_tools.branch_picker" | "browser_rpc.poll"
-        | "turn_diffs.poll" | "review.poll" | "files.poll" | "plugin_host.inspector.poll"
-        | "tab_hints.poll" | "tab_preview.poll" | "sidebar-sections.poll"
-        | "new_navigation.poll" | "inbox_model.poll" | "session_status.poll" => SKIP_DRAG,
-        _ => 0,
-    }
+fn finish_poll_cadence(s: &mut App, now: f64, mode: PollMode, pre_stamp: QuietStamp, tx: &mut Tx) {
+    let post_stamp = capture_quiet_stamp(s, tx);
+    let tf = ensure_tick_frame(s);
+    let mut state = tf.cadence.get();
+    let decision = step_poll_cadence(
+        &mut state,
+        PollCadenceEvent::Finished { now, mode, pre_stamp, post_stamp },
+    );
+    tf.cadence.set(state);
+    apply_wake(tx, CADENCE_WAKE_KEY, decision.wake);
 }
 
 fn take_skip_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SkipPlan {
@@ -629,12 +560,8 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if s.fixture_run.stage.is_some_and(|st| st.watch()) {
         s.composer.focused = false;
     }
-    let mode = select_poll_mode(s, now, tx);
-    let skip_mask = if mode == PollMode::Full {
-        0
-    } else {
-        skip_mask_for(mode, s.settings_open())
-    };
+    let (decision, pre_stamp) = select_poll_cadence(s, now, tx);
+    let skip_mask = skip_mask_for(decision.mode, decision.skip_settings);
     let scheduler = s.kernel.scheduler.clone();
     let perf_spans = crate::shell::perf::active_span_handle(s);
     let (app_changed, perf_changed) = if let Some(ref spans) = perf_spans {
@@ -678,6 +605,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         };
         (app_changed, run_poll_tail(s, tx, app_changed))
     };
+    finish_poll_cadence(s, now, decision.mode, pre_stamp, tx);
     if app_changed {
         return true;
     }

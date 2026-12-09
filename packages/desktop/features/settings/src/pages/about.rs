@@ -237,7 +237,8 @@ impl Default for Wordmark {
 }
 
 impl Wordmark {
-    pub fn activate(&mut self, active: bool) {
+    pub fn activate(&mut self, active: bool, now: f64) {
+        self.clock.set(now);
         self.step(Event::Active(active), |_| 0.0);
     }
 

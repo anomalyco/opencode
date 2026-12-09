@@ -497,15 +497,19 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
             perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ, Some("plugin_host.media"),
             || {
                 let img_c = app.plugins.shared.images.borrow_mut().poll();
-                let media_c = app.plugins.shared.videos.borrow_mut().poll()
-                    | app.plugins.shared.audio.borrow_mut().poll();
-                let audio_lv = app.plugins.shared.audio.borrow_mut().take_level_updates();
-                let video_c = app.plugins.shared.videos.borrow_mut().take_changed();
-                let mut post_c = crate::plugin_host::ui::tooltip::poll(app, tx);
-                post_c |= crate::plugin_host::native::embeds::poll(app, tx);
+                let (vid_c, video_c) = {
+                    let mut v = app.plugins.shared.videos.borrow_mut();
+                    (v.poll(), v.take_changed())
+                };
+                let (aud_c, audio_lv) = {
+                    let mut a = app.plugins.shared.audio.borrow_mut();
+                    (a.poll(), a.take_level_updates())
+                };
+                let mut post_c = crate::plugin_host::ui::tooltip::poll(app, tx)
+                    | crate::plugin_host::native::embeds::poll(app, tx);
                 let embed_m = crate::plugin_host::native::embeds::take_messages(app);
-                post_c |= crate::plugin_host::services::timeline::poll(app, tx);
-                post_c |= crate::plugin_host::services::composer_state::poll_route(app);
+                post_c |= crate::plugin_host::services::timeline::poll(app, tx)
+                    | crate::plugin_host::services::composer_state::poll_route(app);
                 // A flyout row's aim came due: the row under the resting pointer takes over.
                 if let Overlay::Popover { flyout, .. } = &app.plugins.overlay
                     && let Some((attempt, due)) = flyout.due()
@@ -532,7 +536,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
                         post_c = true;
                     }
                 }
-                (img_c, media_c, post_c, audio_lv, video_c, embed_m)
+                (img_c, vid_c | aud_c, post_c, audio_lv, video_c, embed_m)
             },
         );
     changed |= img_changed | media_changed | post_img_changed;
@@ -547,7 +551,8 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
             std::mem::take(&mut *q)
         }
     };
-    let active_srv = (!events.is_empty() || !app.plugins.dormant.catch_up.is_empty())
+    let has_any_catch_up = !app.plugins.dormant.catch_up.is_empty();
+    let active_srv = (!events.is_empty() || has_any_catch_up)
         .then(|| services::session::server_id(crate::servers::runtime::active(app)));
     let proc_limit = bounded.then_some(MAX_DRAIN_PER_POLL);
     let pre_loop_dirty = changed_before_images || post_img_changed;
@@ -556,26 +561,26 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
     let cur_closed_seq = services::app_meta::host_window_closed_seq();
     let cur_removed_seq = services::app_meta::workspace_removed_seq();
     for i in 0..app.plugins.list.len() {
-        let p = &app.plugins.list[i];
-        let Some(vm) = p.script().and_then(Script::vm_id) else { continue };
-        let half = p.half.clone();
-        let before = half.epoch.get();
-        let label = perf_spans.as_ref().map(|_| crate::shell::perf::spans::bundled_plugin_label(p.tier, &p.manifest.id));
-        let broadcast_pending = half.host_window_closed_seq.get() != cur_closed_seq
-            || half.workspace_removed_seq.get() != cur_removed_seq;
-        let run_watches = !half.signals.borrow().is_empty()
-            && (fresh || (transcript_fresh && half.watches_transcript()) || pre_loop_dirty || epoch() != loop_entry_epoch || services::store::generation() != entry_store_gen || broadcast_pending);
-        let has_catch_up = app.plugins.dormant.catch_up.contains_key(&*half.id);
-        let has_work = run_watches
-            || half.procs.has_pending()
-            || half.watchers.has_pending()
-            || half.sockets.has_pending()
-            || has_catch_up
-            || (!events.is_empty() && !half.events.borrow().is_empty())
-            || video_changes.iter().any(|(id, _)| *id == *half.id)
-            || audio_levels.iter().any(|lv| lv.plugin == *half.id && lv.vm == Some(vm))
-            || embed_messages.iter().any(|(id, mvm, _, _)| *id == half.id && *mvm == Some(vm));
+        let (vm, before, label, broadcast_pending, run_watches, has_catch_up, has_work) = {
+            let p = &app.plugins.list[i];
+            let Some(vm) = p.script().and_then(Script::vm_id) else { continue };
+            let half = &p.half;
+            let label = perf_spans.as_ref().map(|_| crate::shell::perf::spans::bundled_plugin_label(p.tier, &p.manifest.id));
+            let broadcast_pending = half.host_window_closed_seq.get() != cur_closed_seq
+                || half.workspace_removed_seq.get() != cur_removed_seq;
+            let run_watches = !half.signals.borrow().is_empty()
+                && (fresh || (transcript_fresh && half.watches_transcript()) || pre_loop_dirty || epoch() != loop_entry_epoch || services::store::generation() != entry_store_gen || broadcast_pending);
+            let has_catch_up = has_any_catch_up && app.plugins.dormant.catch_up.contains_key(&*half.id);
+            let has_work = run_watches || half.procs.has_pending() || half.watchers.has_pending()
+                || half.sockets.has_pending() || has_catch_up
+                || (!events.is_empty() && !half.events.borrow().is_empty())
+                || video_changes.iter().any(|(id, _)| *id == *half.id)
+                || audio_levels.iter().any(|lv| lv.plugin == *half.id && lv.vm == Some(vm))
+                || embed_messages.iter().any(|(id, mvm, _, _)| *id == half.id && *mvm == Some(vm));
+            (vm, half.epoch.get(), label, broadcast_pending, run_watches, has_catch_up, has_work)
+        };
         let mut ran = if has_work {
+            let half = app.plugins.list[i].half.clone();
             crate::shell::perf::spans::record_opt(perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_EVENTS, label, || {
                 let mut ran = false;
                 let (proc_events, proc_more) = services::process::drain_bounded(&half, vm, proc_limit);
@@ -626,6 +631,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
         };
         // Always advance watermarks even for unsubscribed plugins so broadcast_pending never spins.
         if broadcast_pending {
+            let half = &app.plugins.list[i].half;
             half.host_window_closed_seq.set(cur_closed_seq);
             half.workspace_removed_seq.set(cur_removed_seq);
         }
@@ -635,7 +641,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
             perf_spans.as_ref(), crate::shell::perf::spans::POLL_PLUGINS_VM, label,
             || cx::enter(app, || script.poll(now, tx)),
         );
-        changed |= half.epoch.get() != before || (!half.owns_redraw && ran);
+        changed |= p.half.epoch.get() != before || (!p.half.owns_redraw && ran);
     }
     if services::store::generation() != loop_entry_store_gen {
         tx.wake_after(std::time::Duration::ZERO);

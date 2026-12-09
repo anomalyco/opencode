@@ -650,6 +650,8 @@ pub struct FilesPane {
     pub(crate) shown_watched: Option<(String, String)>,
     /// Last observed `side_open()` state so collapsing the side panel on a non-file tab trims RAM.
     pub(crate) shown_side_open: bool,
+    /// Last settled [`FilesHost::visibility_stamp`] for zero-alloc quiet `poll_files` ticks.
+    pub(crate) last_vis_stamp: std::cell::Cell<Option<u64>>,
     /// Last observed set of concrete visible `file:` tabs across `Side`, `Split`, `Bottom`, narrow.
     pub(crate) shown_visible: Vec<(String, String)>,
     /// The session on screen last, so one that comes to show reads what changed meanwhile.
@@ -703,6 +705,7 @@ impl Default for FilesPane {
             shown: None,
             shown_watched: None,
             shown_side_open: false,
+            last_vis_stamp: std::cell::Cell::new(None),
             shown_visible: Vec::new(),
             shown_session: None,
             shown_tree: None,

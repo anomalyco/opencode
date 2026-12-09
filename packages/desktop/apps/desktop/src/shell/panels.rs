@@ -661,7 +661,7 @@ fn plugin_watched_stamp(app: &App) -> u64 {
     let stamp = |cell_id: u64, cell_ver: u64| (cell_id, cell_ver);
     let slots = &app.kernel.slots;
     let mut h = DefaultHasher::new();
-    crate::servers::runtime::active(app).hash(&mut h);
+    (Tracked::id(app.checkout.tracked()), app.checkout.version()).hash(&mut h);
     [
         stamp(Tracked::id(&app.sessions), Tracked::version(&app.sessions)),
         stamp(Tracked::id(&app.projects), Tracked::version(&app.projects)),
@@ -687,11 +687,10 @@ fn plugin_watched_stamp(app: &App) -> u64 {
         crate::Source::Live { server, .. } => (true, server.base.as_str()).hash(&mut h),
         crate::Source::Fixture => (false, "").hash(&mut h),
     }
-    let p = crate::palette::pal(app.plugins.dark.get());
     (
-        p.theme,
-        p.generation,
-        p.dark,
+        crate::themes::active(),
+        crate::themes::generation(),
+        app.plugins.dark.get(),
         opencode_i18n::I18N.locale(),
         crate::plugin_host::services::servers_version(app),
         app.plugins.window_blurred.get(),
@@ -702,13 +701,17 @@ fn plugin_watched_stamp(app: &App) -> u64 {
         .hash(&mut h);
     // Editor focus can change through interior mutability (`editors::{focus,blur}`) before
     // `requests::carry_out` bumps the plugin epoch; XOR makes the hash order-independent.
-    let mut editor_focus = 0u64;
-    for (key, edit) in app.plugins.editors.borrow().iter() {
-        let mut eh = DefaultHasher::new();
-        (key, edit.focused).hash(&mut eh);
-        editor_focus ^= eh.finish();
+    let editors = app.plugins.editors.borrow();
+    if !editors.is_empty() {
+        let mut editor_focus = 0u64;
+        for (key, edit) in editors.iter() {
+            let mut eh = DefaultHasher::new();
+            (key, edit.focused).hash(&mut eh);
+            editor_focus ^= eh.finish();
+        }
+        editor_focus.hash(&mut h);
     }
-    editor_focus.hash(&mut h);
+    drop(editors);
     // Lazily created signals (`Store`, `Contracts`, `editor`, `Browser.Changed`) register via
     // `RefCell` without bumping `epoch()`; hashing each plugin's signal count ensures
     // `fire_watched` baselines new signals before their first real mutation arrives.

@@ -14,4 +14,5 @@ pub mod panels;
 pub mod perf;
 pub mod tab_hibernate;
 pub mod tabs;
+pub(crate) mod tick_cadence;
 pub mod view;

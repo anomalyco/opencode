@@ -246,3 +246,68 @@ pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) 
     });
     true
 }
+
+/// Lightweight untracked structural stamp covering every host input read by `poll_files`
+/// visibility checks (`active_session_id`, `side_open`, `active_file_tab`,
+/// `files_tree_shown_session`, `visible_file_tabs`, `live_server`, `session_directory`).
+///
+/// Returns `None` (bypassing the fast path) when a session has stored `file:` tabs alongside an
+/// active non-`file:` dynamic plugin panel whose visibility may depend on composer text or live
+/// plugin predicates.
+pub(crate) fn visibility_stamp(app: &App) -> Option<u64> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use rune::Tracked;
+
+    let slots = &app.kernel.slots;
+    if let Some(view_sid) = app.active_session_id()
+        && let Some(side) = slots.try_untracked(&crate::panels::SIDE)
+        && let Some(st) = side.sessions.get(app.panel_root(view_sid))
+    {
+        let tabs = &st.tab_state.tabs;
+        if let Some(act) = tabs.active.as_deref()
+            && !act.starts_with("file:")
+            && tabs.all.iter().any(|k| k.starts_with("file:"))
+            && let Some((plugin, _)) = act.split_once(':')
+            && let Some((_, p)) = Tracked::untracked(&app.plugins).running().find(|(_, p)| p.manifest.id == plugin)
+            && p.half.contribs.borrow().panels.iter().any(|c| c.f("enabled").is_some() || c.f("list").is_some())
+        {
+            return None;
+        }
+    }
+    let side_ver = slots.try_tracked(&crate::panels::SIDE).map_or((0, 0), |t| (Tracked::id(t), Tracked::version(t)));
+    let files_ver = slots.try_tracked(&super::FILES).map_or((0, 0), |t| (Tracked::id(t), Tracked::version(t)));
+    let sess_ver = crate::session_cost::sessions_structural_version(app);
+    let mut h = DefaultHasher::new();
+    [
+        (Tracked::id(&app.route), Tracked::version(&app.route)),
+        (Tracked::id(&app.tabs), Tracked::version(&app.tabs)),
+        side_ver,
+        files_ver,
+        (Tracked::id(&app.workspace_panes.panel_sidebar), Tracked::version(&app.workspace_panes.panel_sidebar)),
+        (Tracked::id(&app.workspace_panes.browser), Tracked::version(&app.workspace_panes.browser)),
+        (Tracked::id(&app.gestures.sidebar_drag), Tracked::version(&app.gestures.sidebar_drag)),
+        (Tracked::id(&app.layout), Tracked::version(&app.layout)),
+        (Tracked::id(&app.plugins), Tracked::version(&app.plugins)),
+        (crate::plugin_host::epoch(), crate::plugin_host::contrib::epoch()),
+        (Tracked::id(&app.source), Tracked::version(&app.source)),
+        sess_ver,
+    ]
+        .hash(&mut h);
+    (
+        (Tracked::id(&app.settings), Tracked::version(&app.settings)),
+        app.checkout.version(),
+        crate::plugin_host::surfaces_version(app),
+        app.plugins.mcp_calls.borrow().len(),
+        opencode_i18n::I18N.locale(),
+        app.narrow(),
+        app.narrow_view(),
+        app.fixture_run.stage.is_some(),
+        !app.fixture_run.fixture.is_null(),
+        app.plugins.panel_width.get().to_bits(),
+        app.plugins.last_sidebar_panel_w.get().to_bits(),
+        slots.try_untracked(&crate::panels::SIDE).map_or(0, |s| s.laid_w.get().to_bits()),
+    )
+        .hash(&mut h);
+    Some(h.finish())
+}

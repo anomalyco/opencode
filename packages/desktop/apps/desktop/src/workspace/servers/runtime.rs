@@ -646,21 +646,35 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     let mut changed = false;
     let parked_len = s.checkout.slot.parked.len();
-    let poll_bg = parked_len > 0 && crate::tick::should_poll_bg_servers(s, *s.clock, tx);
-    for i in 0..parked_len {
-        let Some(key) = s.checkout.slot.parked.get(i).map(|(k, ..)| k.clone()) else { break };
-        let waiting = s.checkout.state_untracked().boot == Boot::Ready
-            && Tracked::untracked(&s.launch)
-                .phase(key.as_str())
-                .is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. }));
-        if waiting {
-            with_server(s, &key, |s| {
-                s.open_outbox();
-                crate::launch::start(s, tx);
-            });
-        }
-        if (poll_bg || waiting) && key != s.checkout.slot.active {
-            changed |= with_server_inner(s, &key, false, |s| background(s, &key, tx)).unwrap_or(false);
+    if parked_len == 0 {
+        crate::tick::cancel_bg_servers_wake(s, tx);
+    } else {
+        let poll_bg = crate::tick::should_poll_bg_servers(s, *s.clock, tx);
+        let boot_ready = s.checkout.state_untracked().boot == Boot::Ready;
+        if poll_bg || boot_ready {
+            for i in 0..parked_len {
+                let (waiting, needs_bg) = {
+                    let Some((k, ..)) = s.checkout.slot.parked.get(i) else { break };
+                    let waiting = boot_ready
+                        && Tracked::untracked(&s.launch)
+                            .phase(k.as_str())
+                            .is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. }));
+                    (waiting, (poll_bg || waiting) && *k != s.checkout.slot.active)
+                };
+                if !waiting && !needs_bg {
+                    continue;
+                }
+                let Some(key) = s.checkout.slot.parked.get(i).map(|(k, ..)| k.clone()) else { break };
+                if waiting {
+                    with_server(s, &key, |s| {
+                        s.open_outbox();
+                        crate::launch::start(s, tx);
+                    });
+                }
+                if needs_bg && key != s.checkout.slot.active {
+                    changed |= with_server_inner(s, &key, false, |s| background(s, &key, tx)).unwrap_or(false);
+                }
+            }
         }
     }
     // Another server's inbox rows, as `snap` took them.

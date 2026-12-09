@@ -238,6 +238,11 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = abs_path;
     }
 
+    /// Structural visibility stamp covering active/visible file tabs, side/bottom/narrow
+    /// state, and session/server routing so quiet `poll_files` frames do zero allocations.
+    fn visibility_stamp(&self) -> Option<u64> {
+        None
+    }
     /// Whether the side panel region is currently open.
     fn side_open(&self) -> bool {
         false

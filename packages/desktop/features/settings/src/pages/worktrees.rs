@@ -45,6 +45,13 @@ pub struct State {
     pub filter: Filter,
 }
 
+impl State {
+    /// True while a worktree inspect/delete/collapse timer or pending removal is in flight.
+    pub fn has_pending_work(&self) -> bool {
+        !self.timers.is_empty() || !self.delete.removed.is_empty()
+    }
+}
+
 /// Which project's worktrees the page lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Filter {

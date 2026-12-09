@@ -639,7 +639,12 @@ fn open_settings_inner(host: &mut dyn SettingsHost, page: pages::Page, return_fo
     if !was_open {
         host.on_overlay_opened(OVERLAY_ID, return_focus);
     }
+    let about = page == pages::Page::About;
     pages::show_page(host, page);
+    if about {
+        let now = host.clock();
+        host.settings_pages_mut().wordmark.activate(true, now);
+    }
 }
 
 /// Closes Settings, clears search / capture / focus, and notifies `OverlayStack` (no-op in a Settings window).
@@ -648,6 +653,8 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
     let was_open = host.settings_open();
     host.set_settings_open(false);
     search::clear(host);
+    let now = host.clock();
+    host.settings_pages_mut().wordmark.activate(false, now);
     host.settings_pages_mut().shortcuts.capture = pages::shortcuts::Capture::Idle;
     host.settings_pages_mut().models_reveal = pages::models::Reveal::Idle;
     host.settings_pages_mut().console_expanded = false;

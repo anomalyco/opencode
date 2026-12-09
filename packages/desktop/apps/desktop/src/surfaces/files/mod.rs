@@ -211,6 +211,7 @@ impl FilesHost for App {
         self.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
     }
 
+    fn visibility_stamp(&self) -> Option<u64> { reply::visibility_stamp(self) }
     fn active_file_tab(&self) -> Option<(String, Option<String>)> {
         App::active_file_tab(self)
     }
