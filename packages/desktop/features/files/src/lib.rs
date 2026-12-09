@@ -108,6 +108,10 @@ pub struct SessionFiles {
     pub tree_load: TreeLoad,
     /// Throttled refresh lifecycle for an already-loaded workspace tree.
     pub tree_refresh: TreeRefresh,
+    /// Monotonic generation of the active live root load batch (0 = none).
+    pub(crate) tree_load_gen: u64,
+    /// Monotonic generation of the active live refresh batch (0 = none).
+    pub(crate) tree_refresh_gen: u64,
     /// Monotonic revision bumped whenever the rebuilt workspace tree changes.
     pub tree_rev: u64,
     /// What the narrow window's Files view shows (`narrow`).
@@ -158,6 +162,10 @@ pub enum TreeLoadEvent {
     Failed(Instant),
     /// Reset a failed state back to idle (e.g. off-screen session when stream reconnects).
     ResetFailed,
+    /// Release an in-flight `Loading` state whose reply was discarded as obsolete.
+    CancelLoading,
+    /// Reset any state back to idle (e.g. rebinding to another server or workspace directory).
+    Reset,
 }
 
 /// Effects returned by [`TreeLoad::step`].
@@ -171,13 +179,9 @@ pub enum TreeLoadEffect {
 }
 
 impl TreeLoad {
-    pub fn is_idle(self) -> bool {
-        matches!(self, Self::Idle)
-    }
-
-    pub fn is_ready(self) -> bool {
-        matches!(self, Self::Ready)
-    }
+    pub fn is_idle(self) -> bool { matches!(self, Self::Idle) }
+    pub fn is_ready(self) -> bool { matches!(self, Self::Ready) }
+    pub fn is_failed(self) -> bool { matches!(self, Self::Failed) }
 
     pub fn can_request_live(self, now: Instant) -> bool {
         match self {
@@ -189,30 +193,15 @@ impl TreeLoad {
 
     pub fn step(&mut self, event: TreeLoadEvent) -> TreeLoadEffect {
         match (*self, event) {
-            (Self::Idle, TreeLoadEvent::RequestLive(_)) => {
-                *self = Self::Loading { attempt: 0 };
-                TreeLoadEffect::FetchRoot
-            }
-            (Self::RetryWait { attempt, retry_at }, TreeLoadEvent::RequestLive(now)) if now >= retry_at => {
-                *self = Self::Loading { attempt };
-                TreeLoadEffect::FetchRoot
-            }
-            (Self::Idle | Self::RetryWait { .. } | Self::Failed, TreeLoadEvent::RetryNow) => {
-                *self = Self::Loading { attempt: 0 };
-                TreeLoadEffect::FetchRoot
-            }
-            (Self::RetryWait { retry_at, .. }, TreeLoadEvent::Poll(now)) if now < retry_at => {
-                TreeLoadEffect::WakeAfter(retry_at - now)
-            }
-            (Self::RetryWait { attempt, .. }, TreeLoadEvent::Poll(_)) => {
-                *self = Self::Loading { attempt };
-                TreeLoadEffect::FetchRoot
-            }
+            (Self::Idle, TreeLoadEvent::RequestLive(_)) => { *self = Self::Loading { attempt: 0 }; TreeLoadEffect::FetchRoot }
+            (Self::RetryWait { attempt, retry_at }, TreeLoadEvent::RequestLive(now)) if now >= retry_at => { *self = Self::Loading { attempt }; TreeLoadEffect::FetchRoot }
+            (Self::Idle | Self::RetryWait { .. } | Self::Failed, TreeLoadEvent::RetryNow) => { *self = Self::Loading { attempt: 0 }; TreeLoadEffect::FetchRoot }
+            (Self::RetryWait { retry_at, .. }, TreeLoadEvent::Poll(now)) if now < retry_at => TreeLoadEffect::WakeAfter(retry_at - now),
+            (Self::RetryWait { attempt, .. }, TreeLoadEvent::Poll(_)) => { *self = Self::Loading { attempt }; TreeLoadEffect::FetchRoot }
             (Self::Loading { attempt }, TreeLoadEvent::Failed(now)) => {
                 let next = attempt.saturating_add(1);
                 if next <= ROOT_RETRY_MAX_AUTO {
-                    let shift = u32::from(attempt).min(4);
-                    let delay = ROOT_RETRY_BASE.saturating_mul(1u32 << shift);
+                    let delay = ROOT_RETRY_BASE.saturating_mul(1u32 << u32::from(attempt).min(4));
                     *self = Self::RetryWait { attempt: next, retry_at: now + delay };
                     TreeLoadEffect::WakeAfter(delay)
                 } else {
@@ -220,14 +209,10 @@ impl TreeLoad {
                     TreeLoadEffect::None
                 }
             }
-            (Self::RetryWait { .. } | Self::Failed, TreeLoadEvent::ResetFailed) => {
-                *self = Self::Idle;
-                TreeLoadEffect::None
-            }
-            (_, TreeLoadEvent::Loaded) => {
-                *self = Self::Ready;
-                TreeLoadEffect::None
-            }
+            (Self::RetryWait { .. } | Self::Failed, TreeLoadEvent::ResetFailed)
+            | (Self::Loading { .. }, TreeLoadEvent::CancelLoading)
+            | (_, TreeLoadEvent::Reset) => { *self = Self::Idle; TreeLoadEffect::None }
+            (_, TreeLoadEvent::Loaded) => { *self = Self::Ready; TreeLoadEffect::None }
             _ => TreeLoadEffect::None,
         }
     }
@@ -264,6 +249,8 @@ pub enum TreeRefreshEvent {
     MarkStale,
     /// Background refresh batch completed.
     Finished(Instant),
+    /// In-flight refresh batch was discarded as obsolete; fall back to `Stale`.
+    Cancel,
     /// A sibling tab sharing this workspace directory just refreshed root and our expanded dirs.
     Synced(Instant),
     /// Frame poll check for a scheduled trailing refresh.
@@ -318,6 +305,10 @@ impl TreeRefresh {
             (Self::RunningStale { .. }, TreeRefreshEvent::Finished(now)) => {
                 *self = Self::Scheduled { due: now + TREE_REFRESH_THROTTLE };
                 TreeRefreshEffect::WakeAfter(TREE_REFRESH_THROTTLE)
+            }
+            (Self::Running { .. } | Self::RunningStale { .. }, TreeRefreshEvent::Cancel) => {
+                *self = Self::Stale;
+                TreeRefreshEffect::None
             }
             (Self::Stale | Self::Idle | Self::Cooldown { .. }, TreeRefreshEvent::Synced(now)) => {
                 *self = Self::Cooldown { until: now + TREE_REFRESH_THROTTLE };
@@ -427,6 +418,8 @@ impl Default for SessionFiles {
             videos: HashMap::new(),
             tree_load: TreeLoad::Idle,
             tree_refresh: TreeRefresh::Idle,
+            tree_load_gen: 0,
+            tree_refresh_gen: 0,
             tree_rev: 0,
             narrow: narrow::NarrowFiles::default(),
         }
@@ -628,6 +621,7 @@ pub(crate) type DirEntries = Vec<(String, bool)>;
 pub(crate) struct DirBatch {
     pub session_id: String,
     pub dir_key: Option<path_index::DirKey>,
+    pub generation: u64,
     pub is_refresh: bool,
     pub results: Vec<(String, Option<DirEntries>)>,
 }
@@ -660,9 +654,9 @@ pub struct FilesPane {
     pub(crate) shown_visible: Vec<(String, String)>,
     /// The session on screen last, so one that comes to show reads what changed meanwhile.
     pub(crate) shown_session: Option<String>,
-    /// The session whose workspace file tree was visible last, so reopening or switching back
-    /// triggers a throttled refresh.
-    pub(crate) shown_tree: Option<String>,
+    /// The session (and live `DirKey`, if any) whose workspace file tree was visible last, so
+    /// reopening, switching back, server moves, or `/cd` trigger a reload or throttled refresh.
+    pub(crate) shown_tree: Option<(String, Option<path_index::DirKey>)>,
     /// Completed directory listings and refresh batches from background workers.
     pub(crate) dir_results: (
         std::sync::mpsc::Sender<DirBatch>,

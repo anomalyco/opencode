@@ -5,9 +5,9 @@ use rune::time::Instant;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::{
-    FilesHost, FilesKeyMatch, TreeLoad, TreeLoadEffect, TreeLoadEvent, TreeRefresh,
-    TreeRefreshEffect, TreeRefreshEvent, cache_budget, code_paths, content, image, links, markdown,
-    ops, path_index, trace, video, watch,
+    FilesHost, FilesKeyMatch, TreeLoad, TreeLoadEvent, TreeRefresh, TreeRefreshEffect,
+    TreeRefreshEvent, cache_budget, code_paths, content, image, links, markdown, ops, path_index,
+    trace, video, watch,
 };
 
 /// Landing a positive path check changes a visible reply's plain code to a link.
@@ -32,7 +32,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     while let Ok(batch) = host.files().dir_results.1.try_recv() {
         changed |= path_index::apply_dir_batch(host, batch, tx);
     }
-    poll_tree_timers(host, tx);
+    changed |= poll_tree_timers(host, tx);
     let mut should_trim_images = false;
     let mut should_trim_caches = false;
     while let Some(landed) = host.files().reads.take() {
@@ -92,18 +92,54 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     } else {
         (host.files_tree_shown_session(), host.active_file_tab())
     };
-    if tree_shown != host.files().shown_tree {
-        let armed = tree_shown.as_ref().is_none_or(|sid| {
-            if host.live_server().is_some() {
-                host.session_directory(sid).is_some_and(|d| !d.is_empty())
-            } else {
-                host.fixture_root().is_some_and(|v| !v.is_null())
+    let tree_changed = match (tree_shown.as_deref(), host.files().shown_tree.as_ref()) {
+        (None, None) => false,
+        (Some(sid), Some((prev_sid, prev_key))) if sid == prev_sid.as_str() => {
+            match (host.live_server(), prev_key) {
+                (Some(srv), Some(key)) => host
+                    .session_directory(sid)
+                    .filter(|d| !d.is_empty())
+                    .is_some_and(|dir| !key.matches_live(&srv.base, dir)),
+                (None, None) => false,
+                _ => true,
             }
-        });
-        if armed {
-            host.files_mut().shown_tree = tree_shown.clone();
-            if let Some(sid) = tree_shown {
+        }
+        _ => true,
+    };
+    if tree_changed {
+        let next_shown = match tree_shown.as_deref() {
+            None => Some(None),
+            Some(sid) => {
+                if let Some(srv) = host.live_server() {
+                    host.session_directory(sid)
+                        .filter(|d| !d.is_empty())
+                        .map(|dir| Some((sid.to_owned(), Some(path_index::DirKey::live(&srv.base, dir)))))
+                } else if host.fixture_root().is_some_and(|v| !v.is_null()) {
+                    Some(Some((sid.to_owned(), None)))
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(next) = next_shown {
+            let sid = next.as_ref().map(|(s, _)| s.clone());
+            host.files_mut().shown_tree = next;
+            if let Some(sid) = sid {
+                let before = host
+                    .files()
+                    .sessions
+                    .get(&sid)
+                    .map(|w| (w.tree_load.is_ready(), w.tree_load.is_failed(), w.tree_rev));
                 ops::on_tree_shown(host, &sid);
+                let after = host
+                    .files()
+                    .sessions
+                    .get(&sid)
+                    .map(|w| (w.tree_load.is_ready(), w.tree_load.is_failed(), w.tree_rev));
+                if before != after {
+                    tx.instant();
+                    changed = true;
+                }
             }
         }
     }
@@ -294,13 +330,13 @@ fn poll_syntax_highlights(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
 
 /// Fires due scheduled trailing refreshes and automatic root-load retries without mutating
 /// tracked state or requesting wakes while idle.
-fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) {
+fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let has_timer = host.files().sessions.values().any(|ws| {
         matches!(ws.tree_refresh, TreeRefresh::Scheduled { .. })
             || matches!(ws.tree_load, TreeLoad::RetryWait { .. })
     });
     if !has_timer {
-        return;
+        return false;
     }
     let now = Instant::now();
     let mut due_refreshes = Vec::new();
@@ -325,6 +361,7 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) {
             }
         }
     }
+    let mut changed = false;
     for sid in due_refreshes {
         let Some(srv) = host.live_server().cloned() else { break };
         let Some(directory) = host
@@ -334,14 +371,26 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) {
         else {
             continue;
         };
-        let dirs = {
+        if host
+            .files()
+            .sessions
+            .get(&sid)
+            .is_some_and(|w| !w.matches_live_dir(&srv.base, &directory))
+        {
+            ops::ensure_workspace_files(host, &sid);
+            tx.instant();
+            changed = true;
+            continue;
+        }
+        let (dirs, batch_gen) = {
             let Some(ws) = host.files_mut().sessions.get_mut(&sid) else { continue };
             if ws.tree_refresh.step(TreeRefreshEvent::Poll(now)) != TreeRefreshEffect::Run {
                 continue;
             }
-            ops::collect_refresh_dirs(&ws.expanded_dirs)
+            ws.tree_refresh_gen = ws.tree_refresh_gen.wrapping_add(1).max(1);
+            (ops::collect_refresh_dirs(&ws.expanded_dirs), ws.tree_refresh_gen)
         };
-        ops::spawn_dir_batch(host, srv, sid, directory, dirs, true);
+        ops::spawn_dir_batch(host, srv, sid, directory, dirs, true, batch_gen);
     }
     if let Some(sid) = due_retry
         && let Some(srv) = host.live_server().cloned()
@@ -350,14 +399,20 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) {
             .filter(|d| !d.is_empty())
             .map(str::to_owned)
     {
-        let effect = {
-            let Some(ws) = host.files_mut().sessions.get_mut(&sid) else { return };
-            ws.tree_load.step(TreeLoadEvent::Poll(now))
-        };
-        if effect == TreeLoadEffect::FetchRoot {
-            ops::spawn_dir_batch(host, srv, sid, directory, vec![String::new()], false);
+        if let Some(batch_gen) = path_index::prepare_root_load(
+            host.files_mut(),
+            &sid,
+            &srv.base,
+            &directory,
+            TreeLoadEvent::Poll(now),
+        ) {
+            ops::spawn_dir_batch(host, srv, sid, directory, vec![String::new()], false, batch_gen);
+        } else if host.files().sessions.get(&sid).is_some_and(|w| w.tree_load.is_ready()) {
+            tx.instant();
+            changed = true;
         }
     }
+    changed
 }
 
 /// A read that came back (`content`): shown in place of what showed, keeping where the view is,

@@ -17,8 +17,8 @@ use rune::time::Instant;
 use rune::{Tx, Waker};
 
 use crate::{
-    DirBatch, FilesHost, FilesPane, SessionFiles, TreeLoadEffect, TreeLoadEvent,
-    TreeRefreshEffect, TreeRefreshEvent,
+    DirBatch, FilesHost, FilesPane, SessionFiles, TreeLoad, TreeLoadEffect, TreeLoadEvent,
+    TreeRefresh, TreeRefreshEffect, TreeRefreshEvent,
 };
 
 /// Shared empty set so [`SessionFiles::default`] does zero heap allocation for path sets.
@@ -67,6 +67,37 @@ impl DirKey {
             normalize_dir_key(directory)
         };
         Self { scope: DirScope::Fixture, dir }
+    }
+
+    /// Zero-allocation comparison against a live `(server_base, directory)` pair, matching
+    /// [`DirKey::live`] normalization byte for byte.
+    pub(crate) fn matches_live(&self, server_base: &str, directory: &str) -> bool {
+        let DirScope::Live(ref base) = self.scope else {
+            return false;
+        };
+        if base != server_base.trim_end_matches('/') {
+            return false;
+        }
+        let trimmed = opencode_kit::path::trim(directory);
+        if opencode_kit::path::windows(trimmed) {
+            self.dir.len() == trimmed.len()
+                && self.dir.bytes().zip(trimmed.bytes()).all(|(a, b)| {
+                    a == if b == b'\\' { b'/' } else { b.to_ascii_lowercase() }
+                })
+        } else {
+            self.dir == trimmed
+        }
+    }
+}
+
+impl SessionFiles {
+    /// Whether this session's directory binding matches `(server_base, directory)` (an unbound
+    /// `Idle` session matches until its first load binds it).
+    pub fn matches_live_dir(&self, server_base: &str, directory: &str) -> bool {
+        match &self.dir_binding {
+            DirBinding::Shared(dir) => dir.borrow().key.matches_live(server_base, directory),
+            DirBinding::Unbound(_) => self.tree_load.is_idle(),
+        }
     }
 }
 
@@ -311,13 +342,22 @@ impl FilesPane {
             if old_rc.borrow().key == key {
                 return old_rc.borrow().root_listed();
             }
-            // Rebinding to a different `(server, directory)`: detach and reset session-cached
-            // sets so files from the previous workspace cannot leak into the new `SharedDir`.
+            // Rebinding to a different `(server, directory)`: detach, reset session-cached sets
+            // so files from the previous workspace cannot leak into the new `SharedDir`, and bump
+            // load/refresh generations so obsolete in-flight replies cannot clobber the new target.
+            let dir_changed = old_rc.borrow().key.dir != key.dir;
             if let Some(ws) = self.sessions.get_mut(sid) {
                 ws.known_files = empty_path_set();
                 ws.known_dirs = empty_path_set();
                 ws.listed_dirs.clear();
+                if dir_changed {
+                    ws.expanded_dirs.clear();
+                }
                 ws.dir_binding = DirBinding::default();
+                ws.tree_load.step(TreeLoadEvent::Reset);
+                ws.tree_refresh = TreeRefresh::Idle;
+                ws.tree_load_gen = ws.tree_load_gen.wrapping_add(1).max(1);
+                ws.tree_refresh_gen = ws.tree_refresh_gen.wrapping_add(1).max(1);
             }
             drop(old_rc);
         }
@@ -495,16 +535,68 @@ impl FilesPane {
     }
 }
 
+/// Binds `session_id` to `(server_base, directory)`, hydrating immediately from any sibling tab's
+/// ready [`SharedDir`] or stepping `tree_load` and returning the fresh batch generation to spawn.
+pub(crate) fn prepare_root_load(
+    pane: &mut FilesPane,
+    session_id: &str,
+    server_base: &str,
+    directory: &str,
+    event: TreeLoadEvent,
+) -> Option<u64> {
+    let dir_key = DirKey::live(server_base, directory);
+    if pane.bind_session_dir(session_id, dir_key) {
+        let ws = pane.sessions.entry(session_id.to_owned()).or_default();
+        if !ws.tree_load.is_ready() {
+            ws.tree_load.step(TreeLoadEvent::Loaded);
+            ws.rebuild_tree();
+        }
+        return None;
+    }
+    let ws = pane.sessions.entry(session_id.to_owned()).or_default();
+    let effective = match event {
+        TreeLoadEvent::Poll(now) if ws.tree_load.is_idle() => TreeLoadEvent::RequestLive(now),
+        other => other,
+    };
+    if ws.tree_load.step(effective) == TreeLoadEffect::FetchRoot {
+        ws.tree_load_gen = ws.tree_load_gen.wrapping_add(1).max(1);
+        Some(ws.tree_load_gen)
+    } else {
+        None
+    }
+}
+
 /// Applies a completed [`DirBatch`] onto its session and mirrors the single shared catalog and
 /// [`PathIndex`] across every other open tab bound to the same `(server, directory)`.
 pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mut Tx) -> bool {
-    // Reject obsolete replies if the session switched servers or workspace directory in flight.
+    let has_root = batch.results.iter().any(|(rel, _)| rel.is_empty());
+    // Reject obsolete replies if the session switched servers or workspace directory in flight,
+    // releasing any matching in-flight load/refresh slot so the tree can never stick on Loading.
     if let Some(ref batch_key) = batch.dir_key {
         let current_key = host
             .live_server()
             .zip(host.session_directory(&batch.session_id).filter(|d| !d.is_empty()))
             .map(|(srv, dir)| DirKey::live(&srv.base, dir));
         if current_key.as_ref() != Some(batch_key) {
+            let (rel_load, rel_ref) = host.files().sessions.get(&batch.session_id).map_or((false, false), |ws| (
+                !batch.is_refresh && has_root && batch.generation != 0
+                    && batch.generation == ws.tree_load_gen && matches!(ws.tree_load, TreeLoad::Loading { .. }),
+                batch.is_refresh && batch.generation != 0 && batch.generation == ws.tree_refresh_gen
+                    && matches!(ws.tree_refresh, TreeRefresh::Running { .. } | TreeRefresh::RunningStale { .. }),
+            ));
+            if let Some(ws) = (rel_load || rel_ref).then(|| host.files_mut().sessions.get_mut(&batch.session_id)).flatten() {
+                if rel_load { ws.tree_load.step(TreeLoadEvent::CancelLoading); }
+                if rel_ref { ws.tree_refresh.step(TreeRefreshEvent::Cancel); }
+            }
+            if rel_load && current_key.is_some()
+                && host.files_tree_shown_session().as_deref() == Some(batch.session_id.as_str())
+            {
+                crate::ops::ensure_workspace_files(host, &batch.session_id);
+                if host.files().sessions.get(&batch.session_id).is_some_and(|w| w.tree_load.is_ready()) {
+                    tx.instant();
+                    return true;
+                }
+            }
             return false;
         }
     }
@@ -614,7 +706,10 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
 
     let mut wake_delay = None;
     let origin_clean_refresh = if batch.is_refresh {
-        if let Some(ws) = pane.sessions.get_mut(&batch.session_id) {
+        if let Some(ws) = pane.sessions.get_mut(&batch.session_id)
+            && batch.generation != 0
+            && batch.generation == ws.tree_refresh_gen
+        {
             match ws.tree_refresh.step(TreeRefreshEvent::Finished(now)) {
                 TreeRefreshEffect::WakeAfter(d) => {
                     wake_delay = Some(d);
@@ -630,6 +725,7 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
     };
 
     let mut any_tree_changed = false;
+    let mut any_became_failed = false;
     let succeeded_set: HashSet<&str> = succeeded_dirs.iter().map(String::as_str).collect();
     for sid in siblings {
         let is_origin = sid == batch.session_id;
@@ -647,12 +743,19 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
             became_ready = true;
         }
         if is_origin
+            && !batch.is_refresh
             && root_failed
+            && batch.generation != 0
+            && batch.generation == ws.tree_load_gen
             && !ws.tree_load.is_ready()
-            && let TreeLoadEffect::WakeAfter(d) = ws.tree_load.step(TreeLoadEvent::Failed(now))
-            && tree_visible
         {
-            wake_delay = Some(wake_delay.map_or(d, |cur| cur.min(d)));
+            let was_failed = ws.tree_load.is_failed();
+            if let TreeLoadEffect::WakeAfter(d) = ws.tree_load.step(TreeLoadEvent::Failed(now))
+                && tree_visible
+            {
+                wake_delay = Some(wake_delay.map_or(d, |cur| cur.min(d)));
+            }
+            any_became_failed |= !was_failed && ws.tree_load.is_failed();
         }
         if batch.is_refresh && root_succeeded {
             ws.listed_dirs.retain(|d| d.is_empty() || ws.expanded_dirs.contains(d));
@@ -676,7 +779,7 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
     if let Some(d) = wake_delay {
         tx.wake_after(d);
     }
-    if any_tree_changed {
+    if any_tree_changed || any_became_failed {
         tx.instant();
         return true;
     }

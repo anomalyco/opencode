@@ -185,14 +185,24 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
             })?;
             // Listed once its session's folder is known (an empty one would list the server's own).
             let now = rune::time::Instant::now();
+            let session_dir = app.session(&sid).map(|i| i.directory.as_str()).filter(|d| !d.is_empty());
+            let live_base = match rune::Tracked::untracked(&app.source) {
+                crate::Source::Live { server, .. } => Some(server.base.as_str()),
+                crate::Source::Fixture => None,
+            };
             let can_ask = app
                 .kernel
                 .slots
                 .get(&crate::files::FILES)
                 .sessions
                 .get(&sid)
-                .is_none_or(|w| w.tree_load.can_request_live(now));
-            if can_ask && app.session(&sid).is_some_and(|i| !i.directory.is_empty()) {
+                .is_none_or(|w| {
+                    w.tree_load.can_request_live(now)
+                        || live_base
+                            .zip(session_dir)
+                            .is_some_and(|(base, dir)| !w.matches_live_dir(base, dir))
+                });
+            if can_ask && session_dir.is_some() {
                 let id = sid.clone();
                 app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
@@ -415,6 +425,7 @@ pub fn version(app: &App, session: &str) -> u64 {
     if let Some(w) = files.sessions.get(session) {
         (
             w.tree_load.is_ready(),
+            w.tree_load.is_failed(),
             w.tree_rev,
             w.tree.visible_len(),
             w.known_files.len(),
@@ -492,6 +503,7 @@ pub fn tree_version(app: &App, session: &str) -> u64 {
     if let Some(w) = app.kernel.slots.get(&crate::files::FILES).sessions.get(session) {
         (
             w.tree_load.is_ready(),
+            w.tree_load.is_failed(),
             w.tree_rev,
             w.tree.visible_len(),
             w.known_files.len(),
