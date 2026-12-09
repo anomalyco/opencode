@@ -248,6 +248,7 @@ impl Tui {
         // The viewer shows the media of the route it was opened over.
         if *before != route {
             crate::media::viewer::close(self);
+            crate::media::scan::pause(self);
         }
         match &route {
             Route::Plugin { .. } if *before != route => {

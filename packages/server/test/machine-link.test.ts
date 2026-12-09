@@ -1076,24 +1076,63 @@ it.effect("on a real socket, returns from a send when the peer has taken it and 
     // 64 MiB, more than the connection holds between the two: while the client reads nothing, not all of it is taken.
     const frame = new Uint8Array(65_535)
     const frames = Array.from({ length: 1024 }, () => frame)
-    const send = Effect.forkChild(Effect.forEach(frames, link.send, { discard: true }), { startImmediately: true })
+    const sent = { bytes: 0 }
+    const send = Effect.forkChild(
+      Effect.forEach(
+        frames,
+        (message) =>
+          link.send(message).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                sent.bytes += message.length
+              }),
+            ),
+          ),
+        { discard: true },
+      ),
+      { startImmediately: true },
+    )
+    // Waits for `condition`, but fails as soon as it can no longer come true: the sending fiber has finished or either
+    // end of the socket is no longer open. The bound is below the test's timeout, so a wait that never ends says which
+    // one it was and what the socket looked like.
+    const waitFor = Effect.fnUntraced(function* (
+      step: string,
+      condition: () => boolean,
+      sending?: { readonly pollUnsafe: () => unknown },
+    ) {
+      const deadline = performance.now() + 20_000
+      while (!condition()) {
+        const ended = sending?.pollUnsafe() !== undefined
+        const closed = transport.readyState !== transport.OPEN || client.readyState !== client.OPEN
+        if (ended || closed || performance.now() > deadline)
+          return yield* Effect.die(
+            new Error(
+              `${step}: ${ended ? "the send finished" : closed ? "the socket closed" : "timed out"} first; ` +
+                `home readyState ${transport.readyState}, client readyState ${client.readyState}, ` +
+                `bufferedAmount ${transport.bufferedAmount}, sends returned for ${sent.bytes} bytes, client received ${received.bytes}`,
+            ),
+          )
+        yield* turn
+      }
+    })
 
     client.pause()
     const held = yield* send
-    yield* until(Effect.sync(() => transport.bufferedAmount > 0))
+    yield* waitFor("bytes wait behind a paused client", () => transport.bufferedAmount > 0, held)
     expect(held.pollUnsafe()).toBeUndefined()
     client.resume()
     yield* Fiber.join(held)
     expect(transport.bufferedAmount).toBe(0)
-    yield* until(Effect.sync(() => received.bytes === frames.length * frame.length))
+    yield* waitFor("the client receives every frame", () => received.bytes === frames.length * frame.length)
 
     // A minute passes only once bytes wait in the socket behind a client that reads nothing: a send still on its way
     // there is not one the peer is failing to take. A minute in which the connection took some more is not the last.
     client.pause()
+    sent.bytes = 0
     const stalled = yield* send
     const minutes: Array<number> = []
     while (transport.readyState === transport.OPEN) {
-      yield* until(Effect.sync(() => transport.bufferedAmount > 0))
+      yield* waitFor(`bytes wait before minute ${minutes.length + 1}`, () => transport.bufferedAmount > 0, stalled)
       expect(stalled.pollUnsafe()).toBeUndefined()
       minutes.push(transport.bufferedAmount)
       yield* TestClock.adjust("60 seconds")

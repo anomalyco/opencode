@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Exit, Layer } from "effect"
 import {
   AI,
   ai,
@@ -661,9 +661,12 @@ describe("openai-compatible without a baseURL", () => {
     it.effect(`${kind} fails without sending a request`, () =>
       Effect.gen(function* () {
         const calls: Array<Call> = []
-        const error = yield* send.pipe(Effect.flip, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+        // Making the model throws, so the call dies before it sends.
+        const exit = yield* send.pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
         expect(calls).toHaveLength(0)
-        expect(String(error)).toContain("OpenAI-compatible providers require a baseURL")
+        expect(Exit.isFailure(exit) && String(Cause.squash(exit.cause))).toContain(
+          "OpenAI-compatible providers require a baseURL",
+        )
       }),
     )
 })

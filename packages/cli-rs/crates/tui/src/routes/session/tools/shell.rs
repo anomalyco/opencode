@@ -1,5 +1,7 @@
 //! Shell tool view with paged output for named shells.
 
+use std::borrow::Cow;
+
 use opencode_api::generated::ShellID;
 use opencode_ui::motion::Spinner;
 use opencode_ui::tool_info::ShellInput;
@@ -111,14 +113,18 @@ impl Shell {
             .and_then(|id| cx.state.shell(&ShellID(id.clone())).map(|shell| shell.location.directory.clone()))
             .or(cx.directory.map(str::to_owned));
         let stopped = stopped(props);
-        let printed = match stopped {
-            Some((output, _)) => Some(output),
+        let printed = || match stopped {
+            Some((output, _)) => Some(Cow::Borrowed(output)),
             None if shell.is_some() => None,
-            None => props.output.as_deref(),
+            None => props.output(),
         };
-        let same = self.0.printed.borrow().as_deref() == printed;
+        // A sibling's update or a refit changes none of the output: compare it with what shows before copying it.
+        let same = match stopped {
+            None if shell.is_none() => props.output_is(self.0.printed.borrow().as_deref()),
+            _ => self.0.printed.borrow().as_deref() == printed().as_deref(),
+        };
         if !same {
-            *self.0.printed.borrow_mut() = printed.map(str::to_owned);
+            *self.0.printed.borrow_mut() = printed().map(Cow::into_owned);
         }
         let call = Call {
             shell,

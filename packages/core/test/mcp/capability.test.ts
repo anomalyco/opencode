@@ -60,7 +60,10 @@ describe("MCP capability contract", () => {
 
         yield* tools(a, b)
 
-        expect((yield* a.mcp.prompts()).map((prompt) => prompt.name)).toEqual(["greet"])
+        // Prompts are listed after the connection reports connected, so they can still read empty here.
+        expect(
+          (yield* until("the prompts", a.mcp.prompts(), (list) => list.length > 0)).map((prompt) => prompt.name),
+        ).toEqual(["greet"])
         expect((yield* b.mcp.prompt({ server: "fixture", name: "greet", args: { name: "bob" } }))?.messages).toEqual([
           { role: "user", content: { type: "text", text: "hi bob" } },
         ])

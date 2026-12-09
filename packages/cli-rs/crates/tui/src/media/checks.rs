@@ -22,6 +22,8 @@ pub(crate) struct Check {
     again: bool,
     failures: u32,
     retrying: bool,
+    /// Paused after failing without an answer: any reader's next ask starts it again, even one that asked before.
+    stopped: bool,
     waiters: Vec<Waiter>,
 }
 
@@ -42,7 +44,7 @@ pub fn exists(
     if check.found {
         return true;
     }
-    if !asked.borrow_mut().insert(file.to_owned()) {
+    if !asked.borrow_mut().insert(file.to_owned()) && !(check.stopped && !check.running && !check.retrying) {
         return false;
     }
     check.waiters.retain(|waiter| waiter.strong_count() > 0);
@@ -63,6 +65,22 @@ pub fn found_count(tui: &Tui) -> usize {
     tui.media.checks.borrow().values().filter(|check| check.found).count()
 }
 
+/// The files the checks have found.
+pub(crate) fn found_files(tui: &Tui) -> std::collections::HashSet<String> {
+    tui.media.checks.borrow().iter().filter(|(_, check)| check.found).map(|(file, _)| file.clone()).collect()
+}
+
+/// Notes whether `file` exists, as a check elsewhere found.
+pub(crate) fn note(tui: &Tui, file: String, found: bool) {
+    tui.media.checks.borrow_mut().entry(file).or_default().found |= found;
+}
+
+/// Whether a check has answered for `file`: it exists, or the last check found it missing.
+pub(crate) fn known(tui: &Tui, file: &str) -> bool {
+    let checks = tui.media.checks.borrow();
+    checks.get(file).is_some_and(|check| check.found || !(check.running || check.retrying || check.stopped))
+}
+
 /// Whether `file` is known to exist, without asking.
 pub fn found(tui: &Tui, file: &str) -> bool {
     tui.media.checks.borrow().get(file).is_some_and(|check| check.found)
@@ -72,6 +90,7 @@ fn start(tui: &Tui, file: String, location: LocationRef) {
     if let Some(check) = tui.media.checks.borrow_mut().get_mut(&file) {
         check.running = true;
         check.again = false;
+        check.stopped = false;
     }
     let (client, local) = (tui.data.client().clone(), tui.startup.args.local);
     let (path, place) = (file.clone(), location.clone());
@@ -96,6 +115,7 @@ fn finish(tui: &Rc<Tui>, file: String, location: LocationRef, result: Result<boo
         // No reader is left to show the file, or the server has not answered for long: stop until one asks again.
         Err(_) if check.failures >= RETRIES || check.waiters.iter().all(|waiter| waiter.strong_count() == 0) => {
             check.failures = 0;
+            check.stopped = true;
         }
         Err(_) => {
             let delay = RETRY_FIRST.saturating_mul(2u32.saturating_pow(check.failures)).min(RETRY_MAX);
@@ -114,6 +134,7 @@ fn finish(tui: &Rc<Tui>, file: String, location: LocationRef, result: Result<boo
     let waiters: Vec<_> = check.waiters.iter().filter_map(Weak::upgrade).collect();
     let found = check.found;
     drop(checks);
+    *tui.media.has_media.borrow_mut() = None;
     if found {
         for waiter in waiters {
             waiter(tui);
@@ -123,7 +144,7 @@ fn finish(tui: &Rc<Tui>, file: String, location: LocationRef, result: Result<boo
 
 /// `serverFileExists`: a local server's file is checked here; a remote server is asked for a listing of its
 /// directory, and only inside `location`, the only place this terminal could read it from.
-async fn server_file_exists(
+pub(super) async fn server_file_exists(
     client: opencode_api::client::Client,
     file: String,
     location: LocationRef,

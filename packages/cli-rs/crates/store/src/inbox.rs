@@ -235,9 +235,10 @@ impl State {
         let admitted = self.has_input(session, inbox);
         let known = self.pending(session).iter().any(|item| item.id() == inbox)
             || self.transcript(session).is_some_and(|transcript| transcript.contains(inbox));
-        // An admitted row a window short of the tail dropped shows again once delivered, at the tail.
+        // An admitted row a window short of the tail dropped shows again once delivered, at the tail. An evicted
+        // transcript reads it with the rest.
         let row = self.pending(session).iter().find(|item| item.id() == inbox).and_then(row);
-        if let Some(row) = row.filter(|_| admitted && !self.beyond_tail(session))
+        if let Some(row) = row.filter(|_| admitted && self.follows(session) && !self.beyond_tail(session))
             && !self.transcript(session).is_some_and(|transcript| transcript.contains(inbox))
         {
             self.transcript_mut(session).append(row);

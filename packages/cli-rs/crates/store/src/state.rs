@@ -123,7 +123,7 @@ impl<V> Overlay<V> {
 
     /// Applies the changes over the snapshot `list`, keeping its order and appending new items in
     /// arrival order. `None` when the overlay overflowed.
-    pub(crate) fn apply(self, mut list: Vec<V>, id: impl Fn(&V) -> &str) -> Option<Vec<V>> {
+    pub(crate) fn apply(self, mut list: Vec<V>, id: impl Fn(&V) -> String) -> Option<Vec<V>> {
         for (key, change) in self.changes? {
             match change {
                 Some(item) if list.iter().all(|old| id(old) != key) => list.push(item),
@@ -205,7 +205,7 @@ impl State {
 
     /// The incarnation of `id`'s transcript window. A completion publishes into the window only while it is the
     /// incarnation the completion began in (models M2 rule 5, deviation O6-held-message-read).
-    pub(crate) fn incarnation(&self, id: &SessionID) -> u64 {
+    pub fn incarnation(&self, id: &SessionID) -> u64 {
         self.sessions.get(id).map_or(0, |session| session.incarnation)
     }
 

@@ -11,7 +11,7 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { GoogleAIPlanPlugin } from "@opencode/core/plugin/provider/google-ai-plan"
 import { expect } from "bun:test"
-import { Effect, Schedule } from "effect"
+import { Cause, Effect, Schedule } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -82,6 +82,18 @@ it.effect("registers Sign in with Google (AI Ultra)", () =>
       type: "oauth",
       label: "Sign in with Google (AI Ultra)",
     })
+  }),
+)
+
+it.live("shows Google's Unpaid Services Terms while signing in", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const attempt = yield* test.integrations.oauth.connect({ integrationID, methodID, label: "Google" })
+    expect(attempt.instructions).toBe("Complete Google sign-in in your browser.")
+    expect(attempt.notice).toContain("Google's Unpaid Services Terms")
+    expect(attempt.notice).toContain("human review")
+    expect(attempt.notice).toContain("https://ai.google.dev/gemini-api/terms#unpaid-services")
+    yield* test.integrations.oauth.cancel({ integrationID, attemptID: attempt.attemptID })
   }),
 )
 
@@ -279,7 +291,8 @@ it.effect("rewrites plan errors and allowances into Google's copy, and keeps per
     expect(monthly.body).toContain("monthly Google AI Ultra allowance")
     expect(monthly.body).toContain("It resets in 3d 5h.")
     expect(monthly.body).toContain("Gemini API key")
-    expect(monthly.body).toContain("https://antigravity.google/")
+    expect(monthly.body).toContain("Learn more: https://ai.dev/connect")
+    expect(monthly.body).not.toContain("antigravity")
     expect(monthly.body).not.toContain("Switch to another Gemini model")
     expect(monthly.body).not.toContain("ai.dev/ultra")
     // A short default Retry-After isn't a reset time.
@@ -480,6 +493,18 @@ it.effect("retries a refresh rejected for clock skew once, with Google's time", 
     test.replies.push(clockRejected(), clockRejected())
     expect((yield* again)._tag).toBe("Failure")
     expect(test.requests).toHaveLength(2)
+  }),
+)
+
+it.effect("asks to sign in again from /connect when Google ends the sign-in", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const resolve = yield* signedIn(test)
+    test.replies.push(Response.json({ error: "invalid_grant" }, { status: 400 }))
+    const exit = yield* resolve
+    expect(exit._tag).toBe("Failure")
+    if (exit._tag === "Failure")
+      expect(Cause.pretty(exit.cause)).toContain("Run /connect to sign in with Google again.")
   }),
 )
 

@@ -7,7 +7,7 @@ use crate::prelude::*;
 
 /// A pointer that rests on a pane's bar this long has probably left across the edge. A click there still works.
 const ON_BAR: Duration = Duration::from_secs(1);
-/// The bottom row holds the footer, whose tooltip takes a while to read.
+/// The bottom two rows hold the footer (the session's has a blank row under it), whose tooltip takes a while to read.
 const ON_BOTTOM: Duration = Duration::from_secs(5);
 /// A cell no screen has.
 const OUTSIDE: u16 = u16::MAX;
@@ -42,7 +42,7 @@ pub(crate) fn seen(tui: &Tui, event: &MouseEvent) {
         left(&tui.app);
     } else if tui.frame.on_bar.get() {
         rest(tui, Some(ON_BAR));
-    } else if event.y + 1 >= tui.app.size().1 {
+    } else if event.y + 2 >= tui.app.size().1 {
         rest(tui, Some(ON_BOTTOM));
     }
 }

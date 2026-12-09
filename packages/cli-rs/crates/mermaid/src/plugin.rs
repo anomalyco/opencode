@@ -41,7 +41,7 @@ fn register(setup: &mut Setup, shown: Shown) {
     setup.on_fence_gone(move |key| {
         forget.borrow_mut().remove(&key);
     });
-    setup.code_block_draws("mermaid", |code, _| draws(code));
+    setup.code_block_draws("mermaid", draws);
     setup.code_block("mermaid", move |read, fence| {
         let mut shown = shown.borrow_mut();
         let (width, palette) = (layout_width(fence.width), Palette::read(read));
@@ -98,6 +98,13 @@ mod tests {
     use opencode_ui::theme::{Catalog, ThemeMode};
     use opentui::prelude::*;
     use opentui::testing::TestApp;
+
+    /// A header before a syntax error draws no rows, so the fence shows its source.
+    #[test]
+    fn bare_header_does_not_draw() {
+        assert!(!draws("gitGraph\n\nnotACommand", 80));
+        assert!(draws("gitGraph\n  commit\n\nnotACommand", 80));
+    }
 
     #[test]
     fn removed_diagrams_leave_no_kinds() {

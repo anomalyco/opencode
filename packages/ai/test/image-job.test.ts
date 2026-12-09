@@ -1,80 +1,13 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer, Schema } from "effect"
-import type { HttpClientResponse } from "effect/http"
-import { Api } from "../src/api.js"
-import { AI, ai, ImageResponse, Media, ModelID, ProviderID, type ImageModel, type ImageRequest } from "../src/effect.js"
+import { Effect, Layer } from "effect"
+import { AI, ai } from "../src/effect.js"
 import { Google } from "../src/providers/google.js"
-import { Auth } from "../src/route/auth.js"
-import { custom } from "../src/auth-source.js"
-import { MediaProtocol } from "../src/route/media-protocol.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call } from "./lib/http.js"
+import { queued } from "./lib/queued-image.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
-
-// No shipped image protocol is queued, so this test-only one exercises the job calls over the real route machinery.
-const route = MediaProtocol.identity({ id: "test-queued-image", name: "Queued Image", provider: "test" })
-
-const STATUS = { pending: "running", done: "completed", failed: "failed" } as const satisfies Record<
-  string,
-  MediaProtocol.State
->
-
-const decodeJob = route.decodeJson(
-  Schema.Struct({
-    status: Schema.String,
-    progress: Schema.optional(Schema.Number),
-    url: Schema.optional(Schema.String),
-  }),
-)
-
-const decodeStatus = (response: HttpClientResponse.HttpClientResponse) =>
-  decodeJob(response).pipe(
-    Effect.map((output) => {
-      const status = MediaProtocol.status(STATUS, output.value.status)
-      return status.status === "running" ? { ...status, progress: output.value.progress } : status
-    }),
-  )
-
-const decodeResult = Effect.fn("QueuedImage.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<string>,
-) {
-  const output = yield* decodeJob(response)
-  const status = MediaProtocol.state(STATUS, output.value.status)
-  if (status === "running") return yield* output.pending(context.token)
-  if (status === "failed") return yield* output.ended("failed", `${route.name} generation failed`)
-  if (output.value.url === undefined) return yield* output.invalid(`${route.name} completed without an image URL`)
-  return new ImageResponse({ images: [Media.url(output.value.url, { mediaType: "image/png" })] })
-})
-
-const jobPath = (id: string) => `/jobs/${encodeURIComponent(id)}`
-
-const protocol = (cancel: boolean) =>
-  MediaProtocol.queued<ImageRequest, ImageResponse, string>(route, {
-    token: Schema.String,
-    start: {
-      body: { from: (request) => Effect.succeed(MediaProtocol.json({ prompt: request.prompt })) },
-      decode: route.decodeStarted(Schema.Struct({ id: Schema.String }), (value) => ({
-        token: value.id,
-        status: { status: "running" },
-      })),
-    },
-    status: { path: jobPath, decode: decodeStatus },
-    result: { path: jobPath, decode: decodeResult },
-    cancel: cancel ? { method: "DELETE", path: jobPath } : undefined,
-  })
-
-const queued = (cancel = true): ImageModel => ({
-  kind: "image",
-  id: ModelID.make("queued-image"),
-  provider: ProviderID.make("test"),
-  auth: custom(Auth.bearer("test")),
-  api: Api.http({ name: "test-queued-image", kind: "image", protocol: protocol(cancel), path: "/jobs" }).with({
-    baseURL: "https://queued.test",
-  }),
-})
 
 const model = queued()
 
@@ -125,7 +58,7 @@ describe("ai.image.start / status / result / cancel", () => {
       const pending = yield* ai.image
         .result(model, "job_1")
         .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, { status: "pending" })))))
-      expect(pending.reason._tag).toBe("InvalidRequest")
+      expect(pending.reason._tag).toBe("JobIncomplete")
       expect(pending.message).toContain("has not finished")
 
       const response = yield* ai.image

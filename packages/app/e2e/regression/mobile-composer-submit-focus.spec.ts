@@ -49,6 +49,7 @@ test.describe("touch submission", () => {
     await openSubmitSession(page, 390, "ltr")
     const editor = page.getByRole("textbox", { name: "Prompt", exact: true })
     await expect(editor).toBeEditable()
+    await editor.tap()
     await editor.fill("Please dismiss the keyboard after sending.")
     await expect(editor).toBeFocused()
 

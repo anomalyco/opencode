@@ -662,7 +662,14 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         )
       },
       pendingSession(server: ServerConnection.Key, sessionID: string): PendingSession | undefined {
-        return pendingPromotion(promotion(), tabKey({ type: "session", server, sessionId: sessionID }))
+        const state = promotion()
+
+        if (state.status !== "active") return undefined
+
+        return pendingPromotion(state, tabKey({ type: "session", server, sessionId: sessionID }))
+      },
+      pendingSessionByKey(key: string): PendingSession | undefined {
+        return pendingPromotion(promotion(), key)
       },
       prepareSession(
         draftID: string,
