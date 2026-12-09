@@ -9,14 +9,13 @@ use std::time::Duration;
 
 use opencode_kernel::Slot;
 use opencode_kit::model::{Message, Part, Transcript};
+use opencode_plugin_runtime::bindings::{Encoded, services::timeline as binding};
 use opencode_plugin_spec as spec;
+pub use opencode_plugin_spec::TurnSummary;
 use rune::Tx;
 use session_view::timeline::RowContent;
 
-use super::{
-    HostCtx, JsResult, Val, arg_opt_decode, arg_opt_str, arg_str, lazy_signals, method, record,
-    with_app,
-};
+use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
 use crate::App;
 use crate::plugin_host::cx::{self, Dep, Request};
 use crate::plugin_host::vm::Vmx;
@@ -27,23 +26,6 @@ const PULSE_SECS: f64 = 1.5;
 const MAX_HISTORY_PAGES: usize = 20;
 /// Maximum wall-clock seconds to wait for a session open or history page before abandoning seek.
 const SEEK_TIMEOUT_SECS: f64 = 8.0;
-
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TimelineScrollOptions {
-    highlight: Option<bool>,
-}
-
-/// Ordered turn summary returned by `Timeline.Turns`.
-pub struct TurnSummary {
-    pub id: String,
-    pub message_id: String,
-    pub role: spec::TurnRole,
-    pub text: String,
-    pub timestamp: f64,
-    pub steps: i64,
-    pub completed: bool,
-}
 
 /// Explicit state machine for programmatic timeline scroll-to-message navigation.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -178,11 +160,16 @@ pub struct TimelineNavSlot {
 /// Kernel-registered slot owning plugin timeline scroll paging and pulse highlight state.
 pub(crate) static TIMELINE_NAV: Slot<TimelineNavSlot> = Slot::new();
 
-/// Builds the `Timeline` JS service object.
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "Turns", |ctx, args| {
-        let session_id = arg_opt_str(ctx, args, 0)?;
+struct TimelineHost {
+    plugin: Rc<str>,
+}
+
+impl binding::Service for TimelineHost {
+    fn turns(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        session_id: Option<String>,
+    ) -> JsResult<Encoded<Vec<TurnSummary>>> {
         if session_id.is_none() {
             cx::read(Dep::Routed);
         }
@@ -195,41 +182,27 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             cx::read(Dep::TimelineTurns(sid.to_owned()));
             Ok(collect_turns(app, sid))
         })?;
-        let rows: Vec<Val> = turns
-            .into_iter()
-            .map(|turn| {
-                record(ctx, 7, |r| {
-                    r.str("id", &turn.id);
-                    r.str("messageId", &turn.message_id);
-                    r.str("role", turn.role.as_str());
-                    r.str("text", &turn.text);
-                    r.num("timestamp", turn.timestamp);
-                    r.int("steps", turn.steps);
-                    r.bool("completed", turn.completed);
-                })
-            })
-            .collect();
-        Ok(ctx.new_array_from(&rows))
-    });
-    method(ctx, obj, "ActiveMessage", |ctx, _| {
+        Ok(turns.into())
+    }
+
+    fn active_message(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
         cx::read(Dep::Routed);
         cx::read(Dep::TimelineActive);
-        let active = with_app("Timeline.ActiveMessage", |app| Ok(active_message(app)))?;
-        Ok(match active {
-            Some(id) => ctx.new_str(&id),
-            None => Val::NULL,
-        })
-    });
-    method(ctx, obj, "ScrollToMessage", move |ctx, args| {
-        let session_id = arg_str(ctx, args, 0)?;
-        let message_id = arg_str(ctx, args, 1)?;
-        let opts: TimelineScrollOptions =
-            arg_opt_decode(ctx, args, 2, "TimelineScrollOptions")?;
-        let highlight = opts.highlight.unwrap_or(false);
+        with_app("Timeline.ActiveMessage", |app| Ok(active_message(app)))
+    }
+
+    fn scroll_to_message(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        session_id: String,
+        message_id: String,
+        opts: Option<spec::TimelineScrollOptions>,
+    ) -> JsResult<bool> {
+        let highlight = opts.and_then(|o| o.highlight).unwrap_or(false);
         if message_id.is_empty() {
-            return Ok(Val::bool(false));
+            return Ok(false);
         }
-        let ok = with_app("Timeline.ScrollToMessage", |app| {
+        with_app("Timeline.ScrollToMessage", |app| {
             let target_sid = if session_id.is_empty() {
                 let Some(active) = app.active_session_id() else {
                     return Ok(false);
@@ -244,14 +217,23 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                 session_id
             };
             cx::ask(
-                &plugin,
+                &self.plugin,
                 Request::ScrollToMessage { session_id: target_sid, message_id, highlight },
             );
             Ok(true)
-        })?;
-        Ok(Val::bool(ok))
-    });
-    lazy_signals(ctx, vmx, obj, "Timeline", &["Changed", "ActiveMessageChanged"])
+        })
+    }
+}
+
+/// Builds the `Timeline` JS service object.
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(
+        ctx,
+        obj,
+        spec_half(vmx.half.kind),
+        Rc::new(TimelineHost { plugin: vmx.half.id.clone() }),
+    )?;
+    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
 
 /// Ordered user and assistant turn summaries for session `sid`.

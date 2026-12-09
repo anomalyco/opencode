@@ -1,0 +1,368 @@
+//! Runtime bridge for contract-generated PsychoScript service bindings and record codecs.
+//!
+//! `crates/opencode-plugin-runtime/src/generated/` is emitted directly from
+//! `crates/opencode-plugin-spec/contract.json` by `cargo run -p opencode-plugin-spec -- --write`.
+//! This module supplies the small, `App`-independent runtime primitives those bindings call:
+//! half availability checks, checked enum/optional argument extractors preserving exact error
+//! messages, [`EncodeVal`] / [`EncodeData`] traits, type-tagged cached JS values ([`TypedVal`],
+//! [`TypedPin`], [`Encoded`]), and compile-time typed async Promise completion ([`TypedCompleter`]).
+
+#![forbid(unsafe_code)]
+
+use std::marker::PhantomData;
+
+use opencode_plugin_spec as spec;
+use rune_psychoscript::bridge::{HostCtx, Val};
+use rune_psychoscript::{Completer, Data, JsError, JsResult, JsVal};
+use serde::de::DeserializeOwned;
+
+use crate::js::{JsArgs, arg_opt_str, arg_str};
+
+pub use crate::generated::{records, services};
+
+// ---- Half availability checks -----------------------------------------------------------------
+
+/// Rejects registering `service` in a disallowed plugin `half` with the canonical contract error.
+#[inline]
+pub fn check_service_half(service: &str, halves: &[spec::Half], half: spec::Half) -> JsResult<()> {
+    if halves.contains(&half) {
+        Ok(())
+    } else {
+        Err(JsError::runtime(spec::service_half_error(service, half)))
+    }
+}
+
+/// Rejects invoking `service.method` in a disallowed plugin `half` with the canonical contract error.
+#[inline]
+pub fn check_method_half(
+    service: &str,
+    method: &str,
+    service_halves: &[spec::Half],
+    method_halves: &[spec::Half],
+    half: spec::Half,
+) -> JsResult<()> {
+    let allowed = if method_halves.is_empty() { service_halves } else { method_halves };
+    if allowed.contains(&half) {
+        Ok(())
+    } else {
+        Err(JsError::runtime(spec::method_half_error(service, method, half)))
+    }
+}
+
+// ---- Checked argument decoders ----------------------------------------------------------------
+
+/// Reads an optional raw JS value at `index`: returns `None` for `null`, `undefined`, or omitted.
+#[inline]
+pub fn arg_opt_val(args: impl JsArgs, index: usize) -> Option<Val> {
+    let v = args.arg(index);
+    (!v.is_nullish()).then_some(v)
+}
+
+/// Reads an optional contract record at `index`, returning `None` for `null`, `undefined`, or
+/// omitted arguments (distinguishing absent/null from `{}` while preserving `"{label}: {err}"`).
+pub fn arg_opt_record<T: DeserializeOwned>(
+    ctx: &HostCtx<'_>,
+    args: impl JsArgs,
+    index: usize,
+    label: &str,
+) -> JsResult<Option<T>> {
+    let v = args.arg(index);
+    if v.is_nullish() {
+        return Ok(None);
+    }
+    Data::from_val(ctx, v)
+        .decode()
+        .map(Some)
+        .map_err(|e| JsError::runtime(format!("{label}: {e}")))
+}
+
+/// Reads a required contract string enum at `index`, preserving `"unknown {name} {raw:?}"`.
+pub fn arg_enum<E>(
+    ctx: &HostCtx<'_>,
+    args: impl JsArgs,
+    index: usize,
+    name: &'static str,
+    parse: fn(&str) -> Option<E>,
+) -> JsResult<E> {
+    let raw = arg_str(ctx, args, index)?;
+    parse(&raw).ok_or_else(|| JsError::runtime(format!("unknown {name} {raw:?}")))
+}
+
+/// Reads an optional contract string enum at `index`, preserving `"unknown {name} {raw:?}"`.
+pub fn arg_opt_enum<E>(
+    ctx: &HostCtx<'_>,
+    args: impl JsArgs,
+    index: usize,
+    name: &'static str,
+    parse: fn(&str) -> Option<E>,
+) -> JsResult<Option<E>> {
+    let Some(raw) = arg_opt_str(ctx, args, index)? else {
+        return Ok(None);
+    };
+    parse(&raw)
+        .map(Some)
+        .ok_or_else(|| JsError::runtime(format!("unknown {name} {raw:?}")))
+}
+
+// ---- Structured result encoders ---------------------------------------------------------------
+
+/// Encodes a typed contract return value into a live PsychoScript [`Val`].
+pub trait EncodeVal {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val;
+}
+
+/// Encodes a typed contract async return value into a `Send` [`Data`] payload.
+pub trait EncodeData {
+    fn encode_data(self) -> Data;
+}
+
+impl EncodeVal for () {
+    #[inline]
+    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {
+        Val::UNDEFINED
+    }
+}
+
+impl EncodeData for () {
+    #[inline]
+    fn encode_data(self) -> Data {
+        Data::Nil
+    }
+}
+
+impl EncodeVal for bool {
+    #[inline]
+    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {
+        Val::bool(self)
+    }
+}
+
+impl EncodeData for bool {
+    #[inline]
+    fn encode_data(self) -> Data {
+        Data::Bool(self)
+    }
+}
+
+impl EncodeVal for i64 {
+    #[inline]
+    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {
+        Val::from(self)
+    }
+}
+
+impl EncodeData for i64 {
+    #[inline]
+    fn encode_data(self) -> Data {
+        Data::Integer(self)
+    }
+}
+
+impl EncodeVal for f64 {
+    #[inline]
+    fn encode_val(self, _ctx: &mut HostCtx<'_>) -> Val {
+        Val::num(self)
+    }
+}
+
+impl EncodeData for f64 {
+    #[inline]
+    fn encode_data(self) -> Data {
+        Data::Number(self)
+    }
+}
+
+impl EncodeVal for String {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        ctx.new_str(&self)
+    }
+}
+
+impl EncodeData for String {
+    #[inline]
+    fn encode_data(self) -> Data {
+        Data::String(self)
+    }
+}
+
+impl EncodeVal for Data {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        self.to_val(ctx)
+    }
+}
+
+impl EncodeData for Data {
+    #[inline]
+    fn encode_data(self) -> Data {
+        self
+    }
+}
+
+impl<T: EncodeVal> EncodeVal for Option<T> {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        match self {
+            Some(v) => v.encode_val(ctx),
+            None => Val::NULL,
+        }
+    }
+}
+
+impl<T: EncodeData> EncodeData for Option<T> {
+    #[inline]
+    fn encode_data(self) -> Data {
+        match self {
+            Some(v) => v.encode_data(),
+            None => Data::Nil,
+        }
+    }
+}
+
+impl<T: EncodeVal> EncodeVal for Vec<T> {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let vals: Vec<Val> = self.into_iter().map(|item| item.encode_val(ctx)).collect();
+        ctx.new_array_from(&vals)
+    }
+}
+
+impl<T: EncodeData> EncodeData for Vec<T> {
+    fn encode_data(self) -> Data {
+        Data::List(self.into_iter().map(EncodeData::encode_data).collect())
+    }
+}
+
+// ---- Type-tagged cached values & typed async completer ----------------------------------------
+
+/// A live PsychoScript [`Val`] guaranteed by construction to encode contract type `T`.
+pub struct TypedVal<T> {
+    val: Val,
+    _ty: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for TypedVal<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for TypedVal<T> {}
+
+impl<T> TypedVal<T> {
+    /// Encodes `value` into a live [`Val`] tagged with `T`.
+    #[inline]
+    pub fn encode(ctx: &mut HostCtx<'_>, value: T) -> Self
+    where
+        T: EncodeVal,
+    {
+        Self { val: value.encode_val(ctx), _ty: PhantomData }
+    }
+
+    /// Builds, deeply freezes, and caches a `T` snapshot in the VM's snapshot cache.
+    #[inline]
+    pub fn snapshot(
+        ctx: &mut HostCtx<'_>,
+        slot: &str,
+        stamp: u64,
+        build: impl FnOnce() -> JsResult<T>,
+    ) -> JsResult<Self>
+    where
+        T: EncodeVal,
+    {
+        let val = crate::js::snapshot(ctx, slot, stamp, |ctx| Ok(build()?.encode_val(ctx)))?;
+        Ok(Self { val, _ty: PhantomData })
+    }
+
+    /// Unwraps the underlying live [`Val`].
+    #[inline]
+    pub fn into_val(self) -> Val {
+        self.val
+    }
+}
+
+/// A GC-pinned PsychoScript [`JsVal`] guaranteed by construction to encode contract type `T`.
+pub struct TypedPin<T> {
+    pin: JsVal,
+    _ty: PhantomData<fn() -> T>,
+}
+
+impl<T> TypedPin<T> {
+    /// Pins an already-encoded [`TypedVal<T>`] inside the current VM.
+    #[inline]
+    pub fn pin(ctx: &mut HostCtx<'_>, value: TypedVal<T>) -> Option<Self> {
+        JsVal::pin(ctx, value.into_val()).map(|pin| Self { pin, _ty: PhantomData })
+    }
+
+    /// Reads the pinned [`TypedVal<T>`] back out in the current VM.
+    #[inline]
+    pub fn val(&self, ctx: &HostCtx<'_>) -> TypedVal<T> {
+        TypedVal { val: self.pin.val(ctx), _ty: PhantomData }
+    }
+}
+
+/// Return value for sync heap-allocated contract types: either a fresh Rust `T` or a cached
+/// [`TypedVal<T>`] produced via [`TypedVal::snapshot`] or [`TypedPin`].
+pub enum Encoded<T> {
+    Value(T),
+    Ready(TypedVal<T>),
+}
+
+impl<T> From<T> for Encoded<T> {
+    #[inline]
+    fn from(value: T) -> Self {
+        Self::Value(value)
+    }
+}
+
+impl<T> From<TypedVal<T>> for Encoded<T> {
+    #[inline]
+    fn from(value: TypedVal<T>) -> Self {
+        Self::Ready(value)
+    }
+}
+
+impl<T: EncodeVal> Encoded<T> {
+    #[inline]
+    pub fn into_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        match self {
+            Self::Value(v) => v.encode_val(ctx),
+            Self::Ready(tv) => tv.into_val(),
+        }
+    }
+}
+
+/// Compile-time typed wrapper around [`Completer`] enforcing the contract's Promise return `T`.
+pub struct TypedCompleter<T> {
+    inner: Completer,
+    _ty: PhantomData<fn(T)>,
+}
+
+impl<T> TypedCompleter<T> {
+    #[inline]
+    pub fn new(inner: Completer) -> Self {
+        Self { inner, _ty: PhantomData }
+    }
+
+    /// Resolves the JS Promise with `value`, encoded via its contract [`EncodeData`] impl.
+    #[inline]
+    pub fn resolve(self, value: T)
+    where
+        T: EncodeData,
+    {
+        self.inner.complete(value.encode_data());
+    }
+
+    /// Rejects the JS Promise with `Error(message)`.
+    #[inline]
+    pub fn reject(self, message: impl Into<String>) {
+        self.inner.reject(message);
+    }
+
+    /// Extracts the underlying untyped [`Completer`] when forwarding into an existing host queue.
+    #[inline]
+    pub fn into_raw(self) -> Completer {
+        self.inner
+    }
+}

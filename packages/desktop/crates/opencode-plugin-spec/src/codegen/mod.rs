@@ -25,6 +25,9 @@ pub fn render(c: &model::Contract) -> Result<Vec<(String, String)>, Vec<String>>
     for (name, content) in rust::files(c).map_err(|e| vec![e])? {
         files.push((format!("crates/opencode-plugin-spec/src/generated/{name}"), content));
     }
+    for (name, content) in rust::runtime_files(c).map_err(|e| vec![e])? {
+        files.push((format!("crates/opencode-plugin-runtime/src/generated/{name}"), content));
+    }
     Ok(files)
 }
 

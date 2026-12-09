@@ -166,8 +166,8 @@ pub fn call_fn_val(ctx: &mut HostCtx<'_>, func: Val, this: Val, args: &[Val]) ->
 
 /// Calls `signal.Fire(...args)` on a script signal object inside `ctx`.
 pub fn fire_signal(ctx: &mut HostCtx<'_>, signal: Val, args: &[Val]) -> JsResult<()> {
-    let key = ctx.key("Fire");
-    let fire = ctx.obj_get(signal, key).ok_or_else(|| JsError::type_error("signal is missing Fire method"))?;
+    const KEY_FIRE: Key = Key::new("Fire");
+    let fire = ctx.obj_get(signal, KEY_FIRE).ok_or_else(|| JsError::type_error("signal is missing Fire method"))?;
     call_fn_val(ctx, fire, signal, args)?;
     Ok(())
 }

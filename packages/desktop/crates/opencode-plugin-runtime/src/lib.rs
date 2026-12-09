@@ -7,6 +7,7 @@
 
 pub mod askpass;
 pub mod audio;
+pub mod bindings;
 pub mod boot;
 pub mod bytes;
 pub mod catalogs;
@@ -16,6 +17,7 @@ pub mod contracts;
 pub mod contribs;
 pub mod dormant;
 pub mod flyout;
+mod generated;
 pub mod hot;
 pub mod i18n;
 pub mod icons;

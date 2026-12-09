@@ -5,39 +5,87 @@ use std::rc::Rc;
 
 use opencode_kit::client::PluginEndpoint;
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
+use opencode_plugin_runtime::bindings::{EncodeData, TypedCompleter, services::plugins as binding};
+use opencode_plugin_spec as spec;
 
-use super::{
-    Completer, Data, DirectArgs, HostCtx, JsResult, Val, arg_opt_str, arg_str_vec, async_method, map,
-};
+use super::{HostCtx, JsResult, Val, spec_half};
 use crate::App;
 use crate::plugin_host::cx;
 use crate::plugin_host::plugin::Kind;
 use crate::plugin_host::vm::Vmx;
 
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let app_half = vmx.half.kind == Kind::App;
-    async_method(ctx, obj, "ListAsync", move |ctx, args, done| {
-        list_plugins(ctx, args, done, app_half)
-    })?;
-    async_method(ctx, obj, "CheckUpdatesAsync", move |ctx, args, done| {
-        check_updates(ctx, args, done, app_half)
-    })?;
-    async_method(ctx, obj, "UpdateAsync", move |ctx, args, done| {
-        update_plugins(ctx, args, done, app_half)
-    })
+struct PluginsHost {
+    app_half: bool,
 }
 
-fn run_on_server(
+impl binding::Service for PluginsHost {
+    fn list_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        dir: Option<String>,
+        done: TypedCompleter<Vec<spec::ServerPluginInfo>>,
+    ) -> JsResult<()> {
+        run_on_server(self.app_half, Vec::new(), done, move |srv| {
+            match srv.list_plugins(dir.as_deref()) {
+                Ok(PluginEndpoint::Supported(list)) => list.iter().map(plugin_info_record).collect(),
+                _ => Vec::new(),
+            }
+        });
+        Ok(())
+    }
+
+    fn check_updates_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        target: Option<String>,
+        done: TypedCompleter<Vec<spec::ServerPluginInfo>>,
+    ) -> JsResult<()> {
+        run_on_server(self.app_half, Vec::new(), done, move |srv| {
+            match srv.check_plugin_updates(target.as_deref()) {
+                Ok(PluginEndpoint::Supported(list)) => list.iter().map(plugin_info_record).collect(),
+                _ => Vec::new(),
+            }
+        });
+        Ok(())
+    }
+
+    fn update_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        targets: Vec<String>,
+        done: TypedCompleter<bool>,
+    ) -> JsResult<()> {
+        if targets.is_empty() {
+            done.resolve(false);
+            return Ok(());
+        }
+        run_on_server(self.app_half, false, done, move |srv| {
+            matches!(srv.update_plugins(&targets), Ok(PluginEndpoint::Supported(())))
+        });
+        Ok(())
+    }
+}
+
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(
+        ctx,
+        obj,
+        spec_half(vmx.half.kind),
+        Rc::new(PluginsHost { app_half: vmx.half.kind == Kind::App }),
+    )
+}
+
+fn run_on_server<R: EncodeData + Send + 'static>(
     app_half: bool,
-    fallback: Data,
-    done: Completer,
-    work: impl FnOnce(&opencode_kit::client::Server) -> Data + Send + 'static,
+    fallback: R,
+    done: TypedCompleter<R>,
+    work: impl FnOnce(&opencode_kit::client::Server) -> R + Send + 'static,
 ) {
     if app_half {
         if let Some(own) = crate::servers::runtime::own_server() {
-            crate::plugin_host::tasks::run(move || done.complete(work(&own)));
+            crate::plugin_host::tasks::run(move || done.resolve(work(&own)));
         } else {
-            done.complete(fallback);
+            done.resolve(fallback);
         }
         return;
     }
@@ -52,57 +100,19 @@ fn run_on_server(
         // Never fall back to `own_server()` when a window has `!app.live()` (fixtures/stories/disconnected).
         if app.live() {
             app.job(move |srv| {
-                done.complete(work(srv));
+                done.resolve(work(srv));
                 Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply
             });
         } else {
-            done.complete(fallback);
+            done.resolve(fallback);
         }
     });
-    if let Some(done) = done {
-        done.complete(fallback.unwrap_or(Data::Nil));
+    if let (Some(done), Some(fallback)) = (done, fallback) {
+        done.resolve(fallback);
     }
 }
 
-fn list_plugins(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: bool) -> JsResult<()> {
-    let dir = arg_opt_str(ctx, args, 0)?;
-    run_on_server(app_half, Data::List(Vec::new()), done, move |srv| {
-        match srv.list_plugins(dir.as_deref()) {
-            Ok(PluginEndpoint::Supported(list)) => {
-                Data::List(list.iter().map(plugin_info_to_data).collect())
-            }
-            _ => Data::List(Vec::new()),
-        }
-    });
-    Ok(())
-}
-
-fn check_updates(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: bool) -> JsResult<()> {
-    let target = arg_opt_str(ctx, args, 0)?;
-    run_on_server(app_half, Data::List(Vec::new()), done, move |srv| {
-        match srv.check_plugin_updates(target.as_deref()) {
-            Ok(PluginEndpoint::Supported(list)) => {
-                Data::List(list.iter().map(plugin_info_to_data).collect())
-            }
-            _ => Data::List(Vec::new()),
-        }
-    });
-    Ok(())
-}
-
-fn update_plugins(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: bool) -> JsResult<()> {
-    let targets = arg_str_vec(ctx, args, 0)?;
-    if targets.is_empty() {
-        done.complete(Data::Bool(false));
-        return Ok(());
-    }
-    run_on_server(app_half, Data::Bool(false), done, move |srv| {
-        Data::Bool(matches!(srv.update_plugins(&targets), Ok(PluginEndpoint::Supported(()))))
-    });
-    Ok(())
-}
-
-fn plugin_info_to_data(info: &PluginInfo) -> Data {
+fn plugin_info_record(info: &PluginInfo) -> spec::ServerPluginInfo {
     let label = info.label();
     let id = info.id.clone().unwrap_or_else(|| label.clone());
     let (source, target, version, outdated, updating) = match &info.source {
@@ -125,22 +135,21 @@ fn plugin_info_to_data(info: &PluginInfo) -> Data {
         }
         PluginState::Unknown(s) => (s.clone(), None),
     };
-    let features = map([
-        ("server", Data::Bool(info.features.server)),
-        ("tui", Data::Bool(info.features.tui)),
-        ("rpc", Data::Bool(info.features.rpc)),
-        ("gui", Data::Bool(info.features.gui)),
-    ]);
-    map([
-        ("id", Data::String(id)),
-        ("label", Data::String(label)),
-        ("source", Data::String(source)),
-        ("target", target.map_or(Data::Nil, Data::String)),
-        ("version", version.map_or(Data::Nil, Data::String)),
-        ("outdated", Data::Bool(outdated)),
-        ("updating", updating.map_or(Data::Nil, Data::Bool)),
-        ("state", Data::String(state)),
-        ("error", error.map_or(Data::Nil, Data::String)),
-        ("features", features),
-    ])
+    spec::ServerPluginInfo {
+        id,
+        label,
+        source,
+        target,
+        version,
+        outdated,
+        updating,
+        state,
+        error,
+        features: spec::ServerPluginFeatures {
+            server: info.features.server,
+            tui: info.features.tui,
+            rpc: info.features.rpc,
+            gui: info.features.gui,
+        },
+    }
 }

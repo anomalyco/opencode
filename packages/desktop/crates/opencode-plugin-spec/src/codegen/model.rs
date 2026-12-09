@@ -88,6 +88,9 @@ pub struct TypeDef {
     pub generics: Option<String>,
     #[serde(default)]
     pub rust: bool,
+    /// Emit a direct static-key JS object field decoder preserving `"{Type}: unknown {field} {val:?}"`.
+    #[serde(default, rename = "fieldDecode")]
+    pub field_decode: bool,
     /// The official Desktop plugin API's name for the same thing.
     pub official: Option<String>,
     #[serde(default)]
@@ -171,6 +174,8 @@ impl ContributionDef {
 pub struct Service {
     pub name: String,
     pub halves: Vec<String>,
+    #[serde(default)]
+    pub rust: bool,
     pub doc: String,
     pub members: Vec<Member>,
     pub since: Option<String>,

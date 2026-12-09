@@ -6,12 +6,15 @@
 
 #![forbid(unsafe_code)]
 
+use std::rc::Rc;
+
+use opencode_plugin_spec as spec;
 use qrcode::bits::Bits;
 use qrcode::{EcLevel, QrCode, Version};
 use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{JsError, JsResult};
 
-use crate::js::{arg_str, method, record};
+use crate::bindings::{Encoded as EncodedReturn, services::qr as binding};
 
 /// The quiet zone, in modules.
 pub const BORDER: usize = 4;
@@ -24,25 +27,28 @@ pub struct Encoded {
     pub icon: String,
 }
 
-/// Populates the JS `Qr` service object (`Qr.Encode(text)`).
-pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
-    method(ctx, obj, "Encode", |ctx, args| {
-        let text = arg_str(ctx, args, 0)?;
+struct QrHost;
+
+impl binding::Service for QrHost {
+    fn encode(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<EncodedReturn<spec::QrCode>> {
         let encoded = encode(&text).ok_or_else(|| {
             JsError::runtime(format!(
                 "Qr.Encode: the text is too long for a QR code ({} bytes)",
                 text.len()
             ))
         })?;
-        let modules: Vec<Val> = encoded.modules.into_iter().map(Val::bool).collect();
-        let modules = ctx.new_array_from(&modules);
-        Ok(record(ctx, 3, |out| {
-            out.int("size", encoded.size as i64);
-            out.str("icon", &encoded.icon);
-            out.val("modules", modules);
-        }))
-    });
-    Ok(())
+        Ok(spec::QrCode {
+            size: encoded.size as i64,
+            modules: encoded.modules,
+            icon: encoded.icon,
+        }
+        .into())
+    }
+}
+
+/// Populates the JS `Qr` service object (`Qr.Encode(text)`) for the given plugin `half`.
+pub fn build(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half) -> JsResult<()> {
+    binding::register(ctx, obj, half, Rc::new(QrHost))
 }
 
 /// Encodes `text`'s UTF-8 bytes in byte mode at error correction level L, returning its `size × size`

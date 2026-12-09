@@ -88,6 +88,10 @@ pub fn validate(c: &Contract) -> Result<(), Vec<String>> {
     for m in c.plugin_module.iter().chain(&c.ui_extras) {
         member_types(m, "module", &[], &mut refer);
     }
+    for t in &c.types {
+        super::rust::validate_field_decode(c, t, &mut errors);
+    }
+    super::rust::validate_service_bindings(c, &mut errors);
 
     let members = c.types.iter().flat_map(|t| t.members.iter()).chain(c.services.iter().flat_map(|s| s.members.iter())).chain(&c.context.members);
     for m in members.chain(c.globals.iter().flat_map(|g| g.members.iter())) {

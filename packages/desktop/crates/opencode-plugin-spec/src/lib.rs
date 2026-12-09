@@ -19,12 +19,14 @@ mod generated;
 pub mod lenient;
 mod macros;
 mod props;
+mod service;
 mod version;
 
 pub use color::ColorSpec;
 pub use generated::*;
 pub use macros::Record;
 pub use props::{PropSpec, PropType, PropsSpec};
+pub use service::{FieldSpec, MethodSpec, ParamSpec, ServiceSpec, SignalSpec, method_half_error, service_half_error};
 pub use version::{Compat, ContractVersion};
 
 /// The files an author's editor needs, by path relative to a plugins folder, for

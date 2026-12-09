@@ -15,7 +15,8 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         vmx.half.kind == Kind::Window,
         || cx::read(Dep::Locale),
     )?;
-    lazy_signals(ctx, vmx, obj, "I18n", &["Changed"])
+    use opencode_plugin_runtime::bindings::services::i18n as binding;
+    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
 
 /// The interface language changed: every plugin of the window forgets the strings it

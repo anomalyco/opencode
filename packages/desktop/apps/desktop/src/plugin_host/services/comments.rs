@@ -9,37 +9,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kernel::Slot;
 use opencode_kit::model::CommentOrigin;
+use opencode_plugin_runtime::bindings::{Encoded, services::comments as binding};
 use opencode_plugin_spec as spec;
+pub use opencode_plugin_spec::DraftCommentSpec;
 use rune::Tx;
 use rune_kit::diff::Side;
 
-use super::{
-    HostCtx, JsResult, Val, arg_decode, arg_opt_str, arg_str, lazy_signals, method, record,
-    with_app,
-};
+use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
 use crate::App;
 use crate::line_comments::{LINE_COMMENTS, Range};
 use crate::plugin_host::cx::{self, Dep, Request};
 use crate::plugin_host::vm::Vmx;
-
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DraftCommentSpec {
-    pub file: String,
-    pub start_line: i64,
-    pub stop_line: i64,
-    pub comment: String,
-    pub side: Option<spec::CommentSide>,
-}
-
-struct DraftComment {
-    id: String,
-    file: String,
-    start_line: i64,
-    stop_line: i64,
-    comment: String,
-    side: Option<spec::CommentSide>,
-}
 
 static NEXT_COMMENT_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -60,11 +40,16 @@ pub fn clear_in_flight(app: &App) {
     b.in_flight_removed.borrow_mut().clear();
 }
 
-/// Builds the `Comments` JS service object.
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let plugin = vmx.half.id.clone();
-    method(ctx, obj, "List", |ctx, args| {
-        let file = arg_opt_str(ctx, args, 0)?;
+struct CommentsHost {
+    plugin: Rc<str>,
+}
+
+impl binding::Service for CommentsHost {
+    fn list(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        file: Option<String>,
+    ) -> JsResult<Encoded<Vec<spec::DraftComment>>> {
         cx::read(Dep::Routed);
         let list = with_app("Comments.List", |app| {
             let Some(sid) = app.active_session_id() else {
@@ -75,7 +60,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             let Some(session) = lc.session(sid) else {
                 return Ok(Vec::new());
             };
-            let out: Vec<DraftComment> = session
+            Ok(session
                 .list
                 .iter()
                 .filter(|c| file.as_deref().is_none_or(|f| c.file == f))
@@ -85,7 +70,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                         Side::Old => spec::CommentSide::Old,
                         Side::New => spec::CommentSide::New,
                     });
-                    DraftComment {
+                    spec::DraftComment {
                         id: c.id.clone(),
                         file: c.file.clone(),
                         start_line: i64::from(start),
@@ -94,37 +79,20 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                         side,
                     }
                 })
-                .collect();
-            Ok(out)
+                .collect())
         })?;
-        let rows: Vec<Val> = list
-            .into_iter()
-            .map(|c| {
-                record(ctx, 6, |r| {
-                    r.str("id", &c.id);
-                    r.str("file", &c.file);
-                    r.int("startLine", c.start_line);
-                    r.int("stopLine", c.stop_line);
-                    r.str("comment", &c.comment);
-                    if let Some(side) = c.side {
-                        r.str("side", side.as_str());
-                    }
-                })
-            })
-            .collect();
-        Ok(ctx.new_array_from(&rows))
-    });
-    let p_add = plugin.clone();
-    method(ctx, obj, "Add", move |ctx, args| {
-        let s: DraftCommentSpec = arg_decode(ctx, args, 0, "DraftCommentSpec")?;
+        Ok(list.into())
+    }
+
+    fn add(&self, _ctx: &mut HostCtx<'_>, s: DraftCommentSpec) -> JsResult<Option<String>> {
         if s.file.trim().is_empty()
             || s.comment.trim().is_empty()
             || s.start_line < 1
             || s.stop_line < 1
         {
-            return Ok(Val::NULL);
+            return Ok(None);
         }
-        let added = with_app("Comments.Add", |app| {
+        with_app("Comments.Add", |app| {
             if !app.has_composer() || app.settings_open() {
                 return Ok(None);
             }
@@ -137,40 +105,32 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             let pair = (sid.clone(), id.clone());
             bridge.in_flight_removed.borrow_mut().remove(&pair);
             bridge.in_flight_added.borrow_mut().insert(pair);
-            cx::ask(&p_add, Request::CommentAdd { sid, id: id.clone(), spec: s });
+            cx::ask(&self.plugin, Request::CommentAdd { sid, id: id.clone(), spec: s });
             Ok(Some(id))
-        })?;
-        Ok(match added {
-            Some(id) => ctx.new_str(&id),
-            None => Val::NULL,
         })
-    });
-    let p_upd = plugin.clone();
-    method(ctx, obj, "Update", move |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
-        let comment = arg_str(ctx, args, 1)?;
+    }
+
+    fn update(&self, _ctx: &mut HostCtx<'_>, id: String, comment: String) -> JsResult<bool> {
         if id.is_empty() || comment.trim().is_empty() {
-            return Ok(Val::bool(false));
+            return Ok(false);
         }
-        let ok = with_app("Comments.Update", |app| {
+        with_app("Comments.Update", |app| {
             let Some(sid) = app.active_session_id().map(str::to_owned) else {
                 return Ok(false);
             };
             if !comment_exists(app, &sid, &id) {
                 return Ok(false);
             }
-            cx::ask(&p_upd, Request::CommentUpdate { sid, id, comment });
+            cx::ask(&self.plugin, Request::CommentUpdate { sid, id, comment });
             Ok(true)
-        })?;
-        Ok(Val::bool(ok))
-    });
-    let p_rem = plugin.clone();
-    method(ctx, obj, "Remove", move |ctx, args| {
-        let id = arg_str(ctx, args, 0)?;
+        })
+    }
+
+    fn remove(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
         if id.is_empty() {
-            return Ok(Val::bool(false));
+            return Ok(false);
         }
-        let ok = with_app("Comments.Remove", |app| {
+        with_app("Comments.Remove", |app| {
             let Some(sid) = app.active_session_id().map(str::to_owned) else {
                 return Ok(false);
             };
@@ -181,38 +141,43 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             let pair = (sid.clone(), id.clone());
             bridge.in_flight_added.borrow_mut().remove(&pair);
             bridge.in_flight_removed.borrow_mut().insert(pair);
-            cx::ask(&p_rem, Request::CommentRemove { sid, id });
+            cx::ask(&self.plugin, Request::CommentRemove { sid, id });
             Ok(true)
-        })?;
-        Ok(Val::bool(ok))
-    });
-    method(ctx, obj, "Focused", |ctx, _| {
+        })
+    }
+
+    fn focused(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
         cx::read(Dep::Routed);
-        let focused = with_app("Comments.Focused", |app| {
+        with_app("Comments.Focused", |app| {
             let Some(sid) = app.active_session_id() else {
                 return Ok(None);
             };
             cx::read(Dep::Comments(sid.to_owned()));
             let lc = app.kernel.slots.get(&LINE_COMMENTS);
             Ok(crate::line_comments::focused_comment_id(lc, sid).map(str::to_owned))
-        })?;
-        Ok(match focused {
-            Some(id) => ctx.new_str(&id),
-            None => Val::NULL,
         })
-    });
-    let p_foc = plugin;
-    method(ctx, obj, "SetFocused", move |ctx, args| {
-        let id = arg_opt_str(ctx, args, 0)?;
+    }
+
+    fn set_focused(&self, _ctx: &mut HostCtx<'_>, id: Option<String>) -> JsResult<()> {
         with_app("Comments.SetFocused", |app| {
             let Some(sid) = app.active_session_id().map(str::to_owned) else {
-                return Ok(Val::UNDEFINED);
+                return Ok(());
             };
-            cx::ask(&p_foc, Request::CommentSetFocused { sid, id });
-            Ok(Val::UNDEFINED)
+            cx::ask(&self.plugin, Request::CommentSetFocused { sid, id });
+            Ok(())
         })
-    });
-    lazy_signals(ctx, vmx, obj, "Comments", &["Changed"])
+    }
+}
+
+/// Builds the `Comments` JS service object.
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(
+        ctx,
+        obj,
+        spec_half(vmx.half.kind),
+        Rc::new(CommentsHost { plugin: vmx.half.id.clone() }),
+    )?;
+    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
 
 fn comment_exists(app: &App, sid: &str, id: &str) -> bool {

@@ -3,30 +3,45 @@
 
 use std::rc::Rc;
 
-use super::{Completer, HostCtx, JsResult, Val, async_method, data_to_val, lazy_signals, method, with_app};
+use opencode_plugin_runtime::bindings::{Encoded, TypedCompleter, services::updater as binding};
+use opencode_plugin_spec as spec;
+
+use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
 use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::vm::Vmx;
 
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    method(ctx, obj, "State", |ctx, _| {
+struct UpdaterHost;
+
+impl binding::Service for UpdaterHost {
+    fn state(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::UpdaterState>>> {
         cx::read(Dep::Updater);
-        with_app("Updater.State", |app| Ok(data_to_val(ctx, &crate::updater::state_data(app))))
-    });
-    async_method(ctx, obj, "CheckAsync", |_, _, done| check(done))?;
-    async_method(ctx, obj, "InstallAsync", |_, _, done| install(done))?;
-    lazy_signals(ctx, vmx, obj, "Updater", &["StateChanged"])
+        with_app("Updater.State", |app| Ok(crate::updater::state_record(app).into()))
+    }
+
+    fn check_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        done: TypedCompleter<spec::UpdaterState>,
+    ) -> JsResult<()> {
+        with_app("Updater.CheckAsync", |app| {
+            crate::updater::check_async(app, done);
+            Ok(())
+        })
+    }
+
+    fn install_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        done: TypedCompleter<Option<String>>,
+    ) -> JsResult<()> {
+        with_app("Updater.InstallAsync", |app| {
+            crate::updater::install_async(app, done);
+            Ok(())
+        })
+    }
 }
 
-fn check(done: Completer) -> JsResult<()> {
-    with_app("Updater.CheckAsync", |app| {
-        crate::updater::check_async(app, done);
-        Ok(())
-    })
-}
-
-fn install(done: Completer) -> JsResult<()> {
-    with_app("Updater.InstallAsync", |app| {
-        crate::updater::install_async(app, done);
-        Ok(())
-    })
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(UpdaterHost))?;
+    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }

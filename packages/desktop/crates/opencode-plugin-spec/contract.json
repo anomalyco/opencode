@@ -1213,7 +1213,7 @@
       { "name": "name", "type": "string", "doc": "Its name in itself, such as `\"Deutsch\"`." },
       { "name": "direction", "type": "TextDirection", "doc": "Which way it reads." }
     ] },
-    { "name": "NumberFormat", "kind": "record", "rust": true, "doc": "How `I18n.Number` writes a number.", "fields": [
+    { "name": "NumberFormat", "kind": "record", "rust": true, "fieldDecode": true, "doc": "How `I18n.Number` writes a number.", "fields": [
       { "name": "style", "type": "NumberStyle?", "doc": "Defaults to `decimal`." },
       { "name": "notation", "type": "NumberNotation?", "doc": "Defaults to `standard`." },
       { "name": "currency", "type": "string?", "doc": "An ISO 4217 code for `currency`. Defaults to `\"USD\"`." },
@@ -2313,13 +2313,13 @@
       { "name": "Close", "kind": "method", "sig": "() -> ()", "since": "1.14", "doc": "Stops watching the path and releases OS resources." },
       { "name": "Changed", "kind": "signal", "payload": "string", "since": "1.14", "doc": "Fires with the workspace-relative path when a change is observed on disk." }
     ] },
-    { "name": "ServerPluginFeatures", "kind": "record", "doc": "Capabilities declared by a server-managed plugin.", "fields": [
+    { "name": "ServerPluginFeatures", "kind": "record", "rust": true, "doc": "Capabilities declared by a server-managed plugin.", "fields": [
       { "name": "server", "type": "boolean", "since": "1.14", "doc": "Runs server-side hooks or tools." },
       { "name": "tui", "type": "boolean", "since": "1.14", "doc": "Contributes TUI surfaces." },
       { "name": "rpc", "type": "boolean", "since": "1.14", "doc": "Exposes RPC endpoints." },
       { "name": "gui", "type": "boolean", "since": "1.14", "doc": "Contributes desktop/web GUI plugins." }
     ] },
-    { "name": "ServerPluginInfo", "kind": "record", "doc": "One server plugin entry returned by `Plugins.ListAsync` or `Plugins.CheckUpdatesAsync`.", "fields": [
+    { "name": "ServerPluginInfo", "kind": "record", "rust": true, "doc": "One server plugin entry returned by `Plugins.ListAsync` or `Plugins.CheckUpdatesAsync`.", "fields": [
       { "name": "id", "type": "string", "since": "1.14", "doc": "Plugin identifier." },
       { "name": "label", "type": "string", "since": "1.14", "doc": "Display label." },
       { "name": "source", "type": "string", "since": "1.14", "doc": "Origin kind (`builtin`, `package`, `local`, `sdk`, or server-provided kind)." },
@@ -2391,7 +2391,7 @@
       { "name": "open", "type": "boolean", "doc": "Whether the window is currently open." },
       { "name": "focused", "type": "boolean", "doc": "Whether the window currently holds OS focus." }
     ] },
-    { "name": "TurnSummary", "kind": "record", "doc": "One ordered user or assistant turn returned by `Timeline.Turns`.", "fields": [
+    { "name": "TurnSummary", "kind": "record", "rust": true, "doc": "One ordered user or assistant turn returned by `Timeline.Turns`.", "fields": [
       { "name": "id", "type": "string", "since": "1.15", "doc": "Stable turn identifier." },
       { "name": "messageId", "type": "string", "since": "1.15", "doc": "Message id anchoring this turn in the session transcript." },
       { "name": "role", "type": "TurnRole", "since": "1.15", "doc": "Whether this turn is a user prompt or an assistant reply." },
@@ -2400,7 +2400,7 @@
       { "name": "steps", "type": "integer", "since": "1.15", "doc": "Number of steps in this turn." },
       { "name": "completed", "type": "boolean", "since": "1.15", "doc": "Whether this turn has finished." }
     ] },
-    { "name": "TimelineScrollOptions", "kind": "record", "doc": "Options for `Timeline.ScrollToMessage`.", "fields": [
+    { "name": "TimelineScrollOptions", "kind": "record", "rust": true, "doc": "Options for `Timeline.ScrollToMessage`.", "fields": [
       { "name": "highlight", "type": "boolean?", "since": "1.15", "doc": "When true, briefly pulse-highlights the target message after scrolling." }
     ] },
     { "name": "GhostTextOptions", "kind": "record", "doc": "Options for `Composer.SetGhostText`.", "fields": [
@@ -2424,7 +2424,7 @@
       { "name": "comment", "type": "string?", "since": "1.15", "doc": "Replacement comment text." },
       { "name": "preview", "type": "string?", "since": "1.15", "doc": "Replacement preview snippet." }
     ] },
-    { "name": "DraftComment", "kind": "record", "doc": "An inline draft comment stored on the active session (`Comments.List`).", "fields": [
+    { "name": "DraftComment", "kind": "record", "rust": true, "doc": "An inline draft comment stored on the active session (`Comments.List`).", "fields": [
       { "name": "id", "type": "string", "since": "1.15", "doc": "Unique draft comment id." },
       { "name": "file", "type": "string", "since": "1.15", "doc": "Workspace-relative file path." },
       { "name": "startLine", "type": "integer", "since": "1.15", "doc": "1-based starting line number." },
@@ -2432,7 +2432,7 @@
       { "name": "comment", "type": "string", "since": "1.15", "doc": "Draft comment body." },
       { "name": "side", "type": "CommentSide?", "since": "1.15", "doc": "Diff side (`\"old\"` or `\"new\"`), when attached to a diff." }
     ] },
-    { "name": "DraftCommentSpec", "kind": "record", "doc": "Input for `Comments.Add`.", "fields": [
+    { "name": "DraftCommentSpec", "kind": "record", "rust": true, "doc": "Input for `Comments.Add`.", "fields": [
       { "name": "file", "type": "string", "since": "1.15", "doc": "Workspace-relative file path." },
       { "name": "startLine", "type": "integer", "since": "1.15", "doc": "1-based starting line number." },
       { "name": "stopLine", "type": "integer", "since": "1.15", "doc": "1-based ending line number." },
@@ -2713,7 +2713,7 @@
       { "name": "Success", "kind": "method", "sig": "(title: string, description: string?) -> ToastHandle", "doc": "Shows a `success` toast." },
       { "name": "Error", "kind": "method", "sig": "(title: string, description: string?) -> ToastHandle", "doc": "Shows an `error` toast that stays until dismissed." }
     ] },
-    { "name": "Popover", "halves": ["window"], "doc": "This plugin's popovers. The host places them, moves focus and closes them.", "members": [
+    { "name": "Popover", "halves": ["window"], "rust": true, "doc": "This plugin's popovers. The host places them, moves focus and closes them.", "members": [
       { "name": "Open", "kind": "method", "sig": "(spec: PopoverOpenSpec) -> ()", "doc": "Opens a popover beside an element, closing any other of this plugin's." },
       { "name": "Toggle", "kind": "method", "sig": "(spec: PopoverOpenSpec) -> ()", "doc": "Opens it, or closes it when it is open." },
       { "name": "Close", "kind": "method", "sig": "() -> ()", "doc": "Closes this plugin's open popover." },
@@ -2765,11 +2765,11 @@
       { "name": "RegionFocused", "kind": "method", "sig": "() -> boolean", "doc": "The side region has the keyboard: the last focus, click or key was in it, as Desktop's side focus reads (`#review-panel[data-focused]`). Read it when a command runs: Desktop's Open browser shortcut focuses the new tab's address only from inside the region." },
       { "name": "Focus", "kind": "method", "sig": "(key: string) -> ()", "since": "1.7", "doc": "Moves the keyboard to the element with `key`, or to its first focusable control, and draws its focus ring: where a shortcut leaves the keyboard. Official's Toggle browser toolbar shortcut leaves it on the Options button." }
     ] },
-    { "name": "Links", "halves": ["window"], "doc": "Routes local links to the plugins that handle them.", "members": [
+    { "name": "Links", "halves": ["window"], "rust": true, "doc": "Routes local links to the plugins that handle them.", "members": [
       { "name": "Open", "kind": "method", "sig": "(link: Link) -> boolean", "doc": "Opens a link with the best handler. False when no handler matches." },
       { "name": "Exists", "kind": "method", "sig": "(link: Link) -> boolean", "doc": "Whether a handler matches and says the target exists." }
     ] },
-    { "name": "Commands", "halves": ["window"], "doc": "Published commands, as the palette runs them.", "members": [
+    { "name": "Commands", "halves": ["window"], "rust": true, "doc": "Published commands, as the palette runs them.", "members": [
       { "name": "Run", "kind": "method", "sig": "(commandId: string, input: string?) -> boolean", "doc": "Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled." },
       { "name": "Keybind", "kind": "method", "sig": "(commandId: string) -> string?", "doc": "A command's effective keybind." }
     ] },
@@ -2804,7 +2804,7 @@
       { "name": "HostWindowClosed", "kind": "signal", "payload": "integer", "since": "1.15", "doc": "Fires with the remaining open host window count when a main host window closes." },
       { "name": "VisibilityChanged", "kind": "signal", "halves": ["window"], "payload": "boolean", "since": "1.15", "doc": "Fires in the window half when the host window hides/minimizes (false) or becomes visible again (true)." }
     ] },
-    { "name": "System", "halves": ["window", "app"], "doc": "The clipboard, the system browser and file manager, and the clock.", "members": [
+    { "name": "System", "halves": ["window", "app"], "rust": true, "doc": "The clipboard, the system browser and file manager, and the clock.", "members": [
       { "name": "CopyText", "kind": "method", "sig": "(text: string) -> ()", "doc": "Puts text on the clipboard." },
       { "name": "ClipboardImageAsync", "kind": "method", "since": "1.14", "yields": true, "halves": ["window"], "sig": "() -> ClipboardImageResult?", "doc": "Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or `null | undefined` when the clipboard has no image. Window half only." },
       { "name": "OpenExternal", "kind": "method", "sig": "(url: string) -> ()", "doc": "Opens a URL in the system's browser." },
@@ -2912,7 +2912,7 @@
       { "name": "Sheet", "kind": "method", "sig": "(document: OfficeDocument) -> integer", "doc": "The workbook's sheet on show, from 1: the one `Office.SetSheet` chose, or the one a link in the sheet went to. Reading it redraws the caller when it changes." },
       { "name": "Close", "kind": "method", "sig": "(document: OfficeDocument) -> ()", "doc": "Releases it and ends its thread." }
     ] },
-    { "name": "Updater", "halves": ["window", "app"], "doc": "The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install.", "members": [
+    { "name": "Updater", "halves": ["window", "app"], "rust": true, "doc": "The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install.", "members": [
       { "name": "State", "kind": "method", "sig": "() -> UpdaterState?", "doc": "Where it stands; `null | undefined` when no updater runs in this build. Read in a render, it redraws as it moves." },
       { "name": "CheckAsync", "kind": "method", "sig": "() -> UpdaterState", "yields": true, "doc": "Checks for a newer version now, joining a check already running, and resolves with the state the check settled on: `up-to-date`, `ready`, `download-required`, `error`, or the work under way." },
       { "name": "InstallAsync", "kind": "method", "sig": "() -> string?", "yields": true, "doc": "Restarts into the ready version, or opens a required download's page: resolves with `null | undefined` once it handed off (a restart then quits the app on its own), else why it could not." },
@@ -2933,7 +2933,7 @@
     { "name": "Power", "halves": ["window", "app"], "doc": "Display sleep.", "members": [
       { "name": "KeepAwake", "kind": "method", "sig": "(reason: string) -> PowerLock", "doc": "Keeps the display awake until the lock is released or the plugin goes away." }
     ] },
-    { "name": "Qr", "halves": ["window", "app"], "doc": "QR codes.", "members": [
+    { "name": "Qr", "halves": ["window", "app"], "rust": true, "doc": "QR codes.", "members": [
       { "name": "Encode", "kind": "method", "sig": "(text: string) -> QrCode", "doc": "Encodes text as UTF-8 bytes at low error correction, in the smallest version that fits." }
     ] },
     { "name": "Askpass", "halves": ["app"], "doc": "Credential prompts from child processes such as `ssh`.", "members": [
@@ -2975,7 +2975,7 @@
       { "name": "ListInputDevicesAsync", "kind": "method", "since": "1.15", "yields": true, "sig": "() -> { AudioInputDevice }", "doc": "Lists available microphone input devices (empty on web builds)." },
       { "name": "StartCaptureAsync", "kind": "method", "since": "1.15", "yields": true, "sig": "(opts: AudioCaptureOptions?) -> AudioCaptureHandle?", "doc": "Starts supervised microphone capture and returns a capture handle, or `null | undefined` when unavailable." }
     ] },
-    { "name": "I18n", "halves": ["window", "app"], "doc": "The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format.", "members": [
+    { "name": "I18n", "halves": ["window", "app"], "rust": true, "doc": "The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format.", "members": [
       { "name": "T", "kind": "method", "sig": "(key: string, args: { [string]: any }?) -> string", "doc": "Message `key` in the interface language, else in `locales/en.json`, else the key itself. `{{name}}` placeholders take `args`, and a missing one reads empty. With a number `args.count`, the form `key.<category>` for the count's plural category is used when the catalog has it, else `key.other`, else `key`." },
       { "name": "Has", "kind": "method", "sig": "(key: string) -> boolean", "doc": "The interface language's catalog, or the English one, has message `key`." },
       { "name": "Locale", "kind": "method", "sig": "() -> LocaleInfo", "doc": "The interface language." },
@@ -2991,7 +2991,7 @@
     { "name": "WebSocket", "halves": ["window", "app"], "since": "1.14", "doc": "Client WebSocket connections off the UI thread.", "members": [
       { "name": "Connect", "kind": "method", "sig": "(url: string, opts: WsConnectOptions?) -> WebSocketHandle", "since": "1.14", "doc": "Opens a WebSocket connection to a `ws://` or `wss://` URL." }
     ] },
-    { "name": "Plugins", "halves": ["window", "app"], "since": "1.14", "doc": "Server plugin inventory and package update administration.", "members": [
+    { "name": "Plugins", "halves": ["window", "app"], "rust": true, "since": "1.14", "doc": "Server plugin inventory and package update administration.", "members": [
       { "name": "ListAsync", "kind": "method", "sig": "(dir: string?) -> { ServerPluginInfo }", "yields": true, "since": "1.14", "doc": "Lists plugins loaded by the active server (optionally scoped to `dir`). Returns an empty list if unsupported, offline, or failed." },
       { "name": "CheckUpdatesAsync", "kind": "method", "sig": "(target: string?) -> { ServerPluginInfo }", "yields": true, "since": "1.14", "doc": "Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed." },
       { "name": "UpdateAsync", "kind": "method", "sig": "(targets: { string }) -> boolean", "yields": true, "since": "1.14", "doc": "Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed." }
@@ -3023,14 +3023,14 @@
       { "name": "List", "kind": "method", "sig": "() -> { WindowInfo }", "doc": "Every window contributed by this plugin, with its current title, open state and focus state." },
       { "name": "Changed", "kind": "signal", "payload": "string", "doc": "Fires with a window's id when its open, title, always-on-top or focus state changes." }
     ] },
-    { "name": "Timeline", "halves": ["window"], "since": "1.15", "doc": "Read-only session timeline turns, visible message anchor tracking, and programmatic scroll navigation.", "members": [
+    { "name": "Timeline", "halves": ["window"], "rust": true, "since": "1.15", "doc": "Read-only session timeline turns, visible message anchor tracking, and programmatic scroll navigation.", "members": [
       { "name": "Turns", "kind": "method", "sig": "(sessionId: string?) -> { TurnSummary }", "doc": "Returns ordered user and assistant turn summaries for the active or specified session." },
       { "name": "ActiveMessage", "kind": "method", "sig": "() -> string?", "doc": "Returns the message id currently anchored or visible at the top of the active session timeline." },
       { "name": "ScrollToMessage", "kind": "method", "sig": "(sessionId: string, messageId: string, opts: TimelineScrollOptions?) -> boolean", "doc": "Scrolls the session timeline to `messageId` (switching to `sessionId` when known, paging older history, and applying sticky-header clearance and optional pulse highlight). Returns false when `messageId` is empty or `sessionId` is unknown." },
       { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the active session's turn list changes." },
       { "name": "ActiveMessageChanged", "kind": "signal", "payload": "string?", "doc": "Fires with the new visible anchor message id (or `null | undefined`) when the active timeline anchor changes." }
     ] },
-    { "name": "Comments", "halves": ["window"], "since": "1.15", "doc": "Inline draft line comments unified with the host's code and diff comment store.", "members": [
+    { "name": "Comments", "halves": ["window"], "rust": true, "since": "1.15", "doc": "Inline draft line comments unified with the host's code and diff comment store.", "members": [
       { "name": "List", "kind": "method", "sig": "(file: string?) -> { DraftComment }", "doc": "Lists draft comments on the active session, optionally filtered to `file`." },
       { "name": "Add", "kind": "method", "sig": "(spec: DraftCommentSpec) -> string?", "doc": "Adds a draft line comment on the active session and attaches its card to the composer, returning its id." },
       { "name": "Update", "kind": "method", "sig": "(id: string, comment: string) -> boolean", "doc": "Updates the text of draft comment `id` on the active session." },
@@ -3039,7 +3039,7 @@
       { "name": "SetFocused", "kind": "method", "sig": "(id: string?) -> ()", "doc": "Focuses and reveals draft comment `id` (or clears focus when `null | undefined`)." },
       { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the active session's draft comments or focused comment changes." }
     ] },
-    { "name": "Secrets", "halves": ["window", "app"], "since": "1.15", "doc": "OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.", "members": [
+    { "name": "Secrets", "halves": ["window", "app"], "rust": true, "since": "1.15", "doc": "OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.", "members": [
       { "name": "Available", "kind": "method", "sig": "() -> boolean", "since": "1.15", "doc": "True when an OS keyring backend is available on this platform." },
       { "name": "GetAsync", "kind": "method", "sig": "(key: string) -> string?", "yields": true, "since": "1.15", "doc": "Reads a secret stored under `key` (`[A-Za-z0-9._-]`, 1..128 bytes) in this plugin's namespace (`opencode.plugin.<id>`), or `null | undefined` when absent or unavailable." },
       { "name": "SetAsync", "kind": "method", "sig": "(key: string, value: string) -> boolean", "yields": true, "since": "1.15", "doc": "Stores a secret (up to 2560 bytes) under `key` (`[A-Za-z0-9._-]`, 1..128 bytes) in this plugin's namespace. Returns false if unavailable, oversized, or refused." },

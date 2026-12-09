@@ -11,14 +11,141 @@ use std::rc::Rc;
 
 use opencode_i18n::PluralCategory;
 use opencode_plugin_spec as spec;
-use rune_psychoscript::bridge::{HostCtx, Val};
-use rune_psychoscript::{JsError, JsFn, JsResult, JsVal, Script};
+use rune_psychoscript::bridge::{HostCtx, Key, Val};
+use rune_psychoscript::{JsError, JsFn, JsResult, Script};
 
+use crate::bindings::{Encoded, TypedPin, TypedVal, services::i18n as binding};
 use crate::catalogs::Catalogs;
-use crate::js::{arg_f64, arg_str, arg_str_vec, arg_val, method, record, snapshot};
 
 /// Desktop's right-to-left languages (`RTL_LOCALES`).
 const RTL: &[&str] = &["ar", "he", "ur", "pa", "fa", "dv"];
+
+struct I18nHost {
+    catalogs: Rc<RefCell<Catalogs>>,
+    texts: RefCell<Texts>,
+    on_read_locale: fn(),
+}
+
+impl binding::Service for I18nHost {
+    fn t(&self, ctx: &mut HostCtx<'_>, key: String, args: Option<Val>) -> JsResult<Encoded<String>> {
+        (self.on_read_locale)();
+        if args.is_some() {
+            return Ok(translate(ctx, &self.catalogs.borrow(), &key, args).into());
+        }
+        Ok(self
+            .texts
+            .borrow_mut()
+            .get_or(
+                ctx,
+                |k| k.extend(b"T".iter().chain(key.as_bytes())),
+                || translate_no_args(&self.catalogs.borrow(), &key),
+            )
+            .into())
+    }
+
+    fn has(&self, _ctx: &mut HostCtx<'_>, key: String) -> JsResult<bool> {
+        (self.on_read_locale)();
+        let catalogs = self.catalogs.borrow();
+        Ok([opencode_i18n::locale().id(), "en"]
+            .iter()
+            .any(|l| catalogs.get(l, &key).is_some()))
+    }
+
+    fn locale(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::LocaleInfo>> {
+        (self.on_read_locale)();
+        locale_snapshot(ctx).map(Into::into)
+    }
+
+    fn direction(&self, _ctx: &mut HostCtx<'_>) -> JsResult<spec::TextDirection> {
+        (self.on_read_locale)();
+        Ok(direction())
+    }
+
+    fn plural(&self, _ctx: &mut HostCtx<'_>, count: f64) -> JsResult<spec::PluralCategory> {
+        (self.on_read_locale)();
+        Ok(category(count))
+    }
+
+    fn number(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        value: f64,
+        format: Option<spec::NumberFormat>,
+    ) -> JsResult<Encoded<String>> {
+        (self.on_read_locale)();
+        let format = format.unwrap_or_default();
+        Ok(self
+            .texts
+            .borrow_mut()
+            .get_or(
+                ctx,
+                |k| {
+                    k.push(b'N');
+                    k.extend(value.to_bits().to_le_bytes());
+                    k.extend([
+                        format.style.map_or(0, |s| s as u8 + 1),
+                        format.notation.map_or(0, |n| n as u8 + 1),
+                        u8::from(format.locale_pattern == Some(true)),
+                    ]);
+                    k.extend(format.max_fraction.unwrap_or(-1).to_le_bytes());
+                    k.extend(format.currency.as_deref().unwrap_or_default().as_bytes());
+                },
+                || number(value, &format),
+            )
+            .into())
+    }
+
+    fn date(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        ms: f64,
+        style: spec::DateStyle,
+    ) -> JsResult<Encoded<String>> {
+        (self.on_read_locale)();
+        Ok(self
+            .texts
+            .borrow_mut()
+            .get_or(
+                ctx,
+                |k| {
+                    k.extend([b'D', style as u8]);
+                    k.extend(ms.to_bits().to_le_bytes());
+                },
+                || date(ms as i64, style),
+            )
+            .into())
+    }
+
+    fn relative_time(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        value: f64,
+        unit: spec::TimeUnit,
+    ) -> JsResult<Encoded<String>> {
+        (self.on_read_locale)();
+        use opencode_i18n::date::Unit as U;
+        let unit = match unit {
+            spec::TimeUnit::Second => U::Second,
+            spec::TimeUnit::Minute => U::Minute,
+            spec::TimeUnit::Hour => U::Hour,
+            spec::TimeUnit::Day => U::Day,
+            spec::TimeUnit::Week => U::Week,
+            spec::TimeUnit::Month => U::Month,
+            spec::TimeUnit::Year => U::Year,
+        };
+        Ok(opencode_i18n::date::relative(value.round() as i64, unit).into())
+    }
+
+    fn relative_day(&self, _ctx: &mut HostCtx<'_>, days: f64) -> JsResult<Option<String>> {
+        (self.on_read_locale)();
+        Ok(opencode_i18n::date::relative_day(days.round() as i64).map(str::to_owned))
+    }
+
+    fn list(&self, _ctx: &mut HostCtx<'_>, items: Vec<String>) -> JsResult<Encoded<String>> {
+        (self.on_read_locale)();
+        Ok(opencode_i18n::list(&items).into())
+    }
+}
 
 /// Populates the `I18n` service methods on `obj` (`T`, `Has`, `Locale`, `Direction`, `Plural`,
 /// `Number`, `Date`, `RelativeTime`, `RelativeDay`, `List`). The caller attaches the lazy
@@ -30,124 +157,16 @@ pub fn build(
     is_window: bool,
     on_read_locale: fn(),
 ) -> JsResult<()> {
-    let texts: Rc<RefCell<Texts>> = Rc::default();
-    let cats = catalogs.clone();
-    let cache = texts.clone();
-    method(ctx, obj, "T", move |ctx, args| {
-        on_read_locale();
-        let key = arg_str(ctx, args, 0)?;
-        let raw_args = arg_val(args, 1);
-        if !raw_args.is_nullish() {
-            let s = translate(ctx, &cats.borrow(), &key, Some(raw_args));
-            return Ok(ctx.new_str(&s));
-        }
-        Ok(cache.borrow_mut().get_or(
-            ctx,
-            |k| k.extend(b"T".iter().chain(key.as_bytes())),
-            || translate_no_args(&cats.borrow(), &key),
-        ))
-    });
-    let cats = catalogs;
-    method(ctx, obj, "Has", move |ctx, args| {
-        on_read_locale();
-        let key = arg_str(ctx, args, 0)?;
-        let catalogs = cats.borrow();
-        let has = [opencode_i18n::locale().id(), "en"]
-            .iter()
-            .any(|l| catalogs.get(l, &key).is_some());
-        Ok(Val::bool(has))
-    });
-    method(ctx, obj, "Locale", move |ctx, _| {
-        on_read_locale();
-        locale_value(ctx)
-    });
-    method(ctx, obj, "Direction", move |ctx, _| {
-        on_read_locale();
-        Ok(ctx.new_str(direction().as_str()))
-    });
-    method(ctx, obj, "Plural", move |ctx, args| {
-        on_read_locale();
-        let count = arg_f64(args, 0)?;
-        Ok(ctx.new_str(category(count)))
-    });
-    let cache = texts.clone();
-    method(ctx, obj, "Number", move |ctx, args| {
-        on_read_locale();
-        let value = arg_f64(args, 0)?;
-        let fmt_val = arg_val(args, 1);
-        let format = if fmt_val.is_nullish() {
-            spec::NumberFormat::default()
-        } else {
-            number_format(ctx, fmt_val)?
-        };
-        Ok(cache.borrow_mut().get_or(
-            ctx,
-            |k| {
-                k.push(b'N');
-                k.extend(value.to_bits().to_le_bytes());
-                k.extend([
-                    format.style.map_or(0, |s| s as u8 + 1),
-                    format.notation.map_or(0, |n| n as u8 + 1),
-                    u8::from(format.locale_pattern == Some(true)),
-                ]);
-                k.extend(format.max_fraction.unwrap_or(-1).to_le_bytes());
-                k.extend(format.currency.as_deref().unwrap_or_default().as_bytes());
-            },
-            || number(value, &format),
-        ))
-    });
-    let cache = texts;
-    method(ctx, obj, "Date", move |ctx, args| {
-        on_read_locale();
-        let ms = arg_f64(args, 0)?;
-        let style_str = arg_str(ctx, args, 1)?;
-        let style = spec::DateStyle::parse(&style_str)
-            .ok_or_else(|| JsError::runtime(format!("unknown DateStyle {style_str:?}")))?;
-        Ok(cache.borrow_mut().get_or(
-            ctx,
-            |k| {
-                k.extend([b'D', style as u8]);
-                k.extend(ms.to_bits().to_le_bytes());
-            },
-            || date(ms as i64, style),
-        ))
-    });
+    let half = if is_window { spec::Half::Window } else { spec::Half::App };
+    binding::register(
+        ctx,
+        obj,
+        half,
+        Rc::new(I18nHost { catalogs, texts: RefCell::default(), on_read_locale }),
+    )?;
     if is_window {
         remembered(ctx, obj)?;
     }
-    method(ctx, obj, "RelativeTime", move |ctx, args| {
-        on_read_locale();
-        let value = arg_f64(args, 0)?;
-        let unit = arg_str(ctx, args, 1)?;
-        use opencode_i18n::date::Unit as U;
-        let unit = match spec::TimeUnit::parse(&unit)
-            .ok_or_else(|| JsError::runtime(format!("unknown TimeUnit {unit:?}")))?
-        {
-            spec::TimeUnit::Second => U::Second,
-            spec::TimeUnit::Minute => U::Minute,
-            spec::TimeUnit::Hour => U::Hour,
-            spec::TimeUnit::Day => U::Day,
-            spec::TimeUnit::Week => U::Week,
-            spec::TimeUnit::Month => U::Month,
-            spec::TimeUnit::Year => U::Year,
-        };
-        let s = opencode_i18n::date::relative(value.round() as i64, unit);
-        Ok(ctx.new_str(&s))
-    });
-    method(ctx, obj, "RelativeDay", move |ctx, args| {
-        on_read_locale();
-        let days = arg_f64(args, 0)?;
-        Ok(match opencode_i18n::date::relative_day(days.round() as i64) {
-            Some(s) => ctx.new_str(s),
-            None => Val::NULL,
-        })
-    });
-    method(ctx, obj, "List", move |ctx, args| {
-        on_read_locale();
-        let items = arg_str_vec(ctx, args, 0)?;
-        let s = opencode_i18n::list(&items);
-        Ok(ctx.new_str(&s))
-    });
     Ok(())
 }
 
@@ -244,21 +263,18 @@ struct I18nClear(JsFn);
 
 /// Puts the remembering `T`, `Number` and `Date` in front of the host's on service `obj`.
 fn remembered(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
-    let k_t = ctx.key("T");
-    let k_n = ctx.key("Number");
-    let k_d = ctx.key("Date");
-    let host_t = ctx.obj_get(obj, k_t).unwrap_or(Val::UNDEFINED);
-    let host_n = ctx.obj_get(obj, k_n).unwrap_or(Val::UNDEFINED);
-    let host_d = ctx.obj_get(obj, k_d).unwrap_or(Val::UNDEFINED);
+    const KEY_CLEAR: Key = Key::new("clear");
+    let host_t = ctx.obj_get(obj, binding::KEY_T).unwrap_or(Val::UNDEFINED);
+    let host_n = ctx.obj_get(obj, binding::KEY_NUMBER).unwrap_or(Val::UNDEFINED);
+    let host_d = ctx.obj_get(obj, binding::KEY_DATE).unwrap_or(Val::UNDEFINED);
     let out = crate::chunk::eval_call(ctx, "=I18n", REMEMBERED, &[host_t, host_n, host_d])?;
-    for (k, name) in [(k_t, "T"), (k_n, "Number"), (k_d, "Date")] {
+    for k in [binding::KEY_T, binding::KEY_NUMBER, binding::KEY_DATE] {
         let m = ctx
             .obj_get(out, k)
-            .ok_or_else(|| JsError::runtime(format!("I18n wrapper missing {name}")))?;
+            .ok_or_else(|| JsError::runtime(format!("I18n wrapper missing {}", k.as_str())))?;
         ctx.obj_set(obj, k, m);
     }
-    let k_clear = ctx.key("clear");
-    if let Some(clear_val) = ctx.obj_get(out, k_clear)
+    if let Some(clear_val) = ctx.obj_get(out, KEY_CLEAR)
         && let Some(clear_fn) = JsFn::pin(ctx, clear_val)
     {
         ctx.set_user_data(I18nClear(clear_fn));
@@ -281,7 +297,7 @@ pub fn clear_vm(script: &Script) {
 #[derive(Default)]
 struct Texts {
     locale: String,
-    made: HashMap<Box<[u8]>, JsVal>,
+    made: HashMap<Box<[u8]>, TypedPin<String>>,
     key: Vec<u8>,
 }
 
@@ -292,7 +308,7 @@ impl Texts {
         ctx: &mut HostCtx<'_>,
         key: impl FnOnce(&mut Vec<u8>),
         make: impl FnOnce() -> String,
-    ) -> Val {
+    ) -> TypedVal<String> {
         let locale = opencode_i18n::locale().id();
         if self.locale != locale || self.made.len() >= 4096 {
             self.made.clear();
@@ -303,49 +319,31 @@ impl Texts {
         if let Some(s) = self.made.get(self.key.as_slice()) {
             return s.val(ctx);
         }
-        let val = ctx.new_str(&make());
-        if let Some(pin) = JsVal::pin(ctx, val) {
+        let val = TypedVal::encode(ctx, make());
+        if let Some(pin) = TypedPin::pin(ctx, val) {
             self.made.insert(self.key.as_slice().into(), pin);
         }
         val
     }
 }
 
-/// A `NumberFormat` off its JS object, read field by field.
-fn number_format(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<spec::NumberFormat> {
-    let pick_str = |ctx: &mut HostCtx<'_>, field: &str| -> Option<String> {
-        let k = ctx.key(field);
-        ctx.obj_get(obj, k).and_then(|v| ctx.as_str(v))
-    };
-    let bad = |what: &str, v: &str| JsError::runtime(format!("NumberFormat: unknown {what} {v:?}"));
-    let mut f = spec::NumberFormat::default();
-    f.style = pick_str(ctx, "style")
-        .map(|s| spec::NumberStyle::parse(&s).ok_or_else(|| bad("style", &s)))
-        .transpose()?;
-    f.notation = pick_str(ctx, "notation")
-        .map(|s| spec::NumberNotation::parse(&s).ok_or_else(|| bad("notation", &s)))
-        .transpose()?;
-    f.currency = pick_str(ctx, "currency");
-    let k_mf = ctx.key("maxFraction");
-    f.max_fraction = ctx.obj_get_f64(obj, k_mf).map(|n| n as i64);
-    let k_lp = ctx.key("localePattern");
-    f.locale_pattern = ctx.obj_get(obj, k_lp).and_then(Val::as_bool);
-    Ok(f)
+fn locale_snapshot(ctx: &mut HostCtx<'_>) -> JsResult<TypedVal<spec::LocaleInfo>> {
+    let l = opencode_i18n::locale();
+    let mut h = std::hash::DefaultHasher::new();
+    l.id().hash(&mut h);
+    TypedVal::snapshot(ctx, "locale", h.finish(), || {
+        Ok(spec::LocaleInfo {
+            id: l.id().to_owned(),
+            tag: l.tag().to_owned(),
+            name: l.label().to_owned(),
+            direction: direction(),
+        })
+    })
 }
 
 /// The interface language as a `LocaleInfo`: built and frozen once per language, then reused.
 pub fn locale_value(ctx: &mut HostCtx<'_>) -> JsResult<Val> {
-    let l = opencode_i18n::locale();
-    let mut h = std::hash::DefaultHasher::new();
-    l.id().hash(&mut h);
-    snapshot(ctx, "locale", h.finish(), |ctx| {
-        Ok(record(ctx, 4, |info| {
-            info.str("id", l.id());
-            info.str("tag", l.tag());
-            info.str("name", l.label());
-            info.str("direction", direction().as_str());
-        }))
-    })
+    locale_snapshot(ctx).map(TypedVal::into_val)
 }
 
 pub fn direction() -> spec::TextDirection {
@@ -357,14 +355,14 @@ pub fn direction() -> spec::TextDirection {
     }
 }
 
-fn category(count: f64) -> &'static str {
+fn category(count: f64) -> spec::PluralCategory {
     match opencode_i18n::plural_category(count.abs().round() as u64) {
-        PluralCategory::Zero => "zero",
-        PluralCategory::One => "one",
-        PluralCategory::Two => "two",
-        PluralCategory::Few => "few",
-        PluralCategory::Many => "many",
-        _ => "other",
+        PluralCategory::Zero => spec::PluralCategory::Zero,
+        PluralCategory::One => spec::PluralCategory::One,
+        PluralCategory::Two => spec::PluralCategory::Two,
+        PluralCategory::Few => spec::PluralCategory::Few,
+        PluralCategory::Many => spec::PluralCategory::Many,
+        _ => spec::PluralCategory::Other,
     }
 }
 
@@ -395,8 +393,8 @@ fn translate_no_args(catalogs: &Catalogs, key: &str) -> String {
 /// `{{name}}`s filled from `args` and a `count` picking the plural form.
 fn translate(ctx: &mut HostCtx<'_>, catalogs: &Catalogs, key: &str, args: Option<Val>) -> String {
     let lang = opencode_i18n::locale().id();
-    let k_count = ctx.key("count");
-    let count = args.and_then(|a| ctx.obj_get_f64(a, k_count));
+    const KEY_COUNT: Key = Key::new("count");
+    let count = args.and_then(|a| ctx.obj_get_f64(a, KEY_COUNT));
     let rtl = direction() == spec::TextDirection::Rtl;
     let english = |t: std::borrow::Cow<'static, str>| {
         if rtl {
@@ -416,7 +414,7 @@ fn translate(ctx: &mut HostCtx<'_>, catalogs: &Catalogs, key: &str, args: Option
     };
     let text = count
         .and_then(|n| {
-            own(&format!("{key}.{}", category(n)))
+            own(&format!("{key}.{}", category(n).as_str()))
                 .or_else(|| own(&format!("{key}.other")))
                 .or_else(|| host_plural(n))
         })
@@ -455,8 +453,8 @@ fn fill(ctx: &mut HostCtx<'_>, text: &str, args: Option<Val>) -> String {
             return out;
         };
         let name = rest[open + 2..open + close].trim();
-        let k = ctx.key(name);
-        if let Some(v) = args.and_then(|a| ctx.obj_get(a, k)) {
+        // Use non-interning string lookup so arbitrary template placeholders cannot leak keys (rune#4702).
+        if let Some(v) = args.and_then(|a| ctx.obj_get_str(a, name)) {
             if let Some(i) = v.as_i64() {
                 out.push_str(&opencode_i18n::integer(i));
             } else if let Some(n) = v.as_f64()
