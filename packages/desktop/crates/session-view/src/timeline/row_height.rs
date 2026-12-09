@@ -145,7 +145,7 @@ pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> Layou
         s.transcript_source_id(),
         [s.content_width().to_bits(), max_w.to_bits(), sides.to_bits(), crate::scroller::device_scale().to_bits()],
         bucket, p.generation, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
-        s.timeline_detail(), s.wrap_code_blocks(), s.knobs().get(&crate::compaction::DIVIDER_GAP).to_bits(),
+        s.timeline_detail(), [s.wrap_code_blocks(), s.timeline_tiles()], s.knobs().get(&crate::compaction::DIVIDER_GAP).to_bits(),
     ).hash(&mut h);
     LayoutInfo { hash: h.finish(), col_w: col_width_from_bucket(bucket, max_w) }
 }

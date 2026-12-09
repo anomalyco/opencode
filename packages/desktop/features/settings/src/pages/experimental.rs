@@ -39,6 +39,10 @@ fn toggle_new_code_mode_timeline(s: &mut dyn SettingsHost) {
     change_settings(s, |x| x.new_code_mode_timeline = Some(!x.new_code_mode_timeline()));
 }
 
+fn toggle_timeline_tiles(s: &mut dyn SettingsHost) {
+    change_settings(s, |x| x.timeline_tiles = Some(!x.timeline_tiles()));
+}
+
 fn toggle_new_navigation(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let enable = !s.settings().new_navigation.enabled;
     if enable && !s.settings().new_navigation.seeded {
@@ -135,6 +139,16 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 t!("settings.experimental.row.newCodeModeTimeline.title"),
                 t!("settings.experimental.row.newCodeModeTimeline.description"),
                 switch(p, "new-code-mode-timeline-switch", st.new_code_mode_timeline()).on_press(|s: &mut H| toggle_new_code_mode_timeline(s)),
+            ),
+        ),
+        (
+            "settings-timeline-tiles",
+            setting(
+                p,
+                "settings-timeline-tiles",
+                t!("rune.settings.experimental.row.timelineTiles.title"),
+                t!("rune.settings.experimental.row.timelineTiles.description"),
+                switch(p, "timeline-tiles-switch", st.timeline_tiles()).on_press(|s: &mut H| toggle_timeline_tiles(s)),
             ),
         ),
         (

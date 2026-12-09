@@ -96,7 +96,7 @@ pub fn work_events(steps: &[Step]) -> Vec<Event> {
             let e = launch(st)?;
             let outcome = events::work_key(&e).and_then(|(k, id)| reports.get(&(k, id.to_owned())));
             Some(match outcome {
-                Some(o) if e.verb == Verb::Started => Event { verb: o.verb, failed: o.failed, ..e },
+                Some(o) if e.verb == Verb::Started => Event { verb: o.verb, failed: o.failed, running: false, ..e },
                 _ => e,
             })
         }

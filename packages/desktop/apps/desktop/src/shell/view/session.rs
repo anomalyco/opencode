@@ -15,6 +15,33 @@ pub(crate) fn markdown_tinted(p: &Pal, src: &str, fade: f32, streaming: bool, co
     session_view::style::markdown_tinted::<App>(p, src, fade, streaming, color, width)
 }
 
+fn running_shells_stamp(s: &App) -> (bool, u64) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let on = s.settings.timeline_tiles();
+    if !on {
+        return (false, 0);
+    }
+    let shells = s.kernel.slots.untracked(&crate::subagents::SHELLS);
+    let mut sum = 0u64;
+    for sh in shells.running() {
+        let mut h = DefaultHasher::new();
+        sh.id.hash(&mut h);
+        sum = sum.wrapping_add(h.finish());
+    }
+    if let Some(tracker) = shells.jobs.get(opencode_feature_subagents::SubagentsHost::server_scope(s)) {
+        for j in tracker.running() {
+            if let opencode_kit::model::JobKind::Shell { shell_id, .. } = &j.kind
+                && !shells.running().iter().any(|sh| sh.id == *shell_id)
+            {
+                let mut h = DefaultHasher::new();
+                shell_id.hash(&mut h);
+                sum = sum.wrapping_add(h.finish());
+            }
+        }
+    }
+    (true, sum)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Session
 
@@ -71,6 +98,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
     let shown_extras = displayed.map(|shown| {
         (
             s.kernel.slots.untracked(&crate::files::FILES).reply_version(shown),
+            running_shells_stamp(s),
             session_view::TimelineHost::more_above(s, shown),
             crate::plugin_host::services::timeline::highlighted_row(s, shown),
             if shown == id { session_ver_id } else { crate::plugin_host::services::session_version(s, shown) },

@@ -486,7 +486,7 @@ pub fn part_gap(prev: Option<bool>, tool: bool) -> f32 {
 /// A turn's rows, `steps` being its messages `start..end` one for one. `live`: these steps end
 /// the transcript and the last one is still running.
 #[allow(clippy::too_many_arguments)]
-pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usize, live: bool, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool) {
+pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usize, live: bool, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool, tiles: bool) {
     let blocks = turns::fold_with_flags((session, start), steps, live, detail, script_diffs, flatten_cm);
     let script_links = turns::script_placement_locs(&blocks);
     let direct = end - start == steps.len();
@@ -527,7 +527,7 @@ pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: 
             Block::Group { key, steps, .. } => turns::group_disclosure_key(key, steps),
             _ => String::new(),
         };
-        let content = RowContent::Turn { start, end, block: i, kind, live, shimmers, pt, edges: rhythm::block_edges(&b), loc, group, fold };
+        let content = RowContent::Turn { start, end, block: i, kind, live, shimmers, pt, edges: rhythm::block_edges(&b, tiles), loc, group, fold };
         match b {
             Block::Group { key, steps, .. } => {
                 // An open group's steps arrive whole: as a streaming row, opening one paced its

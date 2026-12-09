@@ -260,7 +260,8 @@ pub fn calls<S: TimelineHost>(
 /// A subagent's event on its row (`timeline-subagent`): nothing while its call is still being
 /// written.
 pub fn subagent<S: TimelineHost>(s: &S, p: &Pal, session: &str, step: &Step) -> El {
-    activity::step_event(step).map_or_else(col, |e| event_row::subagent(s, p, session, &e))
+    let call = step.tool_ref().map(|t| (t.id, t.status));
+    activity::step_event(step).map_or_else(col, |e| event_row::subagent_with(s, p, session, &e, call))
 }
 
 /// What keys a row of files: its first call's id, or its first change's.

@@ -166,12 +166,13 @@ fn prose(body: &str) -> Edges {
 
 /// Block `b`'s place in the rhythm, which its row keeps from the fold that made it
 /// (`RowContent::Turn`'s `edges`), so spacing a turn never folds it again.
-pub fn block_edges(b: &Block) -> Edges {
+pub fn block_edges(b: &Block, tiles: bool) -> Edges {
     match b {
         Block::Text { body, .. } => prose(body),
-        // Work reporting back starts a block of its own, which the reply continues.
+        // Work reporting back starts a block of its own, which the reply continues; with
+        // Timeline icon tiles enabled, tiled shell reports stay on the unified tile pitch.
         Block::Events { steps, .. } => Edges {
-            reports: steps.iter().all(|s| matches!(s, turns::Step::Notice(_))),
+            reports: !tiles && steps.iter().all(|s| matches!(s, turns::Step::Notice(_))),
             assistant_part: true,
             ..edges(Who::Agent, Item::Line, LINE_INSET)
         },
@@ -216,10 +217,13 @@ fn is_divider(t: &Transcript, row: &RowContent) -> bool {
     }
 }
 
-fn edges_of(t: &Transcript, row: &RowContent) -> Option<Edges> {
+fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
     Some(match row {
         RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. } => edges(Who::User, Item::Line, 0.0),
         RowContent::Notice { message, .. } => match &t.messages[*message] {
+            Message::Notice(n) if tiles && !crate::turn_errors::is_divider(n) => {
+                Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) }
+            }
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent) => Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(_)) => Edges { reports: true, assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
             _ => edges(Who::Event, Item::Line, 0.0),
@@ -233,7 +237,7 @@ fn edges_of(t: &Transcript, row: &RowContent) -> Option<Edges> {
         }
         RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => edges(Who::Event, Item::Line, 0.0),
         RowContent::PendingNotice(_, subagent, _) => {
-            if *subagent {
+            if tiles || *subagent {
                 Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) }
             } else {
                 Edges { reports: true, assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) }
@@ -273,8 +277,8 @@ fn gap(above: Edges, below: Edges) -> f32 {
 
 /// Sets the room between each row in `out` and the row above it (see the table above), which
 /// the row holds over what it shows, or the row above under it over a prompt (`RowSpec::under`).
-pub(super) fn space(t: &Transcript, out: &mut [RowSpec]) {
-    space_at(t, out, 0..out.len());
+pub(super) fn space(t: &Transcript, tiles: bool, out: &mut [RowSpec]) {
+    space_at(t, tiles, out, 0..out.len());
 }
 
 /// [`space`] for rows `at` alone, from the row above them: where two spans of a projection meet
@@ -288,11 +292,11 @@ pub(super) fn space(t: &Transcript, out: &mut [RowSpec]) {
 /// a span starts at one (`span::boundary`), and a prompt that took its room on top would grow
 /// there when the turn before it arrived and move what is on screen. The room is whole points,
 /// as rows stack (`virtualizer.tsx:362`), so a row is as tall as before with it.
-pub(super) fn space_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<usize>) {
-    let mut above: Option<(usize, Option<Edges>)> = out[..at.start.min(out.len())].iter().enumerate().next_back().map(|(i, r)| (i, edges_of(t, &r.content)));
+pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std::ops::Range<usize>) {
+    let mut above: Option<(usize, Option<Edges>)> = out[..at.start.min(out.len())].iter().enumerate().next_back().map(|(i, r)| (i, edges_of(t, tiles, &r.content)));
     let end = at.end.min(out.len());
     for i in at.start.min(end)..end {
-        let here = edges_of(t, &out[i].content);
+        let here = edges_of(t, tiles, &out[i].content);
         let Some((up, prev)) = above.replace((i, here)) else { continue };
         let here_divider = is_divider(t, &out[i].content);
         let up_divider = is_divider(t, &out[up].content);
@@ -368,8 +372,8 @@ pub(super) fn top_of(row: &mut RowContent) -> Option<&mut f32> {
 /// Extra top room inside the active `TurnTail` lane so `Working` / `Thinking` / `Waiting`
 /// follows the same vertical rhythm as every other assistant activity row (`L` 32 pt below a
 /// user prompt, `M` 20 pt below prose or activity) instead of crowding at `LANE_TEXT_TOP` (11 pt).
-pub(super) fn tail_extra_iter<'a>(t: &Transcript, rows_rev: impl IntoIterator<Item = &'a RowSpec>) -> f32 {
-    let Some(prev) = rows_rev.into_iter().find_map(|r| edges_of(t, &r.content)) else { return 0.0 };
+pub(super) fn tail_extra_iter<'a>(t: &Transcript, tiles: bool, rows_rev: impl IntoIterator<Item = &'a RowSpec>) -> f32 {
+    let Some(prev) = rows_rev.into_iter().find_map(|r| edges_of(t, tiles, &r.content)) else { return 0.0 };
     let tail = Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, crate::working::LANE_TEXT_TOP) };
     (gap(prev, tail) - prev.bottom - tail.top).max(0.0).round()
 }

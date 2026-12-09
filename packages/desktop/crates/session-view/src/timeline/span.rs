@@ -72,16 +72,18 @@ pub(super) struct SpanBuilder {
     pub pending: Vec<RowSpec>,
     shell_gaps: Vec<(usize, usize, f32)>,
     turns: Vec<TurnMeta>,
+    tiles: bool,
 }
 
 impl SpanBuilder {
-    fn new() -> Self {
+    fn new(tiles: bool) -> Self {
         Self {
             chunks: Vec::new(),
             chunks_rows: 0,
             pending: Vec::new(),
             shell_gaps: Vec::new(),
             turns: Vec::new(),
+            tiles,
         }
     }
 
@@ -120,7 +122,7 @@ impl SpanBuilder {
         space_shells(&mut self.pending, std::mem::take(&mut self.shell_gaps));
         dividers::pair_switches(t, &mut self.pending);
         dividers::stack(t, &mut self.pending);
-        rhythm::space(t, &mut self.pending);
+        rhythm::space(t, self.tiles, &mut self.pending);
         if !self.pending.is_empty() {
             let chunk: Rc<[RowSpec]> = std::mem::take(&mut self.pending).into();
             self.chunks_rows += chunk.len();
@@ -153,7 +155,7 @@ impl SpanBuilder {
             .iter()
             .rev()
             .chain(self.chunks.iter().rev().flat_map(|c| c.iter().rev()));
-        rhythm::tail_extra_iter(t, rev)
+        rhythm::tail_extra_iter(t, self.tiles, rev)
     }
 
     fn finish(mut self, t: &Transcript) -> SpanOut {
@@ -301,6 +303,7 @@ pub(super) struct Inputs<'a> {
     pub turn_diffs: bool,
     pub full_codemode: bool,
     pub flatten_code_mode: bool,
+    pub timeline_tiles: bool,
 }
 
 impl<'a> Inputs<'a> {
@@ -339,6 +342,7 @@ impl<'a> Inputs<'a> {
             turn_diffs: s.turn_diffs(),
             full_codemode: s.full_codemode(&t.session),
             flatten_code_mode: s.flatten_code_mode(),
+            timeline_tiles: s.timeline_tiles(),
         }
     }
 }
@@ -403,7 +407,7 @@ struct Open {
 /// ends where the next starts ([`boundary`]): the turn before it ends there, and what follows the
 /// transcript's end (the run's tail, the waiting steers) is the last span's.
 pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, range: Range<usize>, last: bool) -> SpanOut {
-    let mut out = SpanBuilder::new();
+    let mut out = SpanBuilder::new(inp.timeline_tiles);
     let shown = inp.shown;
     let messages = &t.messages[..shown];
     let detail = &inp.detail;

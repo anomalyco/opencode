@@ -136,6 +136,11 @@ pub trait TimelineHost: Sized + 'static {
     fn smooth_timeline(&self) -> bool {
         false
     }
+    /// Settings › Experimental › Timeline icon tiles: draw standalone subagents, background
+    /// scripts, shells, and notices on unified 22 pt outline icon tiles.
+    fn timeline_tiles(&self) -> bool {
+        false
+    }
 
     fn active_session_id(&self) -> Option<&str>;
     /// Whether `active_session_id()`'s timeline is currently visible on screen (not covered by a
@@ -395,6 +400,15 @@ pub trait TimelineHost: Sized + 'static {
     }
     fn subagent_run(&self, _parent: &str, _call: &str, _child: Option<&str>, status: &ToolStatus) -> subagent_card::Run {
         subagent_card::Run::from_status(status)
+    }
+    /// Whether child session `child` (or a subagent below it) has an open permission or question
+    /// waiting on the user.
+    fn subagent_waiting(&self, _child: &str) -> bool {
+        false
+    }
+    /// Whether background shell `shell` is currently running on the server.
+    fn shell_running(&self, _shell: &str) -> bool {
+        false
     }
     fn prefetch_subagent(&self, _child: &str) {}
     fn open_subagent(&mut self, _parent: &str, _child: &str, _title: &str, _agent: &str, _tx: &mut Tx) {}

@@ -439,7 +439,7 @@ fn step_item<S: TimelineHost>(
             let key = format!("{group}:events:{}", work_key(st));
             let hold = format!("work-{key}");
             let open = s.expanded().contains(&key);
-            col().key(hold.clone()).w_full().child(event_row::view(
+            col().key(hold.clone()).w_full().child(event_row::grouped_view(
                 s,
                 p,
                 cx.session,
@@ -458,7 +458,7 @@ fn step_item<S: TimelineHost>(
             thoughts_in_row(s, p, steps, live, false, fade, (cx.sticky - TRIGGER_INSET).max(0.0), Some(&rkey))
         }
         // No vertical padding on grouped notices (`timeline-next/row.tsx:1066`, `opencode#67760`).
-        Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().child(crate::turn_errors::notice(s, p, n, crate::compaction::Run::default())),
+        Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().child(crate::turn_errors::grouped_notice(s, p, n)),
         // Commentary is keyed by its place among the group's steps, as it has no id.
         Step::Text { body } => col().w_full().child(crate::timeline::markdown_view_find(
             s,

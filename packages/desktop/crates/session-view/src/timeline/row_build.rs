@@ -25,7 +25,6 @@ use super::{
     turn_of, turn_tail, user_bubble,
 };
 use crate::TimelineHost;
-use crate::activity::label::step_event;
 use crate::detail::Category;
 use crate::palette::Pal;
 use crate::run_state::{LiveActivity, TurnTailState};
@@ -214,6 +213,10 @@ impl RowSpec {
                                 } else {
                                     group_hash::of(s, t, range.clone(), group.is_some(), &detail, script_diffs, flatten_cm)
                                 };
+                                let tile_ver = group
+                                    .as_ref()
+                                    .filter(|_| disclosure.contains(":events:"))
+                                    .and_then(|at| group_hash::events_tile_stamp(s, at, &t.messages[*start..range.end], script_diffs));
                                 let ver = (
                                     turn_cx,
                                     slice_hash,
@@ -221,7 +224,7 @@ impl RowSpec {
                                     (group.is_none().then_some(*block), group),
                                     ([live, open, shutting, after], s.expanded().opening_tail_skip(&disclosure)),
                                     [pt.to_bits(), fade.to_bits()],
-                                    open_aux,
+                                    (open_aux, tile_ver),
                                 );
                                 return self.memo_row(p, shell, ver, || {
                                     if let Some(at) = group
@@ -242,12 +245,13 @@ impl RowSpec {
                                 let range = *start + first.entry as usize..*start + last.entry as usize + 1;
                                 let open = s.expanded().contains(&self.key);
                                 let shutting = !open && crate::disclosure::is_shutting(s, &self.key);
+                                let tile_ver = group_hash::events_tile_stamp(s, at, &t.messages[*start..range.end], script_diffs);
                                 let ver = (
                                     turn_cx,
                                     group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm),
                                     group,
                                     pt.to_bits(),
-                                    [open, shutting],
+                                    ([open, shutting], tile_ver),
                                 );
                                 return self.memo_row(p, shell, ver, || {
                                     let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs) else { return self.wrap(s, col()) };
@@ -259,17 +263,12 @@ impl RowSpec {
                             if let Some(at) = loc {
                                 let mi = *start + at.entry as usize;
                                 if let Some(step) = at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs) {
-                                    let can_open = s.can_open_subagent();
-                                    let resolved = can_open
-                                        .then(|| step_event(&step))
-                                        .flatten()
-                                        .and_then(|e| s.resolve_subagent(&t.session, e.session.as_deref(), e.title.as_deref().unwrap_or("")).map(str::to_owned));
+                                    let sub_ver = group_hash::subagent_row_stamp(s, &t.session, &step);
                                     let ver = (
                                         turn_cx,
                                         group_hash::detail_of(s, t, mi..mi + 1, &detail, script_diffs, flatten_cm),
                                         *at,
-                                        resolved.as_deref(),
-                                        can_open,
+                                        sub_ver,
                                         pt.to_bits(),
                                     );
                                     return self.memo_row(p, shell, ver, || {

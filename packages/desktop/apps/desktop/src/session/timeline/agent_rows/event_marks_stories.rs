@@ -6,15 +6,38 @@
 //! instructions, a restart, a job and a plain notice beside the dividers they share a timeline
 //! with. Rows that open something take a rounded fill under the pointer; the rest take none.
 
-use opencode_kit::model::{Assistant, Finished, Message, ModelRef, Notice, NoticeKind, Outcome, Part, SessionInfo, ToolStatus, tool_error_metadata};
+use opencode_kit::model::{
+    Assistant, Finished, Message, ModelRef, Notice, NoticeKind, Outcome, Part, Pending,
+    SessionInfo, ToolStatus, tool_error_metadata,
+};
 use rune::Play;
+use rune_knobs::Group;
 use serde_json::{Value, json};
 
 use crate::App;
 use crate::stories::{Trigger, replay, sid};
 
-pub const VARIANTS: &[(&str, usize)] = &[("Subagents", 0), ("Shells", 1), ("Notices", 2), ("Scripts", 3), ("Scripts grouped", 4)];
-pub const KEYS: &[Trigger] = &[replay(open)];
+pub const VARIANTS: &[(&str, usize)] = &[
+    ("Subagents", 0),
+    ("Shells", 1),
+    ("Notices", 2),
+    ("Scripts", 3),
+    ("Scripts grouped", 4),
+    ("Icon tiles", 5),
+];
+pub const KEYS: &[Trigger] = &[
+    replay(open),
+    Trigger {
+        key: 't',
+        label: "Toggle icon tiles",
+        run: |s, tx| {
+            tx.instant();
+            let next = !s.settings.timeline_tiles();
+            s.settings.timeline_tiles = Some(next);
+        },
+    },
+];
+const KNOBS: &[Group] = &[Group::new("Tiles", "stage", &[session_view::knobs::TILE_STYLE])];
 
 fn child(k: usize) -> String {
     format!("ses_story_mark_{k:02}")
@@ -152,20 +175,101 @@ fn scripts_grouped(s: &mut App) -> (Vec<Part>, Vec<NoticeKind>) {
     (parts, vec![job("cm_story_grouped", Outcome::Completed)])
 }
 
+fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
+    let now = (*s.now_ms).max(120_000);
+    *s.now_ms = now;
+    let from = s.session(parent).cloned().unwrap_or_default();
+    let push_child = |s: &mut App, k: usize, agent: &str, title: &str, created: i64, ended: Option<i64>| {
+        s.sessions.push(SessionInfo {
+            id: child(k),
+            parent: Some(parent.into()),
+            project: from.project.clone(),
+            directory: from.directory.clone(),
+            title: title.into(),
+            agent: agent.into(),
+            created,
+            updated: ended.unwrap_or(now),
+            idle: ended,
+            ..Default::default()
+        });
+    };
+    push_child(s, 10, "explore", "Trace auth token refresh", now - 12_000, None);
+    push_child(s, 11, "general", "Draft the session-store migration", now - 6_000, Some(now - 1_800));
+    push_child(s, 12, "review", "Review the session lock change", now - 31_000, None);
+    push_child(s, 13, "explore", "Build the sample project", now - 5_000, Some(now - 2_000));
+    s.running.insert(child(10));
+    s.running.insert(child(12));
+    s.pending.push(Pending::Permission {
+        id: "perm_story_tiles".into(),
+        session: child(12),
+        action: "bash".into(),
+        resources: vec!["cargo check --workspace".into()],
+        message: "Allow running cargo check --workspace?".into(),
+        input: Vec::new(),
+        can_save: true,
+        required: true,
+    });
+    s.kernel.slots.get_mut(&crate::subagents::SHELLS).push_running(opencode_feature_subagents::Shell {
+        id: "sh_tiles_run".into(),
+        session: parent.into(),
+        call: "call_story_mark_15".into(),
+        command: "cargo check --workspace".into(),
+        started: now - 8_000,
+        directory: from.directory.clone(),
+    });
+    let sub = |k: usize, agent: &str, title: &str, status, metadata: Value| {
+        tool(k, "subagent", status, json!({ "agent": agent, "description": title, "background": true }), metadata)
+    };
+    let bg_script = |k: usize, job: &str, code: &str| {
+        let calls = json!([{ "tool": "read", "status": "completed", "input": { "path": "tsconfig.json" } }]);
+        tool(k, "execute", ToolStatus::Completed, json!({ "code": code }), json!({ "jobID": job, "toolCalls": calls }))
+    };
+    let parts = vec![
+        sub(10, "explore", "Trace auth token refresh", ToolStatus::Completed, json!({ "sessionID": child(10), "status": "running" })),
+        sub(11, "general", "Draft the session-store migration", ToolStatus::Completed, json!({ "sessionID": child(11), "status": "running" })),
+        sub(12, "review", "Review the session lock change", ToolStatus::Completed, json!({ "sessionID": child(12), "status": "running" })),
+        sub(13, "general", "Queue schema parity check", ToolStatus::Completed, json!({ "status": "running" })),
+        sub(14, "explore", "Build the sample project", ToolStatus::Error, failed("exit 101", json!({ "sessionID": child(13) }))),
+        tool(15, "shell", ToolStatus::Completed, json!({ "command": "cargo check --workspace", "background": true }), json!({ "status": "running", "shellID": "sh_tiles_run" })),
+        tool(16, "shell", ToolStatus::Error, json!({ "command": "git status --short", "background": true }), failed("exit 1", json!({ "exit": 1 }))),
+        bg_script(17, "cm_tiles_ok", r#"return (await tools.shell({ command: "bun run typecheck" })).output"#),
+        bg_script(18, "cm_tiles_err", r#"await tools.shell({ command: "cargo check -p parser" })"#),
+    ];
+    let notices = vec![
+        job("cm_tiles_ok", Outcome::Completed),
+        job("cm_tiles_err", Outcome::Error),
+        NoticeKind::Instructions { sources: vec!["AGENTS.md".into()] },
+    ];
+    (parts, notices)
+}
+
 fn open(s: &mut App, _tx: &mut Play<App>) {
+    setup_open(s);
+}
+
+fn setup_open(s: &mut App) {
     s.finish_stream();
     let parent = sid(s);
-    // The Scripts variant gives each report its own row; the others keep Compact's places.
+    let variant = *s.fixture_run.variant;
+    s.settings.timeline_tiles = (variant == 5).then_some(true);
+    s.pending.clear();
+    s.running.clear();
+    s.kernel.slots.get_mut(&crate::subagents::SHELLS).set_running(Vec::new());
+    // The Scripts and Icon tiles variants give each report its own row; the others keep Compact's places.
     let mut detail = session_view::detail::Detail::default();
-    if *s.fixture_run.variant == 3 {
+    if matches!(variant, 3 | 5) {
         detail.set(session_view::detail::Category::Notices, session_view::detail::Activity { placement: session_view::detail::Placement::Separate, expanded: false });
     }
+    if variant == 5 {
+        detail.set(session_view::detail::Category::Shell, session_view::detail::Activity { placement: session_view::detail::Placement::Separate, expanded: false });
+    }
     s.settings.timeline_detail = detail;
-    let (parts, kinds) = match *s.fixture_run.variant {
+    let (parts, kinds) = match variant {
         0 => subagents(s, &parent),
         1 => shells(),
         3 => scripts(),
         4 => scripts_grouped(s),
+        5 => icon_tiles(s, &parent),
         _ => notices(),
     };
     let answer = Assistant { id: "msg_story_marks".into(), completed: Some(*s.now_ms), parts: parts.into(), ..Default::default() };
@@ -251,10 +355,25 @@ fn switch_compaction_separators_scene(s: &mut App) {
     ];
 }
 
+fn timeline_tiles_scene(s: &mut App) {
+    crate::scenes::open_scene(s);
+    s.finish_stream();
+    let parent = sid(s);
+    if let Some(t) = s.transcripts.get_mut(&parent) {
+        t.messages = vec![Message::User {
+            id: "msg_tiles_u1".into(),
+            text: "Audit auth token refresh, migrate the session store, and run checks.".into(),
+        }];
+    }
+    *s.fixture_run.variant = 5;
+    setup_open(s);
+}
+
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
-    crate::stories::Story::session("Timeline/Event marks", KEYS).variants(VARIANTS),
+    crate::stories::Story::session("Timeline/Event marks", KEYS).variants(VARIANTS).knobs(KNOBS),
 ]);
 
 rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::scenes::Scene = [
     ("switch-compaction-separators", switch_compaction_separators_scene),
+    ("timeline-tiles", timeline_tiles_scene),
 ]);

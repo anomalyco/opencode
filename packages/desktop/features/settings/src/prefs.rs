@@ -250,6 +250,12 @@ impl crate::Settings {
     pub fn new_code_mode_timeline(&self) -> bool {
         self.new_code_mode_timeline.unwrap_or(false)
     }
+
+    /// Experimental › Timeline icon tiles (`timelineTiles`): unified 22 pt whisper-outline tiles
+    /// and corner status pips for standalone subagent, script, shell, and notice rows (off by default).
+    pub fn timeline_tiles(&self) -> bool {
+        self.timeline_tiles.unwrap_or(false)
+    }
 }
 
 /// Desktop's sound effects (`shell/notifications/sound.ts`), by id and label key.

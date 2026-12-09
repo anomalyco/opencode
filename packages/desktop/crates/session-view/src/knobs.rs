@@ -33,6 +33,11 @@ pub const JUMP_OUT: Knob = Knob::new("Jump out", 0.05, 0.5, 0.11).about("Seconds
 pub const JUMP_RISE: Knob = Knob::new("Jump rise", 0.0, 12.0, 4.0).step(1.0).about("Points Jump to latest rises on enter");
 /// An image flying out of its thumbnail into the viewer and back, as a spring.
 pub const IMAGE_FLIGHT: Knob = Knob::new("Image flight", 0.1, 0.8, 0.20).about("Spring duration for opening image viewer");
+/// How 22 pt timeline icon tiles frame their glyph when Settings › Experimental › Timeline icon
+/// tiles is enabled.
+pub const TILE_STYLE: Knob = Knob::choice("Tile style", &["Whisper outline", "Border outline"], 0)
+    .about("Frame style for 22 pt timeline icon tiles")
+    .hints(&["Quiet whisper surface fill without a ring", "Hairline 1 pt border ring without a fill"]);
 
 /// Desktop's Sources experiment (`sources/experiment.ts`, Knobs › Experiments › Sources): a
 /// "N sources" chip under a reply that searched the web, opening the turn's searches in a tab.
@@ -46,7 +51,7 @@ pub const EXPERIMENTS: Group = Group::new("Experiments", "sources-chip", &[SOURC
 
 pub const TIMELINE: &[Knob] = &[
     GLOW_LENGTH, GLOW_RISE, GLOW_DECAY, GLOW_TAIL, GLOW_FADE, ROW_GROWTH,
-    ACTIONS_TAIL, JUMP_IN, JUMP_OUT, JUMP_RISE, IMAGE_FLIGHT,
+    ACTIONS_TAIL, JUMP_IN, JUMP_OUT, JUMP_RISE, IMAGE_FLIGHT, TILE_STYLE,
 ];
 
 pub const TIMELINE_GROUP: Group = Group::new("Timeline", "timeline", TIMELINE);

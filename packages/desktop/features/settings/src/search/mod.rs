@@ -419,6 +419,7 @@ const ROWS: &[Row] = &[
     (Page::Experimental, "settings-sidebar-sections", key!("rune.settings.experimental.row.sidebarSections.title"), None, Some(key!("rune.settings.experimental.row.sidebarSections.description")), "sections select multiple batch group headers collapse side tabs"),
     (Page::Experimental, "settings-question-composer", key!("settings.experimental.row.questionComposer.title"), None, Some(key!("settings.experimental.row.questionComposer.description")), "question answers composer dock redesign"),
     (Page::Experimental, "settings-new-code-mode-timeline", key!("settings.experimental.row.newCodeModeTimeline.title"), None, Some(key!("settings.experimental.row.newCodeModeTimeline.description")), "new code mode timeline flatten execute scripts tools"),
+    (Page::Experimental, "settings-timeline-tiles", key!("rune.settings.experimental.row.timelineTiles.title"), None, Some(key!("rune.settings.experimental.row.timelineTiles.description")), "timeline icon tiles squircle pip subagent script shell notice"),
     (Page::Experimental, "settings-readability", key!("rune.settings.experimental.row.readability.title"), None, Some(key!("rune.settings.experimental.row.readability.description")), "readability contrast line width measure typography halation font"),
     (Page::Experimental, "settings-snooze-tabs", key!("rune.settings.experimental.row.snoozeTabs.title"), None, Some(key!("rune.settings.experimental.row.snoozeTabs.description")), "snooze later remind hide tabs away come back timer"),
     #[cfg(target_os = "macos")]
