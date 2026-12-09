@@ -2135,6 +2135,7 @@ declare module "opencode:plugin" {
     cost?: MoneyUSD
     tokens?: GenerateUsage
     native?: GenerateNative
+    warnings?: string[]
   }
 
   /** Provider-specific data the shared fields do not cover */

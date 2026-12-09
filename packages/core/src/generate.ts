@@ -222,6 +222,7 @@ export const layer = Layer.effect(
           ? {}
           : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
         ...(response.native ? { native: plainJson(response.native) } : {}),
+        ...(response.warnings?.length ? { warnings: response.warnings } : {}),
       } satisfies ImageResult
     })
 

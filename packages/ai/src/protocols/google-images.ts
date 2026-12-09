@@ -74,7 +74,15 @@ const GoogleImageResponse = Schema.Struct({
   usageMetadata: Schema.optional(GoogleUsage),
   modelVersion: Schema.optional(Schema.String),
   responseId: Schema.optional(Schema.String),
-  promptFeedback: Schema.optional(Schema.Unknown),
+  promptFeedback: Schema.optional(
+    Schema.StructWithRest(
+      Schema.Struct({
+        blockReason: Schema.optional(Schema.String),
+        blockReasonMessage: Schema.optional(Schema.String),
+      }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
+  ),
 })
 
 // ---------------------------------------------------------------------------
@@ -195,10 +203,16 @@ const decodeResponse = Effect.fn("GoogleImages.decodeResponse")(function* (
       return yield* output.contentPolicy(
         `${route.name} withheld its images (finish reasons: ${finishReasons.join(", ")})`,
       )
+    const blocked = GeminiGenerateContent.blocked(route.name, decoded, output.body)
+    if (blocked !== undefined) return yield* blocked
+    // A text-only answer is usually the model explaining why it made no image.
+    const reply = candidates
+      .flatMap((candidate) => candidate.content?.parts ?? [])
+      .find((part) => part.thought !== true && part.text !== undefined && part.text.trim() !== "")?.text
     return yield* output.invalid(
       `${route.name} returned no final images${
         finishReasons.length === 0 ? "" : ` (finish reasons: ${finishReasons.join(", ")})`
-      }; inspect body for prompt feedback and candidate details`,
+      }${reply === undefined ? "; inspect body for prompt feedback and candidate details" : `: ${reply.trim()}`}`,
     )
   }
   const usage = decoded.usageMetadata
