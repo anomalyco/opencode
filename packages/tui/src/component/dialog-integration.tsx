@@ -192,10 +192,19 @@ function manageConnections(
     const shortcuts = Keymap.useShortcuts()
     const newDesigns = useNewDesigns()
     const [deleting, setDeleting] = createSignal<string>()
-    const [selected, setSelected] = createSignal(methods.length ? "add" : credentialConnections(integration)[0]?.id)
     const current = createMemo(() =>
       data.location.integration.list(location)?.find((item) => item.id === integration.id),
     )
+    // An identity has one sign-in: once it is signed in, another account would only sign in again, and its label
+    // belongs to everything that uses the identity.
+    const identity = (id: string | undefined) =>
+      credentialConnections(current() ?? integration).find((connection) => connection.id === id)?.experimental?.identity
+    const adding = createMemo(
+      () =>
+        methods.length > 0 &&
+        !credentialConnections(current() ?? integration).some((connection) => connection.experimental?.identity),
+    )
+    const [selected, setSelected] = createSignal(adding() ? "add" : credentialConnections(integration)[0]?.id)
 
     return (
       <DialogSelect
@@ -208,7 +217,7 @@ function manageConnections(
           setDeleting(undefined)
         }}
         options={[
-          ...(methods.length
+          ...(adding()
             ? [
                 {
                   title: "Add account",
@@ -222,8 +231,11 @@ function manageConnections(
             .map((connection) => {
               const confirming = deleting() === connection.id
               return {
+                // A shared identity's sign-in belongs to every provider and MCP server that uses it.
                 title: confirming
-                  ? `Press ${shortcuts.get("dialog.integration.delete")} again to confirm`
+                  ? connection.experimental?.identity
+                    ? `Press ${shortcuts.get("dialog.integration.delete")} again to sign out of ${connection.experimental.identity}`
+                    : `Press ${shortcuts.get("dialog.integration.delete")} again to confirm`
                   : connection.label,
                 value: connection.id,
                 footer: connection.status ? "Sign in required →" : undefined,
@@ -245,8 +257,8 @@ function manageConnections(
           {
             command: "dialog.integration.rename",
             title: "rename",
-            hidden: selected() === "add",
-            disabled: (option) => !option || option.value === "add",
+            hidden: selected() === "add" || identity(selected()) !== undefined,
+            disabled: (option) => !option || option.value === "add" || identity(option.value) !== undefined,
             onTrigger: (option) => {
               dialog.replace(() => (
                 <DialogPrompt
@@ -275,12 +287,16 @@ function manageConnections(
             onTrigger: (option) => {
               if (deleting() !== option.value) return setDeleting(option.value)
               const final = credentialConnections(current() ?? integration).length === 1
+              const signedOut = identity(option.value)
               void client.api.credential
                 .remove({ credentialID: option.value })
                 .then(() => {
                   setDeleting(undefined)
                   if (!final) return
-                  toast.show({ variant: "success", message: `Disconnected ${integration.name}` })
+                  toast.show({
+                    variant: "success",
+                    message: signedOut ? `Signed out of ${signedOut} everywhere` : `Disconnected ${integration.name}`,
+                  })
                   dialog.clear()
                 })
                 .catch((error) => {
