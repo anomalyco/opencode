@@ -175,13 +175,13 @@ fn entries(s: &dyn SettingsHost) -> Vec<Entry> {
     let mut out: Vec<Entry> = all()
         .iter()
         .filter(|b| b.listed)
-        .map(|b| Entry::new(b.id.to_owned(), b.title(), b.section, b.bind.keybind(), &bound))
+        .map(|b| Entry::new(b.id.to_owned(), b.title(), b.section, &b.bind.keybind(), &bound))
         .collect();
     for c in s.commands_catalog() {
         if c.has_keys || out.iter().any(|e| e.id == c.id) {
             continue;
         }
-        let stored = overrides::command(c.id).cloned();
+        let stored = overrides::command(c.id);
         // What official lists, not what its code means to (`keybinds.tsx:171-185` with
         // `command.tsx:367-376`): the list is read from the persisted command catalog, which keeps
         // `follows` but not `hidden`, so a hidden command is listed (the updater's Check for
@@ -191,7 +191,7 @@ fn entries(s: &dyn SettingsHost) -> Vec<Entry> {
         if c.follows.is_some() && stored.is_none() {
             continue;
         }
-        let keybind = stored.or_else(|| c.chord.map(Keybind::from)).unwrap_or_default();
+        let keybind = stored.as_deref().cloned().or_else(|| c.chord.map(Keybind::from)).unwrap_or_default();
         let section = c.section.unwrap_or_else(|| group_for(c.id));
         out.push(Entry::new(c.id.to_owned(), c.title, section, &keybind, &bound));
     }

@@ -2,11 +2,40 @@
 //! platform uses (`mod` is ⌘ on macOS, Ctrl elsewhere). A host app lists these beside its own
 //! (`Bind::ALL`) and draws their labels from here; never hard-code ⌘ ⌥ ⌃ ⇧.
 
-use std::sync::LazyLock;
+use std::ops::Deref;
+use std::sync::{Arc, LazyLock, RwLock};
 
 use rune::{Chord, ChordKey, KeyEvent, KeyPlatform, Keybind, Tx};
 
 use KeyPlatform::{Linux, Mac, Windows};
+
+/// Borrowed default or shared override [`Keybind`].
+///
+/// Unoverridden bindings return [`KeybindRef::Static`] with zero allocation or refcount work;
+/// overrides return [`KeybindRef::Override`] so replaced generations are reclaimed once active
+/// readers drop their reference.
+#[derive(Clone)]
+pub enum KeybindRef {
+    Static(&'static Keybind),
+    Override(Arc<Keybind>),
+}
+
+impl Deref for KeybindRef {
+    type Target = Keybind;
+
+    fn deref(&self) -> &Keybind {
+        match self {
+            Self::Static(keybind) => keybind,
+            Self::Override(keybind) => keybind,
+        }
+    }
+}
+
+impl AsRef<Keybind> for KeybindRef {
+    fn as_ref(&self) -> &Keybind {
+        self
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Bind {
@@ -62,8 +91,11 @@ impl Bind {
 
     /// The chords bound here: the user's, when the host set some ([`set_override`]), else the
     /// default.
-    pub fn keybind(self) -> &'static Keybind {
-        OVERRIDES.read().unwrap_or_else(|e| e.into_inner())[self as usize].unwrap_or(&TABLE[self as usize])
+    pub fn keybind(self) -> KeybindRef {
+        match OVERRIDES.read().unwrap_or_else(|e| e.into_inner())[self as usize].as_ref() {
+            Some(keybind) => KeybindRef::Override(Arc::clone(keybind)),
+            None => KeybindRef::Static(&TABLE[self as usize]),
+        }
     }
 
     /// The chords this command has before the user changes them.
@@ -100,12 +132,17 @@ impl Bind {
 }
 
 /// The host's shortcut settings over the defaults, in `Bind` order.
-static OVERRIDES: std::sync::RwLock<[Option<&'static Keybind>; 17]> = std::sync::RwLock::new([None; 17]);
+static OVERRIDES: RwLock<[Option<Arc<Keybind>>; 17]> = RwLock::new([const { None }; 17]);
 
-/// Binds `bind` to `keybind` instead of its default, or back to the default with `None`: the
-/// host's shortcut settings, which it keeps for the app's life.
-pub fn set_override(bind: Bind, keybind: Option<&'static Keybind>) {
-    OVERRIDES.write().unwrap_or_else(|e| e.into_inner())[bind as usize] = keybind;
+/// Binds `bind` to `keybind` instead of its default, or back to the default with `None`.
+///
+/// The previous override is dropped once active readers finish with their [`KeybindRef`].
+pub fn set_override(bind: Bind, keybind: Option<Arc<Keybind>>) {
+    let previous = {
+        let mut overrides = OVERRIDES.write().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut overrides[bind as usize], keybind)
+    };
+    drop(previous);
 }
 
 // In `Bind` order.

@@ -16,7 +16,7 @@ pub mod overrides;
 pub mod sequence;
 pub mod view;
 
-pub use base::{caps, label, sentence};
+pub use base::{KeybindRef, caps, label, sentence};
 pub use rune::Chord;
 pub use crate::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 pub use view::{LABEL, chips, chips_with, keycaps};
@@ -181,7 +181,7 @@ fn table() -> Vec<Binding> {
     use opencode_i18n::key;
     let on = |kb: &str| Keybind::new(kb);
     // The shared view shortcuts (`keymap::base`), listed here so Settings shows them.
-    let view = |b: base::Bind| b.keybind().clone();
+    let view = |b: base::Bind| b.default_keybind().clone();
     let rows = vec![
         // `DEFAULT_PALETTE_KEYBIND` (`command.tsx:22`): ⇧⌘P opens the palette too, and Search
         // commands has no chord of its own (`shell.tsx:196-203`).
@@ -407,8 +407,11 @@ impl Bind {
     }
 
     /// The chords bound here: Settings › Shortcuts' when changed there, else the default.
-    pub fn keybind(self) -> &'static Keybind {
-        overrides::get(self).unwrap_or(&self.binding().keybind)
+    pub fn keybind(self) -> KeybindRef {
+        match overrides::get(self) {
+            Some(keybind) => KeybindRef::Override(keybind),
+            None => KeybindRef::Static(&self.binding().keybind),
+        }
     }
 
     /// The chords before Settings › Shortcuts changes them.
@@ -422,7 +425,8 @@ impl Bind {
         if let Some(fired) = sequence::fired_is(self.id()) {
             return fired;
         }
-        self.keybind().matches(ev) || control_char(ev).is_some_and(|ev| self.keybind().matches(&ev))
+        let keybind = self.keybind();
+        keybind.matches(ev) || control_char(ev).is_some_and(|ev| keybind.matches(&ev))
     }
 
     /// `matches`, following the keyboard layout (`Keybind::matches_tx`); use it in key handlers.
@@ -430,7 +434,8 @@ impl Bind {
         if let Some(fired) = sequence::fired_is(self.id()) {
             return fired;
         }
-        self.keybind().matches_tx(ev, tx) || control_char(ev).is_some_and(|ev| self.keybind().matches(&ev))
+        let keybind = self.keybind();
+        keybind.matches_tx(ev, tx) || control_char(ev).is_some_and(|ev| keybind.matches(&ev))
     }
 
     /// The tab-number command `ev` is: 0 for the first tab, 8 for the last.
@@ -490,7 +495,7 @@ pub const BROWSER_RELOAD_PAGE: PluginBind = PluginBind { id: "browser.reloadPage
 
 impl PluginBind {
     fn keybind(self) -> Keybind {
-        overrides::command(self.id).cloned().unwrap_or_else(|| Keybind::new(self.default))
+        overrides::command(self.id).as_deref().cloned().unwrap_or_else(|| Keybind::new(self.default))
     }
 
     /// The first chord here, if any.

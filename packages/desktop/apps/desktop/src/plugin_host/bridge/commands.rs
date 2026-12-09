@@ -358,9 +358,9 @@ pub fn expire_calls(app: &mut App, tx: &mut Tx) -> bool {
     any
 }
 
-/// Effective keybind for plugin command `c`: Settings › Shortcuts override if set, else its default.
-fn effective_keybind(c: &Cmd) -> Option<&Keybind> {
-    crate::keymap::overrides::command(c.id).or(c.keybind.as_ref())
+/// Whether plugin command `c`'s effective keybind (Settings › Shortcuts override, else default) matches `ev`.
+fn effective_keybind_matches(c: &Cmd, ev: &KeyEvent, tx: &Tx) -> bool {
+    crate::keymap::overrides::command(c.id).as_deref().or(c.keybind.as_ref()).is_some_and(|k| k.matches_tx(ev, tx))
 }
 
 /// A plugin command's keybind.
@@ -371,7 +371,7 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let hits: Vec<&'static str> = all(app)
         .into_iter()
-        .filter(|c| offered(app, c) && effective_keybind(c).is_some_and(|k| k.matches_tx(ev, tx)) && (!plain || c.editable || tx.focused().is_none()))
+        .filter(|c| offered(app, c) && effective_keybind_matches(c, ev, tx) && (!plain || c.editable || tx.focused().is_none()))
         .map(|c| c.id)
         .collect();
     hits.into_iter().any(|id| run(app, id, None, tx))
@@ -391,7 +391,7 @@ pub fn takes_chord(app: &App, ev: &KeyEvent, tx: &Tx) -> bool {
         if c.id.starts_with("browser.") && dormant::recorded_fn(app, "browser", "commands", c.id, "enabled") {
             return false;
         }
-        offered(app, c) && effective_keybind(c).is_some_and(|k| k.matches_tx(ev, tx))
+        offered(app, c) && effective_keybind_matches(c, ev, tx)
     })
 }
 
@@ -411,7 +411,7 @@ pub fn panel_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             offered(app, c)
                 && panels.iter().any(|p| c.id.strip_prefix(*p).is_some_and(|r| r.starts_with('.')))
-                && effective_keybind(c).is_some_and(|k| k.matches_tx(ev, tx))
+                && effective_keybind_matches(c, ev, tx)
         })
         .map(|c| c.id)
         .collect();
