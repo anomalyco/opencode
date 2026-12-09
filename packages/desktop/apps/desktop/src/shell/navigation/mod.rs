@@ -19,7 +19,7 @@ pub mod view_model;
 use std::collections::{HashMap, HashSet};
 
 use opencode_feature_settings::row_layout::RowLayout;
-use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
 
 use crate::App;
 
@@ -137,16 +137,32 @@ impl Feature<App> for NewNavigationFeature {
                 })
                 .with_dismiss(layout_editor::close),
         );
+        builder.register_escape_layer(EscapeLayer::<App>::new(
+            "escape.new_nav_group_rename",
+            crate::overlays::escape_band::CHROME,
+            groups::is_renaming,
+            |s, _, tx| {
+                groups::cancel_rename(s);
+                tx.instant();
+                tx.blur();
+            },
+        ));
         builder.schedule(crate::tick::stage::REACT_SHELL, "new_navigation.poll", |s, now, tx| {
             let mut changed = false;
             if !tx.input_waiting()
                 && let DeferredFocus::Row(key) = std::mem::take(&mut *state(s).deferred_focus.borrow_mut())
             {
-                if focus_in_panes(tx) && !s.composer.focused && !s.settings_open() && !s.popup.is_open() {
+                if focus_in_panes(tx)
+                    && !groups::is_renaming(s)
+                    && !s.composer.focused
+                    && !s.settings_open()
+                    && !s.popup.is_open()
+                {
                     tx.focus(key, true);
                     changed = true;
                 }
             }
+            changed |= groups::poll_rename(s, tx);
             changed | archive::poll(s, now, tx)
         });
     }

@@ -163,6 +163,9 @@ fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
 }
 
 fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.focused() == Some(groups::RENAME_FIELD) {
+        return false;
+    }
     if ev.mods != Mods::default() || !matches!(ev.key, Key::Home | Key::End | Key::Up | Key::Down) {
         return false;
     }
@@ -501,6 +504,20 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         SectionHeading::Server { .. } => Some(el().key("server-icon").size(16.0, 16.0).center().child(icon(&ic::SERVER, 12.0).color(p.icon_muted))),
         _ => None,
     };
+    if let SectionHeading::Group(g) = heading
+        && let Some(field) = groups::editing(s, &g.id)
+    {
+        return row()
+            .key(format!("nav-sec-hdr-{}", sec.id))
+            .w_full()
+            .h(24.0)
+            .px(8.0)
+            .gap(4.0)
+            .center_y()
+            .radius(4.0)
+            .children(leading)
+            .child(groups::rename_field(p, field, SECTION_HEAD));
+    }
     let has_leading = leading.is_some();
     let hidden_dot = sec.hidden_mark.map(|m| {
         let col = match m { HiddenMark::Attention => p.v1_icon_warning, HiddenMark::Unread => p.bg_accent };
@@ -543,9 +560,14 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         .children(hidden_dot);
     if let SectionHeading::Group(g) = heading {
         let gid = g.id.clone();
-        hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
-            groups::open_group_options(s, &gid, press.into(), tx);
-        });
+        let rename_id = g.id.clone();
+        hdr = hdr
+            .on_double_press_tx(move |s: &mut App, tx: &mut Tx| {
+                groups::start_rename(s, &rename_id, tx);
+            })
+            .on_secondary_press(move |s: &mut App, press, tx| {
+                groups::open_group_options(s, &gid, press.into(), tx);
+            });
     } else if let SectionHeading::Project { project_id: Some(pid), .. } = heading {
         let pid = pid.clone();
         let server = crate::servers::runtime::active(s).clone();
