@@ -70,13 +70,10 @@
       }
     }
 
-    /* The banner's ×: a 44px square, the bar's full height, on the GitHub mark's centre line.
-       button: outranks site-banner.css, which loads later. */
+    /* The banner's ×: a 44px square on the GitHub mark's centre line (site-banner.css centres it
+       on the message's line). button: outranks site-banner.css, which loads later. */
     [data-component="announcement-banner"] button[data-slot="dismiss"] {
       inset-inline-end: calc(var(--dismiss-centre) - 22px);
-      bottom: 0;
-      width: 44px;
-      height: 44px;
 
       &:active {
         color: var(--bar-highlight);
