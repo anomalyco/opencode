@@ -1,23 +1,23 @@
 //! `Power`: keeps the display awake while any plugin holds a lock (Desktop's
-//! `powerSaveBlocker.start("prevent-display-sleep")`). One blocker serves the whole process:
-//! - Windows: `SetThreadExecutionState` on the UI thread (every window runs there).
-//! - macOS: supervised `caffeinate -d -w <pid>`.
-//! - Linux: session D-Bus desktop/portal inhibitors (`org.gnome.SessionManager`,
-//!   `org.freedesktop.ScreenSaver`, `org.freedesktop.portal.Inhibit`) with `org.freedesktop.login1`
-//!   and `systemd-inhibit` fallbacks on a background worker thread so GNOME/Wayland, KDE, Flatpak,
-//!   and headless environments all keep the display awake without blocking the UI thread.
+//! `powerSaveBlocker.start("prevent-display-sleep")`), backed by upstream
+//! [`rune::KeepAwakeGuard`] (`KeepAwakeGuard::display`):
+//! - Windows: `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)`
+//!   on Rune's shared process-wide worker thread.
+//! - macOS: IOKit `kIOPMAssertionTypePreventUserIdleDisplaySleep`.
+//! - Linux (`dbus` feature): D-Bus `org.freedesktop.ScreenSaver.Inhibit` with
+//!   `org.freedesktop.portal.Inhibit` (`suspend | idle`) fallback on Rune's background worker.
+//! - `wasm32` and other unsupported targets: soft no-op (`KeepAwakeError::Unsupported`).
 //!
 //! A lock goes with the plugin half that took it.
-// Only Windows' `SetThreadExecutionState` FFI uses `unsafe`; Linux and macOS stay safe Rust.
-#![cfg_attr(target_os = "windows", allow(unsafe_code))]
 
-#[cfg(target_os = "linux")]
-mod linux;
+#![forbid(unsafe_code)]
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
+use rune::{KeepAwakeError, KeepAwakeGuard};
 use rune_psychoscript::JsResult;
 use rune_psychoscript::bridge::{HostCtx, Val};
 
@@ -68,9 +68,13 @@ impl Blocker {
 
 thread_local! {
     static BLOCKER: RefCell<Blocker> = const { RefCell::new(Blocker::Released) };
-    #[cfg(all(unix, not(target_os = "linux")))]
-    static INHIBITOR: RefCell<Option<crate::process::Control>> = const { RefCell::new(None) };
 }
+
+/// Held in a non-dropping `static` rather than TLS so Windows `ExitProcess` never runs
+/// `KeepAwakeGuard::drop` against a torn-down idle-inhibit worker thread on panic/error exit.
+/// Normal [`release`] still drops the inner guard when the last lease ends, and the OS releases
+/// any remaining hold automatically when the process exits.
+static GUARD: Mutex<Option<KeepAwakeGuard>> = Mutex::new(None);
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -88,8 +92,23 @@ fn dispatch(event: Event) {
         effect
     });
     match effect {
-        Some(Effect::Hold(reason)) => platform::hold(true, &reason),
-        Some(Effect::Let) => platform::hold(false, ""),
+        Some(Effect::Hold(reason)) => {
+            let guard = match KeepAwakeGuard::display(&reason) {
+                Ok(guard) => Some(guard),
+                Err(KeepAwakeError::Unsupported(_)) => None,
+                Err(err) => {
+                    crate::tasks::log(format!("power: {err}"));
+                    None
+                }
+            };
+            let prev =
+                std::mem::replace(&mut *GUARD.lock().unwrap_or_else(PoisonError::into_inner), guard);
+            drop(prev);
+        }
+        Some(Effect::Let) => {
+            let prev = GUARD.lock().unwrap_or_else(PoisonError::into_inner).take();
+            drop(prev);
+        }
         None => {}
     }
 }
@@ -141,83 +160,4 @@ pub fn build(
         Ok(lock)
     });
     Ok(())
-}
-
-#[cfg(target_os = "windows")]
-mod platform {
-    use windows_sys::Win32::System::Power::{
-        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState,
-    };
-
-    /// The UI thread holds it; every window runs there.
-    pub fn hold(on: bool, _reason: &str) {
-        // SAFETY: plain flags in, the previous state out.
-        unsafe {
-            SetThreadExecutionState(if on {
-                ES_CONTINUOUS | ES_DISPLAY_REQUIRED
-            } else {
-                ES_CONTINUOUS
-            })
-        };
-    }
-}
-
-#[cfg(target_os = "linux")]
-mod platform {
-    pub fn hold(on: bool, reason: &str) {
-        super::linux::hold(on, reason);
-    }
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-mod platform {
-    use crate::process::{Spec, launch};
-
-    /// `caffeinate -d` (macOS) or `systemd-inhibit` (other non-Linux Unix), for as long as it's held.
-    pub fn hold(on: bool, reason: &str) {
-        super::INHIBITOR.with_borrow_mut(|held| {
-            if let Some(p) = held.take() {
-                p.kill();
-            }
-            if !on {
-                return;
-            }
-            let (program, args): (&str, Vec<String>) = if cfg!(target_os = "macos") {
-                (
-                    "caffeinate",
-                    vec!["-d".into(), "-w".into(), std::process::id().to_string()],
-                )
-            } else {
-                (
-                    "systemd-inhibit",
-                    vec![
-                        "--what=idle".into(),
-                        "--who=OpenCode".into(),
-                        format!("--why={reason}"),
-                        "sleep".into(),
-                        "infinity".into(),
-                    ],
-                )
-            };
-            let spec = Spec {
-                program: program.into(),
-                args,
-                env: Vec::new(),
-                cwd: String::new(),
-                stdin: Vec::new(),
-                keep_stdin: false,
-                timeout: None,
-                encoding: None,
-                stderr_file: false,
-                detached: false,
-                capture_output: false,
-            };
-            *held = Some(launch(spec, |_| {}));
-        });
-    }
-}
-
-#[cfg(not(any(target_os = "windows", unix)))]
-mod platform {
-    pub fn hold(_on: bool, _reason: &str) {}
 }

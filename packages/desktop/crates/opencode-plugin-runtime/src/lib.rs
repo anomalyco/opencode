@@ -30,7 +30,6 @@ pub mod power;
 pub mod process;
 pub mod qr;
 pub mod redraw;
-pub mod reveal;
 pub mod secrets;
 pub mod server_sources;
 pub mod sources;
