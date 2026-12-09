@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import type { OpenCodeEvent } from "@opencode/client/promise"
-import { sessionHref, tabKey } from "../utils/app"
+import { session, sessionHref, tabKey } from "../utils/app"
 import { mockWorkspace } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 
@@ -107,7 +107,10 @@ test("tab shortcuts work in New navigation's top tabs while a session is pinned"
   await expectSessionTitle(page, a.title)
   await setNewNavigation(page, true)
   const tabs = page.locator('[data-slot="titlebar-v2"] [data-component="navigation-tabs"][data-position="top"]')
-  await tabs.locator(`a[href="${sessionHref(c.id)}"]`).first().click({ button: "right" })
+  await tabs
+    .locator(`a[href="${sessionHref(c.id)}"]`)
+    .first()
+    .click({ button: "right" })
   await page.getByRole("menuitem", { name: "Pin", exact: true }).click()
   await expect(page.getByRole("menuitem", { name: "Pin", exact: true })).toBeHidden()
   await page.getByRole("textbox", { name: "Prompt", exact: true }).click()
@@ -390,3 +393,120 @@ test("Sessions search lives on All sessions, which opens Home with its search fi
   await expect(page.getByRole("button", { name: "Projects", exact: true })).toBeVisible()
   await expect(page.locator('[data-component="home-project-row"]')).toHaveCount(0)
 })
+
+// What the tab tools (`tools.opencode.tab.open`, `tab.close`, `session.create`) send every client through the
+// `opencode.tabs` RPC, and the answers the window sends back.
+const tabRequest = (
+  directory: string,
+  name: "open" | "close",
+  data: { requestID: string; sessionID: string; focus?: boolean },
+): Extract<OpenCodeEvent, { type: `rpc.${string}` }> => ({
+  id: `evt_tabs_${name}_${data.requestID}`,
+  created: Date.now(),
+  type: `rpc.opencode.tabs.${name}`,
+  location: { directory },
+  data,
+})
+
+for (const position of ["side", "top"] as const)
+  test(`the tab tools open, focus and close a session's tab in New navigation's ${position} tabs`, async ({ page }) => {
+    const answers: { method: string; input: unknown; directory: string }[] = []
+
+    const workspace = await mockWorkspace(page, {
+      name: `NavToolTabs${position}`,
+      sessions: dated,
+      seed: {
+        tabs: [a.id],
+        settings: {
+          appearance: { tabLayout: position === "top" ? "horizontal" : "vertical" },
+          navigation: { enabled: true, seeded: true, mode: "tabs", tabPosition: position },
+        },
+      },
+      onTabAnswer: (answer) => void answers.push(answer),
+    })
+
+    await page.goto(sessionHref(a.id))
+    await expectSessionTitle(page, a.title)
+    const tabs = page.locator(`[data-component="navigation-tabs"][data-position="${position}"]`)
+    const tab = (id: string) => tabs.locator(`a[href="${sessionHref(id)}"]`)
+    await expect(tab(a.id)).toBeVisible()
+    await expect(tab(b.id)).toHaveCount(0)
+
+    // In the background: B gets a tab, and A stays on screen.
+    await workspace.push([tabRequest(workspace.directory, "open", { requestID: "bg", sessionID: b.id, focus: false })])
+    await expect(tab(b.id)).toBeVisible()
+    await expect
+      .poll(() => answers)
+      .toEqual([{ method: "opened", input: { requestID: "bg" }, directory: workspace.directory }])
+    await expectSessionTitle(page, a.title)
+
+    // Focused: C gets a tab and shows.
+    await workspace.push([tabRequest(workspace.directory, "open", { requestID: "fg", sessionID: c.id, focus: true })])
+    await expectSessionTitle(page, c.title)
+    await expect(tab(c.id)).toBeVisible()
+    await expect.poll(() => answers.map((answer) => answer.input)).toEqual([{ requestID: "bg" }, { requestID: "fg" }])
+
+    // Closing B's tab leaves the others.
+    await workspace.push([tabRequest(workspace.directory, "close", { requestID: "close", sessionID: b.id })])
+    await expect(tab(b.id)).toHaveCount(0)
+    await expect(tab(a.id)).toBeVisible()
+    await expect(tab(c.id)).toBeVisible()
+    await expect
+      .poll(() => answers.at(-1))
+      .toEqual({
+        method: "closed",
+        input: { requestID: "close" },
+        directory: workspace.directory,
+      })
+  })
+
+for (const groupBy of ["none", "project", "status"] as const)
+  test(`a session the tools create shows in New navigation's sessions list grouped by ${groupBy}`, async ({ page }) => {
+    const answers: { method: string; input: unknown }[] = []
+
+    const workspace = await mockWorkspace(page, {
+      name: `NavToolCreate${groupBy}`,
+      sessions: dated,
+      seed: { ...sessionsMode({ groupBy }), tabs: [a.id] },
+      onTabAnswer: (answer) => void answers.push(answer),
+    })
+
+    await page.goto(sessionHref(a.id))
+    await expectSessionTitle(page, a.title)
+    const list = page.locator('[data-component="navigation-list"]')
+    const row = (title: string) => list.locator('[data-slot="navigation-row"]', { hasText: title })
+    await expect(row(c.title)).toBeVisible()
+
+    // `session.create` creates the session, then asks for its tab in the background.
+    const created = session({
+      id: "ses_nav_created",
+      title: "Created by an agent",
+      directory: workspace.directory,
+      projectID: workspace.projectID,
+      created: Date.now(),
+    })
+
+    workspace.sessions.push(created)
+    await workspace.push([
+      {
+        id: "evt_nav_tool_created",
+        created: Date.now(),
+        type: "session.created",
+        location: { directory: workspace.directory },
+        durable: { aggregateID: created.id, seq: 1, version: 1 },
+        data: {
+          sessionID: created.id,
+          projectID: workspace.projectID,
+          location: { directory: workspace.directory },
+          slug: created.slug,
+          version: created.version,
+        },
+      } satisfies Extract<OpenCodeEvent, { type: "session.created" }>,
+      tabRequest(workspace.directory, "open", { requestID: "create", sessionID: created.id, focus: false }),
+    ])
+    await expect(row("Created by an agent")).toBeVisible()
+    await expect.poll(() => answers.map((answer) => answer.input)).toEqual([{ requestID: "create" }])
+    // It opened in the background: A is still the selected row.
+    await expectSessionTitle(page, a.title)
+    await expect(row(a.title)).toHaveAttribute("data-selected", "")
+  })
