@@ -4,6 +4,7 @@ Changes from upstream opencode, newest first.
 
 ## December 9, 2026
 
+- Freebuff code base: the README's base sections now describe Freebuff Code instead of OpenCode (install with `npm install -g freebuff`, agents on free models with remote sessions and free cloud VMs, docs at freebuff.com/docs, code base and contributing at CodebuffAI/codebuff, community Discord), and the quick start points at the Freebuff install.
 - Updated description with safety and website: the description now names the ship-systems skill's alarm and safety systems, and the repo's website link points to https://freebuff.com/.
 - Major revamp and updated description: the config wires the luau-lsp language server for .luau and .lua files (it activates once luau-lsp is installed, giving typed diagnostics to every agent), the smarts rules joined the built-ins docs, and the repo description now names the speed and smarts rules and /ship.
 - Smarter at coding: a new .opencode/rules/smarts.md loaded for every agent (follow the codebase's existing patterns, handle unhappy paths, run tests before claiming done, find root causes over repeat patches, smallest change that works).
