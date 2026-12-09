@@ -15,7 +15,8 @@ export const METHOD_ID = "claude-login"
 
 // Claude Agent is one of Anthropic's login methods, next to the API key. `source` is Anthropic's active connection
 // while that is the Claude Code login, and the plugin leaves Anthropic alone while it is not.
-export type Login = { source: Effect.Success<ReturnType<typeof active>> }
+type Connection = Effect.Success<ReturnType<Context["integration"]["connection"]["active"]>>
+export type Login = { source: Extract<Connection, { type: "credential" }> | undefined }
 
 const active = Effect.fn("ClaudeIntegration.active")(function* (ctx: Context) {
   const stored = yield* storedCredential(ctx, ClaudeProvider.ID)
