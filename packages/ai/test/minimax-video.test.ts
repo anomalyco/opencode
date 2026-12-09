@@ -180,7 +180,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const raw: unknown = id
-      const statuses = yield* Effect.forEach(["queued", "running", "succeeded", "failed", "cancelled"], (status) =>
+      const statuses = yield* Effect.forEach(["queued", "running", "succeeded", "failed", "cancelled", "expired"], (status) =>
         ai.video
           .status(h3, raw)
           .pipe(
@@ -195,6 +195,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
         { status: "completed" },
         expect.objectContaining({ status: "failed" }),
         { status: "cancelled" },
+        { status: "expired" },
       ])
       expect(calls[0].url).toBe("https://minimax.test/v2/query/video_generation/task_1")
     }),
