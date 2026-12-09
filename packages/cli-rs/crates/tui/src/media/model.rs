@@ -41,8 +41,8 @@ pub struct MediaItem {
     pub id: String,
     pub kind: MediaKind,
     pub mime: String,
-    /// A `data:` URI, a `media:<hash>` ref, or a `file://` URL of a file on the server's machine. Shared: a `data:`
-    /// URI holds the whole file, and the strip, its tiles, the gallery and the viewer all keep the item.
+    /// A `data:` URI, a `media:<hash>` ref, a [`lazy_uri`], or a `file://` URL of a file on the server's machine.
+    /// Shared: a `data:` URI holds the whole file, and the strip, its tiles, the gallery and the viewer all keep the item.
     pub uri: std::sync::Arc<str>,
     pub name: Option<String>,
     /// An absolute path on this terminal's machine, such as a composer draft's file. Preferred when it exists.
@@ -539,6 +539,17 @@ fn file_url_path(mention: &str) -> Option<String> {
     Some(if drive { path[1..].to_owned() } else { path })
 }
 
+/// `lazy:<session>:<sha256>`: an inline file of an unloaded message, kept by the hash of its bytes rather than the
+/// bytes. The message is the first part of the item's id.
+pub fn lazy_uri(session: &str, bytes: &[u8]) -> String {
+    format!("lazy:{session}:{}", opencode_util::hash::sha256_hex(bytes))
+}
+
+/// The session and hash of a [`lazy_uri`].
+pub fn lazy(uri: &str) -> Option<(&str, &str)> {
+    uri.strip_prefix("lazy:")?.split_once(':')
+}
+
 /// The blob hash of a `media:<hash>` ref.
 pub fn media_hash(uri: &str) -> Option<&str> {
     let hash = uri.strip_prefix("media:")?;
@@ -662,6 +673,6 @@ pub fn media_file_key(item: &MediaItem) -> Option<String> {
 }
 
 /// `mediaSource`: a file however its URL is encoded, or the URI itself, shared.
-fn media_source(item: &MediaItem) -> std::sync::Arc<str> {
+pub fn media_source(item: &MediaItem) -> std::sync::Arc<str> {
     media_file_key(&MediaItem { path: None, ..item.clone() }).map_or_else(|| item.uri.clone(), Into::into)
 }
