@@ -38,6 +38,7 @@ import {
 } from "solid-js"
 import { stringWidth } from "../util/string-width"
 import { errorMessage } from "../util/error"
+import { markTyped } from "../util/typing-hold"
 import {
   createPromptHistory,
   EXIT_COMMANDS,
@@ -1334,6 +1335,7 @@ export function createPromptState(input: PromptInput): PromptState {
   }))
 
   const onKeyDown = (event: KeyEvent) => {
+    markTyped(renderer)
     if (input.state().phase === "idle" && event.name.toLowerCase() === "escape") {
       input.onInputClear()
     }

@@ -21,6 +21,7 @@ import { Keymap } from "../../context/keymap"
 import { useInteractivity } from "../../context/interactivity"
 import { useCursorStyle } from "../../config"
 import { errorMessage } from "../../util/error"
+import { holdTypedInput } from "../../util/typing-hold"
 import {
   formCustom,
   formDisplayValue,
@@ -61,6 +62,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   const data = useData()
   const theme = useTheme()
   const renderer = useRenderer()
+  holdTypedInput(renderer)
   const dimensions = useTerminalDimensions()
   const dialog = useDialog()
   const keymap = Keymap.use()

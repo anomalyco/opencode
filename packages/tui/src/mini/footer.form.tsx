@@ -35,6 +35,7 @@ import type { FormBodyState } from "./form.shared"
 import type { RunFooterTheme } from "./theme"
 import type { FormCancel, FormReply, MiniFormRequest } from "./types"
 import { stringWidth } from "../util/string-width"
+import { holdTypedInput } from "../util/typing-hold"
 
 export function RunFormBody(props: {
   request: MiniFormRequest
@@ -47,6 +48,7 @@ export function RunFormBody(props: {
   mono?: boolean
 }) {
   const renderer = useRenderer()
+  holdTypedInput(renderer)
   const dims = useTerminalDimensions()
   const [size, setSize] = createSignal(dims())
   const [contentHeight, setContentHeight] = createSignal(1)

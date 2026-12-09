@@ -29,6 +29,7 @@ import {
   type PermissionOption,
 } from "./permission.shared"
 import { stringWidth } from "../util/string-width"
+import { holdTypedInput } from "../util/typing-hold"
 import { toolFiletype } from "./tool"
 import { transparent, type RunBlockTheme, type RunFooterTheme } from "./theme"
 import type { MiniPermissionRequest, PermissionReply } from "./types"
@@ -148,6 +149,7 @@ export function RunPermissionBody(props: {
   onReply: (input: PermissionReply) => void | Promise<void>
   mono?: boolean
 }) {
+  holdTypedInput(useRenderer())
   const dims = useTerminalDimensions()
   const [size, setSize] = createSignal(dims())
   const width = () => size().width
