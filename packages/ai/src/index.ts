@@ -1,5 +1,5 @@
 import { Effect, ManagedRuntime, Schema, Stream } from "effect"
-import { layerWith, type Services } from "./ai.js"
+import { fetchLayer, layerWith, middleware, withMiddleware, type Services } from "./ai.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
 import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
@@ -72,7 +72,7 @@ export interface ClientOptions {
 export interface RunOptions {
   readonly signal?: AbortSignal
   /**
-   * Runs on every provider request the call makes, like `RequestExecutor.withMiddleware`: submits, polls, results and
+   * Runs on every provider request the call makes, like `AI.withMiddleware`: submits, polls, results and
    * cancels included.
    */
   readonly middleware?: FetchMiddleware
@@ -111,7 +111,7 @@ const abortEffect = (signal: AbortSignal | undefined) =>
       })
 
 const make = (options: ClientOptions = {}) => {
-  const runtime = ManagedRuntime.make(layerWith(executor(options)))
+  const runtime = ManagedRuntime.make(clientLayer(options))
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
     runtime.runPromise(Effect.raceFirst(scoped(effect, options?.middleware), abortEffect(options?.signal)))
@@ -180,7 +180,16 @@ const make = (options: ClientOptions = {}) => {
     Tools extends LoopTools = LoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S },
+    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: undefined },
+    options?: PromiseOptions<StreamOptions>,
+  ): AsyncIterable<ObjectEvent<OutputType<S>>>
+  function loop<
+    const Model extends LanguageModel,
+    S extends OutputSchema,
+    Tools extends LoopTools = LoopTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(
+    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: LLMLoopInput["until"] },
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<LoopObjectEvent<OutputType<S>>>
   function loop<
@@ -388,15 +397,15 @@ export type Client = ReturnType<typeof make>
 /** Builds a client with its own `fetch` and `middleware`. `dispose()` it when done. */
 export const AI = { make }
 
-const executor = (options: ClientOptions) => {
-  const base = options.fetch === undefined ? RequestExecutor.fetchLayer : RequestExecutor.fetchLayerWith(options.fetch)
-  return options.middleware === undefined ? base : RequestExecutor.middleware(fromFetch(options.middleware), base)
+const clientLayer = (options: ClientOptions) => {
+  const base = options.fetch === undefined ? fetchLayer : layerWith(RequestExecutor.fetchHttpWith(options.fetch))
+  return options.middleware === undefined ? base : middleware(fromFetch(options.middleware), base)
 }
 
 const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.Stream<unknown, unknown, unknown>>(
   self: Self,
   middleware: FetchMiddleware | undefined,
-) => (middleware === undefined ? self : RequestExecutor.withMiddleware(fromFetch(middleware))(self))
+) => (middleware === undefined ? self : withMiddleware(fromFetch(middleware))(self))
 
 const fileError = (message: string, cause: unknown) =>
   new AIError({ reason: new InvalidRequestError({ message, cause }) })
@@ -427,7 +436,7 @@ export const tool = <
   )
 }
 
-/** Default client over `RequestExecutor.fetchLayer`; the runtime builds its layer on first use and holds nothing to dispose. */
+/** Default client over `fetch`; the runtime builds its layer on first use and holds nothing to dispose. */
 export const ai: Omit<Client, "dispose"> = make()
 
 export type { FetchMiddleware } from "./fetch-middleware.js"

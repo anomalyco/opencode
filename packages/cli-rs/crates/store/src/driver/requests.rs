@@ -17,7 +17,7 @@ use crate::core::{
 use crate::forms::GLOBAL;
 use crate::inbox::Admission;
 use crate::location::{Catalog, Loaded, Location, SETTLE};
-use crate::messages::{BRIDGE_PAGE_LIMITS, HeadPages, Page};
+use crate::messages::{BRIDGE_PAGE_LIMITS, HeadPages, Keep, Older, PAGE_SIZE, Page, page_cuts};
 use crate::reads::{Read, ReadKey, SessionRead};
 use crate::sessions::{CreateSession, Creation};
 use crate::state::{Error, MESSAGE_PAGE, SessionStatus, State, is_tag};
@@ -104,6 +104,7 @@ async fn fetch_head(head: &Head, remote: &Remote) -> Result<HeadPages, Error> {
     let newest = remote.media().message_list(&input).await.map_err(Error::new)?;
     let mut data = newest.data;
     let mut next = newest.cursor.next.flatten();
+    let previous = newest.cursor.previous.flatten();
     // More than one page arrived while its events were missed, so messages lie between the newest page and the
     // loaded history. Older pages close the gap; after a longer absence only the newest messages stay.
     for limit in BRIDGE_PAGE_LIMITS {
@@ -153,7 +154,7 @@ async fn fetch_head(head: &Head, remote: &Remote) -> Result<HeadPages, Error> {
     .flatten()
     .map(|item| (item.id().to_owned(), item))
     .collect();
-    Ok(HeadPages { data, next, refreshed })
+    Ok(HeadPages { data, next, previous, refreshed })
 }
 
 impl Fetch for MessageRead {
@@ -355,7 +356,62 @@ impl Data {
     /// Reads the newest transcript page once per invalidation. Merge concurrent events by `durable.seq`; see
     /// `State::publish_head`.
     pub fn message_sync(&self, session: &SessionID) -> Task<()> {
+        // A window that stops short of the tail stays where the reader paged to, until `message_latest`.
+        if self.read(|state| state.beyond_tail(session)) {
+            return futures_util::future::ready(Ok(())).boxed().shared();
+        }
         self.sync(Read::Session(session.as_str(), SessionRead::Messages), State::begin_messages)
+    }
+
+    /// Moves the loaded messages of `session` away from the tail without reading what lies between (see
+    /// [`Window`]). A newer page drops the oldest pages past `keep`, and the page that reaches the newest message
+    /// follows the tail again.
+    pub fn message_window(&self, session: &SessionID, window: Window, keep: Option<Keep>) -> Task<()> {
+        let Some(read) = self.write(|state| state.begin_window(session, &window, keep)) else {
+            return futures_util::future::ready(Ok(())).boxed().shared();
+        };
+        let remote = self.remote();
+        self.spawn(async move {
+            let mut input = MessageListInput {
+                session_id: read.session.clone(),
+                limit: Some(PAGE_SIZE),
+                order: read.cursor.is_none().then_some(MessageListInputOrder::Asc),
+                cursor: read.cursor.as_ref().map(|(cursor, _)| cursor.clone()),
+                ..Default::default()
+            };
+            if let Window::Around(id) = &window {
+                // The server lists no page around a message: read pages newest first, keeping only the one with it.
+                input = MessageListInput { limit: Some(200), order: None, ..input };
+                loop {
+                    let (session, token) = (read.session.clone(), read.token);
+                    if !remote.call(move |data| data.read(|state| state.window_current(&session, token))).await? {
+                        return Ok(());
+                    }
+                    let page = remote.media().message_list(&input).await.map_err(Error::new)?;
+                    if page.data.iter().any(|item| item.id() == id) {
+                        return remote.call(move |data| data.complete(Completion::Window(read, page), |_| {})).await;
+                    }
+                    let Some(next) = page.cursor.next.flatten().filter(|_| !page.data.is_empty()) else {
+                        return Ok(());
+                    };
+                    input.cursor = Some(next);
+                }
+            }
+            let page = remote.media().message_list(&input).await.map_err(Error::new)?;
+            remote.call(move |data| data.complete(Completion::Window(read, page), |_| {})).await
+        })
+    }
+
+    /// Ends the window read of `session` in flight, if any (a Timeline closed before its page came).
+    pub fn message_window_cancel(&self, session: &SessionID) {
+        self.write(|state| state.cancel_window(session));
+    }
+
+    /// Returns the loaded messages of `session` to the tail (`End`) when they stop short of it, from one read of the
+    /// newest page.
+    pub fn message_latest(&self, session: &SessionID) -> Task<()> {
+        self.write_effects(|store, effects| store.state.reattach(session, effects));
+        self.message_sync(session)
     }
 
     pub fn message_invalidate(&self, session: &SessionID) {
@@ -447,7 +503,7 @@ impl Data {
         let id = session.clone();
         let task = self.spawn(async move {
             let cancel = options.cancel;
-            let result = load_pages(&remote, &id, page, options.all, cancel.as_ref()).await;
+            let result = load_pages(&remote, &id, page, (options.all, options.keep), cancel.as_ref()).await;
             let ended = remote.call(move |data| {
                 data.complete(Completion::OlderEnded { session: id, token }, |tasks| {
                     tasks.loads.remove(&token);
@@ -482,6 +538,17 @@ async fn load_joined(pending: Task<bool>, options: &LoadMore) -> Result<bool, Er
     Ok((!options.all && published) || options.cancelled())
 }
 
+/// Where [`Data::message_window`] moves a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Window {
+    /// The first page (`Home`).
+    First,
+    /// The next newer page, while the window stops short of the tail.
+    Newer,
+    /// The page of the server's newest-first pages that holds this message (Timeline).
+    Around(String),
+}
+
 /// Options of [`Data::message_load_more`].
 #[derive(Debug, Clone, Default)]
 pub struct LoadMore {
@@ -489,6 +556,9 @@ pub struct LoadMore {
     pub all: bool,
     /// Cancels the wait and the request (the TS `signal`).
     pub cancel: Option<CancellationToken>,
+    /// The messages the reader shows: pages are then [`PAGE_SIZE`] long, and once more than
+    /// [`crate::MAX_MESSAGES`] are loaded, the newest pages a page beyond these drop.
+    pub keep: Option<Keep>,
 }
 
 impl LoadMore {
@@ -503,16 +573,21 @@ async fn load_pages(
     remote: &Remote,
     session: &SessionID,
     mut page: Page,
-    all: bool,
+    (all, keep): (bool, Option<Keep>),
     cancel: Option<&CancellationToken>,
 ) -> Result<bool, Error> {
+    let limit = match (all, &keep) {
+        (true, _) => 200,
+        (false, Some(_)) => PAGE_SIZE,
+        (false, None) => MESSAGE_PAGE,
+    };
     loop {
-        let mut fetched = Vec::new();
+        let (mut fetched, mut cuts) = (Vec::new(), Vec::new());
         let mut next = Some(page.cursor.clone());
         while let Some(cursor) = next {
             let input = MessageListInput {
                 session_id: session.clone(),
-                limit: Some(if all { 200 } else { MESSAGE_PAGE }),
+                limit: Some(limit),
                 cursor: Some(cursor),
                 ..Default::default()
             };
@@ -528,17 +603,28 @@ async fn load_pages(
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Ok(false);
             }
-            fetched.extend(response.data);
-            next = response.cursor.next.flatten();
+            // A cursor cut from a page `Home` read lists oldest first: older pages lie before its first message.
+            let (mut data, cursor) = (response.data, response.cursor);
+            let (older, newer) = match page.asc {
+                true => (cursor.previous.flatten(), cursor.next.flatten()),
+                false => (cursor.next.flatten(), cursor.previous.flatten()),
+            };
+            if page.asc {
+                data.reverse();
+            }
+            cuts.extend(page_cuts(&data, older.clone(), newer, page.asc));
+            fetched.extend(data);
+            next = older;
             if !all {
                 break;
             }
         }
-        let session = session.clone();
+        let (session, keep) = (session.clone(), keep.clone());
         let moved = remote.call(move |data| {
             data.write(|state| {
                 let moved = state.page_moved(&session, &page);
-                state.complete(Completion::Older { session, page, fetched, next }, &mut Vec::new());
+                let older = Older { fetched, cuts, next, keep };
+                state.complete(Completion::Older { session, page, older }, &mut Vec::new());
                 moved
             })
         });

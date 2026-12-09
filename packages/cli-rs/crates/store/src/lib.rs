@@ -22,11 +22,13 @@ pub mod target;
 
 pub use changes::{Changes, Dirty, Parts, Selected, Touched};
 pub use connection::HELD;
-pub use driver::{DELTAS, Data, DeltaListening, Gate, Listening, LoadMore, MAILBOX, Prompt, Remote, Task, Unwoken};
+pub use driver::{
+    DELTAS, Data, DeltaListening, Gate, Listening, LoadMore, MAILBOX, Prompt, Remote, Task, Unwoken, Window,
+};
 pub use forms::Form;
 pub use inbox::{InboxExt, PendingStatus};
 pub use location::{Catalog, Location, LocationData};
-pub use messages::{MessageExt, MessageKey, Transcript};
+pub use messages::{Keep, MAX_MESSAGES, MessageExt, MessageKey, PAGE_SIZE, Transcript};
 pub use payload::{Payload, Wanted};
 pub use sessions::CreateSession;
 pub use shells::Shell;

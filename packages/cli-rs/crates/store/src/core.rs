@@ -6,7 +6,7 @@
 use opencode_api::generated::*;
 
 use crate::location::{Catalog, Loaded, Location};
-use crate::messages::{HeadPages, Page, StreamPart};
+use crate::messages::{HeadPages, Older, Page, StreamPart, WindowRead};
 use crate::reads::{LocationKey, ReadKey};
 use crate::sessions::{Outcome, SessionKey};
 use crate::state::{Error, State};
@@ -51,13 +51,14 @@ pub(crate) enum Completion {
         message: SessionMessageID,
         result: Result<SessionMessageInfo, Error>,
     },
-    /// Older messages, oldest last, read from `page`, and the cursor after them.
+    /// Older messages read from `page`.
     Older {
         session: SessionID,
         page: Page,
-        fetched: Vec<SessionMessageInfo>,
-        next: Option<String>,
+        older: Older,
     },
+    /// A page that moves a window away from the tail.
+    Window(WindowRead, SessionMessagesResponse),
     /// The older-page load `token` ended.
     OlderEnded {
         session: SessionID,
@@ -316,6 +317,7 @@ impl Completion {
             Self::Renamed { .. }
             | Self::Missing(_)
             | Self::Older { .. }
+            | Self::Window(..)
             | Self::OlderEnded { .. }
             | Self::Prompted { .. }
             | Self::PermissionReplied { .. }
@@ -340,7 +342,8 @@ impl State {
                 self.complete_message(&session, incarnation, item)
             }
             Completion::Restored { session, message, result: Ok(item) } => self.restore_files(&session, &message, item),
-            Completion::Older { session, page, fetched, next } => self.complete_older(&session, &page, fetched, next),
+            Completion::Older { session, page, older } => self.complete_older(&session, &page, older),
+            Completion::Window(read, page) => self.complete_window(read, page, effects),
             Completion::OlderEnded { session, token } => self.end_older(&session, token),
             Completion::Pending(read, result) => self.complete_pending(read, result, effects),
             Completion::Prompted { session, token, id, fresh, failed } => {
@@ -350,7 +353,7 @@ impl State {
                 self.complete_compaction(&session, token, &proposed, result)
             }
             Completion::Permissions(read, result) => self.complete_permissions(read, result, effects),
-            Completion::PermissionReplied { session, request } => self.remove_permission(&session, &request),
+            Completion::PermissionReplied { session, request } => self.remove_permission(&session, None, &request),
             Completion::Forms(read, result) => self.complete_forms(read, result, effects),
             Completion::FormReplied { owner, id, location } => self.complete_form_reply(owner, &id, location, effects),
             Completion::Jobs(read, result) => self.complete_jobs(read, result, effects),
@@ -507,18 +510,21 @@ impl State {
             V2Event::SessionViewed(event) => self.revalidate(&event.data.session_id, effects),
             V2Event::SessionRevertStaged(event) => self.on_revert_staged(&event.data),
             V2Event::SessionRevertCleared(event) => self.on_revert_cleared(&event.data.session_id),
-            V2Event::SessionRevertCommitted(event) => self.on_revert_committed(&event.data),
+            V2Event::SessionRevertCommitted(event) => self.on_revert_committed(&event.data, effects),
             V2Event::SessionCompactionEnded(event) => self.on_compaction_ended(event),
             V2Event::SessionCompactionFailed(event) => self.on_compaction_failed_inbox(event),
             V2Event::PermissionAsked(event) => self.on_permission_asked(event, effects),
-            V2Event::PermissionReplied(event) => self.remove_permission(&event.data.session_id, &event.data.request_id),
+            V2Event::PermissionReplied(event) => {
+                let location = event.location.as_ref().map(Location::from);
+                self.remove_permission(&event.data.session_id, location, &event.data.request_id);
+            }
             V2Event::ProjectUpdated(event) => self.on_project_updated(&event.data),
             V2Event::WorktreeResolved(event) => self.on_worktree_resolved(&event.data, effects),
             V2Event::FormReplied(event) => {
-                self.remove_form(&event.data.session_id, &event.data.id);
+                self.remove_form(&event.data.session_id, event.location.as_ref().map(Location::from), &event.data.id);
             }
             V2Event::FormCancelled(event) => {
-                self.remove_form(&event.data.session_id, &event.data.id);
+                self.remove_form(&event.data.session_id, event.location.as_ref().map(Location::from), &event.data.id);
             }
             V2Event::ExperimentalJobUpdated(event) => self.on_job_updated(&event.data.info),
             _ => self.on_catalog_event(event, effects),

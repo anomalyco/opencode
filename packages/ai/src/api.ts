@@ -2,13 +2,12 @@ import { Effect, Schema, Stream } from "effect"
 import type { HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { DecisionModelCompatibility, DecisionOptions, DecisionRequest } from "./decision.js"
 import type { EmbeddingOptions, EmbeddingRequest } from "./embedding.js"
-import { internal } from "./api-internal.js"
 import type { Model } from "./model.js"
 import type { Auth } from "./route/auth.js"
 import type { CompactionOperations } from "./route/client.js"
 import type { DecisionRoute } from "./route/decision.js"
 import type { EmbeddingRoute } from "./route/embedding.js"
-import { Endpoint, type BaseURL, type EndpointPart } from "./route/endpoint.js"
+import type { BaseURL, EndpointPart } from "./route/endpoint.js"
 import { RequestExecutor } from "./route/executor.js"
 import type { Framing } from "./route/framing.js"
 import type { MediaProtocol } from "./route/media-protocol.js"
@@ -19,7 +18,6 @@ import type { HttpMiddleware, Transport } from "./route/transport/index.js"
 import {
   mergeCapabilities,
   mergeRequestOptions,
-  ProviderConfigurationError,
   type AIError,
   type Capabilities,
   type LanguageModel,
@@ -70,7 +68,7 @@ export const matchKind = <K extends Kind, R extends { readonly [P in Kind]: unkn
 
 /**
  * Where one host serves an API and how it authenticates: what `with` sets on any API. `baseURL` is a string, or an
- * effect that reads the environment when a request is sent and fails on bad settings.
+ * effect that reads the environment when a model is made and fails on bad settings.
  */
 export interface HostSettings {
   readonly baseURL?: BaseURL
@@ -103,7 +101,7 @@ export interface Ref<Name extends string = string, K extends Kind = Kind> {
 
 /** The host facts a model's API shows: read-only, and set once known. */
 export interface Host {
-  /** Where requests go; unset while it depends on settings or the environment read when a request is sent. */
+  /** Where requests go; unset only when the API names no host. */
   readonly baseURL?: string
   /** `native` namespace this API's models emit and read. */
   readonly metadataKey?: string
@@ -529,25 +527,5 @@ const customTransport = (
       }).pipe(Stream.map((event) => new Emitted(event))),
     }),
 })
-
-/**
- * The model's API with its base URL read: settings are checked and the environment read now, so a caller that builds a
- * model ahead of its requests can fail a misconfigured one before any request.
- */
-export const resolveBaseURL = (model: LanguageModel) => {
-  const api = internal(model.api)
-  return Endpoint.baseURL(baseURL(api.baseURL, model.id)).pipe(
-    Effect.flatMap((url) =>
-      url === undefined
-        ? Effect.fail(
-            new ProviderConfigurationError({
-              provider: model.provider,
-              message: `${model.provider}/${api.name} needs a baseURL`,
-            }),
-          )
-        : Effect.succeed(url === api.baseURL ? api : api.with({ baseURL: url })),
-    ),
-  )
-}
 
 export * as Api from "./api.js"

@@ -8,7 +8,7 @@ use crate::changes::Touched;
 use crate::core::{Effect, Info, Ticket};
 use crate::inbox::{PendingUpdate, now};
 use crate::location::Location;
-use crate::messages::{HeadRead, Transcript, from_event};
+use crate::messages::{Cut, HeadRead, Transcript, from_event};
 use crate::reads::{Read, ReadKey, ReadState, SessionRead, SessionReads};
 use crate::state::{Compacting, Error, Overlay, SessionStatus, State};
 
@@ -70,6 +70,18 @@ pub(crate) struct Session {
     pub(crate) transcript: Option<Transcript>,
     /// The cursor of the next older page, while older pages remain.
     pub(crate) cursor: Option<String>,
+    /// The cursor's pages list oldest first: a cut of a page `Home` or a newer page read left it.
+    pub(crate) cursor_asc: bool,
+    /// The cursor of the next newer page, and whether its pages list oldest first, while the transcript stops short of
+    /// the newest message: live events then add no rows, and no head read runs.
+    pub(crate) newer: Option<(String, bool)>,
+    /// Where the transcript may be cut: the edges of the pages it holds.
+    pub(crate) cuts: Vec<Cut>,
+    /// A head read replaces a window that stopped short of the tail (`End`): readers still see it as short of the
+    /// tail until the read publishes.
+    pub(crate) reattaching: bool,
+    /// The token of the window read in flight (`Home`, a newer page, the Timeline's page); 0 when none is current.
+    pub(crate) window_read: u64,
     /// How much of `transcript` is anchored to `cursor`.
     pub(crate) anchored: Anchor,
     /// An older-page load runs.
@@ -204,6 +216,11 @@ impl Session {
             family,
             transcript,
             cursor,
+            cursor_asc: _,
+            newer,
+            cuts,
+            reattaching: _,
+            window_read: _,
             anchored,
             loading,
             pending,
@@ -225,6 +242,8 @@ impl Session {
             && family.is_empty()
             && transcript.is_none()
             && cursor.is_none()
+            && newer.is_none()
+            && cuts.is_empty()
             && *anchored == Anchor::None
             && !loading
             && pending.is_empty()
@@ -430,10 +449,12 @@ impl State {
         session.family.iter().map(|member| self.session(member).map_or(0.0, |info| info.cost)).sum()
     }
 
-    /// The cursor of the page before the loaded messages of `session`, while older ones remain: a
-    /// `session.message.list` from it, of any type, lists what the loaded messages leave out.
-    pub fn older_messages(&self, session: &(impl AsRef<str> + ?Sized)) -> Option<&str> {
-        self.sessions.get(session.as_ref())?.cursor.as_deref()
+    /// The cursor of the page before the loaded messages of `session`, while older ones remain and the loaded ones
+    /// reach the newest, and whether its pages list oldest first: a `session.message.list` from it, of any type, lists
+    /// what the loaded messages leave out, from `cursor.previous` on when oldest first, else from `cursor.next`.
+    pub fn older_messages(&self, session: &(impl AsRef<str> + ?Sized)) -> Option<(&str, bool)> {
+        let session = self.sessions.get(session.as_ref())?;
+        session.cursor.as_deref().filter(|_| session.newer.is_none()).map(|cursor| (cursor, session.cursor_asc))
     }
 
     pub fn status(&self, id: &(impl AsRef<str> + ?Sized)) -> SessionStatus {
@@ -466,8 +487,21 @@ impl State {
         self.touch_key(key, Touched::INFO);
         let session = &mut self.sessions[key];
         session.reads[SessionRead::Info].complete();
+        let moved = session.info.as_ref().is_some_and(|old| old.location.directory != info.location.directory);
+        let directory = info.location.directory.0.clone();
         session.info = Some(info);
         self.register(key);
+        if moved {
+            self.relocate_asks(key, &directory);
+        }
+    }
+
+    /// Drops what a session that moved to `directory` asked elsewhere: nothing there answers it any more.
+    fn relocate_asks(&mut self, key: SessionKey, directory: &str) {
+        let owner = self.sessions[key].id.clone();
+        self.permissions.relocate(owner.as_str(), directory);
+        self.forms.relocate(owner.as_str(), directory);
+        self.touch_key(key, Touched::PERMISSIONS | Touched::FORMS);
     }
 
     /// Adds a session to the family index; a tentative family keyed by the session folds into
@@ -510,7 +544,8 @@ impl State {
         session.status = None;
         session.head_read = None;
         session.transcript = None;
-        session.cursor = None;
+        (session.cursor, session.cursor_asc, session.newer) = (None, false, None);
+        (session.cuts, session.reattaching, session.window_read) = (Vec::new(), false, 0);
         session.anchored = Anchor::None;
         session.loading = false;
         session.pending = Vec::new();
@@ -553,6 +588,7 @@ impl State {
             || session.head_read.is_some()
             || session.message_load.is_some()
             || session.cursor.is_some()
+            || session.newer.is_some()
             || matches!(session.reads[SessionRead::Messages], ReadState::Done);
         if session.life.unacknowledged() || !held {
             return;
@@ -563,7 +599,8 @@ impl State {
         session.reads[SessionRead::Messages].invalidate();
         session.message_load = None;
         session.head_read = None;
-        session.cursor = None;
+        (session.cursor, session.cursor_asc, session.newer) = (None, false, None);
+        (session.cuts, session.reattaching, session.window_read) = (Vec::new(), false, 0);
         session.anchored = Anchor::None;
         session.loading = false;
         if let Some(transcript) = &mut session.transcript {
@@ -748,7 +785,7 @@ impl State {
         self.edit_info(id, |info| info.revert = None);
     }
 
-    pub(crate) fn on_revert_committed(&mut self, data: &SessionRevertCommittedData) {
+    pub(crate) fn on_revert_committed(&mut self, data: &SessionRevertCommittedData, effects: &mut Vec<Effect>) {
         let id = &data.session_id;
         self.on_revert_cleared(id);
         // The projector also deletes inbox items enqueued at or after the boundary, without a
@@ -757,7 +794,7 @@ impl State {
         self.sessions[key].pending.retain(|item| item.id() < data.to.as_str());
         self.touch_key(key, Touched::PENDING);
         self.end_transcript(key);
-        self.revert_messages(id, &data.to);
+        self.revert_messages(id, &data.to, effects);
     }
 
     pub(crate) fn on_execution_started(&mut self, id: &SessionID, effects: &mut Vec<Effect>) {

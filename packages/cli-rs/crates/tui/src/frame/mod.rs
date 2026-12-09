@@ -32,6 +32,10 @@ pub struct Frame {
     atomic_frames: Cell<bool>,
     /// The pointer is on a pane's bar.
     on_bar: Cell<bool>,
+    /// The rail's width and its handle's offset, and the sidebar handle's, as last set: a layout that moves neither
+    /// sets nothing, so a store flush that moves nothing paints no frame.
+    placed: Cell<Option<(u16, u16)>>,
+    sidebar_edge_at: Cell<u16>,
     /// Takes a pointer at rest as gone ([`pointer`]).
     resting: Cell<Option<TimerId>>,
     /// `session.sidebar` as last seen, so a change of it can be told from other config changes.
@@ -100,6 +104,8 @@ impl Frame {
             sidebar_resize,
             atomic_frames: Cell::new(false),
             on_bar: Cell::default(),
+            placed: Cell::default(),
+            sidebar_edge_at: Cell::default(),
             resting: Cell::default(),
             sidebar_config: Cell::default(),
             strip,
@@ -461,13 +467,14 @@ fn sync_sidebar_edge(tui: &Tui) {
         _ => None,
     };
     let edge = &tui.frame.sidebar_edge;
-    if let Some(right) = place {
+    if let Some(right) = place
+        && tui.frame.sidebar_edge_at.replace(right) != right
+    {
         edge.position(Edge::Right, right);
     }
     if edge.is_visible() != place.is_some() {
         edge.visible(place.is_some());
     }
-    tui.app.request_redraw();
 }
 
 /// Registers [`TOGGLE_TABS`] titled with what it will do, in place of the last.
@@ -491,6 +498,13 @@ fn install_rail_command(tui: &Tui) {
 
 /// Lays the frame out again after the tabs, the route, the panel, or the terminal size changed.
 pub fn refresh(tui: &Tui) {
+    sync(tui);
+    tui.app.request_redraw();
+}
+
+/// Lays the frame out again after a store flush. Only a widget that moves asks for a frame: a flush that changes
+/// nothing on screen, such as a background session streaming, paints none.
+pub(crate) fn sync(tui: &Tui) {
     let frame = &tui.frame;
     let width = i64::from(tui.app.size().0);
     let vertical = vertical(tui);
@@ -509,10 +523,14 @@ pub fn refresh(tui: &Tui) {
     // Hidden, the rail's handle waits at the screen's left edge, where a click or a drag brings the tabs back.
     let edge = visible && hidden && tabs_toggle_available(tui);
     frame.strip.visible(visible && !vertical);
+    let shown = frame.rail.is_visible();
     frame.rail.visible(docked);
-    frame.rail.width(rail_width);
     frame.rail_handle.visible(docked || edge);
-    frame.rail_handle.position(Edge::Left, if docked { rail_width.saturating_sub(1) } else { 0 });
+    let placed = (rail_width, if docked { rail_width.saturating_sub(1) } else { 0 });
+    if frame.placed.replace(Some(placed)) != Some(placed) {
+        frame.rail.width(placed.0);
+        frame.rail_handle.position(Edge::Left, placed.1);
+    }
     if let Some(session) = frame.session() {
         session.layout(tui);
     }
@@ -520,13 +538,13 @@ pub fn refresh(tui: &Tui) {
     if !visible || vertical {
         strip::forget(&frame.strip);
     }
-    if !docked {
-        rail::forget(&tui.app, &frame.rail, &frame.rail_tooltip);
-    } else {
+    // A hidden rail paints nothing and takes no pointer, so what it forgets keeps until it shows again.
+    if docked {
         rail::sync_tooltip(tui);
+    } else if shown {
+        rail::forget(&tui.app, &frame.rail, &frame.rail_tooltip);
     }
     sync_sidebar_edge(tui);
-    tui.app.request_redraw();
 }
 
 /// Brings the tabs' unread markers up to the store after a flush.
@@ -568,6 +586,8 @@ struct SessionState {
     active: Cell<Pane>,
     /// The session's sidebar shows, and is docked, as its last layout placed it.
     sidebar_place: Cell<(bool, bool)>,
+    /// The right pane's width and its handle's offset as last set.
+    placed: Cell<Option<(u16, u16)>>,
     /// What lays the session's sidebar out again, and shows or hides it ([`sidebar_mounted`]).
     sidebar: RefCell<Option<SidebarRelay>>,
 }
@@ -602,6 +622,7 @@ impl SessionFrame {
             shown: RefCell::default(),
             active: Cell::new(Pane::Session),
             sidebar_place: Cell::new((false, false)),
+            placed: Cell::default(),
             sidebar: RefCell::default(),
         });
         *tui.frame.session.borrow_mut() = Some(Rc::downgrade(&state));
@@ -717,11 +738,15 @@ impl SessionState {
         }
         let shown = panel.is_some() || terminal.is_some();
         self.right.visible(shown);
-        self.right.width(if fullscreen { available as u16 } else { size });
         self.pane.visible(!fullscreen);
         let handle = shown && !fullscreen && available >= 3;
         self.handle.visible(handle);
-        self.handle.position(Edge::Left, (available - i64::from(size) - 1).max(0) as u16);
+        let placed =
+            (if fullscreen { available as u16 } else { size }, (available - i64::from(size) - 1).max(0) as u16);
+        if self.placed.replace(Some(placed)) != Some(placed) {
+            self.right.width(placed.0);
+            self.handle.position(Edge::Left, placed.1);
+        }
         if fullscreen || focus {
             self.focus_right(tui);
         } else if !shown {

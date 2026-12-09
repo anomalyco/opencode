@@ -376,6 +376,29 @@ describe("schema on ai.stream and ai.loop", () => {
     }),
   )
 
+  scripted.effect("ai.text fails with the partial answer when the model stops early", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const cases = [
+        { reason: "length", raw: "max_tokens", details: { kind: "output-limit", maxTokens: 3 } },
+        { reason: "content-filter", raw: "content_filter", details: { kind: "content-filter" } },
+      ] as const
+      for (const item of cases) {
+        yield* client.push(
+          TestLLM.complete(
+            { reason: item.reason, raw: item.raw },
+            StreamEvent.textStart({ id: "text-1" }),
+            StreamEvent.textDelta({ id: "text-1", text: "Hel" }),
+            StreamEvent.textEnd({ id: "text-1" }),
+          ),
+        )
+        const error = yield* ai.text({ model, prompt: "Say hello.", maxTokens: 3 }).pipe(Effect.flip)
+        expect(error.details).toMatchObject({ ...item.details, partial: "Hel", raw: item.raw })
+        expect(error.isRetryable).toBe(false)
+      }
+    }),
+  )
+
   scripted.effect("loop runs tools, leaves the answer tool alone and decodes it on the loop's one finish", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test

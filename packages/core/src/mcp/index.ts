@@ -42,6 +42,7 @@ import { KV } from "../kv.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { Location } from "../location.js"
 import { Hash } from "@opencode/util/hash"
+import { isRecord } from "@opencode/util/record"
 import { waitForAbort } from "@opencode/util/process"
 import { State } from "../state.js"
 import type { McpClient } from "./client.js"
@@ -89,6 +90,8 @@ export const ResourceCatalog = Mcp.ResourceCatalog
 export type ResourceCatalog = Mcp.ResourceCatalog
 export const ResourceContent = Mcp.ResourceContent
 export type ResourceContent = Mcp.ResourceContent
+export const AppCallResult = Mcp.AppCallResult
+export type AppCallResult = Mcp.AppCallResult
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("MCP.NotFoundError", {
   server: ServerName,
@@ -430,6 +433,7 @@ export const layer = (options?: Options) =>
           : Schedule.min([Schedule.exponential(options.reopen), Schedule.spaced("30 seconds")]).pipe(Schedule.jittered)
       const environment = yield* Environment.Service
       const skills = yield* Flag.enabled("mcp_skills")
+      const apps = yield* Flag.enabled("mcp_apps")
       const bus = yield* Bus.Service
       const forms = yield* Form.Service
       const integration = yield* Integration.Service
@@ -871,11 +875,11 @@ export const layer = (options?: Options) =>
       }
 
       const makeEntry = (name: ServerName, config: Mcp.ServerConfig, started: number): ServerEntry => {
-        // Local servers run on this Location's execution plane, so only Locations on the host share them.
+        // Remote servers share unless they opt out. Local servers run on this Location's execution plane, so
+        // only Locations on the host share them, and only when they opt in.
         const pooled =
-          config.pool === true &&
           config.protocol !== "legacy" &&
-          (config.type === "remote" || environment.local === true)
+          (config.type === "remote" ? config.pool !== false : config.pool === true && environment.local === true)
         const base: Omit<McpConnection.Input, "endpointLoads" | "shared" | "spec"> = {
           authProvider: Effect.suspend(() =>
             selectCredential(name, entry).pipe(
@@ -1011,6 +1015,7 @@ export const layer = (options?: Options) =>
                 directory: location.directory,
                 clientInfo: options?.clientInfo,
                 skills,
+                apps,
               }),
         }
         return entry
@@ -1479,11 +1484,13 @@ export const layer = (options?: Options) =>
           return ResourceContent.make({
             server: name,
             uri: input.uri,
-            contents: result.contents.map((part) =>
-              "text" in part
-                ? { type: "text", uri: part.uri, text: part.text, mimeType: part.mimeType }
-                : { type: "blob", uri: part.uri, blob: part.blob, mimeType: part.mimeType },
-            ),
+            // MCP Apps keep a view's CSP and permissions in its `_meta`.
+            contents: result.contents.map((part) => {
+              const meta = isRecord(part._meta) ? { _meta: part._meta } : {}
+              return "text" in part
+                ? { type: "text", uri: part.uri, text: part.text, mimeType: part.mimeType, ...meta }
+                : { type: "blob", uri: part.uri, blob: part.blob, mimeType: part.mimeType, ...meta }
+            }),
           })
         }),
         skills: Effect.fn("MCP.skills")(function* () {

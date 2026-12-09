@@ -395,10 +395,11 @@ impl Inner {
         scripts::update(self, tui);
         terminals::update(self, tui);
         self.root.visible(open);
+        // Closed, it shows nothing a store flush can change; `visible` asks for the frame that hides it.
         if open {
             self.draw(tui);
+            tui.app.request_redraw();
         }
-        tui.app.request_redraw();
     }
 
     fn toggled(&self, tui: &Tui, open: bool) {

@@ -48,6 +48,7 @@ import {
   Stream,
 } from "effect"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
+import { Mcp } from "@opencode/schema/mcp"
 import type { Session } from "@opencode/schema/session"
 import { isRecord } from "@opencode/util/record"
 import { codecFor } from "../tool/runtime.js"
@@ -230,6 +231,9 @@ export interface CallToolResult {
   readonly isError: boolean
   readonly structured?: unknown
   readonly content: ReadonlyArray<CallToolContent>
+  /** The content blocks as the server sent them, for MCP App views; `content` is what the model gets. */
+  readonly blocks: ReadonlyArray<Record<string, unknown>>
+  readonly meta?: Record<string, unknown>
 }
 
 export type ElicitationFormParams = ElicitRequestFormParams
@@ -366,6 +370,8 @@ export interface ConnectOptions {
   readonly events?: boolean
   /** Experimental: declares MCP Skills, a beta extension, and exposes `Connection.skills` for a server that offers them. */
   readonly skills?: boolean
+  /** Experimental: declares MCP Apps, so servers attach their interactive views to the tools they list. */
+  readonly apps?: boolean
 }
 
 /**
@@ -442,11 +448,12 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         // Legacy era only: roots are deprecated as of 2026-07-28 and modern servers cannot request them.
         // Some legacy servers refuse to run without one (https://github.com/anomalyco/opencode/issues/2308).
         ...(options.roots === false ? {} : { roots: {} }),
-        ...(options.events || options.skills
+        ...(options.events || options.skills || options.apps
           ? {
               extensions: {
                 ...(options.events ? { [EVENTS]: {} } : {}),
                 ...(options.skills ? { [SKILLS_EXTENSION_ID]: {} } : {}),
+                ...(options.apps ? { [Mcp.APP_EXTENSION]: { mimeTypes: [Mcp.APP_MIME] } } : {}),
               },
             }
           : {}),
@@ -1169,6 +1176,8 @@ function toCallToolResult(result: SdkCallToolResult): CallToolResult {
   return {
     isError: result.isError === true,
     structured: result.structuredContent,
+    ...(isRecord(result._meta) ? { meta: result._meta } : {}),
+    blocks: result.content,
     content: result.content.flatMap((part): CallToolContent[] => {
       if (part.type === "text") return [{ type: "text", text: part.text }]
       if (part.type === "image" || part.type === "audio")

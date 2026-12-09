@@ -758,7 +758,7 @@ impl Model for Posters {
     }
 }
 
-fn media_item() -> MediaItem {
+pub(crate) fn media_item() -> MediaItem {
     MediaItem {
         id: "x".into(),
         kind: MediaKind::Image,
@@ -801,11 +801,14 @@ fn a_tile_opens_the_viewer_over_the_session_media() {
     h.app.click(x, y);
     let screen = h.wait_for("2 of 3");
     assert!(screen.contains("clip.mp4"), "{screen}");
-    // Keys that would leave the session do nothing behind the viewer, and shift and an arrow seek the video.
-    h.leader("n");
+    // Keys that would leave the session or change its panes do nothing behind the viewer, and shift and an arrow seek
+    // the video.
+    let (sidebar, mode) = (h.tui.frame.sidebar_shown(), h.tui.keymap.mode());
+    ["n", "t", "b", "down", "up"].into_iter().for_each(|key| h.leader(key));
     h.app.press("shift+right");
     h.app.render();
     assert!(matches!(&*h.tui.route(), Route::Session { .. }) && h.app.text().contains("2 of 3"), "{}", h.app.text());
+    assert_eq!((h.tui.frame.sidebar_shown(), h.tui.keymap.mode()), (sidebar, mode));
     // An arrow moves off the video and keeps the cards; a narrower terminal replaces them with narrower ones, and
     // frees them.
     let marker = std::rc::Rc::new(());
@@ -815,6 +818,8 @@ fn a_tile_opens_the_viewer_over_the_session_media() {
     assert!(std::rc::Rc::strong_count(&marker) > 1, "the card was built again");
     h.app.resize(40, 40);
     h.wait("the old cards stayed", || std::rc::Rc::strong_count(&marker) == 1);
+    h.app.press("escape");
+    h.wait("Escape closes the viewer", || !h.tui.media.viewer_open());
 }
 
 /// A finished reply's text shows the server videos it names, once a listing finds them, and `<leader>i` opens the
