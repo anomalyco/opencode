@@ -236,14 +236,19 @@ describe("ModelsDevPlugin", () => {
         new Document({
           type: "document",
           info: Info.make({
-            providers: { [providerID]: { settings, models: { [kimi]: { package: explicitConverse } } } },
+            providers: {
+              [providerID]: {
+                settings: { ...settings, baseURL: "https://proxy.example/custom/v1" },
+                models: { [kimi]: { package: explicitConverse } },
+              },
+            },
           }),
         }),
       ])
       yield* ConfigProviderPlugin.Plugin.effect(location.host).pipe(Effect.provideContext(location.context))
       expect((yield* resolve(kimi)).api).toMatchObject({
         name: "converse",
-        baseURL: "https://vpce.us-west-2.test",
+        baseURL: "https://proxy.example/custom/v1",
         metadataKey: "bedrock",
       })
       expect((yield* location.models.get(providerID, kimi))?.variants).toContainEqual({

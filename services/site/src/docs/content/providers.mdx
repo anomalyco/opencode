@@ -498,9 +498,35 @@ Bedrock API keys use `AWS_BEARER_TOKEN_BEDROCK`. Other AWS variables feed SigV4 
 accounts.
 
 OpenCode uses a model's catalog-recommended Bedrock Runtime API (Converse, Responses, Chat Completions, or Messages)
-when the catalog declares a native route. To pin a particular model to Converse, set its `package` to
-`@opencode/ai/providers/amazon-bedrock/converse` under `providers.amazon-bedrock.models` - or likewise for other APIs.
-The base `@opencode/ai/providers/amazon-bedrock` package still uses Converse.
+when the catalog declares a native route, or Converse by default. To override that recommendation, set the provider's
+or model's `package` to `@opencode/ai/providers/amazon-bedrock/converse`, `/chat`, `/responses`, or `/messages`.
+
+If configuring `baseURL` to point to a custom proxy that might not support all Bedrock APIs or conform to Bedrock's
+URL path structure, also set `package` to explicitly declare the API to be used. Otherwise, a future catalog change
+could break your configuration:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "amazon-bedrock": {
+      // Explicitly pin API for a custom proxy with only partial support:
+      "package": "@opencode/ai/providers/amazon-bedrock/chat",
+      "settings": {
+        "profile": "work",
+        "region": "us-west-2",
+        "baseURL": "https://bedrock-proxy.example.com/custom/v1",
+      },
+      "models": {
+        "global.openai.gpt-6.2-sol": {
+          // The API can still be overridden for individual models:
+          "package": "@opencode/ai/providers/amazon-bedrock/responses",
+        },
+      },
+    },
+  },
+}
+```
 
 | Runtime API | Default path prefix for an endpoint origin |
 | --- | --- |
