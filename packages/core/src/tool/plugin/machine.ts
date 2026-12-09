@@ -135,7 +135,7 @@ export const Plugin = {
         // Non-relayed remote sources pipeline up to 3x 1 MiB reads in order (capped at 3 MiB in flight) to keep
         // direct Iroh and WebSocket pipes busy; relayed or local sources paginate dynamically per chunk.
         const nonRelayedRemote = source.machine !== undefined && !policy.relayed()
-        const sourceStream = source.environment.files.stream
+        const sourceStream = target.environment.files.writeStream ? source.environment.files.stream : undefined
         const chunks = sourceStream
           ? sourceStream(source.absolute)
           : nonRelayedRemote
@@ -163,8 +163,7 @@ export const Plugin = {
             ),
           )
         yield* Effect.gen(function* () {
-          const streamCopy = Stream.runForEach(chunks, writeChunk)
-          yield* sourceStream ? policy.gateRead(streamCopy) : streamCopy
+          yield* Stream.runForEach(chunks, writeChunk)
           if (!created) {
             yield* Effect.uninterruptible(
               Effect.suspend(() => {
