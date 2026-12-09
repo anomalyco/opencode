@@ -112,7 +112,25 @@ const createModelsController = (directory: Accessor<string | undefined>) => {
     })),
   )
 
-  const find = (key: ModelKey) => list().find((m) => m.id === key.modelID && m.provider.id === key.providerID)
+  // Indexes built once per catalog change, so looking a model or its speeds up costs the same whatever the catalog's size.
+  const byKey = createMemo(
+    () => new Map(list().map((m) => [modelKey({ providerID: m.provider.id, modelID: m.id }), m])),
+  )
+
+  const speedsByBase = createMemo(() => {
+    const index = new Map<string, ReturnType<typeof list>>()
+
+    for (const m of list()) {
+      if (!m.speed) continue
+      const key = modelKey({ providerID: m.provider.id, modelID: m.speed.base })
+
+      index.set(key, [...(index.get(key) ?? []), m])
+    }
+
+    return index
+  })
+
+  const find = (key: ModelKey) => byKey().get(modelKey(key))
 
   // A model that is another model served faster or slower ("gpt-5.5-fast") is offered as a speed of that model
   // instead of as an entry of its own. This is the model whose entry stands for it.
@@ -129,10 +147,15 @@ const createModelsController = (directory: Accessor<string | undefined>) => {
   const speeds = (key: ModelKey) => {
     const base = standard(key)
 
-    return list().filter((item) => item.provider.id === base.providerID && item.speed?.base === base.modelID)
+    return speedsByBase().get(modelKey(base)) ?? []
   }
 
-  const listed = createMemo(() => list().filter((item) => !isSpeed({ providerID: item.provider.id, modelID: item.id })))
+  // A model is listed unless it is the speed of another model the catalog has.
+  const listed = createMemo(() =>
+    list().filter(
+      (item) => !item.speed || !byKey().has(modelKey({ providerID: item.provider.id, modelID: item.speed.base })),
+    ),
+  )
 
   // Saved entries may name a model at any of its speeds; the lists show each model once.
   const recent = createMemo(() => uniqueModels(models.recent().map(standard)))
