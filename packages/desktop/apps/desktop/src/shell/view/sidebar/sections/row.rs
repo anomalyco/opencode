@@ -35,8 +35,8 @@ pub(crate) fn status_mark(p: &Pal, status: TabItemStatus) -> El {
     }
 }
 
-/// `over`: this tab flies above the others (its section was just made).
-pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_order: &[String], show_hints: bool, over: bool) -> El {
+/// `place`: whether it flies above the others (its section was just made) and joins picked neighbours.
+pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_order: &[String], show_hints: bool, place: super::look::Place) -> El {
     let st = sec::state(s);
     let uid = t.uid();
     let draft = t.is_draft();
@@ -133,13 +133,13 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
     let layout_key = format!("row:{uid}");
     let rename = target.clone();
     let landing = !st.drag.is_gesture() && st.drag.landing(&uid);
-    let raised = over || lifted || landing;
+    let raised = place.over || lifted || landing;
     let fill = if active || lifted {
         p.pressed
     } else if marked {
         p.hover
     } else if picked {
-        p.text.alpha(if p.dark { 0.045 } else { 0.032 })
+        super::look::pick_fill(s, p)
     } else {
         Color::TRANSPARENT
     };
@@ -164,14 +164,15 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
             tx.live_only();
             s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
         })
-        .child(el().key("wash").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(6.0).fill(fill).motion(Spring::NONE).a11y_hidden())
+        .child(super::look::wash(s, p, fill, picked && !lifted, place))
+        .children(super::look::tick(s, p, picked && !active))
         .child(el().size(16.0, 16.0).center().a11y_hidden().child(avatar))
         .child(title)
         .children(tail);
     r = if lifted {
         r.motion(super::GLIDE).elevate(p.floating)
     } else {
-        r.motion(Spring::NONE).box_shadow(Pal::ring_in(if picked { selection_ring } else { Color::TRANSPARENT }))
+        r.motion(Spring::NONE).box_shadow(Pal::ring_in(super::look::pill_ring(s, p, picked)))
     };
     if !is_editing {
         r = r

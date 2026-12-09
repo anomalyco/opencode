@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use super::model::{self, BlockPos, Drop, Item, Layout, REACH, RowPos};
+use super::model::{self, BlockPos, Drop, Item, Layout, REACH, RowPos, SECTION_GAP, SectionEnd};
 
 const MOUSE_SLOP: f32 = 4.0;
 const TOUCH_SLOP: f32 = 8.0;
@@ -31,6 +31,7 @@ pub struct Shifts {
     pub tabs: HashMap<String, f32>,
     pub tucked: HashMap<String, f32>,
     pub heads: HashMap<String, f32>,
+    pub ends: HashMap<String, f32>,
     pub blocks: HashMap<String, f32>,
     pub dissolve_heads: Vec<String>,
     pub end_line: Option<f32>,
@@ -47,6 +48,7 @@ pub enum DragState {
         lead: String,
         uids: Vec<String>,
         items: Vec<Item>,
+        end: SectionEnd,
         grab_y: f32,
         start_scroll: f32,
         touch: bool,
@@ -55,6 +57,7 @@ pub enum DragState {
         lead: String,
         uids: Vec<String>,
         items: Vec<Item>,
+        end: SectionEnd,
         grab_y: f32,
         start_scroll: f32,
         dy: f32,
@@ -67,6 +70,7 @@ pub enum DragState {
         id: String,
         uids: Vec<String>,
         items: Vec<Item>,
+        end: SectionEnd,
         start_scroll: f32,
         touch: bool,
     },
@@ -75,6 +79,7 @@ pub enum DragState {
         id: String,
         uids: Vec<String>,
         items: Vec<Item>,
+        end: SectionEnd,
         start_scroll: f32,
         dy: f32,
         raw_to: usize,
@@ -94,6 +99,7 @@ pub enum Event {
         lead: String,
         uids: Vec<String>,
         items: Vec<Item>,
+        end: SectionEnd,
         grab_y: f32,
         start_scroll: f32,
         touch: bool,
@@ -109,6 +115,7 @@ pub enum Event {
         id: String,
         uids: Vec<String>,
         items: Vec<Item>,
+        end: SectionEnd,
         start_scroll: f32,
         touch: bool,
     },
@@ -155,49 +162,49 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
         }
         (DragState::Ignoring, Event::Up { .. } | Event::Cancel) => Effect::None,
         (DragState::Ignoring, Event::Press(Some(_))) => Effect::Click,
-        (_, Event::Down { lead, uids, items, grab_y, start_scroll, touch }) => {
-            *state = DragState::Pending { lead, uids, items, grab_y, start_scroll, touch };
+        (_, Event::Down { lead, uids, items, end, grab_y, start_scroll, touch }) => {
+            *state = DragState::Pending { lead, uids, items, end, grab_y, start_scroll, touch };
             Effect::None
         }
-        (_, Event::DownSection { id, uids, items, start_scroll, touch }) => {
-            *state = DragState::PendingSection { id, uids, items, start_scroll, touch };
+        (_, Event::DownSection { id, uids, items, end, start_scroll, touch }) => {
+            *state = DragState::PendingSection { id, uids, items, end, start_scroll, touch };
             Effect::None
         }
-        (DragState::Dragging { lead, uids, items, grab_y, start_scroll, .. }, Event::Park) => {
-            *state = DragState::Pending { lead, uids, items, grab_y, start_scroll, touch: false };
+        (DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, .. }, Event::Park) => {
+            *state = DragState::Pending { lead, uids, items, end, grab_y, start_scroll, touch: false };
             Effect::Redraw
         }
         (s @ DragState::Pending { .. }, Event::Park) => {
             *state = s;
             Effect::None
         }
-        (DragState::Pending { lead, uids, items, grab_y, start_scroll, touch }, Event::Move { dy, scroll_y }) => {
+        (DragState::Pending { lead, uids, items, end, grab_y, start_scroll, touch }, Event::Move { dy, scroll_y }) => {
             let vdy = dy + (scroll_y - start_scroll);
             if vdy.abs() < slop(touch) {
-                *state = DragState::Pending { lead, uids, items, grab_y, start_scroll, touch };
+                *state = DragState::Pending { lead, uids, items, end, grab_y, start_scroll, touch };
                 return Effect::None;
             }
-            *state = update_tab_drag(lead, uids, items, grab_y, start_scroll, vdy, None);
+            *state = update_tab_drag(lead, uids, items, end, grab_y, start_scroll, vdy, None);
             Effect::Redraw
         }
-        (DragState::Dragging { lead, uids, items, grab_y, start_scroll, raw_zone, .. }, Event::Move { dy, scroll_y }) => {
+        (DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, raw_zone, .. }, Event::Move { dy, scroll_y }) => {
             let vdy = dy + (scroll_y - start_scroll);
-            *state = update_tab_drag(lead, uids, items, grab_y, start_scroll, vdy, raw_zone);
+            *state = update_tab_drag(lead, uids, items, end, grab_y, start_scroll, vdy, raw_zone);
             Effect::Redraw
         }
-        (DragState::PendingSection { id, uids, items, start_scroll, touch }, Event::MoveSection { dy, scroll_y }) => {
+        (DragState::PendingSection { id, uids, items, end, start_scroll, touch }, Event::MoveSection { dy, scroll_y }) => {
             let vdy = dy + (scroll_y - start_scroll);
             if vdy.abs() < slop(touch) {
-                *state = DragState::PendingSection { id, uids, items, start_scroll, touch };
+                *state = DragState::PendingSection { id, uids, items, end, start_scroll, touch };
                 return Effect::None;
             }
             let from = items.iter().position(|it| it.is_section(&id)).unwrap_or(0);
-            *state = update_section_drag(id, uids, items, start_scroll, vdy, from);
+            *state = update_section_drag(id, uids, items, end, start_scroll, vdy, from);
             Effect::Redraw
         }
-        (DragState::DraggingSection { id, uids, items, start_scroll, raw_to, .. }, Event::MoveSection { dy, scroll_y }) => {
+        (DragState::DraggingSection { id, uids, items, end, start_scroll, raw_to, .. }, Event::MoveSection { dy, scroll_y }) => {
             let vdy = dy + (scroll_y - start_scroll);
-            *state = update_section_drag(id, uids, items, start_scroll, vdy, raw_to);
+            *state = update_section_drag(id, uids, items, end, start_scroll, vdy, raw_to);
             Effect::Redraw
         }
         (DragState::Dragging { lead, uids, drop: Some(drop), .. }, Event::Up { on_self, now }) => {
@@ -266,16 +273,18 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_tab_drag(
     lead: String,
     uids: Vec<String>,
     items: Vec<Item>,
+    end: SectionEnd,
     grab_y: f32,
     start_scroll: f32,
     raw_dy: f32,
     prev_raw: Option<Drop>,
 ) -> DragState {
-    let before = model::measure(&items);
+    let before = model::measure(&items, end);
     let (dy, base_y) = match before.tab(&lead) {
         Some(r) => (
             raw_dy.clamp(-r.pill[0] - 20.0, (before.total_h - r.pill[1] + 28.0).max(16.0)),
@@ -286,9 +295,9 @@ fn update_tab_drag(
     // Measure from the carried pill's vertical centre with a gentle leading-edge advance so a
     // 1-slot drag (`±31 pt`) swaps cleanly regardless of where inside the 28 pt row the press landed.
     let pointer_y = base_y + dy + dy.clamp(-8.0, 8.0);
-    let next_raw = zone_at(&before, &uids, pointer_y);
+    let next_raw = zone_at(&before, end, &uids, pointer_y);
     let raw_zone = match prev_raw {
-        p if p != next_raw && (zone_at(&before, &uids, pointer_y - HYST) == p || zone_at(&before, &uids, pointer_y + HYST) == p) => p,
+        p if p != next_raw && (zone_at(&before, end, &uids, pointer_y - HYST) == p || zone_at(&before, end, &uids, pointer_y + HYST) == p) => p,
         _ => next_raw,
     };
     let mut after_items = items.clone();
@@ -297,7 +306,7 @@ fn update_tab_drag(
         after_items != items
     });
     let mut shifts = match &drop {
-        Some(d) => tab_shifts(&before, &model::measure(&after_items), &uids, d),
+        Some(d) => tab_shifts(&before, &model::measure(&after_items, end), &uids, d),
         None => Shifts::default(),
     };
     if let Some(lr) = before.tab(&lead) {
@@ -308,20 +317,21 @@ fn update_tab_drag(
             }
         }
     }
-    DragState::Dragging { lead, uids, items, grab_y, start_scroll, dy, raw_zone, drop, shifts }
+    DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, dy, raw_zone, drop, shifts }
 }
 
 fn update_section_drag(
     id: String,
     uids: Vec<String>,
     items: Vec<Item>,
+    end: SectionEnd,
     start_scroll: f32,
     raw_dy: f32,
     prev_raw: usize,
 ) -> DragState {
-    let before = model::measure(&items);
+    let before = model::measure(&items, end);
     let Some(from) = items.iter().position(|it| it.is_section(&id)) else {
-        return DragState::DraggingSection { id, uids, items, start_scroll, dy: raw_dy, raw_to: 0, to: None, shifts: Shifts::default() };
+        return DragState::DraggingSection { id, uids, items, end, start_scroll, dy: raw_dy, raw_to: 0, to: None, shifts: Shifts::default() };
     };
     let own = before.blocks[from].span();
     let dy = raw_dy.clamp(-own[0] - 8.0, (before.total_h - own[1] + 18.0).max(10.0));
@@ -338,11 +348,11 @@ fn update_section_drag(
         Some(target) => {
             let mut after_items = items.clone();
             model::place_section(&mut after_items, &id, target);
-            section_shifts(&before, &model::measure(&after_items), &id)
+            section_shifts(&before, &model::measure(&after_items, end), &id)
         }
         None => Shifts::default(),
     };
-    DragState::DraggingSection { id, uids, items, start_scroll, dy, raw_to, to, shifts }
+    DragState::DraggingSection { id, uids, items, end, start_scroll, dy, raw_to, to, shifts }
 }
 
 /// Monotone slot `0..blocks.len()` for a section dragged by `dy` from `from`: compares the
@@ -369,7 +379,7 @@ fn section_slot(layout: &Layout, from: usize, own: [f32; 2], dy: f32) -> usize {
 }
 
 /// Exhaustive partition of `(-∞, +∞)` into drop candidates for `carried` at content `y`.
-fn zone_at(layout: &Layout, carried: &[String], y: f32) -> Option<Drop> {
+fn zone_at(layout: &Layout, section_end: SectionEnd, carried: &[String], y: f32) -> Option<Drop> {
     let blocks = &layout.blocks;
     if blocks.is_empty() {
         return None;
@@ -395,8 +405,11 @@ fn zone_at(layout: &Layout, carried: &[String], y: f32) -> Option<Drop> {
                 }
                 if *collapsed {
                     let into_end = match next {
-                        Some(BlockPos::Tab(_)) => head[1] + 6.0,
-                        Some(BlockPos::Section { .. }) => head[1] + 3.5,
+                        Some(BlockPos::Tab(nr)) => (head[1] + nr.pill[0]) * 0.5,
+                        Some(BlockPos::Section { head: nhead, .. }) => {
+                            let gap = nhead[0] - head[1];
+                            head[1] + if section_end.line() { gap * 0.5 } else { (gap / SECTION_GAP) * 3.5 }
+                        }
                         None => head[1] + 6.0,
                     };
                     if y < into_end {
@@ -419,8 +432,11 @@ fn zone_at(layout: &Layout, carried: &[String], y: f32) -> Option<Drop> {
                 }
                 let bot = span[1] - REACH;
                 let sec_end = match next {
-                    Some(BlockPos::Tab(_)) => bot + 6.0,
-                    Some(BlockPos::Section { .. }) => bot + 4.5,
+                    Some(BlockPos::Tab(nr)) => (bot + nr.pill[0]) * 0.5,
+                    Some(BlockPos::Section { head: nhead, .. }) => {
+                        let gap = nhead[0] - bot;
+                        bot + if section_end.line() { gap * 0.5 } else { (gap / SECTION_GAP) * 4.5 }
+                    }
                     None => bot + 9.0,
                 };
                 if y < sec_end {
@@ -463,6 +479,12 @@ fn tab_shifts(before: &Layout, after: &Layout, carried: &[String], drop: &Drop) 
                         if d.abs() > 0.01 {
                             out.heads.insert(id.clone(), d);
                             any_moved = true;
+                        }
+                        if let Some(ab) = after.block_span(id) {
+                            let ed = ab[1] - b.span()[1];
+                            if ed.abs() > 0.01 {
+                                out.ends.insert(id.clone(), ed);
+                            }
                         }
                     }
                     None => out.dissolve_heads.push(id.clone()),
@@ -605,6 +627,10 @@ impl DragState {
 
     pub fn head_shift(&self, id: &str) -> f32 {
         self.shifts().and_then(|s| s.heads.get(id).copied()).unwrap_or(0.0)
+    }
+
+    pub fn end_shift(&self, id: &str) -> f32 {
+        self.shifts().and_then(|s| s.ends.get(id).copied()).unwrap_or(0.0)
     }
 
     pub fn head_dissolving(&self, id: &str) -> bool {

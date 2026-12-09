@@ -147,7 +147,14 @@ fn carry(s: &mut App, play: &mut rune::Play<'_, App>, dy: Option<f32>) {
     let event = match dy {
         None => {
             let uids = sec::state(s).doc.get(&id).map(|x| x.members.clone()).unwrap_or_default();
-            drag::Event::DownSection { id, uids, items: sec::shown_items(s), start_scroll: 0.0, touch: false }
+            drag::Event::DownSection {
+                id,
+                uids,
+                items: sec::shown_items(s),
+                end: super::look::section_end(s),
+                start_scroll: 0.0,
+                touch: false,
+            }
         }
         Some(dy) => drag::Event::MoveSection { dy, scroll_y: 0.0 },
     };

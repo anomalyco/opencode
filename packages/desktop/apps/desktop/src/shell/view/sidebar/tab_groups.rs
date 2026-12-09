@@ -10,71 +10,14 @@ use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::tabs::groups::{self as tg, Color as Hue, Group, Kind, Mode, RenameEvent, drag};
 use opencode_i18n::t;
 
+mod look;
+use look::{color_label, tint};
+
 const CHIP: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(-0.04);
 const COUNT: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
 const MENU_TRIGGER: &str = "tab-groups-menu";
-
-struct Tint {
-    bg: Color,
-    fg: Color,
-    border: Color,
-    rail: Color,
-}
-
-fn tint(c: Hue, dark: bool) -> Tint {
-    use rune::{oklch, oklcha};
-    let (h, bd, fd, bl, fl) = match c {
-        Hue::Blue => (254.0, 0.056, 0.068, 0.032, 0.105),
-        Hue::Cyan => (206.0, 0.046, 0.06, 0.028, 0.092),
-        Hue::Green => (158.0, 0.044, 0.058, 0.028, 0.095),
-        Hue::Orange => (56.0, 0.045, 0.062, 0.03, 0.1),
-        Hue::Purple => (292.0, 0.056, 0.068, 0.032, 0.105),
-        Hue::Pink => (350.0, 0.05, 0.064, 0.03, 0.102),
-        Hue::Gray if dark => {
-            return Tint {
-                bg: oklch(0.248, 0.006, 260.0),
-                fg: oklch(0.855, 0.008, 260.0),
-                border: oklcha(0.35, 0.008, 260.0, 0.5),
-                rail: oklcha(0.64, 0.01, 260.0, 0.78),
-            };
-        }
-        Hue::Gray => {
-            return Tint {
-                bg: oklch(0.942, 0.004, 260.0),
-                fg: oklch(0.39, 0.008, 260.0),
-                border: oklcha(0.865, 0.006, 260.0, 0.72),
-                rail: oklcha(0.54, 0.01, 260.0, 0.78),
-            };
-        }
-    };
-    if dark {
-        Tint {
-            bg: oklch(0.252, bd, h),
-            fg: oklch(0.875, fd, h),
-            border: oklcha(0.36, bd * 1.3, h, 0.5),
-            rail: oklcha(0.65, fd * 1.45, h, 0.78),
-        }
-    } else {
-        Tint {
-            bg: oklch(0.942, bl, h),
-            fg: oklch(0.39, fl, h),
-            border: oklcha(0.865, bl * 1.55, h, 0.72),
-            rail: oklcha(0.55, fl, h, 0.78),
-        }
-    }
-}
-
-fn color_label(c: Hue) -> &'static str {
-    match c {
-        Hue::Blue => t!("tabs.groups.color.blue"),
-        Hue::Green => t!("tabs.groups.color.green"),
-        Hue::Orange => t!("tabs.groups.color.orange"),
-        Hue::Purple => t!("tabs.groups.color.purple"),
-        Hue::Pink => t!("tabs.groups.color.pink"),
-        Hue::Cyan => t!("tabs.groups.color.cyan"),
-        Hue::Gray => t!("tabs.groups.color.gray"),
-    }
-}
+/// The list's edge feather and scroll padding (`titlebar.css`: `--vertical-tabs-fade-*`, `scroll-padding-block: 16px`).
+const FADE: f32 = 16.0;
 
 /// Filter field and automatic grouping menu above the side tabs (`VerticalTabGroupsControls`).
 pub(super) fn controls(s: &App, p: &Pal) -> El {
@@ -107,21 +50,9 @@ pub(super) fn controls(s: &App, p: &Pal) -> El {
             }
             true
         });
-    let mut field = row()
-        .key("tab-groups-filter")
-        .w_full()
-        .h(28.0)
-        .pl(8.0)
-        .pr(4.0)
-        .gap(8.0)
-        .center_y()
-        .radius(6.0)
-        .fill(if st.filter.focused { p.layer2 } else { p.layer1 })
-        .hover(p.layer2)
-        .child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted))
-        .child(input);
+    let mut tail = Vec::with_capacity(2);
     if !st.filter.text.is_empty() {
-        field = field.child(
+        tail.push(
             super::super::home::projects::icon_button(p, "tab-groups-filter-clear", t!("common.clear"), &ic::CLOSE, false).on_press_tx(|s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 let filter = &mut s.kernel.slots.get_mut(&tg::TAB_GROUPS).filter;
@@ -131,14 +62,22 @@ pub(super) fn controls(s: &App, p: &Pal) -> El {
             }),
         );
     }
-    let open = s.popup.open_at(MENU_TRIGGER);
-    let menu = super::super::home::projects::icon_button(p, MENU_TRIGGER, t!("tabs.groups.menu"), &ic::OUTLINE_SLIDERS, open)
-        .menu_button(MENU_TRIGGER, open_grouping_menu);
-    let menu = if open { menu } else { menu.help(t!("tabs.groups.menu")) };
-    row().key("tab-groups-controls").w_full().my(10.0).child(field.child(menu))
+    if look::menu_in_field(s) {
+        let open = s.popup.open_at(MENU_TRIGGER);
+        let menu = super::super::home::projects::icon_button(p, MENU_TRIGGER, t!("tabs.groups.menu"), &ic::OUTLINE_SLIDERS, open)
+            .menu_button(MENU_TRIGGER, open_grouping_menu);
+        tail.push(if open { menu } else { menu.help(t!("tabs.groups.menu")) });
+    }
+    look::filter(s, p, input, tail)
 }
 
 fn open_grouping_menu(s: &mut App, tx: &mut Tx) {
+    let menu = grouping_menu(s);
+    popup::open_drawn(s, menu, MENU_TRIGGER.to_owned(), tx, pick_grouping);
+}
+
+/// Group by None, Server or Project, and New group while ungrouped.
+fn grouping_menu(s: &App) -> Menu {
     let mode = tg::state(s).doc.mode;
     let label = |m: Mode| match m {
         Mode::None => t!("tabs.groups.mode.none"),
@@ -152,57 +91,64 @@ fn open_grouping_menu(s: &mut App, tx: &mut Tx) {
     if tg::effective_mode(s) == Mode::None {
         menu = menu.separator().item(Item::new("new", t!("tabs.groups.new")).icon(&ic::PLUS));
     }
-    popup::open_drawn(s, menu, MENU_TRIGGER.to_owned(), tx, |s: &mut App, picked, tx| {
-        tx.instant();
-        match picked {
-            Some("new") => tg::create(s, None),
-            Some(id) => {
-                if let Some(m) = id.strip_prefix("mode:").map(|m| Mode::parse(Some(m))) {
-                    tg::set_mode(s, m);
-                }
+    menu
+}
+
+fn pick_grouping(s: &mut App, picked: Option<&str>, tx: &mut Tx) {
+    tx.instant();
+    match picked {
+        Some("new") => tg::create(s, None),
+        Some(id) => {
+            if let Some(m) = id.strip_prefix("mode:").map(|m| Mode::parse(Some(m))) {
+                tg::set_mode(s, m);
             }
-            None => {}
         }
-    });
+        None => {}
+    }
 }
 
 /// Grouped side tabs list; falls back to the plain `tab_strip` when ungrouped and unfiltered.
 pub(super) fn list(s: &App, p: &Pal) -> El {
     let items = tg::metas(s);
-    let Some(groups) = tg::groups(s, &items) else {
-        return crate::view::tab_strip::tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None);
+    let list = match tg::groups(s, &items) {
+        None => crate::view::tab_strip::tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None),
+        Some(groups) => {
+            // Share the exact visible-order helper with `App::nav_order()` without recomputing `metas`
+            // and `groups` a second time.
+            let shortcuts = tg::visible_uids_from(s, &groups);
+            let show_hints = crate::tab_hints::shown(s);
+            let st = tg::state(s);
+            let mut sections = col()
+                .key("tab-groups")
+                .w_full()
+                .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+                    tx.live_only();
+                    s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow_mut().insert("list".into(), r);
+                    s.strip_laid_out(r);
+                });
+            for (n, g) in groups.iter().enumerate() {
+                sections = sections.child(section(s, p, g, n == 0, &shortcuts, show_hints));
+            }
+            if let Some(drag::Indicator::Line { visual_y, indented, color, .. }) = st.drag.indicator() {
+                let line_color = color.map_or(p.interactive, |c| tint(c, p.dark).rail);
+                let inset = if *indented { 16.0 } else { 0.0 };
+                sections = sections.child(
+                    el().key("tab-groups-drop")
+                        .pin(Some(inset), Some(*visual_y - 1.0), Some(0.0), None)
+                        .h(2.0)
+                        .radius(1.0)
+                        .fill(line_color)
+                        .raise()
+                        .a11y_hidden(),
+                );
+            }
+            // `titlebar.css`'s vertical tabs: a linear mask feathers each edge by what's hidden under it,
+            // up to 16px, so an edge with nothing past it stays hard; keyboard reveals stop clear of it.
+            let viewport = col().grow(1.0).shrink().min_h(0.0).focus_inset(p).scroll_fade(rune::ScrollFade::feather(FADE)).scroll_margin(FADE);
+            session_view::scroller::scroller("tab-groups-scroll").build::<App>(p, viewport, sections)
+        }
     };
-    // Share the exact visible-order helper with `App::nav_order()` without recomputing `metas`
-    // and `groups` a second time.
-    let shortcuts = tg::visible_uids_from(s, &groups);
-    let show_hints = crate::tab_hints::shown(s);
-    let st = tg::state(s);
-    let mut sections = col()
-        .key("tab-groups")
-        .w_full()
-        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-            tx.live_only();
-            s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow_mut().insert("list".into(), r);
-            s.strip_laid_out(r);
-        });
-    for (n, g) in groups.iter().enumerate() {
-        sections = sections.child(section(s, p, g, n == 0, &shortcuts, show_hints));
-    }
-    if let Some(drag::Indicator::Line { visual_y, indented, color, .. }) = st.drag.indicator() {
-        let line_color = color.map_or(p.interactive, |c| tint(c, p.dark).rail);
-        let inset = if *indented { 16.0 } else { 0.0 };
-        sections = sections.child(
-            el().key("tab-groups-drop")
-                .pin(Some(inset), Some(*visual_y - 1.0), Some(0.0), None)
-                .h(2.0)
-                .radius(1.0)
-                .fill(line_color)
-                .raise()
-                .a11y_hidden(),
-        );
-    }
-    let viewport = col().grow(1.0).shrink().min_h(0.0).focus_inset(p);
-    session_view::scroller::scroller("tab-groups-scroll").build::<App>(p, viewport, sections)
+    if look::field(s) == look::Field::OnDemand { list.on_key(look::type_to_filter) } else { list }
 }
 
 fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], show_hints: bool) -> El {
@@ -245,7 +191,7 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], show_
                 .pin(Some(8.0), Some(3.0), None, Some(5.0))
                 .w(1.5)
                 .radius(1.0)
-                .fill(tint(g.color, p.dark).rail)
+                .fill(look::label(s, p, g).rail)
                 .a11y_hidden();
             c.child(col().key("items").w_full().pl(16.0).child(rail).child(rows))
         } else {
@@ -265,6 +211,7 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], show_
 
 fn header(s: &App, p: &Pal, g: &Group) -> El {
     let ink = tint(g.color, p.dark);
+    let look = look::label(s, p, g);
     let st = tg::state(s);
     let label_el: El = match st.rename.editing(&g.key) {
         Some(edit) => session_view::style::field(edit, CHIP)
@@ -274,9 +221,9 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
             .grow(1.0)
             .shrink()
             .min_w(0.0)
-            .color(ink.fg)
+            .color(look.fg)
             .placeholder(if g.default_name.is_empty() { t!("tabs.groups.name.placeholder").to_owned() } else { g.default_name.clone() }, p.faint)
-            .caret(ink.fg, p.selection)
+            .caret(look.fg, p.selection)
             .selection_style(p.field_selection)
             .on_edit(|s: &mut App| {
                 let st = s.kernel.slots.get_mut(&tg::TAB_GROUPS);
@@ -294,9 +241,9 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
                 tx.blur();
                 true
             }),
-        None => text(g.name.clone()).font(CHIP).color(ink.fg).shrink().truncate().dir(rune::Direction::Auto),
+        None => text(g.name.clone()).font(CHIP).color(look.fg).shrink().truncate().dir(rune::Direction::Auto),
     };
-    let chip = row().key("chip").h(20.0).px(7.5).radius(5.0).fill(ink.bg).border(1.0, ink.border).center_y().shrink().min_w(0.0).child(label_el);
+    let chip = look::chip(&look, label_el);
     let count = g.all.len();
     let collapsed = g.collapsed;
     let chevron = icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted).icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl();
@@ -342,6 +289,7 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
             s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow_mut().insert(layout_key.clone(), r);
         })
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_group_menu(s, &ctx_key, press.into(), tx))
+        .children(look::rule(&look, !g.collapsed && !g.visible.is_empty()))
         .child(toggle)
         .child(if open { dots } else { session_view::style::hover_reveal(dots) });
     if joining {
@@ -523,6 +471,9 @@ fn open_group_menu(s: &mut App, key: &str, at: rune::PopupAnchor, tx: &mut Tx) {
         .min_width(192.0)
         .item(Item::new("rename", t!("common.rename")))
         .submenu("color", t!("tabs.groups.color"), colors);
+    if !look::menu_in_field(s) {
+        menu = menu.submenu("group-by", t!("tabs.groups.groupBy"), grouping_menu(s));
+    }
     if g.manual_id().is_some() || !g.all.is_empty() {
         menu = menu.separator();
     }
@@ -544,6 +495,7 @@ fn open_group_menu(s: &mut App, key: &str, at: rune::PopupAnchor, tx: &mut Tx) {
                 }
             }
             Some("close") => tg::close(s, &key, tx),
+            Some(id) if id == "new" || id.starts_with("mode:") => pick_grouping(s, picked, tx),
             Some(id) => {
                 if let Some(c) = id.strip_prefix("color:").and_then(|c| tg::model::Color::parse(Some(c))) {
                     tg::recolor(s, &key, c);

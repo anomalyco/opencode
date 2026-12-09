@@ -143,6 +143,7 @@ pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
             id: id.to_owned(),
             uids: state(s).doc.get(id).map(|sec| sec.members.clone()).unwrap_or_default(),
             items: shown_items(s),
+            end: crate::view::sidebar::sections::look::section_end(s),
             start_scroll: scroll_offset(s),
             touch: session_view::style::touch_controls(),
         },
@@ -391,11 +392,13 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
             let picked = sel.iter().any(|u| u == uid);
             let uids = if picked && sel.len() > 1 { in_list_order(s, &sel) } else { vec![uid.to_owned()] };
             let items = shown_items(s);
-            let grab_y = model::measure(&items).tab(uid).map_or(d.start_y, |r| r.pill[0] + d.start_y);
+            let end = crate::view::sidebar::sections::look::section_end(s);
+            let grab_y = model::measure(&items, end).tab(uid).map_or(d.start_y, |r| r.pill[0] + d.start_y);
             drag::Event::Down {
                 lead: uid.to_owned(),
                 uids,
                 items,
+                end,
                 grab_y,
                 start_scroll: scroll_offset(s),
                 touch: session_view::style::touch_controls(),

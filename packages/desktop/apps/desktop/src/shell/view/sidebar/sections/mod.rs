@@ -6,6 +6,7 @@
 
 mod bar;
 mod header;
+pub(crate) mod look;
 mod menu;
 mod row;
 mod story;
@@ -46,6 +47,9 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     let st = sec::state(s);
     let nav_order = s.nav_order();
     let show_hints = crate::tab_hints::shown(s);
+    let end = look::section_end(s);
+    let joins = look::joins(s, &laid.entries);
+    let place = |i: usize, over: bool| look::Place { over, joins: joins.get(&i).copied().unwrap_or_default() };
     let mut items = col().key("sidebar-sections-items").w_full().mt(-REACH).motion(GLIDE).on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
         tx.live_only();
         s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert("content".into(), r);
@@ -56,7 +60,7 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         match entry {
             Entry::Tab(i) => {
                 if let Some(t) = s.tabs.get(*i) {
-                    items = items.child(row::tab_row(s, p, t, *i, &nav_order, show_hints, false));
+                    items = items.child(row::tab_row(s, p, t, *i, &nav_order, show_hints, place(*i, false)));
                 }
                 below = Some(REACH);
             }
@@ -76,7 +80,7 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     .motion(GLIDE)
                     .child(header::header(s, p, section, tabs));
                 let trail = if !section.collapsed {
-                    let rows = tabs.iter().filter_map(|&i| s.tabs.get(i).map(|t| row::tab_row(s, p, t, i, &nav_order, show_hints, created)));
+                    let rows = tabs.iter().filter_map(|&i| s.tabs.get(i).map(|t| row::tab_row(s, p, t, i, &nav_order, show_hints, place(i, created))));
                     let group = col()
                         .key(format!("sec-rows-{}", section.id))
                         .w_full()
@@ -89,8 +93,23 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                 } else {
                     0.0
                 };
-                if matches!(laid.entries.get(n + 1), Some(Entry::Tab(_))) {
-                    block = block.mb(SECTION_GAP - trail - REACH);
+                // Whatever follows, every section ends the same way (`look::SECTION_END`); the drag
+                // model lays it out alike (`model::SectionEnd::after`).
+                if let Some(next) = laid.entries.get(n + 1) {
+                    let next_tab = matches!(next, Entry::Tab(_));
+                    let after = end.after(next_tab, trail);
+                    if after > 0.0 {
+                        block = block.mb(after);
+                    }
+                    if end.line() && carried_sec.is_none() {
+                        let gap = if next_tab { trail + after + REACH } else { after + SECTION_GAP };
+                        block = block.child(look::end_line(
+                            p,
+                            gap / 2.0 - trail,
+                            st.drag.end_shift(&section.id),
+                            st.drag.head_dissolving(&section.id),
+                        ));
+                    }
                 }
                 below = Some(trail);
                 block = match carried_sec {
@@ -118,13 +137,38 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         }
     }
     let picked = !st.selection.is_empty();
+    let bar_look = look::bar(s);
+    if picked && bar_look == look::Bar::Inline {
+        let layout = crate::tabs::sections::model::measure(&sec::shown_items(s), end);
+        let mut rows = layout.blocks.iter().flat_map(|b| match b {
+            crate::tabs::sections::model::BlockPos::Tab(r) => std::slice::from_ref(r),
+            crate::tabs::sections::model::BlockPos::Section { rows, .. } => rows.as_slice(),
+        });
+        if let Some(first) = rows.find(|r| st.selection.contains(&r.uid)) {
+            let y = if first.pill[0] >= bar::CHIP_H + 2.0 {
+                first.pill[0] - bar::CHIP_H - 2.0
+            } else {
+                let mut bot = first.pill[1];
+                for r in rows {
+                    if st.selection.contains(&r.uid) && r.pill[0] - bot < bar::CHIP_H + 4.0 {
+                        bot = r.pill[1];
+                    } else {
+                        break;
+                    }
+                }
+                bot + 2.0
+            };
+            items = items.child(bar::chip(s, p).pin(None, Some(y), Some(0.0), None).raise());
+        }
+    }
+    let foot_bar = picked && bar_look != look::Bar::Inline;
     let content = col()
         .key("sidebar-sections")
         .role("tablist")
         .label_static(t!("settings.general.row.interfaceMode.side"))
         .focus_group()
         .w_full()
-        .pb(if picked { BAR_ROOM } else { FADE })
+        .pb(if foot_bar { BAR_ROOM } else { FADE })
         .motion(Spring::NONE)
         .children(lead)
         .child(items)
@@ -147,5 +191,5 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     let scroll = session_view::scroller::scroller(sec::SCROLL_KEY)
         .bar(session_view::scroller::Bar::Hidden)
         .build::<App>(p, viewport, col().key("gutter").w_full().pl(GUTTER).child(content));
-    col().key("sidebar-sections-list").w_full().grow(1.0).shrink().min_h(0.0).child(scroll).children(picked.then(|| bar::bar(s, p)))
+    col().key("sidebar-sections-list").w_full().grow(1.0).shrink().min_h(0.0).child(scroll).children(foot_bar.then(|| bar::bar(s, p, bar_look)))
 }

@@ -15,7 +15,7 @@ pub(crate) mod recent;
 pub(crate) mod recent_view;
 pub(crate) mod pins;
 pub(super) mod rows;
-mod sections;
+pub(crate) mod sections;
 mod tab_groups;
 pub(crate) mod state;
 
