@@ -613,15 +613,18 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
         Some((k, h)) if drawn => (k, h),
         _ => (format!("status-thought-{session}"), String::new()),
     };
+    let interactive_toggle = if drawn { thought_toggle } else { None };
+    let edge_x = if interactive_toggle.is_some() { 6.0 } else { opencode_ui::roll::EDGE_X };
     // Always keep the heading drum mounted while the lane draws so opening/closing glides
     // smoothly with its own 8 pt leading pad instead of popping or leaving a dangling gap.
-    let heading_el = crate::working::heading_row_with(
+    let heading_el = crate::working::heading_row_edge(
         s,
         p,
         &heading_key,
         &heading_text,
         8.0,
         crate::working::HEADING_STAGGER,
+        edge_x,
     )
     .key("thought-heading");
     // Only a thought heading shrinks: with a retry note or "Move to background ⌃B" beside the
@@ -633,11 +636,10 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
         .motion(opencode_ui::roll::SLIDE)
         .child(word_el)
         .child(heading_el);
-    let interactive_toggle = if drawn { thought_toggle } else { None };
     if let Some(toggle) = &interactive_toggle {
         // Disclosure triangle 6 pt after the heading/label, shown on hover/focus and while open
         // (`packages/ui/src/components/collapsible.css:26-45`, matching `style::reasoning_at`).
-        let a = el().key("arrow").w(16.0).h(24.0).ml(6.0).center().child(crate::style::arrow(p, toggle.open));
+        let a = el().key("arrow").w(16.0).h(24.0).ml(6.0).width_leads().center().child(crate::style::arrow(p, toggle.open));
         status_pair = status_pair.child(if toggle.open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     }
     // Only a line still on flies: one leaving (a stopped run's, fading for 90 ms) when the steer

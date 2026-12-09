@@ -360,7 +360,7 @@ fn relocate_rows(rows: &mut [RowSpec], start: usize, from: usize, blocks: usize,
                     *pt = super::part_gap(Some(false), false);
                 }
             }
-            RowContent::ToolImages { start: at, .. } => *at = start,
+            RowContent::ToolImages { start: at, .. } => *at = start as u32,
             _ => {}
         }
     }

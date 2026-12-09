@@ -433,20 +433,19 @@ fn row_message_id(
             RowContent::TurnText { message, .. } | RowContent::Error { message, .. } => {
                 message_id_at(t, *message)
             }
-            RowContent::Turn { start, end, .. } | RowContent::ToolImages { start, end, .. } => {
+            RowContent::Turn { start, end, .. } => {
                 let (end, _) = rows.turn_bounds(*start, *end, false);
-                t.messages.get(*start..end).and_then(|slice| {
-                    slice.iter().find_map(|m| match m {
-                        Message::Assistant(a) => Some(a.id.clone()),
-                        _ => None,
-                    })
-                })
+                t.messages.get(*start..end).and_then(|s| s.iter().find_map(|m| match m { Message::Assistant(a) => Some(a.id.clone()), _ => None }))
+            }
+            RowContent::ToolImages { start, end, .. } => {
+                let (start, end) = (*start as usize, rows.turn_bounds(*start as usize, *end as usize, false).0);
+                t.messages.get(start..end).and_then(|s| s.iter().find_map(|m| match m { Message::Assistant(a) => Some(a.id.clone()), _ => None }))
             }
             RowContent::TurnTail { reply, anchor, .. }
             | RowContent::TurnFooter { reply, anchor, .. } => {
-                reply.and_then(|m| message_id_at(t, m)).or_else(|| message_id_at(t, *anchor))
+                reply.and_then(|m| message_id_at(t, m as usize)).or_else(|| message_id_at(t, *anchor as usize))
             }
-            RowContent::TurnDiff { from, .. } => Some(from.clone()),
+            RowContent::TurnDiff { from, .. } => Some((&**from).to_owned()),
             _ => None,
         };
         if id.is_some() {
@@ -493,8 +492,8 @@ fn find_row_for_message(app: &App, sid: &str, message_id: &str) -> Option<(Strin
             RowContent::TurnTail { reply, anchor, .. }
             | RowContent::TurnFooter { reply, anchor, .. } => {
                 let hit = reply.is_some_and(|m| {
-                    matches!(t.messages.get(m), Some(Message::Assistant(a)) if a.id == message_id)
-                }) || matches!(t.messages.get(*anchor), Some(Message::Assistant(a)) if a.id == message_id);
+                    matches!(t.messages.get(m as usize), Some(Message::Assistant(a)) if a.id == message_id)
+                }) || matches!(t.messages.get(*anchor as usize), Some(Message::Assistant(a)) if a.id == message_id);
                 if hit {
                     return Some((r.key.clone(), false));
                 }

@@ -22,7 +22,7 @@ mod heading;
 mod steady;
 pub use fade::{Fade, Fades};
 pub(crate) use steady::{Steady, Timing};
-pub use heading::{STAGGER as HEADING_STAGGER, heading_row, heading_row_with, reasoning_heading};
+pub use heading::{STAGGER as HEADING_STAGGER, heading_row, heading_row_edge, heading_row_with, reasoning_heading};
 
 use rune::{Color, Easing, El, LoopSpec, TextStyle, el, text};
 

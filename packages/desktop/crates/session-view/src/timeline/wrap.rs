@@ -246,8 +246,9 @@ impl RowSpec {
         max_w: f32,
         pl: f32,
     ) -> El {
-        // The room between two rows is the upper row's, under what it shows (`rhythm`).
-        let row = col().w_full().max_w(max_w).pb(self.room_under(s));
+        // Inter-turn and pre-divider spacing lives in standalone `RowContent::Gap` rows so
+        // collapsible rows clip cleanly at their own bottom edge without overhanging padding.
+        let row = col().w_full().max_w(max_w);
         let row = if pl > 0.0 { row.pl(pl) } else { row };
         let row = row.children(heading).child(el);
         let row = if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) && s.smooth_timeline() {

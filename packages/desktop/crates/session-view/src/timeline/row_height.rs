@@ -293,7 +293,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         (
             layout, &t.session, &r.key, id.as_str(), text.as_str(),
             [*above, *below, fold_user, open, s.assistive()],
-            [top.to_bits(), viewport.to_bits(), r.room_under(s).to_bits()],
+            [top.to_bits(), viewport.to_bits()],
             quotes, s.user_status_version(id), md_shape,
         )
             .hash(&mut h);
@@ -313,7 +313,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
     let Part::Text { text: body } = a.parts.get(*part)? else { return None };
     let scan = text_scan(a.part_gen(*part), body, false);
     let mut h = DefaultHasher::new();
-    (layout, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(), r.room_under(s).to_bits(),
+    (layout, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(),
         s.diagrams().hidden_in(body), s.expanded().stamp(&r.key)).hash(&mut h);
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
     super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key).hash(&mut h);

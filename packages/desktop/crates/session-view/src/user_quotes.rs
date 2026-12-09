@@ -195,8 +195,7 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: 
         words = words.inline_icon(0, mark);
     }
     let mut words = readable(p, words).dir_by_paragraph().shrink().min_w(0.0);
-    let shutting = !open && crate::disclosure::is_shutting(s, &key);
-    if !open && !shutting {
+    if !open {
         words = words.max_lines(CLAMP);
     }
     if !expandable {

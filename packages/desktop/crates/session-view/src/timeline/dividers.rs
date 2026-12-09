@@ -100,8 +100,6 @@ fn flush_switch_run(t: &Transcript, run: &[RowSpec], out: &mut Vec<RowSpec>) {
                 pt: 0.0,
             },
             streaming: false,
-            under: 0.0,
-            divider: None,
         }
     };
     let moved = location.map(|(_, _, last)| make_row(last, None, None));
@@ -123,72 +121,57 @@ fn flush_switch_run(t: &Transcript, run: &[RowSpec], out: &mut Vec<RowSpec>) {
     }
 }
 
-/// Notes on each divider row in `out` what sits beside it.
+fn prev_content(out: &[RowSpec], i: usize) -> Option<&RowContent> {
+    out[..i].iter().rev().map(|r| &r.content).find(|c| !matches!(c, RowContent::Gap { .. }))
+}
+
+fn next_content(out: &[RowSpec], i: usize) -> Option<&RowContent> {
+    out.get(i + 1..)?.iter().map(|r| &r.content).find(|c| !matches!(c, RowContent::Gap { .. }))
+}
+
+/// Notes on each divider row in `out` what sits beside it, and stores any pre-divider stack
+/// half-gap on the dedicated [`RowContent::Gap`] row directly above it.
 pub(super) fn stack(t: &Transcript, out: &mut [RowSpec]) {
     if !out.iter().any(|r| kind(t, &r.content) == Kind::Divider) {
         return;
     }
-    let kinds: Vec<Kind> = out.iter().map(|r| kind(t, &r.content)).collect();
-    for (i, &k) in kinds.iter().enumerate() {
-        if k != Kind::Divider {
-            continue;
-        }
-        let above = match i.checked_sub(1).map(|j| kinds[j]) {
-            Some(Kind::Divider) => Beside::Divider,
-            Some(Kind::Prompt) => Beside::Spaced,
-            _ => Beside::Other,
-        };
-        let below = match kinds.get(i + 1) {
-            Some(Kind::Divider) => Beside::Divider,
-            Some(Kind::Prompt | Kind::Roomy) | None => Beside::Spaced,
-            Some(Kind::Other) => Beside::Other,
-        };
-        // The row above holds the room over the divider's words (`Over`), except an active
-        // `TurnTail` whose height stays untouched while `Over::Tail` spaces the divider itself.
-        let over = match i.checked_sub(1).map(|j| &out[j].content) {
-            None => Over::Own,
-            Some(RowContent::TurnTail { .. }) => Over::Tail,
-            Some(_) => Over::Above,
-        };
-        let run = Run { above, below, over };
-        match &mut out[i].content {
-            RowContent::Notice { run: r, .. } | RowContent::Compaction { run: r, .. } | RowContent::CompactionQueued(r) | RowContent::TurnDivider(r) => *r = run,
-            _ => {}
-        }
-        if i > 0 && over == Over::Above {
-            out[i - 1].divider = Some(above);
-        }
-    }
+    stack_at(t, out, 0..out.len());
 }
 
 /// [`stack`] for rows `at` alone, against the rows beside them: where two spans of a projection
 /// meet (`projection`). A projection's rows hold no lane.
 pub(super) fn stack_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<usize>) {
-    for i in at {
-        if out.get(i).is_none_or(|r| kind(t, &r.content) != Kind::Divider) {
+    let end = at.end.min(out.len());
+    for i in at.start.min(end)..end {
+        if kind(t, &out[i].content) != Kind::Divider {
             continue;
         }
-        let above = match i.checked_sub(1).map(|j| kind(t, &out[j].content)) {
+        let prev = prev_content(out, i);
+        let above = match prev.map(|c| kind(t, c)) {
             Some(Kind::Divider) => Beside::Divider,
             Some(Kind::Prompt) => Beside::Spaced,
             _ => Beside::Other,
         };
-        let below = match out.get(i + 1).map(|r| kind(t, &r.content)) {
+        let below = match next_content(out, i).map(|c| kind(t, c)) {
             Some(Kind::Divider) => Beside::Divider,
             Some(Kind::Prompt | Kind::Roomy) | None => Beside::Spaced,
             Some(Kind::Other) => Beside::Other,
         };
-        let over = match i.checked_sub(1).map(|j| &out[j].content) {
-            None => Over::Own,
+        let has_gap = i > 0 && matches!(out[i - 1].content, RowContent::Gap { .. });
+        // The `Gap` row above holds the room over the divider's words (`Over::Above`), except an
+        // active `TurnTail` whose height stays untouched while `Over::Tail` spaces the divider.
+        let over = match prev {
             Some(RowContent::TurnTail { .. }) => Over::Tail,
             Some(_) => Over::Above,
+            None if has_gap => Over::Above,
+            None => Over::Own,
         };
         match &mut out[i].content {
             RowContent::Notice { run: r, .. } | RowContent::Compaction { run: r, .. } | RowContent::CompactionQueued(r) | RowContent::TurnDivider(r) => *r = Run { above, below, over },
             _ => {}
         }
-        if i > 0 && over == Over::Above {
-            out[i - 1].divider = Some(above);
+        if has_gap && let RowContent::Gap { divider, .. } = &mut out[i - 1].content {
+            *divider = (over == Over::Above).then_some(above);
         }
     }
 }

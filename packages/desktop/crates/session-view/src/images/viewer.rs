@@ -264,8 +264,8 @@ pub(crate) fn reply_strip<S: TimelineHost>(s: &S, target_id: &str) -> Option<Gal
                     }
                 }
                 crate::timeline::RowContent::ToolImages { start, end, tools } => {
-                    let (end, _) = proj.turn_bounds(*start, *end, false);
-                    let slice = t.messages.get(*start..end.min(t.messages.len())).unwrap_or(&[]);
+                    let (start, end) = (*start as usize, proj.turn_bounds(*start as usize, *end as usize, false).0);
+                    let slice = t.messages.get(start..end.min(t.messages.len())).unwrap_or(&[]);
                     let key = tools.first().map_or_else(|| "tool-images".to_owned(), |id| format!("tool-images-{id}"));
                     let mut idx = 0usize;
                     for tool_id in tools {

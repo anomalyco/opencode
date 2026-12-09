@@ -22,10 +22,20 @@ const THOUGHT_KEY: &str = "r-msg_zzthink_a-0";
 const HOLD_KEY: &str = "tail-msg_zzthink_u/lane";
 const SILENT_GROUP_KEY: &str = "c-msg_zzthink_notice";
 
+const GROUP_ROW_KEY: &str = "c-msg_zzthink_g1-0";
+const PROMPT_THOUGHT_ROW_KEY: &str = "c-msg_zzthink_t11-0";
+const PROMPT_THOUGHT_KEY: &str = "r-msg_zzthink_t11-0";
+const PROMPT_THOUGHT_HOLD_KEY: &str = "r-msg_zzthink_t11-0/head";
+const SUB_THOUGHT_ROW_KEY: &str = "c-msg_zzthink_a-0";
+const SUB_THOUGHT_HOLD_KEY: &str = "r-msg_zzthink_a-0/head";
+
 const VARIANTS: &[(&str, usize)] = &[
     ("Tall (pinned end)", 0),
     ("Short (pinned end)", 1),
     ("Silent after subagent", 2),
+    ("Fold above prompt", 3),
+    ("Fold above live subagents", 4),
+    ("Stuck header above prompt", 5),
 ];
 
 const SHORT_REASONING_TEXT: &str = "\
@@ -129,12 +139,238 @@ fn setup_silent(s: &mut App, id: &str) {
     s.running.insert(CHILD_ID.into());
 }
 
+const GUARDRAIL_THOUGHT_TEXT: &str = "\
+**Finalizing Guardrail Checks**
+
+All crate boundaries and line limits are clean. Running the guardrail script before drafting the summary.";
+
+const RELEASE_THOUGHT_TEXT: &str = "\
+**Coordinating Release Checks**
+
+Latency p99 and rack balance are nominal across all regions. Ready to hand off to the background watch.";
+
+const FLEET_THOUGHT_TEXT: &str = "\
+**Coordinating Subagent Fleet**
+
+Splitting crate boundary checks and latency telemetry across three parallel subagents so neither waits on the other.";
+
+fn ensure_child_session(s: &mut App, parent: &str, child_id: &str, title: &str) {
+    let from = s.session(parent).cloned().unwrap_or_default();
+    if !s.sessions.iter().any(|info| info.id == child_id) {
+        s.sessions.push(SessionInfo {
+            id: child_id.into(),
+            parent: Some(parent.into()),
+            project: from.project,
+            directory: from.directory,
+            title: title.into(),
+            agent: opencode_kit::model::intern_agent_opt("general"),
+            created: *s.now_ms,
+            updated: *s.now_ms,
+            ..Default::default()
+        });
+    }
+}
+
+fn subagent_part(call_id: &str, child_id: &str, title: &str) -> Part {
+    Part::tool(
+        call_id,
+        "subagent",
+        ToolStatus::Completed,
+        vec![],
+        opencode_kit::model::ToolPayload::new(
+            "subagent",
+            json!({ "agent": "general", "description": title, "background": true }),
+            json!({ "sessionID": child_id, "status": "running" }),
+        ),
+    )
+}
+
+fn setup_above_prompt(s: &mut App, id: &str) {
+    s.running.remove(id);
+    s.running.remove(CHILD_ID);
+    s.timeline_fx.expanded.clear();
+    s.timeline_fx.expanded.insert(GROUP_ROW_KEY.into());
+    if let Some(t) = s.transcripts.get_mut(id) {
+        t.messages.clear();
+        t.messages.push(Message::User {
+            id: "msg_zzthink_u1".into(),
+            text: "Run the guardrail checks before drafting the summary.".into(),
+        });
+        t.messages.push(Message::Assistant(Assistant {
+            id: "msg_zzthink_g1".into(),
+            completed: Some(4_500).into(),
+            parts: vec![
+                Part::Reasoning {
+                    text: GUARDRAIL_THOUGHT_TEXT.into(),
+                    started: 1_000,
+                    completed: Some(4_000).into(),
+                },
+                Part::tool(
+                    "call_think_guard",
+                    "shell",
+                    ToolStatus::Completed,
+                    vec![],
+                    opencode_kit::model::ToolPayload::new(
+                        "shell",
+                        json!({ "command": "bash scripts/guardrails.sh" }),
+                        serde_json::Value::Null,
+                    ),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        }));
+        t.messages.push(Message::Notice(Notice {
+            id: "msg_zzthink_idle1".into(),
+            kind: NoticeKind::Idle,
+        }));
+        t.messages.push(Message::User {
+            id: "msg_zzthink_u2".into(),
+            text: "Check the release watch metrics next.".into(),
+        });
+        t.messages.push(Message::Assistant(Assistant {
+            id: "msg_zzthink_t11".into(),
+            completed: Some(16_200).into(),
+            parts: vec![Part::Reasoning {
+                text: RELEASE_THOUGHT_TEXT.into(),
+                started: 5_000,
+                completed: Some(16_000).into(),
+            }]
+            .into(),
+            ..Default::default()
+        }));
+        t.messages.push(Message::Notice(Notice {
+            id: "msg_zzthink_idle2".into(),
+            kind: NoticeKind::Idle,
+        }));
+        t.messages.push(Message::User {
+            id: "msg_zzthink_u3".into(),
+            text: "Launch the background watch subagents.".into(),
+        });
+    }
+}
+
+fn setup_live_subagents(s: &mut App, id: &str) {
+    ensure_child_session(s, id, "ses_zzthink_sub1", "Audit crate boundaries");
+    ensure_child_session(s, id, "ses_zzthink_sub2", "Check wasm32 clock target");
+    ensure_child_session(s, id, "ses_zzthink_sub3", "Verify release health metrics");
+    s.timeline_fx.expanded.clear();
+    s.timeline_fx.expanded.insert(THOUGHT_KEY.into());
+    if let Some(t) = s.transcripts.get_mut(id) {
+        t.messages.clear();
+        t.messages.push(Message::User {
+            id: USER_ID.into(),
+            text: "Audit the workspace crates and release metrics in parallel.".into(),
+        });
+        t.messages.push(Message::Assistant(Assistant {
+            id: ASST_ID.into(),
+            completed: None.into(),
+            parts: vec![
+                Part::Reasoning {
+                    text: FLEET_THOUGHT_TEXT.into(),
+                    started: 1_000,
+                    completed: Some(12_000).into(),
+                },
+                subagent_part("call_think_sub1", "ses_zzthink_sub1", "Audit crate boundaries"),
+            ]
+            .into(),
+            ..Default::default()
+        }));
+    }
+    s.running.insert(id.to_owned());
+    s.running.insert("ses_zzthink_sub1".into());
+}
+
+fn push_live_subagent(s: &mut App, id: &str, call_id: &str, child_id: &str, title: &str) {
+    if let Some(t) = s.transcripts.get_mut(id)
+        && let Some(Message::Assistant(a)) = t.messages.last_mut()
+    {
+        let mut parts = a.parts.to_vec();
+        parts.push(subagent_part(call_id, child_id, title));
+        a.parts = parts.into();
+    }
+    s.running.insert(child_id.to_owned());
+}
+
+const TALL_STUCK_THOUGHT: &str = "\
+**Tracing Fold Geometry Across Virtual Spans**
+
+1. Inspecting how `RowSpec::wrap_row` composes `.clip_soft(0.0)` with inter-row bottom room when a disclosure sits directly above a user prompt or divider.
+2. Checking `paint/build.rs` where `g.h` sets the row's outer border-box bottom `r[3]` before `clip_rect` and `row_mask` apply.
+3. Checking `fold_hold.rs` where `fold_hidden_above` compares the shutting row's target height `to` against `header.target[3] - row.target[1] + 0.5`.
+4. Verifying how `VirtualList` anchors visible rows (`ext > 0.0`) when older history pages prepend above the first visible turn.
+5. Auditing joined user bubble runs (`joined_row_face(\"bubble\")`) so consecutive steers remain adjacent direct stack children (`prev + 1 == at`).
+6. Checking `Drum` face widths during open/close transitions when a long thought heading swaps to a short settled duration (`11s`).
+7. Confirming `arrow` horizontal layout motion matches `Drum`'s `.width_leads()` spring so the chevron never lags into incoming words.
+8. Measuring `Marks` resting heights and `RowShell::highlighted` bounds so neither includes empty inter-turn space below a row.
+9. Testing Reduce Motion (`--prefer reduce-motion`) to confirm instant height cuts leave zero residual body pixels or delayed pops.
+10. Ready to collapse from a stuck header position while the next turn's prompt sits visible below.";
+
+fn setup_stuck_above_prompt(s: &mut App, id: &str) {
+    s.running.remove(id);
+    s.running.remove(CHILD_ID);
+    s.timeline_fx.expanded.clear();
+    s.timeline_fx.expanded.insert(PROMPT_THOUGHT_KEY.into());
+    if let Some(t) = s.transcripts.get_mut(id) {
+        t.messages.clear();
+        t.messages.push(Message::User {
+            id: "msg_zzthink_u1".into(),
+            text: "Audit the fold and scroll-hold geometry from first principles.".into(),
+        });
+        t.messages.push(Message::Assistant(Assistant {
+            id: "msg_zzthink_t11".into(),
+            completed: Some(16_200).into(),
+            parts: vec![Part::Reasoning {
+                text: TALL_STUCK_THOUGHT.into(),
+                started: 5_000,
+                completed: Some(16_000).into(),
+            }]
+            .into(),
+            ..Default::default()
+        }));
+        t.messages.push(Message::Notice(Notice {
+            id: "msg_zzthink_idle2".into(),
+            kind: NoticeKind::Idle,
+        }));
+        t.messages.push(Message::User {
+            id: "msg_zzthink_u2".into(),
+            text: "Summarize the findings and open the pull request.".into(),
+        });
+        for k in 0..8 {
+            t.messages.push(Message::Assistant(Assistant {
+                id: format!("msg_zzthink_fill_{k}"),
+                completed: Some(20_000 + k * 1_000).into(),
+                parts: vec![Part::Text {
+                    text: format!("Verification step {}: confirmed frame-accurate alignment across dark, light, and reduced-motion captures.", k + 1),
+                }]
+                .into(),
+                ..Default::default()
+            }));
+        }
+    }
+}
+
 fn setup(s: &mut App) {
     s.finish_stream();
     let id = sid(s);
-    if *s.fixture_run.variant == 2 {
-        setup_silent(s, &id);
-        return;
+    match *s.fixture_run.variant {
+        2 => {
+            setup_silent(s, &id);
+            return;
+        }
+        3 => {
+            setup_above_prompt(s, &id);
+            return;
+        }
+        4 => {
+            setup_live_subagents(s, &id);
+            return;
+        }
+        5 => {
+            setup_stuck_above_prompt(s, &id);
+            return;
+        }
+        _ => {}
     }
     s.running.remove(CHILD_ID);
     if let Some(t) = s.transcripts.get_mut(&id) {
@@ -164,18 +400,95 @@ fn setup(s: &mut App) {
 
 fn toggle(s: &mut App, tx: &mut Tx) {
     let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
-    if *s.fixture_run.variant == 2 {
-        crate::disclosure::toggle_group_rows(SILENT_GROUP_KEY.into(), 120.0, 2)(s, tx);
-        return;
+    match *s.fixture_run.variant {
+        2 => crate::disclosure::toggle_group_rows(SILENT_GROUP_KEY.into(), 120.0, 2)(s, tx),
+        3 => crate::disclosure::toggle_group_rows(GROUP_ROW_KEY.into(), 64.0, 2)(s, tx),
+        5 => crate::disclosure::set_in_row::<App>(
+            PROMPT_THOUGHT_KEY.into(),
+            default_open,
+            PROMPT_THOUGHT_ROW_KEY.into(),
+            PROMPT_THOUGHT_HOLD_KEY.into(),
+            360.0,
+        )(s, tx),
+        4 => crate::disclosure::set_in_row::<App>(
+            THOUGHT_KEY.into(),
+            default_open,
+            SUB_THOUGHT_ROW_KEY.into(),
+            SUB_THOUGHT_HOLD_KEY.into(),
+            120.0,
+        )(s, tx),
+        _ => {
+            let hint = if *s.fixture_run.variant == 1 { 120.0 } else { 420.0 };
+            crate::disclosure::set_in_row::<App>(THOUGHT_KEY.into(), default_open, ROW_KEY.into(), HOLD_KEY.into(), hint)(s, tx);
+        }
     }
-    let hint = if *s.fixture_run.variant == 1 { 120.0 } else { 420.0 };
-    crate::disclosure::set_in_row::<App>(THOUGHT_KEY.into(), default_open, ROW_KEY.into(), HOLD_KEY.into(), hint)(s, tx);
 }
 
 fn open(s: &mut App, tx: &mut Play<App>) {
     setup(s);
-    tx.after(1.0, |s, tx| toggle(s, tx));
-    tx.after(2.2, |s, tx| toggle(s, tx));
+    match *s.fixture_run.variant {
+        3 => {
+            tx.after(0.35, |s, tx| {
+                crate::disclosure::toggle_group_rows(GROUP_ROW_KEY.into(), 64.0, 2)(s, tx);
+            });
+            tx.after(0.95, |s, tx| {
+                let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
+                crate::disclosure::set_in_row::<App>(
+                    PROMPT_THOUGHT_KEY.into(),
+                    default_open,
+                    PROMPT_THOUGHT_ROW_KEY.into(),
+                    PROMPT_THOUGHT_HOLD_KEY.into(),
+                    100.0,
+                )(s, tx);
+            });
+            tx.after(1.55, |s, tx| {
+                let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
+                crate::disclosure::collapse_in_row::<App>(
+                    PROMPT_THOUGHT_KEY.into(),
+                    default_open,
+                    PROMPT_THOUGHT_ROW_KEY.into(),
+                    PROMPT_THOUGHT_HOLD_KEY.into(),
+                    100.0,
+                )(s, tx);
+            });
+        }
+        4 => {
+            let id1 = sid(s);
+            let id2 = id1.clone();
+            tx.after(0.35, |s, tx| toggle(s, tx));
+            tx.after(0.43, move |s, _| {
+                push_live_subagent(s, &id1, "call_think_sub2", "ses_zzthink_sub2", "Check wasm32 clock target");
+            });
+            tx.after(0.53, move |s, _| {
+                push_live_subagent(s, &id2, "call_think_sub3", "ses_zzthink_sub3", "Verify release health metrics");
+            });
+            tx.after(1.15, |s, tx| toggle(s, tx));
+            tx.after(1.70, |s, tx| {
+                let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
+                crate::disclosure::collapse_in_row::<App>(
+                    THOUGHT_KEY.into(),
+                    default_open,
+                    SUB_THOUGHT_ROW_KEY.into(),
+                    SUB_THOUGHT_HOLD_KEY.into(),
+                    120.0,
+                )(s, tx);
+            });
+        }
+        5 => {
+            let scroll_id = format!("scroll-{}", sid(s));
+            tx.after(0.12, move |s, tx| {
+                let sid = sid(s);
+                s.timeline_fx.ends.set_at_end(&sid, false);
+                tx.instant();
+                tx.scroll_to_y(scroll_id.clone(), 220.0);
+            });
+            tx.after(0.45, |s, tx| toggle(s, tx));
+        }
+        _ => {
+            tx.after(1.0, |s, tx| toggle(s, tx));
+            tx.after(2.2, |s, tx| toggle(s, tx));
+        }
+    }
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [

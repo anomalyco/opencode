@@ -43,8 +43,8 @@ impl SpanOut {
                         }
                     }
                     RowContent::ToolImages { start, end, .. } => {
-                        if let Ok(i) = turns.binary_search_by_key(start, |m| m.start) {
-                            *end = turns[i].end;
+                        if let Ok(i) = turns.binary_search_by_key(&(*start as usize), |m| m.start) {
+                            *end = turns[i].end as u32;
                         }
                     }
                     _ => {}
@@ -73,10 +73,11 @@ pub(super) struct SpanBuilder {
     shell_gaps: Vec<(usize, usize, f32)>,
     turns: Vec<TurnMeta>,
     tiles: bool,
+    older: bool,
 }
 
 impl SpanBuilder {
-    fn new(tiles: bool) -> Self {
+    fn new(tiles: bool, older: bool) -> Self {
         Self {
             chunks: Vec::new(),
             chunks_rows: 0,
@@ -84,6 +85,7 @@ impl SpanBuilder {
             shell_gaps: Vec::new(),
             turns: Vec::new(),
             tiles,
+            older,
         }
     }
 
@@ -119,8 +121,10 @@ impl SpanBuilder {
             self.shell_gaps.clear();
             return;
         }
+        let has_above = self.older || self.chunks_rows > 0;
         space_shells(&mut self.pending, std::mem::take(&mut self.shell_gaps));
         dividers::pair_switches(t, &mut self.pending);
+        rhythm::insert_gaps(t, has_above, &mut self.pending);
         dividers::stack(t, &mut self.pending);
         rhythm::space(t, self.tiles, &mut self.pending);
         if !self.pending.is_empty() {
@@ -440,7 +444,10 @@ struct Open {
 /// ends where the next starts ([`boundary`]): the turn before it ends there, and what follows the
 /// transcript's end (the run's tail, the waiting steers) is the last span's.
 pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, range: Range<usize>, last: bool) -> SpanOut {
-    let mut out = SpanBuilder::new(inp.timeline_tiles);
+    // Rows stand above a span that doesn't start the transcript.
+    let base = range.start > 0;
+    let older = inp.older || base;
+    let mut out = SpanBuilder::new(inp.timeline_tiles, older);
     let shown = inp.shown;
     let messages = &t.messages[..shown];
     let mut user_shells = UserShells::new(messages);
@@ -448,9 +455,6 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     let script_diffs = inp.full_codemode;
     let flatten_cm = inp.flatten_code_mode;
     let turn_diffs = inp.turn_diffs;
-    // Rows stand above a span that doesn't start the transcript.
-    let base = range.start > 0;
-    let older = inp.older || base;
     let mut turn_build = TurnBuild::Idle;
     // The run under way (`execution`): its first prompt and the files its steps changed.
     let mut run = if base { run_at(messages, range.start) } else { None };
@@ -511,7 +515,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 // whatever the setting (`timeline-next/projection.ts`'s `turnRows`).
                 if step_aborted && matches!(messages.get(mi + 1), Some(Message::Assistant(_))) {
                     turn_build.flush(s, t, &mut out, mi + 1, false, detail, script_diffs, flatten_cm, turn_diffs);
-                    out.push(RowSpec { key: format!("d-{}", a.id), content: RowContent::TurnDivider(Run::default()), streaming: false, under: 0.0, divider: None });
+                    out.push(RowSpec { key: format!("d-{}", a.id), content: RowContent::TurnDivider(Run::default()), streaming: false });
                     open.reply = None;
                     open.aborted = false;
                 }
@@ -523,12 +527,10 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     out.push(RowSpec {
                         key: format!("td-{}", n.id),
                         content: RowContent::TurnDiff {
-                            from,
+                            from: from.into_boxed_str(),
                             detail: Box::new(super::TurnDiffDetail { idle: mi as u32, pt: 16.0, files: files.into_iter().collect() }),
                         },
                         streaming: false,
-                        under: 0.0,
-                        divider: None,
                     });
                 }
                 None => turn_build.push_if_open(Entry::Idle),
@@ -545,14 +547,14 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     _ => {
                         turn_build.flush(s, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs);
                         let pt = if crate::turn_errors::is_divider(n) { 0.0 } else { rhythm::NOTICE_PT };
-                        out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: mi as u32, alongside: None, from: None, run: Run::default(), pt }, streaming: false, under: 0.0, divider: None });
+                        out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: mi as u32, alongside: None, from: None, run: Run::default(), pt }, streaming: false });
                     }
                 }
             }
             Message::Notice(n) => {
                 if notice_placement(n, detail) == Placement::Separate {
                     let pt = if crate::turn_errors::is_divider(n) { 0.0 } else { rhythm::NOTICE_PT };
-                    out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: mi as u32, alongside: None, from: None, run: Run::default(), pt }, streaming: false, under: 0.0, divider: None });
+                    out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: mi as u32, alongside: None, from: None, run: Run::default(), pt }, streaming: false });
                 }
             }
             Message::User { id, .. } => {
@@ -582,7 +584,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             Message::Compaction(c) => {
                 turn_build.flush(s, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs);
                 for piece in crate::compaction::pieces(c) {
-                    out.push(RowSpec { key: piece.key(&c.id), content: RowContent::Compaction { message: mi as u32, piece, run: Run::default() }, streaming: false, under: 0.0, divider: None });
+                    out.push(RowSpec { key: piece.key(&c.id), content: RowContent::Compaction { message: mi as u32, piece, run: Run::default() }, streaming: false });
                 }
             }
         }
@@ -607,7 +609,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             .filter(|n| !user_shells.echoes(n) && notice_placement(n, detail) != Placement::Hidden)
             .map(|n| {
                 let subagent = matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent);
-                RowSpec { key: turns::notice_row_key(n, detail), content: RowContent::PendingNotice(Box::from(n.id.as_str()), subagent, rhythm::NOTICE_PT), streaming: false, under: 0.0, divider: None }
+                RowSpec { key: turns::notice_row_key(n, detail), content: RowContent::PendingNotice(Box::from(n.id.as_str()), subagent, rhythm::NOTICE_PT), streaming: false }
             })
             .collect(),
         _ => Vec::new(),
@@ -636,8 +638,8 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             out.pending.insert(at, RowSpec {
                 key: format!("tail-{}", open.turn),
                 content: RowContent::TurnTail {
-                    reply: open.reply,
-                    anchor: last,
+                    reply: open.reply.map(|i| i as u32),
+                    anchor: last as u32,
                     detail: Box::new(super::TurnTailDetail {
                         run: run_key(messages, &open.turn).into_boxed_str(),
                         tail,
@@ -645,8 +647,6 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     }),
                 },
                 streaming: false,
-                under: 0.0,
-                divider: None,
             });
             if let Some(RowSpec { content: RowContent::TurnDiff { detail, .. }, .. }) = out.pending.get_mut(at + 1) {
                 let text = open.reply.and_then(|i| super::parts::last_reply_text(&t.messages[i]));
@@ -663,7 +663,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         }
     }
     if let Some(id) = inp.queued {
-        out.push(RowSpec { key: format!("cmpq-{id}"), content: RowContent::CompactionQueued(Run::default()), streaming: false, under: 0.0, divider: None });
+        out.push(RowSpec { key: format!("cmpq-{id}"), content: RowContent::CompactionQueued(Run::default()), streaming: false });
     }
     let mut prev = match messages.last() {
         Some(Message::User { text, .. }) if !had_open_turn && !inp.runs_off && !waits => Some(text.as_str()),
@@ -679,7 +679,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             || !model::user_comments(&item.id).is_empty()
             || !super::attachments::any(&item.id)
         {
-            out.push(RowSpec { key: format!("u-{}", item.id), content: RowContent::Pending { id: item.id.clone(), above, below, top }, streaming: false, under: 0.0, divider: None });
+            out.push(RowSpec { key: format!("u-{}", item.id), content: RowContent::Pending { id: item.id.clone(), above, below, top }, streaming: false });
         }
         prev = Some(&item.text);
     }
@@ -688,8 +688,6 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             key: format!("pending-footer-{}", t.session),
             content: RowContent::PendingFooter,
             streaming: false,
-            under: 0.0,
-            divider: None,
         });
     }
     out.finish(t)
@@ -714,10 +712,8 @@ fn seal<S: TimelineHost>(s: &S, t: &Transcript, out: &mut SpanBuilder, open: &Op
     let sources = !open.aborted && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i).is_some());
     out.pending.insert(at, RowSpec {
         key: format!("tail-{}", open.turn),
-        content: RowContent::TurnFooter { reply: open.reply, anchor, interrupted: open.aborted, sources },
+        content: RowContent::TurnFooter { reply: open.reply.map(|i| i as u32), anchor: anchor as u32, interrupted: open.aborted, sources },
         streaming: false,
-        under: 0.0,
-        divider: None,
     });
 }
 

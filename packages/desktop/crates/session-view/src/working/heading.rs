@@ -17,8 +17,15 @@ pub fn heading_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &str) ->
 /// Like [`heading_row`], with a leading gap (`lead`) that opens/closes with the cell and an
 /// optional stagger delay when entering alongside `Working -> Thinking`.
 pub fn heading_row_with<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &str, lead: f32, delay: f32) -> El {
+    heading_row_edge(s, p, key, heading, lead, delay, opencode_ui::roll::EDGE_X)
+}
+
+/// Like [`heading_row_with`], with an explicit trailing fade-ramp width (`edge_x`) so an
+/// adjacent disclosure chevron (`ml(6.0)`) stays outside the ramp throughout open/close glides.
+pub fn heading_row_edge<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &str, lead: f32, delay: f32, edge_x: f32) -> El {
     Drum::new(format!("heading/{key}"), heading, UI, p.muted)
         .lead(lead)
+        .edge_x(edge_x)
         .delay(delay)
         .shrink(true)
         .reduced(s.reduced_motion())

@@ -365,8 +365,55 @@ fn gap(above: Edges, below: Edges) -> f32 {
     }
 }
 
-/// Sets the room between each row in `out` and the row above it (see the table above), which
-/// the row holds over what it shows, or the row above under it over a prompt (`RowSpec::under`).
+/// Inserts standalone [`RowContent::Gap`] rows (`TimelineRow.TurnGap`, `timeline-next/projection.ts`)
+/// before non-joined prompts, dividers, and compaction error cards whenever rows exist above them
+/// (`has_above || i > 0`), keeping inter-row spacing out of collapsible rows' `.clip_soft(0.0)`
+/// boxes while preserving adjacent `joined_row_face("bubble")` prompt runs (`above == true`).
+pub(super) fn insert_gaps(t: &Transcript, has_above: bool, out: &mut Vec<RowSpec>) {
+    if out.is_empty() {
+        return;
+    }
+    let old = std::mem::take(out);
+    out.reserve(old.len() + 4);
+    let mut after_user_images: Option<String> = None;
+    for (idx, mut row) in old.into_iter().enumerate() {
+        let can_gap = has_above || idx > 0;
+        let initial = match &mut row.content {
+            RowContent::UserImages { id, pt } => {
+                after_user_images = Some(id.clone());
+                can_gap.then(|| std::mem::take(pt).round())
+            }
+            RowContent::User { message, above, top, .. } => {
+                let under_own_images = after_user_images.take().as_deref() == Some(t.messages[*message].id());
+                (can_gap && !*above && !under_own_images).then(|| std::mem::take(top).round())
+            }
+            RowContent::Pending { id, above, top, .. } => {
+                let under_own_images = after_user_images.take().as_deref() == Some(id.as_str());
+                (can_gap && !*above && !under_own_images).then(|| std::mem::take(top).round())
+            }
+            c => {
+                after_user_images = None;
+                let needs = is_divider(t, c)
+                    || matches!(c, RowContent::Compaction { piece: crate::compaction::Piece::Error, .. });
+                if needs && let RowContent::Notice { pt, .. } = c {
+                    *pt = 0.0;
+                }
+                (can_gap && needs).then_some(0.0)
+            }
+        };
+        if let Some(height) = initial {
+            out.push(RowSpec {
+                key: format!("gap-{}", row.key),
+                content: RowContent::Gap { height, divider: None },
+                streaming: false,
+            });
+        }
+        out.push(row);
+    }
+}
+
+/// Sets the room between each row in `out` and the row above it (see the table above), either on
+/// the row's own top padding or in its preceding [`RowContent::Gap`] row.
 pub(super) fn space(t: &Transcript, tiles: bool, out: &mut [RowSpec]) {
     space_at(t, tiles, out, 0..out.len());
 }
@@ -374,20 +421,26 @@ pub(super) fn space(t: &Transcript, tiles: bool, out: &mut [RowSpec]) {
 /// [`space`] for rows `at` alone, from the row above them: where two spans of a projection meet
 /// (`projection`).
 ///
-/// Each row holds the room over what it shows, so a row arriving under a settled one brings its
-/// own: the reply's first words under a prompt, a call under the words before it, never moving
-/// the row above. A prompt (and its pictures) is the exception: the row above holds the room
-/// over it (`timeline-next/spacing.ts` `timelineGaps`, official `packages/app/AGENTS.md` "Rows
-/// that load above the reader", opencode#66014). Older history loads above prompts only, since
-/// a span starts at one (`span::boundary`), and a prompt that took its room on top would grow
-/// there when the turn before it arrived and move what is on screen. The room is whole points,
-/// as rows stack (`virtualizer.tsx:362`), so a row is as tall as before with it.
+/// Intra-turn rows bring their own top room (`pt`), so a row arriving under a settled one never
+/// changes the settled row above. Prompts and dividers sit below a dedicated [`RowContent::Gap`]
+/// row (`timeline-next/projection.ts` `TurnGap`), so older history prepending above row 0 shifts
+/// visible rows by `0 pt` and collapsible rows above a prompt or divider clip cleanly at their
+/// own bottom edge.
 pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std::ops::Range<usize>) {
-    let mut above: Option<(usize, Option<Edges>)> = out[..at.start.min(out.len())].iter().enumerate().next_back().map(|(i, r)| (i, edges_of(t, tiles, &r.content)));
+    let start = at.start.min(out.len());
+    let mut above: Option<(usize, Option<Edges>)> = out[..start]
+        .iter()
+        .enumerate()
+        .rfind(|(_, r)| !matches!(r.content, RowContent::Gap { .. }))
+        .map(|(i, r)| (i, edges_of(t, tiles, &r.content)));
     let end = at.end.min(out.len());
-    for i in at.start.min(end)..end {
+    for i in start..end {
+        if matches!(out[i].content, RowContent::Gap { .. }) {
+            continue;
+        }
         let here = edges_of(t, tiles, &out[i].content);
         let Some((up, prev)) = above.replace((i, here)) else { continue };
+        let gap_slot = i.checked_sub(1).filter(|&g| matches!(out[g].content, RowContent::Gap { .. }));
         let here_divider = is_divider(t, &out[i].content);
         let up_divider = is_divider(t, &out[up].content);
         if here_divider {
@@ -396,19 +449,25 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
             }
             // Stacked dividers sit `DIVIDER_GAP` apart via `compaction::side`, and a divider under
             // an active `TurnTail` carries its own `Over::Tail` gap so the running tail's height
-            // stays fixed; any other row above holds the block gap below itself (`Over::Above`).
-            out[up].under = if up_divider || matches!(out[up].content, RowContent::TurnTail { .. }) {
+            // stays fixed; any other row above spaces through the `Gap` row (`Over::Above`).
+            let h = if up_divider || matches!(out[up].content, RowContent::TurnTail { .. }) {
                 0.0
             } else if let (Some(prev), Some(h)) = (prev, here) {
                 (gap(prev, h) - prev.bottom - h.top).max(0.0).round()
             } else {
                 L
             };
+            if let Some(g) = gap_slot && let RowContent::Gap { height, .. } = &mut out[g].content {
+                *height = h;
+            }
             continue;
         }
         if matches!(out[i].content, RowContent::Compaction { piece: crate::compaction::Piece::Error, .. }) {
-            if let (Some(prev), Some(h)) = (prev, here) {
-                out[up].under = (gap(prev, h) - prev.bottom - h.top).max(0.0).round();
+            if let (Some(prev), Some(h)) = (prev, here)
+                && let Some(g) = gap_slot
+                && let RowContent::Gap { height, .. } = &mut out[g].content
+            {
+                *height = (gap(prev, h) - prev.bottom - h.top).max(0.0).round();
             }
             continue;
         }
@@ -416,10 +475,28 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
             detail.pt = L;
             continue;
         }
+        let prompt = matches!(out[i].content, RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. });
+        let after_active_tail = matches!(out[up].content, RowContent::TurnTail { .. });
+        if prompt && let Some(g) = gap_slot {
+            let h = if after_active_tail {
+                (L - crate::working::LANE_TEXT_BOTTOM).max(0.0).round()
+            } else if let (Some(prev), Some(h)) = (prev, here) {
+                if prev.who() != Who::User { (gap(prev, h) - prev.bottom - h.top).max(0.0).round() } else { 16.0 }
+            } else {
+                16.0
+            };
+            if let Some(room) = top_of(&mut out[i].content) {
+                *room = 0.0;
+            }
+            if let RowContent::Gap { height, .. } = &mut out[g].content {
+                *height = h;
+            }
+            continue;
+        }
         if let (Some(prev), Some(h)) = (prev, here) {
             let room = (gap(prev, h) - prev.bottom - h.top).max(0.0);
             match &mut out[i].content {
-                // Consecutive prompts hold together as a run (`TurnGap`), which spaces them.
+                // Consecutive joined prompts (`above == true`) keep `4 pt` on the lower bubble.
                 RowContent::User { top, .. } | RowContent::Pending { top, .. } => if prev.who() != Who::User && room > 0.0 { *top = room },
                 RowContent::UserImages { pt, .. } => if prev.who() != Who::User && room > 0.0 { *pt = room },
                 RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) => *pt = room,
@@ -427,22 +504,12 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
                 _ => {}
             }
         }
-        // A prompt's room, the one rhythm set or the one it was built with under a row rhythm
-        // doesn't know, goes to the row above. Never into the running turn's tail: it holds
-        // Working's lane, and a steer landing under it must not change its height. The lane
-        // already stands taller than `L`, so a prompt under it adds only what `L` lacks
-        // (none): its tail seals into a footer `L` over it, and the prompt stays nearly
-        // where it stood rather than jumping up by its own room as well.
-        let prompt = matches!(out[i].content, RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. });
-        let after_active_tail = matches!(out[up].content, RowContent::TurnTail { .. });
-        match top_of(&mut out[i].content) {
-            // Keep TurnTail's own height untouched when a Pending steer lands under it, while
-            // giving the steer full `L` (32 pt) clearance below the status text (matching `Used N
-            // tools` -> steer so replacing Thinking with a tool row causes 0 pt vertical shift).
-            Some(room) if prompt && after_active_tail => *room = (L - crate::working::LANE_TEXT_BOTTOM).max(0.0).round(),
-            Some(room) if prompt => out[up].under = std::mem::take(room).round(),
-            Some(room) => *room = room.round(),
-            None => {}
+        if let Some(room) = top_of(&mut out[i].content) {
+            *room = if prompt && after_active_tail {
+                (L - crate::working::LANE_TEXT_BOTTOM).max(0.0).round()
+            } else {
+                room.round()
+            };
         }
     }
 }

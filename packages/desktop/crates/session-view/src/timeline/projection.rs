@@ -89,10 +89,10 @@ impl Projection {
         // the same row before and after (official `packages/app/AGENTS.md`, "Rows that load
         // above the reader"). The session's first row keeps the room it starts the timeline with.
         if older && let Some(mut first) = p.get(0).cloned() {
-            if let Some(top) = rhythm::top_of(&mut first.content) {
-                *top = 0.0;
+            match &mut first.content {
+                super::RowContent::Gap { height, divider } => { *height = 0.0; *divider = None; }
+                c => { if let Some(top) = rhythm::top_of(c) { *top = 0.0; } dividers::wait(c); }
             }
-            dividers::wait(&mut first.content);
             let first = Rc::new(first);
             match p.seams.first_mut().filter(|(at, _)| *at == 0) {
                 Some(seam) => seam.1 = first,
@@ -148,34 +148,29 @@ impl Projection {
     fn space_seams(&self, t: &Transcript, tiles: bool, prev: Option<&Projection>) -> Vec<(usize, Rc<RowSpec>)> {
         let mut out: Vec<(usize, Rc<RowSpec>)> = Vec::new();
         for (k, &seam) in self.starts.iter().enumerate().skip(1).filter(|&(_, &s)| s > 0 && s < self.len) {
-            if seam >= 2
-                && self.spans[k - 1].len() >= 2
-                && self.spans[k].len() >= 2
+            let tail = if matches!(self.base(seam).map(|r| &r.content), Some(super::RowContent::Gap { .. })) { 2 } else { 1 };
+            let end_idx = (seam + tail).min(self.len);
+            if seam >= 3
+                && self.spans[k - 1].len() >= 3
+                && self.spans[k].len() >= tail + 2
                 && let Some(prev) = prev
                 && let Ok(pk) = prev.starts.binary_search(&seam)
                 && pk >= 1
                 && Rc::ptr_eq(&self.spans[k - 1], &prev.spans[pk - 1])
                 && Rc::ptr_eq(&self.spans[k], &prev.spans[pk])
                 && let Ok(i0) = prev.seams.binary_search_by_key(&(seam - 1), |(at, _)| *at)
-                && let Some((at1, r1)) = prev.seams.get(i0 + 1).filter(|(at, _)| *at == seam)
+                && prev.seams.get(i0..i0 + 1 + (end_idx - seam)).is_some_and(|s| s.iter().enumerate().all(|(d, (at, _))| *at == seam - 1 + d))
             {
-                if out.last().is_some_and(|(i, _)| *i == seam - 1) {
-                    out.pop();
-                }
-                out.push((seam - 1, prev.seams[i0].1.clone()));
-                out.push((*at1, r1.clone()));
+                while out.last().is_some_and(|(i, _)| *i >= seam - 1) { out.pop(); }
+                out.extend_from_slice(&prev.seams[i0..i0 + 1 + (end_idx - seam)]);
                 continue;
             }
-            let from = seam.saturating_sub(2);
-            let to = (seam + 2).min(self.len);
+            let (from, to) = (seam.saturating_sub(3), (seam + 4).min(self.len));
             let mut window: Vec<RowSpec> = (from..to).filter_map(|i| self.base(i).cloned()).collect();
-            let at = seam - 1 - from..seam + 1 - from;
+            let at = seam - 1 - from..end_idx - from;
             dividers::stack_at(t, &mut window, at.clone());
             rhythm::space_at(t, tiles, &mut window, at.clone());
-            // A chunk of one row meets a chunk on both sides: the seam under it knows its room.
-            if out.last().is_some_and(|(i, _)| *i == seam - 1) {
-                out.pop();
-            }
+            while out.last().is_some_and(|(i, _)| *i >= seam - 1) { out.pop(); }
             out.extend(at.map(|j| (from + j, Rc::new(window[j].clone()))));
         }
         out
@@ -459,20 +454,18 @@ pub(super) fn shifted(r: &RowSpec, by: usize) -> RowSpec {
         User { message, .. } | Error { message, .. } | TurnText { message, .. } => *message += by,
         Compaction { message, .. } => *message = message.saturating_add(by32),
         TurnTail { reply, anchor, .. } | TurnFooter { reply, anchor, .. } => {
-            if let Some(r) = reply { *r += by; }
-            *anchor += by;
+            if let Some(r) = reply { *r = r.saturating_add(by32); }
+            *anchor = anchor.saturating_add(by32);
         }
         Notice { message, alongside, from, .. } => {
             *message = message.saturating_add(by32);
             if let Some(j) = alongside { *j = j.saturating_add(by32); }
             if let Some(j) = from { *j = j.saturating_add(by32); }
         }
-        Turn { start, end, .. } | ToolImages { start, end, .. } => {
-            *start += by;
-            *end += by;
-        }
+        Turn { start, end, .. } => { *start += by; *end += by; }
+        ToolImages { start, end, .. } => { *start = start.saturating_add(by32); *end = end.saturating_add(by32); }
         TurnDiff { detail, .. } => detail.idle = detail.idle.saturating_add(by32),
-        Pending { .. } | PendingFooter | PendingNotice(..) | CompactionQueued(_) | TurnDivider(_) | UserImages { .. } => {}
+        Gap { .. } | Pending { .. } | PendingFooter | PendingNotice(..) | CompactionQueued(_) | TurnDivider(_) | UserImages { .. } => {}
     }
     r
 }

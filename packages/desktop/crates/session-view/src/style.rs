@@ -159,22 +159,52 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
         .child(title.key(if streaming { "thinking" } else { "thought" }));
     if raw_heading.is_some() || duration.is_some() {
         let secondary = match (open, raw_heading.as_deref(), duration.as_deref()) {
-            (false, Some(head), _) => head,
-            (false, None, Some(took)) if long_duration => took,
-            (true, _, Some(took)) => took,
-            _ => "",
+            (false, Some(head), Some(took)) if long_duration => format!("{head}\t\u{00b7} {took}"),
+            (false, Some(head), _) => head.to_owned(),
+            (false, None, Some(took)) if long_duration => format!("\t{took}"),
+            (true, _, Some(took)) => format!("\t{took}"),
+            _ => String::new(),
         };
-        trigger = trigger.child(crate::working::heading_row_with(s, p, key, secondary, 6.0, 0.0).key("heading"));
-        if raw_heading.is_some() && long_duration && let Some(took) = &duration {
-            let tail_dur = if open { String::new() } else { format!("\u{00b7} {took}") };
-            trigger = trigger.child(
-                opencode_ui::drum::Drum::new(format!("tail-dur/{key}"), tail_dur, tnum, p.faint)
-                    .lead(6.0)
-                    .reduced(s.reduced_motion())
-                    .build()
-                    .key("tail-duration"),
-            );
-        }
+        let sec_label = secondary.trim_start_matches('\t').replace('\t', " ");
+        let reduced = s.reduced_motion();
+        let line = UI.line_px();
+        let (muted, faint) = (p.muted, p.faint);
+        let render_face = move |words: &str, _live: bool| -> El {
+            let label = match words.split_once('\t') {
+                Some(("", took)) => row().key("label").min_w(0.0).h(line).center_y().child(text(took.to_owned()).key("a").font(tnum).color(muted)),
+                Some((head, tail_dur)) => {
+                    let h = text(head.to_owned()).key("a").font(UI).color(muted);
+                    let h = if reduced { h.shrink().min_w(0.0).truncate_fade() } else { h };
+                    row().key("label").min_w(0.0).h(line).gap(6.0).center_y().child(h).child(text(tail_dur.to_owned()).key("b").font(tnum).color(faint))
+                }
+                None => {
+                    let h = text(words.to_owned()).key("a").font(UI).color(muted);
+                    let h = if reduced { h.shrink().min_w(0.0).truncate_fade() } else { h };
+                    row().key("label").min_w(0.0).h(line).center_y().child(h)
+                }
+            };
+            if reduced { label.shrink() } else { label.w_full() }
+        };
+        let measure_face = move |words: &str| -> f32 {
+            match words.split_once('\t') {
+                Some(("", took)) => rune::text::measure(took, &[], tnum, None).0,
+                Some((head, tail_dur)) => rune::text::measure(head, &[], UI, None).0 + 6.0 + rune::text::measure(tail_dur, &[], tnum, None).0,
+                None => rune::text::measure(words, &[], UI, None).0,
+            }
+        };
+        let edge_x = if has_details { 6.0 } else { opencode_ui::roll::EDGE_X };
+        trigger = trigger.child(
+            opencode_ui::drum::Drum::new(format!("heading/{key}"), secondary, UI, p.muted)
+                .label(sec_label)
+                .lead(6.0)
+                .edge_x(edge_x)
+                .shrink(true)
+                .reduced(reduced)
+                .face(&render_face)
+                .measure(&measure_face)
+                .build()
+                .key("heading"),
+        );
     }
     if !open && let Some(took) = &duration {
         trigger = trigger.help(format!("{thought_word} \u{00b7} {took}")).help_above().help_anchor("thought");
@@ -185,7 +215,7 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     // Collapse-only fallback for `sweeps_end`: skip walking reasoning text while shut or closing.
     let hint = if open { thought_height_hint(parts) } else { 0.0 };
     let trigger = if has_details {
-        let a = el().key("arrow").w(16.0).h(24.0).ml(6.0).center().child(arrow(p, open));
+        let a = el().key("arrow").w(16.0).h(24.0).ml(6.0).width_leads().center().child(arrow(p, open));
         trigger
             .role("button")
             .expanded(open)
