@@ -377,9 +377,7 @@ mod native {
         st.revision = st.revision.wrapping_add(1);
     }
 
-    pub fn snapshot() -> PerfProcess {
-        let sp = shared();
-        let st = lock_and_ingest(sp);
+    fn project_snapshot_locked(st: &SharedInner) -> PerfProcess {
         let latest_alloc = st.latest_allocator;
         let samples: Vec<PerfMemoryPoint> = st
             .history
@@ -399,6 +397,18 @@ mod native {
             last_rest_rss_drop_bytes: last_rest.and_then(|r| i64::try_from(r.delta_bytes).ok()),
             last_rest_reclaim_at_ms: last_rest.map(|r| at_ms(r.at)),
         }
+    }
+
+    pub fn snapshot() -> PerfProcess {
+        let st = lock_and_ingest(shared());
+        project_snapshot_locked(&st)
+    }
+
+    /// Projects a fresh [`PerfProcess`] only when the shared history revision differs from
+    /// `prev_rev`, skipping history iteration and OLS slope math on window-only publishes.
+    pub fn snapshot_if_changed(prev_rev: u64) -> Option<PerfProcess> {
+        let st = lock_and_ingest(shared());
+        (st.revision != prev_rev).then(|| project_snapshot_locked(&st))
     }
 
     pub fn clone_history() -> Option<ProcessHistory> {
@@ -459,6 +469,10 @@ mod web {
         PerfProcess::unsupported()
     }
 
+    pub fn snapshot_if_changed(prev_rev: u64) -> Option<PerfProcess> {
+        (prev_rev != 0).then(PerfProcess::unsupported)
+    }
+
     pub fn clone_history() -> Option<rune_perf_monitor::ProcessHistory> {
         None
     }
@@ -471,9 +485,15 @@ mod web {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{ProcessLease, clone_history, note_rest, poll_sample, snapshot, subscribe, with_history};
+pub use native::{
+    ProcessLease, clone_history, note_rest, poll_sample, snapshot, snapshot_if_changed, subscribe,
+    with_history,
+};
 #[cfg(target_arch = "wasm32")]
-pub use web::{ProcessLease, clone_history, note_rest, poll_sample, snapshot, subscribe, with_history};
+pub use web::{
+    ProcessLease, clone_history, note_rest, poll_sample, snapshot, snapshot_if_changed, subscribe,
+    with_history,
+};
 
 /// Projects an arbitrary `ProcessHistory` with an explicit origin (used by headless scenes).
 pub fn project_history(history: &ProcessHistory, origin: Instant, revision: u64) -> PerfProcess {

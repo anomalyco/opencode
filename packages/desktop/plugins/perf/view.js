@@ -130,6 +130,173 @@ const AXIS_TEXT = Object.freeze({
     dir: "ltr",
 });
 
+// Hoisted frozen style variants & static container/icon props (eliminates per-tick spread churn).
+const SECTION_TITLE_NOSHRINK = Object.freeze({ ...SECTION_TITLE, shrink: false });
+const KPI_VALUE_13 = Object.freeze({ ...KPI_VALUE, size: 13 });
+const MICRO_MUTED = Object.freeze({ ...MICRO, color: "text-muted" });
+const MICRO_9_5 = Object.freeze({ ...MICRO, size: 9.5 });
+const MICRO_CULPRIT = Object.freeze({
+    ...MICRO,
+    color: "text-muted",
+    weight: "medium",
+    truncate: true,
+    shrink: true,
+    minW: 0,
+});
+const META_FAINT = Object.freeze({ ...META, color: "text-faint", weight: "regular" });
+const META_STAGE_HI = Object.freeze({ ...META, color: "text-chrome", weight: "medium" });
+const META_STAGE_LO = Object.freeze({ ...META, color: "text-muted", weight: "regular" });
+const AXIS_TEXT_MUTED = Object.freeze({ ...AXIS_TEXT, color: "text-muted" });
+const AXIS_TEXT_9 = Object.freeze({ ...AXIS_TEXT, size: 9 });
+const AXIS_TEXT_9_LH10 = Object.freeze({ ...AXIS_TEXT, size: 9, lineHeight: 10 });
+const AXIS_TEXT_9_5 = Object.freeze({ ...AXIS_TEXT, size: 9.5 });
+const AXIS_TEXT_9_5_MUTED = Object.freeze({ ...AXIS_TEXT, size: 9.5, color: "text-muted" });
+const GHOST_TEXT_ACTIVE = Object.freeze({
+    size: 11,
+    weight: "medium",
+    lineHeight: 14,
+    tracking: -0.02,
+    color: "text-chrome",
+    opacity: 0.98,
+    noWrap: true,
+    dir: "ltr",
+});
+const GHOST_TEXT_IDLE = Object.freeze({
+    size: 11,
+    weight: "regular",
+    lineHeight: 14,
+    tracking: -0.02,
+    color: "text-muted",
+    opacity: 0.82,
+    noWrap: true,
+    dir: "ltr",
+});
+const RING_CENTER_LG = Object.freeze({
+    size: 14,
+    weight: "medium",
+    lineHeight: 16,
+    tracking: -0.04,
+    tabular: true,
+    color: "text-chrome",
+    noWrap: true,
+    dir: "ltr",
+});
+const RING_CENTER_SM = Object.freeze({
+    size: 12.5,
+    weight: "medium",
+    lineHeight: 14,
+    tracking: -0.04,
+    tabular: true,
+    color: "text-chrome",
+    noWrap: true,
+    dir: "ltr",
+});
+const RT_HERO_TEXT = Object.freeze({
+    size: 13,
+    weight: "medium",
+    lineHeight: 14,
+    tracking: -0.04,
+    tabular: true,
+    color: "text-chrome",
+    noWrap: true,
+    dir: "ltr",
+});
+const RT_STAGE_LABEL_HI = Object.freeze({
+    size: 9,
+    weight: "medium",
+    lineHeight: 11,
+    color: "text-chrome",
+    noWrap: true,
+    dir: "ltr",
+});
+const RT_STAGE_LABEL = Object.freeze({
+    size: 9,
+    weight: "regular",
+    lineHeight: 11,
+    color: "text-muted",
+    noWrap: true,
+    dir: "ltr",
+});
+const RT_MEM_TEXT = Object.freeze({
+    size: 10,
+    weight: "medium",
+    lineHeight: 12,
+    tabular: true,
+    color: "text-chrome",
+    noWrap: true,
+    dir: "ltr",
+});
+
+function makeStageRowStyleSet(rowH, narrow) {
+    const lblSize = narrow ? 10.5 : 11;
+    const valSize = narrow ? 10 : 11;
+    return Object.freeze({
+        labelNormal: Object.freeze({
+            ...ROW_LABEL,
+            size: lblSize,
+            lineHeight: rowH,
+            color: "text-muted",
+            weight: "regular",
+            truncate: true,
+            shrink: true,
+            minW: 0,
+        }),
+        labelCulprit: Object.freeze({
+            ...ROW_LABEL,
+            size: lblSize,
+            lineHeight: rowH,
+            color: "text-chrome",
+            weight: "medium",
+            truncate: true,
+            shrink: true,
+            minW: 0,
+        }),
+        value: Object.freeze({ ...ROW_VALUE, size: valSize, lineHeight: rowH }),
+        pct: narrow ? MICRO_9_5 : MICRO,
+    });
+}
+
+const STAGE_ROW_STYLES = Object.freeze({
+    13: Object.freeze([makeStageRowStyleSet(13, false), makeStageRowStyleSet(13, true)]),
+    14: Object.freeze([makeStageRowStyleSet(14, false), makeStageRowStyleSet(14, true)]),
+    15: Object.freeze([makeStageRowStyleSet(15, false), makeStageRowStyleSet(15, true)]),
+});
+
+const EMPTY_ROW_PROPS = Object.freeze({ w: 0, h: 0 });
+const SEP_DOT_INNER = Object.freeze({ w: 1.5, h: 1.5, radius: 0.75, fill: "icon-weak" });
+const ICON_DL_12 = Object.freeze({ size: 12, color: "icon-weak" });
+const ICON_DL_13 = Object.freeze({ size: 13, color: "icon-weak" });
+const ICON_CLOSE_12 = Object.freeze({ size: 12, color: "icon-weak" });
+const RING_CENTER_PIN = Object.freeze({
+    pin: Object.freeze({ top: 0, left: 0, right: 0, bottom: 0 }),
+    center: true,
+    gap: 0,
+});
+const STAGE_LABEL_WRAP = Object.freeze({ grow: 1, shrink: true, minW: 0, align: "center" });
+const MEM_SUB_ROW = Object.freeze({ gap: 4, align: "center", shrink: false });
+const FULL_CENTER_COL = Object.freeze({ w: "full", h: "full", center: true });
+const GAP2_ROW = Object.freeze({ gap: 2, align: "center", shrink: false });
+const GAP3_ROW = Object.freeze({ gap: 3, align: "center", shrink: false });
+const GAP5_ROW = Object.freeze({ gap: 5, align: "center", shrink: false });
+const GAP6_ROW = Object.freeze({ gap: 6, align: "center", shrink: false });
+const HDR_LEFT_ROW = Object.freeze({ gap: 5, align: "center", shrink: true, minW: 0 });
+const STAGE_HDR_LEFT_ROW = Object.freeze({ gap: 6, align: "center", grow: 1, shrink: true, minW: 0, clip: true });
+const STAGE_CULPRIT_ROW = Object.freeze({ gap: 4, align: "center", grow: 1, shrink: true, minW: 0 });
+const STAGE_CACHE_WRAP = Object.freeze({ w: "full", gap: 5, shrink: false });
+const SPACER_2X1 = Object.freeze({ w: 2, h: 1, shrink: false });
+const RT_LED_WRAP = Object.freeze({ pb: 2, center: true });
+const RT_ACT_WRAP = Object.freeze({ pt: 1, center: true });
+const TRAY_INNER_R = Object.freeze({
+    1: Object.freeze({ w: "full", h: "full", grow: 1, minH: 0, minW: 0, radius: 1, clip: true }),
+    2: Object.freeze({ w: "full", h: "full", grow: 1, minH: 0, minW: 0, radius: 2, clip: true }),
+    3: Object.freeze({ w: "full", h: "full", grow: 1, minH: 0, minW: 0, radius: 3, clip: true }),
+});
+const SPARK_HELP = Object.freeze({
+    privateWs: "Private WS (solid) and live heap (dashed). Matches Windows Task Manager Memory.",
+    footprint: "Physical footprint (solid), peak (dashed), and live heap (dashed).",
+    rss: "RSS working set (solid), peak (dashed), and live heap (dashed).",
+});
+
 // 6 known stage groups including `host` (`Runtime` + `Redraw`), plus optional residual `other`.
 const STAGE_DEFS = Object.freeze([
     { key: "host", label: "Runtime", rampIndex: 5 },
@@ -196,28 +363,55 @@ const GROUP_LABEL = Object.freeze({
 
 // ---- Minimal semantic helpers ------------------------------------------------------------------
 
-function vermilionHex(dark) {
-    return ui.hex(dark ? "#f17471ff" : "#b82d35ff");
-}
+let _palDark = null;
+let _palLight = null;
 
-function mutedAmberHex(dark) {
-    return ui.hex(dark ? "#e0b868ff" : "#9a6b1aff");
+function getPalette(dark) {
+    const cached = dark ? _palDark : _palLight;
+    if (cached) return cached;
+    const vermilion = ui.hex(dark ? "#f17471ff" : "#b82d35ff");
+    const amber = ui.hex(dark ? "#e0b868ff" : "#9a6b1aff");
+    const ledCalm = ui.hex(dark ? "#7a7a7aff" : "#808080ff");
+    const ramp = dark ? STAGE_RAMPS.dark : STAGE_RAMPS.light;
+    const stageSwatchBoxes = Object.freeze(
+        ramp.map((c) => Object.freeze({ w: 5, h: 5, radius: 1.5, fill: ui.hex(c + "ff"), shrink: false }))
+    );
+    const pal = Object.freeze({
+        vermilion,
+        amber,
+        ledCalm,
+        splitTrack: ui.hex(dark ? "#ffffff1a" : "#00000016"),
+        splitLive: ui.hex(dark ? "#e8e8e8a8" : "#161616a8"),
+        splitSlack: ui.hex(dark ? "#ffffff4d" : "#00000059"),
+        stageSwatchBoxes,
+        stageSwatchCulprit: Object.freeze({ w: 5, h: 5, radius: 1.5, fill: vermilion, shrink: false }),
+        stageSwatchFallback: Object.freeze({ w: 5, h: 5, radius: 1.5, fill: ui.hex("#8f8f8fff"), shrink: false }),
+        btStageDot: Object.freeze({ w: 4.5, h: 4.5, radius: 1.5, fill: vermilion, shrink: false }),
+        rtStageDot: Object.freeze({ w: 4, h: 4, radius: 1, fill: vermilion, shrink: false }),
+        metaMedAmber: Object.freeze({ ...META_MED, color: amber }),
+        metaAmberMed: Object.freeze({ ...META, color: amber, weight: "medium" }),
+        microAmberMed: Object.freeze({ ...MICRO, color: amber, weight: "medium" }),
+        ghostTextAmber: Object.freeze({ ...GHOST_TEXT_ACTIVE, color: amber }),
+        rtMemAmber: Object.freeze({ ...RT_MEM_TEXT, color: amber }),
+    });
+    if (dark) _palDark = pal;
+    else _palLight = pal;
+    return pal;
 }
 
 function ledDot(key, dark, verdict, activityKind) {
+    const pal = getPalette(dark);
     const fill =
         verdict === "breach"
-            ? vermilionHex(dark)
+            ? pal.vermilion
             : activityKind === "phantomWake"
-              ? mutedAmberHex(dark)
-              : ui.hex(dark ? "#7a7a7aff" : "#808080ff");
+              ? pal.amber
+              : pal.ledCalm;
     return ui.box({ key, w: 5, h: 5, radius: 2.5, fill, shrink: false });
 }
 
 function sepDot(key) {
-    return ui.row({ key, w: 3, h: 12, center: true, shrink: false }, [
-        ui.box({ w: 1.5, h: 1.5, radius: 0.75, fill: "icon-weak" }),
-    ]);
+    return ui.row({ key, w: 3, h: 12, center: true, shrink: false }, [ui.box(SEP_DOT_INNER)]);
 }
 
 function hRule(key) {
@@ -790,9 +984,10 @@ function memorySplitTooltip(pm, bd) {
 
 function memorySplitBar(key, dark, pm, bd) {
     if (!bd) return null;
-    const trackFill = ui.hex(dark ? "#ffffff1a" : "#00000016");
-    const liveFill = ui.hex(dark ? "#e8e8e8a8" : "#161616a8");
-    const slackFill = ui.hex(dark ? "#ffffff4d" : "#00000059");
+    const pal = getPalette(dark);
+    const trackFill = pal.splitTrack;
+    const liveFill = pal.splitLive;
+    const slackFill = pal.splitSlack;
     const segs = [];
     if (bd.barLiveFrac > 0.001) {
         segs.push(ui.box({ key: `${key}-live`, h: 3, grow: bd.barLiveFrac, fill: liveFill }));
@@ -1057,7 +1252,8 @@ function buildCopyReport(snap, platform) {
 
 // ---- Whisper-ghost controls (`anomaly-design` §4.4) --------------------------------------------
 
-function ghostLink(key, label, active, onPress, help, activeColor) {
+function ghostLink(key, label, active, onPress, help, activeTextStyle) {
+    const textStyle = active ? activeTextStyle || GHOST_TEXT_ACTIVE : GHOST_TEXT_IDLE;
     return ui.row(
         {
             key,
@@ -1074,22 +1270,11 @@ function ghostLink(key, label, active, onPress, help, activeColor) {
             shrink: false,
             onPress,
         },
-        [
-            ui.text(label, {
-                size: 11,
-                weight: active ? "medium" : "regular",
-                lineHeight: 14,
-                tracking: -0.02,
-                color: active ? activeColor || "text-chrome" : "text-muted",
-                opacity: active ? 0.98 : 0.82,
-                noWrap: true,
-                dir: "ltr",
-            }),
-        ]
+        [ui.text(label, textStyle)]
     );
 }
 
-function captureControls(env, snap, dark, tight) {
+function captureControls(env, snap, dark, tight, canExport, exportSaving, hasFrames) {
     const cap = snap.window.capture;
     const armed = cap === "armed";
     const frozen = cap === "frozen";
@@ -1100,7 +1285,7 @@ function captureControls(env, snap, dark, tight) {
             armed,
             () => env.Diagnostics.PerfControl("capture", armed ? "live" : "armed"),
             armed ? "Disarm breach freeze trigger" : "Arm freeze on next frame >= 5.0 ms",
-            armed ? mutedAmberHex(dark) : undefined
+            armed ? getPalette(dark).ghostTextAmber : undefined
         ),
     ];
     if (!tight) items.push(sepDot("ctl-sep-1"));
@@ -1143,8 +1328,8 @@ function captureControls(env, snap, dark, tight) {
             "Copy plain-text performance summary"
         )
     );
-    if (env.canExport()) {
-        items.push(exportButton("ctl-export", env, snapHasFrames(snap), false));
+    if (canExport) {
+        items.push(exportButton("ctl-export", env, hasFrames, false, undefined, exportSaving));
     }
     return ui.row({ key: "perf-controls", gap: tight ? 1 : 2, align: "center", shrink: false }, items);
 }
@@ -1155,8 +1340,8 @@ function snapHasFrames(snap) {
     return w.hasFrames === true || (w.latency && w.latency.count > 0);
 }
 
-function exportButton(key, env, hasFrames, compact, sizeOverride) {
-    const saving = env.getExportState() === "saving";
+function exportButton(key, env, hasFrames, compact, sizeOverride, exportSaving) {
+    const saving = exportSaving !== undefined ? !!exportSaving : env.getExportState() === "saving";
     const disabled = saving || !hasFrames;
     const size = sizeOverride != null ? sizeOverride : compact ? 20 : 18;
     const props = {
@@ -1183,7 +1368,7 @@ function exportButton(key, env, hasFrames, compact, sizeOverride) {
         props.press = "surface-press";
         props.hoverTransition = "instant";
     }
-    return ui.row(props, [ui.icon("download", { size: compact ? 13 : 12, color: "icon-weak" })]);
+    return ui.row(props, [ui.icon("download", compact ? ICON_DL_13 : ICON_DL_12)]);
 }
 
 function closeButton(key, env, size) {
@@ -1204,7 +1389,7 @@ function closeButton(key, env, size) {
             shrink: false,
             onPress: () => env.hide(),
         },
-        [ui.icon("close", { size: 12, color: "icon-weak" })]
+        [ui.icon("close", ICON_CLOSE_12)]
     );
 }
 
@@ -1304,9 +1489,9 @@ function chartTray(key, opts, child) {
     if (opts.minW != null) props.minW = opts.minW;
     if (opts.help != null) props.help = opts.help;
     if (opts.helpSide != null) props.helpSide = opts.helpSide;
-    return ui.col(props, [
-        ui.col({ w: "full", h: "full", grow: 1, minH: 0, minW: 0, radius: innerR, clip: true }, [child]),
-    ]);
+    const innerProps =
+        TRAY_INNER_R[innerR] || { w: "full", h: "full", grow: 1, minH: 0, minW: 0, radius: innerR, clip: true };
+    return ui.col(props, [ui.col(innerProps, [child])]);
 }
 
 // ---- Memo helpers ------------------------------------------------------------------------------
@@ -1335,7 +1520,7 @@ function stageRingKey(data, mode, rs, themeTag, activeCulpritKey) {
 
 // ---- Reusable sections -------------------------------------------------------------------------
 
-function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, opts, keyPrefix) {
+function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, opts, keyPrefix, seeded) {
     const w = snap.window;
     const l = w.latency;
     const budget = l.budgetMs || BUDGET_MS;
@@ -1347,9 +1532,12 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
     const stacked = !!opts.stacked;
     const hasActions = !!opts.trailingActions;
     const actionsKey = opts.actionsKey || (hasActions ? "1" : "0");
+    // Read all host/env state outside `v.Memo` callbacks so subscriptions remain active on hits.
     const hasExport = env.canExport();
+    const exportSaving = hasExport && env.getExportState() === "saving";
+    const hasFrames = snapHasFrames(snap);
     const exportPad = hasExport ? 22 : 0;
-    const exportKey = hasExport ? `${env.getExportState()}:${snapHasFrames(snap) ? 1 : 0}` : "0";
+    const exportKey = hasExport ? `${exportSaving ? 1 : 0}:${hasFrames ? 1 : 0}` : "0";
     const tightCtl = plotW < 280 + exportPad;
     const narrowTitle = plotW < 210;
     const showAct = stacked ? plotW >= 210 : plotW >= (hasActions ? 360 : 240) + exportPad;
@@ -1360,12 +1548,6 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
     const showStackedStatus = plotW >= 230;
     const tightStackedCtl = plotW < 230 + (hasExport ? 26 : 0);
 
-    const layoutFlags =
-        `${stacked ? 1 : 0}${tightCtl ? 1 : 0}${narrowTitle ? 1 : 0}${showAct ? 1 : 0}` +
-        `${showStatus ? 1 : 0}${showP50P95 ? 1 : 0}${showP99 ? 1 : 0}${showInput ? 1 : 0}` +
-        `${showStackedStatus ? 1 : 0}${tightStackedCtl ? 1 : 0}:${actionsKey}:${exportKey}`;
-    // Key on formatted visible KPI strings (not monotonic `w.revision` / raw `l.count`).
-    // Live `histogram` and `alloc` `ui.perfChart` nodes update inside paint via passive `drawn_gen`.
     const p995 = fmtBinShort(l.p995, budget);
     const p50 = showP50P95 ? fmtBinShort(l.p50, budget) : "";
     const p95 = showP50P95 ? fmtBinShort(l.p95, budget) : "";
@@ -1388,15 +1570,19 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
                   : "Within budget"
         : "";
     const statusMuted = showAnyStatus && (l.breaches > 0 || w.capture !== "live");
-    const memoKey =
-        `${p995}|${p50}|${p95}|${p99}|${inputStr}|${allocStr}|${actKind}|${actText}|` +
-        `${w.capture}|${l.verdict}|${statusText}|${statusMuted ? 1 : 0}|${budget}|${ceil}|` +
-        `${themeId}|${themeTag}|${exactPlotH}|${ah}|${layoutFlags}`;
 
-    return memo(v, `${keyPrefix}-frame`, memoKey, () => {
+    const budgetLabel = Number.isInteger(budget) ? String(budget) : budget.toFixed(1);
+    const axisW = budgetLabel.length >= 3 ? 21 : ceil >= 10 ? 17 : 14;
+    const seedTag = seeded ? `s:${seeded}:${w.revision}` : "live";
+
+    const hdrKey =
+        `${actKind}|${actText}|${l.verdict}|${w.capture}|` +
+        `${showStatus ? `${statusText}:${statusMuted ? 1 : 0}` : ""}|` +
+        `${stacked ? 1 : 0}${tightCtl ? 1 : 0}${narrowTitle ? 1 : 0}${showAct ? 1 : 0}${showStatus ? 1 : 0}|` +
+        `${actionsKey}|${stacked ? "0" : exportKey}|${themeId}|${themeTag}`;
+    const headerRow = memo(v, `${keyPrefix}-hdr-m`, hdrKey, () => {
         const trailingActions =
             typeof opts.trailingActions === "function" ? opts.trailingActions() : opts.trailingActions || null;
-
         const headerLeft = [
             ledDot(`${keyPrefix}-led`, dark, l.verdict, actKind),
             ui.text(narrowTitle ? "Frame" : "Frame time", SECTION_TITLE),
@@ -1407,25 +1593,25 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
         if (showStatus) {
             headerLeft.push(
                 sepDot(`${keyPrefix}-s1`),
-                ui.text(statusText, {
-                    ...MICRO,
-                    color: statusMuted ? "text-muted" : "text-faint",
-                })
+                ui.text(statusText, statusMuted ? MICRO_MUTED : MICRO)
             );
         }
-
         const headerRight = stacked
-            ? trailingActions || ui.row({ w: 0, h: 0 })
-            : ui.row({ gap: 6, align: "center", shrink: false }, [
-                  captureControls(env, snap, dark, tightCtl || hasActions),
-                  trailingActions || ui.row({ w: 0, h: 0 }),
+            ? trailingActions || ui.row(EMPTY_ROW_PROPS)
+            : ui.row(GAP6_ROW, [
+                  captureControls(env, snap, dark, tightCtl || hasActions, hasExport, exportSaving, hasFrames),
+                  trailingActions || ui.row(EMPTY_ROW_PROPS),
               ]);
-
-        const headerRow = ui.row(
+        return ui.row(
             { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
-            [ui.row({ gap: 5, align: "center", shrink: true, minW: 0 }, headerLeft), headerRight]
+            [ui.row(HDR_LEFT_ROW, headerLeft), headerRight]
         );
+    });
 
+    const kpiKey =
+        `${p995}|${p50}|${p95}|${p99}|${inputStr}|` +
+        `${showP50P95 ? 1 : 0}${showP99 ? 1 : 0}${showInput ? 1 : 0}|${themeId}|${themeTag}`;
+    const kpiRow = memo(v, `${keyPrefix}-kpi-m`, kpiKey, () => {
         const kpiItems = [
             ui.text(`${p995} ms`, KPI_HERO),
             ui.text("p99.5", MICRO),
@@ -1446,12 +1632,18 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
         if (showInput && inputStr !== "") {
             kpiItems.push(sepDot(`${keyPrefix}-ks4`), ui.text("Input", MICRO), ui.text(`${inputStr} ms`, META));
         }
+        return ui.row({ key: `${keyPrefix}-kpi`, w: "full", gap: 5, align: "center", shrink: false }, kpiItems);
+    });
 
+    // Structural chart memos: never keyed on 1 Hz KPI text (`allocStr`, `p995`, `actText`, etc.)
+    // so live `histogram` and `alloc` `ui.perfChart` nodes stay mounted and repaint solely via
+    // passive `drawn_gen` inside paint. Explicit chart `key` stays wrapped inside `chartTray`
+    // because `v.Memo` overwrites its root element's key.
+    const plotKey = `${seedTag}|${budget}|${ceil}|${exactPlotH}|${themeId}|${themeTag}`;
+    const plotRow = memo(v, `${keyPrefix}-plot-m`, plotKey, () => {
         // Exact pinned Y-axis ticks matching native `ui.perfChart` `y_budget` coordinates:
         // trayPad(3) + padTop(3) + max(10, exactPlotH - 4) * (1 - budget / ceil) - labelH(11) / 2.
         const topLabel = String(Math.round(ceil));
-        const budgetLabel = Number.isInteger(budget) ? String(budget) : budget.toFixed(1);
-        const axisW = budgetLabel.length >= 3 ? 21 : ceil >= 10 ? 17 : 14;
         const trayH = exactPlotH + 6;
         const innerPlotH = Math.max(10, exactPlotH - 4);
         const budgetTop = 3 + 3 + innerPlotH * (1 - budget / ceil) - 5.5;
@@ -1464,7 +1656,7 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
         if (showBudgetTick) {
             axisChildren.push(
                 ui.box({ key: `${keyPrefix}-ax-bgt`, pin: { top: budgetTop, right: 0 } }, [
-                    rightCell(axisW, ui.text(budgetLabel, { ...AXIS_TEXT, color: "text-muted" })),
+                    rightCell(axisW, ui.text(budgetLabel, AXIS_TEXT_MUTED)),
                 ])
             );
         }
@@ -1473,11 +1665,7 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
                 rightCell(axisW, ui.text("0", AXIS_TEXT)),
             ])
         );
-        const axisCol = ui.box(
-            { key: `${keyPrefix}-axis`, w: axisW, h: "full", shrink: false },
-            axisChildren
-        );
-
+        const axisCol = ui.box({ key: `${keyPrefix}-axis`, w: axisW, h: "full", shrink: false }, axisChildren);
         const histImg = ui.perfChart({
             key: `${keyPrefix}-hist-chart`,
             kind: "histogram",
@@ -1485,58 +1673,58 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
             w: "full",
             h: "full",
         });
+        return ui.row({ key: `${keyPrefix}-plot-row`, w: "full", grow: 1, minH: 40, gap: 6, align: "stretch" }, [
+            axisCol,
+            chartTray(`${keyPrefix}-tray`, { grow: 1, minW: 48, h: "full", radius: 6, pad: 3 }, histImg),
+        ]);
+    });
 
+    const allocChartKey = `${seedTag}|${axisW}|${ah}|${themeId}|${themeTag}`;
+    const allocRow = memo(v, `${keyPrefix}-alloc-m`, allocChartKey, () => {
         const allocImg = ui.perfChart({
             key: `${keyPrefix}-alloc-chart`,
             kind: "alloc",
             w: "full",
             h: "full",
         });
+        return ui.row({ key: `${keyPrefix}-alloc-row`, w: "full", h: ah + 4, gap: 6, align: "center", shrink: false }, [
+            ui.box({ w: axisW, shrink: false }),
+            chartTray(`${keyPrefix}-alloc-tray`, { grow: 1, minW: 48, h: ah + 4, radius: 4, px: 3, py: 2 }, allocImg),
+        ]);
+    });
 
-        const rows = [
-            headerRow,
-            ui.row({ key: `${keyPrefix}-kpi`, w: "full", gap: 5, align: "center", shrink: false }, kpiItems),
-        ];
-        if (stacked) {
-            rows.push(
+    const allocMetaRow = memo(v, `${keyPrefix}-alloc-meta-m`, `${allocStr}|${axisW}|${themeId}|${themeTag}`, () =>
+        ui.row(
+            { key: `${keyPrefix}-alloc-meta`, w: "full", h: 13, pl: axisW + 6, align: "center", justify: "between", shrink: false },
+            [ui.text("UI allocations", MICRO), ui.text(`avg ${allocStr}`, MICRO_MUTED)]
+        )
+    );
+
+    const rows = [headerRow, kpiRow];
+    if (stacked) {
+        const ctlKey =
+            `${w.capture}|${showStackedStatus ? `${statusText}:${statusMuted ? 1 : 0}` : ""}|` +
+            `${tightStackedCtl ? 1 : 0}|${exportKey}|${themeId}|${themeTag}`;
+        rows.push(
+            memo(v, `${keyPrefix}-ctl-m`, ctlKey, () =>
                 ui.row(
                     { key: `${keyPrefix}-ctl-row`, w: "full", h: 18, align: "center", justify: "between", gap: 4, shrink: false },
                     [
-                        captureControls(env, snap, dark, tightStackedCtl),
+                        captureControls(env, snap, dark, tightStackedCtl, hasExport, exportSaving, hasFrames),
                         showStackedStatus
-                            ? ui.text(statusText, {
-                                  ...MICRO,
-                                  color: statusMuted ? "text-muted" : "text-faint",
-                              })
-                            : ui.row({ w: 0, h: 0 }),
+                            ? ui.text(statusText, statusMuted ? MICRO_MUTED : MICRO)
+                            : ui.row(EMPTY_ROW_PROPS),
                     ]
                 )
-            );
-        }
-        rows.push(
-            ui.row({ key: `${keyPrefix}-plot-row`, w: "full", grow: 1, minH: 40, gap: 6, align: "stretch" }, [
-                axisCol,
-                chartTray(
-                    `${keyPrefix}-tray`,
-                    { grow: 1, minW: 48, h: "full", radius: 6, pad: 3 },
-                    histImg
-                ),
-            ]),
-            ui.row({ key: `${keyPrefix}-alloc-row`, w: "full", h: ah + 4, gap: 6, align: "center", shrink: false }, [
-                ui.box({ w: axisW, shrink: false }),
-                chartTray(`${keyPrefix}-alloc-tray`, { grow: 1, minW: 48, h: ah + 4, radius: 4, px: 3, py: 2 }, allocImg),
-            ]),
-            ui.row({ key: `${keyPrefix}-alloc-meta`, w: "full", h: 13, pl: axisW + 6, align: "center", justify: "between", shrink: false }, [
-                ui.text("UI allocations", MICRO),
-                ui.text(`avg ${allocStr}`, { ...MICRO, color: "text-muted" }),
-            ])
+            )
         );
+    }
+    rows.push(plotRow, allocRow, allocMetaRow);
 
-        return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, rows);
-    });
+    return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, rows);
 }
 
-function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCaches, keyPrefix, preMode, preData, trailingReserve, sectionW) {
+function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCaches, keyPrefix, preMode, preData, trailingReserve, sectionW, seeded) {
     const w = snap.window;
     // Read stage mode outside `v.Memo` so any host state subscriptions stay active on memo hits.
     const mode = preMode || (env.getStageMode() === "spike" ? "spike" : "avg");
@@ -1552,64 +1740,57 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
 
     const rs = Math.max(54, Math.round(ringSize));
     const sw = rs >= 78 ? 7.5 : 6.5;
-    const ringKey = stageRingKey(data, mode, rs, themeTag, activeCulpritKey);
+    const centerStr = data.centerMs != null ? fmt1(data.centerMs) : "—";
+    // Match `renderStageRing` denominator so percentages never exceed 100% or disagree with arcs.
+    const denom = Math.max(data.centerMs > 0 ? data.centerMs : 0, data.total > 0 ? data.total : 0);
 
-    const memoCache = showInlineCaches ? fmtCachePct(w.caches?.memo, false) : null;
-    const paintCache = showInlineCaches ? fmtCachePct(w.caches?.paint, false) : null;
-    const appCache = showInlineCaches ? fmtCachePct(w.caches?.app, false) : null;
-    const cacheKey = showInlineCaches
-        ? `${memoCache.text}:${memoCache.cold ? 1 : 0}|${paintCache.text}:${paintCache.cold ? 1 : 0}|${appCache.text}:${appCache.cold ? 1 : 0}`
-        : "";
-    const memoKey =
-        `${themeId}:${ringKey}:${data.slices.length}:${data.emptyReason}:${showCulprit ? headingCulprit : ""}:` +
-        `${showInlineCaches ? 1 : 0}:${reserveW}:${narrowRows ? 1 : 0}:${cacheKey}`;
-
-    return memo(v, `${keyPrefix}-stages`, memoKey, () => {
-        const ramp = dark ? STAGE_RAMPS.dark : STAGE_RAMPS.light;
-        // Match `renderStageRing` denominator so percentages never exceed 100% or disagree with arcs.
-        const denom = Math.max(data.centerMs > 0 ? data.centerMs : 0, data.total > 0 ? data.total : 0);
-
-        const headerRow = ui.row(
+    const hdrKey = `${mode}|${showCulprit ? headingCulprit : ""}|${reserveW}|${themeId}|${themeTag}`;
+    const headerRow = memo(v, `${keyPrefix}-st-hdr-m`, hdrKey, () => {
+        const rightBtns = [
+            ghostLink(
+                `${keyPrefix}-avg`,
+                "Avg",
+                mode === "avg",
+                () => env.setStageMode("avg"),
+                "Rolling mean stage durations"
+            ),
+            sepDot(`${keyPrefix}-ms`),
+            ghostLink(
+                `${keyPrefix}-spike`,
+                "Spike",
+                mode === "spike",
+                () => env.setStageMode("spike"),
+                "Worst captured frame stage breakdown"
+            ),
+        ];
+        if (reserveW > 0) {
+            rightBtns.push(ui.box({ w: reserveW, h: 1, shrink: false }));
+        }
+        return ui.row(
             { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
             [
-                ui.row({ gap: 6, align: "center", grow: 1, shrink: true, minW: 0, clip: true }, [
-                    ui.text("Stages", { ...SECTION_TITLE, shrink: false }),
+                ui.row(STAGE_HDR_LEFT_ROW, [
+                    ui.text("Stages", SECTION_TITLE_NOSHRINK),
                     showCulprit
-                        ? ui.row({ gap: 4, align: "center", grow: 1, shrink: true, minW: 0 }, [
+                        ? ui.row(STAGE_CULPRIT_ROW, [
                               sepDot(`${keyPrefix}-cs`),
-                              ui.text(headingCulprit, {
-                                  ...MICRO,
-                                  color: "text-muted",
-                                  weight: "medium",
-                                  truncate: true,
-                                  shrink: true,
-                                  minW: 0,
-                              }),
+                              ui.text(headingCulprit, MICRO_CULPRIT),
                           ])
-                        : ui.row({ w: 0, h: 0 }),
+                        : ui.row(EMPTY_ROW_PROPS),
                 ]),
-                ui.row({ gap: 2, align: "center", shrink: false }, [
-                    ghostLink(
-                        `${keyPrefix}-avg`,
-                        "Avg",
-                        mode === "avg",
-                        () => env.setStageMode("avg"),
-                        "Rolling mean stage durations"
-                    ),
-                    sepDot(`${keyPrefix}-ms`),
-                    ghostLink(
-                        `${keyPrefix}-spike`,
-                        "Spike",
-                        mode === "spike",
-                        () => env.setStageMode("spike"),
-                        "Worst captured frame stage breakdown"
-                    ),
-                    ...(reserveW > 0 ? [ui.box({ w: reserveW, h: 1, shrink: false })] : []),
-                ]),
+                ui.row(GAP2_ROW, rightBtns),
             ]
         );
+    });
 
-        const ringEl = ui.box({ key: `${keyPrefix}-ring-box`, w: rs, h: rs, shrink: false }, [
+    // Structural chart memo: live `stageRing` updates in place inside paint via passive `stage_gen`,
+    // never keyed on `ms.toFixed(2)` / `centerMs.toFixed(2)`. Wrapped in `ui.box` so `v.Memo` does
+    // not overwrite the inner `ui.perfChart`'s explicit `key`.
+    const ringChartKey =
+        `${seeded ? `s:${seeded}:${w.revision}:${stageRingKey(data, mode, rs, themeTag, activeCulpritKey)}` : "live"}|` +
+        `${mode}|${rs}|${sw}|${activeCulpritKey || "none"}|${themeTag}`;
+    const ringChartEl = memo(v, `${keyPrefix}-ring-chart-m`, ringChartKey, () =>
+        ui.box({ w: rs, h: rs }, [
             ui.perfChart({
                 key: `${keyPrefix}-ring-chart`,
                 kind: "stageRing",
@@ -1619,104 +1800,145 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
                 w: rs,
                 h: rs,
             }),
-            ui.col({ pin: { top: 0, left: 0, right: 0, bottom: 0 }, center: true, gap: 0 }, [
-                ui.text(data.centerMs != null ? fmt1(data.centerMs) : "—", {
-                    size: rs >= 78 ? 14 : 12.5,
-                    weight: "medium",
-                    lineHeight: rs >= 78 ? 16 : 14,
-                    tracking: -0.04,
-                    tabular: true,
-                    color: "text-chrome",
-                    noWrap: true,
-                    dir: "ltr",
-                }),
-                ui.text("ms", { ...AXIS_TEXT, size: 9 }),
-            ]),
-        ]);
+        ])
+    );
 
+    const ringCenterEl = memo(
+        v,
+        `${keyPrefix}-ring-ctr-m`,
+        `${centerStr}|${rs >= 78 ? 1 : 0}|${themeId}|${themeTag}`,
+        () =>
+            ui.col(RING_CENTER_PIN, [
+                ui.text(centerStr, rs >= 78 ? RING_CENTER_LG : RING_CENTER_SM),
+                ui.text("ms", AXIS_TEXT_9),
+            ])
+    );
+
+    const ringEl = ui.box({ key: `${keyPrefix}-ring-box`, w: rs, h: rs, shrink: false }, [
+        ringChartEl,
+        ringCenterEl,
+    ]);
+
+    let rowsKey;
+    if (!data.available) {
+        rowsKey = `empty|${data.emptyReason}|${themeId}|${themeTag}`;
+    } else {
+        const parts = new Array(data.slices.length);
+        for (let i = 0; i < data.slices.length; i++) {
+            const sl = data.slices[i];
+            const pct = denom > 0 ? Math.round((sl.ms / denom) * 100) : 0;
+            parts[i] = `${sl.key}:${fmt2(sl.ms)}:${pct}`;
+        }
+        rowsKey = `${activeCulpritKey || ""}|${narrowRows ? 1 : 0}|${themeId}|${themeTag}|${parts.join(",")}`;
+    }
+    const rowsEl = memo(v, `${keyPrefix}-st-rows-m`, rowsKey, () => {
+        if (!data.available) {
+            return ui.col({ key: `${keyPrefix}-empty`, grow: 1, minW: 0, center: true, py: 8 }, [
+                ui.text(data.emptyReason, MICRO),
+            ]);
+        }
+        const pal = getPalette(dark);
         const rowH = data.slices.length >= 8 ? 13 : data.slices.length >= 7 ? 14 : 15;
         const rowGap = data.slices.length >= 7 ? 1.5 : 2.5;
-        const rowsEl = data.available
-            ? ui.col(
-                  { key: `${keyPrefix}-rows`, grow: 1, minW: 0, gap: rowGap, justify: "center" },
-                  data.slices.map((sl, idx) => {
-                      const isCulprit = !!(activeCulpritKey && sl.key === activeCulpritKey);
-                      const swatch = isCulprit
-                          ? vermilionHex(dark)
-                          : ui.hex((ramp[sl.rampIndex] || "#8f8f8f") + "ff");
-                      const pct = denom > 0 ? Math.round((sl.ms / denom) * 100) : 0;
-                      // Positional key prevents live rank swaps from mid-spring overlapping text.
-                      const rowGapX = narrowRows ? 4 : 6;
-                      const valW = narrowRows ? 42 : 48;
-                      const pctW = narrowRows ? 22 : 27;
-                      const lblSize = narrowRows ? 10.5 : 11;
-                      const valSize = narrowRows ? 10 : 11;
-                      return ui.row(
-                          { key: `${keyPrefix}-r-${idx}`, w: "full", h: rowH, align: "center", gap: rowGapX },
-                          [
-                              ui.box({ w: 5, h: 5, radius: 1.5, fill: swatch, shrink: false }),
-                              ui.row({ grow: 1, shrink: true, minW: 0, align: "center" }, [
-                                  ui.text(sl.label, {
-                                      ...ROW_LABEL,
-                                      size: lblSize,
-                                      lineHeight: rowH,
-                                      color: isCulprit ? "text-chrome" : "text-muted",
-                                      weight: isCulprit ? "medium" : "regular",
-                                      truncate: true,
-                                      shrink: true,
-                                      minW: 0,
-                                  }),
-                              ]),
-                              rightCell(valW, ui.text(`${fmt2(sl.ms)} ms`, { ...ROW_VALUE, size: valSize, lineHeight: rowH })),
-                              rightCell(pctW, ui.text(`${pct}%`, narrowRows ? { ...MICRO, size: 9.5 } : MICRO)),
-                          ]
-                      );
-                  })
-              )
-            : ui.col({ key: `${keyPrefix}-empty`, grow: 1, minW: 0, center: true, py: 8 }, [
-                  ui.text(data.emptyReason, MICRO),
-              ]);
-
-        const children = [
-            headerRow,
-            ui.row({ key: `${keyPrefix}-body`, w: "full", grow: 1, minH: 0, gap: narrowRows ? 8 : 12, align: "center" }, [
-                ringEl,
-                rowsEl,
-            ]),
-        ];
-
-        if (showInlineCaches) {
-            const cItem = (label, res, k) =>
-                ui.row({ key: k, gap: 4, align: "center", shrink: false }, [
-                    ui.text(label, MICRO),
-                    ui.text(res.text, {
-                        ...META_MED,
-                        color: res.cold ? mutedAmberHex(dark) : "text-chrome",
-                    }),
-                ]);
-            children.push(hRule(`${keyPrefix}-cr`));
-            children.push(
-                ui.row(
-                    { key: `${keyPrefix}-caches`, w: "full", h: 17, align: "center", justify: "between", gap: 6, shrink: false },
-                    [
-                        ui.text("Cache", { ...MICRO, color: "text-muted" }),
-                        ui.row({ gap: 6, align: "center", shrink: false }, [
-                            cItem("Memo", memoCache, `${keyPrefix}-cm`),
-                            sepDot(`${keyPrefix}-cs1`),
-                            cItem("Paint", paintCache, `${keyPrefix}-cp`),
-                            sepDot(`${keyPrefix}-cs2`),
-                            cItem("App", appCache, `${keyPrefix}-ca`),
-                        ]),
-                    ]
-                )
+        const rowGapX = narrowRows ? 4 : 6;
+        const valW = narrowRows ? 42 : 48;
+        const pctW = narrowRows ? 22 : 27;
+        const styleSet = STAGE_ROW_STYLES[rowH][narrowRows ? 1 : 0];
+        const rowNodes = new Array(data.slices.length);
+        for (let idx = 0; idx < data.slices.length; idx++) {
+            const sl = data.slices[idx];
+            const isCulprit = !!(activeCulpritKey && sl.key === activeCulpritKey);
+            const swatchProps = isCulprit
+                ? pal.stageSwatchCulprit
+                : pal.stageSwatchBoxes[sl.rampIndex] || pal.stageSwatchFallback;
+            const pct = denom > 0 ? Math.round((sl.ms / denom) * 100) : 0;
+            // Positional key prevents live rank swaps from mid-spring overlapping text.
+            rowNodes[idx] = ui.row(
+                { key: `${keyPrefix}-r-${idx}`, w: "full", h: rowH, align: "center", gap: rowGapX },
+                [
+                    ui.box(swatchProps),
+                    ui.row(STAGE_LABEL_WRAP, [
+                        ui.text(sl.label, isCulprit ? styleSet.labelCulprit : styleSet.labelNormal),
+                    ]),
+                    rightCell(valW, ui.text(`${fmt2(sl.ms)} ms`, styleSet.value)),
+                    rightCell(pctW, ui.text(`${pct}%`, styleSet.pct)),
+                ]
             );
         }
-
-        return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, children);
+        return ui.col({ key: `${keyPrefix}-rows`, grow: 1, minW: 0, gap: rowGap, justify: "center" }, rowNodes);
     });
+
+    const children = [
+        headerRow,
+        ui.row({ key: `${keyPrefix}-body`, w: "full", grow: 1, minH: 0, gap: narrowRows ? 8 : 12, align: "center" }, [
+            ringEl,
+            rowsEl,
+        ]),
+    ];
+
+    if (showInlineCaches) {
+        const memoCache = fmtCachePct(w.caches?.memo, false);
+        const paintCache = fmtCachePct(w.caches?.paint, false);
+        const appCache = fmtCachePct(w.caches?.app, false);
+        const cacheKey =
+            `${memoCache.text}:${memoCache.cold ? 1 : 0}|` +
+            `${paintCache.text}:${paintCache.cold ? 1 : 0}|` +
+            `${appCache.text}:${appCache.cold ? 1 : 0}|${themeId}|${themeTag}`;
+        children.push(
+            memo(v, `${keyPrefix}-st-cache-m`, cacheKey, () => {
+                const pal = getPalette(dark);
+                const cItem = (label, res, k) =>
+                    ui.row({ key: k, gap: 4, align: "center", shrink: false }, [
+                        ui.text(label, MICRO),
+                        ui.text(res.text, res.cold ? pal.metaMedAmber : META_MED),
+                    ]);
+                return ui.col(STAGE_CACHE_WRAP, [
+                    hRule(`${keyPrefix}-cr`),
+                    ui.row(
+                        { key: `${keyPrefix}-caches`, w: "full", h: 17, align: "center", justify: "between", gap: 6, shrink: false },
+                        [
+                            ui.text("Cache", MICRO_MUTED),
+                            ui.row(GAP6_ROW, [
+                                cItem("Memo", memoCache, `${keyPrefix}-cm`),
+                                sepDot(`${keyPrefix}-cs1`),
+                                cItem("Paint", paintCache, `${keyPrefix}-cp`),
+                                sepDot(`${keyPrefix}-cs2`),
+                                cItem("App", appCache, `${keyPrefix}-ca`),
+                            ]),
+                        ]
+                    ),
+                ]);
+            })
+        );
+    }
+
+    return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, children);
 }
 
-function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPrefix, trailingActions, actionsKey) {
+function renderMemoryHeader(keyPrefix, dark, nonRssPrimary, showRestInline, restDropMb, showSlopeInline, slopeText, climbing, trailingActions) {
+    const headerRight = [];
+    if (showRestInline) {
+        const restPrefix = nonRssPrimary ? "RSS rest " : "Rest ";
+        headerRight.push(
+            ui.text(`${restPrefix}${restDropMb > 0 ? "-" : "+"}${Math.abs(restDropMb)} MB`, MICRO_MUTED),
+            sepDot(`${keyPrefix}-rs`)
+        );
+    }
+    if (showSlopeInline) {
+        headerRight.push(ui.text(slopeText, climbing ? getPalette(dark).metaAmberMed : META_FAINT));
+    }
+    if (trailingActions) {
+        const actionNode = typeof trailingActions === "function" ? trailingActions() : trailingActions;
+        if (headerRight.length > 0) headerRight.push(ui.box(SPACER_2X1));
+        headerRight.push(actionNode);
+    }
+    return ui.row(
+        { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
+        [ui.text("Memory", SECTION_TITLE), ui.row(GAP5_ROW, headerRight)]
+    );
+}
+
+function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPrefix, trailingActions, actionsKey, seeded) {
     const p = snap.process;
     const ms = cachedMemoryState(env, p);
     const mem = ms.mem;
@@ -1724,109 +1946,180 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
     const pm = mem.supported && !mem.waiting ? ms.pm : null;
     const bd = ms.bd;
     const nonRssPrimary = !!(pm && pm.kind !== "rss");
-    const restKey = mem.restAtMs != null ? Math.round(mem.restAtMs) : "none";
     const hasActions = !!trailingActions;
+    const actKey = actionsKey || (hasActions ? "1" : "0");
     const showRestInline = mem.restDropMb !== null && (!hasActions || sparkW >= 340);
     const showSlopeInline = !hasActions || sparkW >= (nonRssPrimary ? 275 : 255);
+
+    if (!mem.supported || mem.waiting) {
+        const idleKey = `${mem.supported ? "wait" : "unavail"}|${showSlopeInline ? 1 : 0}|${actKey}|${themeId}|${themeTag}`;
+        return memo(v, `${keyPrefix}-mem-idle-m`, idleKey, () => {
+            const headerRow = renderMemoryHeader(
+                keyPrefix,
+                dark,
+                false,
+                false,
+                null,
+                showSlopeInline,
+                "—",
+                false,
+                trailingActions
+            );
+            const trayKey = mem.supported ? `${keyPrefix}-wait` : `${keyPrefix}-unavail`;
+            const msg = mem.supported ? "Waiting for memory sample" : "Process memory unavailable on web";
+            return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
+                headerRow,
+                chartTray(trayKey, { w: "full", grow: 1, minH: 48, radius: 6, pad: 8 }, ui.col(FULL_CENTER_COL, [ui.text(msg, MICRO)])),
+            ]);
+        });
+    }
+
     // Preserve `chartTray` `minH: 48` by only showing the 3 pt split bar + 3 pt gap when `sparkH >= 54`.
     const showSplitBar = !!bd && sparkH >= 54;
     const effSparkH = showSplitBar ? sparkH - 6 : sparkH;
     const rowBudgetTier = effSparkH >= 72 ? 4 : effSparkH >= 56 ? 3 : 2;
     // Keep "RSS peak" explicit beside Private WS; omit from hero (still in tooltip) when too narrow.
-    const showHeroPeak = !(pm && pm.kind === "privateWs" && sparkW < 224);
-    // Keep `p.revision` while `memorySpark` is mounted so the static history sparkline shifts on
-    // each new 1 Hz OS sample; drop it when unsupported or waiting (placeholder text only).
-    const memRev = mem.supported && !mem.waiting ? (p ? p.revision : "n") : "idle";
-    const memoKey =
-        `${memRev}:${p ? p.status : "n"}:${themeId}:${themeTag}:${restKey}:` +
-        `${pm ? pm.kind : ""}:${actionsKey || (hasActions ? "1" : "0")}:${showRestInline ? 1 : 0}${showSlopeInline ? 1 : 0}${showSplitBar ? 1 : 0}:${rowBudgetTier}:${showHeroPeak ? 1 : 0}`;
+    const showHeroPeak = !(pm.kind === "privateWs" && sparkW < 224);
 
-    return memo(v, `${keyPrefix}-memory`, memoKey, () => {
-        const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
-        const slopePrefix = nonRssPrimary ? "RSS " : "";
-        const slopeText =
-            mem.slopeMbS === null ? "—" : `${slopePrefix}${fmtSignedRate(mem.slopeMbS, 1)}`;
+    const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
+    const slopePrefix = nonRssPrimary ? "RSS " : "";
+    const slopeText = mem.slopeMbS === null ? "—" : `${slopePrefix}${fmtSignedRate(mem.slopeMbS, 1)}`;
+    const hdrKey =
+        `${showRestInline ? `${nonRssPrimary ? 1 : 0}:${mem.restDropMb}` : ""}|` +
+        `${showSlopeInline ? `${slopeText}:${climbing ? 1 : 0}` : ""}|${actKey}|${themeId}|${themeTag}`;
+    const headerRow = memo(v, `${keyPrefix}-mem-hdr-m`, hdrKey, () =>
+        renderMemoryHeader(
+            keyPrefix,
+            dark,
+            nonRssPrimary,
+            showRestInline,
+            mem.restDropMb,
+            showSlopeInline,
+            slopeText,
+            climbing,
+            trailingActions
+        )
+    );
 
-        const headerRight = [];
-        if (showRestInline) {
-            const restPrefix = nonRssPrimary ? "RSS rest " : "Rest ";
-            headerRight.push(
-                ui.text(`${restPrefix}${mem.restDropMb > 0 ? "-" : "+"}${Math.abs(mem.restDropMb)} MB`, {
-                    ...MICRO,
-                    color: "text-muted",
-                }),
-                sepDot(`${keyPrefix}-rs`)
-            );
+    const s = mem.latest;
+    const isPrivateWs = pm.kind === "privateWs";
+    const heapTrimmed = isHeapExceedingPrimary(pm);
+    const alloc = bd || allocatorCommitInfo(pm);
+    const priStr = fmtMb(pm.bytes, false);
+    const peakStr = pm.peakBytes != null ? fmtMb(pm.peakBytes, false) : "";
+    const heapStr = fmtMb(s.heapLiveBytes, false);
+    const nonHeapStr = bd ? fmtMb(bd.nonHeapPrivateBytes, false) : "";
+    const approxOtherStr = bd && bd.barHasSlack && bd.approxOtherResidentBytes !== null ? fmtMb(bd.approxOtherResidentBytes, false) : "";
+    const allocKey = alloc
+        ? `${alloc.allocCommitBytes !== null ? fmtMb(alloc.allocCommitBytes, false) : ""}:` +
+          `${alloc.allocatorGapBytes !== null ? fmtMb(alloc.allocatorGapBytes, false) : ""}:` +
+          `${alloc.allocReservedBytes !== null ? fmtMb(alloc.allocReservedBytes, false) : ""}:` +
+          `${alloc.nonAllocCommitBytes !== null ? fmtMb(alloc.nonAllocCommitBytes, false) : ""}`
+        : "";
+
+    const heroKey =
+        `${pm.kind}|${priStr}|${showHeroPeak ? 1 : 0}|${peakStr}|${heapStr}|` +
+        `${bd ? `${bd.heapPct}:${bd.overheadPct}:${nonHeapStr}:${approxOtherStr}` : ""}|` +
+        `${heapTrimmed ? 1 : 0}|${allocKey}|${themeId}|${themeTag}`;
+    const heroRow = memo(v, `${keyPrefix}-mem-hero-m`, heroKey, () => {
+        const trimmedHeroHelp = heapTrimmed
+            ? `${pm.label} ${priStr} · Heap live ${heapStr} · ${HEAP_EXCEEDS_WS_NOTE}`
+            : null;
+        const baseHeroPriHelp = bd
+            ? `${memorySplitTooltip(pm, bd)} · Task Manager Memory`
+            : trimmedHeroHelp
+              ? `${trimmedHeroHelp} · Task Manager Memory`
+              : "Private WS = Task Manager Memory; RSS adds shareable working set (DLLs, mapped files, and shared memory).";
+        const heroPriHelp =
+            !showHeroPeak && pm.peakBytes !== null ? `${baseHeroPriHelp} · RSS peak ${peakStr}` : baseHeroPriHelp;
+        const nonPrivateHeroHelp = bd ? memorySplitTooltip(pm, bd) : trimmedHeroHelp;
+        const heroItems =
+            isPrivateWs || nonPrivateHeroHelp
+                ? [
+                      ui.row(
+                          {
+                              key: `${keyPrefix}-hero-pri`,
+                              gap: 5,
+                              align: "center",
+                              shrink: false,
+                              help: isPrivateWs ? heroPriHelp : nonPrivateHeroHelp,
+                              helpSide: "top",
+                          },
+                          [ui.text(priStr, KPI_HERO), ui.text(pm.label, MICRO)]
+                      ),
+                  ]
+                : [ui.text(priStr, KPI_HERO), ui.text(pm.label, MICRO)];
+
+        if (pm.peakBytes != null && showHeroPeak) {
+            heroItems.push(sepDot(`${keyPrefix}-pk`));
+            if (isPrivateWs) {
+                heroItems.push(
+                    ui.row(
+                        {
+                            key: `${keyPrefix}-hero-pk`,
+                            gap: 5,
+                            align: "center",
+                            shrink: false,
+                            help: "Peak total working set (RSS); Windows does not report peak Private WS.",
+                            helpSide: "top",
+                        },
+                        [ui.text(pm.peakLabel, MICRO), ui.text(peakStr, META)]
+                    )
+                );
+            } else {
+                heroItems.push(ui.text(pm.peakLabel, MICRO), ui.text(peakStr, META));
+            }
         }
-        if (showSlopeInline) {
-            headerRight.push(
-                ui.text(slopeText, {
-                    ...META,
-                    color: climbing ? mutedAmberHex(dark) : "text-faint",
-                    weight: climbing ? "medium" : "regular",
-                })
-            );
-        }
-        if (trailingActions) {
-            const actionNode = typeof trailingActions === "function" ? trailingActions() : trailingActions;
-            if (headerRight.length > 0) headerRight.push(ui.box({ w: 2, h: 1, shrink: false }));
-            headerRight.push(actionNode);
-        }
+        return ui.row({ key: `${keyPrefix}-hero`, w: "full", gap: 5, align: "center", shrink: false }, heroItems);
+    });
 
-        const headerRow = ui.row(
-            { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
-            [
-                ui.text("Memory", SECTION_TITLE),
-                ui.row({ gap: 5, align: "center", shrink: false }, headerRight),
-            ]
-        );
+    // Structural chart memo: live `memorySpark` updates in place inside paint via passive `mem_gen`,
+    // never keyed on monotonic 1 Hz `p.revision` or `memTip`. Staying passive intentionally lets
+    // quiet sub-MB noise (identical rounded labels) preserve idle-paint skips and `App::on_rest`.
+    const sparkKey = `${seeded ? `s:${seeded}:${p ? p.revision : 0}` : "live"}|${pm.kind}|${themeId}|${themeTag}`;
+    const sparkTrayEl = memo(v, `${keyPrefix}-mem-spark-m`, sparkKey, () =>
+        chartTray(
+            `${keyPrefix}-tray`,
+            {
+                w: "full",
+                grow: 1,
+                minH: 48,
+                radius: 6,
+                pad: 3,
+                help: SPARK_HELP[pm.kind] || SPARK_HELP.rss,
+                helpSide: "top",
+            },
+            ui.perfChart({ key: `${keyPrefix}-spark-chart`, kind: "memorySpark", w: "full", h: "full" })
+        )
+    );
 
-        if (!mem.supported) {
-            return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
-                headerRow,
-                chartTray(
-                    `${keyPrefix}-unavail`,
-                    { w: "full", grow: 1, minH: 48, radius: 6, pad: 8 },
-                    ui.col({ w: "full", h: "full", center: true }, [
-                        ui.text("Process memory unavailable on web", MICRO),
-                    ])
-                ),
-            ]);
-        }
+    const visualBlock = showSplitBar
+        ? ui.col({ key: `${keyPrefix}-vis`, w: "full", grow: 1, minH: 54, gap: 3 }, [
+              sparkTrayEl,
+              memo(
+                  v,
+                  `${keyPrefix}-mem-split-m`,
+                  `${pm.kind}|${priStr}|${heapStr}|${nonHeapStr}|${bd.heapPct}|` +
+                      `${Math.round(bd.barLiveFrac * 1000)}|` +
+                      `${bd.barHasSlack ? `${Math.round(bd.barSlackFrac * 1000)}:${approxOtherStr}` : "0"}|` +
+                      `${allocKey}|${themeId}|${themeTag}`,
+                  () => memorySplitBar(`${keyPrefix}-split`, dark, pm, bd)
+              ),
+          ])
+        : sparkTrayEl;
 
-        if (mem.waiting) {
-            return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
-                headerRow,
-                chartTray(
-                    `${keyPrefix}-wait`,
-                    { w: "full", grow: 1, minH: 48, radius: 6, pad: 8 },
-                    ui.col({ w: "full", h: "full", center: true }, [
-                        ui.text("Waiting for memory sample", MICRO),
-                    ])
-                ),
-            ]);
-        }
-
-        const s = mem.latest;
-        const isPrivateWs = pm.kind === "privateWs";
-        const sparkImg = ui.perfChart({
-            key: `${keyPrefix}-spark-chart`,
-            kind: "memorySpark",
-            w: "full",
-            h: "full",
-        });
-
-        const sparkHelp = isPrivateWs
-            ? "Private WS (solid) and live heap (dashed). Matches Windows Task Manager Memory."
-            : pm.kind === "footprint"
-              ? "Physical footprint (solid), peak (dashed), and live heap (dashed)."
-              : "RSS working set (solid), peak (dashed), and live heap (dashed).";
-
-        const heapTrimmed = isHeapExceedingPrimary(pm);
-        const alloc = bd || allocatorCommitInfo(pm);
+    const rssStr = isPrivateWs ? fmtMb(pm.rssBytes, false) : "";
+    const sharedStr = isPrivateWs && pm.sharedBytes !== null ? fmtMb(pm.sharedBytes, false) : "";
+    const commitStr = isPrivateWs && rowBudgetTier >= 3 ? fmtMb(pm.commitBytes, false) : "";
+    const secStr = !isPrivateWs ? fmtMb(pm.secondary.bytes, false) : "";
+    const rowsKey =
+        `${pm.kind}|${isPrivateWs ? `${rssStr}:${sharedStr}:${commitStr}` : `${pm.secondary.label}:${secStr}`}|` +
+        `${peakStr}|${heapStr}|${bd ? `${bd.heapPct}:${bd.overheadPct}:${nonHeapStr}` : ""}|` +
+        `${heapTrimmed ? 1 : 0}|${allocKey}|${rowBudgetTier}|${showHeroPeak ? 1 : 0}|${themeId}|${themeTag}`;
+    const rowsEl = memo(v, `${keyPrefix}-mem-rows-m`, rowsKey, () => {
         const heapSub = bd ? `${bd.heapPct}%` : null;
         const heapHelp = bd
-            ? `Counted allocator live heap bytes (${bd.heapPct}% of ${pm.label}; ${fmtMb(bd.nonHeapPrivateBytes, false)} / ${bd.overheadPct}% ${isPrivateWs ? "non-heap private" : "overhead"})`
+            ? `Counted allocator live heap bytes (${bd.heapPct}% of ${pm.label}; ${nonHeapStr} / ${bd.overheadPct}% ${isPrivateWs ? "non-heap private" : "overhead"})`
             : heapTrimmed
               ? `Counted allocator live heap bytes · ${HEAP_EXCEEDS_WS_NOTE}`
               : "Counted allocator live heap bytes";
@@ -1835,18 +2128,16 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
         if (isPrivateWs) {
             const baseRssHelp =
                 pm.sharedBytes !== null
-                    ? `Total working set (Private WS + ≈ ${fmtMb(pm.sharedBytes, false)} shareable WS: DLLs, mapped files, and shared memory)`
+                    ? `Total working set (Private WS + ≈ ${sharedStr} shareable WS: DLLs, mapped files, and shared memory)`
                     : "Total working set (includes shareable DLLs, mapped files, and shared memory)";
             const rssHelp =
-                !showHeroPeak && pm.peakBytes !== null
-                    ? `${baseRssHelp} · RSS peak ${fmtMb(pm.peakBytes, false)}`
-                    : baseRssHelp;
-            metricDefs.push({ key: `${keyPrefix}-rss`, label: "RSS", value: fmtMb(pm.rssBytes, false), help: rssHelp });
+                !showHeroPeak && pm.peakBytes !== null ? `${baseRssHelp} · RSS peak ${peakStr}` : baseRssHelp;
+            metricDefs.push({ key: `${keyPrefix}-rss`, label: "RSS", value: rssStr, help: rssHelp });
             if (rowBudgetTier >= 4 && pm.sharedBytes !== null) {
                 metricDefs.push({
                     key: `${keyPrefix}-shared`,
                     label: "Shared WS",
-                    value: `≈ ${fmtMb(pm.sharedBytes, false)}`,
+                    value: `≈ ${sharedStr}`,
                     help: "Approximate shareable working set (RSS − Private WS): shared DLLs, mapped files, and shared memory",
                 });
             }
@@ -1863,13 +2154,13 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
                             : "";
                     commitHelp =
                         alloc.allocatorGapBytes !== null && pm.heapBytes !== null
-                            ? `${commitHelp}: Heap live ${fmtMb(pm.heapBytes, false)} + Mimalloc slack ≈ ${fmtMb(alloc.allocatorGapBytes, false)} (commit ${fmtMb(alloc.allocCommitBytes, false)}${resNote})${otherNote}`
+                            ? `${commitHelp}: Heap live ${heapStr} + Mimalloc slack ≈ ${fmtMb(alloc.allocatorGapBytes, false)} (commit ${fmtMb(alloc.allocCommitBytes, false)}${resNote})${otherNote}`
                             : `${commitHelp}: Mimalloc commit ${fmtMb(alloc.allocCommitBytes, false)}${resNote}${otherNote}`;
                 }
                 metricDefs.push({
                     key: `${keyPrefix}-commit`,
                     label: "Commit",
-                    value: fmtMb(pm.commitBytes, false),
+                    value: commitStr,
                     help: commitHelp,
                 });
             }
@@ -1877,7 +2168,7 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
                 key: `${keyPrefix}-heap`,
                 label: "Heap live",
                 sub: heapSub,
-                value: fmtMb(s.heapLiveBytes, false),
+                value: heapStr,
                 help: heapHelp,
             });
         } else {
@@ -1888,14 +2179,14 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
             metricDefs.push({
                 key: `${keyPrefix}-sec`,
                 label: pm.secondary.label,
-                value: fmtMb(pm.secondary.bytes, false),
+                value: secStr,
                 help: secHelp,
             });
             metricDefs.push({
                 key: `${keyPrefix}-heap`,
                 label: "Heap live",
                 sub: heapSub,
-                value: fmtMb(s.heapLiveBytes, false),
+                value: heapStr,
                 help: heapHelp,
             });
         }
@@ -1913,94 +2204,19 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
                 rowProps.helpSide = "top";
             }
             const leftNode = d.sub
-                ? ui.row({ gap: 4, align: "center", shrink: false }, [
-                      ui.text(d.label, labelStyle),
-                      ui.text(d.sub, MICRO),
-                  ])
+                ? ui.row(MEM_SUB_ROW, [ui.text(d.label, labelStyle), ui.text(d.sub, MICRO)])
                 : ui.text(d.label, labelStyle);
             return ui.row(rowProps, [leftNode, rightCell(valW, ui.text(d.value, valueStyle))]);
         });
-
-        const trimmedHeroHelp = heapTrimmed
-            ? `${pm.label} ${fmtMb(pm.bytes, false)} · Heap live ${fmtMb(pm.heapBytes, false)} · ${HEAP_EXCEEDS_WS_NOTE}`
-            : null;
-        const baseHeroPriHelp = bd
-            ? `${memorySplitTooltip(pm, bd)} · Task Manager Memory`
-            : trimmedHeroHelp
-              ? `${trimmedHeroHelp} · Task Manager Memory`
-              : "Private WS = Task Manager Memory; RSS adds shareable working set (DLLs, mapped files, and shared memory).";
-        const heroPriHelp =
-            !showHeroPeak && pm.peakBytes !== null
-                ? `${baseHeroPriHelp} · RSS peak ${fmtMb(pm.peakBytes, false)}`
-                : baseHeroPriHelp;
-        const nonPrivateHeroHelp = bd ? memorySplitTooltip(pm, bd) : trimmedHeroHelp;
-        const heroItems =
-            isPrivateWs || nonPrivateHeroHelp
-                ? [
-                      ui.row(
-                          {
-                              key: `${keyPrefix}-hero-pri`,
-                              gap: 5,
-                              align: "center",
-                              shrink: false,
-                              help: isPrivateWs ? heroPriHelp : nonPrivateHeroHelp,
-                              helpSide: "top",
-                          },
-                          [ui.text(fmtMb(pm.bytes, false), KPI_HERO), ui.text(pm.label, MICRO)]
-                      ),
-                  ]
-                : [ui.text(fmtMb(pm.bytes, false), KPI_HERO), ui.text(pm.label, MICRO)];
-
-        if (pm.peakBytes != null && showHeroPeak) {
-            heroItems.push(sepDot(`${keyPrefix}-pk`));
-            if (isPrivateWs) {
-                heroItems.push(
-                    ui.row(
-                        {
-                            key: `${keyPrefix}-hero-pk`,
-                            gap: 5,
-                            align: "center",
-                            shrink: false,
-                            help: "Peak total working set (RSS); Windows does not report peak Private WS.",
-                            helpSide: "top",
-                        },
-                        [
-                            ui.text(pm.peakLabel, MICRO),
-                            ui.text(fmtMb(pm.peakBytes, false), META),
-                        ]
-                    )
-                );
-            } else {
-                heroItems.push(
-                    ui.text(pm.peakLabel, MICRO),
-                    ui.text(fmtMb(pm.peakBytes, false), META)
-                );
-            }
-        }
-
-        const splitBar = showSplitBar ? memorySplitBar(`${keyPrefix}-split`, dark, pm, bd) : null;
-        const visualBlock = splitBar
-            ? ui.col({ key: `${keyPrefix}-vis`, w: "full", grow: 1, minH: 54, gap: 3 }, [
-                  chartTray(
-                      `${keyPrefix}-tray`,
-                      { w: "full", grow: 1, minH: 48, radius: 6, pad: 3, help: sparkHelp, helpSide: "top" },
-                      sparkImg
-                  ),
-                  splitBar,
-              ])
-            : chartTray(
-                  `${keyPrefix}-tray`,
-                  { w: "full", grow: 1, minH: 48, radius: 6, pad: 3, help: sparkHelp, helpSide: "top" },
-                  sparkImg
-              );
-
-        return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
-            headerRow,
-            ui.row({ key: `${keyPrefix}-hero`, w: "full", gap: 5, align: "center", shrink: false }, heroItems),
-            visualBlock,
-            ui.col({ key: `${keyPrefix}-rows`, w: "full", gap: rowGap, shrink: false }, metricRows),
-        ]);
+        return ui.col({ key: `${keyPrefix}-rows`, w: "full", gap: rowGap, shrink: false }, metricRows);
     });
+
+    return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
+        headerRow,
+        heroRow,
+        visualBlock,
+        rowsEl,
+    ]);
 }
 
 // ---- Layout 1: Bottom · Full (`h: 224` card in `window.bottom`) --------------------------------
@@ -2011,7 +2227,7 @@ const BOTTOM_CTL_ICON = 13;
 const BOTTOM_CTL_RIGHT = 12;
 const BOTTOM_CTL_PAIR_W = BOTTOM_CTL_SIZE * 2 + 2;
 
-function renderBottomFullBody(env, v, snap, winW, cardH, dark, themeId) {
+function renderBottomFullBody(env, v, snap, winW, cardH, dark, themeId, seeded) {
     const cardW = Math.max(240, winW - 16);
     const innerH = cardH - 20;
     const allocH = 14;
@@ -2049,16 +2265,17 @@ function renderBottomFullBody(env, v, snap, winW, cardH, dark, themeId) {
                     stacked3 ? stackedPlotH : unstackedPlotH,
                     allocH,
                     { stacked: stacked3 },
-                    "bf"
+                    "bf",
+                    seeded
                 ),
             ]),
             vRule("bf-div-1"),
             ui.col({ key: "bf-c2", w: stageW, shrink: false, h: "full" }, [
-                renderStageSection(env, v, snap, dark, themeId, ringSize, stageW >= 245 && innerH >= 170, "bf", null, null, 0, stageW),
+                renderStageSection(env, v, snap, dark, themeId, ringSize, stageW >= 245 && innerH >= 170, "bf", null, null, 0, stageW, seeded),
             ]),
             vRule("bf-div-2"),
             ui.col({ key: "bf-c3", w: memW, shrink: false, h: "full" }, [
-                renderMemorySection(env, v, snap, dark, themeId, memW - 10, sparkH, "bf", actions, `r:${tightAct ? 1 : 0}:${fullReserve}`),
+                renderMemorySection(env, v, snap, dark, themeId, memW - 10, sparkH, "bf", actions, `r:${tightAct ? 1 : 0}:${fullReserve}`, seeded),
             ])
         );
     } else if (showStages) {
@@ -2080,12 +2297,13 @@ function renderBottomFullBody(env, v, snap, winW, cardH, dark, themeId) {
                     stacked ? stackedPlotH : unstackedPlotH,
                     allocH,
                     { stacked, trailingActions: actions, actionsKey: "r:1:0" },
-                    "bf"
+                    "bf",
+                    seeded
                 ),
             ]),
             vRule("bf-div-1"),
             ui.col({ key: "bf-c2", w: stageW, shrink: false, h: "full" }, [
-                renderStageSection(env, v, snap, dark, themeId, ringSize, false, "bf", null, null, fullReserve + 2, stageW),
+                renderStageSection(env, v, snap, dark, themeId, ringSize, false, "bf", null, null, fullReserve + 2, stageW, seeded),
             ])
         );
     } else {
@@ -2104,7 +2322,8 @@ function renderBottomFullBody(env, v, snap, winW, cardH, dark, themeId) {
                     stacked ? stackedPlotH : unstackedPlotH,
                     allocH,
                     { stacked, trailingActions: actions, actionsKey: `r:1:${fullReserve}` },
-                    "bf"
+                    "bf",
+                    seeded
                 ),
             ])
         );
@@ -2126,7 +2345,7 @@ function renderBottomFullBody(env, v, snap, winW, cardH, dark, themeId) {
 
 // ---- Layout 2: Bottom · Tape (default chromeless `46 pt` seismograph card) ---------------------
 
-function renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact) {
+function renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact, seeded) {
     const cardW = Math.max(240, winW - 16);
     const w = snap.window;
     const l = w.latency;
@@ -2151,12 +2370,11 @@ function renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact) 
     const exportReserve = showExport ? BOTTOM_CTL_SIZE + 2 : 0;
     const showTray = showMem || innerW - leftEstW - exportReserve - ctlReserve - 20 >= 48;
     const hasFrames = snapHasFrames(snap);
-    const exportKey = showExport ? `${env.getExportState()}:${hasFrames ? 1 : 0}` : "0";
+    const exportSaving = showExport && env.getExportState() === "saving";
+    const exportKey = showExport ? `${exportSaving ? 1 : 0}:${hasFrames ? 1 : 0}` : "0";
     const tapeH = 26;
     const themeTag = dark ? "d" : "l";
 
-    // Key on formatted visible KPI strings (no monotonic `w.revision` / `p.revision`).
-    // Live `tapeH` `ui.perfChart` updates inside paint via passive `drawn_gen`.
     const pm = ms.pm;
     const p995 = fmtBinShort(l.p995, budget);
     const actKind = w.activity ? w.activity.kind || "" : "";
@@ -2170,94 +2388,105 @@ function renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact) 
         showMemBlock && showSlope
             ? `${pm.kind === "privateWs" ? "RSS " : ""}${fmtSignedRate(mem.slopeMbS, 1)}`
             : "";
-    const frozenRev = w.capture === "frozen" ? w.revision : "";
-    const memoKey =
-        `${p995}|${actKind}|${act}|${l.verdict}|${frozenRev}|${stageKey}|${showMemBlock ? 1 : 0}|${memStr}|${slopeStr}|${memTip || ""}|` +
-        `${ceil}|${themeId}|${themeTag}|${tapeH}|${showStage ? 1 : 0}${showSlope ? 1 : 0}${showAct ? 1 : 0}${showTray ? 1 : 0}|${ctlReserve}|${exportKey}`;
 
-    return memo(v, "bt-body", memoKey, () => {
-        const rightItems = [];
-        if (stage) {
-            rightItems.push(
-                ui.row({ key: "bt-stg", gap: 4, align: "center", shrink: false }, [
-                    stage.highlight
-                        ? ui.box({ w: 4.5, h: 4.5, radius: 1.5, fill: vermilionHex(dark), shrink: false })
-                        : ui.row({ w: 0, h: 0 }),
-                    ui.text(stage.label, {
-                        ...META,
-                        color: stage.highlight ? "text-chrome" : "text-muted",
-                        weight: stage.highlight ? "medium" : "regular",
-                    }),
-                ])
-            );
-        }
-        if (showMemBlock) {
-            if (rightItems.length > 0) rightItems.push(sepDot("bt-s2"));
-            const memProps = { key: "bt-mem", gap: 4, align: "center", shrink: false };
-            if (memTip) {
-                memProps.help = memTip;
-                memProps.helpSide = "top";
+    const leftEl = memo(
+        v,
+        "bt-left-m",
+        `${p995}|${actKind}|${act}|${l.verdict}|${showAct ? 1 : 0}|${showTray ? 1 : 0}|${themeId}|${themeTag}`,
+        () => {
+            const leftItems = [
+                ledDot("bt-led", dark, l.verdict, actKind),
+                ui.text(`${p995} ms`, KPI_VALUE_13),
+                ui.text("p99.5", MICRO),
+            ];
+            if (showAct) {
+                leftItems.push(sepDot("bt-s0"), ui.text(act, META));
             }
-            rightItems.push(
-                ui.row(memProps, [
-                    ui.text(memStr, META_MED),
-                    showSlope
-                        ? ui.text(slopeStr, {
-                              ...MICRO,
-                              color: mutedAmberHex(dark),
-                              weight: "medium",
-                          })
-                        : ui.row({ w: 0, h: 0 }),
-                ])
+            return ui.row(
+                { key: "bt-left", gap: 6, align: "center", shrink: !showTray, minW: 0, clip: !showTray },
+                leftItems
             );
         }
-        // Export aligns cleanly beside the persistent pinned `[chevron] [×]` controls (2 pt gap).
-        const reserveSpacer = ui.box({ w: ctlReserve, h: 1, shrink: false });
-        const tailBtns = showExport
-            ? [exportButton("bt-export", env, hasFrames, true, BOTTOM_CTL_SIZE), reserveSpacer]
-            : [reserveSpacer];
-        rightItems.push(ui.row({ key: "bt-act", gap: 2, align: "center", shrink: false }, tailBtns));
+    );
 
-        const leftItems = [
-            ledDot("bt-led", dark, l.verdict, actKind),
-            ui.text(`${p995} ms`, { ...KPI_VALUE, size: 13 }),
-            ui.text("p99.5", MICRO),
-        ];
-        if (showAct) {
-            leftItems.push(sepDot("bt-s0"), ui.text(act, META));
-        }
-
-        const rowChildren = [
-            ui.row({ key: "bt-left", gap: 6, align: "center", shrink: !showTray, minW: 0, clip: !showTray }, leftItems),
-        ];
-        if (showTray) {
-            rowChildren.push(
+    const rowChildren = [leftEl];
+    if (showTray) {
+        // Structural chart memo: live `tapeH` updates inside paint via passive `drawn_gen`,
+        // never remounted when 1 Hz KPI text (`p995`, `act`, `stageKey`, `memStr`, `memTip`) changes.
+        const trayKey = `${seeded ? `s:${seeded}:${w.revision}` : "live"}|${ceil}|${tapeH}|${themeId}|${themeTag}`;
+        rowChildren.push(
+            memo(v, "bt-tray-m", trayKey, () =>
                 chartTray(
                     "bt-tray",
                     { grow: 1, minW: 48, h: tapeH + 4, radius: 5, pad: 2 },
                     ui.perfChart({ key: "bt-tape-chart", kind: "tapeH", ceilMs: ceil, w: "full", h: tapeH })
                 )
-            );
-        }
-        rowChildren.push(ui.row({ key: "bt-right", gap: 7, align: "center", shrink: false }, rightItems));
-
-        return ui.row(
-            {
-                key: "perf-bottom-tape",
-                w: "full",
-                h: "full",
-                px: BOTTOM_CTL_RIGHT,
-                gap: 10,
-                align: "center",
-                justify: showTray ? "start" : "between",
-                clip: true,
-            },
-            rowChildren
+            )
         );
-    });
+    }
+
+    const rightItems = [];
+    if (stage) {
+        rightItems.push(
+            memo(v, "bt-stg-m", `${stageKey}|${themeId}|${themeTag}`, () =>
+                ui.row({ key: "bt-stg", gap: 4, align: "center", shrink: false }, [
+                    stage.highlight ? ui.box(getPalette(dark).btStageDot) : ui.row(EMPTY_ROW_PROPS),
+                    ui.text(stage.label, stage.highlight ? META_STAGE_HI : META_STAGE_LO),
+                ])
+            )
+        );
+    }
+    if (showMemBlock) {
+        if (rightItems.length > 0) rightItems.push(sepDot("bt-s2"));
+        rightItems.push(
+            memo(
+                v,
+                "bt-mem-m",
+                `${memStr}|${showSlope ? slopeStr : ""}|${memTip || ""}|${themeId}|${themeTag}`,
+                () => {
+                    const memProps = { key: "bt-mem", gap: 4, align: "center", shrink: false };
+                    if (memTip) {
+                        memProps.help = memTip;
+                        memProps.helpSide = "top";
+                    }
+                    return ui.row(memProps, [
+                        ui.text(memStr, META_MED),
+                        showSlope
+                            ? ui.text(slopeStr, getPalette(dark).microAmberMed)
+                            : ui.row(EMPTY_ROW_PROPS),
+                    ]);
+                }
+            )
+        );
+    }
+    // Export aligns cleanly beside the persistent pinned `[chevron] [×]` controls (2 pt gap).
+    rightItems.push(
+        memo(v, "bt-act-m", `${exportKey}|${ctlReserve}|${showExport ? 1 : 0}|${themeId}|${themeTag}`, () => {
+            const reserveSpacer = ui.box({ w: ctlReserve, h: 1, shrink: false });
+            const tailBtns = showExport
+                ? [exportButton("bt-export", env, hasFrames, true, BOTTOM_CTL_SIZE, exportSaving), reserveSpacer]
+                : [reserveSpacer];
+            return ui.row({ key: "bt-act", gap: 2, align: "center", shrink: false }, tailBtns);
+        })
+    );
+    rowChildren.push(ui.row({ key: "bt-right", gap: 7, align: "center", shrink: false }, rightItems));
+
+    return ui.row(
+        {
+            key: "perf-bottom-tape",
+            w: "full",
+            h: "full",
+            px: BOTTOM_CTL_RIGHT,
+            gap: 10,
+            align: "center",
+            justify: showTray ? "start" : "between",
+            clip: true,
+        },
+        rowChildren
+    );
 }
 
-function renderBottomSlot(env, v, snap, winW, availH, dark, themeId, compact) {
+function renderBottomSlot(env, v, snap, winW, availH, dark, themeId, compact, seeded) {
     const forcedCompact = typeof availH === "number" && availH > 0 && availH < 340;
     const effectiveCompact = compact || forcedCompact;
     const cardH = effectiveCompact
@@ -2267,8 +2496,8 @@ function renderBottomSlot(env, v, snap, winW, availH, dark, themeId, compact) {
           : BOTTOM_FULL_H;
     const pinTop = effectiveCompact ? (BOTTOM_TAPE_H - BOTTOM_CTL_SIZE) / 2 : 9;
     const body = effectiveCompact
-        ? renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact)
-        : renderBottomFullBody(env, v, snap, winW, cardH, dark, themeId);
+        ? renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact, seeded)
+        : renderBottomFullBody(env, v, snap, winW, cardH, dark, themeId, seeded);
 
     return ui.col({ key: "perf-bottom-slot", w: "full", px: 8, pb: 8, shrink: false }, [
         ui.box(
@@ -2322,7 +2551,7 @@ function rightFullCardWidth(availWinW) {
     return Math.min(preferred, maxForMain);
 }
 
-function renderRightFullBody(env, v, snap, cardW, availH, dark, themeId) {
+function renderRightFullBody(env, v, snap, cardW, availH, dark, themeId, seeded) {
     const cardH = Math.max(200, availH - 8);
     const innerW = Math.max(160, cardW - 28);
     const innerH = Math.max(176, cardH - 20);
@@ -2365,7 +2594,8 @@ function renderRightFullBody(env, v, snap, cardW, availH, dark, themeId) {
                 plotH,
                 allocH,
                 { stacked: true, trailingActions: actions, actionsKey: `b:1:${fullReserve}` },
-                "rf"
+                "rf",
+                seeded
             ),
         ]),
     ];
@@ -2376,7 +2606,7 @@ function renderRightFullBody(env, v, snap, cardW, availH, dark, themeId) {
         sections.push(
             hRule("rf-div-1"),
             ui.col(s2Props, [
-                renderStageSection(env, v, snap, dark, themeId, ringSize, innerW >= 230, "rf", stageMode, stageData, 0, innerW),
+                renderStageSection(env, v, snap, dark, themeId, ringSize, innerW >= 230, "rf", stageMode, stageData, 0, innerW, seeded),
             ])
         );
     }
@@ -2384,7 +2614,7 @@ function renderRightFullBody(env, v, snap, cardW, availH, dark, themeId) {
         sections.push(
             hRule("rf-div-2"),
             ui.col({ key: "rf-s3", w: "full", grow: 1, minH: 130 }, [
-                renderMemorySection(env, v, snap, dark, themeId, innerW - 8, sparkH, "rf", null, "0"),
+                renderMemorySection(env, v, snap, dark, themeId, innerW - 8, sparkH, "rf", null, "0", seeded),
             ])
         );
     }
@@ -2404,7 +2634,7 @@ function renderRightFullBody(env, v, snap, cardW, availH, dark, themeId) {
 
 // ---- Layout 4: Right · Tape (chromeless `52 pt` full-height vertical strip) --------------------
 
-function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
+function renderRightTapeBody(env, v, snap, availH, dark, themeId, seeded) {
     const cardH = Math.max(200, availH - 8);
     const w = snap.window;
     const l = w.latency;
@@ -2419,7 +2649,8 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
     const showMiniSpark = mem.supported && !mem.waiting && cardH >= 360;
     const showExport = env.canExport() && cardH >= 280;
     const hasFrames = snapHasFrames(snap);
-    const exportKey = showExport ? `${env.getExportState()}:${hasFrames ? 1 : 0}` : "0";
+    const exportSaving = showExport && env.getExportState() === "saving";
+    const exportKey = showExport ? `${exportSaving ? 1 : 0}:${hasFrames ? 1 : 0}` : "0";
     const trackW = Math.max(24, Math.min(36, RIGHT_TAPE_W - 14));
 
     const p995 = fmtBinShort(l.p995, budget);
@@ -2428,29 +2659,16 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
     const headKey = `${p995}|${actKind}|${act}|${l.verdict}|${themeId}|${themeTag}`;
     const headEl = memo(v, "rt-head-memo", headKey, () =>
         ui.col({ key: "rt-head", align: "center", gap: 1.5, shrink: false }, [
-            ui.box({ pb: 2, center: true }, [
-                ledDot("rt-led", dark, l.verdict, actKind),
-            ]),
-            ui.text(p995, {
-                size: 13,
-                weight: "medium",
-                lineHeight: 14,
-                tracking: -0.04,
-                tabular: true,
-                color: "text-chrome",
-                noWrap: true,
-                dir: "ltr",
-            }),
-            ui.text("ms", { ...AXIS_TEXT, size: 9, lineHeight: 10 }),
-            ui.box({ pt: 1, center: true }, [
-                ui.text(act, { ...AXIS_TEXT, size: 9.5, color: "text-muted" }),
-            ]),
+            ui.box(RT_LED_WRAP, [ledDot("rt-led", dark, l.verdict, actKind)]),
+            ui.text(p995, RT_HERO_TEXT),
+            ui.text("ms", AXIS_TEXT_9_LH10),
+            ui.box(RT_ACT_WRAP, [ui.text(act, AXIS_TEXT_9_5_MUTED)]),
         ])
     );
 
-    // Live `tapeV` `ui.perfChart` updates inside paint via passive `drawn_gen`; include `w.revision`
-    // only while frozen so an armed-trigger freeze with matching rounded KPIs still paints its breach bar.
-    const trayKey = `${ceil}:${w.capture === "frozen" ? w.revision : ""}:${themeId}:${themeTag}:${trackW}`;
+    // Structural chart memo: live `tapeV` updates inside paint via passive `drawn_gen` (including
+    // the triggering breach frame on armed freeze and `Clear` resets).
+    const trayKey = `${seeded ? `s:${seeded}:${w.revision}` : "live"}:${ceil}:${themeId}:${themeTag}:${trackW}`;
     const trayEl = memo(v, "rt-tray-memo", trayKey, () =>
         chartTray(
             "rt-tray",
@@ -2463,70 +2681,53 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
     const stageKey = `${stage.shortLabel}|${stage.shortPct}|${stage.highlight ? 1 : 0}|${themeId}|${themeTag}`;
     const stageEl = memo(v, "rt-stg-memo", stageKey, () =>
         ui.col({ key: "rt-stg", align: "center", gap: 1, shrink: false }, [
-            ui.row({ gap: 3, align: "center", shrink: false }, [
-                stage.highlight
-                    ? ui.box({ w: 4, h: 4, radius: 1, fill: vermilionHex(dark), shrink: false })
-                    : ui.row({ w: 0, h: 0 }),
-                ui.text(stage.shortLabel, {
-                    size: 9,
-                    weight: stage.highlight ? "medium" : "regular",
-                    lineHeight: 11,
-                    color: stage.highlight ? "text-chrome" : "text-muted",
-                    noWrap: true,
-                    dir: "ltr",
-                }),
+            ui.row(GAP3_ROW, [
+                stage.highlight ? ui.box(getPalette(dark).rtStageDot) : ui.row(EMPTY_ROW_PROPS),
+                ui.text(stage.shortLabel, stage.highlight ? RT_STAGE_LABEL_HI : RT_STAGE_LABEL),
             ]),
-            stage.shortPct
-                ? ui.text(stage.shortPct, { ...AXIS_TEXT, size: 9.5 })
-                : ui.row({ w: 0, h: 0 }),
+            stage.shortPct ? ui.text(stage.shortPct, AXIS_TEXT_9_5) : ui.row(EMPTY_ROW_PROPS),
         ])
     );
 
-    // Keep `p.revision` only while `memorySparkMini` is mounted so the static history sparkline
-    // advances at 1 Hz; without the sparkline, key strictly on formatted memory label + tooltip.
+    // Isolate `memorySparkMini` inside its own structural `v.Memo` (updates via passive `mem_gen`
+    // inside paint) so 1 Hz `p.revision` / `memTip` updates never remount the chart node.
     const memShort = mem.supported ? (mem.latest ? fmtMb(pm.bytes, true) : "—") : "";
     const memTip = mem.supported ? cachedMemoryTooltip(ms) : undefined;
     const climbing = mem.supported && mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
-    const memRevKey = showMiniSpark ? `${p ? p.revision : "n"}:${p ? p.status : "n"}:${pm.kind}` : "nosprk";
-    const memKey = `${memRevKey}|${memShort}|${climbing ? 1 : 0}|${memTip || ""}|${themeId}|${themeTag}|${trackW}|${showMiniSpark ? 1 : 0}`;
-    const memEl = mem.supported
-        ? memo(v, "rt-mem-memo", memKey, () => {
-              const items = [
-                  ui.text(memShort, {
-                      size: 10,
-                      weight: "medium",
-                      lineHeight: 12,
-                      tabular: true,
-                      color: climbing ? mutedAmberHex(dark) : "text-chrome",
-                      noWrap: true,
-                      dir: "ltr",
-                  }),
-              ];
-              if (showMiniSpark) {
-                  items.push(
-                      chartTray(
-                          "rt-mem-tray",
-                          { w: trackW + 4, h: 24, radius: 4, pad: 2, shrink: false },
-                          ui.perfChart({ key: "rt-mem-chart", kind: "memorySparkMini", w: trackW, h: 20 })
-                      )
-                  );
-              }
-              const colProps = { key: "rt-mem", align: "center", gap: 4, shrink: false };
-              if (memTip) {
-                  colProps.help = memTip;
-                  // Rune mirrors `El::help_side` automatically under `Flow::Rtl` (`flatten.rs`).
-                  colProps.helpSide = "left";
-              }
-              return ui.col(colProps, items);
-          })
-        : null;
+    let memEl = null;
+    if (mem.supported) {
+        const memItems = [
+            memo(v, "rt-mem-txt-m", `${memShort}|${climbing ? 1 : 0}|${themeId}|${themeTag}`, () =>
+                ui.text(memShort, climbing ? getPalette(dark).rtMemAmber : RT_MEM_TEXT)
+            ),
+        ];
+        if (showMiniSpark) {
+            const miniKey = `${seeded ? `s:${seeded}:${p ? p.revision : 0}` : "live"}|${pm.kind}|${trackW}|${themeId}|${themeTag}`;
+            memItems.push(
+                memo(v, "rt-mem-chart-m", miniKey, () =>
+                    chartTray(
+                        "rt-mem-tray",
+                        { w: trackW + 4, h: 24, radius: 4, pad: 2, shrink: false },
+                        ui.perfChart({ key: "rt-mem-chart", kind: "memorySparkMini", w: trackW, h: 20 })
+                    )
+                )
+            );
+        }
+        const colProps = { key: "rt-mem", align: "center", gap: 4, shrink: false };
+        if (memTip) {
+            colProps.help = memTip;
+            // Rune mirrors `El::help_side` automatically under `Flow::Rtl` (`flatten.rs`).
+            colProps.helpSide = "left";
+        }
+        memEl = ui.col(colProps, memItems);
+    }
 
     const footItems = [stageEl, hRule("rt-fr-1")];
     if (memEl) footItems.push(memEl);
     if (showExport) {
         footItems.push(
             memo(v, "rt-exp-memo", `${exportKey}:${themeId}:${themeTag}`, () =>
-                exportButton("rt-export", env, hasFrames, true, 22)
+                exportButton("rt-export", env, hasFrames, true, 22, exportSaving)
             )
         );
     }
@@ -2550,14 +2751,14 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
     );
 }
 
-function renderRightSlot(env, v, snap, availWinW, availH, dark, themeId, rtl, compact) {
+function renderRightSlot(env, v, snap, availWinW, availH, dark, themeId, rtl, compact, seeded) {
     const fullW = rightFullCardWidth(availWinW);
     const forcedCompact = fullW < 220;
     const effectiveCompact = compact || forcedCompact;
     const cardW = effectiveCompact ? RIGHT_TAPE_W : fullW;
     const body = effectiveCompact
-        ? renderRightTapeBody(env, v, snap, availH, dark, themeId)
-        : renderRightFullBody(env, v, snap, cardW, availH, dark, themeId);
+        ? renderRightTapeBody(env, v, snap, availH, dark, themeId, seeded)
+        : renderRightFullBody(env, v, snap, cardW, availH, dark, themeId, seeded);
 
     // Rune's `pr` is logical and auto-mirrors under `Flow::Rtl` — do not swap to `pl`.
     return ui.row({ key: "perf-right-slot", h: "full", pr: 8, pb: 8, shrink: false }, [
@@ -2608,15 +2809,25 @@ function renderSlot(env, v, props, edge, compact) {
 
     const availW = props && typeof props.width === "number" && props.width > 0 ? props.width : 1280;
     const availH = props && typeof props.height === "number" && props.height > 0 ? props.height : 760;
+    const seedInfo =
+        env.Diagnostics && typeof env.Diagnostics.Get === "function"
+            ? env.Diagnostics.Get("perf.seed")
+            : null;
+    const seeded =
+        seedInfo && typeof seedInfo === "object"
+            ? typeof seedInfo.rev === "number" && seedInfo.rev > 0
+                ? seedInfo.rev
+                : 1
+            : 0;
     const dir =
         env.Diagnostics.Get("direction") ||
         (env.I18n && typeof env.I18n.Direction === "function" ? env.I18n.Direction() : "ltr");
     const rtl = dir === "rtl";
 
     if (edge === "bottom") {
-        return renderBottomSlot(env, v, snap, availW, availH, dark, themeId, compact);
+        return renderBottomSlot(env, v, snap, availW, availH, dark, themeId, compact, seeded);
     }
-    return renderRightSlot(env, v, snap, availW, availH, dark, themeId, rtl, compact);
+    return renderRightSlot(env, v, snap, availW, availH, dark, themeId, rtl, compact, seeded);
 }
 
 module.exports = { renderSlot };

@@ -131,11 +131,37 @@ pub struct WindowHandle {
     spans: HostSpanHandle,
 }
 
-/// Live chart binding returned to `plugin_host::native::perf` for non-seeded frame bar charts.
-pub(crate) struct LiveChartSource {
-    pub(crate) drawn_gen: Rc<Cell<u64>>,
-    pub(crate) handle: WindowHandle,
-    pub(crate) budget_ms: f32,
+/// Passive `El::shape_with_rev` binding returned to `plugin_host::native::perf` for live charts.
+pub(crate) enum LiveChartSource {
+    /// Frame-synced bar charts (`Histogram`, `Alloc`, `TapeH`, `TapeV`) over `LiveBarRing`.
+    Bar { drawn_gen: Rc<Cell<u64>>, handle: WindowHandle, budget_ms: f32 },
+    /// Published-snapshot charts (`StageRing`, `MemorySpark`, `MemorySparkMini`).
+    Snap { rev: Rc<Cell<u64>>, snap: Rc<RefCell<Option<Rc<PerfSnapshot>>>> },
+}
+
+#[inline]
+fn bump_cell(c: &Cell<u64>) { c.set(c.get().wrapping_add(1)); }
+
+#[derive(Default)]
+struct PublishedChartCell {
+    snap: Rc<RefCell<Option<Rc<PerfSnapshot>>>>,
+    stage_gen: Rc<Cell<u64>>,
+    mem_gen: Rc<Cell<u64>>,
+}
+
+impl PublishedChartCell {
+    fn update(&self, next: &Rc<PerfSnapshot>) {
+        let Ok(mut slot) = self.snap.try_borrow_mut() else { return };
+        // Always bump `stage_gen`: self-draw publishes can shift `mean_stages`/`worst` without bumping `win_rev`.
+        bump_cell(&self.stage_gen);
+        if slot.as_ref().is_none_or(|p| p.process.revision != next.process.revision) { bump_cell(&self.mem_gen); }
+        *slot = Some(Rc::clone(next));
+    }
+    fn clear(&self) {
+        if let Ok(mut slot) = self.snap.try_borrow_mut() { *slot = None; }
+        bump_cell(&self.stage_gen);
+        bump_cell(&self.mem_gen);
+    }
 }
 
 struct MonitorCore {
@@ -255,25 +281,24 @@ impl Default for WindowHandle {
     }
 }
 
-/// Returns the passive `El::shape_with_rev` source strictly for live (non-`Seeded`) frame bar
-/// charts (`Histogram`, `Alloc`, `TapeH`, `TapeV`).
+/// Returns the passive `El::shape_with_rev` source for live (non-`Seeded`) charts so neither
+/// frame-synced bar charts nor 1 Hz snapshot charts subscribe to `Dep::Perf` or remount on ticks.
 pub(crate) fn live_chart_source(app: &App, kind: PerfChartKind) -> Option<LiveChartSource> {
-    if !matches!(kind, PerfChartKind::Histogram | PerfChartKind::Alloc | PerfChartKind::TapeH | PerfChartKind::TapeV) {
-        return None;
-    }
     let slot = app.kernel.slots.try_untracked(&PERF)?;
-    if matches!(slot.state, PerfState::Seeded { .. }) {
-        return None;
+    if matches!(slot.state, PerfState::Seeded { .. }) { return None; }
+    match kind {
+        PerfChartKind::Histogram | PerfChartKind::Alloc | PerfChartKind::TapeH | PerfChartKind::TapeV => {
+            let budget_ms = dur_ms(slot.handle.core.try_borrow().ok()?.config.work_budget) as f32;
+            Some(LiveChartSource::Bar { drawn_gen: Rc::clone(&slot.handle.drawn_gen), handle: slot.handle.clone(), budget_ms })
+        }
+        PerfChartKind::StageRing | PerfChartKind::MemorySpark | PerfChartKind::MemorySparkMini => {
+            if slot.published.snap.try_borrow().ok()?.is_none() {
+                slot.published.update(&snapshot_for_window(app));
+            }
+            let rev = if kind == PerfChartKind::StageRing { &slot.published.stage_gen } else { &slot.published.mem_gen };
+            Some(LiveChartSource::Snap { rev: Rc::clone(rev), snap: Rc::clone(&slot.published.snap) })
+        }
     }
-    let budget_ms = {
-        let core = slot.handle.core.try_borrow().ok()?;
-        dur_ms(core.config.work_budget) as f32
-    };
-    Some(LiveChartSource {
-        drawn_gen: Rc::clone(&slot.handle.drawn_gen),
-        handle: slot.handle.clone(),
-        budget_ms,
-    })
 }
 
 /// Per-window performance monitor state kept inside [`PERF`] (`opencode_kernel::StateSlots`).
@@ -299,6 +324,8 @@ pub struct WindowPerf {
     img_rev: Cell<u64>,
     /// Non-`None` strictly inside deterministic headless `--snap` scenes.
     seed_view: Option<SeedView>,
+    /// Shared latest published snapshot cell for passive `stageRing` / `memorySpark*` charts.
+    published: PublishedChartCell,
 }
 
 struct PublishReq {
@@ -418,6 +445,7 @@ pub fn on_close(app: &mut App) {
         return;
     }
     slot.slot_open.set(SlotDisplay::Hidden);
+    slot.published.clear();
     let fx = step(&mut slot.state, Event::Close);
     slot.pending_image.set(PendingImageDecode::None);
     slot.handle.core.borrow_mut().self_draw = SelfDraw::Normal;
@@ -657,6 +685,9 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
     }
     let process_view = match &slot.state {
         PerfState::Visible { capture_lease: CaptureLease::Frozen { retained_process, .. }, .. } => retained_process.clone(),
+        PerfState::Visible { published: PublishedView::Ready { snapshot: prev, .. }, .. } => {
+            process::snapshot_if_changed(prev.process.revision).unwrap_or_else(|| prev.process.clone())
+        }
         _ => process::snapshot(),
     };
     let win_view = {
@@ -666,6 +697,7 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
         project_window_summary(&snap, next_win_rev, observed, core.config.minimum_samples, process::launch_origin(), Some(core.ceil_state.rung_ms()))
     };
     let snapshot = Rc::new(PerfSnapshot { window: win_view, process: process_view });
+    slot.published.update(&snapshot);
     let post_fx = step(&mut slot.state, Event::Published {
         snapshot, now, clock, raw_gen, win_rev: next_win_rev, has_new_win, settle_due, self_only_draw,
     });
@@ -708,18 +740,12 @@ pub fn snapshot_for_window(app: &App) -> Rc<PerfSnapshot> {
 
 #[inline]
 fn combine_rev(pub_rev: u64, img_rev: u64) -> u64 {
-    if img_rev == 0 {
-        pub_rev
-    } else {
-        pub_rev ^ img_rev.rotate_left(32)
-    }
+    if img_rev == 0 { pub_rev } else { pub_rev ^ img_rev.rotate_left(32) }
 }
 
 /// Snapshot publication revision only (excludes self-image decode completions).
 pub fn pub_version(app: &App) -> u64 {
-    let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {
-        return 0;
-    };
+    let Some(slot) = app.kernel.slots.try_untracked(&PERF) else { return 0 };
     match &slot.state {
         PerfState::Seeded { pub_rev, .. } => (*pub_rev).max(1),
         PerfState::Hidden { counters, .. } | PerfState::Visible { counters, .. } => counters.pub_rev,
@@ -728,41 +754,31 @@ pub fn pub_version(app: &App) -> u64 {
 
 /// Per-window dependency revision read by `Dep::Perf`.
 pub fn dep_version(app: &App) -> u64 {
-    let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {
-        return 0;
-    };
+    let Some(slot) = app.kernel.slots.try_untracked(&PERF) else { return 0 };
     let img_rev = slot.img_rev.get();
     match &slot.state {
         PerfState::Seeded { pub_rev, .. } => combine_rev((*pub_rev).max(1), img_rev).max(1),
-        PerfState::Hidden { counters, .. } | PerfState::Visible { counters, .. } => {
-            combine_rev(counters.pub_rev, img_rev)
-        }
+        PerfState::Hidden { counters, .. } | PerfState::Visible { counters, .. } => combine_rev(counters.pub_rev, img_rev),
     }
 }
 
 /// Returns the deterministic headless `--snap` view override, or `Data::Nil` during live runs.
 pub fn seed_view_data(app: &App) -> Data {
-    let Some(seed) = app.kernel.slots.try_untracked(&PERF).and_then(|s| s.seed_view) else {
-        return Data::Nil;
-    };
-    let edge = match seed.edge {
-        SeedEdge::Bottom => "bottom",
-        SeedEdge::Right => "right",
-    };
-    let stage_mode = match seed.stage_mode {
-        SeedStageMode::Avg => "avg",
-        SeedStageMode::Spike => "spike",
-    };
+    let Some(seed) = app.kernel.slots.try_untracked(&PERF).and_then(|s| s.seed_view) else { return Data::Nil };
+    let edge = match seed.edge { SeedEdge::Bottom => "bottom", SeedEdge::Right => "right" };
+    let stage_mode = match seed.stage_mode { SeedStageMode::Avg => "avg", SeedStageMode::Spike => "spike" };
     crate::plugin_host::services::map([
         ("edge", Data::String(edge.to_owned())),
         ("compact", Data::Bool(seed.compact)),
         ("stageMode", Data::String(stage_mode.to_owned())),
+        ("rev", Data::Number(pub_version(app) as f64)),
     ])
 }
 
 /// Installs a deterministic frozen snapshot and slot view state (used strictly by `--snap` scenes).
 pub(crate) fn install_seeded(app: &mut App, snap: PerfSnapshot, seed_view: SeedView) {
     let slot = app.kernel.slots.get_or_default(&PERF);
+    slot.published.clear();
     slot.seed_view = Some(seed_view);
     slot.slot_open.set(match seed_view.edge {
         SeedEdge::Bottom => SlotDisplay::Bottom,

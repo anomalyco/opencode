@@ -1,9 +1,10 @@
 //! `ui.perfChart`: native GPU vector charts over the current window's live ring or published snapshot.
 //!
-//! Live frame charts (`histogram`, `alloc`, `tapeH`, `tapeV`) mount via `El::shape_with_rev` keyed
-//! on the window's passive `drawn_gen` cell so every real `Drawn` frame updates GPU vector bars
-//! directly inside paint with recycled `Shape` storage, zero JS calls, zero layout, and zero
-//! sibling repaint. `Seeded` scenes, `stageRing`, and memory sparklines stay on static `.shape_with`.
+//! Live charts mount via `El::shape_with_rev` with `paint_contained_self()` and skip
+//! `cx::read(Dep::Perf)` so neither frame-synced bar charts (`histogram`, `alloc`, `tapeH`, `tapeV`)
+//! nor published-snapshot charts (`stageRing`, `memorySpark`, `memorySparkMini`) trigger 1 Hz view
+//! invalidations or JS node remounts. Only `Seeded` scenes (and pre-install fallbacks) subscribe to
+//! `Dep::Perf` and use static `.shape_with`.
 
 #![forbid(unsafe_code)]
 
@@ -12,6 +13,7 @@ use rune::{El, el};
 use rune_psychoscript::NodeArgs;
 
 use crate::plugin_host::cx::{self, Dep};
+use crate::shell::perf::LiveChartSource;
 use crate::shell::perf::charts::{ChartOpts, StageMode, build_shape};
 
 pub fn view(a: &mut NodeArgs) -> Result<El, String> {
@@ -30,24 +32,37 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         culprit_key: a.string("culpritKey").filter(|s| !s.is_empty()).map(str::to_owned),
     };
     let dark = a.dark();
-
-    cx::read(Dep::Perf);
     let label = kind_label(kind);
 
+    // Live charts repaint strictly via passive `shape_with_rev` cells (`drawn_gen`, `stage_gen`,
+    // `mem_gen`), so check `live_chart_source` BEFORE `cx::read(Dep::Perf)` to avoid subscribing
+    // live chart subtrees to 1 Hz snapshot invalidations. Keeping `memorySpark*` passive is
+    // intentional so quiet sub-MB noise (identical rounded labels) preserves idle-paint skips and
+    // `App::on_rest`; any label change or real draw repaints it immediately. (`work_budget` is
+    // immutable; `Live -> Seeded` flips the monotonic `seeded` rev key in JS.)
     if let Some(src) = cx::with_app(|app| crate::shell::perf::live_chart_source(app, kind)).flatten() {
-        let handle = src.handle;
-        let budget_ms = src.budget_ms;
-        return Ok(el()
-            .role("img")
-            .label(label)
-            .w_full()
-            .h_full()
-            .paint_contained_self()
-            .shape_with_rev(src.drawn_gen, move |sz, scale, shape| {
-                handle.build_live_chart(kind, budget_ms, dark, sz, scale, &opts, shape)
-            }));
+        let base = el().role("img").label(label).w_full().h_full().paint_contained_self();
+        return Ok(match src {
+            LiveChartSource::Bar { drawn_gen, handle, budget_ms } => {
+                base.shape_with_rev(drawn_gen, move |sz, scale, shape| {
+                    handle.build_live_chart(kind, budget_ms, dark, sz, scale, &opts, shape)
+                })
+            }
+            LiveChartSource::Snap { rev, snap } => {
+                base.shape_with_rev(rev, move |sz, scale, shape| {
+                    let Ok(guard) = snap.try_borrow() else {
+                        return shape;
+                    };
+                    let Some(s) = guard.as_ref() else {
+                        return shape;
+                    };
+                    build_shape(kind, s, dark, sz, scale, &opts)
+                })
+            }
+        });
     }
 
+    cx::read(Dep::Perf);
     let Some(snap) = cx::with_app(crate::shell::perf::snapshot_for_window) else {
         return Ok(el().role("img").label(label).w_full().h_full());
     };
