@@ -567,7 +567,7 @@ pub fn version(app: &App) -> u64 {
         .focused_tab_id()
         .filter(|&id| !super::embeds::is_embed_tab(app, id))
         .hash(&mut h);
-    browser.host.popup_focused().hash(&mut h);
+    browser.host.popup_ime_stamp().hash(&mut h);
     browser.overlay.hash_state(&mut h);
     {
         let reviews = browser.active_app_reviews.borrow();

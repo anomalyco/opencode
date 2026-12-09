@@ -109,9 +109,10 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                     // Canonical concentric `popover::MENU` floating surface (`inset 2 + row 4 = 6 pt`);
                     // the clip goes on the inner column so the outer floating shadow is never clipped.
                     let popup_ime = s.workspace_panes.browser.host.popup_focused().then(|| {
+                        let (x, y, w, h) = s.workspace_panes.browser.host.popup_ime_rect(*s.zoom);
                         el().key("browser-ext-popup-ime")
-                            .absolute(0.0, 0.0)
-                            .size(2.0, 18.0)
+                            .absolute(x, y)
+                            .size(w, h)
                             .a11y_hidden()
                             .ime_cursor()
                     });

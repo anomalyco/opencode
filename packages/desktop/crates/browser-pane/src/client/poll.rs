@@ -174,6 +174,7 @@ impl BrowserHost {
                     // from 1 again: the last one's files are gone. Held prompts replay if live.
                     self.download_save_requests.clear();
                     self.retained_hidden.clear();
+                    self.clear_all_ime_rects();
                     let now = rune::time::Instant::now();
                     for t in &mut self.tabs {
                         t.files.clear();
@@ -326,6 +327,7 @@ impl BrowserHost {
                     self.visible_tabs.retain(|&x| x != tab_id);
                     self.unthrottled_tabs.remove(&tab_id);
                     self.retained_hidden.retain(|&x| x != tab_id);
+                    self.clear_tab_ime(tab_id);
                     let fatal_close = if let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) {
                         let removed = self.tabs.remove(pos);
                         removed.surface.clear();
@@ -488,6 +490,9 @@ impl BrowserHost {
                     }
                     self.cdp_events.push_back(CdpEvent { tab_id, method, params, session_id });
                     changed = true;
+                }
+                EngineMsg::ImeCursor { tab_id, x, y, width, height } => {
+                    changed |= self.set_surface_ime_rect(tab_id, x, y, width, height);
                 }
                 // The socket reader delivers frames directly to the tab's retained Rune surface.
                 EngineMsg::SharedFrame { .. } | EngineMsg::CpuFrame { .. } | EngineMsg::DmabufPool { .. } | EngineMsg::DmabufFrame { .. } => {}

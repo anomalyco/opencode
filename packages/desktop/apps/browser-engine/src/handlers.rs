@@ -12,7 +12,7 @@ use cef::{
     CursorType, DisplayHandler, Errorcode, Frame, ImplAuthCallback, ImplBrowser, ImplBrowserHost,
     ImplDisplayHandler, ImplFrame, ImplLoadHandler, ImplRenderHandler, ImplRequest,
     ImplRequestHandler, ImplResourceRequestHandler, ImplSelectClientCertificateCallback,
-    LoadHandler, PaintElementType, Rect, RenderHandler, Request, RequestHandler,
+    LoadHandler, PaintElementType, Range, Rect, RenderHandler, Request, RequestHandler,
     ResourceRequestHandler, Response, ReturnValue, ScreenInfo, SelectClientCertificateCallback,
     TerminationStatus, TransitionType, WindowOpenDisposition, WrapDisplayHandler, WrapLoadHandler,
     WrapRenderHandler, WrapRequestHandler, WrapResourceRequestHandler, X509Certificate, sys,
@@ -337,6 +337,12 @@ wrap_render_handler! {
             let slice = unsafe { std::slice::from_raw_parts(buffer, (w as usize) * (h as usize) * 4) };
             let scale = self.view_state.lock().unwrap().scale;
             crate::popup_paint::on_cpu_paint(self.tab_id, browser, type_, slice, w, h, scale, &self.cpu_popup, &self.frame_seq, &self.out_tx);
+        }
+
+        fn on_ime_composition_range_changed(&self, _browser: Option<&mut Browser>, _selected_range: Option<&Range>, character_bounds: Option<&[Rect]>) {
+            if self.awake.load(Ordering::Acquire) {
+                crate::ime_bounds::emit(self.tab_id, &self.view_state, &self.out_tx, character_bounds);
+            }
         }
     }
 }

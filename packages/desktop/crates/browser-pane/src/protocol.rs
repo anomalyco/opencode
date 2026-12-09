@@ -895,6 +895,14 @@ pub enum EngineMsg {
         ext_id: String,
         notif_id: String,
     },
+    /// Active IME composition/caret bounds from `OnImeCompositionRangeChanged` in view points.
+    ImeCursor {
+        tab_id: u64,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
 }
 
 /// Live toolbar button snapshot for one loaded extension (`apps/browser-engine/src/extensions/mod.rs`).

@@ -19,6 +19,7 @@ pub mod helper;
 mod output;
 mod permissions;
 mod handlers;
+mod ime_bounds;
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux_gpu;

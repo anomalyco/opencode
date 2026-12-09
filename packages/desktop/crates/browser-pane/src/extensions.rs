@@ -439,6 +439,7 @@ impl BrowserHost {
                 if was_focused {
                     self.extensions.popup_refocus_page = true;
                 }
+                self.clear_tab_ime(tab_id);
                 surface.clear();
                 self.surfaces
                     .lock()
@@ -639,6 +640,20 @@ impl BrowserHost {
         }
     }
 
+    pub(crate) fn popup_layout_size(&self) -> Option<(u64, f32, f32)> {
+        let PopupState::Open { tab_id, size, placement, .. } = &self.extensions.popup else {
+            return None;
+        };
+        let (w_pt, h_pt) = if let Some((pw, ph)) = self.extensions.pane_size {
+            let content = ((pw - 16.0).max(POPUP_MIN_W as f32), (ph - 12.0).max(POPUP_MIN_H as f32));
+            let rect = popup_bounds(*placement, *size, content);
+            (rect.width.max(POPUP_MIN_W) as f32, rect.height.max(POPUP_MIN_H) as f32)
+        } else {
+            (size.0 as f32, size.1 as f32)
+        };
+        Some((*tab_id, w_pt, h_pt))
+    }
+
     /// Renders the open anchored extension popup's OSR surface (`[25..800]×[25..600]`) with
     /// pointer, wheel, and keyboard forwarding (Escape dismisses the popup).
     pub fn popup_surface_el<S: 'static>(
@@ -648,18 +663,11 @@ impl BrowserHost {
         view_zoom: f32,
         access: fn(&mut S) -> &mut BrowserHost,
     ) -> Option<El> {
-        let PopupState::Open { tab_id, surface, size, placement, .. } = &self.extensions.popup else {
+        let PopupState::Open { surface, .. } = &self.extensions.popup else {
             return None;
         };
-        let tab_id = *tab_id;
+        let (tab_id, w_pt, h_pt) = self.popup_layout_size()?;
         let z = view_zoom.max(0.01);
-        let (w_pt, h_pt) = if let Some((pw, ph)) = self.extensions.pane_size {
-            let content = ((pw - 16.0).max(POPUP_MIN_W as f32), (ph - 12.0).max(POPUP_MIN_H as f32));
-            let rect = popup_bounds(*placement, *size, content);
-            (rect.width.max(POPUP_MIN_W) as f32, rect.height.max(POPUP_MIN_H) as f32)
-        } else {
-            (size.0 as f32, size.1 as f32)
-        };
         let node = el()
             .key(key.into())
             .w(w_pt)
@@ -707,6 +715,9 @@ impl BrowserHost {
                     match d.phase {
                         Phase::Down => {
                             host.set_popup_focused(true);
+                            if matches!(btn, PointerBtn::Primary) {
+                                host.set_surface_ime_anchor(tab_id, d.x, d.y);
+                            }
                             host.send(HostMsg::MouseButton {
                                 tab_id,
                                 x: d.x * z,

@@ -593,6 +593,14 @@ pub enum EngineMsg {
         #[serde(default)]
         cancel: bool,
     },
+    /// Active IME composition/caret bounds from `OnImeCompositionRangeChanged` in view points.
+    ImeCursor {
+        tab_id: u64,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
 }
 
 /// A file a page downloaded, kept in the engine's private downloads folder for the agent's tools
