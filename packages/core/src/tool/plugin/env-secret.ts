@@ -337,7 +337,7 @@ export const Plugin = {
                 },
               })
               // Remembered before delivery, so a command that echoes the value is already scrubbed.
-              yield* secrets.remember(input.name, value)
+              yield* secrets.remember(input.name, value, location.project.id)
               return yield* destination.deliver(value)
             }),
         })

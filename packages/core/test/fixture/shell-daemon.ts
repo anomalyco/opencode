@@ -6,6 +6,7 @@ import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { PersistentPty } from "@opencode/core/persistent-pty"
+import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Shell } from "@opencode/core/shell"
 import { Bus } from "@opencode/core/bus"
@@ -40,19 +41,35 @@ export const daemonShells = Effect.fn(function* () {
     }),
   ).pipe(Layer.provide(hostEnvironmentLayer))
   // `server` shares one server's daemon commands between Locations; without it the Location gets a server of its own.
-  const shellLayer = (directory: string, server?: Shell.DaemonInterface) =>
+  const shellLayer = (
+    directory: string,
+    server?: Shell.DaemonInterface,
+    options: { readonly projectID?: Project.ID; readonly replacements?: LayerNode.Replacements } = {},
+  ) =>
     AppNodeBuilder.build(LayerNode.group([Shell.node, LocationLifecycle.node, Bus.node]), [
       ...(server ? [Shell.daemonNode.replace(Layer.succeed(Shell.Daemon, server))] : []),
       Location.node.replace(
         Layer.succeed(
           Location.Service,
-          Location.Service.of(location(Location.Ref.make({ directory: AbsolutePath.make(directory) }))),
+          Location.Service.of(
+            options.projectID === undefined
+              ? location(Location.Ref.make({ directory: AbsolutePath.make(directory) }))
+              : {
+                  ...location(Location.Ref.make({ directory: AbsolutePath.make(directory) })),
+                  project: {
+                    id: options.projectID,
+                    directory: AbsolutePath.make(directory),
+                    canonical: AbsolutePath.make(directory),
+                  },
+                },
+          ),
         ),
       ),
       Global.node.replace(global),
       Config.node.replace(Config.testLayer()),
       Environment.node.replace(environment),
       PersistentPty.node.replace(Layer.succeed(PersistentPty.Service, pty)),
+      ...(options.replacements ?? []),
     ])
   // The server that `openLocation` Locations share, as long as the test runs.
   const serverContext = yield* Layer.build(
@@ -63,9 +80,9 @@ export const daemonShells = Effect.fn(function* () {
   )
   const server = Context.get(serverContext, Shell.Daemon)
   // A Location's Shell, on a server of its own, that stays open for the rest of the test.
-  const openShell = (directory: string) =>
+  const openShell = (directory: string, options?: Parameters<typeof shellLayer>[2]) =>
     Effect.gen(function* () {
-      const context = yield* Layer.build(shellLayer(directory))
+      const context = yield* Layer.build(shellLayer(directory, undefined, options))
       return Context.get(context, Shell.Service)
     })
   // A Location's Shell and its services, closed by `close` as a reload or an eviction does while the server runs.

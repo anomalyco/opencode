@@ -1025,9 +1025,13 @@ const layer = () =>
           outputPath: storagePath,
         }
 
-        // The process daemon writes its capture file itself, so a command that might print a remembered
-        // `request_secret` value runs here instead, where its output is scrubbed before it reaches disk.
-        const redactor = (yield* flags.enabled("env_secrets")) ? yield* envSecrets.redactor : undefined
+        // The process daemon writes its capture file itself, so once a `request_secret` value was delivered in this
+        // project, its commands run here instead, where output is scrubbed before it reaches disk. They don't survive a
+        // server restart or handoff, which also forgets the values.
+        const redactor =
+          (yield* flags.enabled("env_secrets")) && (yield* envSecrets.delivered(location.project.id))
+            ? yield* envSecrets.redactor
+            : undefined
         if (redactor?.active && target.local)
           return yield* spawned.runs.create({ ...baseInput, target, redact: redactor })
 

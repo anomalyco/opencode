@@ -53,7 +53,7 @@ export const registry = {
   sidebar_multi_select:
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
   env_secrets:
-    "Let the agent ask the user for a secret with request_secret and deliver it to a dotenv file or a command's stdin, without the value reaching the model or being stored by OpenCode. Values typed this way are scrubbed from tool output until the server restarts. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
+    "Let the agent ask the user for a secret with request_secret and deliver it to a dotenv file or a command's stdin, without the value reaching the model or being stored by OpenCode. Values typed this way are scrubbed from tool output until the server restarts. Once a value is entered in a project, that project's shell commands run outside the process daemon until the server restarts, so their output is scrubbed before it reaches disk; they don't survive a server restart or handoff. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 

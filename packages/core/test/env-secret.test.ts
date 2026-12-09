@@ -539,7 +539,7 @@ describe("request_secret", () => {
       const dir = (yield* tmpdirScoped("opencode-request-secret-")).path
       yield* Effect.gen(function* () {
         const secrets = yield* EnvSecret.Service
-        yield* secrets.remember("HIDDEN", "should_stay_visible_1234")
+        yield* secrets.remember("HIDDEN", "should_stay_visible_1234", (yield* Location.Service).project.id)
         const tools = yield* Tool.Service
         const definitions = (yield* tools.snapshot()).definitions
         expect(definitions.some((item) => item.name === "request_secret")).toBe(false)
