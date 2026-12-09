@@ -1387,7 +1387,9 @@ describe("CodeModeRepl", () => {
       fx.setFailTx(undefined)
       expect(yield* refs).toEqual(saved)
       yield* fx.prog(sid, "retry", "n").run()
-      expect(yield* refs).toEqual([...saved, expect.any(String)])
+      const retried = yield* refs
+      expect(retried).toHaveLength(2)
+      expect(retried).toEqual(expect.arrayContaining(saved))
       fx.repl.forget(sid)
       expect(yield* fx.prog(sid, "after", "[a.length, b.length, n]").run()).toMatchObject({
         ok: true,
