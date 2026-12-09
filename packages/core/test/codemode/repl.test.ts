@@ -1193,6 +1193,7 @@ describe("CodeModeRepl", () => {
           ok: true,
           logs: [expect.stringContaining("so it was discarded")],
         })
+        expect(yield* run("k_warm", "later", false)).not.toHaveProperty("logs")
         repl.forget(sid)
         expect(yield* run("k_after", "later", false)).toMatchObject({ ok: true, value: 2 })
       } finally {

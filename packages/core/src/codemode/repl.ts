@@ -1238,6 +1238,8 @@ export const make = Effect.gen(function* () {
 
             const formatted = formatOutcome(rawOutcome)
             const notice = active.entry.notice
+            // Report a restore notice once; later calls on a cached VM after a discard shouldn't repeat it.
+            active.entry.notice = undefined
             const outcome =
               notice === undefined || formatted.ok === "suspended"
                 ? formatted
