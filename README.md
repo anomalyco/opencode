@@ -50,6 +50,8 @@
 Also different from upstream:
 
 - The Safety Mark 58 safety plugin is not included.
+- Fully free: no subscriptions and no usage limits added by the fork (your Google account's own Gemini quotas still apply).
+- Keyless: sign in with your Google account on first run, no API key to paste (via the `jenslys/opencode-gemini-auth` plugin).
 - Session share links are disabled.
 - Auto-update is on.
 - `main` tracks the latest upstream `dev`.
