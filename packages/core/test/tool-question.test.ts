@@ -257,4 +257,31 @@ describe("QuestionTool", () => {
       }
     }),
   )
+
+  it.effect("anchors question form metadata to the execute call ID when called inside Code Mode", () =>
+    Effect.gen(function* () {
+      captured = undefined
+      reject = false
+      deny = false
+      const registryService = yield* Tool.Service
+      const result = yield* executeTool(registryService, {
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-execute-question",
+          name: "execute",
+          input: { code: `return await tools.question(${JSON.stringify(questionInput)})` },
+        },
+      })
+
+      expect(capturedInput()?.metadata).toEqual({
+        kind: "question",
+        tool: { messageID: toolIdentity.messageID, id: "call-execute-question" },
+      })
+      expect(result).toMatchObject({
+        output: { output: JSON.stringify({ answers: [["Build"]] }) },
+      })
+    }),
+  )
 })

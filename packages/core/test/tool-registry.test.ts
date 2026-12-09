@@ -1524,7 +1524,7 @@ describe("Tool", () => {
       const service = yield* Tool.Service
       const hooks = yield* PluginHooks.Service
       yield* transform(service, { echo: make(), constant: constant("renamed") })
-      yield* transform(service, { direct: constant("direct") }, { codemode: false })
+      yield* transform(service, { direct: constant("direct"), structured_output: constant("out") }, { codemode: false })
       const seen: string[] = []
       yield* hooks.register("tool", "execute.before", (event) =>
         Effect.sync(() => {
@@ -1545,8 +1545,12 @@ describe("Tool", () => {
         output: JSON.stringify({ text: "renamed" }),
       })
       expect(seen).toContain("constant")
+      expect((yield* program('return await tools.echo({ text: "direct" })')).output).toMatchObject({
+        output: JSON.stringify({ text: "direct" }),
+      })
+      expect(seen).toContain("direct")
       // A program can only reach its own tools, however the call is renamed.
-      for (const name of ["direct", "missing"])
+      for (const name of ["structured_output", "missing"])
         expect(
           (yield* program(`try { await tools.echo({ text: "${name}" }) } catch (e) { return e.message }`)).output,
         ).toMatchObject({ output: `Tool is not available for this request: ${name}` })
@@ -2074,6 +2078,74 @@ describe("Tool", () => {
       expect(executed).toEqual(["old:request"])
       // The inner tool's own progress would replace the call rows, so it is not published.
       expect(progress).toEqual([{ toolCalls: [{ tool: "echo", status: "running", input: { text: "request" } }] }])
+    }),
+  )
+
+  it.effect(
+    "keeps direct tools hidden from discovery while allowing them inside execute except structured_output",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* Tool.Service
+        yield* service.transform((editor) => {
+          editor.add({ ...make(), name: "visible" })
+          editor.add({ ...make(), name: "direct", options: { codemode: false } })
+          editor.add({ ...make(), name: "echo", options: { codemode: false, namespace: "acme" } })
+          editor.add({ ...make(), name: "structured_output", options: { codemode: false } })
+        })
+
+        const snapshot = yield* service.snapshot()
+        expect(codeModeListings(snapshot.codeModeCatalog!).map((item) => item.path)).toEqual(["visible"])
+
+        const execution = yield* snapshot.execute({
+          ...call("execute"),
+          call: {
+            type: "tool-call",
+            id: "call-hidden-direct",
+            name: "execute",
+            input: {
+              code: `return {
+              keys: Object.keys(tools),
+              search: search({}).items.map((item) => item.path),
+              direct: await tools.direct({ text: "d" }),
+              flat: await tools.acme_echo({ text: "f" }),
+              nested: await tools.acme.echo({ text: "n" }),
+              structured: await tools.structured_output({ text: "x" }).catch((error) => error.message),
+            }`,
+            },
+          },
+        })
+        const parsed = JSON.parse((execution.output as { output: string }).output)
+        expect(parsed).toEqual({
+          keys: ["visible"],
+          search: ["tools.visible"],
+          direct: { text: "d" },
+          flat: { text: "f" },
+          nested: { text: "n" },
+          structured: expect.stringContaining("Unknown tool 'structured_output'"),
+        })
+      }),
+  )
+
+  it.effect("does not expose policy-denied direct tools inside execute", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      yield* transform(service, { secret: make() }, { codemode: false })
+
+      const snapshot = yield* service.snapshot(
+        Permission.Policy.fromRules([{ action: "secret", resource: "*", effect: "deny" }]),
+      )
+      const execution = yield* snapshot.execute({
+        ...call("execute"),
+        call: {
+          type: "tool-call",
+          id: "call-denied-direct",
+          name: "execute",
+          input: { code: `return await tools.secret({ text: "no" }).catch((error) => error.message)` },
+        },
+      })
+      expect(execution.output).toMatchObject({
+        output: expect.stringContaining("Unknown tool 'secret'"),
+      })
     }),
   )
 })

@@ -168,7 +168,9 @@ const flattenTools = <R>(
 ): Array<VisibleTool<R>> => {
   const next = node.namespace === undefined ? namespaces : [...namespaces, node.namespace]
   return [
-    ...(node.tool === undefined ? [] : [{ path: path.join("."), tool: node.tool, namespaces: next }]),
+    ...(node.tool === undefined || node.tool.hidden === true
+      ? []
+      : [{ path: path.join("."), tool: node.tool, namespaces: next }]),
     ...Array.from(node.children).flatMap(([name, child]) => flattenTools(child, [...path, name], next)),
   ]
 }
@@ -549,13 +551,18 @@ export const prepare = <R>(tools: Tools<R>): Prepared<R> => {
 const lookup = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>): ToolNode<R> | undefined =>
   segments.reduce<ToolNode<R> | undefined>((node, segment) => node?.children.get(segment), root)
 
+const hasVisibleTool = <R>(node: ToolNode<R>): boolean =>
+  (node.tool !== undefined && node.tool.hidden !== true) || Array.from(node.children.values()).some(hasVisibleTool)
+
 const namespaceKeys = <R>(root: ToolNode<R>, path: ReadonlyArray<string>): ReadonlyArray<string> => {
   const segments = canonicalSegments(path)
   const node = lookup(root, segments)
-  if (node === undefined) {
+  if (node === undefined || (segments.length > 0 && !hasVisibleTool(node))) {
     throw toolRuntimeError("UnknownTool", `Unknown tool namespace '${segments.join(".")}'.`)
   }
-  return Array.from(node.children.keys())
+  return Array.from(node.children.entries())
+    .filter(([, child]) => hasVisibleTool(child))
+    .map(([name]) => name)
 }
 
 // The tool at `path`, or why there is none.

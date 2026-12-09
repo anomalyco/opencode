@@ -35,7 +35,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
 import { App } from "./app.js"
 import { Bus } from "./bus.js"
-import type { CodeModeAgents } from "./codemode/agents.js"
+import { CodeModeAgents } from "./codemode/agents.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { CodeModeRepl } from "./codemode/repl.js"
@@ -645,7 +645,8 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const hiddenDirect = new Map(Array.from(direct).filter(([name]) => name !== CodeModeAgents.OUTPUT_TOOL))
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}\0\0${Array.from(hiddenDirect.keys()).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -654,21 +655,23 @@ const layer = Layer.effect(
                   catalogs.delete(key)
                   catalogs.set(key, cached)
                 }
-                const inventory = cached?.inventory ?? {
+                const inventory: CodeModeTool.Inventory = cached?.inventory ?? {
                   tools: new Map(codemodeEntries),
+                  ...(hiddenDirect.size > 0 ? { hidden: hiddenDirect } : {}),
                   namespaces: data.namespaces,
                   definitions: data.definitions,
                 }
+                const callable =
+                  hiddenDirect.size > 0 ? new Map([...codemodeEntries, ...hiddenDirect]) : inventory.tools
                 const tool = CodeModeTool.create({
                   inventory,
                   mode,
-                  executeTool: (name, item, input, context) =>
-                    run(inventory.tools, item, name, input, context, reachable),
+                  executeTool: (name, item, input, context) => run(callable, item, name, input, context, reachable),
                   permission,
                   services: options?.services,
                   api: options?.api,
                   agents: options?.agents,
-                  durable: durableRunner(inventory.tools, reachable),
+                  durable: durableRunner(callable, reachable),
                   handoff,
                   db: database?.db,
                   repl,

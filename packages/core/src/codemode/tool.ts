@@ -185,6 +185,7 @@ export type Api = CodeModeApi.Service | Location.Service
 
 export type Inventory = {
   readonly tools: ReadonlyMap<string, Info>
+  readonly hidden?: ReadonlyMap<string, Info>
   readonly namespaces?: ReadonlyMap<string, ToolNamespace>
   /** Each tool's registered direct definition, by registry ID. */
   readonly definitions?: ReadonlyMap<string, ToolDefinition>
@@ -655,10 +656,14 @@ export const create = (options: {
   const location = locationInfo
     ? { directory: locationInfo.directory, workspaceID: locationInfo.workspaceID }
     : undefined
+  const allTools =
+    options.inventory.hidden && options.inventory.hidden.size > 0
+      ? new Map([...options.inventory.hidden, ...options.inventory.tools])
+      : options.inventory.tools
   // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
   // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
   const cancelSaved = (state: RunState, context: ToolContext) =>
-    cancelWork({ state, context, tools: options.inventory.tools, durable: options.durable })
+    cancelWork({ state, context, tools: allTools, durable: options.durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
@@ -896,7 +901,7 @@ export const create = (options: {
         cancel: discard({
           runID,
           context,
-          tools: options.inventory.tools,
+          tools: allTools,
           durable: options.durable,
           repl: options.repl,
         }),
@@ -988,7 +993,7 @@ export const create = (options: {
       : discard({
           runID: data.runID,
           context,
-          tools: options.inventory.tools,
+          tools: allTools,
           durable: options.durable,
           repl: options.repl,
         })
@@ -1285,7 +1290,7 @@ export function inventoryTools(inventory: Inventory) {
   // A path may carry namespace metadata, a callable tool, child tools, or all three.
   const root: ToolNode = { children: new Map() }
   for (const namespace of inventory.namespaces?.values() ?? []) getNode(root, namespace.name).namespace = namespace
-  for (const [name, registration] of inventory.tools) {
+  const makeTool = (name: string, registration: Info, hidden: boolean) => {
     // Without Code Mode overrides, the Code Mode definition is the direct one.
     const child =
       (codemodeOverrides(registration) === undefined ? inventory.definitions?.get(name) : undefined) ??
@@ -1301,10 +1306,11 @@ export function inventoryTools(inventory: Inventory) {
           ? Effect.fail(new globalThis.Error(`Durable tool "${name}" is not available in this runtime.`))
           : run(service.durable),
       )
-    getNode(root, qualifiedName(registration)).tool = Tool.make({
+    return Tool.make({
       description: child.description,
       input: child.inputSchema,
       freeform: registration.freeform !== undefined,
+      ...(hidden && { hidden: true }),
       // JSON Schema, which Code Mode renders but does not check: Core has validated the result of the tool that ran,
       // and a plugin may have renamed the call to a tool with another output.
       output: child.outputSchema ?? { type: ["string", "null"] },
@@ -1321,6 +1327,15 @@ export function inventoryTools(inventory: Inventory) {
             ? Tool.idempotent(execute)
             : execute,
     })
+  }
+  for (const [name, registration] of inventory.hidden ?? []) {
+    const tool = makeTool(name, registration, true)
+    const qualified = qualifiedName(registration)
+    getNode(root, qualified).tool = tool
+    if (name !== qualified) getNode(root, name).tool ??= tool
+  }
+  for (const [name, registration] of inventory.tools) {
+    getNode(root, qualifiedName(registration)).tool = makeTool(name, registration, false)
   }
   return renderTools(root)
 }

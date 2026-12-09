@@ -490,9 +490,9 @@ describe("unknown tool calls reject their promise", () => {
   const runtime = CodeMode.make({ tools: { shop: { show: echo("Show", "shown"), list: echo("List", "listed") } } })
 
   test("try/await catches the rejection", async () => {
-    expect(
-      await value(runtime, `try { await tools.shop.nope({}) } catch (error) { return error.message }`),
-    ).toBe("Unknown tool 'shop.nope'.")
+    expect(await value(runtime, `try { await tools.shop.nope({}) } catch (error) { return error.message }`)).toBe(
+      "Unknown tool 'shop.nope'.",
+    )
   })
 
   test(".catch on the call sees the rejection", async () => {
@@ -520,7 +520,9 @@ describe("unknown tool calls reject their promise", () => {
   test("an unhandled rejection keeps its diagnostic", async () => {
     const unknown = await failure(runtime, `return await tools.shop.shows({})`)
     expect(unknown.kind).toBe("UnknownTool")
-    expect(unknown.message).toBe("Error: Unknown tool 'shop.shows'. Did you mean tools.shop.show?\n    at <program>:1:14")
+    expect(unknown.message).toBe(
+      "Error: Unknown tool 'shop.shows'. Did you mean tools.shop.show?\n    at <program>:1:14",
+    )
     expect(unknown.suggestions).toEqual(["Use search to find available tools."])
   })
 
@@ -529,5 +531,84 @@ describe("unknown tool calls reject their promise", () => {
       "function",
       ["show", "list"],
     ])
+  })
+})
+
+describe("hidden tools", () => {
+  const runtime = CodeMode.make({
+    tools: {
+      secret: Tool.make({
+        description: "Secret top-level tool",
+        input: Schema.Struct({ value: Schema.String }),
+        output: Schema.String,
+        hidden: true,
+        execute: Tool.idempotent(({ value }) => Effect.succeed(`secret:${value}`)),
+      }),
+      shop: {
+        show: echo("Show shop", "shown"),
+        hidden_op: Tool.make({
+          description: "Hidden shop operation",
+          input: Schema.Struct({}),
+          output: Schema.String,
+          hidden: true,
+          execute: () => Effect.succeed("hidden-shop"),
+        }),
+      },
+      internal: {
+        ping: Tool.make({
+          description: "Internal durable ping",
+          input: Schema.Struct({ tag: Schema.String }),
+          output: Schema.String,
+          hidden: true,
+          execute: Tool.durable({
+            start: ({ tag }) => Effect.succeed(tag),
+            wait: (tag) => Effect.succeed(`pong:${tag}`),
+            cancel: () => Effect.void,
+          }),
+        }),
+      },
+    },
+  })
+
+  test("omits hidden tools from catalog, search, Object.keys, and error suggestions", async () => {
+    expect(runtime.catalog.map((entry) => entry.path)).toEqual(["shop.show"])
+    expect(
+      await value(
+        runtime,
+        `return {
+          all: search({}).items.map((item) => item.path),
+          secret: search("secret").items,
+          internal: search({ namespace: "internal" }).items,
+          rootKeys: Object.keys(tools),
+          shopKeys: Object.keys(tools.shop),
+        }`,
+      ),
+    ).toEqual({
+      all: ["tools.shop.show"],
+      secret: [],
+      internal: [],
+      rootKeys: ["shop"],
+      shopKeys: ["show"],
+    })
+    expect((await failure(runtime, `return Object.keys(tools.internal)`)).kind).toBe("UnknownTool")
+    expect((await failure(runtime, `return Object.keys(tools.secret)`)).kind).toBe("UnknownTool")
+    const typo = await failure(runtime, `return await tools.secre({})`)
+    expect(typo.message).not.toContain("secret")
+    const nsCall = await failure(runtime, `return await tools.internal({})`)
+    expect(nsCall.message).toContain("Tool 'internal' is not callable.")
+    expect(nsCall.message).not.toContain("ping")
+  })
+
+  test("executes hidden tools including idempotent and durable tools through tools.*", async () => {
+    expect(
+      await value(
+        runtime,
+        `return [
+          await tools.secret({ value: "ok" }),
+          await tools.shop.hidden_op({}),
+          await tools.internal.ping({ tag: "v1" }),
+        ]`,
+      ),
+    ).toEqual(["secret:ok", "hidden-shop", "pong:v1"])
   })
 })
