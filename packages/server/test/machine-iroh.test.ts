@@ -19,6 +19,7 @@ import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, S
 import { HttpRouter, HttpServer, type HttpServerRequest, type HttpServerResponse } from "effect/http"
 import { randomBytes } from "node:crypto"
 import { createServer } from "node:http"
+import { withEnv } from "../../core/test/fixture/env"
 import { makeWorker } from "../../core/test/fixture/machine-worker"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -415,6 +416,10 @@ const recordingBinding = (calls: string[]): Binding => {
     EndpointAddr: {} as unknown as Binding["EndpointAddr"],
     EndpointId: {} as unknown as Binding["EndpointId"],
     RelayMode: {
+      defaultMode: () => {
+        calls.push("defaultMode")
+        return "default"
+      },
       customFromUrls: (urls: string[]) => {
         calls.push(`customFromUrls:${urls.join(",")}`)
         return `custom(${urls.join(",")})`
@@ -617,5 +622,64 @@ it.effect("validates experimental.machine_relays and Machine.InviteReach relay U
       expect(Option.isNone(decodeConfig({ machine_relays: [url] }))).toBe(true)
       expect(Option.isNone(decodeReach({ type: "iroh", relays: [url] }))).toBe(true)
     }
+  }),
+)
+
+it.live("skips n0 pkarr discovery preset when OPENCODE_DISABLE_IROH_DISCOVERY is set", () =>
+  Effect.gen(function* () {
+    const server = yield* home(true)
+    const run = (relays?: ReadonlyArray<string> | false) =>
+      Effect.gen(function* () {
+        const calls: string[] = []
+        yield* Effect.scoped(
+          Iroh.listen(Effect.succeed(true), relays === undefined ? undefined : { relays }).pipe(
+            Effect.provide(server.context),
+            Effect.provideService(Iroh.Testing, {
+              offline: false,
+              load: async () => recordingBinding(calls),
+              watch: () => {},
+            }),
+          ),
+        )
+        return calls
+      })
+
+    for (const flag of ["1", "true", "TRUE"]) {
+      yield* withEnv({ OPENCODE_DISABLE_IROH_DISCOVERY: flag }, () =>
+        Effect.gen(function* () {
+          expect(yield* run(["https://relay-a.example", "http://127.0.0.1:3340"])).toEqual([
+            "applyMinimal",
+            "customFromUrls:https://relay-a.example,http://127.0.0.1:3340",
+            "relayMode:custom(https://relay-a.example,http://127.0.0.1:3340)",
+            "secretKey",
+            "alpns",
+            "bind",
+          ])
+          expect(yield* run(false)).toEqual(["applyMinimal", "secretKey", "alpns", "bind"])
+          expect(yield* run([])).toEqual(["applyMinimal", "secretKey", "alpns", "bind"])
+          expect(yield* run(undefined)).toEqual([
+            "applyMinimal",
+            "defaultMode",
+            "relayMode:default",
+            "secretKey",
+            "alpns",
+            "bind",
+          ])
+        }),
+      )
+    }
+
+    yield* withEnv({ OPENCODE_DISABLE_IROH_DISCOVERY: "0" }, () =>
+      Effect.gen(function* () {
+        expect(yield* run(["https://relay-a.example"])).toEqual([
+          "applyN0",
+          "customFromUrls:https://relay-a.example",
+          "relayMode:custom(https://relay-a.example)",
+          "secretKey",
+          "alpns",
+          "bind",
+        ])
+      }),
+    )
   }),
 )
