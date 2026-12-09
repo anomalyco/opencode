@@ -19,6 +19,12 @@ pub const GPU_LANE_VERSION: u32 = 1;
 /// Kept well below Rune's 16-entry Windows shared-texture handle cache (`OPENED = 16`).
 pub const MAX_GPU_POOL_SLOTS: u32 = 6;
 
+/// Default bounded concurrent `IOSurface` pool slot count advertised on macOS (`<= 4` surfaces,
+/// strictly within [`MAX_GPU_POOL_SLOTS`]).
+pub const MACOS_GPU_POOL_SLOTS: u32 = 4;
+
+const _: () = assert!(MACOS_GPU_POOL_SLOTS >= 1 && MACOS_GPU_POOL_SLOTS <= MAX_GPU_POOL_SLOTS);
+
 /// Upper bound on combined shared GPU pool texture bytes across all live slots (`96 MiB`).
 /// Holds up to six 1920x1080 BGRA8 slots (~47.4 MiB) or one 4096x4096 ceiling slot (64 MiB) plus
 /// a 1080p slot without unbounded VRAM growth.
@@ -33,17 +39,32 @@ pub const MAX_GPU_FRAME_PIXELS: u64 = 4096 * 4096;
 /// Maximum length in bytes of a session-scoped Windows shared NT object name.
 pub const MAX_SHARED_HANDLE_NAME_LEN: usize = 128;
 
+/// Maximum length in bytes (excluding NUL) of a macOS Mach bootstrap service name
+/// (`BOOTSTRAP_MAX_NAME_LEN - 1`).
+pub const MAX_MACH_SERVICE_NAME_LEN: usize = 127;
+
+/// Mach message ID (`'OFF1'`) tagging out-of-band macOS `IOSurface` slot registration messages.
+pub const MACOS_MACH_MSG_ID: i32 = 0x4F46_4631;
+
 /// Required length in lowercase ASCII hex characters of the host-issued 128-bit session nonce.
 pub const SESSION_NONCE_HEX_LEN: usize = 32;
 
-/// Windows DXGI adapter LUID (`HighPart`, `LowPart`).
+/// Adapter identifier carried in [`GpuLaneOffer`] and [`GpuLaneStatus::Active`].
 ///
-/// Exact LUID equality is required for same-adapter shared-handle interop; vendor name alone never
-/// establishes interop across hybrid iGPU/dGPU systems.
+/// On Windows, exact DXGI adapter LUID (`HighPart`, `LowPart`) equality is required for
+/// same-adapter shared-handle interop; vendor name alone never establishes interop across hybrid
+/// iGPU/dGPU systems. On macOS, `IOSurface` is kernel-managed across same-host Metal devices and
+/// uses [`AdapterLuid::MACOS_ANY`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AdapterLuid {
     pub high: i32,
     pub low: u32,
+}
+
+impl AdapterLuid {
+    /// Sentinel identifier used on macOS where `IOSurface` sharing is kernel-managed across
+    /// same-host Metal devices.
+    pub const MACOS_ANY: Self = Self { high: 0, low: 0 };
 }
 
 /// Supported cross-process GPU frame transport mechanisms.
@@ -53,6 +74,11 @@ pub enum GpuTransportKind {
     /// Windows same-adapter D3D12 named shared texture with a per-slot named `ID3D12Fence`
     /// consumer release fence, imported via `rune::NativeSurface`.
     WindowsD3d12SharedFence,
+    /// macOS `IOSurface` transferred as an owned Mach send right
+    /// (`IOSurfaceCreateMachPort` / `IOSurfaceLookupFromMachPort`) over a session-scoped Mach
+    /// bootstrap service, sampled zero-copy in place via `rune::NativeSurface` and recycled via
+    /// `PixelBuffer::on_release`.
+    MacosIoSurfaceMach,
 }
 
 /// Pixel channel layout stored in a shared GPU texture.
@@ -106,10 +132,30 @@ impl GpuLaneCapabilities {
         }
     }
 
-    /// Returns true when the advertised capability set supports the Phase 1 Windows D3D12 lane.
+    /// Returns true when the advertised capability set supports the Windows D3D12 lane.
     pub fn supports_windows_d3d12(&self) -> bool {
         self.version == GPU_LANE_VERSION
             && self.transports.contains(&GpuTransportKind::WindowsD3d12SharedFence)
+            && self.formats.contains(&GpuPixelFormat::Bgra8Unorm)
+            && self.max_slots >= 1
+            && self.max_pool_bytes >= 4
+    }
+
+    /// Default capability record advertised by macOS `opencode-office-engine` builds.
+    pub fn macos_iosurface_default() -> Self {
+        Self {
+            version: GPU_LANE_VERSION,
+            transports: vec![GpuTransportKind::MacosIoSurfaceMach],
+            formats: vec![GpuPixelFormat::Bgra8Unorm],
+            max_slots: MACOS_GPU_POOL_SLOTS,
+            max_pool_bytes: MAX_GPU_POOL_BYTES,
+        }
+    }
+
+    /// Returns true when the advertised capability set supports the macOS `IOSurface` Mach lane.
+    pub fn supports_macos_iosurface(&self) -> bool {
+        self.version == GPU_LANE_VERSION
+            && self.transports.contains(&GpuTransportKind::MacosIoSurfaceMach)
             && self.formats.contains(&GpuPixelFormat::Bgra8Unorm)
             && self.max_slots >= 1
             && self.max_pool_bytes >= 4
@@ -197,9 +243,14 @@ pub struct GpuFrame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GpuSlotRelease {
-    /// Host submitted a GPU read and queued a release-fence signal to `fence_value`. Producer must
-    /// observe `release_fence.GetCompletedValue() >= fence_value` before reusing the slot.
+    /// Windows D3D12: host submitted a GPU read and queued a release-fence signal to
+    /// `fence_value`. Producer must observe `release_fence.GetCompletedValue() >= fence_value`
+    /// before reusing the slot.
     FenceSignaled { fence_value: u64 },
+    /// macOS `IOSurface`: every host handle and Metal GPU command buffer sampling the in-place
+    /// surface for `sequence` (matching `GpuFrame::release_fence_value`) has completed and dropped
+    /// via `PixelBuffer::on_release`. Producer may recycle the slot immediately.
+    Completed { sequence: u64 },
     /// Host rejected, superseded, or dropped the frame without scheduling a GPU read. Producer may
     /// recycle the slot immediately without waiting on the release fence.
     Discarded,
@@ -209,6 +260,42 @@ pub enum GpuSlotRelease {
 pub fn is_valid_session_nonce(nonce: &str) -> bool {
     nonce.len() == SESSION_NONCE_HEX_LEN
         && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Decodes a validated 32-character lowercase ASCII hex session nonce into 16 raw bytes.
+pub fn parse_session_nonce_bytes(nonce: &str) -> Option<[u8; 16]> {
+    if !is_valid_session_nonce(nonce) {
+        return None;
+    }
+    let hex = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let bytes = nonce.as_bytes();
+    let mut out = [0u8; 16];
+    for (i, dst) in out.iter_mut().enumerate() {
+        *dst = (hex(bytes[i * 2])? << 4) | hex(bytes[i * 2 + 1])?;
+    }
+    Some(out)
+}
+
+/// Canonical session-scoped macOS Mach bootstrap service name binding out-of-band `IOSurface`
+/// port-right transfer to `(nonce, epoch)`. Never serializes a raw Mach port or global surface ID.
+pub fn mach_service_name(nonce: &str, epoch: u64) -> String {
+    format!("co.anomaly.opencode.office.{nonce}.e{epoch}")
+}
+
+/// Verifies that `name` is a session-scoped macOS Mach bootstrap service name bound to `nonce`.
+pub fn is_valid_mach_service_name(name: &str, nonce: &str) -> bool {
+    if !is_valid_session_nonce(nonce) || name.len() > MAX_MACH_SERVICE_NAME_LEN {
+        return false;
+    }
+    let prefix = format!("co.anomaly.opencode.office.{nonce}.e");
+    let Some(suffix) = name.strip_prefix(&prefix) else {
+        return false;
+    };
+    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Session-scoped Windows NT object namespace prefix binding shared handles to `nonce`.

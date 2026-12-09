@@ -27,6 +27,7 @@ pub(crate) enum SidecarEvent {
 pub(crate) struct Sidecar {
     requests: Sender<(Request, Option<Arc<Vec<u8>>>)>,
     child: Arc<Mutex<Option<Child>>>,
+    child_pid: u32,
     gpu_lane_caps: Option<GpuLaneCapabilities>,
     #[cfg(windows)]
     _job: Option<WinJob>,
@@ -65,6 +66,7 @@ impl Sidecar {
         let spawned = cmd.spawn().map_err(|e| Fault::Launch(e.to_string()))?;
         let mut guard = SpawnGuard(Some(spawned));
         let child_ref = guard.0.as_mut().ok_or_else(|| Fault::Launch("child unavailable".to_owned()))?;
+        let child_pid = child_ref.id();
 
         #[cfg(windows)]
         let job = WinJob::attach(child_ref);
@@ -171,10 +173,15 @@ impl Sidecar {
         Ok(Self {
             requests: req_tx,
             child: child_slot,
+            child_pid,
             gpu_lane_caps,
             #[cfg(windows)]
             _job: job,
         })
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.child_pid
     }
 
     pub(crate) fn gpu_lane_caps(&self) -> Option<&GpuLaneCapabilities> {

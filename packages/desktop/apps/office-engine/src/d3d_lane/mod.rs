@@ -1,32 +1,33 @@
-//! Windows same-adapter D3D12 shared-texture + per-slot `ID3D12Fence` frame producer for
-//! `opencode-office-engine` (with a zero-unsafe non-Windows fallback stub).
+//! Cross-process GPU frame producer lanes for `opencode-office-engine`:
+//! - Windows: same-adapter D3D12 shared texture + per-slot `ID3D12Fence` (`win.rs`, `dx12.rs`).
+//! - macOS: Metal `IOSurface` transferred via Mach port rights (`mac.rs`, `iosurface.rs`).
+//! - Linux / other targets: zero-unsafe fallback stub keeping the RGBA8 stdio byte pipe.
 //!
 //! Pixel semantics:
 //! - Vello renders straight-alpha sRGB `Rgba8Unorm` into an internal texture (`fine.wgsl`).
-//! - `rune::NativeSurface` accepts `DXGI_FORMAT_B8G8R8A8_UNORM` (`Bgra8Unorm`), NOT packed RGBA8.
-//! - On Windows, this module runs a single lossless fullscreen-triangle render pass reading
-//!   `textureLoad(src_rgba, xy, 0)` into a shared `Bgra8Unorm` texture so channel swizzling is
-//!   explicit and partial alpha values stay bit-exact across `0..=255`.
-//! - A producer-private `ID3D12Fence` (`ready_fence`) confirms the GPU swizzle write has finished
-//!   before `Response::PageGpu` / `Response::FrameGpu` is emitted. A separate per-slot shared
-//!   `ID3D12Fence` (`release_fence`) tracks consumer GPU completion after host copy submission.
-//! - Non-Windows platforms stay on the RGBA8 byte pipe until IOSurface / DMA-BUF slices land.
+//! - `rune::NativeSurface` expects packed `Bgra8Unorm` (`DXGI_FORMAT_B8G8R8A8_UNORM` on Windows,
+//!   `kCVPixelFormatType_32BGRA` / `MTLPixelFormatBGRA8Unorm` on macOS).
+//! - Both native lanes share `swizzle::BgraSwizzle`, a lossless fullscreen-triangle render pass
+//!   reading `textureLoad(src_rgba, xy, 0)` into the shared `Bgra8Unorm` texture so channel
+//!   swizzling is explicit and partial alpha stays bit-exact across `0..=255`.
 
 use std::collections::VecDeque;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::time::Duration;
 
-use office_protocol::gpu::is_valid_session_nonce;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use office_protocol::AdapterLuid;
+#[cfg(not(any(windows, target_os = "macos")))]
 use office_protocol::Response;
+use office_protocol::gpu::is_valid_session_nonce;
 use office_protocol::{
     GPU_LANE_VERSION, GpuAlphaMode, GpuColorSpace, GpuFrame, GpuLaneCapabilities, GpuLaneOffer,
     GpuPixelFormat, GpuSlotRelease, GpuTransportKind, MAX_GPU_POOL_BYTES, MAX_GPU_POOL_SLOTS,
 };
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use vello::wgpu;
 
 /// Bounds queued host release messages against unbounded memory growth.
@@ -34,7 +35,7 @@ const MAX_PENDING_RELEASES: usize = 64;
 
 /// One host-to-engine slot release notification arriving from stdin.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub struct SlotReleaseMsg {
     pub epoch: u64,
     pub slot_id: u32,
@@ -50,7 +51,7 @@ struct CreditState {
 }
 
 /// Cross-thread credit mailbox shared between the stdin reader (`main.rs`) and `office-raster`.
-/// Contains pure Rust data only (zero COM handles or `unsafe`).
+/// Contains pure Rust data only (zero OS handles or `unsafe`).
 #[derive(Default)]
 pub struct SlotCredits {
     inner: Mutex<CreditState>,
@@ -92,13 +93,13 @@ impl SlotCredits {
         self.wake.notify_all();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn is_epoch_disabled(&self, epoch: u64) -> bool {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.epoch != epoch || guard.disabled_epoch >= epoch
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn drain_releases(&self, epoch: u64, out: &mut Vec<SlotReleaseMsg>) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         while let Some(msg) = guard.pending.pop_front() {
@@ -108,7 +109,7 @@ impl SlotCredits {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn wait_release(&self, epoch: u64, timeout: Duration, out: &mut Vec<SlotReleaseMsg>) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !guard.pending.is_empty() || guard.epoch != epoch || guard.disabled_epoch >= epoch {
@@ -129,15 +130,15 @@ impl SlotCredits {
 }
 
 /// Result of attempting to export one rendered Vello `Rgba8Unorm` texture over the GPU lane.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub enum ExportOutcome {
-    /// Texture was swizzled to shared BGRA8, waited to completion on the producer-ready fence,
-    /// and leased to the host for the current epoch.
+    /// Texture was swizzled to shared BGRA8, waited to GPU completion on the producer queue, and
+    /// leased to the host for the current epoch.
     Published(GpuFrame),
     /// Pool is temporarily saturated or the single frame exceeds the pool byte cap; emit this
     /// frame over the standard RGBA8 byte pipe without dropping the ticket or killing the lane.
     FallbackOnce,
-    /// Lane was disabled, lost its D3D12 device, or saw a protocol violation; abandon pool.
+    /// Lane was disabled, lost its GPU device, or saw a protocol violation; abandon pool.
     LaneLost { epoch: u64, reason: String, device_lost: bool },
 }
 
@@ -159,13 +160,17 @@ pub fn advertised_capabilities() -> Option<GpuLaneCapabilities> {
     {
         (!gpu_lane_disabled_env()).then(GpuLaneCapabilities::windows_d3d12_default)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        (!gpu_lane_disabled_env()).then(GpuLaneCapabilities::macos_iosurface_default)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
 }
 
-/// Validates a host-supplied `GpuLaneOffer` before attempting adapter selection.
+/// Validates a host-supplied `GpuLaneOffer` before attempting adapter selection or Mach lookup.
 pub fn validate_offer(offer: &GpuLaneOffer) -> Result<(), String> {
     if offer.epoch == 0 {
         return Err("GPU lane epoch must be non-zero".to_owned());
@@ -173,8 +178,16 @@ pub fn validate_offer(offer: &GpuLaneOffer) -> Result<(), String> {
     if offer.version != GPU_LANE_VERSION {
         return Err(format!("unsupported GPU lane version {}", offer.version));
     }
-    if offer.transport != GpuTransportKind::WindowsD3d12SharedFence {
-        return Err("unsupported GPU transport kind".to_owned());
+    let transport_ok = match offer.transport {
+        GpuTransportKind::WindowsD3d12SharedFence => cfg!(windows),
+        GpuTransportKind::MacosIoSurfaceMach => cfg!(target_os = "macos"),
+    };
+    if !transport_ok {
+        return Err("unsupported GPU transport kind for this platform".to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    if offer.adapter_luid != AdapterLuid::MACOS_ANY {
+        return Err("macOS GPU lane expects AdapterLuid::MACOS_ANY".to_owned());
     }
     if offer.format != GpuPixelFormat::Bgra8Unorm {
         return Err("unsupported GPU pixel format (only bgra8_unorm is supported)".to_owned());
@@ -197,26 +210,39 @@ pub fn validate_offer(offer: &GpuLaneOffer) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+mod swizzle;
+
 #[cfg(windows)]
 mod dx12;
 #[cfg(windows)]
 mod win;
 
+#[cfg(target_os = "macos")]
+mod iosurface;
+#[cfg(target_os = "macos")]
+mod mac;
+
 #[cfg(windows)]
 pub use dx12::{device_adapter_luid, find_dx12_adapter_by_luid};
 #[cfg(windows)]
-pub use win::D3dLane;
+pub use win::D3dLane as GpuLane;
 
-#[cfg(not(windows))]
-pub use stub::D3dLane;
+#[cfg(target_os = "macos")]
+pub use iosurface::is_metal_device;
+#[cfg(target_os = "macos")]
+pub use mac::MacLane as GpuLane;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use stub::StubLane as GpuLane;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod stub {
     use super::*;
 
-    pub struct D3dLane(std::convert::Infallible);
+    pub struct StubLane(std::convert::Infallible);
 
-    impl D3dLane {
+    impl StubLane {
         pub fn epoch(&self) -> u64 {
             match self.0 {}
         }

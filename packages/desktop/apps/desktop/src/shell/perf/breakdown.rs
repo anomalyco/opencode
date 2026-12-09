@@ -30,7 +30,7 @@ use crate::App;
 
 /// Collects disjoint, non-zero `("app.*", bytes)` rows for `CaptureExport::with_memory_breakdown`.
 pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
-    let mut out = Vec::with_capacity(28);
+    let mut out = Vec::with_capacity(29);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -93,6 +93,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
         let (docs, bitmaps) = crate::office::memory_bytes();
         push("app.office.docs", docs);
         push("app.office.bitmaps", bitmaps);
+        push("app.office.shared_surfaces", crate::office::gpu_lane::host_shared_surface_bytes());
     }
 
     push("app.storage.cache", crate::storage::cache_bytes());

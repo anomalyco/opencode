@@ -1,8 +1,8 @@
 //! Desktop host adapter for `opencode-feature-office` (`features/office`).
 
 pub use opencode_feature_office::{
-    Kind, MAX_BYTES, OfficeCompositor, OfficeEnv, configure, engine, memory_bytes, on_rest, pages, poll, quit, sheet,
-    status,
+    Kind, MAX_BYTES, OfficeCompositor, OfficeEnv, configure, engine, gpu_lane, memory_bytes, on_rest, pages, poll,
+    quit, sheet, status,
 };
 
 use opencode_kernel::{Feature, KernelBuilder};

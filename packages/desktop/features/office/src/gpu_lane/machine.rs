@@ -8,10 +8,13 @@ use office_protocol::gpu::{
     fence_handle_name, frame_byte_size, is_valid_handle_name, is_valid_session_nonce,
     texture_handle_name,
 };
+#[cfg(target_os = "macos")]
+use office_protocol::MACOS_GPU_POOL_SLOTS;
+#[cfg(target_os = "windows")]
+use office_protocol::MAX_GPU_POOL_SLOTS;
 use office_protocol::{
     AdapterLuid, GPU_LANE_VERSION, GpuAlphaMode, GpuColorSpace, GpuLaneCapabilities, GpuLaneOffer,
     GpuLaneStatus, GpuPixelFormat, GpuPoolSlot, GpuTransportKind, MAX_GPU_POOL_BYTES,
-    MAX_GPU_POOL_SLOTS,
 };
 use rune::compose::DeviceKey;
 
@@ -19,6 +22,7 @@ use rune::compose::DeviceKey;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingOffer {
     pub epoch: u64,
+    pub transport: GpuTransportKind,
     pub luid: AdapterLuid,
     pub device: Option<DeviceKey>,
     pub nonce: String,
@@ -57,10 +61,12 @@ pub enum GpuLaneState {
         caps: GpuLaneCapabilities,
         pending: Option<PendingOffer>,
     },
-    /// Same-adapter shared-fence GPU frame lane is active for `epoch`.
+    /// Shared GPU frame lane (Windows DX12 shared-fence or macOS `IOSurface` Mach) is active for
+    /// `epoch`.
     Active {
         caps: GpuLaneCapabilities,
         epoch: u64,
+        transport: GpuTransportKind,
         luid: AdapterLuid,
         device: Option<DeviceKey>,
         nonce: String,
@@ -69,8 +75,8 @@ pub enum GpuLaneState {
         slots: HashMap<u32, RegisteredSlot>,
         watermarks: HashMap<u32, SlotWatermark>,
     },
-    /// Standard RGBA8 stdio byte pipe (before `Hello`, old engine, non-Windows, missing or
-    /// mismatched LUID, device loss, validation/import error, or stopped sidecar).
+    /// Standard RGBA8 stdio byte pipe (before `Hello`, old engine, unsupported platform, missing
+    /// or mismatched adapter, device loss, validation/import error, or stopped sidecar).
     FallbackBytes {
         reason: String,
         /// Retained when fallback was device/adapter-scoped so a distinct adapter LUID or a
@@ -94,7 +100,7 @@ impl Default for GpuLaneState {
 
 impl GpuLaneState {
     /// True when the running engine advertised reusable GPU lane capabilities.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub(crate) fn has_caps(&self) -> bool {
         match self {
             Self::Negotiating { .. } | Self::Active { .. } => true,
@@ -103,7 +109,7 @@ impl GpuLaneState {
     }
 
     /// True when `HostAdapterChanged` would actually issue a new `ConfigureGpuLane` offer.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub(crate) fn needs_offer(
         &self,
         device: DeviceKey,
@@ -130,7 +136,7 @@ impl GpuLaneState {
     }
 
     /// True when the active/pending/failed entry has not yet bound its initial `DeviceKey`.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub(crate) fn needs_device_bind(&self) -> bool {
         match self {
             Self::Active { device, .. } => device.is_none(),
@@ -152,7 +158,7 @@ pub(crate) enum GpuLaneEvent {
         nonce: Option<String>,
         enabled: bool,
     },
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     HostAdapterChanged {
         device: DeviceKey,
         luid: Option<AdapterLuid>,
@@ -168,8 +174,13 @@ pub(crate) enum GpuLaneEvent {
         slot_id: u32,
         generation: u64,
     },
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     ImportFailed {
+        epoch: u64,
+        reason: String,
+    },
+    #[cfg(target_os = "macos")]
+    NegotiationFailed {
         epoch: u64,
         reason: String,
     },
@@ -181,7 +192,7 @@ pub(crate) enum GpuLaneEffect {
     SendConfigure(GpuLaneOffer),
     SendDisable { epoch: u64, reason: String },
     InvalidatePending,
-    RetireSurfaceSlot(u32),
+    RetireSurfaceSlot { epoch: u64, slot_id: u32, generation: u64 },
     LogWarning(String),
 }
 
@@ -205,17 +216,17 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
             vec![GpuLaneEffect::InvalidatePending]
         }
         GpuLaneEvent::EngineHello { caps: Some(caps), host_luid, epoch, nonce, enabled: true } => {
-            if !caps.supports_windows_d3d12() {
+            let Some((transport, max_slots)) = select_transport(&caps) else {
                 *state = GpuLaneState::FallbackBytes {
                     reason: "incompatible engine GPU frame lane capabilities".to_owned(),
                     caps: None,
                     failed_device: None,
                 };
                 return vec![GpuLaneEffect::InvalidatePending];
-            }
+            };
             match (host_luid, nonce) {
                 (Some(luid), Some(nonce)) if is_valid_session_nonce(&nonce) && epoch > 0 => {
-                    let (pending, offer) = build_offer(&caps, epoch, luid, None, nonce);
+                    let (pending, offer) = build_offer(&caps, transport, max_slots, epoch, luid, None, nonce);
                     *state = GpuLaneState::Negotiating { caps, pending: Some(pending) };
                     vec![GpuLaneEffect::InvalidatePending, GpuLaneEffect::SendConfigure(offer)]
                 }
@@ -238,7 +249,7 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
                 }
             }
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         GpuLaneEvent::HostAdapterChanged { device, luid, device_reset, epoch, nonce, enabled } => {
             if !enabled {
                 return disable_active_or_pending(
@@ -315,15 +326,15 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
                 ));
                 return effects;
             };
-            if !caps.supports_windows_d3d12() || epoch == 0 {
+            let Some((transport, max_slots)) = select_transport(&caps).filter(|_| epoch > 0) else {
                 *state = GpuLaneState::FallbackBytes {
                     reason: "incompatible engine GPU frame lane capabilities".to_owned(),
                     caps: None,
                     failed_device: None,
                 };
                 return effects;
-            }
-            let (pending, offer) = build_offer(&caps, epoch, next, Some(device), nonce);
+            };
+            let (pending, offer) = build_offer(&caps, transport, max_slots, epoch, next, Some(device), nonce);
             *state = GpuLaneState::Negotiating { caps, pending: Some(pending) };
             effects.push(GpuLaneEffect::SendConfigure(offer));
             effects
@@ -349,7 +360,7 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
             let GpuLaneState::Negotiating { caps, pending: Some(p) } = prev else {
                 return Vec::new();
             };
-            let valid = transport == GpuTransportKind::WindowsD3d12SharedFence
+            let valid = transport == p.transport
                 && adapter_luid == p.luid
                 && format == GpuPixelFormat::Bgra8Unorm
                 && color_space == GpuColorSpace::Srgb
@@ -362,6 +373,7 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
                 *state = GpuLaneState::Active {
                     caps,
                     epoch,
+                    transport,
                     luid: p.luid,
                     device: p.device,
                     nonce: p.nonce,
@@ -402,6 +414,7 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
         GpuLaneEvent::RegisterSlot(slot) => {
             let GpuLaneState::Active {
                 epoch,
+                transport,
                 nonce,
                 max_slots,
                 max_pool_bytes,
@@ -418,6 +431,7 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
             match validate_slot_registration(
                 &slot,
                 *epoch,
+                *transport,
                 nonce,
                 *max_slots,
                 *max_pool_bytes,
@@ -449,16 +463,41 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
             }
         }
         GpuLaneEvent::RetireSlot { epoch, slot_id, generation } => {
-            if let GpuLaneState::Active { epoch: cur, slots, .. } = state
+            if let GpuLaneState::Active { epoch: cur, transport, max_slots, slots, .. } = state
                 && *cur == epoch
-                && slots.get(&slot_id).is_some_and(|s| s.generation == generation)
             {
-                slots.remove(&slot_id);
-                return vec![GpuLaneEffect::RetireSurfaceSlot(slot_id)];
+                let removed = if slots.get(&slot_id).is_some_and(|s| s.generation == generation) {
+                    slots.remove(&slot_id);
+                    true
+                } else {
+                    false
+                };
+                if removed
+                    || (*transport == GpuTransportKind::MacosIoSurfaceMach
+                        && slot_id < *max_slots
+                        && generation > 0)
+                {
+                    return vec![GpuLaneEffect::RetireSurfaceSlot { epoch, slot_id, generation }];
+                }
             }
             Vec::new()
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(target_os = "macos")]
+        GpuLaneEvent::NegotiationFailed { epoch, reason } => match &*state {
+            GpuLaneState::Negotiating { pending: Some(p), .. } if p.epoch == epoch => {
+                let warning = format!(
+                    "office: could not start macOS Mach IOSurface receiver ({reason}); using RGBA8 bytes"
+                );
+                *state = GpuLaneState::FallbackBytes {
+                    reason,
+                    caps: None,
+                    failed_device: None,
+                };
+                vec![GpuLaneEffect::LogWarning(warning), GpuLaneEffect::InvalidatePending]
+            }
+            _ => Vec::new(),
+        },
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         GpuLaneEvent::ImportFailed { epoch, reason } => match &*state {
             GpuLaneState::Active { epoch: cur, luid, device, .. } if *cur == epoch => {
                 let failed = (*luid, *device);
@@ -490,20 +529,43 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
     }
 }
 
+pub(crate) fn select_transport(caps: &GpuLaneCapabilities) -> Option<(GpuTransportKind, u32)> {
+    #[cfg(target_os = "windows")]
+    if caps.supports_windows_d3d12() {
+        return Some((GpuTransportKind::WindowsD3d12SharedFence, caps.max_slots.min(MAX_GPU_POOL_SLOTS)));
+    }
+    #[cfg(target_os = "macos")]
+    if caps.supports_macos_iosurface() {
+        return Some((GpuTransportKind::MacosIoSurfaceMach, caps.max_slots.min(MACOS_GPU_POOL_SLOTS)));
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = caps;
+    None
+}
+
 fn build_offer(
     caps: &GpuLaneCapabilities,
+    transport: GpuTransportKind,
+    max_slots: u32,
     epoch: u64,
     luid: AdapterLuid,
     device: Option<DeviceKey>,
     nonce: String,
 ) -> (PendingOffer, GpuLaneOffer) {
-    let max_slots = caps.max_slots.min(MAX_GPU_POOL_SLOTS);
     let max_pool_bytes = caps.max_pool_bytes.min(MAX_GPU_POOL_BYTES);
-    let pending = PendingOffer { epoch, luid, device, nonce: nonce.clone(), max_slots, max_pool_bytes };
+    let pending = PendingOffer {
+        epoch,
+        transport,
+        luid,
+        device,
+        nonce: nonce.clone(),
+        max_slots,
+        max_pool_bytes,
+    };
     let offer = GpuLaneOffer {
         epoch,
         version: GPU_LANE_VERSION,
-        transport: GpuTransportKind::WindowsD3d12SharedFence,
+        transport,
         adapter_luid: luid,
         format: GpuPixelFormat::Bgra8Unorm,
         color_space: GpuColorSpace::Srgb,
@@ -522,7 +584,7 @@ fn take_caps(state: &GpuLaneState) -> Option<GpuLaneCapabilities> {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn active_or_pending_epoch(state: &GpuLaneState) -> Option<u64> {
     match state {
         GpuLaneState::Active { epoch, .. } => Some(*epoch),
@@ -531,7 +593,7 @@ fn active_or_pending_epoch(state: &GpuLaneState) -> Option<u64> {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn disable_active_or_pending(
     state: &mut GpuLaneState,
     reason: String,
@@ -548,9 +610,11 @@ fn disable_active_or_pending(
     effects
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_slot_registration(
     slot: &GpuPoolSlot,
     epoch: u64,
+    transport: GpuTransportKind,
     nonce: &str,
     max_slots: u32,
     max_pool_bytes: u64,
@@ -582,13 +646,24 @@ fn validate_slot_registration(
     }
     let byte_size = frame_byte_size(slot.width, slot.height)
         .ok_or_else(|| format!("invalid slot dimensions {}x{}", slot.width, slot.height))?;
-    let expected_tex = texture_handle_name(nonce, epoch, slot.slot_id, slot.generation);
-    if slot.texture_name != expected_tex || !is_valid_handle_name(&slot.texture_name, nonce) {
-        return Err("slot texture handle name failed session-prefix validation".to_owned());
-    }
-    let expected_fence = fence_handle_name(nonce, epoch, slot.slot_id);
-    if slot.release_fence_name != expected_fence || !is_valid_handle_name(&slot.release_fence_name, nonce) {
-        return Err("slot release fence handle name failed session-prefix validation".to_owned());
+    match transport {
+        GpuTransportKind::WindowsD3d12SharedFence => {
+            let expected_tex = texture_handle_name(nonce, epoch, slot.slot_id, slot.generation);
+            if slot.texture_name != expected_tex || !is_valid_handle_name(&slot.texture_name, nonce) {
+                return Err("slot texture handle name failed session-prefix validation".to_owned());
+            }
+            let expected_fence = fence_handle_name(nonce, epoch, slot.slot_id);
+            if slot.release_fence_name != expected_fence || !is_valid_handle_name(&slot.release_fence_name, nonce) {
+                return Err("slot release fence handle name failed session-prefix validation".to_owned());
+            }
+        }
+        GpuTransportKind::MacosIoSurfaceMach => {
+            // macOS transfers owned Mach port rights strictly out-of-band over the session
+            // bootstrap service; never carry raw port names or global IOSurface IDs in JSON.
+            if !slot.texture_name.is_empty() || !slot.release_fence_name.is_empty() {
+                return Err("macOS IOSurface slot registration must leave handle names empty".to_owned());
+            }
+        }
     }
     let other_bytes: u64 = slots
         .iter()

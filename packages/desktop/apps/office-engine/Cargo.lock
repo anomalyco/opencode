@@ -1352,6 +1352,7 @@ dependencies = [
  "block2",
  "objc2",
  "objc2-foundation",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -1414,6 +1415,10 @@ name = "opencode-office-engine"
 version = "0.5.1"
 dependencies = [
  "anyhow",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-io-surface",
+ "objc2-metal",
  "office-preview",
  "office-protocol",
  "pollster",

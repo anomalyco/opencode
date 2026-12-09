@@ -8,6 +8,8 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use office_protocol::Request;
@@ -26,6 +28,28 @@ const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Evict off-page RGBA bitmaps once an open document has not been painted for this long.
 const IDLE_EVICT_AFTER: Duration = Duration::from_secs(30);
+
+/// Set whenever a macOS GPU-backed `Bitmap` is dropped so `OfficeCompositor::prepare` runs a
+/// non-blocking `device.poll(Poll)` and returns the `IOSurface` slot credit promptly.
+#[cfg(target_os = "macos")]
+static MAC_GPU_EVICTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub(super) fn note_mac_gpu_evicted() {
+    MAC_GPU_EVICTED.store(true, Ordering::Release);
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn take_mac_gpu_evicted() -> bool {
+    MAC_GPU_EVICTED.swap(false, Ordering::AcqRel)
+}
+
+#[cfg(target_os = "macos")]
+fn is_gpu_slot(slot: &PageSlot) -> bool {
+    slot.bitmap.as_ref().is_some_and(|b| {
+        matches!(b.pixels, super::BitmapPixels::GpuPending(_) | super::BitmapPixels::GpuImported { .. })
+    })
+}
 
 /// Explicit state machine gating automatic background idle sweeps in [`super::poll`].
 #[derive(Default)]
@@ -111,6 +135,8 @@ fn is_protected(
 
 fn evict_slot(bitmaps: &mut HashMap<usize, PageSlot>, page: usize) -> usize {
     let Some(slot) = bitmaps.get_mut(&page) else { return 0 };
+    #[cfg(target_os = "macos")]
+    let was_gpu = is_gpu_slot(slot);
     let freed = slot_bitmap_bytes(slot);
     if slot.failed {
         // Keep the failure badge flag visible while freeing any stale bitmap bytes.
@@ -119,6 +145,10 @@ fn evict_slot(bitmaps: &mut HashMap<usize, PageSlot>, page: usize) -> usize {
     } else {
         bitmaps.remove(&page);
     }
+    #[cfg(target_os = "macos")]
+    if was_gpu {
+        note_mac_gpu_evicted();
+    }
     freed
 }
 
@@ -126,36 +156,115 @@ fn evict_slot(bitmaps: &mut HashMap<usize, PageSlot>, page: usize) -> usize {
 /// Never evicts `open.anchor_page`, pages painted in the latest compositor frame, or the single
 /// immediate neighbor on each side of the painted range while scrolling.
 pub(super) fn enforce_budget(open: &mut Open) -> usize {
+    let mut freed = 0usize;
     let mut total = total_bitmap_bytes(open);
-    if total <= MAX_OPEN_BITMAP_BYTES {
-        return 0;
-    }
     // Before the compositor paints its first frame, keep a single pre-rendered initial page so an
     // oversized zoomed first page is not discarded before it can appear on screen.
-    if open.anchor_page.is_none() && open.bitmaps.values().filter(|s| s.bitmap.is_some()).count() <= 1 {
+    if total > MAX_OPEN_BITMAP_BYTES
+        && !(open.anchor_page.is_none()
+            && open.bitmaps.values().filter(|s| s.bitmap.is_some()).count() <= 1)
+    {
+        let anchor = open.anchor_page.unwrap_or(0);
+        let mut candidates: Vec<(usize, usize, usize, u64)> = open
+            .bitmaps
+            .iter()
+            .filter(|(page, slot)| slot.bitmap.is_some() && !is_protected(open, **page, slot, true, true))
+            .map(|(&page, slot)| (page, slot_bitmap_bytes(slot), page.abs_diff(anchor), slot.paint_epoch))
+            .collect();
+        // Evict farthest from the active page first; prefer dropping speculative unpainted neighbors
+        // before recently painted ones, then larger bitmaps.
+        candidates.sort_unstable_by_key(|&(page, bytes, dist, epoch)| (Reverse(dist), epoch, Reverse(bytes), Reverse(page)));
+
+        for (page, _, _, _) in candidates {
+            if total <= MAX_OPEN_BITMAP_BYTES {
+                break;
+            }
+            let dropped = evict_slot(&mut open.bitmaps, page);
+            total = total.saturating_sub(dropped);
+            freed = freed.saturating_add(dropped);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        freed = freed.saturating_add(enforce_mac_gpu_slot_budget(open));
+    }
+    freed
+}
+
+/// Bounds resident in-place macOS `IOSurface` pages per open document to
+/// `active_max_slots() - 1` (at least 1) by retiring farthest unprotected off-screen pages first
+/// so scrolling past slot `N` returns a credit for page `N + 1`. Never evicts `anchor_page` or
+/// currently painted pages; if more pages than `max_slots` are painted simultaneously, overflow
+/// renders cleanly on the RGBA8 byte lane.
+#[cfg(target_os = "macos")]
+fn enforce_mac_gpu_slot_budget(open: &mut Open) -> usize {
+    let mut gpu_count = open.bitmaps.values().filter(|s| is_gpu_slot(s)).count();
+    let cap = (crate::gpu_lane::active_max_slots() as usize).saturating_sub(1).max(1);
+    if gpu_count <= cap {
+        return 0;
+    }
+    if open.anchor_page.is_none() && gpu_count <= 1 {
         return 0;
     }
     let anchor = open.anchor_page.unwrap_or(0);
     let mut candidates: Vec<(usize, usize, usize, u64)> = open
         .bitmaps
         .iter()
-        .filter(|(page, slot)| slot.bitmap.is_some() && !is_protected(open, **page, slot, true, true))
+        .filter(|(page, slot)| is_gpu_slot(slot) && !is_protected(open, **page, slot, true, false))
         .map(|(&page, slot)| (page, slot_bitmap_bytes(slot), page.abs_diff(anchor), slot.paint_epoch))
         .collect();
-    // Evict farthest from the active page first; prefer dropping speculative unpainted neighbors
-    // before recently painted ones, then larger bitmaps.
-    candidates.sort_unstable_by_key(|&(page, bytes, dist, epoch)| (Reverse(dist), epoch, Reverse(bytes), Reverse(page)));
-
+    candidates.sort_unstable_by_key(|&(page, bytes, dist, epoch)| {
+        (Reverse(dist), epoch, Reverse(bytes), Reverse(page))
+    });
     let mut freed = 0usize;
     for (page, _, _, _) in candidates {
-        if total <= MAX_OPEN_BITMAP_BYTES {
+        if gpu_count <= cap {
             break;
         }
-        let dropped = evict_slot(&mut open.bitmaps, page);
-        total = total.saturating_sub(dropped);
-        freed = freed.saturating_add(dropped);
+        freed = freed.saturating_add(evict_slot(&mut open.bitmaps, page));
+        gpu_count = gpu_count.saturating_sub(1);
     }
     freed
+}
+
+/// Evicts unprotected off-page macOS `IOSurface` frames from other open documents when combined
+/// resident GPU pages across tabs exceed `active_max_slots() - 1`, keeping every tab's
+/// `anchor_page` and painted pages instant.
+#[cfg(target_os = "macos")]
+fn trim_other_docs_mac_gpu_slots(r: &mut Registry, active_doc_id: u64) {
+    let cap = (crate::gpu_lane::active_max_slots() as usize).saturating_sub(1).max(1);
+    let mut total: usize = r
+        .docs
+        .values()
+        .filter_map(|d| match &d.state {
+            State::Open(open) => Some(open.bitmaps.values().filter(|s| is_gpu_slot(s)).count()),
+            _ => None,
+        })
+        .sum();
+    if total <= cap {
+        return;
+    }
+    for (&id, doc) in r.docs.iter_mut() {
+        if id == active_doc_id || total <= cap {
+            continue;
+        }
+        let State::Open(open) = &mut doc.state else { continue };
+        let anchor = open.anchor_page.unwrap_or(0);
+        let mut pages: Vec<(usize, usize, u64)> = open
+            .bitmaps
+            .iter()
+            .filter(|(page, slot)| is_gpu_slot(slot) && !is_protected(open, **page, slot, true, false))
+            .map(|(&page, slot)| (page, page.abs_diff(anchor), slot.paint_epoch))
+            .collect();
+        pages.sort_unstable_by_key(|&(page, dist, epoch)| (Reverse(dist), epoch, Reverse(page)));
+        for (page, _, _) in pages {
+            if total <= cap {
+                break;
+            }
+            evict_slot(&mut open.bitmaps, page);
+            total = total.saturating_sub(1);
+        }
+    }
 }
 
 /// Evicts unprotected slots strictly farther from `focus` than `req_dist` so forward/backward
@@ -332,7 +441,12 @@ pub fn show_pages(id: u64, from: usize, to: usize) {
         open.bitmaps.retain(|&page, slot| {
             let is_painted = anchor_page == Some(page) || (paint_epoch > 0 && slot.paint_epoch == paint_epoch);
             let is_adj = painted_range.is_some_and(|(lo, hi)| page.checked_add(1) == Some(lo) || hi.checked_add(1) == Some(page));
-            (keep_from..keep_to).contains(&page) || slot.failed || is_painted || is_adj
+            let keep = (keep_from..keep_to).contains(&page) || slot.failed || is_painted || is_adj;
+            #[cfg(target_os = "macos")]
+            if !keep && is_gpu_slot(slot) {
+                note_mac_gpu_evicted();
+            }
+            keep
         });
         enforce_budget(open);
 
@@ -373,5 +487,7 @@ pub fn show_pages(id: u64, from: usize, to: usize) {
                 None,
             );
         }
+        #[cfg(target_os = "macos")]
+        trim_other_docs_mac_gpu_slots(r, id);
     });
 }

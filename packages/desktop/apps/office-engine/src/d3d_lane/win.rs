@@ -17,6 +17,7 @@ use super::dx12::{
     self, OwnedHandle, SharedAllocation, check_device_alive, create_ready_fence,
     create_shared_fence, create_shared_texture, device_adapter_luid, fence_completed_value,
 };
+use super::swizzle::BgraSwizzle;
 use super::{ExportOutcome, SlotCredits, SlotReleaseMsg};
 
 /// Brief bounded wait when all shared slots are in flight before falling back to RGBA8 bytes for
@@ -27,25 +28,6 @@ const FENCE_POLL_SLICE: Duration = Duration::from_millis(2);
 /// Deadline after which a `WaitingGpuFence` slot is retired (e.g. host GPU device lost before
 /// executing a queued release-fence signal) so the shared pool never remains pinned indefinitely.
 const RELEASE_FENCE_STALL_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Lossless 1:1 fullscreen-triangle transfer from Vello's straight-alpha sRGB `Rgba8Unorm`
-/// storage target into a shared `Bgra8Unorm` (`DXGI_FORMAT_B8G8R8A8_UNORM`) render target.
-/// Hardware swaps R and B into memory without altering transfer encoding or partial alpha.
-const SWIZZLE_WGSL: &str = r#"
-@group(0) @binding(0) var src_rgba: texture_2d<f32>;
-
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let x = f32(i32(i & 1u) * 4 - 1);
-    let y = f32(i32(i & 2u) * 2 - 1);
-    return vec4<f32>(x, y, 0.0, 1.0);
-}
-
-@fragment
-fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    return textureLoad(src_rgba, vec2<i32>(pos.xy), 0);
-}
-"#;
 
 /// Explicit lifecycle state machine for one bounded shared texture slot.
 enum SlotState {
@@ -69,67 +51,6 @@ struct PoolSlot {
 impl PoolSlot {
     fn allocated_bytes(&self) -> u64 {
         self.alloc.as_ref().map_or(0, |a| a.byte_size)
-    }
-}
-
-struct BgraSwizzle {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-}
-
-impl BgraSwizzle {
-    fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("office-bgra-swizzle"),
-            source: wgpu::ShaderSource::Wgsl(SWIZZLE_WGSL.into()),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("office-bgra-swizzle"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("office-bgra-swizzle"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("office-bgra-swizzle"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Bgra8Unorm,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        Self { layout, pipeline }
     }
 }
 
@@ -257,38 +178,10 @@ impl D3dLane {
             let Some(alloc) = slot.alloc.as_ref() else {
                 return ExportOutcome::FallbackOnce;
             };
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("office-bgra-swizzle"),
-                layout: &self.swizzle.layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(src_view),
-                }],
-            });
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("office-bgra-export"),
             });
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("office-bgra-swizzle"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &alloc.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.swizzle.pipeline);
-                pass.set_bind_group(0, &bind, &[]);
-                pass.draw(0..3, 0..1);
-            }
+            self.swizzle.encode(device, &mut encoder, src_view, &alloc.view);
             // Shared D3D12 textures must leave every submission in `COMMON` (`PRESENT`).
             encoder.transition_resources(
                 std::iter::empty(),
@@ -379,6 +272,16 @@ impl D3dLane {
                     result = Err((
                         format!(
                             "host release fence {rv} exceeded published value {fence_value} on slot {}",
+                            slot.slot_id
+                        ),
+                        false,
+                    ));
+                    break;
+                }
+                GpuSlotRelease::Completed { .. } => {
+                    result = Err((
+                        format!(
+                            "unexpected macOS Completed release on Windows D3D12 slot {}",
                             slot.slot_id
                         ),
                         false,

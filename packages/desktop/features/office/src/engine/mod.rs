@@ -38,7 +38,7 @@ pub enum EngineStatus {
 
 pub(crate) enum EngineEvent {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    Hello { gpu_lane: Option<GpuLaneCapabilities> },
+    Hello { gpu_lane: Option<GpuLaneCapabilities>, child_pid: Option<u32> },
     StatusChanged(EngineStatus),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Message(Box<Response>, Vec<u8>),
@@ -191,6 +191,7 @@ fn boot_worker(generation: u64) {
     };
 
     let gpu_lane = sidecar.gpu_lane_caps().cloned();
+    let child_pid = Some(sidecar.pid());
     let still_current = {
         let mut guard = manager().state.lock().unwrap_or_else(|e| e.into_inner());
         let ok = matches!(&*guard, State::Working { generation: cur, .. } if *cur == generation);
@@ -207,7 +208,7 @@ fn boot_worker(generation: u64) {
         return;
     }
     // Emit Hello BEFORE Ready so opt-in ConfigureGpuLane goes out ahead of queued Request::Open.
-    emit(EngineEvent::Hello { gpu_lane });
+    emit(EngineEvent::Hello { gpu_lane, child_pid });
     emit(EngineEvent::StatusChanged(EngineStatus::Ready));
 
     for ev in sidecar_rx {

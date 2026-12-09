@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 pub use gpu::{
     AdapterLuid, GPU_LANE_VERSION, GpuAlphaMode, GpuColorSpace, GpuFrame, GpuLaneCapabilities,
     GpuLaneOffer, GpuLaneStatus, GpuPixelFormat, GpuPoolSlot, GpuSlotRelease, GpuTransportKind,
-    MAX_GPU_POOL_BYTES, MAX_GPU_POOL_SLOTS,
+    MACOS_GPU_POOL_SLOTS, MAX_GPU_POOL_BYTES, MAX_GPU_POOL_SLOTS,
 };
 pub use links::{HyperlinkRegion, link_location, link_url};
 

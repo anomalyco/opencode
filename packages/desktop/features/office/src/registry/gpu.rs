@@ -1,14 +1,14 @@
-//! Bitmap pixel backing enum and Windows shared-fence GPU frame acceptance, promotion, fallback
+//! Bitmap pixel backing enum and cross-process GPU frame acceptance, promotion, fallback
 //! retry, device-reset invalidation, and CPU heap accounting for the Office registry.
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::sync::Arc;
 
 use office_protocol::{GpuFrame, GridMeta, HyperlinkRegion, Request, Response};
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use super::bitmaps::enforce_budget;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use super::Target;
 use super::{Open, REGISTRY, Registry, State};
 use crate::engine;
@@ -17,12 +17,12 @@ use crate::engine;
 pub enum BitmapPixels {
     /// Straight-alpha sRGB RGBA8 bytes received over the stdio byte pipe.
     Rgba(Vec<u8>),
-    /// Validated Windows same-adapter BGRA8 shared texture awaiting one-shot import via
+    /// Validated shared BGRA8 GPU texture (Windows DX12 or macOS `IOSurface`) awaiting import via
     /// `rune::NativeSurface`. Dropping un-imported immediately emits `GpuSlotRelease::Discarded`.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     GpuPending(Arc<crate::gpu_lane::GpuFrameLease>),
     /// Host-owned `Bgra8Unorm` texture already imported through `rune::NativeSurface` on `device`.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     GpuImported {
         device: rune::compose::DeviceKey,
         surface: rune::native_surface::ImportedSurface,
@@ -45,7 +45,7 @@ impl Bitmap {
     pub fn retained_bytes(&self) -> usize {
         match &self.pixels {
             BitmapPixels::Rgba(rgba) => rgba.len(),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             BitmapPixels::GpuPending(_) | BitmapPixels::GpuImported { .. } => {
                 (self.pixel_width as usize).saturating_mul(self.pixel_height as usize).saturating_mul(4)
             }
@@ -56,7 +56,7 @@ impl Bitmap {
     pub fn heap_bytes(&self) -> usize {
         match &self.pixels {
             BitmapPixels::Rgba(rgba) => rgba.capacity(),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             BitmapPixels::GpuPending(_) | BitmapPixels::GpuImported { .. } => 0,
         }
     }
@@ -164,14 +164,14 @@ pub(super) fn accept_page_gpu(
     let want = open.bitmaps.get(&page).and_then(|s| s.asked_size);
     if !payload.is_empty() {
         crate::gpu_lane::discard_unaccepted_frame(&frame);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         let _ = crate::gpu_lane::report_import_failed(frame.epoch, "unexpected binary payload on PageGpu".to_owned());
         if let Some(size) = want {
             resend_page(doc_id, open, page, size);
         }
         return false;
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (css_width, css_height);
         crate::gpu_lane::discard_unaccepted_frame(&frame);
@@ -180,7 +180,7 @@ pub(super) fn accept_page_gpu(
         }
         false
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         match crate::gpu_lane::acquire_frame_lease(&frame) {
             Ok(lease) => {
@@ -230,7 +230,7 @@ pub(super) fn accept_sheet_gpu(
     }
     if !payload.is_empty() {
         crate::gpu_lane::discard_unaccepted_frame(&frame);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         let _ = crate::gpu_lane::report_import_failed(frame.epoch, "unexpected binary payload on FrameGpu".to_owned());
         if ticket == open.sheet.ticket {
             let vp = open.sheet.asked.unwrap_or(viewport);
@@ -239,7 +239,7 @@ pub(super) fn accept_sheet_gpu(
         }
         return false;
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (css_width, css_height, grid, links);
         crate::gpu_lane::discard_unaccepted_frame(&frame);
@@ -250,7 +250,7 @@ pub(super) fn accept_sheet_gpu(
         }
         false
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         match crate::gpu_lane::acquire_frame_lease(&frame) {
             Ok(lease) => {
@@ -272,7 +272,9 @@ pub(super) fn accept_sheet_gpu(
             }
             Err(crate::gpu_lane::FrameReject::StaleEpoch | crate::gpu_lane::FrameReject::InvalidatedLane) => {
                 if ticket == open.sheet.ticket {
-                    resend_sheet(doc_id, open, viewport, frame.width, frame.height);
+                    let vp = open.sheet.asked.unwrap_or(viewport);
+                    let (pw, ph) = clamped_sheet_dims(open, vp);
+                    resend_sheet(doc_id, open, vp, pw, ph);
                 }
                 false
             }
@@ -283,12 +285,12 @@ pub(super) fn accept_sheet_gpu(
 /// Drops any un-imported `GpuPending` frames whose epoch is no longer active; optionally re-requests
 /// their pages/sheets when the engine is still running.
 pub(super) fn invalidate_pending_in(r: &mut Registry, rerequest: bool) -> bool {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (r, rerequest);
         false
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         let mut changed = false;
         let can_send = rerequest && engine::status() == crate::engine::EngineStatus::Ready;
@@ -346,7 +348,7 @@ pub(super) fn invalidate_pending_in(r: &mut Registry, rerequest: bool) -> bool {
 
 /// Invalidates any pending GPU frames from inactive epochs (called from `compositor.rs` after an
 /// adapter change).
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn invalidate_pending_gpu() {
     let changed = REGISTRY.with_borrow_mut(|r| invalidate_pending_in(r, true));
     if changed {
@@ -355,7 +357,7 @@ pub fn invalidate_pending_gpu() {
 }
 
 /// Awaiting one-shot Windows `NativeSurface` import inside `OfficeCompositor::prepare`.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub struct PendingGpuFrame {
     pub doc_id: u64,
     pub(crate) target: Target,
@@ -366,7 +368,7 @@ pub struct PendingGpuFrame {
 /// Collects all un-imported Windows `GpuPending` frames across open documents so shared pool slots
 /// are copied and released in one compositor frame (preventing off-screen prefetches from starving
 /// the bounded ring pool).
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn collect_pending_gpu() -> Vec<PendingGpuFrame> {
     REGISTRY.with_borrow(|r| {
         let mut out = Vec::new();
@@ -401,7 +403,7 @@ pub fn collect_pending_gpu() -> Vec<PendingGpuFrame> {
 
 /// Promotes an imported `GpuPending` frame (matched by `seq`) to a host-owned `GpuImported`
 /// `Bgra8Unorm` texture bound to `device`.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(crate) fn promote_gpu_frame(
     doc_id: u64,
     target: Target,
@@ -453,7 +455,7 @@ pub(crate) fn promote_gpu_frame(
 
 /// Clears a `GpuPending` frame after import failure and immediately re-requests it over the active
 /// (fallback RGBA8 byte) lane so the page or sheet renders seamlessly without showing an error.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(crate) fn retry_after_gpu_fallback(doc_id: u64, target: Target, seq: u64) {
     let mut woke = false;
     REGISTRY.with_borrow_mut(|r| {
@@ -495,7 +497,7 @@ pub(crate) fn retry_after_gpu_fallback(doc_id: u64, target: Target, seq: u64) {
 
 /// Drops a `GpuImported` texture bound to a stale `DeviceKey` (after GPU device reset) and
 /// re-requests the page or sheet on the current device.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn invalidate_mark_device(mark: u32, stale_device: rune::compose::DeviceKey) {
     let mut woke = false;
     REGISTRY.with_borrow_mut(|r| {
@@ -558,5 +560,33 @@ pub fn memory_bytes() -> (usize, usize) {
             }
         }
         (docs, bitmaps)
+    })
+}
+
+/// Number of currently resident GPU-backed frames (`GpuPending` + `GpuImported`) across all open
+/// Office documents on macOS.
+#[cfg(target_os = "macos")]
+pub(crate) fn resident_gpu_frame_count() -> u32 {
+    REGISTRY.with_borrow(|r| {
+        let mut count = 0u32;
+        for doc in r.docs.values() {
+            let State::Open(open) = &doc.state else { continue };
+            for slot in open.bitmaps.values() {
+                if slot.bitmap.as_ref().is_some_and(|b| {
+                    matches!(b.pixels, BitmapPixels::GpuPending(_) | BitmapPixels::GpuImported { .. })
+                }) {
+                    count = count.saturating_add(1);
+                }
+            }
+            if open.sheet.frame.as_ref().is_some_and(|f| {
+                matches!(
+                    f.bitmap.pixels,
+                    BitmapPixels::GpuPending(_) | BitmapPixels::GpuImported { .. }
+                )
+            }) {
+                count = count.saturating_add(1);
+            }
+        }
+        count
     })
 }

@@ -19,12 +19,16 @@ use office_protocol::{
     GpuFrame, GpuLaneOffer, GpuLaneStatus, GridMeta, HyperlinkRegion, Response,
 };
 #[cfg(windows)]
-use office_protocol::{AdapterLuid, MAX_GPU_POOL_BYTES, MAX_GPU_POOL_SLOTS};
+use office_protocol::{AdapterLuid, MAX_GPU_POOL_SLOTS};
+#[cfg(target_os = "macos")]
+use office_protocol::MACOS_GPU_POOL_SLOTS;
+#[cfg(any(windows, target_os = "macos"))]
+use office_protocol::MAX_GPU_POOL_BYTES;
 use vello::kurbo::Affine;
 use vello::peniko::Color;
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene, wgpu};
 
-use crate::d3d_lane::{self, D3dLane, ExportOutcome, SlotCredits};
+use crate::d3d_lane::{self, ExportOutcome, GpuLane, SlotCredits};
 
 const MAX_PIXELS: f64 = 4096.0 * 4096.0;
 /// Idle interval after which unreferenced shared slots and scratch buffers are trimmed.
@@ -296,9 +300,52 @@ fn configure_gpu_lane(
     }
     credits.reset_epoch(offer.epoch);
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
-        send_fallback(out, offer.epoch, "shared GPU frame lane is only supported on Windows in phase 1")
+        send_fallback(out, offer.epoch, "shared GPU frame lane is not supported on this platform")
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if credits.is_epoch_disabled(offer.epoch) {
+            return send_fallback(out, offer.epoch, "GPU frame lane already disabled for epoch");
+        }
+        let reuse = gpu
+            .as_ref()
+            .is_some_and(|g| !g.is_faulted() && d3d_lane::is_metal_device(&g.device));
+        if !reuse {
+            match catch_job(Gpu::init_metal_hardware) {
+                Ok(matched) => *gpu = Some(matched),
+                Err(reason) => return send_fallback(out, offer.epoch, reason),
+            }
+        }
+        let Some(g) = gpu.as_mut() else {
+            return send_fallback(out, offer.epoch, "Metal GPU device unavailable");
+        };
+        let status = match catch_job(|| GpuLane::new(&g.device, offer.clone(), Arc::clone(credits))) {
+            Ok(lane) if !g.is_faulted() => {
+                g.lane = Some(lane);
+                GpuLaneStatus::Active {
+                    epoch: offer.epoch,
+                    transport: offer.transport,
+                    adapter_luid: offer.adapter_luid,
+                    format: offer.format,
+                    color_space: offer.color_space,
+                    alpha: offer.alpha,
+                    max_slots: offer.max_slots.min(MACOS_GPU_POOL_SLOTS),
+                    max_pool_bytes: offer.max_pool_bytes.min(MAX_GPU_POOL_BYTES),
+                }
+            }
+            Ok(_) => {
+                *gpu = None;
+                GpuLaneStatus::FallbackBytes {
+                    epoch: offer.epoch,
+                    reason: "Metal GPU device faulted during IOSurface lane init".to_owned(),
+                }
+            }
+            Err(reason) => GpuLaneStatus::FallbackBytes { epoch: offer.epoch, reason },
+        };
+        out.send((Response::GpuLane { status }, Vec::new())).is_ok()
     }
 
     #[cfg(windows)]
@@ -318,7 +365,7 @@ fn configure_gpu_lane(
         let Some(g) = gpu.as_mut() else {
             return send_fallback(out, offer.epoch, "GPU device unavailable after LUID match");
         };
-        let status = match catch_job(|| D3dLane::new(&g.device, &g.queue, offer.clone(), Arc::clone(credits))) {
+        let status = match catch_job(|| GpuLane::new(&g.device, &g.queue, offer.clone(), Arc::clone(credits))) {
             Ok(lane) if !g.is_faulted() => {
                 g.lane = Some(lane);
                 GpuLaneStatus::Active {
@@ -395,7 +442,7 @@ struct Gpu {
     faulted: Arc<AtomicBool>,
     target: Option<Target>,
     staging: Option<Staging>,
-    lane: Option<D3dLane>,
+    lane: Option<GpuLane>,
 }
 
 struct Target {
@@ -426,7 +473,7 @@ impl Gpu {
     fn has_reclaimable_memory(&self) -> bool {
         self.staging.is_some()
             || self.target.is_some()
-            || self.lane.as_ref().is_some_and(D3dLane::has_allocated_slots)
+            || self.lane.as_ref().is_some_and(GpuLane::has_allocated_slots)
     }
 
     fn init_from_adapter(adapter: &wgpu::Adapter, force_cpu: bool, label: &str) -> Result<Self, String> {
@@ -498,6 +545,21 @@ impl Gpu {
             }
         }
         Err(last_err)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn init_metal_hardware() -> Result<Self, String> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(request_adapter(&instance, false))
+            .ok_or_else(|| "no hardware Metal adapter found for IOSurface lane".to_owned())?;
+        if adapter.get_info().backend != wgpu::Backend::Metal {
+            return Err("hardware adapter is not backed by Metal".to_owned());
+        }
+        let gpu = Self::init_from_adapter(&adapter, false, "metal-iosurface")?;
+        if !d3d_lane::is_metal_device(&gpu.device) {
+            return Err("created adapter device is not backed by Metal".to_owned());
+        }
+        Ok(gpu)
     }
 
     #[cfg(windows)]

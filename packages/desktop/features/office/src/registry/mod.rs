@@ -295,6 +295,13 @@ pub fn retry_engine() {
 pub fn close(id: u64) {
     engine::send(Request::Close { doc_id: id }, None);
     REGISTRY.with_borrow_mut(|r| {
+        #[cfg(target_os = "macos")]
+        if let Some(doc) = r.docs.remove(&id)
+            && matches!(doc.state, State::Open(_))
+        {
+            bitmaps::note_mac_gpu_evicted();
+        }
+        #[cfg(not(target_os = "macos"))]
         r.docs.remove(&id);
         r.marks.retain(|_, (doc, _)| *doc != id);
         r.by_target.retain(|(doc, _), _| *doc != id);
@@ -308,8 +315,8 @@ pub fn poll() -> bool {
     REGISTRY.with_borrow_mut(|r| {
         for event in events {
             changed |= match event {
-                EngineEvent::Hello { gpu_lane } => {
-                    crate::gpu_lane::on_engine_hello(gpu_lane) && gpu::invalidate_pending_in(r, false)
+                EngineEvent::Hello { gpu_lane, child_pid } => {
+                    crate::gpu_lane::on_engine_hello(gpu_lane, child_pid) && gpu::invalidate_pending_in(r, false)
                 }
                 EngineEvent::StatusChanged(status) => on_engine_status(r, status),
                 EngineEvent::Message(resp, payload) => on_message(r, *resp, payload),
