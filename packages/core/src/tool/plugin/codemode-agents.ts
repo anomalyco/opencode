@@ -19,7 +19,6 @@ import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
 import type { SessionMessage } from "../../session/message.js"
-import { OriginFormat } from "../../session/origin-format.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
@@ -613,7 +612,7 @@ const followUpStructured = (message: string) =>
 
 const frame = (prompt: string, structured: boolean) =>
   [
-    `${OriginFormat.CODEMODE_SUBAGENT_SPAWN_PREFIX} The script reads your response as data as soon as you stop; no person reads it.`,
+    "You are a subagent started by a Code Mode script. The script reads your response as data as soon as you stop; no person reads it.",
     "- Do the task below, and only that task.",
     "- If a background script or shell command is running and your answer depends on it, wait for it before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
     structured

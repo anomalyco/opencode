@@ -307,10 +307,7 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, metadataKe
       // with only legacy `metadata.automation`, or malformed `metadata.origin` beside it) keeps its exact bytes and
       // prompt cache. An initial subagent spawn prefix already says where it came from, so it is never framed twice.
       const origin = MessageOrigin.parse(message.metadata?.[MessageOrigin.Key])
-      const alreadyFramed =
-        origin?.type === "session" &&
-        (message.text.startsWith(OriginFormat.SUBAGENT_SPAWN_PREFIX) ||
-          message.text.startsWith(OriginFormat.CODEMODE_SUBAGENT_SPAWN_PREFIX))
+      const alreadyFramed = origin?.type === "session" && message.text.startsWith(OriginFormat.SUBAGENT_SPAWN_PREFIX)
       const skills = (message.skills ?? []).flatMap((skill) =>
         skill.text === undefined ? [] : [TextPart.make(skill.text)],
       )
