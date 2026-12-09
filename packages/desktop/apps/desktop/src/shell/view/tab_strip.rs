@@ -3,7 +3,7 @@
 //! over one tab store, so a tab is the same element in either place and flies between them
 //! when the layout changes (`El::matched`, `shell-tab-{id}`).
 
-use rune_kit::shell::{TabBreak, TabItem, TabItemStatus, TabOrientation, TabSlot, TabStrip, TearOutSpec};
+use rune_kit::shell::{TabBreak, TabDensity, TabItem, TabItemStatus, TabOrientation, TabSlot, TabStrip, TearOutSpec};
 
 use super::*;
 use crate::session_menu::{Spot, Target};
@@ -264,7 +264,7 @@ fn item<'a>(
     // vertical strips like Customize supply an optional faint trailing `label` (`tab-nav.tsx:585`).
     let id = uid.clone();
     let mark = status(s, t);
-    let muted = !draft && s.project_navigation() && crate::session_menu::preferences::muted(&t.server, &t.id) && mark != Some(TabItemStatus::Busy);
+    let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && mark != Some(TabItemStatus::Busy);
     let display_mark = if muted { None } else { mark };
     let mut item = TabItem::new(uid, face.title).status(display_mark).marked(marked);
     let active_tab = s.current_tab().as_deref() == Some(id.as_str()) && !s.settings_open();
@@ -300,8 +300,16 @@ fn item<'a>(
     let active = !draft && matches!(&*s.route, Route::Session { id: r, server } if *server == t.server && s.root_of(r) == t.id);
     let flight = active.then(|| active_flight(&id, s.inbox_on_shelf(&t.server, &t.id)));
     let bell = muted.then(|| super::sidebar::pins::muted_mark(p));
-    item.decorate(move |slot, _| {
-        let slot = if let Some(bell_el) = bell { super::sidebar::pins::marked_slot(slot, bell_el, mark) } else { slot };
+    item.decorate(move |slot, density| {
+        let slot = if let Some(bell_el) = bell {
+            if density == TabDensity::IconOnly {
+                slot.description(super::sidebar::pins::muted_description(mark))
+            } else {
+                super::sidebar::pins::marked_slot(slot, bell_el, mark)
+            }
+        } else {
+            slot
+        };
         let slot = if let Some((lbl, pal, active_pill, max_w)) = label_overlay {
             attach_tab_label(slot, &pal, lbl, muted, display_mark.is_some(), active_pill, marked, max_w)
         } else {

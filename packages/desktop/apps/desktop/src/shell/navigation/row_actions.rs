@@ -140,6 +140,7 @@ pub(super) fn open_session_menu(
     })
     .flatten();
     let copy_sub = crate::servers::runtime::with_server(s, server, |s| crate::session_menu::copy::submenu(s, server, id)).flatten();
+    let muted = crate::session_menu::preferences::muted(server, id);
     let mut menu = Menu::new(t!("command.category.session"))
         .item(Item::new("rename", t!("common.rename")).enabled(!regenerating))
         .item(Item::new("regenerate-title", t!("common.regenerateTitle")).enabled(!subagent && !regenerating))
@@ -149,7 +150,10 @@ pub(super) fn open_session_menu(
             menu = menu.submenu(sid, title, sub);
         }
     }
-    menu = menu.items(read).separator();
+    menu = menu
+        .items(read)
+        .items((!id.is_empty()).then(|| Item::new("mute", if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") })))
+        .separator();
     if let Some(crate::session_menu::Line::Sub { id: sid, title, menu: sub }) = copy_sub {
         menu = menu.submenu(sid, title, sub);
     }
@@ -175,6 +179,13 @@ pub(super) fn open_session_menu(
                 let r = PinRef::new(srv.clone(), sid.clone());
                 pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
             }
+            "mute" => crate::session_menu::preferences::update(
+                s,
+                crate::session_menu::preferences::Kind::Muted,
+                &srv,
+                &sid,
+                !muted,
+            ),
             "hide-until-reply" => {
                 super::archive::select_next_if_current(s, &row_uid, tx);
                 crate::session_menu::preferences::hide_until_reply(s, &srv, &sid, activity);

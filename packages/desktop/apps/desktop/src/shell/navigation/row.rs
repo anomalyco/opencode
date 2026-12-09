@@ -459,6 +459,7 @@ fn render_session_row(
     let act_menu = info.activity;
     let target_mark = Target::on(&info.server, &info.id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);
+    let muted = crate::session_menu::preferences::muted(&info.server, &info.id);
     let act_count = visible_action_count(sr, actions);
     let end_clear = actions_clear(act_count);
     let always_show_actions = act_count > 0 && (marked || session_view::style::hover_none());
@@ -538,6 +539,8 @@ fn render_session_row(
                         && let Some(m) = status_mark(p, sr.status)
                     {
                         cells.push(el().key("nav-row-status").size(16.0, 16.0).center().child(m));
+                    } else if muted && sr.status != Status::Working {
+                        cells.push(el().key("nav-row-muted").size(16.0, 16.0).center().child(crate::view::sidebar::pins::muted_mark(p)));
                     }
                 }
                 if !cells.is_empty() {
@@ -555,10 +558,18 @@ fn render_session_row(
             build_stack(true)
         }
     } else if under_project || sr.depth > 0 {
+        let show_muted = muted && sr.status != Status::Working;
+        let make_content = || {
+            if show_muted {
+                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).child(crate::view::sidebar::pins::muted_mark(p))
+            } else {
+                make_title()
+            }
+        };
         let title_slot = if hover_actions {
-            hover_swap("title", make_title(), make_title(), end_clear)
+            hover_swap("title", make_content(), make_content(), end_clear)
         } else {
-            make_title()
+            make_content()
         };
         row()
             .grow(1.0)
@@ -579,9 +590,12 @@ fn render_session_row(
             _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)),
         };
         let has_trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed);
+        let show_muted = !has_trailing && muted && sr.status != Status::Working;
         let make_content = || {
             if has_trailing {
                 row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).children(status_mark(p, sr.status))
+            } else if show_muted {
+                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).child(crate::view::sidebar::pins::muted_mark(p))
             } else {
                 make_title()
             }
@@ -651,6 +665,18 @@ fn render_session_row(
         })
         .child(body)
         .children(inline);
+    let row_el = if muted {
+        let tab_status = match sr.status {
+            Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),
+            Status::Approval | Status::Question => Some(rune_kit::shell::TabItemStatus::Attention),
+            Status::Failed => Some(rune_kit::shell::TabItemStatus::Failed),
+            Status::Unread => Some(rune_kit::shell::TabItemStatus::Unread),
+            Status::Idle => None,
+        };
+        row_el.description(crate::view::sidebar::pins::muted_description(tab_status))
+    } else {
+        row_el
+    };
 
     if sr.depth == 0 && stem_top.is_none() {
         return row_el;

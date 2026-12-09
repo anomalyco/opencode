@@ -466,6 +466,13 @@ fn open_pin_menu(s: &mut App, r: &PinRef, press: rune::PointerPress, tx: &mut Tx
     if let Some(read_line) = read {
         lines.push(read_line);
     }
+    let muted = preferences::muted(&server, &id);
+    if !id.is_empty() {
+        lines.push(crate::session_menu::Line::Extra(Item::new(
+            "mute",
+            if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") },
+        )));
+    }
     lines.push(crate::session_menu::Line::Sep);
     if let Some(sub) = copy_sub {
         lines.push(sub);
@@ -483,6 +490,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, press: rune::PointerPress, tx: &mut Tx
         tx.instant();
         match picked {
             Some("rename") => crate::session_menu::rename_dialog::open(s, &target),
+            Some("mute") => preferences::update(s, preferences::Kind::Muted, &server, &id, !muted),
             Some("close") => pins::close(s, &pin, tx),
             Some(action @ ("regenerate-title" | "export" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
             Some(action) if action.starts_with("copy:") => crate::session_menu::run(s, &target, action, tx),

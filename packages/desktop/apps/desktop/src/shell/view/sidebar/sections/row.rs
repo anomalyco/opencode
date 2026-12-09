@@ -66,7 +66,7 @@ fn build_pill(
     let active = !s.settings_open() && s.current_tab().as_deref() == Some(uid.as_str());
     let picked = st.selection.contains(&uid);
     let raw_mark = crate::view::tab_strip::status(s, t);
-    let muted = !draft && s.project_navigation() && crate::session_menu::preferences::muted(&t.server, &t.id) && raw_mark != Some(TabItemStatus::Busy);
+    let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && raw_mark != Some(TabItemStatus::Busy);
     let mark = if muted { None } else { raw_mark };
     let shortcut = nav_order.iter().take(9).position(|u| u == &uid).map(|i| i + 1);
     let avatar = match (draft, shortcut) {
