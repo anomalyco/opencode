@@ -150,7 +150,8 @@ fn parse_payload(payload: &str) -> Result<Option<Incoming>, WireError> {
         return Ok(None);
     }
     let mut data = v["data"].take();
-    // Compaction and notice events keep `eventID`; execution events use `executionEventID` for sound dedup.
+    // Compaction and notice events keep `eventID`; execution events use `executionEventID` for
+    // sound dedup and `Transcript::apply_idle`.
     if let Some(id) = v["id"].as_str() {
         if ty.starts_with("session.compaction.") || ty == "session.shell.started" || crate::model::is_notice_event(&ty) {
             data["eventID"] = id.into();

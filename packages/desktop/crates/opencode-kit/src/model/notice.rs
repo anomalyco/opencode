@@ -286,7 +286,14 @@ impl Transcript {
 
     /// The run ended (`session.execution.*`): its idle marker, under the id its message takes.
     pub(super) fn apply_idle(&mut self, d: &Value) -> bool {
-        let Some(id) = d["eventID"].as_str().map(|e| e.replacen("evt_", "msg_", 1)) else { return false };
+        let Some(id) = d["executionEventID"]
+            .as_str()
+            .filter(|e| !e.is_empty())
+            .or_else(|| d["eventID"].as_str().filter(|e| !e.is_empty()))
+            .map(|e| e.replacen("evt_", "msg_", 1))
+        else {
+            return false;
+        };
         if self.contains_id(&id) {
             return false;
         }
