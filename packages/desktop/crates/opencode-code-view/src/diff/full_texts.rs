@@ -22,9 +22,7 @@ pub(crate) struct FullTextCache {
 }
 
 fn entry_bytes(path: &str, src: &SourceLines) -> usize {
-    path.len()
-        .saturating_add(src.text().len())
-        .saturating_add((src.len() as usize).saturating_mul(std::mem::size_of::<(u32, u32)>()))
+    path.len().saturating_add(src.estimated_bytes())
 }
 
 pub(crate) fn estimate_bytes(path: &str, text: &str) -> usize {
@@ -32,7 +30,7 @@ pub(crate) fn estimate_bytes(path: &str, text: &str) -> usize {
         + usize::from(!text.is_empty() && !text.ends_with('\n'));
     path.len()
         .saturating_add(text.len())
-        .saturating_add(lines.saturating_mul(std::mem::size_of::<(u32, u32)>()))
+        .saturating_add(lines.saturating_mul(std::mem::size_of::<u32>()))
 }
 
 impl FullTextCache {

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::diff::find::DiffFind;
@@ -27,7 +27,7 @@ const MAX_INTERNED_BANDS: usize = 65_536;
 /// Baseline band-key table retained across window rest (4,608 lines, ~10 KiB).
 const REST_INTERNED_BANDS: usize = 256;
 
-static NEXT_LINE_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_LINE_ID: AtomicU32 = AtomicU32::new(1);
 static BAND_KEYS: OnceLock<RwLock<Arc<[Box<str>]>>> = OnceLock::new();
 
 fn key_store() -> &'static RwLock<Arc<[Box<str>]>> {
@@ -84,13 +84,34 @@ pub fn band_keys(lines: usize) -> Arc<[Box<str>]> {
     key_store().read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+fn next_line_id_base(count: u32) -> u32 {
+    // Reserve `0` as the missing-line sentinel; on u32 wraparound, skip `0` so allocated ranges
+    // stay contiguous and non-zero.
+    loop {
+        let cur = NEXT_LINE_ID.load(Ordering::Relaxed);
+        let (base, next) = match cur.checked_add(count) {
+            Some(end) if cur != 0 => (cur, end),
+            _ => (1u32, 1u32.saturating_add(count)),
+        };
+        if NEXT_LINE_ID
+            .compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return base;
+        }
+    }
+}
+
 /// Fresh monotonic identities for `count` logical lines.
-pub fn fresh_line_ids(count: usize) -> Arc<[u64]> {
+pub fn fresh_line_ids(count: usize) -> Arc<[u32]> {
+    // Reserve `0` as the missing-line sentinel, so a document holds at most `u32::MAX - 1` lines.
+    debug_assert!(count < u32::MAX as usize, "line count exceeds u32 line-id space");
+    let count = u32::try_from(count).unwrap_or(u32::MAX - 1).min(u32::MAX - 1);
     if count == 0 {
         return Arc::from([]);
     }
-    let base = NEXT_LINE_ID.fetch_add(count as u64, Ordering::Relaxed);
-    (base..base + count as u64).collect::<Vec<_>>().into()
+    let base = next_line_id_base(count);
+    (base..base.saturating_add(count)).collect::<Vec<_>>().into()
 }
 
 /// Snapshot of a [`CodeDocState`](crate::CodeDocState) before a background read, so the worker
@@ -98,7 +119,7 @@ pub fn fresh_line_ids(count: usize) -> Arc<[u64]> {
 pub struct Prior {
     pub source: SourceLines,
     pub trailing: bool,
-    pub line_ids: Arc<[u64]>,
+    pub line_ids: Arc<[u32]>,
     pub lang: Option<&'static str>,
     pub mounted: (u32, u32),
     pub(crate) doc_id: Option<u64>,
@@ -131,7 +152,7 @@ pub(crate) struct PreparedFind {
 pub struct Prepared {
     pub(crate) source: SourceLines,
     pub(crate) trailing: bool,
-    pub(crate) line_ids: Arc<[u64]>,
+    pub(crate) line_ids: Arc<[u32]>,
     pub(crate) row_keys: Arc<[Box<str>]>,
     pub(crate) prefix_content: u32,
     pub(crate) prefix_rows: u32,
@@ -257,7 +278,7 @@ fn reuse_line_ids(
     trailing: bool,
     old_rows: u32,
     new_rows: u32,
-) -> (Arc<[u64]>, u32, u32) {
+) -> (Arc<[u32]>, u32, u32) {
     if prior.line_ids.len() != old_rows as usize || old_rows == 0 || new_rows == 0 {
         return (fresh_line_ids(new_rows as usize), 0, 0);
     }
@@ -280,15 +301,12 @@ fn reuse_line_ids(
     {
         suffix += 1;
     }
-    let mid = (new_rows - prefix - suffix) as usize;
-    let fresh_base = if mid > 0 {
-        NEXT_LINE_ID.fetch_add(mid as u64, Ordering::Relaxed)
-    } else {
-        0
-    };
+    let mid = new_rows - prefix - suffix;
+    debug_assert!(mid < u32::MAX, "inserted line count exceeds u32 line-id space");
+    let fresh_base = if mid > 0 { next_line_id_base(mid) } else { 0 };
     let mut out = Vec::with_capacity(new_rows as usize);
     out.extend_from_slice(&prior.line_ids[..prefix as usize]);
-    out.extend(fresh_base..fresh_base + mid as u64);
+    out.extend(fresh_base..fresh_base.saturating_add(mid));
     out.extend_from_slice(&prior.line_ids[(old_rows - suffix) as usize..]);
     (out.into(), prefix, suffix)
 }
@@ -323,7 +341,7 @@ fn build_band_keys(
     old_rows: usize,
     prefix: usize,
     suffix: usize,
-    line_ids: &[u64],
+    line_ids: &[u32],
 ) -> Arc<[Box<str>]> {
     let shared = band_keys(new_rows);
     if old_rows == 0 {

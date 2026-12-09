@@ -42,13 +42,13 @@ impl CodeDocState {
         !matches!(self.slab, Slab::Absent)
     }
 
-    /// Approximate heap bytes held by a ready folded Find slab (lowercased copy + row ends).
+    /// Approximate heap bytes held by a ready folded Find slab (lowercased copy + `u32` row ends).
     pub fn find_slab_bytes(&self) -> usize {
         if matches!(self.slab, Slab::Ready(_)) {
             self.source
                 .text()
                 .len()
-                .saturating_add((self.source.len() as usize).saturating_mul(std::mem::size_of::<usize>()))
+                .saturating_add((self.source.len() as usize).saturating_mul(std::mem::size_of::<u32>()))
         } else {
             0
         }
@@ -57,18 +57,14 @@ impl CodeDocState {
     /// Approximate heap bytes held by this document (source text, line index, line IDs,
     /// cached highlight chunks, Find slab, and active Find matches).
     pub fn resident_bytes(&self) -> usize {
-        let lines = self.source.len() as usize;
-        let line_tables = lines.saturating_mul(
-            std::mem::size_of::<(u32, u32)>() + std::mem::size_of::<u64>(),
-        );
+        let line_id_bytes = self.line_ids.len().saturating_mul(std::mem::size_of::<u32>());
         let match_bytes = self
             .matches
             .capacity()
             .saturating_mul(std::mem::size_of::<(u32, Range<usize>)>());
         self.source
-            .text()
-            .len()
-            .saturating_add(line_tables)
+            .estimated_bytes()
+            .saturating_add(line_id_bytes)
             .saturating_add(self.highlight_bytes())
             .saturating_add(self.find_slab_bytes())
             .saturating_add(match_bytes)

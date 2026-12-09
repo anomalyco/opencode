@@ -146,7 +146,7 @@ impl Table {
             .saturating_add(self.rows.capacity().saturating_mul(std::mem::size_of::<Range<usize>>()))
             .saturating_add(self.widths.capacity())
             .saturating_add(self.text.len())
-            .saturating_add(self.cells.len().saturating_mul(std::mem::size_of::<usize>()))
+            .saturating_add(self.cells.len().saturating_mul(std::mem::size_of::<u32>()))
     }
 
     pub fn widths(&self) -> &[u8] {

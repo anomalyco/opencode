@@ -1,16 +1,16 @@
 //! Weak read-only handle to a window's `Pages` prefetch cache so another window's `App::rest`
 //! preserves process-global user-message metadata for pages prefetched in this window.
 
-use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::{QueueState, State, ready};
 
-pub(crate) struct CacheRef(Weak<(Mutex<QueueState>, Condvar)>);
+pub(crate) struct CacheRef(Weak<Mutex<QueueState>>);
 
 impl CacheRef {
     pub(crate) fn user_message_ids(&self) -> Vec<String> {
         let Some(shared) = self.0.upgrade() else { return Vec::new() };
-        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
         let QueueState::Running(q) = &*guard else { return Vec::new() };
         let mut ids = ready::user_message_ids(&q.ready);
         ids.extend(q.bridge_users.values().flat_map(|v| v.iter().cloned()));

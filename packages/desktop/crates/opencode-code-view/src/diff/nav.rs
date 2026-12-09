@@ -573,8 +573,7 @@ impl DiffDocState {
         for (k, src) in self.full_texts.iter() {
             total = total
                 .saturating_add(k.capacity())
-                .saturating_add(src.text().len())
-                .saturating_add((src.len() as usize).saturating_mul(std::mem::size_of::<(u32, u32)>()));
+                .saturating_add(src.estimated_bytes());
         }
         if let Ok(chunks) = self.chunks.try_borrow() {
             for c in chunks.values() {

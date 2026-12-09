@@ -450,7 +450,9 @@ pub fn lang_for_path(path: &str) -> Option<&'static str> {
 pub struct SourceLines {
     // Shared, not copied, with the worker that folds them for Find (`file::state::Slab`).
     text: std::sync::Arc<String>,
-    lines: std::sync::Arc<[(u32, u32)]>,
+    /// Byte start offset of each 1-based line inside `text`; line ends are derived from the next
+    /// start (or `text.len()`) with trailing `\n` / `\r\n` stripped on lookup (`4 B/line`).
+    starts: std::sync::Arc<[u32]>,
     columns: u32,
 }
 
@@ -461,34 +463,38 @@ impl SourceLines {
 
     /// `new` for text read on a worker, kept rather than copied.
     pub fn from_string(mut src: String) -> Self {
+        debug_assert!(src.len() <= u32::MAX as usize, "SourceLines text exceeds u32 byte index");
         shrink_string_slack(&mut src, 1024);
-        let mut lines = Vec::new();
+        let mut starts = Vec::new();
         let mut max_cols = 0u32;
         let mut start = 0usize;
         for (i, _) in src.match_indices('\n') {
+            let Ok(start_u32) = u32::try_from(start) else { break };
             let end = if src[..i].ends_with('\r') { i - 1 } else { i };
             max_cols = max_cols.max(visual_columns(&src[start..end]));
-            lines.push((start as u32, end as u32));
+            starts.push(start_u32);
             start = i + 1;
         }
-        if start < src.len() {
+        if start < src.len()
+            && let Ok(start_u32) = u32::try_from(start)
+        {
             let end = if src.ends_with('\r') { src.len() - 1 } else { src.len() };
             max_cols = max_cols.max(visual_columns(&src[start..end]));
-            lines.push((start as u32, end as u32));
+            starts.push(start_u32);
         }
         Self {
             text: std::sync::Arc::new(src),
-            lines: lines.into(),
+            starts: starts.into(),
             columns: max_cols,
         }
     }
 
     pub fn len(&self) -> u32 {
-        self.lines.len() as u32
+        self.starts.len() as u32
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
+        self.starts.is_empty()
     }
 
     pub fn columns(&self) -> u32 {
@@ -499,14 +505,25 @@ impl SourceLines {
         &self.text
     }
 
+    /// Approximate heap bytes owned by the source text and packed `u32` line-start index.
+    pub fn estimated_bytes(&self) -> usize {
+        self.text
+            .len()
+            .saturating_add(self.starts.len().saturating_mul(std::mem::size_of::<u32>()))
+    }
+
     pub(crate) fn text_arc(&self) -> std::sync::Arc<String> {
         std::sync::Arc::clone(&self.text)
     }
 
     /// 1-based line slice without its trailing newline.
     pub fn line(&self, n: u32) -> Option<&str> {
-        let &(a, b) = self.lines.get((n as usize).checked_sub(1)?)?;
-        Some(&self.text[a as usize..b as usize])
+        let idx = (n as usize).checked_sub(1)?;
+        let a = *self.starts.get(idx)? as usize;
+        let b = self.starts.get(idx + 1).map_or(self.text.len(), |&next| next as usize);
+        let raw = &self.text[a..b];
+        let raw = raw.strip_suffix('\n').unwrap_or(raw);
+        Some(raw.strip_suffix('\r').unwrap_or(raw))
     }
 }
 

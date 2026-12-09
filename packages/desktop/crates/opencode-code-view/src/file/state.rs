@@ -111,7 +111,7 @@ pub struct CodeDocState {
     trailing: bool,
     digits: u32,
     /// Monotonic identity per logical line, preserved across unchanged prefixes and suffixes.
-    pub(super) line_ids: std::sync::Arc<[u64]>,
+    pub(super) line_ids: std::sync::Arc<[u32]>,
     pub(super) row_keys: std::sync::Arc<[Box<str>]>,
     mounted_cur: Cell<(u32, u32)>,
     mounted_prev: Cell<(u32, u32)>,
@@ -299,7 +299,7 @@ impl CodeDocState {
         self.bump_keys();
     }
 
-    pub fn line_id(&self, n: u32) -> u64 {
+    pub fn line_id(&self, n: u32) -> u32 {
         self.line_ids.get((n as usize).wrapping_sub(1)).copied().unwrap_or(0)
     }
 

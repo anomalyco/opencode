@@ -230,7 +230,7 @@ impl super::State {
         let Some(pool) = &self.pool else {
             return 0;
         };
-        let Ok(guard) = pool.shared.0.try_lock() else {
+        let Ok(guard) = pool.shared.try_lock() else {
             return 0;
         };
         match &*guard {
