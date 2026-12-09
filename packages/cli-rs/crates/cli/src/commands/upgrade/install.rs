@@ -24,15 +24,19 @@ const SERVER_VERSION: &str = "opencode.version";
 /// How a staging folder's name starts. Only an upgrade makes these, so [`sweep`] deletes any it finds.
 pub const STAGING: &str = ".opencode-upgrade-";
 
-/// Where Windows keeps the programs an upgrade replaced, in a staging folder's name, until they no longer run.
+/// Where a swap moves the files it replaces, in a folder named like its staging folder.
 const OLD: &str = ".opencode-native-old";
+
+/// Written into a backup once its swap is done: only then may [`sweep`] delete it, never mid-swap, after a crash or
+/// after an undo that failed.
+const SWEEP: &str = ".sweep";
 
 /// More than a release's archive or its unpacked files (about 400 MB), less than a gzip bomb would write.
 pub const MAX_SIZE: u64 = 1 << 30;
 
 /// Checks the downloaded `archive`'s `digest` against the `expected` one from the release's SHA256SUMS, then unpacks
 /// its one folder, `name`, into `staging` and returns that. Only files and folders inside `name` unpack: a link,
-/// a device or a path that leaves `name` fails the whole archive. `stop` ends it between entries.
+/// a device or a path that leaves `name` fails the whole archive. `stop` ends it at the next read.
 pub fn unpack(
     archive: &Path,
     digest: &str,
@@ -45,11 +49,9 @@ pub fn unpack(
         bail!("The download's SHA-256 is {digest}, but the release's SHA256SUMS lists {expected}");
     }
     let folder = staging.join(name);
-    let mut archive = tar::Archive::new(Capped { inner: GzDecoder::new(fs::File::open(archive)?), left: MAX_SIZE });
+    let gzip = Capped { inner: GzDecoder::new(fs::File::open(archive)?), left: MAX_SIZE, stop };
+    let mut archive = tar::Archive::new(gzip);
     for entry in archive.entries()? {
-        if stop() {
-            bail!(INTERRUPTED);
-        }
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
         let inside =
@@ -83,70 +85,117 @@ pub fn unpack(
     Ok(folder)
 }
 
-/// Reads `inner` and fails past `left` bytes, which counts the archive's headers too, not only its files.
-struct Capped<R> {
+/// Reads `inner` and fails past `left` bytes, which counts the archive's headers too, not only its files, or once
+/// `stop` says so.
+struct Capped<R, S> {
     inner: R,
     left: u64,
+    stop: S,
 }
 
-impl<R: Read> Read for Capped<R> {
+impl<R: Read, S: Fn() -> bool> Read for Capped<R, S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if (self.stop)() {
+            return Err(io::Error::other(INTERRUPTED));
+        }
         let read = self.inner.read(buf)?;
         self.left = self.left.checked_sub(read as u64).ok_or_else(|| io::Error::other("The archive is over 1 GiB"))?;
         Ok(read)
     }
 }
 
-/// Moves each entry of `unpacked` into `dir` by `rename`, after the entry it replaces moves to a backup: in `staging`,
-/// or on Windows, which cannot delete a running program, in `.opencode-native-old` until [`sweep`]. Each move is a
-/// rename inside `dir`, so a running program keeps its file and none is written in place. A failed move undoes the
-/// ones before it; what cannot be put back stays in an `opencode-native-backup-…` folder in `dir`, which outlives
-/// `staging` and every sweep.
-pub fn replace(
-    dir: &Path,
-    staging: &Path,
-    unpacked: &Path,
-    rename: impl FnMut(&Path, &Path) -> io::Result<()>,
-) -> error::Result<()> {
-    let id = staging.file_name().unwrap_or_default();
-    let backup = match cfg!(windows) {
-        true => dir.join(OLD).join(id),
-        false => staging.join("backup"),
-    };
-    fs::create_dir_all(&backup)?;
-    let mut names = fs::read_dir(unpacked)?.map(|entry| Ok(entry?.file_name())).collect::<io::Result<Vec<_>>>()?;
+/// The file operations of [`replace`] and [`sweep`], which a simulation fails one by one in the tests.
+pub trait Fs {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    fn exists(&self, path: &Path) -> bool;
+    fn list(&self, dir: &Path) -> io::Result<Vec<OsString>>;
+    fn create_dir(&self, dir: &Path) -> io::Result<()>;
+    /// Deletes a file, or a folder with everything in it.
+    fn remove(&self, path: &Path) -> io::Result<()>;
+    fn touch(&self, file: &Path) -> io::Result<()>;
+    /// Makes the renames in `dir` durable where the platform can.
+    fn sync(&self, _dir: &Path) {}
+}
+
+/// The file system, with Windows' retries while a file is busy.
+pub struct RealFs;
+
+impl Fs for RealFs {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        busy::rename(from, to)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok()
+    }
+
+    fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        fs::read_dir(dir)?.map(|entry| Ok(entry?.file_name())).collect()
+    }
+
+    fn create_dir(&self, dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        match fs::symlink_metadata(path)?.is_dir() {
+            true => fs::remove_dir_all(path),
+            false => fs::remove_file(path),
+        }
+    }
+
+    fn touch(&self, file: &Path) -> io::Result<()> {
+        fs::write(file, "")
+    }
+
+    // A failed sync, such as on a network file system, does not undo a swap that is done. Windows has no directory
+    // sync through `File::open`, and NTFS journals renames.
+    fn sync(&self, dir: &Path) {
+        if cfg!(unix)
+            && let Ok(dir) = fs::File::open(dir)
+        {
+            let _ = dir.sync_all();
+        }
+    }
+}
+
+/// Moves each entry of `unpacked` into `dir`, after the entry it replaces moves to a backup in `.opencode-native-old`.
+/// Each move is a rename inside `dir`, so a running program keeps its file and none is written in place. A failed move
+/// undoes the ones before it; what cannot be put back stays in an `opencode-native-backup-…` folder in `dir`, or in
+/// the backup when that cannot move, and no sweep deletes either.
+pub fn replace(fs: &impl Fs, dir: &Path, staging: &Path, unpacked: &Path) -> error::Result<()> {
+    let mut names = fs.list(unpacked)?;
     names.sort();
-    let Err(mut failure) = swap(dir, unpacked, &backup, &names, rename) else {
-        // The renames on disk before the old files go.
-        #[cfg(unix)]
-        fs::File::open(dir)?.sync_all()?;
+    let id = staging.file_name().unwrap_or_default();
+    let backup = dir.join(OLD).join(id);
+    fs.create_dir(&backup)?;
+    let Err(mut failure) = swap(fs, dir, unpacked, &backup, &names) else {
+        fs.sync(dir);
+        // A backup that is never marked is only never swept.
+        let _ = fs.touch(&backup.join(SWEEP));
         return Ok(());
     };
     if !failure.restored {
         let kept = dir.join(id.to_string_lossy().replacen(STAGING, "opencode-native-backup-", 1));
-        if busy::rename(&backup, &kept).is_ok() {
+        if fs.rename(&backup, &kept).is_ok() {
             failure.kept = kept;
         }
+    } else if fs.list(&backup).is_ok_and(|names| names.is_empty()) {
+        let _ = fs.remove(&backup);
     }
     Err(failure.into())
 }
 
-fn swap(
-    dir: &Path,
-    unpacked: &Path,
-    backup: &Path,
-    names: &[OsString],
-    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
-) -> Result<(), Failure> {
+fn swap(fs: &impl Fs, dir: &Path, unpacked: &Path, backup: &Path, names: &[OsString]) -> Result<(), Failure> {
     let paths = |name: &OsString| [dir, backup, unpacked].map(|parent| parent.join(name));
     let mut moved = Vec::new();
     for name in names {
         let [target, old, new] = paths(name);
-        let had = fs::symlink_metadata(&target).is_ok();
-        let (error, restored) = if had && let Err(error) = rename(&target, &old) {
+        let had = fs.exists(&target);
+        let (error, restored) = if had && let Err(error) = fs.rename(&target, &old) {
             (error, true)
-        } else if let Err(error) = rename(&new, &target) {
-            (error, !had || rename(&old, &target).is_ok())
+        } else if let Err(error) = fs.rename(&new, &target) {
+            (error, !had || fs.rename(&old, &target).is_ok())
         } else {
             moved.push((name, had));
             continue;
@@ -154,7 +203,7 @@ fn swap(
         // Newest first, and the old entry back only once the new one is out of its way, so that each stays whole.
         let restored = moved.iter().rev().fold(restored, |restored, (name, had)| {
             let [target, old, new] = paths(name);
-            rename(&target, &new).is_ok() && (!had || rename(&old, &target).is_ok()) && restored
+            fs.rename(&target, &new).is_ok() && (!had || fs.rename(&old, &target).is_ok()) && restored
         });
         return Err(Failure { name: name.clone(), error, restored, dir: dir.to_owned(), kept: backup.to_owned() });
     }
@@ -207,36 +256,53 @@ pub fn lock(locks: &Path) -> Result<lock::Lock, lock::Error> {
     lock::acquire(locks, "native-upgrade", &lock::Options { timeout: Duration::ZERO, ..Default::default() })
 }
 
-/// Deletes the staging folders of killed upgrades in `dir`, and the replaced programs in `.opencode-native-old` that no
-/// longer run; nothing else. Only under [`lock`], so a running upgrade keeps its own.
-pub fn sweep(dir: &Path) {
+/// Deletes the staging folders in `dir`, which hold only downloads, and the backups in `.opencode-native-old` whose swap
+/// marked them done: all but programs that still run, and the marker until nothing else is left. Nothing else; only
+/// under [`lock`], so a running upgrade keeps its own.
+pub fn sweep(fs: &impl Fs, dir: &Path) {
     let old = dir.join(OLD);
-    for parent in [dir, &old] {
-        let Ok(entries) = fs::read_dir(parent) else { continue };
-        for entry in entries.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(STAGING)) {
-            let _ = fs::remove_dir_all(entry.path());
+    for parent in [dir, old.as_path()] {
+        let Ok(names) = fs.list(parent) else { continue };
+        for entry in
+            names.iter().filter(|name| name.to_string_lossy().starts_with(STAGING)).map(|name| parent.join(name))
+        {
+            if parent == dir || fs.exists(&entry.join(SWEEP)) {
+                // Each one tried, past a running program that stays.
+                let mut emptied = true;
+                for name in fs.list(&entry).unwrap_or_default().iter().filter(|name| name.as_os_str() != SWEEP) {
+                    emptied &= fs.remove(&entry.join(name)).is_ok();
+                }
+                if emptied {
+                    let _ = fs.remove(&entry);
+                }
+            }
         }
     }
-    let _ = fs::remove_dir(&old);
+    if fs.list(&old).is_ok_and(|names| names.is_empty()) {
+        let _ = fs.remove(&old);
+    }
 }
 
 /// [`sweep`] at a start on Windows, beside a release and while no upgrade runs. One failed lookup when an upgrade left
 /// nothing.
 #[cfg(any(windows, test))]
-pub fn sweep_if_idle(dir: &Path, locks: &Path) {
-    if !dir.join(OLD).exists() || !dir.join(SERVER_VERSION).is_file() {
+pub fn sweep_if_idle(fs: &impl Fs, dir: &Path, locks: &Path) {
+    if !fs.exists(&dir.join(OLD)) || !fs.exists(&dir.join(SERVER_VERSION)) {
         return;
     }
     if let Ok(_lock) = lock(locks) {
-        sweep(dir);
+        sweep(fs, dir);
     }
 }
+
+#[cfg(test)]
+mod simulation;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use opencode_util::hash::sha256_hex;
-    use opencode_util::temp::{TempDir, tempdir};
+    use opencode_util::temp::tempdir;
 
     const NAME: &str = "opencode-native-1.2.3-test";
 
@@ -320,9 +386,10 @@ mod tests {
 
     #[test]
     fn the_unpacked_size_is_capped() {
-        let read = |left| io::copy(&mut Capped { inner: &[0u8; 8][..], left }, &mut io::sink());
-        assert_eq!(read(8).unwrap(), 8);
-        assert!(read(7).is_err());
+        let read = |left, stop| io::copy(&mut Capped { inner: &[0u8; 8][..], left, stop: || stop }, &mut io::sink());
+        assert_eq!(read(8, false).unwrap(), 8);
+        assert!(read(7, false).is_err());
+        assert_eq!(read(8, true).unwrap_err().to_string(), INTERRUPTED);
     }
 
     fn write(dir: &Path, files: &[(&str, &str)]) {
@@ -331,68 +398,6 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
         }
-    }
-
-    fn read(dir: &Path, name: &str) -> String {
-        fs::read_to_string(dir.join(name)).unwrap()
-    }
-
-    const OLD_FILES: [(&str, &str); 4] =
-        [(CLIENT, "old client"), (SERVER, "old server"), (SERVER_VERSION, "1.0.0"), ("licenses/LICENSE", "old")];
-    const NEW_FILES: [(&str, &str); 4] =
-        [(CLIENT, "new client"), (SERVER, "new server"), (SERVER_VERSION, "2.0.0"), ("licenses/LICENSE", "new")];
-
-    // An install of the old files with a file of the user's, and a staging folder with the new ones unpacked.
-    fn install() -> (TempDir, TempDir, PathBuf) {
-        let dir = tempdir().unwrap();
-        write(dir.path(), &OLD_FILES);
-        write(dir.path(), &[("notes.txt", "the user's")]);
-        let staging = TempDir::with_prefix(dir.path(), STAGING).unwrap();
-        let unpacked = staging.path().join(NAME);
-        write(&unpacked, &NEW_FILES);
-        (dir, staging, unpacked)
-    }
-
-    // A rename that fails where `fails` says, as a scanner holding a file would.
-    fn failing(fails: impl Fn(&Path, &Path) -> bool) -> impl FnMut(&Path, &Path) -> io::Result<()> {
-        move |from, to| if fails(from, to) { Err(io::Error::other("held")) } else { busy::rename(from, to) }
-    }
-
-    #[test]
-    fn a_failed_swap_is_undone_and_a_later_one_lands() {
-        let (dir, staging, unpacked) = install();
-        let held = dir.path().join(SERVER);
-        // `licenses` sorts first and moves in; moving the old server out fails.
-        let error = replace(dir.path(), staging.path(), &unpacked, failing(|from, _| from == held)).unwrap_err();
-        let failure = error.downcast_ref::<Failure>().unwrap();
-        assert!(failure.restored && failure.name == SERVER, "{error}");
-        assert!(error.to_string().ends_with("the previous files are back"), "{error}");
-        for ((name, old), (_, new)) in OLD_FILES.into_iter().zip(NEW_FILES) {
-            assert_eq!((read(dir.path(), name), read(&unpacked, name)), (old.to_owned(), new.to_owned()), "{name}");
-        }
-
-        replace(dir.path(), staging.path(), &unpacked, busy::rename).unwrap();
-        for (name, new) in NEW_FILES {
-            assert_eq!(read(dir.path(), name), new, "{name}");
-        }
-        assert_eq!(read(dir.path(), "notes.txt"), "the user's");
-    }
-
-    #[test]
-    fn what_a_failed_undo_leaves_outlives_staging() {
-        let (dir, staging, unpacked) = install();
-        let (held, stuck) = (dir.path().join(SERVER), unpacked.join("licenses"));
-        // Moving the new `licenses` back fails too, so the old one stays in the backup.
-        let fails = failing(|from, to| from == held || to == stuck);
-        let error = replace(dir.path(), staging.path(), &unpacked, fails).unwrap_err();
-        assert!(!error.downcast_ref::<Failure>().unwrap().restored, "{error}");
-        drop(staging);
-        let kept = PathBuf::from(error.to_string().rsplit_once(" are in ").unwrap().1);
-        assert!(kept.file_name().unwrap().to_string_lossy().starts_with("opencode-native-backup-"), "{error}");
-        assert_eq!(read(&kept, "licenses/LICENSE"), "old");
-        assert_eq!(read(dir.path(), SERVER), "old server", "the entries after it never moved");
-        sweep(dir.path());
-        assert!(kept.exists(), "a sweep keeps it");
     }
 
     #[test]
@@ -414,20 +419,5 @@ mod tests {
         for owned in ["/opt/homebrew/Cellar/opencode-native/1.0/bin", "/nix/store/abc-opencode-native/bin"] {
             assert!(check_dir(&Path::new(owned).join(CLIENT), dir.path()).unwrap_err().to_string().contains("package"));
         }
-    }
-
-    #[test]
-    fn a_sweep_deletes_only_staging_folders_and_waits_for_a_running_upgrade() {
-        let (dir, locks) = (tempdir().unwrap(), tempdir().unwrap());
-        let left = [".opencode-upgrade-1/archive", ".opencode-native-old/.opencode-upgrade-2/opencode.exe"];
-        let kept = ["opencode-native-backup-3/opencode", ".opencode-native-old/other", ".tmp-4/x", SERVER_VERSION];
-        write(dir.path(), &left.iter().chain(&kept).map(|name| (*name, "")).collect::<Vec<_>>());
-        let upgrade = lock(locks.path()).unwrap();
-        sweep_if_idle(dir.path(), locks.path());
-        assert!(left.iter().all(|name| dir.path().join(name).exists()), "an upgrade runs");
-        drop(upgrade);
-        sweep_if_idle(dir.path(), locks.path());
-        assert!(left.iter().all(|name| !dir.path().join(name).exists()));
-        assert!(kept.iter().all(|name| dir.path().join(name).exists()));
     }
 }

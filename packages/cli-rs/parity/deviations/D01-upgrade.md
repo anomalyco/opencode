@@ -22,8 +22,10 @@ separate TypeScript install, and `upgrade` never runs it.
 - It checks the archive's SHA-256 against the release's `SHA256SUMS` before opening it, unpacks only files and folders
   inside the archive's one folder, at most 1 GiB, syncs them to disk, and moves `opencode-native`, `opencode`,
   `opencode.version` and the notices in by renames inside the folder, putting the old ones back when a move fails.
-  Old files it cannot put back stay in an `opencode-native-backup-…` folder there, which the error names. On Windows
-  the old programs wait in `.opencode-native-old`, which a start deletes while no upgrade runs.
+  The old files go to `.opencode-native-old`, marked `.sweep` once the swap is done; then the upgrade deletes them,
+  but on Windows the programs that still run, which a later start deletes while no upgrade runs. Old files it cannot
+  put back stay unmarked, moved to an `opencode-native-backup-…` folder when they can be, and the error names where;
+  a crash mid-swap leaves them unmarked too, and no sweep deletes an unmarked backup.
 - Ctrl+C or SIGTERM stops a download or an unpack and removes the staging folder (`.opencode-upgrade-…`); a swap
   that has started finishes or is undone first. The next upgrade deletes the staging folder a killed one left.
 

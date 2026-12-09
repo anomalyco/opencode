@@ -13,7 +13,7 @@ use opencode_local::paths::Paths;
 use opencode_util::error::{self, Context as _};
 use opencode_util::hash::Sha256;
 use opencode_util::temp::TempDir;
-use opencode_util::{bail, busy, err};
+use opencode_util::{bail, err};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -22,6 +22,7 @@ use super::client::block_on;
 use crate::args::UpgradeArgs;
 use crate::help::VERSION;
 use crate::output::print;
+use install::RealFs;
 use version::Version;
 
 /// The target this binary was built for, and so the archive it updates from.
@@ -115,22 +116,29 @@ async fn release(
     let staging = install.staging.path();
     let archive = staging.join(format!("{name}.tar.gz"));
     let digest = download(&format!("{RELEASES}/cli-rs-v{version}/{name}.tar.gz"), &archive).await?;
-    let unpacked = install::unpack(&archive, &digest, &expected, staging, &name, stop)?;
-    let replaced = install::replace(&install.dir, staging, &unpacked, busy::rename);
+    let unpacked = install::unpack(&archive, &digest, &expected, staging, &name, &stop)?;
+    if stop() {
+        bail!(INTERRUPTED);
+    }
+    let replaced = install::replace(&RealFs, &install.dir, staging, &unpacked);
     // The background service, or a scanner past the retries, can hold the old `opencode.exe`. Only then, and only
     // once everything is back, stop the services that run it and try again.
     #[cfg(windows)]
     let replaced = match replaced {
         Err(error)
             if error.downcast_ref::<install::Failure>().is_some_and(|failure| {
-                failure.restored && failure.name == opencode_util::bundle::SERVER && busy::busy(&failure.error)
+                failure.restored
+                    && failure.name == opencode_util::bundle::SERVER
+                    && opencode_util::busy::busy(&failure.error)
             }) && stop_services(paths, &install.dir.join(opencode_util::bundle::SERVER)).await =>
         {
-            install::replace(&install.dir, staging, &unpacked, busy::rename)
+            install::replace(&RealFs, &install.dir, staging, &unpacked)
         }
         replaced => replaced,
     };
     replaced?;
+    // The files it replaced, but on Windows the programs that still run, which a later start deletes.
+    install::sweep(&RealFs, &install.dir);
     print(&format!("Installed opencode-native {version} in {} (was {VERSION})\n", install.dir.display()))
 }
 
@@ -161,7 +169,7 @@ impl Install {
             error => error.into(),
         })?;
         // What a killed upgrade left.
-        install::sweep(&dir);
+        install::sweep(&RealFs, &dir);
         let staging = TempDir::with_prefix(&dir, install::STAGING)
             .with_context(|| format!("Cannot write to {}", dir.display()))?;
         Ok(Install { dir, staging, _lock: lock })
@@ -281,7 +289,7 @@ async fn text(response: reqwest::Response) -> error::Result<String> {
 #[cfg(windows)]
 pub fn sweep() {
     if let (Some(dir), Ok(paths)) = (opencode_util::bundle::executable().and_then(Path::parent), Paths::from_env()) {
-        install::sweep_if_idle(dir, &paths.locks());
+        install::sweep_if_idle(&RealFs, dir, &paths.locks());
     }
 }
 
