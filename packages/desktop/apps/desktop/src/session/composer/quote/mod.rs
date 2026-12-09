@@ -11,8 +11,6 @@ use rune_knobs::Knobs;
 
 use crate::{App, Route, Source};
 
-rune_register::register!(crate::knobs::GROUP_LIST: rune_knobs::Group = [place::GROUP]);
-
 pub(crate) static QUOTE: opencode_kernel::Slot<Quotes> = opencode_kernel::Slot::new();
 
 impl QuoteHost for App {

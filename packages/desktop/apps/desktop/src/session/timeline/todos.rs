@@ -83,8 +83,6 @@ pub fn panel(s: &App, p: &Pal, id: &str) -> Option<El> {
     opencode_feature_timeline_extras::todos::panel::<App>(s, p, id)
 }
 
-rune_register::register!(crate::knobs::GROUP_LIST: rune_knobs::Group = [GROUP]);
-
 /// Kernel feature registration for session timeline extras (`todos` and `agent_rows`).
 pub struct TimelineExtrasFeature;
 

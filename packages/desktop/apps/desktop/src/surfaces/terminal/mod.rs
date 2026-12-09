@@ -18,8 +18,6 @@ use crate::jobs::Apply;
 use crate::panels::{DockPlacement, SessionPane};
 use crate::{App, Source};
 
-rune_register::register!(crate::knobs::GROUP_LIST: rune_knobs::Group = [TERMINAL_GROUP]);
-
 fn to_session_pane(pane: PaneTarget) -> SessionPane {
     match pane {
         PaneTarget::Side => SessionPane::Side,

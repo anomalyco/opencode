@@ -16,8 +16,6 @@ pub const SPEED: Knob = Knob::new("Stream speed", 1.0, 60.0, 3.3).step(0.1).labe
 
 pub const GROUP: Group = Group::new("Stream", "stream", &[SPEED]).under("Timeline");
 
-rune_register::register!(crate::knobs::GROUP_LIST: Group = [GROUP]);
-
 #[derive(Clone, Copy, Debug)]
 pub enum Pace {
     /// This many words a second.

@@ -15,8 +15,6 @@ const PRESETS: &[Preset] = &[Preset { name: "Instant", values: &[("Title change"
 
 pub const TITLE: Group = Group::new("Header", "crumbs", &[TITLE_CHANGE, TITLE_SPEED]).presets(PRESETS);
 
-rune_register::register!(crate::knobs::GROUP_LIST: Group = [TITLE]);
-
 const FIRST: &str = "New session";
 const RENAMED: &str = "Add dark mode to the settings page";
 

@@ -116,7 +116,7 @@ pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
 /// fades out quickly, the one that arrives rises and fades up with the morph. The morph is
 /// shared by opening and closing, so the dock leaves the way it came.
 pub fn face_transition(k: &rune_knobs::Knobs) -> Transition {
-    Transition::asymmetric(Transition::offset(0.0, k.get(&knobs::FACE_RISE)).combined(Transition::opacity()), Transition::opacity())
+    Transition::asymmetric(Transition::offset(0.0, knobs::value(k, &knobs::FACE_RISE)).combined(Transition::opacity()), Transition::opacity())
         .springs(SpringPair { enter: knobs::spring(k, &knobs::FACE_IN), exit: knobs::spring(k, &knobs::FADE_OUT) })
 }
 

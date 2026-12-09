@@ -16,7 +16,7 @@ pub(crate) mod recent_view;
 pub(crate) mod pins;
 pub(super) mod rows;
 pub(crate) mod sections;
-mod tab_groups;
+pub(crate) mod tab_groups;
 pub(crate) mod state;
 
 // ---------------------------------------------------------------------------------------------
@@ -53,8 +53,6 @@ pub const PEEK_OUT: Knob = Knob::new("Peek out", 0.06, 0.4, 0.13).step(0.01).abo
 pub const PEEK_SHADOW: Knob = Knob::new("Peek shadow", 0.0, 3.0, 1.8).step(0.05).about("Strength of the edge shadow");
 pub const PEEK_SHADOW_BLUR: Knob = Knob::new("Peek shadow blur", 0.0, 64.0, 28.0).step(1.0).about("How far the soft shadow spreads");
 pub const PEEK_KNOBS: Group = Group::new("Sidebar peek", "window", &[PEEK_EDGE, PEEK_DELAY, PEEK_IN, PEEK_OUT, PEEK_SHADOW, PEEK_SHADOW_BLUR]);
-
-rune_register::register!(crate::knobs::GROUP_LIST: Group = [PEEK_KNOBS]);
 
 /// Home, Search sessions and New session (`data-titlebar-tab-action`): 28pt rows, `px-2 gap-2`,
 /// faint until hovered or pressed, their keys as keycap chips at the row's end on hover or

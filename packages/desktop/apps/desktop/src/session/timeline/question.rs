@@ -100,8 +100,6 @@ pub fn face_transition(s: &App) -> Transition {
     opencode_feature_timeline_extras::question::face_transition(s)
 }
 
-rune_register::register!(knobs::GROUP_LIST: rune_knobs::Group = [knobs::QUESTION_DOCK]);
-
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("question", |s| {
         crate::open_scene(s);

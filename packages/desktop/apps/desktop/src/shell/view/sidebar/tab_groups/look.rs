@@ -40,8 +40,6 @@ pub const SIDE_TABS: rune_knobs::Group = rune_knobs::Group::new("Side tabs", "si
     sections::GROUP_BAR,
 ]);
 
-rune_register::register!(crate::knobs::GROUP_LIST: rune_knobs::Group = [SIDE_TABS]);
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Field {
     Today,

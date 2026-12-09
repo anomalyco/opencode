@@ -40,20 +40,40 @@ pub const QUESTION_DOCK: Group =
         .presets(QUESTION_PRESETS)
         .default_label("Desktop");
 
+/// Reads a dock knob, honoring explicit values set via `--preset` / `?preset=…` even when
+/// `rune-knobs` is compiled without its `panel` feature (as in `opencode-web`, where
+/// `Knobs::get` ignores `values` and returns `knob.default`).
+pub(super) fn value(k: &Knobs, knob: &Knob) -> f32 {
+    let Some(v) = k.values.get(knob.name).copied() else {
+        return k.get(knob);
+    };
+    if knob.min.is_nan() || knob.max.is_nan() || knob.min >= knob.max {
+        return knob.default;
+    }
+    let v = if v.is_nan() { knob.min } else { v.clamp(knob.min, knob.max) };
+    if knob.step > 0.0 && knob.step.is_finite() {
+        let snapped = knob.min + ((v - knob.min) / knob.step).round() * knob.step;
+        if snapped.is_finite() {
+            return snapped.min(knob.max);
+        }
+    }
+    v
+}
+
 /// The morph as the knobs have it: ease-out cubic, ease-in-out cubic and expo-out are the CSS
 /// curves of those names.
 pub fn morph(k: &Knobs) -> Anim {
-    let d = k.get(&MORPH_DURATION);
+    let d = value(k, &MORPH_DURATION);
     let ease = |x1, y1, x2, y2| Anim::new(Curve::tween(d, Easing::cubic(x1, y1, x2, y2)));
-    match k.get(&MORPH_CURVE) as usize {
+    match value(k, &MORPH_CURVE) as usize {
         1 => ease(0.33, 1.0, 0.68, 1.0),
         2 => ease(0.65, 0.0, 0.35, 1.0),
         3 => ease(0.16, 1.0, 0.3, 1.0),
-        _ => Spring::new(d, k.get(&MORPH_BOUNCE)).into(),
+        _ => Spring::new(d, value(k, &MORPH_BOUNCE)).into(),
     }
 }
 
 /// A knob in seconds as a zero-bounce spring.
 pub fn spring(k: &Knobs, knob: &Knob) -> Spring {
-    Spring::new(k.get(knob), 0.0)
+    Spring::new(value(k, knob), 0.0)
 }

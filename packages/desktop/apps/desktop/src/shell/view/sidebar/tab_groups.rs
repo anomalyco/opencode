@@ -10,7 +10,7 @@ use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::tabs::groups::{self as tg, Color as Hue, Group, Kind, Mode, RenameEvent, drag};
 use opencode_i18n::t;
 
-mod look;
+pub(crate) mod look;
 use look::{color_label, tint};
 
 const CHIP: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(-0.04);

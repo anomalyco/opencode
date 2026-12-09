@@ -30,7 +30,6 @@ use crate::plugin_host::{Overlay, PluginHost};
 pub static DOWNLOAD: rune::Icon = rune::Icon { name: "titlebar-download", view: 14.0, body: r#"<path d="M7 11V3M3.5 7.63128L7 11L10.5 7.63128" stroke="currentColor" fill="none"/>"# };
 
 pub const GROUP: Group = Group::new("Update pill", "window", &[ATTENTION, REPEAT]);
-rune_register::register!(crate::knobs::GROUP_LIST: Group = [GROUP]);
 
 /// What a pill shows: its plugin's `show()` answer and popover state.
 pub struct Pill {

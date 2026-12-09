@@ -23,8 +23,6 @@ pub const LOCATION_DOCK: Knob = Knob::choice("Location dock", &["Today", "Amber 
 
 pub const GROUP: Group = Group::new("Location dock", "composer", &[LOCATION_DOCK]).under("Question dock");
 
-rune_register::register!(crate::knobs::GROUP_LIST: Group = [GROUP]);
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Style {
     Today,

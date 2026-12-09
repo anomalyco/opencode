@@ -39,32 +39,38 @@ pub fn time_scale(s: &App) -> f32 {
     s.diag.knobs.get(&SPEED) * if s.diag.knobs.get(&SLOW) > 0.5 { 0.25 } else { 1.0 }
 }
 
-rune_register::slice!(pub GROUP_LIST: Group);
-
-rune_register::register!(GROUP_LIST: Group = [
+/// Every knob group in canonical panel order. Each group stays defined in the module it tunes;
+/// listing them explicitly instead of using `rune_register` keeps the registry populated on
+/// `wasm32` too, where `linkme` falls back to an empty slice.
+const GROUPS: &[Group] = &[
     Group::new("Global", "window", &[SPEED, SLOW]),
     Group::new("Composer", "composer", &[CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING, JUMP_PLACE, COMPOSER_FADE]),
     session_view::knobs::CHROME,
+    QUESTION_DOCK,
     TIMELINE_GROUP,
     TABLES,
     crate::disclosure::GROUP,
     WORKING,
+    crate::terminal::TERMINAL_GROUP,
+    crate::title_change::TITLE,
     crate::compaction::GROUP,
     crate::copied::GROUP,
+    crate::popover::motion::GROUP,
+    crate::stream_pace::GROUP,
+    crate::todos::GROUP,
+    crate::plugin_host::ui::titlebar_pill::GROUP,
+    crate::location_missing::faces::GROUP,
+    crate::quote::place::GROUP,
     session_view::knobs::EXPERIMENTS,
     session_view::experiments::GROUP,
-]);
-
-/// The panel's order, which module paths don't give. A group not named here goes after these.
-const ORDER: &[&str] = &[
-    "Global", "Composer", "Composer chrome", "Question dock", "Timeline", "Tables", "Scroll bar", "Tool groups",
-    "Working", "Terminal", "Header", "Dividers", "Copy", "Popover", "Stream", "Todo pill",
+    crate::icons::GROUP,
+    crate::view::sidebar::PEEK_KNOBS,
+    crate::view::sidebar::tab_groups::look::SIDE_TABS,
 ];
 
-/// The knob groups the panel shows, in order. Each is registered from the module it tunes.
+/// The knob groups the panel shows, in order. Each is defined in the module it tunes.
 pub fn groups() -> &'static [Group] {
-    static ALL: std::sync::OnceLock<Vec<Group>> = std::sync::OnceLock::new();
-    ALL.get_or_init(|| crate::stories::ordered(rune_register::collect(&GROUP_LIST), ORDER, |g| g.name))
+    GROUPS
 }
 
 fn persists_knob(group: &Group, knob: &Knob) -> bool {
@@ -75,11 +81,20 @@ fn synced_mark(s: &App) -> (u32, u64) {
     (rune::Tracked::id(&s.diag.knobs), rune::Tracked::version(&s.diag.knobs))
 }
 
+fn stored_value(knobs: &rune_knobs::Knobs, knob: &Knob) -> f32 {
+    if cfg!(feature = "knobs") {
+        knobs.get(knob)
+    } else {
+        knobs.values.get(knob.name).copied().unwrap_or(knob.default)
+    }
+}
+
 fn note_cli_override(s: &mut App, group: &Group, knob: &Knob) {
     if !persists_knob(group, knob) {
         return;
     }
-    let val = rune::Tracked::untracked(&s.diag.knobs).get(knob);
+    let knobs = rune::Tracked::untracked(&s.diag.knobs);
+    let val = stored_value(knobs, knob);
     let cli = &mut s.kernel.slots.get_mut(&SAVED_KNOBS).cli;
     if let Some(entry) = cli.iter_mut().find(|(g, k, _)| *g == group.name && *k == knob.name) {
         entry.2 = val;
@@ -132,7 +147,7 @@ pub fn persist(s: &App) {
             if !persists_knob(g, knob) {
                 continue;
             }
-            let v = knobs.get(knob);
+            let v = stored_value(knobs, knob);
             if !v.is_finite()
                 || (v - knob.default).abs() <= 1e-4
                 || saved

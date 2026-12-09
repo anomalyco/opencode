@@ -22,8 +22,6 @@ pub const FINISH: Knob = Knob::choice("Icon finish", &Finish::NAMES, 0).about("H
 
 pub const GROUP: Group = Group::new("Project icons", "sidebar", &[FINISH]);
 
-rune_register::register!(crate::knobs::GROUP_LIST: Group = [GROUP]);
-
 pub fn finish(s: &App) -> Finish {
     Finish::ALL.get(s.diag.knobs.get(&FINISH).round() as usize).copied().unwrap_or_default()
 }
