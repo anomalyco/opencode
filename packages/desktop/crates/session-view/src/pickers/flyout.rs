@@ -2,7 +2,7 @@
 //! `select-dialog.css:226-245`): Default and each of its efforts, the one it would run with
 //! checked, then Favorite (or Unfavorite) with its shortcut, then what the model is. Resting on
 //! the row opens it ([`super::hover`]); picking an effort picks the model with it. It appears at
-//! once, 160 pt wide, 6 pt past the row's end with its first option level with the row
+//! once, 160 pt wide, 6 pt past the dialog's edge (`LIST.inset + 6 pt` from the row's end) with its first option level with the row
 //! (`placeFlyout`, `select-dialog-machine.ts:348-359`).
 
 use opencode_kit::model::{effort_label, is_default_effort};
@@ -17,8 +17,10 @@ use crate::style::UI;
 
 /// `FLYOUT_WIDTH_PX`.
 const W: f32 = 160.0;
-/// `FLYOUT_GAP_PX`: from the row's end.
-const GAP: f32 = 6.0;
+/// Distance from the row's end to the flyout's near edge: clears the dialog's `LIST.inset`
+/// (6 pt) plus a 6 pt air gap so the two `0.5 pt` outer elevation rings never collide at
+/// `dialog.right` (intentionally fixes official `select-dialog-machine.ts` `FLYOUT_GAP_PX = 6`).
+const GAP: f32 = pop::LIST.inset + 6.0;
 /// The model stats that close it: 11 on 16 (`select-dialog.css:238-244`).
 const STATS: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
 
@@ -165,9 +167,10 @@ fn item<S: PickerHost>(
     row().key(format!("{id}-inset")).w_full().px(MENU.inset).child(r)
 }
 
-/// `menu-v2-separator`: 1 pt across the whole flyout, 2 pt above and below.
+/// Full-width single-device-pixel hairline with 4 pt breathing room above and below so an
+/// adjacent hovered row's pill never visually doubles against a thick 1 pt bar.
 fn separator(p: &Pal, key: &str) -> El {
-    el().key(key.to_owned()).w_full().h(1.0).my(MENU.inset).fill(p.border_muted)
+    rune::hairline(p.border_muted).key(key.to_owned()).w_full().my(4.0)
 }
 
 /// Favorite's shortcut as Compact Square keycap chips.

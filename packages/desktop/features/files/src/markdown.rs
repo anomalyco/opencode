@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use opencode_code_view::CodeDocState;
-use rune::{El, Icon, Tx, col, el, memo};
+use rune::{El, Icon, Tx, col, memo};
 use rune_kit::Markdown;
 use rune_kit::markdown::Case;
 use serde_json::Value;
@@ -350,9 +350,9 @@ pub fn rendered<H: FilesHost + 'static>(
             .radius(8.0)
             .fill(p.bg_base)
             .elevate(p.raised)
-            .child(col().w_full().grow(1.0).min_h(0.0).clip_rounded(8.0).child(scroll))
-            // The ring paints above the text and the bar, as `document-surface.css`'s `::after` does.
-            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(8.0).border(0.5, p.border));
+            // `p.raised` already supplies the 0.5 pt outer ring; omit `document-surface.css`'s
+            // inner `::after` border so the sheet does not paint two adjacent 0.5 pt rings.
+            .child(col().w_full().grow(1.0).min_h(0.0).clip_rounded(8.0).child(scroll));
         // `[data-document-surface-inset]`: 1 pt above keeps the raised shadow's top edge.
         return col().key(pane).w_full().grow(1.0).min_h(0.0).px(gutter).pt(1.0).pb(foot).fill(p.layer1).child(sheet);
     }

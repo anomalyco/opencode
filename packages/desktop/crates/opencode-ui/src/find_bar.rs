@@ -96,9 +96,14 @@ pub fn chrome(
             let bar = bar.box_shadow(Shadow { spread: 1.0, color: p.text, ..Shadow::default() });
             if focused { bar.outline(2.0, 2.0, highlight) } else { bar }
         }
-        (None, true, true) => bar
-            .elevate(p.floating)
-            .box_shadow(Shadow { spread: 1.0, color: p.v2.border_focus, ..Shadow::default() }),
+        (None, true, true) => {
+            // Keep `p.floating`'s drop shadows while replacing its resting 0.5 pt outer ring and
+            // top lit edge with the 1 pt focus ring so the two rings do not double up.
+            let [far, near, _, _] = p.floating;
+            bar.box_shadow(near)
+                .box_shadow(far)
+                .box_shadow(Shadow { spread: 1.0, color: p.v2.border_focus, ..Shadow::default() })
+        }
         (None, true, false) => bar.elevate(p.floating),
         (None, false, true) => bar.box_shadow(Shadow { spread: 1.0, color: p.v2.border_focus, ..Shadow::default() }),
         (None, false, false) => bar.box_shadow(Pal::ring_out(p.border)),

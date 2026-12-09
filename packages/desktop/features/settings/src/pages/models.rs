@@ -415,7 +415,7 @@ fn console_section<H: SettingsHost + PopupHost + 'static>(
         if !searching {
             rail = rail.on_press(|s: &mut H, tx: &mut Tx| toggle_provider_fold(s, CONSOLE_GROUP_KEY, tx));
         }
-        section = section.child(col().key("settings-models-console-groups").w_full().ml(14.0).pl(16.0).child(rail).child(cards));
+        section = section.child(col().key("settings-models-console-groups").ml(14.0).pl(16.0).child(rail).child(cards));
     }
     section
 }

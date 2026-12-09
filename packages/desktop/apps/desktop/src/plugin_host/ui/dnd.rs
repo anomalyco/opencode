@@ -678,7 +678,6 @@ pub(crate) fn overlay(app: &App, p: &Pal) -> Vec<El> {
         .center_y()
         .radius(6.0)
         .fill(p.layer1.alpha(0.94))
-        .border(0.5, p.border)
         .elevate(p.floating)
         .inert()
         .unmirrored()

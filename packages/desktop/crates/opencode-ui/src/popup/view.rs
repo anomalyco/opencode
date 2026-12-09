@@ -262,9 +262,11 @@ fn build<S: PopupHost + 'static>(
                     // margin: 0 -2px; background: var(--v2-border-border-base); transform: scaleY(0.5);`
                     rune::hairline(p.border).key(format!("popup-sep-{n}")).mx(-MENU.inset)
                 } else {
-                    col().key(format!("popup-sep-{n}")).py(2.0).mx(-MENU.inset).child(el().key("line").h(1.0).w_full().fill(p.border_muted))
+                    // Single-device-pixel hairline with 4 pt breathing room so an adjacent hovered
+                    // row's pill never visually doubles against a thick 1 pt bar.
+                    rune::hairline(p.border_muted).key(format!("popup-sep-{n}")).my(4.0).mx(-MENU.inset)
                 };
-                list.other(line, if menu.card { 1.0 } else { 5.0 });
+                list.other(line, if menu.card { 1.0 } else { 9.0 });
             }
             Entry::Group(title) => {
                 let label = row()
@@ -341,7 +343,7 @@ fn build<S: PopupHost + 'static>(
         if !extra.is_empty() {
             let mut foot = col().key("popup-menu-footer").w_full().px(MENU.inset).pb(MENU.inset).gap(MENU.row_gap);
             if !menu.entries.is_empty() {
-                foot = foot.child(col().key("popup-sep-footer").py(2.0).mx(-MENU.inset).child(el().key("line").h(1.0).w_full().fill(p.border_muted)));
+                foot = foot.child(rune::hairline(p.border_muted).key("popup-sep-footer").my(4.0).mx(-MENU.inset));
             }
             for (idx, item) in extra.into_iter().enumerate() {
                 foot = foot.child(col().key(format!("popup-footer-{idx}")).w_full().child(item));

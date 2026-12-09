@@ -136,7 +136,7 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str) -> El
             if starred {
                 opt = opt.description_static(opencode_i18n::t!("rune.model.favorited"));
             }
-            card.child(opt).children((i + 1 < n).then(|| el().w_full().h(0.5).mx(12.0).fill(p.border)))
+            card.child(opt).children((i + 1 < n).then(|| el().h(0.5).mx(12.0).fill(p.border)))
         },
     );
     col().key(format!("provider-{}", first.group)).w_full().gap(12.0).pb(12.0).child(header).child(card)

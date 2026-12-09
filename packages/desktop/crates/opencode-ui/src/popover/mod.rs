@@ -191,9 +191,9 @@ pub fn search_button<S: 'static>(p: &Pal, key: &str, glyph: &'static rune::Icon,
         .child(icon(glyph, SLOT).color(p.icon_muted))
 }
 
-/// A full-width hairline.
+/// A full-width single-device-pixel hairline.
 pub fn divider(p: &Pal, key: &str) -> El {
-    el().key(key.to_owned()).h(0.5).w_full().fill(p.border_muted)
+    rune::hairline(p.border_muted).key(key.to_owned()).w_full()
 }
 
 /// A small label after a row's name (Desktop's `Badge`: "Free", "Latest").

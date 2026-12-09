@@ -306,7 +306,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         .child(row().key("field").h(32.0).w_full().pl(8.0).pr(8.0).gap(8.0).center_y()
             .child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted))
             .child(field))
-        .child(rune::hairline(p.border).key("manage-models-rule").w_full().mx(-8.0));
+        .child(rune::hairline(p.border).key("manage-models-rule").mx(-8.0));
 
     let mut body = col().key("manage-models-list").w_full().px(8.0).pb(8.0).gap(8.0);
     if sections.is_empty() {
@@ -330,7 +330,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         });
         // `provider-model-group` (`settings.css`): `bg-layer-01`, 8 pt radius, inset 0.5 pt `border-muted`.
         let mut section = col().key(format!("manage-provider-{}", sec.category)).w_full().radius(8.0)
-            .fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)).clip_soft(0.0);
+            .fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)).clip_rounded(8.0);
         section = section.child(header::<S>(s, p, sec, open, searching, menu));
         if open {
             section = section.child(rows::<S>(s, p, &sec.models));
@@ -352,21 +352,28 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         .min_h(0.0)
         .radius(12.0)
         .fill(p.bg_base)
-        .clip_soft(0.0)
         .transition(Transition::none())
         .motion(rune::Spring::NONE)
         .escape_band(EscapeBand::MODAL)
         .modal(true, |s: &mut S| s.pickers_mut().close_manage())
-        // `.search-dialog`'s `dialog-header` (`#64882`): 14 pt above, 16 at the sides, 8 below the
-        // title and its description, and Connect an integration at its end.
-        .child(row().key("manage-models-header").w_full().pt(14.0).px(16.0).pb(8.0)
-            .child(col().grow(1.0).shrink().gap(2.0)
-                .child(text(opencode_i18n::t!("dialog.model.manage")).font(TITLE).color(p.text))
-                .child(text(opencode_i18n::t!("dialog.model.manage.description")).font(DESCRIPTION).color(p.muted)))
-            .children(s.picker_model_actions().contains(&ModelAction::Connect).then(|| connect::<S>(p))))
-        .child(search_row)
-        // `settings-panel`: no bar, as Desktop hides it (`manage.tsx:134-135`, `settings.css:593-607`).
-        .child(crate::scroller::scroller("manage-models-scroll").hidden(col().w_full().grow(1.0).shrink().min_h(0.0), body));
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .clip_rounded(12.0)
+                // `.search-dialog`'s `dialog-header` (`#64882`): 14 pt above, 16 at the sides, 8 below the
+                // title and its description, and Connect an integration at its end.
+                .child(row().key("manage-models-header").w_full().pt(14.0).px(16.0).pb(8.0)
+                    .child(col().grow(1.0).shrink().gap(2.0)
+                        .child(text(opencode_i18n::t!("dialog.model.manage")).font(TITLE).color(p.text))
+                        .child(text(opencode_i18n::t!("dialog.model.manage.description")).font(DESCRIPTION).color(p.muted)))
+                    .children(s.picker_model_actions().contains(&ModelAction::Connect).then(|| connect::<S>(p))))
+                .child(search_row)
+                // `settings-panel`: no bar, as Desktop hides it (`manage.tsx:134-135`, `settings.css:593-607`).
+                .child(crate::scroller::scroller("manage-models-scroll").hidden(col().w_full().grow(1.0).shrink().min_h(0.0), body)),
+        );
     let scrim = el().key("manage-models-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::none());
     let modal = col().key("manage-models-modal").absolute(0.0, 0.0).w_full().h_full().px(16.0).py(48.0).center().transition(Transition::none()).child(dialog).raise();
     vec![scrim, modal]

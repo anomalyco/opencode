@@ -96,15 +96,21 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal) -> El {
         .radius(LIST.radius())
         .fill(p.bg_base)
         .elevate(p.overlay)
-        .clip_soft(0.0)
         .transition(Transition::none())
         .motion(Spring::NONE)
         .instant_changes()
         // Presses on its own space stay in it, off the scrim.
         .on_press(|_: &mut S| {})
         .on_key(|s: &mut S, ev, tx| workspace::header_menu_key(s, ev, tx))
-        .child(pop::search_row(p, "picker-search-row", field, trailing))
-        .child(list(s, p))
+        .child(
+            col()
+                .w_full()
+                .shrink()
+                .min_h(0.0)
+                .clip_rounded(LIST.radius())
+                .child(pop::search_row(p, "picker-search-row", field, trailing))
+                .child(list(s, p)),
+        )
 }
 
 /// The results under its search, as tall as their rows up to the dialog's height.

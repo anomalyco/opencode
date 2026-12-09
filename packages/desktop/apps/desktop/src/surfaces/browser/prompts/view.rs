@@ -635,7 +635,6 @@ fn modal_frame(
         .padding(16.0)
         .radius(12.0)
         .fill(p.layer1)
-        .border(1.0, p.border)
         .elevate(p.overlay)
         .on_key(move |s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
             handle_modal_key(s, tab_id, ev, tx, true)

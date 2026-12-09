@@ -373,7 +373,7 @@ pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
     }
     if let Some(add_row) = footer {
         if listed {
-            menu = menu.child(pop::divider(p, "picker-add-divider"));
+            menu = menu.child(pop::divider(p, "picker-add-divider").my(2.0));
         }
         menu = menu.child(col().key("picker-footer").w_full().padding(MENU.inset).child(add_row));
     }

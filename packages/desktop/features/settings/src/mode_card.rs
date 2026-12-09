@@ -92,8 +92,8 @@ pub(crate) fn card(p: &Pal, key: &'static str, label: &'static str, sketch: Sket
         .hover_group()
         .hover_motion(opencode_ui::style::INSTANT, opencode_ui::style::INSTANT)
         .child(body)
-        .child(ring("border", c.border_muted, 1.0).group_opacity(1.0, 0.0))
-        .child(ring("hover-border", c.border_strong, 1.0).group_opacity(0.0, 1.0))
+        .children((!checked).then(|| ring("border", c.border_muted, 1.0).group_opacity(1.0, 0.0)))
+        .children((!checked).then(|| ring("hover-border", c.border_strong, 1.0).group_opacity(0.0, 1.0)))
         .child(ring("checked-border", c.border_strong, 2.0).opacity(if checked { 1.0 } else { 0.0 }).opacity_motion(ease))
         .children(checked.then(|| check_badge(p)))
 }

@@ -403,10 +403,8 @@ fn wrap_popover_modal(app: &App, out: Vec<El>) -> Vec<El> {
     vec![el().key("plugin-popover-portal").role("none").absolute(0.0, 0.0).portal(crate::overlays::target::POPOVERS, modal)]
 }
 
-/// The list a popover row opened, hung beside its row (drawn after the popover that holds the
-/// row): its top 2 above the row's, so its first row lines up with it across the list's 2 inset
-/// (`session-service-flyout`, `translateY(row - 2)`), 2 out from the row, which sits 2 inside
-/// the card, so it meets the card's edge.
+/// Popover submenu flyout (`session-service-flyout`, `translateY(row - 2)`), anchored 6 pt past
+/// the row (2 pt card inset + 4 pt air gap) so adjacent `p.floating` outer rings never collide.
 fn flyout_view(app: &App, p: &Pal, i: usize, flyout: &Flyout) -> Option<El> {
     let list = flyout.list()?;
     let half = &app.plugins.list[i].half;
@@ -429,7 +427,7 @@ fn flyout_view(app: &App, p: &Pal, i: usize, flyout: &Flyout) -> Option<El> {
             requests::step_flyout(s, None, FlyoutEvent::Settled, tx);
         })
         .child(content);
-    Some(col().key(format!("plugin-flyout-{key}")).anchored(list.row.clone(), list.side, rune::Align::Start, 2.0).on_press(|_: &mut App| {}).child(body))
+    Some(col().key(format!("plugin-flyout-{key}")).anchored(list.row.clone(), list.side, rune::Align::Start, 6.0).on_press(|_: &mut App| {}).child(body))
 }
 
 /// The open plugin dialog's card sized for `win`, without its modal scrim or focus trap (for

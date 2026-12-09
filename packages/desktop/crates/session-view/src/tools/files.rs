@@ -9,7 +9,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::hash::{Hash, Hasher};
 
-use rune::{El, Span, col, icon, rich, row, rule, text};
+use rune::{El, Span, col, icon, rich, row, text};
 use rune_kit::diff::{FileDiff, parse};
 
 use crate::turn_diff::{TurnDiffFile, TurnDiffStatus};
@@ -605,7 +605,6 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
         let body = col()
             .key("body")
             .w_full()
-            .child(rule(0.5, p.border_muted).key("hairline"))
             .child(readable(p, views));
         let body = if inner > 0.0 {
             body.corners([0.0, 0.0, inner, inner]).clip_corners([0.0, 0.0, inner, inner])
@@ -744,8 +743,8 @@ pub(super) fn counts_row_summary<S: TimelineHost>(
 
 /// A file's errors after the change (severity 1, the first three), as Desktop's
 /// `DiagnosticsDisplay` lists them (`[data-component="diagnostics"]`): 13/19.5 mono in
-/// `state-fg-danger` on `state-bg-danger`, 8 by 12 in, under a 0.5 pt `state-border-danger`
-/// divider.
+/// `state-fg-danger` on `state-bg-danger`, 8 by 12 in (the enclosing `errors` frame already
+/// paints the 1 pt `border-base` top edge overlapping the header or diff above).
 fn diagnostics(p: &Pal, diags: &[opencode_kit::model::ToolDiagnosticSummary], file: &str) -> Option<El> {
     let mut iter = diags.iter().filter(|d| d.file.as_ref() == file).take(3).peekable();
     iter.peek()?;
@@ -757,9 +756,7 @@ fn diagnostics(p: &Pal, diags: &[opencode_kit::model::ToolDiagnosticSummary], fi
         .gap(4.0)
         .px(12.0)
         .py(8.0)
-        .fill(p.danger_bg)
-        .border_sides([0.5, 0.0, 0.0, 0.0], p.danger_border)
-        .border_layout();
+        .fill(p.danger_bg);
     for d in iter {
         let at = format!("[{}:{}]", d.line + 1, d.character + 1);
         box_ = box_.child(
