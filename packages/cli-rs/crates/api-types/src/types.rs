@@ -3388,6 +3388,41 @@ pub struct SessionContextUsageRawInfo {
 /// Output of `Client::experimental_session_context_raw`.
 pub type ExperimentalSessionContextRawOutput = SessionContextUsageRawInfo;
 
+/// Input of `Client::experimental_session_media`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionMediaInput {
+    pub session_id: SessionID,
+}
+
+literal_enum! {
+SessionMediaItemKind {
+    Image => "image",
+    Video => "video",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionMediaItem {
+    pub id: String,
+    #[serde(rename = "messageID")]
+    pub message_id: SessionMessageID,
+    pub kind: SessionMediaItemKind,
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(rename = "contentHash", default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<bool>,
+}
+
+/// Output of `Client::experimental_session_media`.
+pub type ExperimentalSessionMediaOutput = Vec<SessionMediaItem>;
+
 /// Input of `Client::experimental_session_instructions_entry_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionInstructionsEntryListInput {

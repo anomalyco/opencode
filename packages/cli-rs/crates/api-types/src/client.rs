@@ -606,6 +606,13 @@ pub fn experimental_session_context_raw(
     call
 }
 
+/// `GET /api/experimental/session/:sessionID/media` (`media`)
+pub fn experimental_session_media(input: &ExperimentalSessionMediaInput) -> Call<ExperimentalSessionMediaOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 404, 500]);
+    call.path = format!("/api/experimental/session/{}/media", call.param(&input.session_id));
+    call
+}
+
 /// `GET /api/experimental/session/:sessionID/instructions/entries` (`instructions.entry.list`)
 pub fn experimental_session_instructions_entry_list(
     input: &ExperimentalSessionInstructionsEntryListInput,
@@ -2751,6 +2758,10 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 include_prompt: field(input, "includePrompt")?,
             })
             .cast())
+        })()),
+        "experimental.session.media" => Some((|| {
+            Ok(experimental_session_media(&ExperimentalSessionMediaInput { session_id: field(input, "sessionID")? })
+                .cast())
         })()),
         "experimental.session.instructions.entry.list" => Some((|| {
             Ok(experimental_session_instructions_entry_list(&ExperimentalSessionInstructionsEntryListInput {

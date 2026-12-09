@@ -3,6 +3,7 @@ import { SessionInbox } from "@opencode/schema/session-inbox"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Session } from "@opencode/schema/session"
 import { SessionContextUsage } from "@opencode/schema/session-context-usage"
+import { SessionMedia } from "@opencode/schema/session-media"
 import { SessionStats } from "@opencode/schema/session-stats"
 import { TokenUsage } from "@opencode/schema/token-usage"
 import { Money } from "@opencode/schema/money"
@@ -619,6 +620,20 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           summary: "Get ordered raw session context index",
           description:
             "Experimental: may change without compatibility guarantees. Return a lightweight wire-ordered index of system prompt slices, tool definitions, and active epoch messages.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.media", "/api/experimental/session/:sessionID/media", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Schema.Array(SessionMedia.Item) }),
+        error: [SessionNotFoundError, UnknownError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.media",
+          summary: "List session media",
+          description:
+            "Experimental: may change without compatibility guarantees. List the images and videos the transcript shows, oldest first, without their bytes: user attachments, tool files, generated images and the existing videos finished replies name. Excludes messages at or after a staged revert and queued prompts.",
         }),
       ),
     )

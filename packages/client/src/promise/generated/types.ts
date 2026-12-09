@@ -578,6 +578,18 @@ export type SessionMessageCompactionRunning = {
   summary: string
 }
 
+export type SessionMediaItem = {
+  id: string
+  messageID: SessionMessageID
+  kind: "image" | "video"
+  mime: string
+  name?: string
+  uri?: string
+  source?: string
+  contentHash?: string
+  pending?: boolean
+}
+
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
@@ -4471,6 +4483,10 @@ export type ExperimentalSessionContextRawInput = {
 }
 
 export type ExperimentalSessionContextRawOutput = { data: SessionContextUsageRawInfo }["data"]
+
+export type ExperimentalSessionMediaInput = { readonly sessionID: string }
+
+export type ExperimentalSessionMediaOutput = { data: Array<SessionMediaItem> }["data"]
 
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 

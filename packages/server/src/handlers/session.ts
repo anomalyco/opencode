@@ -2,6 +2,7 @@ import { FileSystem } from "@opencode/core/filesystem"
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
 import { SessionContextUsage } from "@opencode/core/session/context-usage"
+import { SessionMedia } from "@opencode/core/session/media"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -559,6 +560,18 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             data: yield* withLiveLocation(
               info,
               SessionContextUsage.raw({ sessionID: ctx.params.sessionID, includePrompt: ctx.query.includePrompt }),
+            ),
+          }
+        }),
+      )
+      .handle(
+        "session.media",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          return {
+            data: yield* SessionMedia.list(info).pipe(
+              Effect.provideService(Instance.Service, instances),
+              Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),
             ),
           }
         }),
