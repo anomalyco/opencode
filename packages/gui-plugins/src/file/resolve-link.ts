@@ -1,4 +1,4 @@
-import { parsePathLineSuffix } from "@opencode/util/path"
+import { isMachinePath, parsePathLineSuffix } from "@opencode/util/path"
 import type { Files, LineRange } from "@opencode/plugin/gui"
 
 export type ParsedFileLink = {
@@ -25,7 +25,13 @@ export function parseFileLink(href: string): ParsedFileLink {
 }
 
 export function isAbsoluteLink(path: string) {
-  return /^skill:\/\//i.test(path) || /^[a-z]:\//i.test(path) || path.startsWith("/") || /^~(?:\/|$)/.test(path)
+  return (
+    /^skill:\/\//i.test(path) ||
+    /^[a-z]:\//i.test(path) ||
+    path.startsWith("/") ||
+    /^~(?:\/|$)/.test(path) ||
+    isMachinePath(path)
+  )
 }
 
 /**

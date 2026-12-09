@@ -7,8 +7,6 @@ import { Advisor } from "@opencode/schema/advisor"
 import { Provider } from "@opencode/schema/provider"
 import type { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Schema } from "effect"
-import { Config } from "../config.js"
-import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
 import { Flag } from "../flag.js"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
@@ -35,13 +33,11 @@ export const Input = Schema.Struct({
 export const Plugin = {
   id: "opencode.advisor",
   effect: Effect.fn("AdvisorPlugin")(function* (ctx: Context) {
-    const config = yield* Config.Service
     const permission = yield* Permission.Service
     const sessions = yield* Session.Service
     const flags = yield* Flag.Service
-    // Internal plugins are not re-run on config changes, so reload the tool transform instead.
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
-    const enabled = () => flags.resolve(loaded.entries).advisor.enabled
+    // The tool registry reloads itself when a flag changes, so the transform below sees the new value.
+    const enabled = () => flags.current().advisor.enabled
     // Every Location runs its own copy of this plugin and shares the storage, so the setting is read from storage
     // each time instead of being kept in memory.
     const read = Effect.suspend(() => ctx.storage.get(KEY)).pipe(
@@ -87,7 +83,8 @@ export const Plugin = {
               id: Model.ID.make(current.model.id),
             }),
             toolChoice: "none",
-            transcript: full,
+            history: full,
+            hooks: full,
           })
           .pipe(
             // No `error` field: toSessionError would show the inner error instead of this message.

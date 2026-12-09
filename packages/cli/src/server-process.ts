@@ -67,13 +67,13 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const foreground = options.mode === "default"
-      const serviceOptions = options.mode === "service" ? yield* ServiceConfig.options() : undefined
+      const registrationFile = options.mode === "service" ? yield* ServiceConfig.registrationFile() : undefined
       const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
       const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
       const port = options.port ?? config.port ?? (options.mode === "service" ? ServiceConfig.defaultPort() : undefined)
       const findIncumbent =
-        serviceOptions !== undefined && port !== undefined
-          ? Service.incumbent({ ...serviceOptions, url: serviceURL(hostname, port) })
+        registrationFile !== undefined && port !== undefined
+          ? Service.incumbent({ file: registrationFile, url: serviceURL(hostname, port) })
           : undefined
       if (findIncumbent !== undefined && (yield* findIncumbent) !== undefined) return
       // Desktop can launch the service directly without injecting its saved environment.
@@ -149,18 +149,25 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
                 : !truthy(process.env.OPENCODE_DISABLE_FFF),
           },
         },
-        serviceOptions === undefined
+        registrationFile === undefined
           ? undefined
           : {
               onListen: (address, shutdown) =>
                 Effect.gen(function* () {
                   if (!config.password) yield* ServiceConfig.password(password)
+                  const registrationInterval = process.env.OPENCODE_TEST_HOME
+                    ? Number(process.env.OPENCODE_SERVICE_REGISTRATION_INTERVAL_MS)
+                    : Number.NaN
                   return yield* ServiceRegistration.register({
                     address,
                     password,
                     id: instanceID,
-                    file: serviceOptions.file,
+                    file: registrationFile,
                     shutdown,
+                    checkInterval:
+                      Number.isFinite(registrationInterval) && registrationInterval > 0
+                        ? registrationInterval
+                        : undefined,
                   })
                 }),
             },
@@ -171,7 +178,10 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
         Effect.catch((error) => {
           if (findIncumbent === undefined || !addressInUse(error)) return Effect.fail(error)
           return Effect.gen(function* () {
-            const deadline = Date.now() + 15_000
+            const bindTimeout = process.env.OPENCODE_TEST_HOME
+              ? Number(process.env.OPENCODE_SERVICE_BIND_TIMEOUT_MS)
+              : Number.NaN
+            const deadline = Date.now() + (Number.isFinite(bindTimeout) && bindTimeout > 0 ? bindTimeout : 15_000)
             while (Date.now() < deadline) {
               const found = yield* findIncumbent.pipe(Effect.timeoutOption(deadline - Date.now()))
               if (Option.isSome(found) && found.value !== undefined) return
@@ -193,22 +203,25 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
         }),
       )
       if (server === undefined) return
-      if (serviceOptions !== undefined && config.remote !== undefined && NetAddress.isInetAddress(server.address)) {
+      if (registrationFile !== undefined && config.remote !== undefined && NetAddress.isInetAddress(server.address)) {
         const bound = NetAddress.formatIp(server.address.address)
         // A wildcard bind also listens on loopback, which is all the tunnel needs to reach.
         const target =
           bound === "0.0.0.0" || bound === "::"
             ? `127.0.0.1:${server.address.port}`
             : NetAddress.formatInet(server.address)
-        yield* Effect.forkScoped(
-          RemoteTunnel.run({
-            route: config.remote.route,
-            target,
-            onURL: (url) => {
-              remote.urls = url === undefined ? [] : [url]
-            },
-          }),
-        )
+        const denied = yield* server.remoteAccessDenied
+        yield* denied !== undefined
+          ? Effect.logError(`${denied}; not starting the remote access tunnel`)
+          : Effect.forkScoped(
+              RemoteTunnel.run({
+                route: config.remote.route,
+                target,
+                onURL: (url) => {
+                  remote.urls = url === undefined ? [] : [url]
+                },
+              }),
+            )
       }
       const url = HttpServer.formatAddress(server.address)
       console.log(options.mode === "stdio" ? JSON.stringify({ url }) : `server listening on ${url}`)

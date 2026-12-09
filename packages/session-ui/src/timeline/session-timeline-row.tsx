@@ -30,6 +30,9 @@ import type { SessionUserActions, SessionUserAttachmentReference, SessionUserCom
 import { useData } from "../context"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
+import { mediaExperiment } from "../media/experiment"
+import { sameTurnMedia, turnGalleryMedia } from "../media/turn-media"
+import { createTurnShownMediaCache, TurnShownMediaProvider } from "../media/turn-shown"
 import { TimelineSeparator } from "../components/timeline-separator"
 import {
   SessionAssistantContent,
@@ -50,15 +53,18 @@ import {
   fileRuns,
   runDisclosureKey,
   ScriptChanges,
+  ScriptOutputProvider,
   taskAgentName,
   ToolRegistry,
   type ContextGroupPart,
+  type ScriptOutputPlacement,
 } from "../tools/tool-renderer"
 import { GenericTool } from "../components/basic-tool"
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
 import type { TimelineDetail } from "./detail"
 import { scriptFileFact, type FileFact } from "./facts"
+import { scriptOutputLayout } from "./script-output"
 import { diffOpens, placeContent } from "./place"
 import { userMessageRuns, userRunSpring } from "./user-runs"
 import { attached } from "../components/message-file"
@@ -111,7 +117,6 @@ export function createSessionTimelineRowRenderer(input: {
   editToolDefaultOpen: Accessor<boolean>
   timelineDetail?: Accessor<TimelineDetail>
   foldUserMessages?: Accessor<boolean>
-  inlineQuotes?: Accessor<boolean>
   disclosure: {
     value: (key: string) => boolean | undefined
     set: (key: string, open: boolean) => void
@@ -656,6 +661,28 @@ export function createSessionTimelineRowRenderer(input: {
       return value.steps.length > 0 ? value : undefined
     })
 
+    // Only the finished turn's footer part derives them, and only while the experiment shows a turn's gallery.
+    const turnMediaValue = createMemo(
+      () => {
+        const current = ref()
+
+        if (!mediaExperiment.enabled || !mediaExperiment.turn) return undefined
+
+        if (!current || copyContentID(row().userMessageID) !== current.partID) return undefined
+
+        const item = content()
+
+        return turnGalleryMedia(
+          row().userMessageID,
+          input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages,
+          item?.type === "text" ? item.text : "",
+          toolShows,
+        )
+      },
+      undefined,
+      { equals: sameTurnMedia },
+    )
+
     const turnTokensPerSecond = createMemo(() => {
       const current = ref()
 
@@ -690,6 +717,7 @@ export function createSessionTimelineRowRenderer(input: {
                 turnTokensPerSecond={turnTokensPerSecond()}
                 sources={turnSourcesValue()}
                 onOpenSources={() => sourcesHost?.open(row().userMessageID)}
+                media={turnMediaValue()}
                 defaultOpen={defaultOpen()}
                 toolOpen={input.disclosure.value(disclosureKey()) ?? defaultOpen()}
                 onToolOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}
@@ -806,8 +834,14 @@ export function createSessionTimelineRowRenderer(input: {
       classList={{
         "min-w-0 w-full max-w-full": true,
         "md:max-w-session md:mx-auto": input.centered?.(),
-        "pt-2": Predicate.isTagged(props.row, "AssistantPart") && props.row.spacing === "tool",
-        "pt-4": Predicate.isTagged(props.row, "AssistantPart") && props.row.spacing === "content",
+        // Blocks stand a step further apart than a script stands from its own changes.
+        "pt-2":
+          Predicate.isTagged(props.row, "AssistantPart") &&
+          props.row.spacing === "tool" &&
+          TimelineRow.scriptChanges(props.row),
+        "pt-4":
+          Predicate.isTagged(props.row, "AssistantPart") &&
+          (props.row.spacing === "content" || (props.row.spacing === "tool" && !TimelineRow.scriptChanges(props.row))),
         "pt-6": Predicate.isTagged(props.row, "Error"),
       }}
     >
@@ -965,7 +999,7 @@ export function createSessionTimelineRowRenderer(input: {
                           component={href() ? "a" : "div"}
                           data-slot="session-timeline-notice"
                           data-outcome={content().outcome}
-                          class={`block w-full truncate ${props.grouped ? "py-1" : "pt-3 pb-1"} text-13-regular leading-text-compact text-v2-text-text-faint ${inset()}`}
+                          class={`block w-full truncate ${props.grouped ? "py-1" : message()?.type === "synthetic" ? "pt-4" : "pt-3 pb-1"} text-13-regular leading-text-compact text-v2-text-text-faint ${inset()}`}
                           classList={{ "cursor-pointer hover:text-v2-text-text-base": clickable() }}
                           href={href()}
                           role={clickable() && !href() ? (shellID() ? "button" : "link") : undefined}
@@ -1244,7 +1278,6 @@ export function createSessionTimelineRowRenderer(input: {
                         )
                       }
                       fold={input.foldUserMessages?.()}
-                      inlineQuotes={input.inlineQuotes?.()}
                       expanded={input.disclosure.value(`user-expanded:${message().id}`)}
                       onExpandedChange={(open) => input.disclosure.set(`user-expanded:${message().id}`, open)}
                     />
@@ -1548,11 +1581,38 @@ export function createSessionTimelineRowRenderer(input: {
     )
   }
 
+  // Where each script's Output row goes, from the rows: after its changes when they are drawn right after it.
+  const scriptOutput = createMemo(() =>
+    scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), data.flag("full_codemode")),
+  )
+
+  // Whether a tool call's row is on screen, so the images under it count as shown.
+  const toolShows = (content: SessionMessageAssistant["content"][number]) =>
+    !input.timelineDetail || placeContent(content, input.timelineDetail(), "current").placement !== "hidden"
+
+  // What each turn already shows, worked out once per turn however many of its rows are mounted.
+  const turnShownMedia = createTurnShownMediaCache(
+    (turnID) => input.projection.assistantMessagesByParent().get(turnID) ?? emptyAssistantMessages,
+    toolShows,
+  )
+
+  const scriptPlacement: ScriptOutputPlacement = {
+    afterChanges: (partID) => scriptOutput().afterChanges.has(partID),
+    outputAfter: (fileID) => scriptOutput().outputAfter.get(fileID),
+  }
+
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
+    // A file a tool call shows and a reply names stays with one of the two.
+    const shown = turnShownMedia(() => props.row().userMessageID)
+
     return (
-      <Show when={TimelineRow.key(props.row())} keyed>
-        {(_key) => render(props.row, props.onSizeChange)}
-      </Show>
+      <TurnShownMediaProvider value={shown}>
+        <ScriptOutputProvider value={scriptPlacement}>
+          <Show when={TimelineRow.key(props.row())} keyed>
+            {(_key) => render(props.row, props.onSizeChange)}
+          </Show>
+        </ScriptOutputProvider>
+      </TurnShownMediaProvider>
     )
   }
 

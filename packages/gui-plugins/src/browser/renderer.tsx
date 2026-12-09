@@ -435,7 +435,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     // here takes it back.
     if (!view || !value?.available(view) || !value.openable(view)) return undefined
 
-    // A launcher of the side panel's new tab view, between Review and Terminal.
+    // A launcher of the side panel's + menu and empty state, between Review and Terminal.
     return {
       menu: "session.panel",
       id: "open",

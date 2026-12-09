@@ -2,6 +2,7 @@
 set -euo pipefail
 APP=opencode
 SOURCE_APP=opencode
+DEFAULT_NPM_REGISTRY="https://registry.npmjs.org"
 
 MUTED='\033[0;2m'
 RED='\033[0;31m'
@@ -191,13 +192,34 @@ else
         specific_version=$requested_version
     fi
 
+    resolve_npm_registry() {
+        local configured="${NPM_CONFIG_REGISTRY:-${npm_config_registry:-}}"
+        while [[ "$configured" == */ ]]; do
+            configured="${configured%/}"
+        done
+        case "$configured" in
+            http://*|https://*)
+                echo "$configured"
+                ;;
+            "")
+                echo "$DEFAULT_NPM_REGISTRY"
+                ;;
+            *)
+                echo -e "${ORANGE}Warning: Ignoring invalid npm registry '$configured'${NC}" >&2
+                echo "$DEFAULT_NPM_REGISTRY"
+                ;;
+        esac
+    }
+
+    npm_registry=$(resolve_npm_registry)
     package_name="$package_scope/cli-$target"
-    http_status=$(curl -s -o /dev/null -w "%{http_code}" "https://registry.npmjs.org/$package_scope%2fcli-$target/$specific_version" || true)
+    http_status=$(curl -sL --connect-timeout 10 -o /dev/null -w "%{http_code}" "$npm_registry/$package_scope%2fcli-$target/$specific_version" || true)
     # Older clients install the minimum release before they can migrate package names.
     if [ "$http_status" = "404" ] && [ -n "$requested_version" ]; then
         package_name="@opencode-ai/cli-$target"
-        http_status=$(curl -s -o /dev/null -w "%{http_code}" "https://registry.npmjs.org/@opencode-ai%2fcli-$target/$specific_version" || true)
+        http_status=$(curl -sL --connect-timeout 10 -o /dev/null -w "%{http_code}" "$npm_registry/@opencode-ai%2fcli-$target/$specific_version" || true)
     fi
+
     if [ "$http_status" = "404" ]; then
         echo -e "${RED}Error: Version ${specific_version} is not available for $target${NC}"
         echo -e "${MUTED}Available versions: https://www.npmjs.com/package/$package_name?activeTab=versions${NC}"
@@ -209,7 +231,7 @@ else
     fi
 
     filename="cli-$target-$specific_version.tgz"
-    url="https://registry.npmjs.org/$package_name/-/$filename"
+    url="$npm_registry/$package_name/-/$filename"
     binary_name="$SOURCE_APP"
     if [ "$os" = "windows" ]; then
         binary_name="$SOURCE_APP.exe"
@@ -304,7 +326,7 @@ download_with_progress() {
     # Read the size with ls because busybox wc -c reads the whole file.
     # Bash opens both files so a confined curl (e.g. snap) with a private /tmp can still write them.
     # npm's CDN omits content-length on HEAD, so read it from this request's headers.
-    curl -fsL -D /dev/stderr "$url" > "$output" 2> "$headers" &
+    curl -fsL --connect-timeout 10 -D /dev/stderr "$url" > "$output" 2> "$headers" &
     download_curl_pid=$!
 
     local length bytes
@@ -341,7 +363,7 @@ download_and_install() {
         # Fallback to standard curl on Windows, non-TTY environments, or if custom progress fails
         local ret=0
         # Redirect in bash instead of passing -o to curl so confined builds (e.g. snap) don't need host /tmp access.
-        curl -f -# -L "$url" > "$tmp_dir/$filename" || ret=$?
+        curl -f -# -L --connect-timeout 10 "$url" > "$tmp_dir/$filename" || ret=$?
         # curl exits 23 when it cannot write the file, usually because the temporary directory is full.
         if [ "$ret" -eq 23 ]; then
             print_message error "Could not write the download to $tmp_dir. Make sure it has enough free space, or set TMPDIR to another directory, then try again." >&2

@@ -1,20 +1,22 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent } from "../../src/effect.js"
+import { ai, StreamEvent } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
-import { configure } from "../../src/providers/openai-compatible-responses.js"
-import { LLMClient } from "../../src/route.js"
+import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const request = ai.request({
-  model: configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model"),
+  model: openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
+    "example-model",
+  ),
   prompt: "Respond.",
 })
 const completed = { type: "response.completed", response: { id: "resp_1" } }
 const generate = (...events: OpenResponses.Event[]) =>
-  LLMClient.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
+  generateResponse(request).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
 
 describe("Open Responses completed item text", () => {
   ;["Draft expanded", "D", "Replacement", ""].forEach((text) => {
@@ -31,13 +33,15 @@ describe("Open Responses completed item text", () => {
           completed,
         )
         expect(response.text).toBe(text)
-        expect(response.events.filter(LLMEvent.is.textDelta).map((event) => event.text)).toEqual(["Draft"])
-        expect(response.events.filter(LLMEvent.is.textEnd)).toEqual([
+        expect(response.events.filter((event) => event.type === "text-delta").map((event) => event.text)).toEqual([
+          "Draft",
+        ])
+        expect(response.events.filter((event) => event.type === "text-end")).toEqual([
           {
             type: "text-end",
             id: "msg_1",
             text,
-            providerMetadata: { "openai-compatible": { itemId: "msg_1", phase: "final_answer" } },
+            native: { "openai-compatible": { itemId: "msg_1", phase: "final_answer" } },
           },
         ])
       }),
@@ -62,8 +66,8 @@ describe("Open Responses completed item text", () => {
         completed,
       )
       expect(response.text).toBe("Answer. Cannot help.")
-      expect(response.events.filter(LLMEvent.is.textStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.textEnd)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "text-start")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "text-end")).toHaveLength(1)
     }),
   )
 
@@ -79,7 +83,7 @@ describe("Open Responses completed item text", () => {
         completed,
       )
       expect(response.message.content).toEqual([])
-      expect(response.events.filter(LLMEvent.is.textStart)).toEqual([])
+      expect(response.events.filter((event) => event.type === "text-start")).toEqual([])
     }),
   )
 })
@@ -136,8 +140,8 @@ describe("Open Responses completed item reasoning", () => {
           completed,
         )
         expect(response.reasoning).toBe(fixture.text)
-        expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
-        expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+        expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
+        expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
           "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted" },
         })
       }),
@@ -165,7 +169,10 @@ describe("Open Responses completed item reasoning", () => {
         completed,
       )
       expect(response.reasoning).toBe("First final")
-      expect(response.events.filter(LLMEvent.is.reasoningEnd).map((event) => event.text)).toEqual([undefined, "final"])
+      expect(response.events.filter((event) => event.type === "reasoning-end").map((event) => event.text)).toEqual([
+        undefined,
+        "final",
+      ])
     }),
   )
 })
@@ -202,8 +209,12 @@ describe("Open Responses completed item reasoning", () => {
       )
       expect(response.text).toBe("Helworld")
       expect(response.reasoning).toBe("Draft")
-      expect(response.events.filter(LLMEvent.is.textEnd).map((event) => event.text)).toEqual([undefined])
-      expect(response.events.filter(LLMEvent.is.reasoningEnd).map((event) => event.text)).toEqual([undefined])
+      expect(response.events.filter((event) => event.type === "text-end").map((event) => event.text)).toEqual([
+        undefined,
+      ])
+      expect(response.events.filter((event) => event.type === "reasoning-end").map((event) => event.text)).toEqual([
+        undefined,
+      ])
     }),
   )
 })

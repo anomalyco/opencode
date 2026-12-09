@@ -2,11 +2,13 @@ import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
-import { LLMClient } from "../../src/route/client.js"
-import { OpenAI, Azure, XAI } from "../../src/providers/index.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { Azure } from "../../src/providers/azure.js"
+import { XAI } from "../../src/providers/xai.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
 const response = sseEvents(
@@ -18,8 +20,8 @@ const response = sseEvents(
 )
 
 for (const model of [
-  OpenAI.configure({ apiKey: "test" }).responses("gpt-5.3-codex"),
-  Azure.configure({ apiKey: "test", resourceName: "test" }).responses("deployment"),
+  OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"),
+  Azure.azure({ apiKey: "test", resourceName: "test" }).model("deployment"),
 ]) {
   testEffect(
     dynamicResponse(({ text, respond }) =>
@@ -36,21 +38,23 @@ for (const model of [
       const request = ai.request({
         model,
         prompt: "hello",
-        providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
+        native: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
       })
-      const first = yield* LLMClient.generate(request)
+      const first = yield* generateResponse(request)
       expect(first.message.content).toHaveLength(1)
       expect(first.message.content[0]?.type).toBe("compaction")
       expect(first.text).toBe("")
       const codec = Schema.fromJsonString(Message)
       const message = Schema.decodeSync(codec)(Schema.encodeSync(codec)(first.message))
-      yield* LLMClient.generate({ ...request, messages: [...request.messages, message, Message.user("continue")] })
-      const rejected = yield* LLMClient.generate({
-        ...request,
-        model: XAI.configure({ apiKey: "test" }).responses("grok-4.6"),
-        providerOptions: {},
-        messages: [message],
-      }).pipe(Effect.flip)
+      yield* ai.generate({ ...request, messages: [...request.messages, message, Message.user("continue")] })
+      const rejected = yield* ai
+        .generate({
+          ...request,
+          model: XAI.xai({ apiKey: "test" }).model("grok-4.6"),
+          native: {},
+          messages: [message],
+        })
+        .pipe(Effect.flip)
       expect(rejected.reason._tag).toBe("InvalidRequest")
     }),
   )
@@ -60,8 +64,8 @@ testEffect(fixedResponse(sseEvents({ type: "response.completed", response: { out
   "recovers compaction from the terminal output when item completion is absent",
   () =>
     Effect.gen(function* () {
-      const result = yield* LLMClient.generate(
-        ai.request({ model: OpenAI.configure({ apiKey: "test" }).responses("gpt-5.3-codex"), prompt: "hello" }),
+      const result = yield* generateResponse(
+        ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"), prompt: "hello" }),
       )
       expect(result.message.content).toHaveLength(1)
       expect(result.message.content[0]?.type).toBe("compaction")
@@ -72,9 +76,9 @@ testEffect(
   fixedResponse(sseEvents({ type: "response.output_item.done", item: { type: "compaction", id: "cmp_bad" } })),
 ).effect("rejects incomplete compaction payloads without publishing a checkpoint", () =>
   Effect.gen(function* () {
-    const error = yield* LLMClient.generate(
-      ai.request({ model: OpenAI.configure({ apiKey: "test" }).responses("gpt-5.3-codex"), prompt: "hello" }),
-    ).pipe(Effect.flip)
+    const error = yield* ai
+      .generate(ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"), prompt: "hello" }))
+      .pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidProviderOutput")
     expect(error.reason.body).toContain("cmp_bad")
   }),
@@ -102,15 +106,15 @@ for (const completed of [false, true]) {
   ).effect(completed ? "keeps streamed checkpoints before later text" : "rejects order-unsafe terminal recovery", () =>
     Effect.gen(function* () {
       const request = ai.request({
-        model: OpenAI.configure({ apiKey: "test" }).responses("fixture"),
+        model: OpenAI.openai({ apiKey: "test" }).model("fixture"),
         prompt: "hello",
       })
       if (completed) {
-        const response = yield* LLMClient.generate(request)
+        const response = yield* generateResponse(request)
         expect(response.message.content.map((part) => part.type)).toEqual(["compaction", "text"])
         return
       }
-      const error = yield* LLMClient.generate(request).pipe(Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.message).toContain("Cannot recover a compaction checkpoint")
       expect(error.reason.body).toContain("response.completed")
@@ -128,8 +132,8 @@ testEffect(
   ),
 ).effect("mints an id for terminal checkpoints that omit one", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(
-      ai.request({ model: OpenAI.configure({ apiKey: "test" }).responses("fixture"), prompt: "hello" }),
+    const response = yield* generateResponse(
+      ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("fixture"), prompt: "hello" }),
     )
     const part = response.message.content[0]
     expect(part?.type).toBe("compaction")
@@ -141,7 +145,7 @@ testEffect(
 
 // /compact must send the same history and tools as the steps before it, so it reads the prefix they cached.
 const flatRequest = ai.request({
-  model: XAI.configure({ apiKey: "test" }).responses("grok-4.6"),
+  model: XAI.xai({ apiKey: "test" }).model("grok-4.6"),
   tools: [
     ToolNamespace.make({
       name: "crm",
@@ -155,7 +159,10 @@ const flatRequest = ai.request({
     Message.tool({ id: "call_1", name: "lookup", namespace: "crm", result: { output: "found" } }),
   ],
 })
-const names = (body: { input: ReadonlyArray<Record<string, unknown>>; tools?: ReadonlyArray<Record<string, unknown>> }) => ({
+const names = (body: {
+  input: ReadonlyArray<Record<string, unknown>>
+  tools?: ReadonlyArray<Record<string, unknown>>
+}) => ({
   calls: body.input.flatMap((item) => (item.type === "function_call" ? [item.name] : [])),
   tools: (body.tools ?? []).map((tool) => tool.name),
 })

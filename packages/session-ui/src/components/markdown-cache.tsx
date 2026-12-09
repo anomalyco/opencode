@@ -196,6 +196,9 @@ if (typeof window !== "undefined" && purifier.isSupported) {
     if (node instanceof Element && node.hasAttribute("is"))
       return node.replaceWith(node.ownerDocument.createTextNode(node.textContent ?? ""))
 
+    // Only the renderer names media to read; markup in the message cannot.
+    if (node instanceof Element) node.removeAttribute("data-local-media")
+
     if (node instanceof HTMLAnchorElement) {
       // Local file links never navigate the document; the host decides how to open them.
       const href = node.getAttribute("href") ?? ""

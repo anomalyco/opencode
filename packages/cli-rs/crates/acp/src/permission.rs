@@ -62,6 +62,11 @@ pub async fn ask(input: &Input) -> Result<String, Failure> {
     call.locations = permission_locations(tool_name, fields, input, &input.cwd);
     call.content = previews.into_iter().map(ToolCallContent::Diff).collect();
     let meta = Meta { child: input.child.clone(), ..Meta::default() };
+    let mut options = vec![json!({ "optionId": "once", "kind": "allow_once", "name": "Allow once" })];
+    if ask.save.as_ref().is_some_and(|save| !save.is_empty()) {
+        options.push(json!({ "optionId": "always", "kind": "allow_always", "name": "Always allow" }));
+    }
+    options.push(json!({ "optionId": "reject", "kind": "reject_once", "name": "Reject" }));
     let result = input
         .connection
         .request(
@@ -69,11 +74,7 @@ pub async fn ask(input: &Input) -> Result<String, Failure> {
             json!({
                 "sessionId": input.client_session_id,
                 "toolCall": Asked { call, meta },
-                "options": [
-                    { "optionId": "once", "kind": "allow_once", "name": "Allow once" },
-                    { "optionId": "always", "kind": "allow_always", "name": "Always allow" },
-                    { "optionId": "reject", "kind": "reject_once", "name": "Reject" },
-                ],
+                "options": options,
             }),
         )
         .await?;
@@ -194,11 +195,7 @@ async fn patch_previews(input: ToolInput<'_>, cwd: &str) -> Option<Vec<Diff>> {
     for hunk in patch_hunks(input) {
         let path = absolute_path(hunk.path(), cwd);
         let preview = match hunk {
-            patch::Hunk::Add { contents, .. } => {
-                let new_text =
-                    if contents.is_empty() || contents.ends_with('\n') { contents } else { format!("{contents}\n") };
-                Diff { path, old_text: None, new_text }
-            }
+            patch::Hunk::Add { contents, .. } => Diff { path, old_text: None, new_text: contents },
             patch::Hunk::Delete { .. } => {
                 Diff { old_text: Some(read_text(&path).await?), path, new_text: String::new() }
             }

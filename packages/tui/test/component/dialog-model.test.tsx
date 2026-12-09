@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { DialogModel } from "../../src/component/dialog-model"
+import { DialogModel, openAfterSignIn } from "../../src/component/dialog-model"
 import { model, renderLocal } from "../fixture/local"
 import { directory, json } from "../fixture/tui-client"
 
@@ -86,6 +86,64 @@ test("opens the free models list without a connection or a configured provider",
   expect(setup.captureCharFrame()).toContain("Free models")
 })
 
+test("checks the connection in the session location instead of the launch directory", async () => {
+  const sessionDirectory = `${directory}/session`
+  await using setup = await renderLocal({
+    config: { experimental: { "new-designs": true } },
+    fetch: (url) => {
+      const location = { directory: url.searchParams.get("location[directory]") ?? directory }
+      const inSession = location.directory === sessionDirectory
+      if (url.pathname === "/api/model")
+        return json({
+          location,
+          data: [
+            { ...model("free"), providerID: "opencode", name: "Free Model", cost: [freeCost] },
+            ...(inSession ? [{ ...model("paid"), providerID: "deepseek", name: "Paid Model" }] : []),
+          ],
+        })
+      if (url.pathname === "/api/integration")
+        return json({
+          location,
+          data: inSession
+            ? [
+                {
+                  id: "deepseek",
+                  name: "DeepSeek",
+                  methods: [{ type: "key" }],
+                  connections: [{ type: "credential", id: "cred_1", label: "Key", active: true }],
+                },
+              ]
+            : [],
+        })
+      if (url.pathname === "/api/provider")
+        return json({
+          location,
+          data: [
+            { id: "opencode", name: "OpenCode", activation: "auto", package: "opencode" },
+            ...(inSession
+              ? [
+                  {
+                    id: "deepseek",
+                    name: "DeepSeek",
+                    integrationID: "deepseek",
+                    activation: "enabled",
+                    package: "deepseek",
+                  },
+                ]
+              : []),
+          ],
+        })
+    },
+  })
+  setup.location.set({ directory: sessionDirectory })
+  await setup.data.location.sync({ directory: sessionDirectory })
+  setup.dialog.replace(() => <DialogModel />)
+  await setup.renderOnce()
+  const frame = setup.captureCharFrame()
+  expect(frame).not.toContain("Free models")
+  expect(frame).toContain("Paid Model")
+})
+
 test("lists every provider of the integration just connected", async () => {
   await using setup = await renderLocal({
     config: { experimental: { "new-designs": true } },
@@ -143,3 +201,16 @@ const freeCost = {
   output: 0,
   cache: { read: 0, write: 0 },
 }
+
+test("selects Gemini 4 Hydrogen at high right after a Google AI plan sign-in", async () => {
+  await using setup = await renderLocal({
+    models: [
+      { ...model("gemini-4-neon", ["low", "high"]), providerID: "google-ai-plan" },
+      { ...model("gemini-4-hydrogen", ["low", "high"]), providerID: "google-ai-plan" },
+    ],
+  })
+  openAfterSignIn(setup.local, setup.dialog, "google-ai-plan")
+  expect(setup.local.model.current()).toEqual({ providerID: "google-ai-plan", modelID: "gemini-4-hydrogen" })
+  expect(setup.local.model.variant.current()).toBe("high")
+  expect(setup.dialog.stack).toHaveLength(0)
+})

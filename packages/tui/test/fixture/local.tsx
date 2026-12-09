@@ -18,6 +18,7 @@ import { tmpdir } from "./fixture"
 import { createApi, createEventStream, createFetch, directory, json, type FetchHandler } from "./tui-client"
 import { TestTuiContexts } from "./tui-environment"
 import { createTuiResolvedConfig } from "./tui-runtime"
+import { until } from "./turn"
 
 export async function renderLocal(
   input: {
@@ -107,13 +108,7 @@ export async function renderLocal(
   }
 }
 
-async function waitForModel(ready: () => boolean) {
-  const started = Date.now()
-  while (!ready()) {
-    if (Date.now() - started > 2_000) throw new Error("Timed out waiting for local model data")
-    await Bun.sleep(10)
-  }
-}
+const waitForModel = until
 
 export function model(id: string, variants: string[] = []): ModelInfo {
   return {

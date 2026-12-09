@@ -100,6 +100,15 @@ a {
 }
 
 /*
+  The OS takes presses inside a drag region before the page sees them, whatever is painted on top. A later no-drag
+  region cuts a hole in it, so menus and popovers portalled over the titlebar or the session header stay clickable.
+*/
+[data-popper-positioner],
+[data-floating-overlay] {
+  app-region: no-drag;
+}
+
+/*
   Add the correct font weight in Edge and Safari.
 */
 

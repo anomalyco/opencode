@@ -1,6 +1,7 @@
 export * as VideoGeneration from "./video-generation.js"
 
 import { randomUUID } from "node:crypto"
+import path from "node:path"
 import { and, eq, sql } from "drizzle-orm"
 import {
   type VideoCompleted,
@@ -14,15 +15,17 @@ import { Model } from "@opencode/schema/model"
 import { makeGlobalNode, Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Schedule, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Queue, Schedule, Schema } from "effect"
 import { BlobStore } from "./blob-store.js"
 import { Database } from "./database/database.js"
 import { Generate } from "./generate.js"
 import { KV } from "./kv.js"
+import { LeaderLease } from "./kv/lease.js"
 import { KVTable } from "./kv/sql.js"
 import { Location } from "./location.js"
 import { LocationServiceMap } from "./location-service-map.js"
 import { AbsolutePath } from "./schema.js"
+import { SessionSchema } from "./session/schema.js"
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("VideoGeneration.NotFoundError", {
   id: Schema.String,
@@ -30,8 +33,12 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("VideoGen
 }) {}
 
 const INTERVAL = Duration.seconds(5)
+
+export const PollInterval = Context.Reference<Duration.Input>("@opencode/VideoGeneration/PollInterval", {
+  defaultValue: () => INTERVAL,
+})
 const DEADLINE = Duration.hours(2)
-/** How long a finished job's record is kept. Its videos are blobs, which keep their own week-long retention. */
+/** How long a finished job's record is kept. Its videos are blobs, which stay until they're deleted. */
 const RETENTION = Duration.hours(24)
 const PREFIX = "video:"
 /**
@@ -41,9 +48,26 @@ const PREFIX = "video:"
 const LEADER = "video-leader"
 const TTL = Duration.minutes(1)
 
+const WINDOWS_DRIVE_OR_UNC = /^(?:[A-Za-z]:[\\/]|\\\\|\/\/)/
+
+/** Where the job's `index`th video is saved: the path itself for the first, then `cat-1.mp4`, `cat-2.mp4`, … */
+export function videoPath(file: string, index: number) {
+  if (index === 0) return file
+  const extension = WINDOWS_DRIVE_OR_UNC.test(file)
+    ? path.win32.extname(file)
+    : file.startsWith("/")
+      ? path.posix.extname(file)
+      : path.extname(file)
+  return `${file.slice(0, file.length - extension.length)}-${index}${extension}`
+}
+
 export interface StartOptions {
   /** Where the model and its credentials are resolved; defaults to the server's base configuration. */
   readonly location?: Location.Ref
+  /** Session the generated video blobs are labelled with. */
+  readonly sessionID?: SessionSchema.ID
+  /** File name the generated video blobs are labelled with; further videos get `-1`, `-2`, … before the extension. */
+  readonly name?: string
 }
 
 export interface Interface {
@@ -61,7 +85,13 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Vi
 // `remote` is the provider's ID for the job; it never leaves this service.
 const fields = { model: Model.Ref, location: Location.Ref, created: Schema.Finite }
 const Job = Schema.Union([
-  Schema.Struct({ status: Schema.Literal("running"), remote: Schema.String, ...fields }),
+  Schema.Struct({
+    status: Schema.Literal("running"),
+    remote: Schema.String,
+    sessionID: Schema.optionalKey(SessionSchema.ID),
+    name: Schema.optionalKey(Schema.String),
+    ...fields,
+  }),
   Schema.Struct({
     status: Schema.Literal("completed"),
     blobs: Schema.Array(BlobStore.ID),
@@ -104,37 +134,18 @@ const layer = Layer.effect(
     // The same base-config Location the generate routes use.
     const base = Location.Ref.make({ directory: AbsolutePath.make(global.config) })
     const checks = yield* FiberMap.make<VideoID>()
+    const wake = yield* Queue.dropping<void>(1)
+    const pollInterval = yield* PollInterval
 
     const load = (id: VideoID) =>
       kv
         .get(PREFIX + id)
         .pipe(Effect.map((stored) => (stored === undefined ? undefined : Option.getOrUndefined(decode(stored)))))
 
-    // Takes the lease if it's free, expired or already ours.
-    const claim = Effect.fnUntraced(function* () {
-      const now = yield* Clock.currentTimeMillis
-      const value = { owner, until: now + Duration.toMillis(TTL) }
-      const claimed = yield* db
-        .insert(KVTable)
-        .values({ key: LEADER, value, time_created: now, time_updated: now })
-        .onConflictDoUpdate({
-          target: KVTable.key,
-          set: { value, time_updated: now },
-          where: sql`json_extract(${KVTable.value}, '$.owner') = ${owner} or json_extract(${KVTable.value}, '$.until') <= ${now}`,
-        })
-        .returning({ key: KVTable.key })
-        .get()
-        .pipe(Effect.orDie)
-      return claimed !== undefined
-    })
+    const lease = yield* LeaderLease.make({ key: LEADER, owner, ttl: Duration.toMillis(TTL) })
+    const claim = Effect.flatMap(Clock.currentTimeMillis, lease.claim)
 
-    yield* Effect.addFinalizer(() =>
-      db
-        .delete(KVTable)
-        .where(and(eq(KVTable.key, LEADER), sql`json_extract(${KVTable.value}, '$.owner') = ${owner}`))
-        .run()
-        .pipe(Effect.ignore),
-    )
+    yield* Effect.addFinalizer(() => lease.release)
 
     // Writes the outcome only if the job is still running; one cancelled meanwhile, possibly by another server, keeps
     // its record and drops what this one downloaded.
@@ -155,7 +166,7 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (updated === undefined && outcome.status === "completed")
-        yield* Effect.forEach(outcome.blobs, blobs.remove, { discard: true })
+        yield* Effect.forEach(outcome.blobs, (blob) => blobs.remove(blob).pipe(Effect.ignore), { discard: true })
     })
 
     const generate = <A>(
@@ -174,27 +185,39 @@ const layer = Layer.effect(
     const download = Effect.fnUntraced(function* (job: Running) {
       const videos = yield* generate(job.location, (service) => service.video.result(job.model, job.remote))
       const written: BlobStore.ID[] = []
-      yield* Effect.forEach(videos, (video) =>
-        blobs.write(video.stream).pipe(
-          Effect.tap((blob) => Effect.sync(() => written.push(blob.id))),
-          Effect.flatMap((blob) =>
-            blob.bytes > 0
-              ? Effect.void
-              : Effect.fail(
-                  new Generate.ProviderRequestError({
-                    providerID: job.model.providerID,
-                    reason: "provider",
-                    message: "The provider returned an empty video",
-                  }),
-                ),
+      yield* Effect.forEach(videos, (video, index) =>
+        blobs
+          .write(video.stream, {
+            sessionID: job.sessionID,
+            name: job.name === undefined ? undefined : videoPath(job.name, index),
+          })
+          .pipe(
+            Effect.tap((blob) => Effect.sync(() => written.push(blob.id))),
+            Effect.flatMap((blob) =>
+              blob.bytes > 0
+                ? Effect.void
+                : Effect.fail(
+                    new Generate.ProviderRequestError({
+                      providerID: job.model.providerID,
+                      reason: "provider",
+                      message: "The provider returned an empty video",
+                    }),
+                  ),
+            ),
           ),
+      ).pipe(
+        Effect.onError(() =>
+          Effect.forEach(written, (blob) => blobs.remove(blob).pipe(Effect.ignore), { discard: true }),
         ),
-      ).pipe(Effect.onError(() => Effect.forEach(written, blobs.remove, { discard: true })))
+      )
       return written
     })
 
     // A status read that fails is tried again at the next check: the provider may be briefly unavailable.
-    const check = Effect.fnUntraced(function* (id: VideoID, job: Running, now: number) {
+    const check = Effect.fnUntraced(function* (id: VideoID, now: number) {
+      // Read again rather than trust the tick's scan, which can predate a check of this job that finished since.
+      const job = yield* load(id)
+      if (job?.status !== "running") return
       if (now >= job.created + Duration.toMillis(DEADLINE))
         return yield* finish(id, job, {
           status: "error",
@@ -209,10 +232,14 @@ const layer = Layer.effect(
         ),
       )
       if (status.status === "running") return
-      if (status.status === "error") {
-        const reason = status.reason ?? "failed"
-        return yield* finish(id, job, { status: "error", reason, error: `The provider reported the job as ${reason}` })
-      }
+      if (status.status === "failed")
+        return yield* finish(id, job, { status: "error", reason: "failed", error: status.error.message })
+      if (status.status !== "completed")
+        return yield* finish(id, job, {
+          status: "error",
+          reason: status.status,
+          error: `The provider reported the job as ${status.status}`,
+        })
       const outcome = yield* download(job).pipe(
         Effect.retry({ times: 2, schedule: Schedule.exponential("1 second") }),
         Effect.map((written): Outcome => ({ status: "completed", blobs: written })),
@@ -229,8 +256,17 @@ const layer = Layer.effect(
         const created = yield* Clock.currentTimeMillis
         yield* kv.set(
           PREFIX + id,
-          encode({ status: "running", remote: started.id, model: input.model, location, created }),
+          encode({
+            status: "running",
+            remote: started.id,
+            model: input.model,
+            location,
+            created,
+            ...(options?.sessionID === undefined ? {} : { sessionID: options.sessionID }),
+            ...(options?.name === undefined ? {} : { name: options.name }),
+          }),
         )
+        Queue.offerUnsafe(wake, undefined)
         return { id, status: "running" } as const
       })
       // Runs in the server's scope, so a client that disconnects can't interrupt a paid submission midway.
@@ -245,10 +281,8 @@ const layer = Layer.effect(
       if (job.status === "error")
         return { id, status: "error", reason: job.reason, error: job.error } satisfies VideoJob
       // A deleted blob is dropped.
-      const found = yield* Effect.forEach(job.blobs, (blob) => blobs.read(blob).pipe(Effect.option))
-      const infos = found.flatMap((blob) =>
-        Option.isSome(blob) ? [{ id: blob.value.id, mime: blob.value.mime, bytes: blob.value.bytes }] : [],
-      )
+      const found = yield* Effect.forEach(job.blobs, (blob) => blobs.get(blob).pipe(Effect.option))
+      const infos = found.flatMap(Option.toArray)
       if (infos.length === 0) return yield* missing
       return { id, status: "completed", blobs: infos } satisfies VideoJob
     })
@@ -266,36 +300,30 @@ const layer = Layer.effect(
       const job = yield* load(id)
       if (!job) return yield* new NotFoundError({ id, message: `Video not found: ${id}` })
       if (job.status !== "running") return
-      yield* FiberMap.remove(checks, id)
+      // Recorded before the running check stops, so a tick can't start another check in between.
       yield* finish(id, job, { status: "error", reason: "cancelled", error: "The video generation was cancelled" })
-      // Best effort: some providers can't cancel, and the paid job then runs to completion on their side.
-      yield* generate(job.location, (service) => service.video.cancel(job.model, job.remote)).pipe(Effect.ignore)
-    })
-
-    const rows = Effect.gen(function* () {
-      const found: KV.Entry[] = []
-      let after: string | undefined
-      while (true) {
-        const page = yield* kv.scan({ prefix: PREFIX, after, limit: 500 })
-        found.push(...page.entries)
-        if (!page.next) return found
-        after = page.next
-      }
+      yield* FiberMap.remove(checks, id)
+      // Best effort: some providers can't cancel, and the paid job then runs to completion on their side. Forked, so a
+      // slow provider doesn't hold up the cancel, which is already recorded.
+      yield* generate(job.location, (service) => service.video.cancel(job.model, job.remote)).pipe(
+        Effect.ignore,
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
     })
 
     // Records that can't be read are removed with the expired ones. A claim that fails, such as on a busy database,
     // counts as not leading, so two servers never poll at once; losing the lease stops this server's checks.
     const tick = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
-      const running = (yield* Effect.forEach(yield* rows, (row) => {
+      const running = (yield* Effect.forEach(yield* KV.scanAll(kv, PREFIX, 500), (row) => {
         const id = Option.getOrUndefined(decodeID(row.key.slice(PREFIX.length)))
         const job = Option.getOrUndefined(decode(row.value))
         if (!job || expired(job, now)) return kv.remove(row.key).pipe(Effect.as([]))
-        return Effect.succeed(id && job.status === "running" ? [{ id, job }] : [])
+        return Effect.succeed(id && job.status === "running" ? [id] : [])
       })).flat()
       const leading =
         running.length > 0 &&
-        (yield* claim().pipe(
+        (yield* claim.pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("video leader claim failed", { cause }).pipe(Effect.as(false)),
           ),
@@ -303,16 +331,16 @@ const layer = Layer.effect(
       if (!leading) return yield* FiberMap.clear(checks)
       yield* Effect.forEach(
         running,
-        (entry) =>
-          FiberMap.run(checks, entry.id, check(entry.id, entry.job, now).pipe(Effect.ignore), { onlyIfMissing: true }),
+        (id) => FiberMap.run(checks, id, check(id, now).pipe(Effect.ignore), { onlyIfMissing: true }),
         { discard: true },
       )
     })
-    yield* tick.pipe(
-      Effect.ignoreCause({ log: "Error", message: "Video job check failed" }),
-      Effect.repeat(Schedule.spaced(INTERVAL)),
-      Effect.forkScoped,
-    )
+    yield* Effect.forever(
+      tick.pipe(
+        Effect.ignoreCause({ log: "Error", message: "Video job check failed" }),
+        Effect.andThen(Effect.raceFirst(Effect.sleep(pollInterval), Queue.take(wake).pipe(Effect.asVoid))),
+      ),
+    ).pipe(Effect.forkScoped)
 
     return Service.of({ start, get, wait, cancel })
   }),

@@ -48,6 +48,8 @@ export type ExtensionInvocation = {
   readonly extension: string
   readonly name: string
   readonly args: ReadonlyArray<unknown>
+  /** The call's key, `<runId>:<callId>`: the same at both hooks, and across a suspended run's resumes. */
+  readonly key: string
 }
 
 /** How a call ended; `after` hooks observe it and cannot change it. */
@@ -55,6 +57,10 @@ export type CallResult =
   | { readonly status: "success"; readonly value: unknown }
   | { readonly status: "failure"; readonly error: unknown }
   | { readonly status: "interrupted" }
+
+/** An interrupt is a call being stopped; anything else is a failure. */
+const causeResult = (cause: Cause.Cause<unknown>): CallResult =>
+  Cause.hasInterruptsOnly(cause) ? { status: "interrupted" } : { status: "failure", error: Cause.squash(cause) }
 
 /** Hooks around every call the program makes into the host. A failing `before` denies the call. */
 export type Hooks<R = never> = {
@@ -67,7 +73,7 @@ export type Hooks<R = never> = {
 }
 
 /** Runs `before`, then `run`, then `after` with how it ended, including when interrupted (unless `detaching`). */
-export const hooked = <Call, A, R>(
+const hooked = <Call, A, R>(
   call: Call,
   before: ((call: Call) => Effect.Effect<void, unknown, R>) | undefined,
   after: ((call: Call, result: CallResult) => Effect.Effect<void, never, R>) | undefined,
@@ -80,8 +86,7 @@ export const hooked = <Call, A, R>(
       : Effect.onExit(run, (exit) => {
           if (detaching?.()) return Effect.void
           if (Exit.isSuccess(exit)) return after(call, { status: "success", value: exit.value })
-          if (Cause.hasInterruptsOnly(exit.cause)) return after(call, { status: "interrupted" })
-          return after(call, { status: "failure", error: Cause.squash(exit.cause) })
+          return after(call, causeResult(exit.cause))
         })
   return before === undefined ? observed : Effect.andThen(before(call), observed)
 }
@@ -187,13 +192,13 @@ const describeTool = <R>(visible: VisibleTool<R>): ToolDescription => {
 }
 
 /** Tools indexed once per runtime, with discovery materialized on demand. */
-export type Prepared<R = never> = {
+type Prepared<R = never> = {
   readonly root: ToolNode<R>
   readonly catalog: ReadonlyArray<ToolDescription>
   readonly searchIndex: ReadonlyArray<SearchEntry>
 }
 
-export type SearchEntry = {
+type SearchEntry = {
   readonly description: ToolDescription
   /** Position in the full search index, for scoring through the word index. */
   readonly position: number
@@ -222,13 +227,24 @@ const brevityBoost = 0.5
 /** A query word of 4+ letters also matches longer words it starts with, at this weight: `term` → `terminal`. */
 const prefixWeight = 0.3
 
-/** Words split at case changes and non-alphanumerics: `listUserGroups` → list, user, groups. */
-const splitWords = (text: string): Array<string> =>
-  text
+const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" })
+
+/**
+ * Words split at case changes and non-alphanumerics: `listUserGroups` → list, user, groups. Non-ASCII text keeps its
+ * letters and is split by the Unicode word segmenter, so scripts written without spaces (`搜索记录` → 搜索, 记录) and
+ * accented words still produce words.
+ */
+const splitWords = (text: string): Array<string> => {
+  const lower = text
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .normalize("NFC")
     .toLowerCase()
-    .split(/[^a-z0-9]+/)
+  if (/^[\x00-\x7f]*$/.test(lower)) return lower.split(/[^a-z0-9]+/).filter((word) => word.length > 0)
+  return Array.from(wordSegmenter.segment(lower))
+    .filter((segment) => segment.isWordLike)
+    .flatMap((segment) => segment.segment.split(/[^\p{L}\p{M}\p{N}]+/u))
     .filter((word) => word.length > 0)
+}
 
 /** Plural endings only, applied the same everywhere: `settings` → `setting`, `statuses` → `status`, `vms` → `vm`. */
 const stem = (word: string) => {
@@ -466,7 +482,14 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
           : [lookup.paths.get(pathQuery), lookup.expressions.get(trimmed)]
               .filter((entry): entry is SearchEntry => entry !== undefined && inScope(entry))
               .toSorted((left, right) => left.position - right.position)[0]
-      const ranked = exact !== undefined ? [exact] : rank(scoped, pathQuery, searchIndex)
+      if (exact !== undefined) {
+        return {
+          items: [{ ...exact.description, path: toolExpression(exact.description.path) }],
+          remaining: 0,
+          next: null,
+        }
+      }
+      const ranked = rank(scoped, pathQuery, searchIndex)
       const items = ranked.slice(offset, offset + (request.limit ?? defaultSearchLimit)).map(({ description }) => ({
         ...description,
         path: toolExpression(description.path),
@@ -595,15 +618,93 @@ const diagnosed = <A, R>(effect: Effect.Effect<A, unknown, R>) =>
     error instanceof ToolError ? new HostFailure("ToolFailure", error.message) : error,
   )
 
-/** What a run keeps in `run.metadata`: its tool-call budget and the calls admitted so far, by key. */
+/**
+ * What a run keeps in `run.metadata`: its tool-call budget, the calls admitted so far, by key, and the keys of the
+ * calls whose `before` hook finished, so an idempotent call run again on resume doesn't fire it twice.
+ */
 type State = {
   readonly maxToolCalls: number | null
   readonly calls: Array<{ readonly name: string; readonly key: string }>
+  before?: Array<string>
 }
 
-/** The tool calls a run admitted, from its `run.metadata`. */
-export const toolCalls = (metadata: Json): Array<ToolCall> =>
-  metadata === null ? [] : (metadata as unknown as State).calls.map((call) => ({ name: call.name }))
+const runOfKey = (key: string): string | undefined => {
+  const index = key.lastIndexOf(":")
+  return index >= 0 ? key.slice(0, index) : undefined
+}
+
+/**
+ * Fires a call's `before` once per logical call: skipped when the call's key already finished its `before` in this
+ * run, as an idempotent call run again on resume has. The key is recorded only once `before` succeeds, so a `before`
+ * that didn't finish fires again.
+ */
+export const beforeOnce = <Call, R>(
+  run: Run,
+  key: string,
+  before: ((call: Call) => Effect.Effect<void, unknown, R>) | undefined,
+): ((call: Call) => Effect.Effect<void, unknown, R>) | undefined => {
+  if (before === undefined) return undefined
+  return (call) =>
+    Effect.suspend(() => {
+      const state = run.metadata as unknown as State | null
+      if (state?.before?.includes(key)) return Effect.void
+      return Effect.tap(before(call), () =>
+        Effect.sync(() => {
+          const saved = run.metadata as unknown as State | null
+          if (saved === null) return
+          ;(saved.before ??= []).push(key)
+        }),
+      )
+    })
+}
+
+/** The tool calls a run admitted, from its `run.metadata`. When `runId` is given, filters to keys owned by `runId`. */
+export const toolCalls = (metadata: Json, runId?: string): Array<ToolCall> => {
+  if (metadata === null) return []
+  const state = metadata as unknown as State
+  const items = runId === undefined ? state.calls : state.calls.filter((call) => runOfKey(call.key) === runId)
+  return items.map((call) => ({ name: call.name }))
+}
+
+/** Reads `runId`'s admitted tool calls and drops its entries from shared session `run.metadata`. */
+export const takeToolCalls = (metadata: Json, runId: string): Array<ToolCall> => {
+  if (metadata === null) return []
+  const state = metadata as unknown as State
+  const matched: Array<ToolCall> = []
+  const kept: Array<{ readonly name: string; readonly key: string }> = []
+  for (const call of state.calls) {
+    if (runOfKey(call.key) === runId) matched.push({ name: call.name })
+    else kept.push(call)
+  }
+  state.calls.length = 0
+  state.calls.push(...kept)
+  if (state.before !== undefined) {
+    const remaining = state.before.filter((key) => runOfKey(key) !== runId)
+    if (remaining.length === 0) delete state.before
+    else state.before = remaining
+  }
+  return matched
+}
+
+/** Keeps only `calls` and `before` entries whose key prefix is in `activeRunIds`. */
+export const retainRuns = (metadata: Json, activeRunIds: ReadonlySet<string>): void => {
+  if (metadata === null) return
+  const state = metadata as unknown as State
+  const kept = state.calls.filter((call) => {
+    const owner = runOfKey(call.key)
+    return owner !== undefined && activeRunIds.has(owner)
+  })
+  state.calls.length = 0
+  state.calls.push(...kept)
+  if (state.before !== undefined) {
+    const remaining = state.before.filter((key) => {
+      const owner = runOfKey(key)
+      return owner !== undefined && activeRunIds.has(owner)
+    })
+    if (remaining.length === 0) delete state.before
+    else state.before = remaining
+  }
+}
 
 /**
  * The `tools` and `search` globals of one run, over tools prepared once for the runtime. The run's budget and its
@@ -617,18 +718,24 @@ export const globals = <R>(
   maxToolCalls: number | undefined,
 ): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
   const state = (run.metadata ??= { maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
+  const runState = run
   // The input of each durable call started in this runtime, for `tool.after` once it ends.
   const invocations = new Map<string, ToolInvocation>()
   const root = prepared.root
 
-  // Counts a call against `maxToolCalls`. An idempotent call run again on resume was counted when it first ran.
-  const admit = (name: string, key: string, again: boolean): void => {
-    if (again && state.calls.some((call) => call.key === key)) return
-    if (state.maxToolCalls !== null && state.calls.length >= state.maxToolCalls) {
-      throw toolRuntimeError(
-        "ToolCallLimitExceeded",
-        `Execution exceeded its tool-call limit of ${state.maxToolCalls}.`,
-      )
+  // Counts a call against `maxToolCalls` per logical runId so concurrent session cells keep separate budgets.
+  const admit = (name: string, key: string, idempotent: boolean): void => {
+    if (idempotent && state.calls.some((call) => call.key === key)) return
+    const owner = runOfKey(key) ?? runState.id
+    if (state.maxToolCalls !== null) {
+      let used = 0
+      for (const call of state.calls) if (runOfKey(call.key) === owner) used++
+      if (used >= state.maxToolCalls) {
+        throw toolRuntimeError(
+          "ToolCallLimitExceeded",
+          `Execution exceeded its tool-call limit of ${state.maxToolCalls}.`,
+        )
+      }
     }
     state.calls.push({ name, key })
   }
@@ -685,23 +792,28 @@ export const globals = <R>(
     run: ExecuteFn<unknown, unknown, R>,
     args: ReadonlyArray<unknown>,
     call: Host.Call,
-    again: boolean,
+    idempotent: boolean,
   ) =>
     diagnosed(
       Effect.suspend(() => {
         const key = call.key
+        // An idempotent call the run admitted before a suspend is the same call running again.
+        const again = idempotent && state.calls.some((candidate) => candidate.key === key)
         let input: unknown
         try {
           input = decode(name, tool, args)
-          admit(name, key, again)
+          admit(name, key, idempotent)
         } catch (error) {
           return Effect.fail(error)
         }
         return hooked(
           { name, input, key },
-          hooks["tool.before"],
+          beforeOnce(runState, key, hooks["tool.before"]),
           hooks["tool.after"],
-          Effect.flatMap(failure(Effect.suspend(() => run(input, { key }))), (raw) => output(name, tool, raw)),
+          Effect.flatMap(
+            failure(Effect.suspend(() => run(input, { key, again, suspending: call.suspending, idempotent }))),
+            (raw) => output(name, tool, raw),
+          ),
           call.suspending,
         )
       }),
@@ -709,8 +821,11 @@ export const globals = <R>(
 
   const durableFn = (name: string, tool: Tool<R>, durable: Durable<unknown, unknown, R>) =>
     Host.durableFn<Json, R>({
-      start: (args, call) =>
-        diagnosed(
+      start: (args, call) => {
+        // The data start returned, as soon as it exists: an interrupt before psychoscript saves it leaves the call
+        // running with nothing that will wait on or cancel it, since psychoscript only cancels calls that started.
+        let data: Json | undefined
+        return diagnosed(
           Effect.gen(function* () {
             const key = call.key
             const input = yield* Effect.try({ try: () => decode(name, tool, args), catch: (error) => error })
@@ -724,7 +839,9 @@ export const globals = <R>(
                 Effect.try({
                   try: (): Json => {
                     const text = JSON.stringify(raw)
-                    return text === undefined ? null : JSON.parse(text)
+                    const normalized: Json = text === undefined ? null : JSON.parse(text)
+                    data = normalized
+                    return normalized
                   },
                   catch: (cause) =>
                     toolRuntimeError("InvalidToolOutput", `Invalid start data from tool '${name}': ${cause}`),
@@ -736,12 +853,21 @@ export const globals = <R>(
                 ? started
                 : Effect.onError(started, (cause) => {
                     invocations.delete(key)
-                    if (Cause.hasInterruptsOnly(cause)) return after(invocation, { status: "interrupted" })
-                    return after(invocation, { status: "failure", error: Cause.squash(cause) })
+                    return after(invocation, causeResult(cause))
                   })
             return yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)
           }),
-        ),
+        ).pipe(
+          Effect.onExit((exit) => {
+            // A suspend detaches the call and its work is waited on at resume; only a real abort stops it here.
+            if (data === undefined || call.suspending() || Exit.isSuccess(exit)) return Effect.void
+            if (!Cause.hasInterruptsOnly(exit.cause)) return Effect.void
+            return Effect.ignoreCause(
+              failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data)),
+            )
+          }),
+        )
+      },
       wait: (data, call) => {
         const key = call.key
         const wait = durable.wait as (data: Json, context: ToolContext) => Effect.Effect<unknown, unknown, R>
@@ -765,8 +891,7 @@ export const globals = <R>(
               if (call.suspending()) return Effect.void
               invocations.delete(key)
               if (Exit.isSuccess(exit)) return after(invocation, { status: "success", value: exit.value })
-              if (Cause.hasInterruptsOnly(exit.cause)) return after(invocation, { status: "interrupted" })
-              return after(invocation, { status: "failure", error: Cause.squash(exit.cause) })
+              return after(invocation, causeResult(exit.cause))
             }),
           ),
         )

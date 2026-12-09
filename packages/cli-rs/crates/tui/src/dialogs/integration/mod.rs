@@ -10,7 +10,7 @@ use opencode_api::generated::{
     IntegrationCommandMethod, IntegrationCommandStatusInput, IntegrationConnectExternalInput,
     IntegrationConnectKeyInput, IntegrationExternalMethod, IntegrationID, IntegrationInfo, IntegrationKeyMethod,
     IntegrationMethod, IntegrationOAuthMethod, IntegrationOauthCancelInput, IntegrationOauthCompleteInput,
-    IntegrationOauthConnectInput, IntegrationOauthStatusInput, LocationQueryInput, ModelInfoStatus,
+    IntegrationOauthConnectInput, IntegrationOauthStatusInput, LocationQueryInput,
 };
 use opencode_api::js::locale_compare;
 use opencode_store::Catalog;
@@ -23,11 +23,12 @@ use crate::local::Local;
 use crate::prelude::*;
 
 /// `INTEGRATION_PRIORITY`: these come first, as "Popular".
-const PRIORITY: [&str; 6] = ["opencode", "opencode-go", "openai", "github-copilot", "anthropic", "google"];
+const PRIORITY: [&str; 8] =
+    ["opencode", "opencode-go", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
 const SIGN_IN: &str = "Sign in required →";
 const POLL: Duration = Duration::from_millis(500);
 
-/// What runs after a connect, with the provider whose models to show (`onConnected`).
+/// What runs after a connect, with the integration whose providers' models to show (`onConnected`).
 pub type OnConnected = Rc<dyn Fn(&Rc<Local>, Option<String>)>;
 
 pub fn install(tui: &Rc<Tui>) {
@@ -46,7 +47,7 @@ pub fn install(tui: &Rc<Tui>) {
 }
 
 pub fn show_models() -> OnConnected {
-    Rc::new(crate::dialogs::model::show)
+    Rc::new(crate::dialogs::model::show_after_sign_in)
 }
 
 /// Opens `DialogIntegration`. Without `on_connected`, a connect closes the dialog.
@@ -300,8 +301,10 @@ fn list_options(
         .map(|integration| {
             let methods = connect_methods(&integration);
             let status = integration.connections.first().is_some_and(signed_out);
+            // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key".
             let mut option = SelectOption::new(integration.name.clone(), integration.id.clone())
-                .category(if PRIORITY.contains(&integration.id.0.as_str()) { "Popular" } else { "Services" });
+                .category(if PRIORITY.contains(&integration.id.0.as_str()) { "Popular" } else { "Services" })
+                .search_text(integration.id.0.clone());
             if methods.is_empty() {
                 option.description = Some("Environment only".into());
             }
@@ -348,8 +351,19 @@ struct Manage {
 }
 
 fn manage(flow: &Flow, integration: IntegrationInfo, methods: Vec<Method>) {
-    let focus = if methods.is_empty() { None } else { Some(Account::Add) };
+    let current = flow.latest(&integration.id).unwrap_or_else(|| integration.clone());
+    let focus = adding(&current, &methods).then_some(Account::Add);
     open_manage(flow.clone(), integration, methods, focus, String::new());
+}
+
+/// The identity a sign-in belongs to, shared by every provider and MCP server that uses it.
+fn identity(connection: &ConnectionCredentialInfo) -> Option<&str> {
+    connection.experimental.as_ref()?.identity.as_deref()
+}
+
+/// Whether "Add account" shows: an identity has one sign-in, which another account would only repeat.
+fn adding(integration: &IntegrationInfo, methods: &[Method]) -> bool {
+    !methods.is_empty() && credentials(integration).iter().all(|connection| identity(connection).is_none())
 }
 
 fn open_manage(flow: Flow, integration: IntegrationInfo, methods: Vec<Method>, focus: Option<Account>, filter: String) {
@@ -372,10 +386,10 @@ fn build_manage(
     let current = flow.latest(&integration.id).unwrap_or(integration.clone());
     let active = credentials(&current).first().map(|item| item.id.clone());
     let selected = focus.clone().or_else(|| {
-        if methods.is_empty() {
-            sorted_credentials(&current).first().map(|item| Account::Credential(item.id.clone()))
-        } else {
+        if adding(&current, &methods) {
             Some(Account::Add)
+        } else {
+            sorted_credentials(&current).first().map(|item| Account::Credential(item.id.clone()))
         }
     });
     let state = Rc::new(Manage {
@@ -411,10 +425,22 @@ fn build_manage(
     props.on_select = Some(Rc::new(bind!(state, |state, option: &SelectOption<Account>| state.choose(&option.value))));
     let account_only: select::ActionDisabled<Account> =
         Rc::new(|option| option.is_none_or(|option| option.value == Account::Add));
+    // An identity's label belongs to everything that uses the identity.
+    let shared: select::ActionDisabled<Account> = {
+        let state = Rc::downgrade(&state);
+        Rc::new(move |option| {
+            let Some(Account::Credential(id)) = option.map(|option| &option.value) else { return false };
+            let current = state.upgrade().map(|state| state.current());
+            current.is_some_and(|current| {
+                credentials(&current).iter().any(|item| item.id == *id && identity(item).is_some())
+            })
+        })
+    };
     let hidden = state.built.0;
     props.actions = vec![
         SelectAction {
             hidden,
+            hidden_when: Some(shared),
             disabled: Some(account_only.clone()),
             ..SelectAction::new(
                 "dialog.integration.rename",
@@ -474,15 +500,18 @@ impl Manage {
     fn options(&self, theme: &opencode_ui::theme::Theme) -> Vec<SelectOption<Account>> {
         let delete_key = self.flow.local.dialogs.keymap().shortcut("dialog.integration.delete").unwrap_or_default();
         let deleting = self.deleting.borrow().clone();
-        let add = (!self.methods.is_empty()).then(|| SelectOption::new("Add account", Account::Add));
+        let current = self.current();
+        let add = adding(&current, &self.methods).then(|| SelectOption::new("Add account", Account::Add));
         add.into_iter()
-            .chain(sorted_credentials(&self.current()).into_iter().map(|connection| {
+            .chain(sorted_credentials(&current).into_iter().map(|connection| {
                 let confirming = deleting.as_ref() == Some(&connection.id);
-                let mut option = SelectOption::new(
-                    if confirming { format!("Press {delete_key} again to confirm") } else { connection.label.clone() },
-                    Account::Credential(connection.id.clone()),
-                )
-                .category("Connected accounts");
+                let title = match (confirming, identity(&connection)) {
+                    (false, _) => connection.label.clone(),
+                    (true, Some(identity)) => format!("Press {delete_key} again to sign out of {identity}"),
+                    (true, None) => format!("Press {delete_key} again to confirm"),
+                };
+                let mut option =
+                    SelectOption::new(title, Account::Credential(connection.id.clone())).category("Connected accounts");
                 if connection.status.is_some() {
                     option.footer = Some(SIGN_IN.into());
                     option.footer_color = Some(theme.text.feedback.warning.base);
@@ -604,10 +633,14 @@ impl Manage {
             self.refresh();
             return;
         }
-        let last = credentials(&self.current()).len() == 1;
+        let list = credentials(&self.current());
+        let last = list.len() == 1;
+        let done = match list.iter().find(|item| item.id == *id).and_then(identity) {
+            Some(identity) => format!("Signed out of {identity} everywhere"),
+            None => format!("Disconnected {}", self.integration.name),
+        };
         let client = self.flow.local.client.clone();
         let input = CredentialRemoveInput { credential_id: id.clone() };
-        let name = self.integration.name.clone();
         let local = Rc::downgrade(&self.flow.local);
         let state: Weak<Manage> = Rc::downgrade(self);
         self.flow.spawn(
@@ -624,7 +657,7 @@ impl Manage {
                         if !last {
                             return;
                         }
-                        local.toasts.show(ToastOptions::new(Variant::Success, format!("Disconnected {name}")));
+                        local.toasts.show(ToastOptions::new(Variant::Success, done));
                         local.dialogs.clear();
                     }
                     Err(error) => local.toasts.error(error.to_string()),
@@ -1334,33 +1367,19 @@ fn connected(flow: &Flow, integration: &IntegrationInfo) {
         }
         local.toasts.show(ToastOptions::new(Variant::Success, format!("Connected {}", integration.name)));
         match &flow.on_connected {
-            Some(on_connected) => on_connected(local, provider_id(local, &integration.id)),
+            Some(on_connected) => {
+                // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so
+                // the model picker that follows lists all of them rather than the first.
+                let has_provider = local.providers(|providers| {
+                    providers.iter().any(|provider| {
+                        provider.integration_id.as_ref() == Some(&integration.id) || provider.id.0 == integration.id.0
+                    })
+                });
+                on_connected(local, has_provider.then(|| integration.id.0.clone()));
+            }
             None => local.dialogs.clear(),
         }
     });
-}
-
-/// `providerID`: the integration's provider that has a model in use, else its first.
-fn provider_id(local: &Local, integration: &IntegrationID) -> Option<String> {
-    local.models(|models| {
-        local.providers(|providers| {
-            let matches: Vec<_> = providers
-                .iter()
-                .filter(|provider| {
-                    provider.integration_id.as_ref() == Some(integration) || provider.id.0 == integration.0
-                })
-                .collect();
-            matches
-                .iter()
-                .find(|provider| {
-                    models.iter().any(|model| {
-                        model.provider_id == provider.id && !matches!(model.status, ModelInfoStatus::Deprecated)
-                    })
-                })
-                .or(matches.first())
-                .map(|provider| provider.id.0.clone())
-        })
-    })
 }
 
 #[cfg(test)]
@@ -1382,13 +1401,28 @@ mod tests {
         assert_eq!(
             ids(vec![
                 integration("mistral", "Mistral", ""),
+                integration("github-copilot", "GitHub Copilot", ""),
                 integration("openai", "OpenAI", ""),
                 integration("custom-z", "Zebra", ""),
+                integration("claude-agent", "Claude Agent", ""),
                 integration("anthropic", "Anthropic", ""),
+                integration("google", "Google", ""),
+                integration("google-ai-plan", "Google AI Ultra plan", ""),
                 integration("opencode", "OpenCode Zen", ""),
                 integration("opencode-go", "OpenCode Go", go),
             ]),
-            ["opencode", "opencode-go", "openai", "anthropic", "mistral", "custom-z"]
+            [
+                "opencode",
+                "opencode-go",
+                "google-ai-plan",
+                "openai",
+                "anthropic",
+                "claude-agent",
+                "github-copilot",
+                "google",
+                "mistral",
+                "custom-z",
+            ]
         );
     }
 
