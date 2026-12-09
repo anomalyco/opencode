@@ -78,6 +78,10 @@ mod native {
             waiting_toast: u64,
             rx: mpsc::Receiver<Outcome>,
         },
+        WaitingToastUpdated {
+            attempt: u64,
+            waiting_toast: u64,
+        },
         Finished(Outcome),
         ChannelClosed {
             attempt: u64,
@@ -89,7 +93,10 @@ mod native {
         BeginExport {
             attempt: u64,
         },
-        PulseWaiting,
+        PulseWaiting {
+            attempt: u64,
+            waiting_toast: u64,
+        },
         Complete {
             waiting_toast: u64,
             result: Result<PathBuf, String>,
@@ -97,14 +104,23 @@ mod native {
     }
 
     fn step(state: &mut ExportLogs, event: Event) -> Effect {
-        match (&state.phase, event) {
+        match (&mut state.phase, event) {
             (Phase::Idle, Event::Request) => {
                 state.next_attempt = state.next_attempt.wrapping_add(1);
                 Effect::BeginExport { attempt: state.next_attempt }
             }
-            (Phase::Exporting { .. }, Event::Request) => Effect::PulseWaiting,
+            (Phase::Exporting { attempt, waiting_toast, .. }, Event::Request) => {
+                Effect::PulseWaiting { attempt: *attempt, waiting_toast: *waiting_toast }
+            }
             (Phase::Idle, Event::Started { attempt, waiting_toast, rx }) => {
                 state.phase = Phase::Exporting { attempt, waiting_toast, rx };
+                Effect::None
+            }
+            (
+                Phase::Exporting { attempt, waiting_toast, .. },
+                Event::WaitingToastUpdated { attempt: a, waiting_toast: id },
+            ) if a == *attempt => {
+                *waiting_toast = id;
                 Effect::None
             }
             (Phase::Exporting { attempt, waiting_toast, .. }, Event::Finished(outcome))
@@ -134,8 +150,16 @@ mod native {
         pub(crate) fn export_logs(&mut self) {
             let effect = step(self.kernel.slots.get_mut(&EXPORT_LOGS), Event::Request);
             match effect {
-                Effect::PulseWaiting => {
-                    status_toast::waiting(self, t!("rune.exportLogs.exporting"));
+                Effect::PulseWaiting { attempt, waiting_toast: previous_toast } => {
+                    let waiting_toast =
+                        status_toast::waiting(self, t!("rune.exportLogs.exporting"));
+                    if waiting_toast != previous_toast {
+                        status_toast::dismiss_id(self, previous_toast);
+                        let _ = step(
+                            self.kernel.slots.get_mut(&EXPORT_LOGS),
+                            Event::WaitingToastUpdated { attempt, waiting_toast },
+                        );
+                    }
                 }
                 Effect::BeginExport { attempt } => {
                     let Some(downloads) = crate::dirs::downloads() else {
