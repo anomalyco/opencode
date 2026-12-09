@@ -497,7 +497,6 @@ function DetailedRow(props: {
           data-slot="navigation-row-link"
           data-sidebar-select-key={sidebarSelection ? selectionKey() : undefined}
           data-selected={multiSelected() ? "true" : undefined}
-          aria-selected={multiSelected() ? "true" : undefined}
           aria-current={props.row.selected ? "page" : undefined}
           data-status={props.row.status}
           data-state={props.row.selected ? "active" : undefined}

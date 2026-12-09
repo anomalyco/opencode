@@ -168,7 +168,6 @@ export function ProjectSessionRow(props: {
         data-titlebar-tab-action
         data-sidebar-select-key={sidebarSelection ? selectionKey() : undefined}
         data-selected={multiSelected() ? "true" : undefined}
-        aria-selected={multiSelected() ? "true" : undefined}
         data-state={props.active ? "pressed" : undefined}
         class="relative flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] ps-8 pe-2 text-start text-[13px] leading-[var(--line-height-compact)] font-medium"
         classList={{

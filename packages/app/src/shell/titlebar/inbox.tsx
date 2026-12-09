@@ -1053,7 +1053,6 @@ export function InboxSessionCard(props: {
         data-slot="sidebar-inbox-item"
         data-sidebar-select-key={sidebarSelection ? props.selection?.key : undefined}
         data-selected={multiSelected() ? "true" : undefined}
-        aria-selected={multiSelected() ? "true" : undefined}
         data-focus-key={props.focusKey}
         data-roving
         onPointerDown={(event: PointerEvent) => event.stopPropagation()}

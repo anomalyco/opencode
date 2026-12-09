@@ -180,7 +180,7 @@ export function sidebarSelectableItem(input: {
   }
 }
 
-/** The server's `sidebar_multi_select` flag: on while any connected server reports it. */
+/** The `sidebar_multi_select` flag at each server's default location: on while any listed server reports it. */
 export function createSidebarMultiSelectEnabled() {
   const global = useGlobal()
 

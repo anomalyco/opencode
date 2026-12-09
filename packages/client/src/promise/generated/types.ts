@@ -3071,6 +3071,7 @@ export type ConfigEntry =
           identities?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
+          sidebar_multi_select?: boolean
           env_secrets?: boolean
           video_generate?:
             | boolean

@@ -493,7 +493,6 @@ export function TabNavItem(
       classList={{ invisible: props.hidden }}
       data-sidebar-select-key={sidebarSelection && props.orientation === "vertical" ? props.selection?.key : undefined}
       data-selected={multiSelected() ? "true" : undefined}
-      aria-selected={multiSelected() ? "true" : undefined}
       data-active={props.active}
       data-status={status()}
       data-dragging={props.dragging}
@@ -858,7 +857,6 @@ export function DraftTabItem(
         data-slot="titlebar-tab-item"
         data-sidebar-select-key={sidebarSelection && props.orientation === "vertical" ? props.selection?.key : undefined}
         data-selected={multiSelected() ? "true" : undefined}
-        aria-selected={multiSelected() ? "true" : undefined}
         data-orientation={props.orientation ?? "horizontal"}
         data-active={props.active}
         data-dragging={props.dragging}
