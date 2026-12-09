@@ -84,7 +84,29 @@ pub enum Phase {
     Ended(End),
 }
 
-/// `ShellPanelState`, less what Rune keeps elsewhere (focus moves, the capsule's fade-in).
+/// How a shown background script ended (`completed` freezes its run time).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScriptEnd {
+    pub status: ScriptEndStatus,
+    pub completed: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptEndStatus {
+    Completed,
+    Failed,
+    Stopped,
+}
+
+/// Lifecycle phase of the shown background script detail panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptPhase {
+    Running,
+    Ended(ScriptEnd),
+}
+
+/// `ShellPanelState`, less what Rune keeps elsewhere (focus moves, the capsule's fade-in),
+/// extended with [`Panel::Script`] for background Code Mode script drill-in.
 /// `back_lit`: Back holds the menu's highlight, focus having moved there, until the pointer
 /// leaves it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -93,11 +115,12 @@ pub enum Panel {
     Closed,
     List,
     Shell { shell: Shell, phase: Phase, back_lit: bool, tail: Tail },
+    Script { script: crate::jobs::Script, code: String, phase: ScriptPhase, back_lit: bool },
 }
 
 /// The machine: the panel, the counter its attempts come from, and the Stops in flight by row
-/// key (a shell's id, a subagent's session) with their attempts. `armed`: the row whose Stop
-/// was pressed once and waits for a second press to confirm, with when (the panel's clock, ms).
+/// key (a shell's id, a script's job id, a subagent's session) with their attempts. `armed`: the
+/// row whose Stop was pressed once and waits for a second press to confirm, with when (ms).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     pub panel: Panel,
@@ -118,9 +141,11 @@ pub struct Work {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    WorkSynced,
+    WorkSynced { now: i64 },
     Toggled(bool),
     Selected(Shell),
+    ScriptSelected { script: crate::jobs::Script, code: String, now: i64 },
+    ScriptEnded { id: String, status: ScriptEndStatus, completed: i64 },
     Back,
     StopRequested { key: String, kind: Kind },
     StopSettled { attempt: u64, stopped: bool, now: i64 },
@@ -153,10 +178,23 @@ impl Activity {
         !matches!(self.panel, Panel::Closed)
     }
 
+    /// Whether the panel is drilled into a shell or background script detail view.
+    pub fn is_detail(&self) -> bool {
+        matches!(self.panel, Panel::Shell { .. } | Panel::Script { .. })
+    }
+
     /// The shown shell, its phase, and the output read so far.
     pub fn shown(&self) -> Option<(&Shell, Phase, &tail::Text, bool)> {
         match &self.panel {
             Panel::Shell { shell, phase, tail, back_lit } => Some((shell, *phase, tail.text(), *back_lit)),
+            _ => None,
+        }
+    }
+
+    /// The shown background script, its phase, and its normalized code preview.
+    pub fn shown_script(&self) -> Option<(&crate::jobs::Script, ScriptPhase, &str, bool)> {
+        match &self.panel {
+            Panel::Script { script, code, phase, back_lit } => Some((script, *phase, code.as_str(), *back_lit)),
             _ => None,
         }
     }
@@ -166,6 +204,11 @@ impl Activity {
 /// (`selectShellPanelView`'s `held`).
 pub fn held(state: &Activity, work: &Work) -> bool {
     matches!(&state.panel, Panel::Shell { shell, .. } if !work.shells.contains(&shell.id))
+}
+
+/// A background script that ended while its detail panel is open still counts until the list closes.
+pub fn held_script(state: &Activity, work: &Work) -> bool {
+    matches!(&state.panel, Panel::Script { script, .. } if !work.scripts.contains(&script.id))
 }
 
 /// `transitionShellPanel`.
@@ -187,7 +230,7 @@ pub fn step(state: Activity, event: Event, work: &Work) -> (Activity, Vec<Effect
 
 fn transition(state: Activity, event: Event, work: &Work) -> (Activity, Vec<Effect>) {
     match event {
-        Event::WorkSynced => work_synced(state, work),
+        Event::WorkSynced { now } => work_synced(state, work, now),
         Event::StopRequested { key, kind } => request_stop(state, key, kind, work),
         Event::StopSettled { attempt, stopped, now } => settle_stop(state, attempt, Some((stopped, now)), work),
         Event::StopTimedOut { attempt } => settle_stop(state, attempt, None, work),
@@ -206,13 +249,31 @@ fn transition(state: Activity, event: Event, work: &Work) -> (Activity, Vec<Effe
             if !running {
                 effects.extend(ending(issued, &shell.id));
             }
-            (Activity { panel: Panel::Shell { shell, phase, back_lit: true, tail }, issued, ..state }, effects)
+            (Activity { panel: Panel::Shell { shell, phase, back_lit: true, tail }, issued, armed: None, ..state }, effects)
         }
+        Event::ScriptSelected { script, code, now } => {
+            let issued = state.issued + 1;
+            let effects = leave(&state);
+            let running = state.stopping.contains_key(&script.id) || work.scripts.contains(&script.id);
+            let phase = if running {
+                ScriptPhase::Running
+            } else {
+                ScriptPhase::Ended(ScriptEnd { status: ScriptEndStatus::Completed, completed: now.max(script.started) })
+            };
+            (Activity { panel: Panel::Script { script, code, phase, back_lit: true }, issued, armed: None, ..state }, effects)
+        }
+        Event::ScriptEnded { id, status, completed } => match state.panel {
+            Panel::Script { script, code, phase: ScriptPhase::Running, back_lit } if script.id == id => {
+                let end = ScriptEnd { status, completed: completed.max(script.started) };
+                (Activity { panel: Panel::Script { script, code, phase: ScriptPhase::Ended(end), back_lit }, ..state }, Vec::new())
+            }
+            panel => (Activity { panel, ..state }, Vec::new()),
+        },
         Event::Back => match state.panel {
-            Panel::Shell { .. } if count(work) == 0 => close(state),
-            Panel::Shell { .. } => {
+            Panel::Shell { .. } | Panel::Script { .. } if count(work) == 0 => close(state),
+            Panel::Shell { .. } | Panel::Script { .. } => {
                 let effects = leave(&state);
-                (Activity { panel: Panel::List, issued: state.issued + 1, ..state }, effects)
+                (Activity { panel: Panel::List, issued: state.issued + 1, armed: None, ..state }, effects)
             }
             _ => (state, Vec::new()),
         },
@@ -220,6 +281,7 @@ fn transition(state: Activity, event: Event, work: &Work) -> (Activity, Vec<Effe
         Event::EndedTimedOut { attempt, now } => ended(state, attempt, None, now),
         Event::BackLeft => match state.panel {
             Panel::Shell { shell, phase, tail, .. } => (Activity { panel: Panel::Shell { shell, phase, back_lit: false, tail }, ..state }, Vec::new()),
+            Panel::Script { script, code, phase, .. } => (Activity { panel: Panel::Script { script, code, phase, back_lit: false }, ..state }, Vec::new()),
             _ => (state, Vec::new()),
         },
         Event::Tail(e) => match state.panel {
@@ -243,15 +305,23 @@ fn ended(state: Activity, a: u64, info: Option<EndInfo>, now: i64) -> (Activity,
     }
 }
 
-fn work_synced(state: Activity, work: &Work) -> (Activity, Vec<Effect>) {
+fn work_synced(state: Activity, work: &Work, now: i64) -> (Activity, Vec<Effect>) {
     match &state.panel {
         Panel::Closed => (state, Vec::new()),
         Panel::List if active(&state, work) => (state, Vec::new()),
         Panel::List => close(state),
-        Panel::Shell { .. } if !work.enabled => close(state),
+        Panel::Shell { .. } | Panel::Script { .. } if !work.enabled => close(state),
         // A shell being stopped waits for its Stop to report how it ended.
         Panel::Shell { shell, phase, .. } if *phase != Phase::Running || state.stopping.contains_key(&shell.id) || work.shells.contains(&shell.id) => (state, Vec::new()),
         Panel::Shell { .. } => to_ending(state),
+        Panel::Script { script, phase, .. } if *phase != ScriptPhase::Running || state.stopping.contains_key(&script.id) || work.scripts.contains(&script.id) => (state, Vec::new()),
+        Panel::Script { .. } => match state.panel {
+            Panel::Script { script, code, back_lit, .. } => {
+                let end = ScriptEnd { status: ScriptEndStatus::Completed, completed: now.max(script.started) };
+                (Activity { panel: Panel::Script { script, code, phase: ScriptPhase::Ended(end), back_lit }, ..state }, Vec::new())
+            }
+            panel => (Activity { panel, ..state }, Vec::new()),
+        },
     }
 }
 
@@ -264,8 +334,10 @@ fn request_stop(state: Activity, key: String, kind: Kind, work: &Work) -> (Activ
     if state.stopping.contains_key(&key) || !stoppable {
         return (state, Vec::new());
     }
-    // A shown shell that already left the list is ending on its own; stopping it would report it stopped.
-    if matches!(&state.panel, Panel::Shell { shell, phase, .. } if shell.id == key && *phase != Phase::Running) {
+    // A shown shell or script that already left the list is ending on its own; stopping it would report it stopped.
+    if matches!(&state.panel, Panel::Shell { shell, phase, .. } if shell.id == key && *phase != Phase::Running)
+        || matches!(&state.panel, Panel::Script { script, phase, .. } if script.id == key && *phase != ScriptPhase::Running)
+    {
         return (state, Vec::new());
     }
     let issued = state.issued + 1;
@@ -280,9 +352,27 @@ fn settle_stop(state: Activity, attempt: u64, settled: Option<(bool, i64)>, work
     let mut stopping = state.stopping.clone();
     stopping.remove(&key);
     let cancel = Effect::TimerCancel(Some(attempt));
-    let shown = matches!(&state.panel, Panel::Shell { shell, phase: Phase::Running, .. } if shell.id == key);
+    let shown_shell = matches!(&state.panel, Panel::Shell { shell, phase: Phase::Running, .. } if shell.id == key);
+    let shown_script = matches!(&state.panel, Panel::Script { script, phase: ScriptPhase::Running, .. } if script.id == key);
     let state = Activity { stopping, ..state };
-    if !shown {
+    if shown_script {
+        if let Some((true, now)) = settled
+            && let Panel::Script { script, code, back_lit, .. } = state.panel
+        {
+            let end = ScriptEnd { status: ScriptEndStatus::Stopped, completed: now.max(script.started) };
+            return (Activity { panel: Panel::Script { script, code, phase: ScriptPhase::Ended(end), back_lit }, ..state }, vec![cancel]);
+        }
+        if work.scripts.contains(&key) {
+            return (state, vec![cancel]);
+        }
+        if let Panel::Script { script, code, back_lit, .. } = state.panel {
+            let completed = settled.map_or(script.started, |(_, now)| now.max(script.started));
+            let end = ScriptEnd { status: ScriptEndStatus::Completed, completed };
+            return (Activity { panel: Panel::Script { script, code, phase: ScriptPhase::Ended(end), back_lit }, ..state }, vec![cancel]);
+        }
+        return (state, vec![cancel]);
+    }
+    if !shown_shell {
         return (state, vec![cancel]);
     }
     if let Some((true, now)) = settled
@@ -339,7 +429,7 @@ fn tail_running(state: &Activity) -> Option<bool> {
 }
 
 fn active(state: &Activity, work: &Work) -> bool {
-    work.enabled && count(work) + usize::from(held(state, work)) > 0
+    work.enabled && count(work) + usize::from(held(state, work)) + usize::from(held_script(state, work)) > 0
 }
 
 fn count(work: &Work) -> usize {

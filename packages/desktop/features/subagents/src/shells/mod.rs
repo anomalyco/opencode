@@ -259,30 +259,6 @@ pub fn work(host: &dyn SubagentsHost) -> Work {
     }
 }
 
-/// Whether the capsule counts the shown shell as well: one that ended while its panel is open.
-pub fn held(host: &dyn SubagentsHost) -> bool {
-    activity::held(&host.shells().activity, &work(host))
-}
-
-/// Reuses already-computed capsule slices for the active session without building `Work` twice.
-pub(crate) fn held_for(
-    host: &dyn SubagentsHost,
-    subagents: &[crate::Running],
-    scripts: &[jobs::Script],
-    shells: &[&Shell],
-) -> bool {
-    if host.shells().activity.shown().is_none() {
-        return false;
-    }
-    let w = Work {
-        enabled: host.background_activity_enabled(),
-        subagents: subagents.iter().map(|r| r.session.clone()).collect(),
-        scripts: scripts.iter().map(|s| s.id.clone()).collect(),
-        shells: shells.iter().map(|sh| sh.id.clone()).collect(),
-    };
-    activity::held(&host.shells().activity, &w)
-}
-
 /// Tells the list's machine `event` and runs what it asks for.
 pub fn dispatch(host: &mut dyn SubagentsHost, event: Event) {
     let work = work(host);
@@ -505,7 +481,7 @@ pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> b
         match active_session {
             Some(id) if host.active_session_id() == Some(id) => {
                 let w = &sh.work;
-                (w.subagents.len(), w.scripts.len(), w.shells.len() + usize::from(activity::held(&sh.activity, w)))
+                (w.subagents.len(), w.scripts.len() + usize::from(activity::held_script(&sh.activity, w)), w.shells.len() + usize::from(activity::held(&sh.activity, w)))
             }
             Some(id) => crate::counts(host, id),
             None => (0, 0, 0),
@@ -557,7 +533,7 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
     }
     let current_work = work(host);
     if current_work != host.shells().work {
-        dispatch_with_work(host, Event::WorkSynced, current_work);
+        dispatch_with_work(host, Event::WorkSynced { now }, current_work);
     }
     let shown = followed(host);
     if !shown.is_empty() || host.shells().follow.shows_any() {

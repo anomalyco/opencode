@@ -299,12 +299,12 @@ pub fn counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
     let subs = running_subagents(host, id);
     let scr = jobs::scripts(host, id);
     let sh = shells::running_for(host, id);
-    let extra = if host.active_session_id() == Some(id) {
-        usize::from(shells::held_for(host, &subs, &scr, &sh))
-    } else {
-        usize::from(shells::held(host))
+    let (extra_scr, extra_sh) = match &host.shells().activity.panel {
+        activity::Panel::Script { script, .. } if script.session == id && !scr.iter().any(|s| s.id == script.id) => (1, 0),
+        activity::Panel::Shell { shell, .. } if shell.session == id && !sh.iter().any(|r| r.id == shell.id) => (0, 1),
+        _ => (0, 0),
     };
-    (subs.len(), scr.len(), sh.len() + extra)
+    (subs.len(), scr.len() + extra_scr, sh.len() + extra_sh)
 }
 
 struct CapsuleStyle<'a> {
@@ -475,7 +475,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
     if !host.shells().activity.is_open() {
         return None;
     }
-    if host.shells().activity.shown().is_some() {
+    if host.shells().activity.is_detail() {
         return shells_view::panel(host, p, id);
     }
     let layout = prepare_panel_layout(host, id)?;
@@ -551,8 +551,8 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     // Panel inset 4 + hairline 0.5, row inset 4, then the mark, the task (or command) and the
     // shared trailing column, 6 after the mark and 2 (`6 + END_GAP_EXTRA`) before the column.
     let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 6.0 + shells_view::END_GAP_EXTRA + shells_view::panel_end_w(time_w);
-    // A list with shells opens as wide as a shell's panel, so drilling into one doesn't jump.
-    let width = if shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil() } else { PANEL_W };
+    // A list with scripts or shells opens as wide as the detail panel, so drilling in doesn't jump.
+    let width = if scripts.is_empty() && shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil() } else { PANEL_W };
     let n = items.len() + scripts.len() + shell_items.len();
     let sep_h = if !items.is_empty() && (!scripts.is_empty() || !shell_items.is_empty()) { 9.0 } else { 0.0 };
     let h = (n as f32 * panel_row() + sep_h + 2.0 * PANEL_PAD).min(PANEL_MAX_H);

@@ -61,15 +61,23 @@ fn b(a: f32) -> Color {
 /// A maker's hue for the tinted box: terracotta Claude, emerald OpenAI, indigo DeepSeek, else
 /// slate blue, each in a dark and a light reading.
 fn hue(provider: &str, model: &str, dark: bool) -> Color {
-    let has = |words: &[&str]| words.iter().any(|w| provider.contains(w) || model.contains(w));
-    let (d, l) = if has(&["anthropic", "claude"]) {
-        ("#D98A6C", "#B25F3E")
-    } else if has(&["openai", "gpt"]) {
-        ("#62BC97", "#2E8A64")
-    } else if has(&["deepseek"]) {
-        ("#8C97F2", "#4B59D2")
-    } else {
-        ("#86A2DA", "#4A6DB0")
+    let (d, l) = match opencode_ui::provider_mark::downstream_maker(model) {
+        Some("anthropic") => ("#D98A6C", "#B25F3E"),
+        Some("openai") => ("#62BC97", "#2E8A64"),
+        Some("deepseek") => ("#8C97F2", "#4B59D2"),
+        Some(_) => ("#86A2DA", "#4A6DB0"),
+        None => {
+            let p = provider.to_ascii_lowercase();
+            if p.contains("anthropic") || p.contains("claude") {
+                ("#D98A6C", "#B25F3E")
+            } else if p.contains("openai") || p.contains("gpt") {
+                ("#62BC97", "#2E8A64")
+            } else if p.contains("deepseek") {
+                ("#8C97F2", "#4B59D2")
+            } else {
+                ("#86A2DA", "#4A6DB0")
+            }
+        }
     };
     rune::color::hex(if dark { d } else { l }).unwrap_or(Color::WHITE)
 }
@@ -79,12 +87,9 @@ fn tile_ink(p: &Pal) -> Color {
     if p.dark { w(0.80) } else { b(0.66) }
 }
 
-/// The provider's own glyph: by the model's vendor prefix, the provider's id, or its id less
-/// `console-` (`provider_mark::icon_for`).
+/// The provider's own glyph: by the model's vendor prefix or downstream maker, the provider's id,
+/// or its id less `console-` (`provider_mark::icon_for`).
 fn named(provider: &str, model: &str) -> Option<&'static rune::Icon> {
-    if provider == "opencode" {
-        return rune_theme_opencode::provider_icons::named("opencode");
-    }
     opencode_ui::provider_mark::icon_for(provider, None, Some(model))
 }
 

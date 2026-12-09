@@ -565,7 +565,11 @@ fn collect_protected(s: &App, server: &ServerKey, opening_from: Option<&SessionK
     if let Some(sid) = s.kernel.slots.try_untracked(&crate::fork::FORK).and_then(|f| f.forking_session()) { aux_ids.push(sid); }
     if let Some(shells) = s.kernel.slots.try_untracked(&crate::subagents::SHELLS) {
         for sh in shells.running() { aux_ids.push(&sh.session); }
-        if let crate::subagents::activity::Panel::Shell { shell, .. } = &shells.activity.panel { chain(&mut active, &shell.session); }
+        match &shells.activity.panel {
+            crate::subagents::activity::Panel::Shell { shell, .. } => chain(&mut active, &shell.session),
+            crate::subagents::activity::Panel::Script { script, .. } => chain(&mut active, &script.session),
+            _ => {}
+        }
         for key in shells.activity.stopping.keys() { aux_ids.push(key); }
         if let Some(tracker) = shells.jobs.get(server.as_str()) {
             for job in tracker.running() { aux_ids.push(job.owner()); }

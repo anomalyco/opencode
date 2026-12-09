@@ -368,8 +368,10 @@ impl App {
                 for sh in shells.running() {
                     mark(&sh.session, false, &mut protected, &mut family_seeds);
                 }
-                if let crate::subagents::activity::Panel::Shell { shell, .. } = &shells.activity.panel {
-                    mark(&shell.session, true, &mut protected, &mut family_seeds);
+                match &shells.activity.panel {
+                    crate::subagents::activity::Panel::Shell { shell, .. } => mark(&shell.session, true, &mut protected, &mut family_seeds),
+                    crate::subagents::activity::Panel::Script { script, .. } => mark(&script.session, true, &mut protected, &mut family_seeds),
+                    _ => {}
                 }
                 for key in shells.activity.stopping.keys() {
                     mark(key, false, &mut protected, &mut family_seeds);
