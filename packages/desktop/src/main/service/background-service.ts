@@ -124,7 +124,7 @@ const stop = Effect.fn("BackgroundService.stop")(function* () {
   if (reuse) return
   const client = yield* Effect.promise(() => import("@opencode/client/service"))
   yield* Effect.logInfo("stopping v2 background service on quit")
-  yield* Effect.tryPromise(() => client.Service.stop({ file: serviceFile(path, false), pty: "clear" })).pipe(
+  yield* Effect.tryPromise(() => client.Service.stop({ file: serviceFile(path, false, client.scopedRegistrationFilename), pty: "clear" })).pipe(
     Effect.catch((error) => Effect.logError("failed to stop v2 background service on quit", { error })),
   )
 })
@@ -141,19 +141,23 @@ const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: Backgrou
   if (isolated) process.env.XDG_STATE_HOME = app.getPath("userData")
   const client = yield* Effect.promise(() => import("@opencode/client/service"))
 
-  const file = serviceFile(path, reuse)
+  const file = serviceFile(path, reuse, client.scopedRegistrationFilename)
 
   return { cli, client, file, isolated, version }
 })
 
-function serviceFile(path: Path.Path, reuse: boolean) {
+function serviceFile(
+  path: Path.Path,
+  reuse: boolean,
+  scopedRegistrationFilename: (name: string) => string,
+) {
   if (reuse) return process.env.OPENCODE_DESKTOP_REUSE_SERVICE_FILE || undefined
 
   return process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === "local"
     ? path.join(
         process.env.XDG_STATE_HOME ?? path.join(app.getPath("home"), ".local", "state"),
         "opencode",
-        "service-local.json",
+        scopedRegistrationFilename("service-local.json"),
       )
     : undefined
 }
