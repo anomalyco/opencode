@@ -35,6 +35,8 @@ export const registry = {
     "Offer Sign in with Google (AI Ultra), which runs Gemini models on the user's Google AI plan instead of an API key.",
   browser_stream_tunnel:
     "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
+  identities:
+    "Let providers and remote MCP servers name an identity from `identities`, a company sign-in (OpenID Connect) or a token command, and send its token as a bearer token.",
   rich_media:
     "In the TUI, show videos inline, in a fullscreen viewer and in picture-in-picture, and attach videos to prompts.",
   mcp_apps:
