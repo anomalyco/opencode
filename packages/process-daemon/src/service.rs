@@ -937,9 +937,11 @@ impl TerminalHandle {
 
     /// Joins the worker threads that already ended, which never blocks, and
     /// drops the cancel pipe once only the actor is left, as nothing reads it
-    /// any more. A thread left unjoined keeps its stack after it ends.
+    /// any more. A thread left unjoined keeps its stack after it ends. A
+    /// shutdown holds `joins` while it waits for its threads, so a busy
+    /// process is skipped rather than waited for; the next spawn retries it.
     fn release_finished(&self) {
-        let Ok(mut joins) = self.joins.lock() else {
+        let Ok(mut joins) = self.joins.try_lock() else {
             return;
         };
         let Some(handles) = joins.as_mut() else {
