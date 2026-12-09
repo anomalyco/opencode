@@ -301,6 +301,38 @@ describe("ACP history handoff", () => {
     expect(payload.text).toContain("recent-7")
   })
 
+  test("trims the newest reply to fit remaining budget after a large checkpoint instead of dropping it", () => {
+    const checkpointMessage: SessionMessage.Info = {
+      type: "compaction",
+      id: SessionMessage.ID.create(),
+      time: { created: DateTime.makeUnsafe(1) },
+      reason: "manual",
+      status: "completed",
+      summary: "综".repeat(8_000),
+      model,
+    }
+    const reply = SessionMessage.Assistant.make({
+      id: SessionMessage.ID.create(),
+      type: "assistant",
+      agent: Agent.ID.make("build"),
+      model,
+      time: { created: DateTime.makeUnsafe(2) },
+      finish: "stop",
+      content: [
+        SessionMessage.AssistantText.make({ type: "text", text: "甲".repeat(3_000) }),
+        SessionMessage.AssistantText.make({ type: "text", text: "乙".repeat(3_000) }),
+      ],
+    })
+    const result = content([checkpointMessage, reply], [userMessage("latest")], model, false)
+    const payload = result.blocks[1]
+    expect(payload?.type).toBe("text")
+    if (payload?.type !== "text") throw new Error("expected text history payload")
+    expect(Buffer.byteLength(payload.text, "utf8")).toBeLessThanOrEqual(32_000)
+    const parsed = JSON.parse(payload.text) as Array<{ role: string }>
+    expect(parsed.map((item) => item.role)).toEqual(["user", "assistant"])
+    expect(payload.text).toContain("乙")
+  })
+
   test("preserves ACP tool inputs when handing off to another backend", async () => {
     const { toLLMMessages } = await import("../src/session/runner/to-llm-message.js")
     const acpAssistant: SessionMessage.Info = {

@@ -296,6 +296,43 @@ test("new-session drafts remember each agent's model and hand off inactive choic
   expect(local.model.current()?.id).toBe("c")
 })
 
+test("composer fallback excludes inherited ACP models but keeps explicit selections and API overrides", () => {
+  const f = fixture()
+  f.set("route", "id", undefined)
+  f.set("providers", [{ id: "antigravity", name: "Antigravity", package: "", activation: "enabled" }])
+  f.set(
+    "models",
+    f.state.models.slice(0, 1).map((model) => ({ ...model, providerID: "antigravity" })),
+  )
+  const { composer } = f.mount(true)
+
+  if (!composer) throw new Error("missing draft composer")
+  expect(composer.current()).toBeUndefined()
+
+  composer.set({ providerID: "antigravity", modelID: "a" })
+  expect(composer.current()?.id).toBe("a")
+
+  const custom = fixture()
+  custom.set("route", "id", undefined)
+  custom.set("providers", [{ id: "antigravity", name: "API", package: "@ai-sdk/test", activation: "enabled" }])
+  custom.set(
+    "models",
+    custom.state.models.slice(0, 1).map((model) => ({ ...model, providerID: "antigravity" })),
+  )
+  expect(custom.mount(true).composer?.current()?.id).toBe("a")
+
+  const override = fixture()
+  override.set("route", "id", undefined)
+  override.set("providers", [{ id: "antigravity", name: "ACP", package: "", activation: "enabled" }])
+  override.set(
+    "models",
+    override.state.models
+      .slice(0, 1)
+      .map((model) => ({ ...model, providerID: "antigravity", package: "@ai-sdk/test" })),
+  )
+  expect(override.mount(true).composer?.current()?.id).toBe("a")
+})
+
 test("a promoted draft leaves the next draft empty even when its Session is never opened", () => {
   const f = fixture()
   f.set("route", "id", undefined)

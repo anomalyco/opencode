@@ -1728,6 +1728,42 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("defers a newly steered user batch without delivering it", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const inbox = yield* SessionInbox.Service
+      const store = yield* SessionStore.Service
+      const notice = SessionMessage.ID.create()
+      const user = SessionMessage.ID.create()
+      yield* inbox.admit({
+        id: notice,
+        sessionID,
+        item: { type: "synthetic", delivery: "queue", payload: { text: "notice" } },
+      })
+      expect(yield* SessionInbox.boundary(db, sessionID, "input")).toMatchObject({
+        _tag: "Promote",
+        items: [{ id: notice }],
+      })
+      yield* inbox.admit({
+        id: user,
+        sessionID,
+        item: { type: "user", delivery: "steer", payload: { text: "new request" } },
+      })
+      const deferred: string[] = []
+      expect(
+        yield* inbox.promote(sessionID, "input", (items) => {
+          deferred.push(...items.map((item) => item.id))
+          return items.some((item) => item.type === "user")
+        }),
+      ).toBeUndefined()
+      expect(deferred).toEqual([user])
+      expect((yield* inbox.list(sessionID)).map((item) => item.id)).toEqual([notice, user])
+      expect(yield* store.message(user)).toBeUndefined()
+      expect(yield* inbox.promote(sessionID, "input")).toBe(1)
+      expect((yield* store.message(user))?.message).toMatchObject({ type: "user", text: "new request" })
+    }),
+  )
+
   it.effect("keeps media inline unless experimental.media_blob is on", () =>
     Effect.gen(function* () {
       const db = yield* seedSession()

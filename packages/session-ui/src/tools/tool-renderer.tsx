@@ -190,6 +190,7 @@ export const toolMetadata = Schema.decodeUnknownSync(
     files: optional(Schema.Array(Schema.Unknown)),
     loaded: optional(Schema.Array(Schema.Unknown)),
     answers: optional(Schema.Array(Schema.Unknown)),
+    acpInput: optional(Schema.Unknown),
     diagnostics: optional(Schema.Record(Schema.String, Schema.Array(Schema.Unknown))),
   }).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some({})))),
 )
@@ -1732,11 +1733,11 @@ export function toolErrorSubtitle(props: ToolProps, i18n: UiI18n) {
 
   if (props.tool === "skill") return skillToolName(input, metadata)
 
-  if (props.tool === "invoke_subagent") return invokeSubagentSubtitle(input)
+  if (props.tool === "invoke_subagent") return invokeSubagentSubtitle(passthroughToolInput(props))
 
-  if (props.tool === "manage_subagents") return manageSubagentsSubtitle(input)
+  if (props.tool === "manage_subagents") return manageSubagentsSubtitle(passthroughToolInput(props))
 
-  if (props.tool === "manage_task") return manageTaskSubtitle(input)
+  if (props.tool === "manage_task") return manageTaskSubtitle(passthroughToolInput(props))
 
   if (props.tool === "patch") {
     const count = new Set((metadata.files ?? []).flatMap((file) => (changedFileDiff(file) ? [file.file] : []))).size
@@ -3091,11 +3092,20 @@ function manageTaskSubtitle(input: ToolInput) {
   return parts.length > 0 ? parts.join(" · ") : undefined
 }
 
+function passthroughToolInput(props: Pick<ToolProps, "input" | "metadata">): ToolInput {
+  const input = toolInput(props.input)
+  const extra = toolMetadata(props.metadata).acpInput
+
+  if (!extra) return input
+
+  return { ...toolInput(extra), ...input }
+}
+
 ToolRegistry.register({
   name: "invoke_subagent",
   render(props) {
     const i18n = useI18n()
-    const input = createMemo(() => toolInput(props.input))
+    const input = createMemo(() => passthroughToolInput(props))
 
     const args = createMemo(() => {
       const current = input()
@@ -3129,7 +3139,7 @@ ToolRegistry.register({
   name: "manage_subagents",
   render(props) {
     const i18n = useI18n()
-    const input = createMemo(() => toolInput(props.input))
+    const input = createMemo(() => passthroughToolInput(props))
 
     const body = createMemo(() => {
       const ids = (input().conversationIds ?? []).flatMap((id) => Option.toArray(decodeString(id)))
@@ -3157,7 +3167,7 @@ ToolRegistry.register({
   name: "manage_task",
   render(props) {
     const i18n = useI18n()
-    const input = createMemo(() => toolInput(props.input))
+    const input = createMemo(() => passthroughToolInput(props))
 
     const body = createMemo(() => {
       const payload = input().input

@@ -653,6 +653,11 @@ test("switches providers through the session API and preserves ACP context", () 
         userID,
       ])
         expect(logged).not.toContain(forbidden)
+      yield* send("antigravity", "gemini-two", "ask permission")
+      const idlePeer = yield* pendingPermission()
+      yield* call(`${root}/permission/${idlePeer.id}/reply`, { decision: "reject" })
+      yield* wait()
+      expect(process.kill(idlePeer.metadata.input.fixturePID, 0)).toBe(true)
       yield* call(`${root}/model`, { model: { providerID: "antigravity", id: "gemini-4-neon", variant: "xhigh" } })
       yield* call(`${root}/prompt`, { text: "unpublished effort" })
       yield* wait()
@@ -665,11 +670,18 @@ test("switches providers through the session API and preserves ACP context", () 
         content: [],
       })
       expect(unavailableAssistant?.type === "assistant" ? unavailableAssistant.time.streamed : undefined).toBeUndefined()
+      expect(() => process.kill(idlePeer.metadata.input.fixturePID, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }))
       const compactSession = yield* call<{ id: string }>("/api/session", { location: { directory: tmp.path } })
       const compactRoot = `/api/session/${compactSession.id}`
       const compactWait = () => call(`/api/experimental/session/${compactSession.id}/wait`, {})
       const compactMessages = () => call<SessionMessage.Info[]>(`${compactRoot}/message?order=asc`)
       yield* call(`${compactRoot}/model`, { model: { providerID: "antigravity", id: "gemini-one" } })
+      yield* call(`${compactRoot}/compact`, {})
+      yield* compactWait()
+      expect((yield* compactMessages()).findLast((message) => message.type === "compaction")).toMatchObject({
+        status: "failed",
+        error: { type: "compaction.unavailable", message: "Nothing to compact yet" },
+      })
       yield* call(`${compactRoot}/prompt`, { text: "remember alpha" })
       yield* compactWait()
       const beforeManual = (yield* compactMessages())

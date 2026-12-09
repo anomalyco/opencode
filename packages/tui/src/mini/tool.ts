@@ -22,6 +22,7 @@ import {
   finiteNumber,
   primitiveInputSummary,
   toolDisplayContent,
+  toolDisplayInput,
   toolDisplayMetadata,
   toolDisplayTitle,
   webSearchProviderLabel,
@@ -250,7 +251,7 @@ export function normalizeTool(tool: SessionMessageAssistantTool): SessionMessage
     name,
     state: {
       ...tool.state,
-      input: normalizeInput(name, tool.state.input),
+      input: normalizeInput(name, toolDisplayInput(name, tool.state.input, toolDisplayMetadata(tool.state))),
       metadata: normalizeMetadata(name, toolDisplayMetadata(tool.state)),
     },
   } as SessionMessageAssistantTool

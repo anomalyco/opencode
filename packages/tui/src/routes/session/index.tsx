@@ -52,6 +52,7 @@ import {
   toolDisplayContent,
   toolDisplayMetadata,
   toolDisplayTitle,
+  toolDisplayInput,
   type ExecuteCall,
 } from "../../util/tool-display"
 import { DialogExecute } from "./dialog-execute"
@@ -2850,7 +2851,9 @@ function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string;
       return toolDisplayMetadata(props.part.state)
     },
     get input() {
-      return typeof props.part.state.input === "string" ? {} : props.part.state.input
+      return typeof props.part.state.input === "string"
+        ? {}
+        : toolDisplayInput(props.part.name, props.part.state.input, toolDisplayMetadata(props.part.state))
     },
     get output() {
       if (props.part.state.status === "streaming") return undefined

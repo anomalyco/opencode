@@ -16,7 +16,8 @@ export async function waitForRunModel(
   const deadline = AbortSignal.timeout(options?.timeoutMs ?? MODEL_WAIT_TIMEOUT_MS)
   const waitSignal = AbortSignal.any([signal, deadline])
   const location = { directory }
-  const unavailable = `Model ${model.providerID}/${model.id} is unavailable`
+  const label = `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`
+  const unavailable = `Model ${label} is unavailable`
   let transportError: ClientError | undefined
   let acp = false
   while (!waitSignal.aborted) {
@@ -35,14 +36,23 @@ export async function waitForRunModel(
       const listed = await client.model.list({ location }, { signal: waitSignal })
       transportError = undefined
       const offered = listed.data.filter((item) => item.providerID === model.providerID)
-      if (offered.some((item) => item.id === model.id)) return
+      const exact = offered.find((item) => item.id === model.id)
+      if (exact) {
+        const isAcp = !exact.package && (acp || (!provider && exact.package === ""))
+        if (!isAcp || !model.variant || model.variant === "default") return
+        if (
+          exact.variants?.some(
+            (variant) => variant.id === model.variant && typeof variant.settings?.acpModelID === "string",
+          )
+        )
+          return
+        throw new Error(`${unavailable}; check agy and its available models`)
+      }
       if (provider && (!acp || provider.activation === "disabled")) throw new Error(unavailable)
       // Agy's legacy wire IDs can name a variant directly.
       if (
         offered.some(
-          (item) =>
-            !item.package &&
-            (item.modelID === model.id || item.variants?.some((variant) => variant.settings?.acpModelID === model.id)),
+          (item) => !item.package && item.variants?.some((variant) => variant.settings?.acpModelID === model.id),
         )
       )
         return

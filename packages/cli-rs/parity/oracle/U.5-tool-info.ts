@@ -38,6 +38,18 @@ const streaming = (input: string) => ({ status: "streaming", input })
 
 const cases: Array<[string, string, unknown, string?]> = [
   [
+    "ACP subagent summary",
+    "invoke_subagent",
+    completed({ role: "Reviewer", prompt: "Long private prompt" }, { title: "Launch subagent · Reviewer" }),
+  ],
+  ["ACP management summary", "manage_subagents", running({ action: "list" }, { title: "Manage subagents (list)" })],
+  [
+    "ACP task summary",
+    "manage_task",
+    completed({ action: "kill", taskId: "task-1" }, { title: "Manage task (kill · task-1)" }),
+  ],
+  ["ACP subagent without metadata", "invoke_subagent", running({ role: "Reviewer" })],
+  [
     "shell completed",
     "shell",
     completed({ command: "ls -la", description: "List" }, { exit: 0 }, [

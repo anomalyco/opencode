@@ -308,40 +308,49 @@ const layer = Layer.effect(
                   const selected = yield* prepareContext(sessionID)
                   const model = selected.session.model
                   const backend = yield* acpBackend(model)
-                  if (
-                    model &&
-                    backend &&
-                    pending._tag === "Promote" &&
-                    pending.items.some((item) => item.type === "user")
-                  ) {
-                    const priorMessages = transcript(yield* store.context(sessionID, "local"))
-                    if (shouldAutoCompactAcp(priorMessages, backend.id, compaction.autoCeiling)) {
-                      const target = yield* resolveAcp(selected, sessionID, model, backend, "compaction")
-                      if (!target.unavailable) {
-                        const compacted = yield* acp.compact({
-                          sessionID,
-                          model: target.model,
-                          backend,
-                          modelID: target.modelID,
-                          cwd: target.cwd,
-                          history: priorMessages,
-                          reason: "auto",
-                          unavailable: target.unavailable,
+                  const autoCompact =
+                    model && backend
+                      ? yield* Effect.gen(function* () {
+                          const priorMessages = transcript(yield* store.context(sessionID, "local"))
+                          if (!shouldAutoCompactAcp(priorMessages, backend.id, compaction.autoCeiling)) return
+                          const target = yield* resolveAcp(selected, sessionID, model, backend, "compaction")
+                          if (target.unavailable) return
+                          return { priorMessages, target }
                         })
-                        // Recoverable compaction failures (e.g. peer disconnect, timeout, truncated/empty summary)
-                        // fall back to promoting the user prompt onto a fresh peer with bounded history.
-                        if (compacted.status === "failed" && !compacted.recoverable)
-                          return yield* new StepFailedError({ error: compacted.error })
-                        // Re-enter the outer loop so lifecycle closure, controls, and model changes are re-checked.
-                        return undefined
-                      }
-                    }
-                  }
+                      : undefined
+                  const deferred = { compact: false }
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
                   const promoted = yield* inbox.promote(
                     sessionID,
                     entering && at._tag !== "Continue" ? promotable : "steer",
+                    autoCompact
+                      ? (items) => {
+                          if (!items.some((item) => item.type === "user")) return false
+                          deferred.compact = true
+                          return true
+                        }
+                      : undefined,
                   )
+                  if (deferred.compact && autoCompact && backend) {
+                    const compacted = yield* acp.compact({
+                      sessionID,
+                      model: autoCompact.target.model,
+                      backend,
+                      modelID: autoCompact.target.modelID,
+                      cwd: autoCompact.target.cwd,
+                      history: promoted
+                        ? transcript(yield* store.context(sessionID, "local"))
+                        : autoCompact.priorMessages,
+                      reason: "auto",
+                      unavailable: autoCompact.target.unavailable,
+                    })
+                    // Recoverable compaction failures (e.g. peer disconnect, timeout, truncated/empty summary)
+                    // fall back to promoting the user prompt onto a fresh peer with bounded history.
+                    if (compacted.status === "failed" && !compacted.recoverable)
+                      return yield* new StepFailedError({ error: compacted.error })
+                    // Re-enter the outer loop so lifecycle closure, controls, and model changes are re-checked.
+                    return undefined
+                  }
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
                   if (model && backend) {

@@ -53,6 +53,17 @@ function fillsMissingTarget(current: ToolCallUpdate, next: ToolCallUpdate) {
   )
 }
 
+function fillMissingDisplayInput(current: Record<string, unknown>, incoming: Record<string, unknown>) {
+  let changed = false
+  const next: Record<string, unknown> = { ...current }
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value === undefined || Object.hasOwn(next, key)) continue
+    next[key] = value
+    changed = true
+  }
+  return changed ? next : current
+}
+
 const permissionKinds = new Set(["read", "edit", "execute", "fetch"])
 const permissionNames = new Set(["read", "edit", "write", "shell", "webfetch"])
 
@@ -72,7 +83,7 @@ export function output(
   adapter: ToolAdapter,
   emit: (event: StreamEvent) => void,
   ask: Ask,
-  progress: (id: string, update: ToolCallUpdate) => void,
+  progress: (id: string, update: ToolCallUpdate, input?: Record<string, unknown>) => void,
   signal: AbortSignal,
   options?: { cwd?: string; complete?: Complete; fail?: Complete },
 ) {
@@ -81,6 +92,7 @@ export function output(
     settled: boolean
     published: boolean
     conflicting: boolean
+    supplemented: boolean
     update: ToolCallUpdate
     review?: { tool: Required<NormalizedTool>; rawInput: unknown }
     pending?: Promise<boolean>
@@ -104,6 +116,7 @@ export function output(
         settled: false,
         published: false,
         conflicting: false,
+        supplemented: false,
       }
       tools.set(update.toolCallId, entry)
     }
@@ -125,14 +138,38 @@ export function output(
       if (!terminal && !request && incomplete) return entry
       Object.assign(entry, translated, { published: true })
       emit(StreamEvent.toolCall({ id: entry.id, name: entry.name, providerExecuted: true, input: entry.input }))
+    } else if (!entry.review && !entry.permission) {
+      // Keep approval targets locked once published, while allowing non-permission display fields
+      // that arrive in later updates (such as subagent type/prompt) to fill missing keys.
+      const translated = adapter.normalize(entry.update, options?.cwd)
+      if (translated.name === entry.name && !translated.permission) {
+        const nextInput = fillMissingDisplayInput(entry.input, translated.input)
+        if (nextInput !== entry.input) {
+          entry.input = nextInput
+          entry.supplemented = true
+        }
+      }
     }
     if (!terminal) {
       const title = adapter.title?.(entry.name, entry.update, entry.input)
-      progress(entry.id, title ? { ...entry.update, title } : entry.update)
+      progress(
+        entry.id,
+        title ? { ...entry.update, title } : entry.update,
+        entry.supplemented ? entry.input : undefined,
+      )
       return entry
     }
     entry.settled = true
-    const result = adapter.format(entry.name, entry.update, entry.input, options?.cwd)
+    const rawResult = adapter.format(entry.name, entry.update, entry.input, options?.cwd)
+    const result = entry.supplemented
+      ? {
+          ...rawResult,
+          metadata: {
+            ...rawResult.metadata,
+            acpInput: entry.input,
+          },
+        }
+      : rawResult
     const formatted = unsupported.has(entry.id)
       ? {
           ...result,

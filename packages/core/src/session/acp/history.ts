@@ -158,6 +158,10 @@ function fitCheckpointHistory(
       used += bytes
       continue
     }
+    if (!recent.length) {
+      const fitted = fitEntry(entry, maxBytes - used - 1)
+      if (fitted) recent.push(fitted)
+    }
     break
   }
   recent.reverse()

@@ -38,6 +38,9 @@ const titles = new Map([
   ["skill", "ui.tool.skill"],
   ["patch", "ui.tool.patch"],
   ["question", "ui.tool.questions"],
+  ["invoke_subagent", "ui.tool.launchSubagent"],
+  ["manage_subagents", "ui.tool.manageSubagents"],
+  ["manage_task", "ui.tool.manageTask"],
 ])
 
 /** A call that failed: the tool tagged Failed, open or closed; opening it shows the error itself. */

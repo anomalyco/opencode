@@ -16,15 +16,12 @@ export const antigravityBackend: AcpBackend.Descriptor = {
     return antigravityTools
   },
   resolve(available, model, directory) {
-    const modelID = antigravityRoute(available, model)
-    if (!modelID) return
-    const catalogModelID =
-      available.find(
-        (item) =>
-          item.providerID === model.providerID &&
-          (item.id === model.id || item.variants.some((variant) => variant.settings?.acpModelID === model.id)),
-      )?.id ?? model.id
-    return { modelID, onContextLimit: (size) => recordContextLimit(directory, catalogModelID, size) }
+    const routed = antigravityRoute(available, model)
+    if (!routed) return
+    return {
+      modelID: routed.modelID,
+      onContextLimit: (size) => recordContextLimit(directory, routed.catalogModelID, size),
+    }
   },
   unavailable: (model) =>
     `Model ${model.id}${model.variant ? `#${model.variant}` : ""} is unavailable; check agy and its available models`,

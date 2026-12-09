@@ -112,13 +112,15 @@ export function antigravityRoute(models: readonly Model.Info[], ref: Model.Ref) 
   const offered = models.filter((model) => model.providerID === ref.providerID)
   const exact = offered.find((model) => model.id === ref.id)
   if (exact) {
-    if (!ref.variant || ref.variant === "default") return exact.modelID
+    if (!ref.variant || ref.variant === "default") return { modelID: exact.modelID, catalogModelID: exact.id }
     const target = exact.variants.find((variant) => variant.id === ref.variant)?.settings?.acpModelID
-    if (typeof target === "string") return target
+    if (typeof target === "string") return { modelID: target, catalogModelID: exact.id }
     return
   }
   // Old IDs name an exact choice, independently of any stale variant in saved clients.
   for (const model of offered) {
-    if (model.variants.some((variant) => variant.settings?.acpModelID === ref.id)) return ref.id
+    if (model.variants.some((variant) => variant.settings?.acpModelID === ref.id)) {
+      return { modelID: ref.id, catalogModelID: model.id }
+    }
   }
 }

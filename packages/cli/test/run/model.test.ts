@@ -64,3 +64,61 @@ test("reports definitive catalog errors without retrying", async () => {
   ).rejects.toThrow("UnexpectedStatus: 403")
   expect(reads).toBe(1)
 })
+
+test("rejects an unpublished Antigravity variant immediately", async () => {
+  let reads = 0
+  const sdk = client((route) => {
+    if (route.pathname === "/api/provider/antigravity") return Response.json({ data: { id: providerID, package: "" } })
+    expect(route.pathname).toBe("/api/model")
+    reads++
+    return Response.json({
+      data: [
+        { providerID, id: "gemini", package: "", variants: [{ id: "high", settings: { acpModelID: "gemini-high" } }] },
+      ],
+    })
+  })
+  await expect(
+    waitForRunModel(sdk, directory, { providerID, id: "gemini", variant: "ultra" }, new AbortController().signal, {
+      timeoutMs: 1000,
+    }),
+  ).rejects.toThrow("Model antigravity/gemini#ultra is unavailable; check agy")
+  expect(reads).toBe(1)
+})
+
+test.each([
+  { package: undefined, variant: "high" },
+  { package: "@ai-sdk/test", variant: "custom-api-variant" },
+])("accepts a valid variant on the inherited ACP or explicit API route: $variant", async (selection) => {
+  const sdk = client((route) => {
+    if (route.pathname === "/api/provider/antigravity") return Response.json({ data: { id: providerID, package: "" } })
+    return Response.json({
+      data: [
+        {
+          providerID,
+          id: "gemini",
+          package: selection.package,
+          variants: [{ id: "high", settings: { acpModelID: "gemini-high" } }],
+        },
+      ],
+    })
+  })
+  await waitForRunModel(
+    sdk,
+    directory,
+    { providerID, id: "gemini", variant: selection.variant },
+    new AbortController().signal,
+  )
+})
+
+test("rejects an unadvertised wire ID even when it matches a configured modelID", async () => {
+  const sdk = client((route) => {
+    if (route.pathname === "/api/provider/antigravity") return Response.json({ data: { id: providerID, package: "" } })
+    return Response.json({ data: [{ providerID, id: "alias", modelID: "hidden-wire-id", variants: [] }] })
+  })
+  await expect(
+    waitForRunModel(sdk, directory, { providerID, id: "hidden-wire-id" }, new AbortController().signal, {
+      timeoutMs: 100,
+      pollMs: 10,
+    }),
+  ).rejects.toThrow("Model antigravity/hidden-wire-id is unavailable")
+})

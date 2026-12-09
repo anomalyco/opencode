@@ -284,6 +284,12 @@ fn normalize_file(value: &Value) -> Option<Value> {
 }
 
 fn fallback_inline(frame: &Frame) -> ToolInline {
+    if matches!(frame.name, "invoke_subagent" | "manage_subagents" | "manage_task")
+        && let Some(title) =
+            frame.meta.get("title").and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty())
+    {
+        return inline("⚙", title.to_owned());
+    }
     let input = frame.input.iter().collect::<IndexMap<_, _>>();
     let input = if input.is_empty() { "Unknown".to_owned() } else { serde_json::to_string(&input).unwrap_or_default() };
     inline("⚙", format!("{} {input}", frame.name))

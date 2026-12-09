@@ -799,6 +799,60 @@ describe("ACP output translation", () => {
       { title: "Run manage_subagents" },
     ])
 
+    // Incremental passthrough updates fill missing display fields without mutating already published ones.
+    const lateEvents: StreamEvent[] = []
+    const lateProgress: Array<{ title?: string | null; input?: Record<string, unknown> }> = []
+    const lateCompleted: Array<{ name: string; text: string; metadata?: Record<string, unknown> }> = []
+    const incremental = output(
+      antigravityTools,
+      (event) => lateEvents.push(event),
+      async () => false,
+      (_id, update, input) => lateProgress.push({ title: update.title, input }),
+      new AbortController().signal,
+      {
+        cwd: "/project",
+        complete: (_id, name, result) => lateCompleted.push({ name, text: result.text, metadata: result.metadata }),
+      },
+    )
+    incremental.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "sub-late",
+      name: "invoke_subagent",
+      title: "Run invoke_subagent",
+      status: "in_progress",
+      rawInput: { Role: "Spec Reviewer" },
+    })
+    incremental.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "sub-late",
+      status: "completed",
+      rawInput: { Role: "Mutated Role", TypeName: "research", Prompt: "Check ACP spec." },
+      rawOutput: "done",
+    })
+    expect(lateEvents).toEqual([
+      expect.objectContaining({
+        type: "tool-call",
+        name: "invoke_subagent",
+        input: { role: "Spec Reviewer", description: "Spec Reviewer" },
+      }),
+    ])
+    expect(lateProgress).toEqual([{ title: "Launch subagent · Spec Reviewer", input: undefined }])
+    expect(lateCompleted).toEqual([
+      {
+        name: "invoke_subagent",
+        text: "done",
+        metadata: {
+          title: "Launch subagent · Spec Reviewer (research)",
+          acpInput: {
+            role: "Spec Reviewer",
+            type: "research",
+            prompt: "Check ACP spec.",
+            description: "Spec Reviewer",
+          },
+        },
+      },
+    ])
+
     expect(completed).toEqual([
       {
         name: "invoke_subagent",
@@ -994,10 +1048,7 @@ describe("ACP output translation", () => {
         input: {},
       }),
     ])
-    expect(progressed).toEqual([
-      { title: "Launch subagent · Reviewer (research)" },
-      { title: "Edit first.txt" },
-    ])
+    expect(progressed).toEqual([{ title: "Launch subagent · Reviewer (research)" }, { title: "Edit first.txt" }])
     expect(completed).toEqual([
       {
         name: "invoke_subagent",
@@ -1166,9 +1217,16 @@ describe("ACP output translation", () => {
   })
 
   test("locks an edit preview supplied for the first approval", async () => {
-    const turn = output(antigravityTools, () => {}, async () => true, () => {}, new AbortController().signal, {
-      cwd: "/project",
-    })
+    const turn = output(
+      antigravityTools,
+      () => {},
+      async () => true,
+      () => {},
+      new AbortController().signal,
+      {
+        cwd: "/project",
+      },
+    )
     turn.update({
       sessionUpdate: "tool_call",
       toolCallId: "edit-preview",

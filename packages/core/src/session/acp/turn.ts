@@ -379,8 +379,14 @@ export const make = Effect.gen(function* () {
                       { signal },
                     ).catch(() => false)
                   },
-                  (id, update) =>
-                    enqueue(publisher.progress(id, { title: update.title ?? null, acpStatus: update.status ?? null })),
+                  (id, update, toolInput) =>
+                    enqueue(
+                      publisher.progress(id, {
+                        title: update.title ?? null,
+                        acpStatus: update.status ?? null,
+                        ...(toolInput && Object.keys(toolInput).length > 0 ? { acpInput: toolInput } : {}),
+                      }),
+                    ),
                   permissionSignal,
                   {
                     cwd: input.cwd,
@@ -488,7 +494,7 @@ export const make = Effect.gen(function* () {
           trace?.(Exit.hasInterrupts(result) ? "interrupted" : "failed")
           yield* Effect.promise(async () => {
             await task?.catch(() => {})
-            if (!input.unavailable) await remove(input.sessionID)
+            await remove(input.sessionID)
             await writes.drain().catch(() => {})
           })
         }
@@ -578,8 +584,12 @@ export const make = Effect.gen(function* () {
 
   const compact = Effect.fn("SessionAcpTurn.compact")(function* (input: CompactInput) {
     const key = mappingKey(input.sessionID, input.backend.id)
-    const hasHistory = input.history.some(
-      (message) => message.type === "user" || message.type === "assistant" || message.type === "compaction",
+    const history = input.history.filter((message) => message.type !== "compaction" || message.status !== "running")
+    const hasHistory = history.some(
+      (message) =>
+        message.type === "user" ||
+        message.type === "assistant" ||
+        (message.type === "compaction" && message.status === "completed"),
     )
     if (!hasHistory) {
       const error = { type: "compaction.unavailable" as const, message: "Nothing to compact yet" }
@@ -594,18 +604,12 @@ export const make = Effect.gen(function* () {
       return { status: "failed" as const, error, recoverable: false as const }
     }
     const mapping = Schema.decodeUnknownOption(Mapping)(yield* kv.get(key))
-    const saved = checkpoint(
-      input.history,
-      input.backend.id,
-      input.cwd,
-      input.sessionID,
-      Option.getOrUndefined(mapping),
-    )
+    const saved = checkpoint(history, input.backend.id, input.cwd, input.sessionID, Option.getOrUndefined(mapping))
     const context = yield* Effect.context<never>()
     const runEffect = Effect.runPromiseWith(context)
     const writes = orderedWrites()
     const enqueue = (effect: Effect.Effect<unknown>) => writes.enqueue(() => runEffect(effect))
-    const hasPrevious = input.history.some((message) => message.type === "compaction" && message.status === "completed")
+    const hasPrevious = history.some((message) => message.type === "compaction" && message.status === "completed")
     const instruction = `${buildPrompt(hasPrevious, false, false)}\n\nDo not invoke any tools or modify any files. Output only the summary.`
     let task: Promise<{ text: string; response: Awaited<ReturnType<Peer["prompt"]>> }> | undefined
     let compactionUsage: Awaited<ReturnType<Peer["prompt"]>>["usage"]
@@ -651,7 +655,7 @@ export const make = Effect.gen(function* () {
                 const stopListening = cancelOnAbort(peer, signal)
                 try {
                   signal.throwIfAborted()
-                  const priorBlocks = content(input.history.slice(offset), [], input.model, false, {
+                  const priorBlocks = content(history.slice(offset), [], input.model, false, {
                     backendID: input.backend.id,
                   }).blocks
                   // A failed request may already have run tools, even if the agent never streamed text.
@@ -681,7 +685,7 @@ export const make = Effect.gen(function* () {
         ).pipe(Effect.exit)
         yield* Effect.promise(async () => {
           await task?.catch(() => {})
-          if (!input.unavailable) await remove(input.sessionID)
+          await remove(input.sessionID)
           await writes.drain().catch(() => {})
         })
         if (Exit.isFailure(result)) {

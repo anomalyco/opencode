@@ -4,6 +4,23 @@ import { normalizeTool, toolEntryBody, toolInlineInfo, toolOutputText, toolPath,
 import { canonicalToolPart } from "./fixture/tool-part"
 
 describe("Mini tool presentation", () => {
+  test("keeps late ACP prompt fields available in normalized tool input", () => {
+    const part = canonicalToolPart("invoke_subagent", {
+      status: "completed",
+      input: { role: "Reviewer" },
+      metadata: {
+        title: "Launch subagent · Reviewer (research)",
+        acpInput: { role: "Changed", type: "research", prompt: "Review the specification" },
+      },
+      content: [{ type: "text", text: "done" }],
+    })
+    expect(normalizeTool(part).state.input).toMatchObject({
+      role: "Reviewer",
+      type: "research",
+      prompt: "Review the specification",
+    })
+    expect(toolInlineInfo(part).title).toBe("Launch subagent · Reviewer (research)")
+  })
   test("uses V2 shell output without the model-facing status", () => {
     expect(
       toolOutputText("shell", [
