@@ -29,10 +29,7 @@ it.live("lists background jobs by session, kind, and descendants until completio
     const captured = yield* Deferred.make<Job.Interface>()
     const jobNode = makeGlobalNode({
       service: Job.Service,
-      layer: Layer.effect(
-        Job.Service,
-        Job.make.pipe(Effect.tap((service) => Deferred.succeed(captured, service))),
-      ),
+      layer: Layer.effect(Job.Service, Job.make.pipe(Effect.tap((service) => Deferred.succeed(captured, service)))),
       deps: [Database.node],
     })
     const handler = yield* ServerFetch.make(
@@ -182,5 +179,56 @@ it.live("lists background jobs by session, kind, and descendants until completio
     if (subagentBg?.notificationID) yield* jobs.completeBackground(subagentBg.notificationID)
     if (childShellBg?.notificationID) yield* jobs.completeBackground(childShellBg.notificationID)
     if (imageBg?.notificationID) yield* jobs.completeBackground(imageBg.notificationID)
+  }),
+)
+
+it.live("cancels a background job quietly without leaving a completion notice", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-job-cancel-quiet-")).path
+    const global = path.join(dir, "global")
+    const project = path.join(dir, "project")
+    yield* Effect.promise(() => Promise.all([global, project].map((item) => fs.mkdir(item, { recursive: true }))))
+
+    const captured = yield* Deferred.make<Job.Interface>()
+    const jobNode = makeGlobalNode({
+      service: Job.Service,
+      layer: Layer.effect(Job.Service, Job.make.pipe(Effect.tap((service) => Deferred.succeed(captured, service)))),
+      deps: [Database.node],
+    })
+    const handler = yield* ServerFetch.make(
+      {
+        app: { version: "test" },
+        database: { path: path.join(dir, "opencode.db") },
+        config: { directory: global, project: false },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      },
+      { overrides: [Job.node.replace(jobNode)] },
+    )
+    const jobs = yield* Deferred.await(captured)
+    const api = client(handler)
+
+    const root = yield* Effect.promise(() => api.session.create({ location: { directory: project } }))
+    const rootID = Session.ID.make(root.id)
+    const gate = yield* Deferred.make<string>()
+    let stopped = false
+
+    yield* jobs.start({
+      id: "sh_quiet",
+      type: "shell",
+      title: "sleep 3600",
+      recovery: { kind: "shell", sessionID: rootID, shellID: "sh_quiet", command: "sleep 3600" },
+      run: Deferred.await(gate),
+      cancel: Effect.sync(() => {
+        stopped = true
+      }),
+    })
+    yield* jobs.background("sh_quiet")
+
+    yield* Effect.promise(() => api.experimental.job.cancel({ id: "sh_quiet", quiet: true }))
+
+    expect(stopped).toBe(true)
+    expect(yield* jobs.wait({ id: "sh_quiet" })).toEqual({ timedOut: false })
+    expect(yield* Effect.promise(() => api.experimental.job.list({ sessionID: root.id }))).toEqual([])
   }),
 )

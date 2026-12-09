@@ -157,7 +157,7 @@
 "experimental.secret.set":{"method":"PUT","path":"/api/experimental/secret","fields":[["name","payload",false,null],["value","payload",false,null],["scope","payload",false,null],["projectID","payload",true,null]],"body":"object","reply":"data"},
 "experimental.secret.remove":{"method":"DELETE","path":"/api/experimental/secret","fields":[["name","query",false,"string"],["scope","query",false,"(\"global\" | \"project\")"],["projectID","query",true,"string?"]],"body":null,"reply":"empty"},
 "experimental.job.list":{"method":"GET","path":"/api/experimental/job","fields":[["sessionID","query",true,"string?"],["kind","query",true,"(\"shell\" | \"subagent\" | \"image\" | \"video\" | \"codemode\")?"],["status","query",true,"(\"running\" | \"completed\" | \"error\" | \"cancelled\")?"],["descendants","query",true,"boolean?"]],"body":null,"reply":"data"},
-"experimental.job.cancel":{"method":"POST","path":"/api/experimental/job/:id/cancel","fields":[["id","params",false,"string"]],"body":null,"reply":"empty"},
+"experimental.job.cancel":{"method":"POST","path":"/api/experimental/job/:id/cancel","fields":[["id","params",false,"string"],["quiet","query",true,"boolean?"]],"body":null,"reply":"empty"},
 "experimental.machine.list":{"method":"GET","path":"/api/experimental/machine","fields":[],"body":null,"reply":"data"},
 "experimental.machine.add":{"method":"POST","path":"/api/experimental/machine","fields":[["name","payload",false,null],["reach","payload",false,null],["replace","payload",true,null]],"body":"object","reply":"data"},
 "experimental.machine.remove":{"method":"DELETE","path":"/api/experimental/machine/:name","fields":[["name","params",false,"string"]],"body":null,"reply":"empty"},

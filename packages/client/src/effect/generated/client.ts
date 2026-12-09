@@ -1969,7 +1969,9 @@ const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (
 
 const EndpointExperimentalJobCancel = (raw: RawClient["server.experimental"]) => (input: ExperimentalJobCancelInput) =>
   preserveEffect<ExperimentalJobCancelOutput>()(
-    raw["job.cancel"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
+    raw["job.cancel"]({ params: { id: input["id"] }, query: { quiet: input["quiet"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
   )
 
 const EndpointExperimentalMachineList = (raw: RawClient["server.experimental"]) => () =>

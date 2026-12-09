@@ -15386,6 +15386,20 @@
               "type": "string"
             },
             "required": true
+          },
+          {
+            "name": "quiet",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["true", "false"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "When true, cancel without sending a completion notice to the owning session."
           }
         ],
         "security": [],

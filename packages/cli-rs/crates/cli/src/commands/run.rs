@@ -158,6 +158,7 @@ async fn execute(
         json,
         auto: args.permissions.auto(),
         standalone: server.is_standalone(),
+        background_timeout: args.background_timeout.map(|seconds| std::time::Duration::from_secs(u64::from(seconds))),
         signal,
         exit: exit.clone(),
     })

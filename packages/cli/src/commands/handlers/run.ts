@@ -31,6 +31,7 @@ export default Runtime.handler(Commands.commands.run, (input) =>
           title: Option.getOrUndefined(input.title),
           archived: input.archived,
           thinking: input.thinking,
+          backgroundTimeout: Option.getOrUndefined(input.backgroundTimeout),
           auto: input.auto || input.yolo || input.dangerouslySkipPermissions,
         },
         controller.signal,

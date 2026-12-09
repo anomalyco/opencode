@@ -1934,6 +1934,9 @@ pub fn experimental_job_list(input: &ExperimentalJobListInput) -> Call<Experimen
 pub fn experimental_job_cancel(input: &ExperimentalJobCancelInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401]);
     call.path = format!("/api/experimental/job/{}/cancel", call.param(&input.id));
+    if let Some(value) = &input.quiet {
+        call.query("quiet", value);
+    }
     call
 }
 
@@ -3463,9 +3466,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
-        "experimental.job.cancel" => {
-            Some((|| Ok(experimental_job_cancel(&ExperimentalJobCancelInput { id: field(input, "id")? }).cast()))())
-        }
+        "experimental.job.cancel" => Some((|| {
+            Ok(experimental_job_cancel(&ExperimentalJobCancelInput {
+                id: field(input, "id")?,
+                quiet: field(input, "quiet")?,
+            })
+            .cast())
+        })()),
         "experimental.machine.list" => Some((|| Ok(experimental_machine_list().cast()))()),
         "experimental.machine.add" => Some((|| {
             Ok(experimental_machine_add(&ExperimentalMachineAddInput {

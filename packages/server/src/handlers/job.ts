@@ -22,8 +22,8 @@ export const makeJob = Effect.gen(function* () {
         data: yield* SessionBackground.list(jobs, lookup, query),
       }
     }),
-    cancel: Effect.fn("JobHandler.cancel")(function* (id: string) {
-      yield* jobs.cancel(id)
+    cancel: Effect.fn("JobHandler.cancel")(function* (id: string, options?: { readonly quiet?: boolean }) {
+      yield* jobs.cancel(id, options)
     }),
   }
 })
