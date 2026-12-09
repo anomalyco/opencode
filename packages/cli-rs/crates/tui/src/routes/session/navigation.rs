@@ -203,18 +203,19 @@ impl Inner {
     }
 
     /// `alignMessage`: stops following the bottom, adds the slack the target needs, and scrolls once
-    /// that is laid out. Short of the newest row, newer rows mount instead of the slack.
+    /// that is laid out. Short of the newest row, newer rows mount instead of the slack, and short of the tail newer
+    /// pages load (a Timeline jump's page can end at its prompt), unless the reader moves meanwhile.
     fn align(&self, tui: &Tui, id: String, top: f64) {
         let slack = slack(top, self.height(), self.rows_height());
-        if slack > 0.0 && self.transcript.mount_newer(tui) {
-            after_layout(
-                &tui.app,
-                bind!(self.this, |inner| {
-                    if let Some(tui) = inner.tui.upgrade() {
-                        inner.align(&tui, id, top);
-                    }
-                }),
-            );
+        let (_, at) = self.transcript.scroll().scroll_position();
+        let target = id.clone();
+        let below = slack > 0.0
+            && self.below(tui, move |inner, tui, more| {
+                if more && inner.transcript.scroll().scroll_position().1 == at {
+                    inner.align(tui, target, top);
+                }
+            });
+        if below {
             return;
         }
         self.transcript.clear_resize_pin();

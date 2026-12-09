@@ -136,6 +136,15 @@ impl Inner {
         *self.settings.borrow_mut() = Some(tui.settings.subscribe(bind!(weak, |inner, tui| {
             inner.configure(&tui.settings.info());
             inner.register(tui);
+            // A verbosity that folds more can leave the rows shorter than the view.
+            after_layout(
+                &tui.app,
+                bind!(inner.this, |inner| {
+                    if let Some(tui) = inner.tui.upgrade() {
+                        inner.fill(&tui);
+                    }
+                }),
+            );
         })));
         let weak = self.this.clone();
         self.latest.mouse_pointer(MousePointer::POINTER).on_click(bind!(weak, |inner, _, _| {
@@ -429,15 +438,73 @@ impl Inner {
                 after_layout(
                     &tui.app,
                     bind!(inner.this, |inner| {
-                        if !inner.first_jump.get() {
-                            return;
+                        if let Some(tui) = inner.tui.upgrade() {
+                            inner.fill_head(&tui);
                         }
-                        inner.transcript.scroll().scroll_to(0.0, 0.0);
-                        inner.end_first_jump();
                     }),
                 );
             }),
         );
+    }
+
+    /// Ends `session.first`'s jump at the top once the head is laid out. Folded turns can leave the head shorter than
+    /// the view: it takes the rows below it first, until it fills (see [`Self::below`]). A move of the reader's
+    /// meanwhile ends the jump, and with it the page read (`clear_navigation`).
+    fn fill_head(&self, tui: &Tui) {
+        if !self.first_jump.get() {
+            return;
+        }
+        self.transcript.scroll().scroll_to(0.0, 0.0);
+        let short = self.rows_height() < self.height();
+        if !short
+            || !self.below(tui, |inner, tui, more| if more { inner.fill_head(tui) } else { inner.end_first_jump() })
+        {
+            self.end_first_jump();
+        }
+    }
+
+    /// Takes the rows below while the rows stop short of the view (see [`Self::below`]), once a change shortened them or
+    /// grew the view, unless the reader moves meanwhile. Rows short of the view do not resize the content, so the hint
+    /// follows here.
+    fn fill(&self, tui: &Tui) {
+        if self.first_jump.get() {
+            return;
+        }
+        let (_, at) = self.transcript.scroll().scroll_position();
+        let short = self.rows_height() < self.height();
+        let below = short
+            && self.below(tui, move |inner, tui, more| {
+                if more && inner.transcript.scroll().scroll_position().1 == at {
+                    inner.fill(tui);
+                }
+            });
+        if !below {
+            self.update_away();
+        }
+    }
+
+    /// Mounts the rows below the window, or past the loaded ones reads the next newer page while the window stops short
+    /// of the tail and holds fewer than [`opencode_store::MAX_MESSAGES`]. `then` runs once what came is laid out, with
+    /// whether anything did (a page that fails does not). Returns false when nothing is below.
+    pub(super) fn below(&self, tui: &Tui, then: impl FnOnce(&Inner, &Tui, bool) + 'static) -> bool {
+        let laid = bind!(self.this, |inner, tui: &Tui, more: bool| {
+            after_layout(
+                &tui.app,
+                bind!(inner.this, |inner| {
+                    if let Some(tui) = inner.tui.upgrade() {
+                        then(&inner, &tui, more);
+                    }
+                }),
+            )
+        });
+        if self.transcript.mount_newer(tui) {
+            laid(tui, true);
+            return true;
+        }
+        let room = self.transcript.session().is_some_and(|session| {
+            tui.data.read(|state| state.messages(&session).len() < opencode_store::MAX_MESSAGES)
+        });
+        room && self.transcript.load_newer(tui, laid)
     }
 
     fn end_first_jump(&self) {
@@ -538,6 +605,9 @@ impl Inner {
                 return true;
             }
             inner.update_away();
+            if let Some(tui) = inner.tui.upgrade() {
+                inner.fill(&tui);
+            }
             false
         });
     }

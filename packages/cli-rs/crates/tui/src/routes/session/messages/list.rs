@@ -839,9 +839,15 @@ impl Transcript {
         let near = grouping::rows_after(&model.weights, model.window_end(), BACKFILL_CHUNK) >= model.specs.len();
         drop(model);
         if near {
-            inner.load_newer(tui);
+            inner.load_newer(tui, |_, _| {});
         }
         grew
+    }
+
+    /// Loads the next newer page while the loaded messages stop short of the tail, then runs `done` with whether it
+    /// landed. Returns whether a page loads.
+    pub fn load_newer(&self, tui: &Tui, done: impl FnOnce(&Tui, bool) + 'static) -> bool {
+        self.0.load_newer(tui, done)
     }
 
     /// Mounted rows with their message and content y, top to bottom (`anchors.messagePositions`
@@ -2123,12 +2129,13 @@ impl Inner {
         true
     }
 
-    /// Loads the next newer page while the loaded messages stop short of the tail. Past
-    /// [`opencode_store::MAX_MESSAGES`], the oldest pages a page above the mounted rows drop.
-    fn load_newer(&self, tui: &Tui) {
-        let Some(session) = self.model.borrow().session.clone() else { return };
+    /// Loads the next newer page while the loaded messages stop short of the tail, then runs `done` with whether it
+    /// landed. Returns whether a page loads. Past [`opencode_store::MAX_MESSAGES`], the oldest pages a page above the
+    /// mounted rows drop.
+    fn load_newer(&self, tui: &Tui, done: impl FnOnce(&Tui, bool) + 'static) -> bool {
+        let Some(session) = self.model.borrow().session.clone() else { return false };
         if self.model.borrow().loading || !tui.data.read(|state| state.has_newer_messages(&session)) {
-            return;
+            return false;
         }
         let keep = self.keep(tui);
         let mut model = self.model.borrow_mut();
@@ -2144,11 +2151,14 @@ impl Inner {
             tui.data.message_window(&session, Window::Newer, keep),
             bind!(self.this, |inner, _, result| {
                 inner.model.borrow_mut().loading = false;
-                if let (Err(error), Some(tui)) = (result, inner.tui.upgrade()) {
+                let Some(tui) = inner.tui.upgrade() else { return };
+                if let Err(error) = &result {
                     tui.toasts.error(error.tui_message());
                 }
+                done(&tui, result.is_ok());
             }),
         );
+        true
     }
 
     /// The oldest and newest message of the mounted rows: a page that loads drops pages only past these.

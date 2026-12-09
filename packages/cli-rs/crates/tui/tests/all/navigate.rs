@@ -276,6 +276,31 @@ fn first_mounts_the_head_and_newer_rows_mount_on_the_way_down() {
     assert_eq!(thumb(&screen), head_thumb, "{screen}");
 }
 
+/// At Low verbosity a run of reads folds into one row, so the first page can be shorter than the view: `Home` takes
+/// newer pages until the view fills, without a scroll, and stops reading at [`MAX_MESSAGES`].
+#[test]
+fn first_fills_a_view_the_folded_first_page_leaves_short() {
+    let first = |reads: u64| {
+        let mut messages = vec![user("msg_000a", 1, "Question 0")];
+        messages.extend((0..reads).map(|at| {
+            let message = assistant(&format!("msg_000b{at:03}"), 2 + at, json!([read(&format!("call_0_{at}"), "a")]));
+            support::merge(message, json!({ "finish": "tool-calls" }))
+        }));
+        // The newest page starts at a prompt, so no older page reads for a cut turn.
+        messages.extend(turns(10));
+        let h = open_until(messages, Info::default(), "Answer 10 three.", 25);
+        let screen = h.press("ctrl+g");
+        assert!(screen.contains("┃  Question 0\n"), "{screen}");
+        (h.older.load(Ordering::SeqCst), h.tui.data.read(|state| state.messages(&"ses_n".into()).len()), screen)
+    };
+    let (reads, _, screen) = first(150);
+    assert!(screen.contains("Answer 1 one."), "{screen}");
+    assert_eq!(reads, 2, "two newer pages fill the view");
+    let (reads, loaded, screen) = first(600);
+    assert!(!screen.contains("Question 1"), "{screen}");
+    assert_eq!((reads, loaded), (6, 420), "the reads stop at the window's cap");
+}
+
 #[test]
 fn message_navigation_aligns_messages_with_the_top() {
     let mut messages = turns(30);
