@@ -8,7 +8,7 @@ import { Option } from "effect"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import type { SessionMessageAssistantTool } from "@opencode/client/promise"
 import { useData, type McpAppSource } from "../context"
-import { currentToolInput, currentToolMetadata, currentToolOutput } from "../message/current-tool-state"
+import { currentToolInput, currentToolMetadata } from "../message/current-tool-state"
 import {
   createMcpAppBridge,
   decodeMcpAppMessage,
@@ -45,7 +45,7 @@ export function ToolMcpApp(props: ToolProps) {
     const app = source()
     const session = sessionID()
 
-    if (!view || !app?.panel || !session || !props.id) return undefined
+    if (!view || !app || !session || !props.id || !McpAppPanel.available()) return undefined
 
     return { id: panelID(key), sessionID: session, ...view, source: app }
   }
@@ -74,7 +74,6 @@ export function ToolMcpApp(props: ToolProps) {
                         source={source}
                         sessionID={sessionID}
                         input={view().input}
-                        output={view().output}
                         onContentRendered={props.onContentRendered}
                         onPanel={panelView(key) ? () => move(key) : undefined}
                       />
@@ -116,7 +115,6 @@ export function McpAppPanelContent(props: { view: McpAppPanelView }) {
       source={props.view.source}
       sessionID={props.view.sessionID}
       input={props.view.input}
-      output={props.view.output}
       fill
     />
   )
@@ -148,7 +146,6 @@ export function GroupMcpApps(props: { tools: readonly SessionMessageAssistantToo
           status={tool.state.status}
           input={currentToolInput(tool)}
           metadata={currentToolMetadata(tool)}
-          output={currentToolOutput(tool)}
           onContentRendered={props.onContentRendered}
         />
       )}
@@ -161,7 +158,6 @@ type McpAppProps = {
   source: McpAppSource
   sessionID: string
   input: ToolProps["input"]
-  output?: string
   onContentRendered?: () => void
   /** Puts the view in the side panel; without it, the view has no such action. */
   onPanel?: () => void
@@ -260,7 +256,7 @@ function McpAppFrame(props: McpAppProps & { document: McpAppDocument }) {
     // Tool input and metadata are store proxies, which postMessage cannot clone; a JSON copy is plain data.
     post: (message) => frame?.contentWindow?.postMessage(JSON.parse(JSON.stringify(message)), "*"),
     toolInput: props.input,
-    toolResult: mcpAppToolResult(props.call, props.output),
+    toolResult: mcpAppToolResult(props.call),
   })
 
   makeEventListener(window, "message", (event) => {

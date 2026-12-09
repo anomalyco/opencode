@@ -107,7 +107,6 @@ const source: McpAppSource = {
     }),
   openLink: (url) => window.open(url, "_blank", "noopener"),
   version: "lab",
-  panel: true,
 }
 
 function forecastCall(id: string, weather: ReturnType<typeof forecast>): SessionMessageAssistantTool {
@@ -119,7 +118,14 @@ function forecastCall(id: string, weather: ReturnType<typeof forecast>): Session
       status: "completed",
       input: { city: weather.city },
       content: [{ type: "text", text: `${weather.city}: ${weather.temperature}°, ${weather.sky.toLowerCase()}` }],
-      metadata: { mcpApp: { server: "weather", tool: "forecast", resourceUri: URI, structuredContent: weather } },
+      metadata: {
+        mcpApp: {
+          server: "weather",
+          resourceUri: URI,
+          content: [{ type: "text", text: `${weather.city}: ${weather.temperature}°, ${weather.sky.toLowerCase()}` }],
+          structuredContent: weather,
+        },
+      },
     },
     time: { created: LAB_TIME + 40_000, ran: LAB_TIME + 40_100, completed: LAB_TIME + 40_400 },
   }
@@ -195,12 +201,9 @@ const messages: SessionMessageInfo[] = [
 const document: SessionDocument = { sessionID: CURRENT_SESSION_ID, messages, status: { type: "idle" }, diffs: [] }
 
 // The side region as the app draws it for this panel: a tab per view in the strip, the selected one filling the rest.
-function SidePanel() {
+function SidePanel(props: { selected?: string; select: (id: string) => void }) {
   const views = () => McpAppPanel.list(CURRENT_SESSION_ID)
-  const [selected, setSelected] = createSignal<string>()
-  const active = () => views().find((view) => view.id === selected()) ?? views().at(-1)
-
-  onCleanup(McpAppPanel.connect({ show: (view) => setSelected(view.id), close: () => {} }))
+  const active = () => views().find((view) => view.id === props.selected) ?? views().at(-1)
 
   return (
     <div class="flex min-h-0 flex-1 flex-col">
@@ -214,7 +217,7 @@ function SidePanel() {
                 "text-v2-text-text-muted": active()?.id !== view.id,
               }}
             >
-              <button type="button" class="flex min-w-0 items-center gap-1.5" onClick={() => setSelected(view.id)}>
+              <button type="button" class="flex min-w-0 items-center gap-1.5" onClick={() => props.select(view.id)}>
                 <Icon name="layout-right" size="small" class="shrink-0" />
                 <span class="truncate">
                   {view.call.server} app · {String(view.input.city ?? "")}
@@ -243,6 +246,11 @@ function SidePanel() {
 }
 
 function Story() {
+  const [selected, setSelected] = createSignal<string>()
+
+  // The panel is there from the start, as the desktop's side panel plugin is, so views offer to move.
+  onCleanup(McpAppPanel.connect({ show: (view) => setSelected(view.id), close: () => {} }))
+
   return (
     <SessionPreview
       title="Plan the team offsite"
@@ -250,7 +258,11 @@ function Story() {
       document={document}
       flags={{ mcp_apps: true }}
       mcpApp={source}
-      side={McpAppPanel.list(CURRENT_SESSION_ID).length > 0 ? <SidePanel /> : undefined}
+      side={
+        McpAppPanel.list(CURRENT_SESSION_ID).length > 0 ? (
+          <SidePanel selected={selected()} select={setSelected} />
+        ) : undefined
+      }
     />
   )
 }

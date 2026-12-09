@@ -361,7 +361,7 @@ describe("Code Mode flattening in New timeline", () => {
   })
 
   test("gives the flattened row of a completed call that call's metadata, such as its MCP App", () => {
-    const view = { server: "charts", tool: "chart", resourceUri: "ui://charts/view" }
+    const view = { server: "charts", resourceUri: "ui://charts/view", content: [] }
 
     const script = labTool(
       "exec_app",

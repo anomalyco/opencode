@@ -84,8 +84,6 @@ export type McpAppSource = {
   openLink: (url: string) => void
   /** The app's version, which views read in `hostInfo`. */
   version: string
-  /** Views can move to the side panel, as the desktop app's can. */
-  panel?: boolean
 }
 
 export const {

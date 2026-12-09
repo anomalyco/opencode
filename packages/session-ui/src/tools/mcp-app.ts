@@ -18,13 +18,9 @@ function lenient<S extends Schema.Top>(schema: S) {
 /** A call of a tool with an MCP App, as the server records it in the call's metadata (`mcpApp`). */
 const Call = Schema.Struct({
   server: Schema.String,
-  tool: Schema.String,
   resourceUri: Schema.String,
-  /**
-   * The result's text, link and text resource blocks as the server sent them; binary ones are left out. Calls recorded
-   * before these were kept have none.
-   */
-  content: lenient(Schema.Array(JsonRecord)),
+  /** The result's text, link and text resource blocks as the server sent them; binary ones are left out. */
+  content: Schema.Array(JsonRecord),
   structuredContent: lenient(Schema.Json),
   meta: lenient(JsonRecord),
 })
@@ -148,12 +144,12 @@ export function mcpAppCall(metadata: ToolProps["metadata"]) {
  * be while the script still runs.
  */
 export function mcpAppViews(
-  tool: Pick<ToolProps, "tool" | "status" | "metadata" | "input" | "output">,
-): Map<number, { call: McpAppCall; input: ToolProps["input"]; output?: string }> {
+  tool: Pick<ToolProps, "tool" | "status" | "metadata" | "input">,
+): Map<number, { call: McpAppCall; input: ToolProps["input"] }> {
   if (tool.tool !== "execute") {
     const call = tool.status === "completed" ? mcpAppCall(tool.metadata) : undefined
 
-    return new Map(call ? [[0, { call, input: tool.input, output: tool.output }]] : [])
+    return new Map(call ? [[0, { call, input: tool.input }]] : [])
   }
 
   const rows = Option.getOrUndefined(decodeScriptCalls(tool.metadata))?.toolCalls ?? []
@@ -190,13 +186,10 @@ export function mcpAppDocument(content: McpResourceContent, uri: string): McpApp
   }
 }
 
-/**
- * The result a view reads in `ui/notifications/tool-result`: the server's own blocks without binary data, or for a call
- * recorded before they were kept, the call's text.
- */
-export function mcpAppToolResult(call: McpAppCall, output: string | undefined) {
+/** The result a view reads in `ui/notifications/tool-result`: the server's own blocks without binary data. */
+export function mcpAppToolResult(call: McpAppCall) {
   return {
-    content: call.content ?? (output ? [{ type: "text", text: output }] : []),
+    content: call.content,
     structuredContent: call.structuredContent,
     _meta: call.meta,
   }
