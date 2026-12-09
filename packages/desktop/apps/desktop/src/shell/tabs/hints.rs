@@ -12,12 +12,14 @@ use crate::App;
 /// `TAB_HINTS_DELAY_MS` (`tab-hints-machine.ts:1`): hold Mod alone for 400 ms before showing.
 pub const DELAY_SECS: f64 = 0.4;
 
-/// `TabHintsState` (`tab-hints-machine.ts:4-7`).
+/// `TabHintsState` (`tab-hints-machine.ts:4-7`), plus `Picked`: a ⌘-click picked a side tab
+/// during this hold, so Mod reads as multi-select and the numbers stay away until it's released.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
     Idle { attempt: u64 },
     Pending { attempt: u64, due: f64 },
     Shown { attempt: u64 },
+    Picked { attempt: u64 },
 }
 
 impl Default for Phase {
@@ -50,6 +52,8 @@ pub enum Event {
     Modifiers { mod_held: bool, extra: bool },
     Tick { now: f64 },
     WindowLeft,
+    /// A Mod-click toggled a side tab in the selection.
+    Picked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,9 +72,20 @@ pub fn step(phase: &mut Phase, event: Event, now: f64) -> Effect {
                 Effect::Redraw
             }
             Phase::Pending { due, .. } => Effect::WakeAfter(Duration::from_secs_f64((due - now).max(0.001))),
-            Phase::Idle { .. } | Phase::Shown { .. } => Effect::None,
+            Phase::Idle { .. } | Phase::Shown { .. } | Phase::Picked { .. } => Effect::None,
         },
         Event::WindowLeft => reset(phase),
+        Event::Picked => match *phase {
+            Phase::Shown { attempt } => {
+                *phase = Phase::Picked { attempt };
+                Effect::Redraw
+            }
+            Phase::Idle { attempt } | Phase::Pending { attempt, .. } => {
+                *phase = Phase::Picked { attempt };
+                Effect::None
+            }
+            Phase::Picked { .. } => Effect::None,
+        },
         Event::Modifiers { mod_held, extra } => {
             if !mod_held || extra {
                 return reset(phase);
@@ -87,7 +102,7 @@ pub fn step(phase: &mut Phase, event: Event, now: f64) -> Effect {
                         *phase = Phase::Pending { attempt: attempt + 1, due: now + DELAY_SECS };
                         Effect::WakeAfter(Duration::from_secs_f64(DELAY_SECS))
                     }
-                    Phase::Pending { .. } | Phase::Shown { .. } => Effect::None,
+                    Phase::Pending { .. } | Phase::Shown { .. } | Phase::Picked { .. } => Effect::None,
                 },
                 // Once shown, the numbers stay while digits pick tabs; any other shortcut, or a
                 // digit pressed before the delay elapses, cancels them.
@@ -101,7 +116,7 @@ pub fn step(phase: &mut Phase, event: Event, now: f64) -> Effect {
 fn reset(phase: &mut Phase) -> Effect {
     match *phase {
         Phase::Idle { .. } => Effect::None,
-        Phase::Pending { attempt, .. } => {
+        Phase::Pending { attempt, .. } | Phase::Picked { attempt } => {
             *phase = Phase::Idle { attempt };
             Effect::None
         }
@@ -176,9 +191,25 @@ fn apply_effect(effect: Effect, tx: &mut Tx, redraw: impl FnOnce(&mut Tx)) -> bo
 }
 
 /// Whether the tab strip should currently display `1`..`9` shortcut overlays (`tab-strip.tsx:697`).
-/// Suppressed when focus is inside the side panel because `Mod+1..9` picks side tabs there.
+/// Suppressed when focus is inside the side panel because `Mod+1..9` picks side tabs there, and
+/// while two or more side tabs are selected, when Mod is the multi-select key.
 pub(crate) fn shown(s: &App) -> bool {
-    s.kernel.slots.get(&TAB_HINTS).phase.get().is_shown() && !s.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
+    s.kernel.slots.get(&TAB_HINTS).phase.get().is_shown()
+        && !s.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
+        && crate::tabs::sections::state(s).selection.len() < 2
+}
+
+/// A Mod-click picked a side tab: the numbers hide for the rest of this hold.
+pub(crate) fn picked(s: &mut App, tx: &mut Tx) {
+    let slot = s.kernel.slots.untracked(&TAB_HINTS);
+    let mut phase = slot.phase.get();
+    let was_shown = phase.is_shown();
+    let effect = step(&mut phase, Event::Picked, *s.clock);
+    slot.phase.set(phase);
+    if was_shown != phase.is_shown() {
+        s.kernel.slots.touch(&TAB_HINTS);
+    }
+    apply_effect(effect, tx, Tx::instant);
 }
 
 /// Shows or hides the numbers at once, as holding Mod does (`Sidebar/Project icons`).

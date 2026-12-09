@@ -509,9 +509,6 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
         if shift != 0.0 {
             slot = slot.offset(0.0, shift);
         }
-        if show_hints && shortcut.is_none() && !is_editing {
-            slot = slot.layer_opacity(0.38);
-        }
     }
     crate::session_menu::on(slot, target)
 }

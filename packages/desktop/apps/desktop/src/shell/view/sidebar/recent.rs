@@ -515,7 +515,6 @@ fn session_row(
         mark: status(s, id, muted),
         subtitle,
         editor: crate::session_menu_view::field(s, p, &target, UI_MED),
-        dragging: crate::view::tab_strip::is_dragging_tab(s, here, id, false),
         hide_avatar: hide_avatars,
         show_hints: crate::tab_hints::shown(s),
     };
@@ -543,18 +542,12 @@ fn pinned_strip(s: &App, p: &Pal, strip_key: &str, sessions: &[&SessionInfo], pi
             .closable(false)
             .marked(s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target))
             .avatar(crate::icons::tab_badge(s, p, s.project_for_session(info), &info.title, shortcut, show_hints));
-        let editing = if let Some(field) = crate::session_menu_view::field(s, p, &target, UI_MED) {
+        if let Some(field) = crate::session_menu_view::field(s, p, &target, UI_MED) {
             item = item.editor(field);
-            true
-        } else {
-            false
-        };
-        let busy = editing || s.gestures.tab_drag.dragging() == Some(index) || crate::view::tab_strip::is_dragging_tab(s, &here, &info.id, false);
-        let dim_hint = show_hints && shortcut.is_none() && !busy;
+        }
         let (id, server, count) = (info.id.clone(), here.clone(), sessions.len());
         item.decorate(move |slot, _| {
             let slot = if muted { super::pins::marked_slot(slot, super::pins::muted_mark(p), raw_mark) } else { slot };
-            let slot = if dim_hint { slot.layer_opacity(0.38) } else { slot };
             slot.non_closable_tab::<App>().on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
                 open_menu(s, &server, &id, Some((index, count)), false, press, tx)
             })
@@ -743,14 +736,11 @@ fn drafts_strip(s: &App, p: &Pal, drafts: &[&crate::tabs::Tab], consolidated: bo
             }
         }
         let target = Target::on(&tab.server, &tab.id, Spot::Row);
-        let renaming = match crate::session_menu_view::field(s, p, &target, UI_MED) {
-            Some(field) => { item = item.editor(field); true }
-            None => crate::view::tab_strip::is_renaming_tab(s, &tab.server, &tab.id, true),
-        };
-        let dim_hint = show_hints && shortcut.is_none() && !renaming && !crate::view::tab_strip::is_dragging_tab(s, &tab.server, &tab.id, true);
+        if let Some(field) = crate::session_menu_view::field(s, p, &target, UI_MED) {
+            item = item.editor(field);
+        }
         let menu_uid = uid;
         item.decorate(move |slot, _| {
-            let slot = if dim_hint { slot.layer_opacity(0.38) } else { slot };
             slot.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
                 open_draft_menu(s, &menu_uid, press, tx)
             })

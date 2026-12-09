@@ -115,7 +115,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
             let label = vertical
                 .then(|| labels.get(index).and_then(Option::as_deref).filter(|l| !l.is_empty()).map(str::to_owned))
                 .flatten();
-            item(s, p, built_tabs[index], built_uids[index].clone(), index, nav_ids.clone(), vertical, hide_avatars || bare.get(index).copied().unwrap_or(false), label, shortcuts[index], show_hints)
+            item(s, p, built_tabs[index], built_uids[index].clone(), index, nav_ids.clone(), hide_avatars || bare.get(index).copied().unwrap_or(false), label, shortcuts[index], show_hints)
         })
         .active(current.as_deref())
         .viewport_width(viewport)
@@ -237,7 +237,6 @@ fn item<'a>(
     uid: String,
     index: usize,
     nav_ids: std::rc::Rc<Vec<String>>,
-    vertical: bool,
     hide_avatar: bool,
     label: Option<String>,
     shortcut: Option<usize>,
@@ -272,7 +271,6 @@ fn item<'a>(
         false
     };
     let dragging = s.gestures.tab_drag.dragging() == Some(index);
-    let dim_hint = vertical && show_hints && shortcut.is_none() && !editing && !dragging;
     let label_overlay = (!editing).then_some(label).flatten().map(|lbl| {
         let active_pill = active_tab || dragging;
         let sidebar_w = match *s.gestures.sidebar_drag {
@@ -294,7 +292,6 @@ fn item<'a>(
         } else {
             slot
         };
-        let slot = if dim_hint { slot.layer_opacity(0.38) } else { slot };
         // The arrows open the tab they reach as they pass it; its menu on a right-click.
         let slot = slot.on_key(move |s: &mut App, ev, _: &mut Tx| s.prefetch_navigation(&nav_ids, index, ev));
         // A layout switch flies the tab between the titlebar and the sidebar on GLIDE.
@@ -375,45 +372,3 @@ pub(crate) fn status(s: &App, t: &crate::tabs::Tab) -> Option<TabItemStatus> {
     })
 }
 
-/// Whether `(server, id)` (`draft = true` for a draft tab) has an inline rename active in any spot.
-pub(crate) fn is_renaming_tab(s: &App, server: &opencode_kit::servers::ServerKey, id: &str, draft: bool) -> bool {
-    s.kernel
-        .slots
-        .get(&crate::session_menu::MENUS)
-        .renaming()
-        .is_some_and(|r| r.id == id && (draft || r.server == *server))
-}
-
-/// Whether `(server, id)` (`draft = true` for a draft tab) is currently being dragged in a tab
-/// strip, tab group, sidebar section, or window tear-out.
-pub(crate) fn is_dragging_tab(s: &App, server: &opencode_kit::servers::ServerKey, id: &str, draft: bool) -> bool {
-    if s.window.tear.dragging(server, id, draft) {
-        return true;
-    }
-    let uid = if draft { format!("draft:{id}") } else { crate::tabs::session_uid(server, id) };
-    if crate::tabs::sections::state(s).drag.carried(&uid).is_some() {
-        return true;
-    }
-    if let Some(t) = s.tabs.iter().find(|t| t.is_draft() == draft && t.is(server, id))
-        && crate::tabs::groups::state(s).drag.dragging_tab(&crate::tabs::groups::tab_key(t)).is_some()
-    {
-        return true;
-    }
-    let Some(drag_idx) = s.gestures.tab_drag.dragging() else {
-        return false;
-    };
-    let chrome = super::chrome();
-    if chrome.narrow || chrome.layout != crate::layout_state::TabLayout::Horizontal {
-        return false;
-    }
-    let indices: Vec<usize> = if s.settings.new_navigation_enabled() {
-        crate::shell::navigation::tabs::horizontal_indices(s)
-    } else if let Some(groups) = crate::tabs::auto_groups::groups(s) {
-        groups.iter().filter(|g| !g.tabs.is_empty()).flat_map(|g| g.tabs.iter().copied()).collect()
-    } else if s.settings.navigation_prototype() {
-        (0..s.tabs.len()).filter(|&i| s.tab_in_strip(&s.tabs[i]) && !crate::tabs::pins::holds(s, &s.tabs[i])).collect()
-    } else {
-        (0..s.tabs.len()).filter(|&i| s.tab_in_strip(&s.tabs[i])).collect()
-    };
-    indices.get(drag_idx).and_then(|&i| s.tabs.get(i)).is_some_and(|t| t.is_draft() == draft && t.is(server, id))
-}

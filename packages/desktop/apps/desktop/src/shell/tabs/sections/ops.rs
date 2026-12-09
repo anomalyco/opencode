@@ -320,6 +320,7 @@ pub fn press(s: &mut App, uid: &str, tx: &mut Tx) {
     }
     if mods.cmd {
         state_mut(s).selection.step(select::Event::Toggle(uid));
+        crate::tab_hints::picked(s, tx);
         return;
     }
     clear_selection(s);

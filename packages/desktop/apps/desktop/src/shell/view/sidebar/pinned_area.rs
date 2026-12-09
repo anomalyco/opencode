@@ -215,7 +215,6 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_hin
     };
     let ink = if d.active || d.status.is_some() { p.text } else { p.muted };
     let editing_field = crate::session_menu_view::field(s, p, &target, UI_MED);
-    let editing = editing_field.is_some();
     let title_el = match editing_field {
         Some(field) => field,
         None => text(d.title.clone()).font(UI).color(ink).grow(1.0).shrink().min_w(0.0).truncate_fade().dir(rune::Direction::Auto),
@@ -251,11 +250,6 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_hin
     if let Some(m) = mark {
         // Matches `TabNavItem` (`pinned-area.tsx:545-565`, `tab-nav.css:1-8`): 20×20 slot 4 pt from end.
         item = item.child(el().key("status").size(20.0, 20.0).center().child(m));
-    }
-    let renaming = editing || crate::view::tab_strip::is_renaming_tab(s, &r.server, &r.session_id, false);
-    let dragging = crate::view::tab_strip::is_dragging_tab(s, &r.server, &r.session_id, false);
-    if show_hints && d.shortcut.is_none() && !renaming && !dragging {
-        item = item.layer_opacity(0.38);
     }
     item
 }

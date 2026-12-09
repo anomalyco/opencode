@@ -185,34 +185,6 @@ fn sized_strip(s: &App, p: &Pal, key: &str, indices: &[usize]) -> El {
         .child(tab_strip::section_strip(s, p, key, indices, false))
 }
 
-/// Ordered horizontal tab indices for New navigation top-tabs mode.
-pub fn horizontal_indices(s: &App) -> Vec<usize> {
-    let doc = &super::state(s).groups.doc;
-    let group_ids: HashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
-    let unpinned: Vec<(usize, &Tab)> = s
-        .tabs
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t))
-        .collect();
-    let mut shown = Vec::new();
-    for g in &doc.groups {
-        shown.extend(
-            unpinned
-                .iter()
-                .filter(|(_, t)| !t.is_draft() && doc.membership.get(&nav_key(&t.server, &t.id)).map(String::as_str) == Some(g.id.as_str()))
-                .map(|(i, _)| *i),
-        );
-    }
-    shown.extend(
-        unpinned
-            .iter()
-            .filter(|(_, t)| t.is_draft() || !doc.membership.get(&nav_key(&t.server, &t.id)).is_some_and(|gid| group_ids.contains(gid.as_str())))
-            .map(|(i, _)| *i),
-    );
-    shown
-}
-
 /// Ordered horizontal tab indices + divider breaks for New navigation top-tabs mode.
 pub fn horizontal_strip_indices(s: &App, p: &Pal) -> (Vec<usize>, tab_strip::Sections) {
     let doc = &super::state(s).groups.doc;
