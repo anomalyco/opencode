@@ -20,7 +20,8 @@ opencode-i18n = { path = "../../crates/opencode-i18n" }
 opencode-kit = { path = "../../crates/opencode-kit" }
 opencode-storage = { path = "../../crates/opencode-storage" }
 opencode-ui = { path = "../../crates/opencode-ui" }
-rune = { workspace = true, features = ["avif"] }
+# `jspi` enables JS Promise Integration task fibers (`rune::task::start_runners`, `wait`, `sleep`).
+rune = { workspace = true, features = ["avif", "jspi"] }
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Document", "History", "Location", "Navigator", "PopStateEvent", "UrlSearchParams", "Window"] }
 
