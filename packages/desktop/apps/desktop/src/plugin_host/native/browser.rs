@@ -72,7 +72,7 @@ const DEVTOOLS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `Browser.Prepare`: how long the engine it starts waits for a page by default, and at most.
 #[cfg(not(target_arch = "wasm32"))]
-const PREPARE_HOLD_S: f64 = 5.0;
+const PREPARE_HOLD_DEFAULT: Duration = Duration::from_secs(5);
 #[cfg(not(target_arch = "wasm32"))]
 const PREPARE_HOLD_MAX_S: f64 = 60.0;
 
@@ -112,7 +112,10 @@ impl binding::Service for BrowserServiceHost {
         })
     }
     fn prepare(&self, _ctx: &mut HostCtx<'_>, seconds: Option<f64>) -> JsResult<()> {
-        let hold = Duration::from_secs_f64(seconds.unwrap_or(PREPARE_HOLD_S).clamp(1.0, PREPARE_HOLD_MAX_S));
+        let hold = seconds
+            .filter(|s| s.is_finite())
+            .and_then(|s| Duration::try_from_secs_f64(s.clamp(1.0, PREPARE_HOLD_MAX_S)).ok())
+            .unwrap_or(PREPARE_HOLD_DEFAULT);
         with_app("Browser.Prepare", |app| {
             app.later(Box::new(move |s: &mut App, _: &mut Tx| {
                 if !s.use_mock_browser() && !s.browser_unsupported() {

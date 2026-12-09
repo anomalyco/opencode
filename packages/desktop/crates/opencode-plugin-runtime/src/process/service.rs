@@ -17,6 +17,10 @@ use super::{Control, Encoding, End, Event, Spec, launch};
 use crate::bindings::{TypedCompleter, services::process as binding};
 use crate::js::{arg_opt_bool, arg_str, arg_val, async_method, call_fn_val, map, method};
 
+/// Upper bound on plugin-supplied process timeouts (~24.85 days; fits in `i32` ms and
+/// avoids `Instant` addition overflow or leaking near-immortal timeout threads).
+const MAX_TIMEOUT_S: f64 = 2_147_483.0;
+
 /// Output and exits waiting for the next poll, by process id.
 pub type Inbox = Arc<Mutex<Vec<(u64, Event)>>>;
 
@@ -219,7 +223,10 @@ fn spec_from_contract(s: spec::ProcessSpec, for_run: bool) -> Spec {
         cwd: s.cwd.unwrap_or_default(),
         stdin: s.stdin.unwrap_or_default().into_bytes(),
         keep_stdin: s.keep_stdin.unwrap_or(false),
-        timeout: s.timeout.filter(|t| *t > 0.0).map(Duration::from_secs_f64),
+        timeout: s
+            .timeout
+            .filter(|t| t.is_finite() && *t > 0.0 && *t <= MAX_TIMEOUT_S)
+            .and_then(|t| Duration::try_from_secs_f64(t).ok()),
         encoding: s.encoding.map(|e| match e {
             spec::TextEncoding::Utf16le => Encoding::Utf16Le,
             _ => Encoding::Utf8,

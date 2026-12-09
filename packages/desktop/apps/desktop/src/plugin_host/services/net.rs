@@ -21,6 +21,9 @@ use crate::plugin_host::vm::Vmx;
 
 const MAX_HTTP_TEXT_BYTES: u64 = 16 << 20;
 const MAX_HTTP_BINARY_BYTES: u64 = 64 << 20;
+const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const MIN_HTTP_TIMEOUT_S: f64 = 0.1;
+const MAX_HTTP_TIMEOUT_S: f64 = 3600.0;
 
 const FETCH_BYTES_JS: &str = r#"
 return (function(rawFetch, take) {
@@ -128,7 +131,7 @@ fn server_opts_from_spec(
     let timeout = opts
         .timeout
         .filter(|t| t.is_finite() && *t > 0.0)
-        .map(|t| Duration::from_secs_f64(t.clamp(1.0, 300.0)));
+        .and_then(|t| Duration::try_from_secs_f64(t.clamp(1.0, 300.0)).ok());
     (explicit_server, ServerReqParams { directory, headers, timeout })
 }
 
@@ -473,7 +476,13 @@ fn send(
     stash: &opencode_plugin_runtime::bytes::ByteStash,
     vm: u64,
 ) -> Data {
-    let timeout = Duration::from_secs_f64(r.timeout.unwrap_or(30.0).max(0.1));
+    let timeout = r
+        .timeout
+        .filter(|t| t.is_finite())
+        .and_then(|t| {
+            Duration::try_from_secs_f64(t.clamp(MIN_HTTP_TIMEOUT_S, MAX_HTTP_TIMEOUT_S)).ok()
+        })
+        .unwrap_or(DEFAULT_HTTP_TIMEOUT);
     // Bypass HTTP_PROXY for loopback targets (127.0.0.1, localhost, [::1]) so SSH/WSL
     // /api/info probes never leak Basic auth credentials to an outbound proxy; keep OS TLS
     // roots configured on non-loopback requests so `http://` -> `https://` redirects verify.
