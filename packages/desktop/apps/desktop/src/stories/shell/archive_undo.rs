@@ -46,7 +46,7 @@ fn start(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     crate::status_toast::dismiss(s);
     // Everything archived before comes back, so each replay starts from the same list.
-    let archived: Vec<String> = s.inbox_archived().iter().map(|a| a.id.clone()).collect();
+    let archived: Vec<String> = s.inbox_archived().iter().map(|a| a.id.to_string()).collect();
     for id in archived {
         s.unarchive_session(&id);
     }
@@ -95,7 +95,7 @@ fn view(s: &App, p: &Pal) -> El {
         list = list.child(if lit { line.fill(p.hover) } else { line });
     }
     let shown = match &*s.route {
-        Route::Session { .. } => s.session(&open).map_or_else(String::new, |i| i.title.clone()),
+        Route::Session { .. } => s.session(&open).map_or_else(String::new, |i| i.title.to_string()),
         _ => "Home".to_owned(),
     };
     col()

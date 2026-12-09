@@ -46,17 +46,17 @@ fn open(s: &mut App, _: &mut Play<App>) {
     s.sessions.retain(|i| !i.id.starts_with("ses_story_rows_"));
     for (k, (agent, provider, model, variant, title, ago)) in TASKS.iter().enumerate() {
         s.sessions.push(SessionInfo {
-            id: child(k),
-            parent: Some(parent.clone()),
+            id: child(k).into(),
+            parent: Some(Box::from(parent.as_str())),
             project: from.project.clone(),
-            directory: from.directory.clone(),
+            directory: from.directory.share(),
             title: (*title).into(),
-            agent: (*agent).into(),
-            model: ModelRef {
+            agent: opencode_kit::model::intern_agent_opt(agent),
+            model: opencode_kit::model::intern_model_opt(ModelRef {
                 provider: (*provider).into(),
                 id: (*model).into(),
                 variant: (*variant).into(),
-            },
+            }),
             created: now - ago,
             updated: now,
             ..Default::default()

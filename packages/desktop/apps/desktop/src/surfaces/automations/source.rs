@@ -144,7 +144,7 @@ pub fn session_title(s: &App, server: &ServerKey, id: &str) -> Option<String> {
         && let Some(info) = s.session(id)
         && !info.title.trim().is_empty()
     {
-        return Some(info.title.clone());
+        return Some(info.title.to_string());
     }
     s.tabs
         .iter()

@@ -387,7 +387,7 @@ fn session_for(app: &App, directory: &str) -> Option<String> {
     let page = app.active_session_id();
     let routed = page.and_then(|id| app.session(id));
     if let Some(s) = routed.filter(|s| directory.is_empty() || s.directory == directory) {
-        return Some(s.id.clone());
+        return Some(s.id.to_string());
     }
     // The page's session before the server has listed it (a launch on a subagent's page, a slow or
     // absent server): its panel is drawn with no folder yet. The tree is that session's, and
@@ -399,7 +399,7 @@ fn session_for(app: &App, directory: &str) -> Option<String> {
         .iter()
         .filter_map(|t| app.session(&t.id))
         .find(|s| s.directory == directory)
-        .map(|s| s.id.clone())
+        .map(|s| s.id.to_string())
 }
 
 /// Streams `StageZoom`'s `Debug` output directly into `h` without heap allocation (its `zoom`,

@@ -241,7 +241,7 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
     let Some(t) = app.transcripts.get(sid) else {
         return Vec::new();
     };
-    let revert = app.session(sid).and_then(|i| i.revert.as_deref());
+    let revert = app.session(sid).and_then(opencode_kit::model::SessionInfo::revert);
     let busy = app.busy(sid);
     let mut out = Vec::new();
     struct PendingAssistant {
@@ -334,7 +334,7 @@ pub fn turns_version_for(app: &App, sid: &str) -> u64 {
     sid.hash(&mut h);
     if !sid.is_empty() {
         (rune::Tracked::id(&app.transcripts), app.own_transcript_version(sid)).hash(&mut h);
-        app.session(sid).and_then(|i| i.revert.as_deref()).hash(&mut h);
+        app.session(sid).and_then(opencode_kit::model::SessionInfo::revert).hash(&mut h);
         app.busy(sid).hash(&mut h);
     }
     h.finish()

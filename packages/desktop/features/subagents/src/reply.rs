@@ -57,14 +57,14 @@ fn run_ms(host: &dyn SubagentsHost, info: &SessionInfo, running: bool) -> i64 {
     let (end, start) = if running {
         let now = host.now_ms();
         let since_idle = info.idle.unwrap_or(info.created);
-        let start = match info.busy {
+        let start = match info.busy.get() {
             Some(busy) if busy >= info.created && busy >= since_idle && busy <= now => busy,
             _ => host.run_started(&info.id, None),
         };
         (run_clock(host), start)
     } else {
         let end = info.idle.unwrap_or(info.updated);
-        let start = match info.busy {
+        let start = match info.busy.get() {
             Some(busy) if busy >= info.created && busy <= end => busy,
             _ => info.created,
         };
@@ -143,7 +143,7 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
     let (glyph, status, (tone, icon_tone)) = if running {
         (None, Some(opencode_i18n::t!("session.child.status.running")), quiet)
     } else {
-        match info.outcome.as_deref() {
+        match info.outcome_str() {
             Some("succeeded") => (Some(&ic::CHECK), Some(opencode_i18n::t!("session.child.status.succeeded")), quiet),
             // Official `subagent-bar.tsx:53-55` uses `close` for both failed and interrupted runs.
             Some("failed") => (Some(&ic::OUTLINE_XMARK), Some(opencode_i18n::t!("session.child.status.failed")), (p.danger, p.danger)),

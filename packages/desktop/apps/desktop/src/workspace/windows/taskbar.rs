@@ -155,7 +155,7 @@ impl App {
         let mut sum = self.tabs.iter().filter(|t| !t.is_draft()).fold(Summary::default(), |mut sum, t| {
             let (mut attention, mut unread, busy, failed) = if t.server == *server {
                 let marks = self.marks(&t.id);
-                (marks.attention, marks.unread, marks.busy, self.session(&t.id).is_some_and(|s| s.outcome.as_deref() == Some("failed")))
+                (marks.attention, marks.unread, marks.busy, self.session(&t.id).is_some_and(|s| s.outcome_str() == Some("failed")))
             } else {
                 match self.checkout.snap(&t.server, &t.id) {
                     Some(TabStatus::Busy) => (false, false, true, false),

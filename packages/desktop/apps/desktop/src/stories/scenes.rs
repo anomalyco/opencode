@@ -4,7 +4,7 @@ use crate::{App, Route};
 
 pub(crate) fn open_scene(s: &mut App) {
     opencode_ui::readability::reset_table_look();
-    let id = s.fixture_run.fixture["open"].as_str().map(str::to_owned).or_else(|| s.sessions.first().map(|x| x.id.clone()));
+    let id = s.fixture_run.fixture["open"].as_str().map(str::to_owned).or_else(|| s.sessions.first().map(|x| x.id.to_string()));
     if let Some(id) = id {
         *s.route = Route::here(id.clone());
     }
@@ -99,10 +99,10 @@ rune_register::register!(SCENE_LIST: Scene = [
         for (k, title) in [(1, "Audit timeline motion"), (2, "Check scroll anchoring")] {
             let id = format!("ses_busy_sub_{k}");
             s.sessions.push(opencode_kit::model::SessionInfo {
-                id: id.clone(),
+                id: id.as_str().into(),
                 title: title.into(),
-                directory: dir.clone(),
-                parent: Some(parent.clone()),
+                directory: opencode_kit::model::intern_directory(&dir),
+                parent: Some(Box::from(parent.as_str())),
                 updated: *s.now_ms - (k as i64) * 1000,
                 ..Default::default()
             });
@@ -118,7 +118,7 @@ rune_register::register!(SCENE_LIST: Scene = [
         let dir = (*s.default_dir).clone();
         for (k, title) in [(1, "Audit timeline motion"), (2, "Check scroll anchoring")] {
             let id = format!("ses_waiting_sub_{k}");
-            s.sessions.push(opencode_kit::model::SessionInfo { id: id.clone(), title: title.into(), directory: dir.clone(), parent: Some(parent.clone()), updated: *s.now_ms - (k as i64) * 1000, ..Default::default() });
+            s.sessions.push(opencode_kit::model::SessionInfo { id: id.as_str().into(), title: title.into(), directory: opencode_kit::model::intern_directory(&dir), parent: Some(Box::from(parent.as_str())), updated: *s.now_ms - (k as i64) * 1000, ..Default::default() });
             s.running.insert(id);
         }
     }),
@@ -212,7 +212,7 @@ rune_register::register!(SCENE_LIST: Scene = [
         side_tabs(s);
         s.settings.sidebar_organize = crate::settings::Organize::Recent;
         let server = crate::servers::runtime::active(s).as_str().to_owned();
-        let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).skip(2).take(2).map(|i| i.id.clone()).collect();
+        let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).skip(2).take(2).map(|i| i.id.to_string()).collect();
         for id in ids {
             s.project_state.recent.pin(crate::view::sidebar::state::key(&server, &id));
         }

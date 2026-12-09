@@ -291,7 +291,7 @@ pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Opti
     let (running, ended) = (running || waking, ended.filter(|_| !waking));
     let failed = *status == ToolStatus::Error
         || ended.is_some_and(|(_, o)| o.is_failed())
-        || info.and_then(|i| i.outcome.as_deref()) == Some("failed");
+        || info.and_then(|i| i.outcome_str()) == Some("failed");
     let state = if running { State::Running } else if failed { State::Failed } else { State::Done };
     // Its steps start with its own call or the child's latest run, whichever came later.
     let began = child.and_then(|c| host.agent_rows().began.get(c).copied());
@@ -323,7 +323,7 @@ pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Opti
 pub fn run_started(host: &dyn AgentRowsHost, child: &str, call: Option<i64>) -> i64 {
     let info = host.session_info(child);
     let created = info.map_or(0, |i| i.created);
-    let idle = info.and_then(|i| i.idle).unwrap_or(0);
+    let idle = info.and_then(|i| i.idle.get()).unwrap_or(0);
     let seen = host.agent_rows().started_at(child).unwrap_or(0);
     created.max(idle).max(call.unwrap_or(0)).max(seen)
 }

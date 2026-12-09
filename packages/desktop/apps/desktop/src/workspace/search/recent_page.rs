@@ -3,17 +3,19 @@
 //! `sidebar-organized.tsx:238-251`, `sidebar-customized.tsx:190-275`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
 use rune::time::Instant;
 use opencode_kit::client::Request;
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{OptTimestamp, SessionInfo, SharedStr};
 use serde_json::Value;
 use crate::{App, Source};
 
 #[derive(Clone, Default)]
 pub struct Page {
-    times: HashMap<String, i64>,
-    idles: HashMap<String, i64>,
+    /// Indexed `(active_ms, idle_ms)` per session from the latest listed page, sharing
+    /// `SessionInfo::id`'s `Arc<str>` instead of duplicating two `HashMap<String, i64>` tables.
+    entries: HashMap<Arc<str>, (i64, i64)>,
     range: Option<(i64, i64)>,
     sends: HashMap<String, SendTime>,
     receipts: VecDeque<(String, String)>,
@@ -29,22 +31,28 @@ enum SendTime {
 
 impl Page {
     fn listed(&mut self, list: &[SessionInfo]) {
-        self.times.clear();
-        self.idles.clear();
+        self.entries.clear();
+        if self.entries.capacity() > list.len().saturating_mul(2).saturating_add(64) {
+            self.entries.shrink_to(list.len());
+        }
         for session in list {
             self.observe(session);
-            self.times.insert(session.id.clone(), session.active_ms());
-            self.idles.insert(session.id.clone(), session.idle.unwrap_or(0));
+            self.entries.insert(session.id.clone_arc(), (session.active_ms(), session.idle.unwrap_or(0)));
         }
-        self.range = self.times.values().min().zip(self.times.values().max()).map(|(&min, &max)| (min, max));
+        let mut min = i64::MAX;
+        let mut max = i64::MIN;
+        for &(t, _) in self.entries.values() {
+            min = min.min(t);
+            max = max.max(t);
+        }
+        self.range = (!self.entries.is_empty()).then_some((min, max));
     }
 
     /// Whether `record_info(info)` would advance an indexed session's `idle` recency.
     pub fn would_record_info(&self, info: &SessionInfo) -> bool {
-        if !self.times.contains_key(&info.id) {
+        let Some(&(_, indexed_idle)) = self.entries.get(info.id.as_str()) else {
             return false;
-        }
-        let indexed_idle = self.idles.get(&info.id).copied().unwrap_or(0);
+        };
         info.idle.unwrap_or(0) > indexed_idle
     }
 
@@ -53,19 +61,19 @@ impl Page {
     /// timestamp when `info.idle > indexed_idle`, keeping raw `info.updated` intact for transcript
     /// cache invalidation (`pages/mod.rs:519,589`) and plugin `Sessions:Get`.
     pub fn record_info(&mut self, info: &SessionInfo) {
-        if !self.would_record_info(info) {
+        let Some(entry) = self.entries.get_mut(info.id.as_str()) else {
             return;
-        }
+        };
         let next_idle = info.idle.unwrap_or(0);
-        self.idles.insert(info.id.clone(), next_idle);
-        self.times.insert(info.id.clone(), info.active_ms());
+        if next_idle > entry.1 {
+            *entry = (info.active_ms(), next_idle);
+        }
     }
 
     fn clamped_ms(&self, session: &SessionInfo) -> i64 {
-        let Some(&indexed_updated) = self.times.get(&session.id) else {
+        let Some(&(indexed_updated, indexed_idle)) = self.entries.get(session.id.as_str()) else {
             return session.active_ms();
         };
-        let indexed_idle = self.idles.get(&session.id).copied().unwrap_or(0);
         if session.idle.unwrap_or(0) > indexed_idle {
             session.active_ms()
         } else {
@@ -74,11 +82,11 @@ impl Page {
     }
 
     pub fn would_observe(&self, session: &SessionInfo) -> bool {
-        matches!(self.sends.get(&session.id), Some(SendTime::Accepted { server_updated_at, .. }) if session.active_ms() > *server_updated_at)
+        matches!(self.sends.get(session.id.as_str()), Some(SendTime::Accepted { server_updated_at, .. }) if session.active_ms() > *server_updated_at)
     }
 
     pub fn observe(&mut self, session: &SessionInfo) {
-        if let Some(state) = self.sends.get_mut(&session.id)
+        if let Some(state) = self.sends.get_mut(session.id.as_str())
             && let SendTime::Accepted { server_updated_at, .. } = *state
             && session.active_ms() > server_updated_at {
             *state = SendTime::CaughtUp(session.active_ms());
@@ -98,7 +106,7 @@ impl Page {
             Some(SendTime::CaughtUp(time)) => *time,
             None => 0,
         };
-        let server_updated_at = raw.max(previous).max(self.times.get(session).copied().unwrap_or_default());
+        let server_updated_at = raw.max(previous).max(self.entries.get(session).map_or(0, |&(t, _)| t));
         self.sends.insert(session.to_owned(), SendTime::Accepted { sent_at, server_updated_at });
         true
     }
@@ -112,17 +120,23 @@ impl Page {
     }
 
     pub fn active_ms(&self, session: &SessionInfo) -> i64 {
-        self.project(&session.id, self.clamped_ms(session))
+        self.project(session.id.as_str(), self.clamped_ms(session))
     }
 
     pub fn time(&self, session: &SessionInfo) -> i64 {
         // A known session past the page stays behind its oldest row. A new one may join it.
-        let snapshot = match (self.times.get(&session.id), self.range) {
-            (Some(_), _) => self.clamped_ms(session),
+        let snapshot = match (self.entries.get(session.id.as_str()), self.range) {
+            (Some(&(indexed_updated, indexed_idle)), _) => {
+                if session.idle.unwrap_or(0) > indexed_idle {
+                    session.active_ms()
+                } else {
+                    indexed_updated
+                }
+            }
             (None, Some((oldest, newest))) if session.created <= newest => session.active_ms().min(oldest),
             _ => session.active_ms(),
         };
-        self.project(&session.id, snapshot)
+        self.project(session.id.as_str(), snapshot)
     }
 }
 
@@ -199,29 +213,32 @@ impl App {
     /// disconnected) unless open in a tab or active route, which are re-verified via `Lookup`,
     /// then pruning excess stale unreferenced rows above [`MAX_RETAINED_SESSIONS`].
     pub(crate) fn sessions_listed(&mut self, mut list: Vec<SessionInfo>) {
-        let prev_listed: HashSet<String> = self.recent_page.times.keys().cloned().collect();
+        let prev_listed: HashSet<Arc<str>> = self.recent_page.entries.keys().cloned().collect();
         let incoming_len = list.len();
         let complete = incoming_len < opencode_kit::client::SESSION_INDEX_LIMIT;
+        let viewed: HashMap<Arc<str>, OptTimestamp> = self.sessions.iter().map(|s| (s.id.clone_arc(), s.viewed)).collect();
+        for info in &mut list {
+            if let Some((existing_id, &old)) = viewed.get_key_value(info.id.as_str()) {
+                info.id = SharedStr::from(Arc::clone(existing_id));
+                info.viewed = info.viewed.max(old);
+            }
+        }
         self.recent_page.listed(&list);
         let new_oldest = self.recent_page.range.map(|(min, _)| min);
         self.recent_reload.step(Event::Listed, Instant::now());
-        let viewed: HashMap<String, Option<i64>> = self.sessions.iter().map(|s| (s.id.clone(), s.viewed)).collect();
-        for info in &mut list {
-            if let Some(&old) = viewed.get(&info.id) { info.viewed = info.viewed.max(old); }
-        }
         let here = crate::servers::runtime::active(self).clone();
         let mut verify = Vec::new();
         for old in self.sessions.drain(..) {
-            if self.recent_page.times.contains_key(&old.id) { continue; }
+            if self.recent_page.entries.contains_key(old.id.as_str()) { continue; }
             let vanished = old.parent.is_none()
                 && old.archived.is_none()
-                && prev_listed.contains(&old.id)
+                && prev_listed.contains(old.id.as_str())
                 && (complete || new_oldest.is_some_and(|oldest| old.active_ms() >= oldest));
             if vanished {
                 let open = self.tabs.iter().any(|t| !t.is_draft() && t.server == here && t.id == old.id)
                     || matches!(&*self.route, crate::Route::Session { id, server } if server == &here && *id == old.id);
                 if !open { continue; }
-                verify.push(old.id.clone());
+                verify.push(old.id.to_string());
             }
             list.push(old);
         }

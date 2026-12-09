@@ -194,7 +194,7 @@ pub fn regenerate(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str) 
     if info.as_ref().is_some_and(|(is_subagent, _)| *is_subagent) {
         return;
     }
-    let previous_title = info.map(|(_, title)| title);
+    let previous_title = info.map(|(_, title)| title.to_string());
     let now = host.clock();
     let effects = host.menus_mut().generating.step(Event::Asked {
         server,
@@ -264,7 +264,7 @@ pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
                 let _ = on_server(host, &server, |h| h.refresh_session(&session));
             }
             Effect::CheckRefreshed { server, session, previous_title, outcome } => {
-                let updated = on_server(host, &server, |h| h.session(&session).map(|i| i.title.clone())).flatten();
+                let updated = on_server(host, &server, |h| h.session(&session).map(|i| i.title.to_string())).flatten();
                 if let Some(ref title) = updated
                     && previous_title.as_deref() != Some(title.as_str())
                 {

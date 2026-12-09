@@ -318,11 +318,11 @@ pub fn delete(s: &mut App, uids: &[String]) {
             let mut at = 0;
             while at < tree.len() {
                 let parent = tree[at].clone();
-                tree.extend(s.sessions.iter().filter(|x| x.parent.as_deref() == Some(parent.as_str())).map(|x| x.id.clone()));
+                tree.extend(s.sessions.iter().filter(|x| x.parent.as_deref() == Some(parent.as_str())).map(|x| x.id.to_string()));
                 at += 1;
             }
-            let hidden: Vec<_> = s.sessions.iter().filter(|x| tree.contains(&x.id)).cloned().collect();
-            s.sessions.retain(|x| !tree.contains(&x.id));
+            let hidden: Vec<_> = s.sessions.iter().filter(|x| tree.iter().any(|id| id == &x.id)).cloned().collect();
+            s.sessions.retain(|x| !tree.iter().any(|id| id == &x.id));
             s.hide_home_project_sessions(&server, &tree);
             s.session_search.invalidate();
             hidden

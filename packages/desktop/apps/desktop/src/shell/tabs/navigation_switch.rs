@@ -143,7 +143,7 @@ fn restore_tabs(s: &mut App, snap: &ListSnapshot, tx: &mut Tx) {
             continue;
         }
         let title = if server == crate::servers::runtime::active(s) {
-            s.session(session_id).map(|i| i.title.clone()).unwrap_or_default()
+            s.session(session_id).map(|i| i.title.to_string()).unwrap_or_default()
         } else {
             String::new()
         };

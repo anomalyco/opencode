@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use opencode_kit::model::{
     Assistant, AssistantCold, Attachment, ColdChunk, Compaction, Inbox, InboxItem, Message,
-    ModelRef, Notice, NoticeKind, Part, SessionInfo, TextPhase, Transcript,
+    ModelRef, Notice, NoticeKind, Part, SessionCold, SessionInfo, TextPhase, Transcript,
 };
 use rune_psychoscript::Data;
 use rune::Tracked;
@@ -307,7 +307,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> (usize, usize,
         }
     }
     if let Ok(sweep) = plugins.session_sweep.try_borrow() {
-        host_caches = host_caches.saturating_add(sweep.estimated_bytes());
+        host_caches = host_caches.saturating_add(sweep.estimated_bytes(seen_bytes));
     }
     if let Ok(images) = plugins.shared.images.try_borrow() {
         host_caches = host_caches.saturating_add(images.estimated_bytes(seen_bytes));
@@ -501,15 +501,19 @@ fn sessions_slice_bytes(sessions: &[SessionInfo], seen_bytes: &mut HashSet<usize
 }
 
 fn session_heap_bytes(s: &SessionInfo, seen_bytes: &mut HashSet<usize>) -> usize {
-    s.id.capacity()
-        .saturating_add(s.parent.as_ref().map_or(0, String::capacity))
-        .saturating_add(s.project.capacity())
-        .saturating_add(s.title.capacity())
-        .saturating_add(s.directory.capacity())
-        .saturating_add(model_ref_bytes(&s.model))
-        .saturating_add(s.agent.capacity())
-        .saturating_add(s.outcome.as_ref().map_or(0, String::capacity))
-        .saturating_add(s.revert.as_ref().map_or(0, String::capacity))
+    let cold_bytes = s.cold().map_or(0, |c| {
+        size_of::<SessionCold>()
+            .saturating_add(c.revert.as_deref().map_or(0, str::len))
+            .saturating_add(c.custom_outcome.as_deref().map_or(0, str::len))
+    });
+    s.id.heap_bytes(seen_bytes)
+        .saturating_add(s.parent.as_deref().map_or(0, str::len))
+        .saturating_add(s.project.heap_bytes(seen_bytes))
+        .saturating_add(s.title.len())
+        .saturating_add(s.directory.heap_bytes(seen_bytes))
+        .saturating_add(s.model.as_ref().map_or(0, |m| model_ref_arc_bytes(m, seen_bytes)))
+        .saturating_add(s.agent.heap_bytes(seen_bytes))
+        .saturating_add(cold_bytes)
         .saturating_add(s.metadata.heap_bytes(seen_bytes))
 }
 

@@ -302,7 +302,7 @@ impl App {
                     prompt.delivery = Some(if queue { Delivery::Queue } else { Delivery::Steer });
                 }
                 let switched = (prompt.delivery != Some(Delivery::Queue)).then(|| prompt.model.clone()).flatten();
-                let staged = self.session(&id).and_then(|i| i.revert.as_ref()).is_some();
+                let staged = self.session(&id).is_some_and(opencode_kit::model::SessionInfo::has_revert);
                 let w = if staged {
                     Write::SendFromRevert { session: id.clone(), prompt }
                 } else {

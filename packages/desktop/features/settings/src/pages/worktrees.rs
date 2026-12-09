@@ -412,7 +412,7 @@ fn sessions(now_ms: i64, p: &Pal, linked: &[&SessionInfo]) -> El {
     let n = linked.len();
     let rows = linked.iter().enumerate().map(|(i, x)| {
         let time = (n > 1 && x.updated > 0).then(|| text(relative_time(now_ms, x.updated)).font(BODY).color(p.faint));
-        let title = if x.title.is_empty() { t!("rune.session.untitled").to_owned() } else { x.title.clone() };
+        let title = if x.title.is_empty() { t!("rune.session.untitled").to_owned() } else { x.title.to_string() };
         row()
             .key(format!("settings-worktree-session-{}", x.id))
             .w_full()

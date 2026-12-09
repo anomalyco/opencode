@@ -23,7 +23,7 @@ impl App {
         let gone_key = crate::tabs::session_uid(&here, id);
         let archive_current = self.nav_current().as_deref() == Some(gone_key.as_str());
         let Some(info) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
-        info.archived = Some(info.archived.unwrap_or(now));
+        info.archived = opencode_kit::model::OptTimestamp::some(info.archived.unwrap_or(now));
         let info = info.clone();
         self.inbox_file(info);
         let tab = self.tabs.iter().find(|t| t.is(&here, id) && !t.is_draft()).map(crate::tabs::Tab::uid);
@@ -74,7 +74,8 @@ impl App {
     pub(crate) fn inbox_file(&mut self, info: SessionInfo) {
         if info.parent.is_some() { return; }
         let here = crate::servers::runtime::active(self).clone();
-        self.hide_home_project_sessions(&here, std::slice::from_ref(&info.id));
+        let id_owned = info.id.to_string();
+        self.hide_home_project_sessions(&here, std::slice::from_ref(&id_owned));
         let filed = &mut self.sidebar_inbox.archives.entry(here).or_default().list;
         filed.retain(|a| a.id != info.id); filed.insert(0, info);
     }
@@ -87,7 +88,7 @@ impl App {
 
     /// [`Self::unarchive_session`]; whether its write went.
     pub(crate) fn unarchive_session_sent(&mut self, id: &str) -> bool {
-        let was = self.session(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).and_then(|i| i.archived);
+        let was = self.session(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).and_then(|i| i.archived.get());
         self.unarchive_session_locally(id);
         let sent = self.write(opencode_kit::client::Write::Unarchive(id.to_owned()));
         if let Some(at) = was {
@@ -103,8 +104,8 @@ impl App {
         let here = crate::servers::runtime::active(self).clone();
         let filed = self.sidebar_inbox.archives.get_mut(&here).and_then(|a| a.list.iter().position(|a| a.id == id).map(|at| a.list.remove(at)));
         match self.sessions.iter_mut().find(|s| s.id == id) {
-            Some(info) => info.archived = None,
-            None => if let Some(info) = filed { self.sessions.insert(0, SessionInfo { archived: None, ..info }); },
+            Some(info) => info.archived = opencode_kit::model::OptTimestamp::NONE,
+            None => if let Some(info) = filed { self.sessions.insert(0, SessionInfo { archived: opencode_kit::model::OptTimestamp::NONE, ..info }); },
         }
         self.invalidate_home_project_sessions(&here);
     }

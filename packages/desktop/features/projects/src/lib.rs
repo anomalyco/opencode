@@ -21,7 +21,7 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use opencode_kit::client::{DEFAULT_SERVER, Write};
-use opencode_kit::model::{LocationInfo, Project, ProjectIcon, SessionInfo};
+use opencode_kit::model::{LocationInfo, OptTimestamp, Project, ProjectIcon, SessionInfo, SessionOutcome, SharedStr, intern_agent_opt, intern_directory, intern_model_opt, intern_project};
 use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx};
@@ -547,10 +547,10 @@ pub fn apply_project_opened(
     host.set_status(format!("Live · {server_label}"));
     if let Some(mut info) = session {
         if info.project.is_empty() || info.project == "global" {
-            info.project.clone_from(&project_id);
+            info.project = intern_project(&project_id);
         }
         if info.directory.is_empty() {
-            info.directory = dir;
+            info.directory = intern_directory(&dir);
         }
         let sid = info.id.clone();
         host.ensure_transcript(&sid);
@@ -601,20 +601,20 @@ fn make_fixture_session(host: &mut dyn ProjectsHost, project_id: &str, directory
     let selection = host.default_selection();
     let now = host.now_ms();
     SessionInfo {
-        id: format!("ses_fxopen{opened:04}aaaaaaaaaaaaaa"),
+        id: SharedStr::from(format!("ses_fxopen{opened:04}aaaaaaaaaaaaaa")),
         parent: None,
-        project: project_id.to_owned(),
-        title: String::new(),
-        directory: directory.to_owned(),
+        project: intern_project(project_id),
+        title: Box::default(),
+        directory: intern_directory(directory),
         updated: now,
-        model: selection.model,
+        model: intern_model_opt(selection.model),
         cost: 0.0,
-        idle: None,
-        viewed: Some(now),
-        agent: selection.agent,
+        idle: OptTimestamp::NONE,
+        viewed: OptTimestamp::some(now),
+        agent: intern_agent_opt(&selection.agent),
         created: now,
-        outcome: None,
-        revert: None,
+        outcome: SessionOutcome::None,
+        cold: None,
         ..Default::default()
     }
 }

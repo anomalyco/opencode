@@ -110,7 +110,7 @@ fn tabs(s: &App, p: &Pal, menu: Option<El>) -> El {
 }
 
 fn rows(s: &App, p: &Pal, menu: Option<El>) -> El {
-    let ids: std::rc::Rc<Vec<String>> = std::rc::Rc::new(s.sessions.iter().filter(|x| x.parent.is_none()).take(4).map(|x| x.id.clone()).collect());
+    let ids: std::rc::Rc<Vec<String>> = std::rc::Rc::new(s.sessions.iter().filter(|x| x.parent.is_none()).take(4).map(|x| x.id.to_string()).collect());
     let mut list = col().key("story-rows").w_full().gap(1.0).padding(12.0).fill(p.bg_base).radius(10.0);
     for (i, id) in ids.iter().enumerate() {
         if let Some(info) = s.session(id) {

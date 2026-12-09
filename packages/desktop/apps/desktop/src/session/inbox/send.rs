@@ -263,7 +263,7 @@ impl App {
                 // It runs now, so the server applies its switch before it has the prompt.
                 self.note_pick(&local, &prompt);
                 let sent = crate::send_failed::Sent::new(&id, &local, crate::prompt_history::Entry::of(&self.composer), self.composer_ext.attach.files.clone(), prompt.attachments.clone(), false).with_prompt(&prompt);
-                let staged = self.session(&id).and_then(|i| i.revert.as_ref()).is_some();
+                let staged = self.session(&id).is_some_and(opencode_kit::model::SessionInfo::has_revert);
                 let journal = matches!(*self.source, Source::Live {allow_send:true,..}) && self.fixture_run.stage.is_none();
                 if starting && journal {
                     // The start runs its phases and hands the prompt to the outbox (`new_session`).
@@ -408,7 +408,7 @@ impl App {
     /// prompt, so one sent now waits behind them rather than landing above them. A staged
     /// revert drops them, so a send from it goes straight in.
     fn steers_waiting(&self, id: &str) -> bool {
-        self.session(id).and_then(|i| i.revert.as_ref()).is_none() && self.inbox_for(id).is_some_and(|i| i.steering().next().is_some())
+        !self.session(id).is_some_and(opencode_kit::model::SessionInfo::has_revert) && self.inbox_for(id).is_some_and(|i| i.steering().next().is_some())
     }
 
     /// Queues a write to the server; false (with a toast that says why) when this build can't write.

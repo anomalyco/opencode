@@ -344,7 +344,7 @@ pub(crate) fn face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> Face<'a> {
     let info = s.session(&t.id);
     let dir = info.map_or(t.directory.as_str(), |i| i.directory.as_str());
     let project = info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir));
-    Face { title: crate::tabs::tab_title(info.map_or(t.title.as_str(), |i| i.title.as_str())), session_title: info.map(|i| i.title.as_str()), dir, project }
+    Face { title: crate::tabs::tab_title(info.map_or(t.title.as_str(), |i| &*i.title)), session_title: info.map(|i| &*i.title), dir, project }
 }
 
 /// What a reader hears of a tab beyond its title, in the app's language: its close button and

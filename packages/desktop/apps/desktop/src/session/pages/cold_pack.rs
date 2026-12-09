@@ -403,7 +403,7 @@ impl App {
                     self.pages.histories.get(server, sid),
                     Some(History::Expanding { .. } | History::Filling { .. } | History::Loading { .. })
                 )
-                || sessions.iter().any(|s| s.id == *sid && s.revert.is_some())
+                || sessions.iter().any(|s| s.id == *sid && s.has_revert())
                 || self.composer_ext.attach.echoes.iter().any(|(s, _, _)| s == sid)
                 || rewind.is_some_and(|r| r.busy(sid) || r.taking_back(sid))
                 || forking == Some(sid.as_str())

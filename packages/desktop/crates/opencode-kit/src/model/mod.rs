@@ -40,7 +40,11 @@ use attachment::parse_attachments;
 pub use compaction::{Compaction, CompactionStatus, background_compaction};
 pub use console_extensions::{CONSOLE_URL, ConsoleMcp, ConsoleMcpLinks, ConsoleWorkspace, console_mcp_links, console_mcps, console_skill_link, console_workspace};
 pub use inbox::{Delivery, Inbox, InboxChange, InboxItem, NoticeEffect, NoticeEvent, NoticeState, inbox_payload, parse_inbox_item, step_notice};
-pub use intern::{InternedStr, OptTimestamp, PackedTokens, SessionMetadata, intern_agent, intern_model, interner_table_bytes, prune_interners};
+pub use intern::{
+    InternedDir, InternedStr, OptInternedStr, OptTimestamp, PackedTokens, SessionMetadata,
+    SharedStr, intern_agent, intern_agent_opt, intern_directory, intern_model, intern_model_opt,
+    intern_project, interner_table_bytes, prune_interners,
+};
 pub use job::{JobInfo, JobKind, JobKindFilter, JobListQuery, JobLoadPhase, JobStatus, JobTime, JobTracker, JobTrackerEffect, JobTrackerEvent, is_job_event, merge_job_list, parse_job, parse_job_updated, parse_jobs};
 pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, StepError, is_notice_event, parse_inbox_notice};
 pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_message, parse_messages, parse_projects, parse_session, parse_sessions, parse_wire_page};
@@ -145,6 +149,10 @@ impl ModelRef {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty() && self.provider.is_empty() && self.variant.is_empty()
+    }
+
     /// The catalog's key for it: `provider:id` ([`Model::key`]).
     pub fn key(&self) -> String {
         format!("{}:{}", self.provider, self.id)
@@ -198,41 +206,124 @@ pub fn effort_label(s: &str) -> String {
         .join(" ")
 }
 
-#[derive(Clone, Debug, Default)]
+/// How a session's latest run ended (`outcome`: `"succeeded"`, `"failed"`, `"interrupted"`).
+/// Rare non-standard values spill losslessly to [`SessionCold::custom_outcome`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum SessionOutcome {
+    #[default]
+    None = 0,
+    Succeeded = 1,
+    Failed = 2,
+    Interrupted = 3,
+    Custom = 4,
+}
+
+impl SessionOutcome {
+    pub fn parse(raw: Option<&str>) -> (Self, Option<Box<str>>) {
+        match raw {
+            None => (Self::None, None),
+            Some("succeeded") => (Self::Succeeded, None),
+            Some("failed") => (Self::Failed, None),
+            Some("interrupted") => (Self::Interrupted, None),
+            Some(other) => (Self::Custom, Some(Box::from(other))),
+        }
+    }
+
+    pub const fn as_known_str(self) -> Option<&'static str> {
+        match self {
+            Self::Succeeded => Some("succeeded"),
+            Self::Failed => Some("failed"),
+            Self::Interrupted => Some("interrupted"),
+            Self::None | Self::Custom => None,
+        }
+    }
+}
+
+/// Rarely populated per-session fields boxed out of [`SessionInfo`] (`8 B` when `None`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SessionCold {
+    /// The message a staged revert rewinds to (`revert.messageID`): it and everything after it is hidden.
+    pub revert: Option<Box<str>>,
+    /// Fallback string when [`SessionInfo::outcome`] is [`SessionOutcome::Custom`].
+    pub custom_outcome: Option<Box<str>>,
+}
+
+impl SessionCold {
+    pub const fn is_empty(&self) -> bool {
+        self.revert.is_none() && self.custom_outcome.is_none()
+    }
+
+    pub fn pack(revert: Option<Box<str>>, custom_outcome: Option<Box<str>>) -> Option<Box<Self>> {
+        if revert.is_none() && custom_outcome.is_none() {
+            None
+        } else {
+            Some(Box::new(Self { revert, custom_outcome }))
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct SessionInfo {
-    pub id: String,
-    pub parent: Option<String>,
-    pub project: String,
-    pub title: String,
-    pub directory: String,
+    pub id: SharedStr,
+    pub parent: Option<Box<str>>,
+    pub project: OptInternedStr,
+    pub title: Box<str>,
+    pub directory: InternedDir,
     pub updated: i64,
-    pub model: ModelRef,
+    pub model: Option<Arc<ModelRef>>,
     pub cost: f64,
     /// When the session last went idle and when someone last viewed it (`time.idle`,
     /// `time.viewed`): unread while it went idle after the last view.
-    pub idle: Option<i64>,
-    pub viewed: Option<i64>,
+    pub idle: OptTimestamp,
+    pub viewed: OptTimestamp,
     /// When its latest run started (`time.busy`).
-    pub busy: Option<i64>,
+    pub busy: OptTimestamp,
     /// The session's agent, when it was created (`time.created`), and how its last run ended
     /// (`outcome`: "succeeded", "failed", "interrupted").
-    pub agent: String,
+    pub agent: OptInternedStr,
     pub created: i64,
-    pub outcome: Option<String>,
-    /// The message a staged revert rewinds to (`revert.messageID`): it and everything after it is hidden.
-    pub revert: Option<String>,
+    pub outcome: SessionOutcome,
     /// When it was archived (`time.archived`).
-    pub archived: Option<i64>,
+    pub archived: OptTimestamp,
     /// The session's `metadata`, which the server copies onto every child it starts.
     pub metadata: SessionMetadata,
+    /// Rarely populated fields (`revert` boundary, custom `outcome`), boxed out of inline layout.
+    pub cold: Option<Box<SessionCold>>,
     /// Whether a desktop holds the session's browser.
     pub browser: BrowserGrant,
+}
+
+impl Clone for SessionInfo {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            parent: self.parent.clone(),
+            project: self.project.clone(),
+            title: self.title.clone(),
+            directory: self.directory.share(),
+            updated: self.updated,
+            model: self.model.clone(),
+            cost: self.cost,
+            idle: self.idle,
+            viewed: self.viewed,
+            busy: self.busy,
+            agent: self.agent.clone(),
+            created: self.created,
+            outcome: self.outcome,
+            archived: self.archived,
+            metadata: self.metadata.clone(),
+            cold: self.cold.clone(),
+            browser: self.browser,
+        }
+    }
 }
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<SessionMetadata>() == 8);
-    assert!(size_of::<SessionInfo>() <= 368);
+    assert!(size_of::<SessionCold>() == 32);
+    assert!(size_of::<SessionInfo>() == 160);
 };
 
 /// Whether a desktop holds a session's browser: the server writes a grant into the session's
@@ -267,6 +358,59 @@ impl SessionInfo {
 
     pub fn unread(&self) -> bool {
         self.idle.is_some_and(|i| self.viewed.is_none_or(|v| i > v))
+    }
+
+    #[inline]
+    pub fn model_ref(&self) -> Option<&ModelRef> {
+        self.model.as_deref()
+    }
+
+    #[inline]
+    pub fn outcome_str(&self) -> Option<&str> {
+        match self.outcome {
+            SessionOutcome::Custom => self.cold.as_deref().and_then(|c| c.custom_outcome.as_deref()),
+            other => other.as_known_str(),
+        }
+    }
+
+    pub fn set_outcome(&mut self, value: Option<&str>) {
+        let (outcome, custom) = SessionOutcome::parse(value);
+        self.outcome = outcome;
+        if let Some(custom) = custom {
+            self.cold.get_or_insert_with(Default::default).custom_outcome = Some(custom);
+        } else if let Some(cold) = self.cold.as_deref_mut() {
+            cold.custom_outcome = None;
+            if cold.is_empty() {
+                self.cold = None;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn revert(&self) -> Option<&str> {
+        self.cold.as_deref().and_then(|c| c.revert.as_deref())
+    }
+
+    #[inline]
+    pub fn has_revert(&self) -> bool {
+        self.revert().is_some()
+    }
+
+    pub fn set_revert(&mut self, value: Option<String>) {
+        let next = value.map(Box::<str>::from);
+        if let Some(boundary) = next {
+            self.cold.get_or_insert_with(Default::default).revert = Some(boundary);
+        } else if let Some(cold) = self.cold.as_deref_mut() {
+            cold.revert = None;
+            if cold.is_empty() {
+                self.cold = None;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn cold(&self) -> Option<&SessionCold> {
+        self.cold.as_deref()
     }
 }
 

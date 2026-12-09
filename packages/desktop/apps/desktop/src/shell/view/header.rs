@@ -55,7 +55,7 @@ fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
     (
         i.id.as_str(),
         i.parent.as_deref(),
-        i.title.as_str(),
+        &*i.title,
         dir,
         i.project.as_str(),
         crate::plugin_host::services::session_version(s, &i.id),
@@ -79,7 +79,7 @@ fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
                 overflow.push(pid);
             }
             let Some(parent) = s.session(pid) else { break };
-            (parent.id.as_str(), parent.title.as_str()).hash(&mut h);
+            (parent.id.as_str(), &*parent.title).hash(&mut h);
             count += 1;
             let Some(next) = parent.parent.as_deref() else { break };
             pid = next;

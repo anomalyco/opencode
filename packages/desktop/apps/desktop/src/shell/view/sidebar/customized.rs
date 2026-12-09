@@ -72,7 +72,7 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
             continue;
         }
         let project = s.project_for_session(info);
-        let active = !s.settings_open() && *s.route == Route::here(info.id.clone());
+        let active = !s.settings_open() && *s.route == Route::here(info.id.to_string());
         // A closed project's recent sessions stay out of the list until used again (`opencode#69108`).
         if project.is_some_and(|p| s.is_project_closed(&p.id)) && !active {
             continue;
@@ -266,7 +266,7 @@ pub(crate) fn customized(s: &App, p: &Pal) -> El {
     }
     let server_opts: Vec<(String, String)> = servers.iter().map(|e| (e.key().as_str().to_owned(), crate::servers::registry::label(&e.conn))).collect();
     let here = crate::servers::runtime::active(s).clone();
-    let unread: Vec<String> = listed.iter().filter_map(|&i| items[i].session.filter(|ses| items[i].server == here && (ses.unread() || crate::session_menu::unread::manual(s, &here, &ses.id))).map(|ses| ses.id.clone())).collect();
+    let unread: Vec<String> = listed.iter().filter_map(|&i| items[i].session.filter(|ses| items[i].server == here && (ses.unread() || crate::session_menu::unread::manual(s, &here, &ses.id))).map(|ses| ses.id.to_string())).collect();
 
     let header = header(s, p, server_opts, projects, unread);
     let viewport = col().grow(1.0).shrink().min_h(0.0);

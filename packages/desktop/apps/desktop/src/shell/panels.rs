@@ -51,7 +51,7 @@ impl PanelsHost for App {
             Some(info) => self
                 .project_for_session(info)
                 .map(|p| p.id.clone())
-                .or_else(|| (!info.project.is_empty() && info.project != "global").then(|| info.project.clone()))
+                .or_else(|| (!info.project.is_empty() && info.project != "global").then(|| info.project.as_str().to_owned()))
                 .unwrap_or_default(),
             None => String::new(),
         }

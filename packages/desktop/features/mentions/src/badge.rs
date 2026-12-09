@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use opencode_kit::mention::{self, MentionKind, UserMention};
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{SessionInfo, SharedStr};
 use rune::Tx;
 
 use crate::{MentionsHost, title_of};
@@ -96,7 +96,7 @@ pub fn open_mentioned(host: &mut dyn MentionsHost, id: &str, tx: &mut Tx) {
         let found = host.mentions().found_session(&server, id).cloned();
         let from = host.active_session_id().and_then(|open| host.session_info(open)).cloned().unwrap_or_default();
         host.push_session_info(found.unwrap_or(SessionInfo {
-            id: id.to_owned(),
+            id: SharedStr::new(id),
             project: from.project,
             directory: from.directory,
             ..Default::default()

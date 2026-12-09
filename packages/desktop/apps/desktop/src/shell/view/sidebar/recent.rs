@@ -115,7 +115,7 @@ pub(crate) fn recent(s: &App, p: &Pal) -> El {
         list = list.child(drafts_section(s, p, &drafts, false, &nav_order));
     }
     if !pinned.is_empty() {
-        let ids: Vec<String> = pinned.iter().map(|i| i.id.clone()).collect();
+        let ids: Vec<String> = pinned.iter().map(|i| i.id.to_string()).collect();
         list = list.child(
             col().key("recent-pinned").role("group").label(t!("sidebar.recent.pinned")).w_full().gap(8.0).pb(10.0)
                 .child(section_title(p, "recent-pinned-title", t!("sidebar.recent.pinned")))
@@ -127,7 +127,7 @@ pub(crate) fn recent(s: &App, p: &Pal) -> El {
         let size = recent.len();
         for (i, info) in recent.iter().enumerate() {
             let shortcut = nav_order.iter().take(9).position(|u| crate::tabs::session_uid_eq(here, &info.id, u)).map(|k| k + 1);
-            lines.push(RecentLine::Session { id: info.id.clone(), pos: i + 1, size, shortcut });
+            lines.push(RecentLine::Session { id: info.id.to_string(), pos: i + 1, size, shortcut });
         }
         if more {
             lines.push(RecentLine::More);
@@ -323,7 +323,7 @@ pub(crate) fn recent_consolidated(s: &App, p: &Pal) -> El {
             let size = rows.len();
             for (i, info) in rows.iter().enumerate() {
                 let shortcut = nav_order.iter().take(9).position(|u| crate::tabs::session_uid_eq(&here, &info.id, u)).map(|k| k + 1);
-                lines.push(RecentLine::Session { id: info.id.clone(), pos: i + 1, size, shortcut });
+                lines.push(RecentLine::Session { id: info.id.to_string(), pos: i + 1, size, shortcut });
             }
         }
         if more {

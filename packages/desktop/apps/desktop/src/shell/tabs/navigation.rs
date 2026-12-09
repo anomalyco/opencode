@@ -113,7 +113,7 @@ impl App {
             .iter()
             .chain(self.inbox_archived())
             .find(|s| tabs::session_uid_eq(here, &s.id, uid))
-            .map(|s| (here.clone(), s.id.clone()))
+            .map(|s| (here.clone(), s.id.to_string()))
     }
 
     /// Shows `id` from the tab keys: its tab, pinned session, Recent/Customize row, or inbox row.

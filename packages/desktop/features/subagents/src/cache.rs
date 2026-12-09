@@ -192,7 +192,7 @@ pub fn running_subagents(host: &dyn SubagentsHost, id: &str) -> Vec<Running> {
             let label = call
                 .map(|c| c.title.clone())
                 .filter(|l| !l.is_empty())
-                .or(info.map(|i| i.title.clone()))
+                .or(info.map(|i| i.title.to_string()))
                 .unwrap_or_else(|| r.to_owned());
             let call_ran = call.and_then(|c| c.ran);
             let started = if info.is_some_and(|i| i.created > 0) { host.run_started(r, call_ran) } else { 0 };

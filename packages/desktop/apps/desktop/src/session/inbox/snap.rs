@@ -112,7 +112,7 @@ fn hash_archived(list: &[SessionInfo]) -> u64 {
     list.len().hash(&mut h);
     for a in list {
         (&a.id, &a.parent, &a.project, &a.title, &a.directory).hash(&mut h);
-        (a.updated, a.created, a.idle, a.viewed, a.busy, &a.outcome, a.archived).hash(&mut h);
+        (a.updated, a.created, a.idle, a.viewed, a.busy, a.outcome_str(), a.archived).hash(&mut h);
     }
     h.finish()
 }

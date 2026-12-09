@@ -74,7 +74,7 @@ impl App {
         let (today, yesterday) = (day(now_ms), day(now_ms.saturating_sub(86_400_000)));
         let hold = self.kernel.slots.get(&crate::home_search::HOME_SEARCH).hold.at();
         let bucket = |ses: &SessionInfo| {
-            if let Some(&(_, b)) = hold.and_then(|h| h.get(&ses.id)) {
+            if let Some(&(_, b)) = hold.and_then(|h| h.get(ses.id.as_str())) {
                 return b;
             }
             match day(self.recent_page.active_ms(ses)) {
@@ -111,7 +111,7 @@ impl App {
             }
         }
         if let Some(h) = hold {
-            let place = |ses: &&SessionInfo| h.get(&ses.id).map_or(usize::MAX, |&(at, _)| at);
+            let place = |ses: &&SessionInfo| h.get(ses.id.as_str()).map_or(usize::MAX, |&(at, _)| at);
             for list in rows.iter_mut().chain(folds.iter_mut().flat_map(|f| f.iter_mut().map(|f| &mut f.sessions))) {
                 list.sort_by_key(place);
             }
@@ -164,7 +164,7 @@ impl App {
         for group in self.home_groups(selected) {
             for ses in group.rows.iter().chain(group.folds.iter().flat_map(|f| &f.sessions)) {
                 let n = at.len();
-                at.insert(ses.id.clone(), (n, group.day));
+                at.insert(ses.id.to_string(), (n, group.day));
             }
         }
         at

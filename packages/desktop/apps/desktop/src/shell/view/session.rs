@@ -165,7 +165,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                         // The header scrolls with the timeline and sticks over its top (`virtualizer.tsx:1175`).
                         // A session its server hasn't listed yet (a launch offline) is named by what its tab saved.
                         let saved = s.session(shown).is_none().then(|| s.tabs.iter().find(|t| t.id == shown && t.kind == crate::tabs::TabKind::Session && !t.title.is_empty())).flatten().map(|t| {
-                            opencode_kit::model::SessionInfo { id: t.id.clone(), title: t.title.clone(), directory: t.directory.clone(), ..Default::default() }
+                            opencode_kit::model::SessionInfo { id: opencode_kit::model::SharedStr::from(t.id.as_str()), title: Box::from(t.title.as_str()), directory: opencode_kit::model::intern_directory(&t.directory), ..Default::default() }
                         });
                         let head = with_header.then(|| header(s, p, s.session(shown).or(saved.as_ref()), t, toggle_in_strip));
                         let scroll = session_view::timeline::timeline(s, p, shown, t, lane, head)
@@ -200,7 +200,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                     let head = with_header.then(|| {
                         let t = rune::Tracked::untracked(&s.transcripts).get(id).filter(|_| !s.loading_session(id));
                         let saved = s.session(id).is_none().then(|| s.tabs.iter().find(|t| t.id == id && t.kind == crate::tabs::TabKind::Session && !t.title.is_empty())).flatten().map(|t| {
-                            opencode_kit::model::SessionInfo { id: t.id.clone(), title: t.title.clone(), directory: t.directory.clone(), ..Default::default() }
+                            opencode_kit::model::SessionInfo { id: opencode_kit::model::SharedStr::from(t.id.as_str()), title: Box::from(t.title.as_str()), directory: opencode_kit::model::intern_directory(&t.directory), ..Default::default() }
                         });
                         header(s, p, s.session(id).or(saved.as_ref()), t, toggle_in_strip)
                     });

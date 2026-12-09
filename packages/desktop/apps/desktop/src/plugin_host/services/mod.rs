@@ -455,7 +455,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
             use crate::pickers::PickerHost as _;
             let sel = app.selection();
             let sid = app.active_session_id();
-            let revert = sid.and_then(|id| app.session(id).and_then(|i| i.revert.as_deref()));
+            let revert = sid.and_then(|id| app.session(id).and_then(opencode_kit::model::SessionInfo::revert));
             let steering =
                 sid.is_some_and(|id| app.inbox_for(id).is_some_and(|i| i.steering().next().is_some()));
             (

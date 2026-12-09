@@ -363,7 +363,7 @@ pub fn title_of(s: &SessionInfo) -> String {
     if s.title.is_empty() {
         opencode_i18n::t!("rune.session.untitled").into()
     } else {
-        s.title.clone()
+        s.title.to_string()
     }
 }
 

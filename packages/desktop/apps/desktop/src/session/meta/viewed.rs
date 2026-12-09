@@ -194,9 +194,9 @@ fn send(s: &App, root: &str, idle: i64, attempt: u32) -> bool {
 /// (`markViewed`). The window shows it read at once.
 pub fn mark(s: &mut App, id: &str) {
     let root = s.root_of(id).to_owned();
-    let Some(idle) = s.session(&root).filter(|i| i.unread()).and_then(|i| i.idle) else { return };
+    let Some(idle) = s.session(&root).filter(|i| i.unread()).and_then(|i| i.idle.get()) else { return };
     for info in s.sessions.iter_mut().filter(|i| i.id == root) {
-        info.viewed = Some(idle);
+        info.viewed = opencode_kit::model::OptTimestamp::some(idle);
     }
     crate::windows::peer::touch(s);
     if matches!(*s.source, Source::Live { .. }) && s.fixture_run.stage.is_none() {

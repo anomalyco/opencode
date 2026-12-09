@@ -74,7 +74,7 @@ pub fn run(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, item: &
         COPY_TITLE => {
             let mut live_title = None;
             let _ = on_server(host, server, |h| {
-                live_title = h.session(id).map(|i| i.title.clone());
+                live_title = h.session(id).map(|i| i.title.to_string());
             });
             let title = live_title.or_else(|| host.session_copy_info(server, id).map(|(t, _)| t));
             if let Some(t) = title.filter(|t| !is_fallback_title(t)) {
@@ -85,7 +85,7 @@ pub fn run(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, item: &
         COPY_PROJECT_ID => {
             let mut live_proj = None;
             let _ = on_server(host, server, |h| {
-                live_proj = h.session(id).map(|i| i.project.clone());
+                live_proj = h.session(id).map(|i| i.project.as_str().to_owned());
             });
             let proj = live_proj.or_else(|| host.session_copy_info(server, id).map(|(_, p)| p));
             if let Some(p) = proj.filter(|p| !p.is_empty()) {

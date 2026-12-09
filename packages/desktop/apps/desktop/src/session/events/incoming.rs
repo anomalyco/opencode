@@ -229,7 +229,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 s.recent_page.observe(&info);
             }
             let parent = info.parent.clone();
-            let revert_sid = info.revert.as_ref().map(|b| (info.id.clone(), b.clone()));
+            let revert_sid = info.revert().map(|b| (info.id.clone(), b.to_owned()));
             let root = s.root_of(&info.id).to_owned();
             let tab_before = s.tab_status(&root);
             let (changed, visible_meta) = match s.session_index(&info.id) {
@@ -240,13 +240,14 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                         || old.directory != info.directory
                         || old.parent != info.parent
                         || old.project != info.project
-                        || old.revert != info.revert
-                        || old.outcome != info.outcome
+                        || old.revert() != info.revert()
+                        || old.outcome_str() != info.outcome_str()
                         || old.cost.to_bits() != info.cost.to_bits()
                         || old.model != info.model
                         || old.agent != info.agent;
                     let any = meta || !crate::session_cost::session_info_eq(old, &info);
                     if any {
+                        info.id = old.id.clone();
                         s.sessions[idx] = info;
                     }
                     (any, meta)
@@ -501,11 +502,11 @@ impl App {
         let mut at = 0;
         while at < gone.len() {
             let parent = gone[at].clone();
-            gone.extend(self.sessions.iter().filter(|s| s.parent.as_deref() == Some(parent.as_str())).map(|s| s.id.clone()));
+            gone.extend(self.sessions.iter().filter(|s| s.parent.as_deref() == Some(parent.as_str())).map(|s| s.id.to_string()));
             at += 1;
         }
         let before = self.sessions.len();
-        self.sessions.retain(|s| !gone.contains(&s.id));
+        self.sessions.retain(|s| !gone.iter().any(|id| id == &s.id));
         let mut removed = self.sessions.len() != before;
         for id in &gone {
             removed |= self.running.remove(id);

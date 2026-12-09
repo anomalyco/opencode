@@ -65,8 +65,10 @@ pub(crate) fn save(s: &App) {
     };
     want(crate::pickers::PickerHost::selection(s).model);
     for tab in s.tabs.iter().filter(|t| !t.is_draft()) {
-        if let Some(info) = s.sessions.iter().find(|x| x.id == tab.id) {
-            want(info.model.clone());
+        if let Some(info) = s.sessions.iter().find(|x| x.id == tab.id)
+            && let Some(m) = info.model.as_deref()
+        {
+            want(m.clone());
         }
     }
     pickers.fallback_model().into_iter().for_each(&mut want);

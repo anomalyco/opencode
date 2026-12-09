@@ -103,7 +103,7 @@ impl App {
                 // Search sessions' copies too, which its row's Unarchive cleared.
                 opencode_feature_switcher::SwitcherHost::switcher_mut(s).set_archived(&session, Some(at));
                 let Some(info) = s.sessions.iter_mut().find(|i| i.id == session) else { return };
-                info.archived = Some(at);
+                info.archived = opencode_kit::model::OptTimestamp::some(at);
                 let info = info.clone();
                 s.inbox_file(info);
             }

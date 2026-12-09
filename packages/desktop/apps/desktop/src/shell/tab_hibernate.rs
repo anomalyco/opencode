@@ -499,7 +499,7 @@ fn eval_current_server(
     let warm_dirs = if apply_evict {
         let mut seen_raw: HashSet<&str> = HashSet::new();
         Tracked::untracked(&s.sessions).iter()
-            .filter(|sess| warm_ids.contains(&sess.id) && seen_raw.insert(sess.directory.as_str()))
+            .filter(|sess| warm_ids.contains(sess.id.as_str()) && seen_raw.insert(sess.directory.as_str()))
             .map(|sess| crate::review::dir_key(&sess.directory))
             .filter(|d| !d.is_empty()).collect()
     } else { HashSet::new() };
@@ -580,20 +580,20 @@ fn collect_protected(s: &App, server: &ServerKey, opening_from: Option<&SessionK
 /// and model tooltip if the evicted child is later resumed without its transcript resident.
 fn backfill_subagent_model(s: &mut App, sid: &str) {
     let Some(idx) = s.session_index(sid) else { return };
-    if !Tracked::untracked(&s.sessions)[idx].model.id.is_empty() {
+    if Tracked::untracked(&s.sessions)[idx].model.as_deref().is_some_and(|m| !m.id.is_empty()) {
         return;
     }
     let Some(model) = Tracked::untracked(&s.transcripts).get(sid).and_then(|t| {
         t.messages.iter().rev().find_map(|msg| match msg {
             opencode_kit::model::Message::Assistant(a) => {
-                a.model.as_deref().filter(|m| !m.id.is_empty()).cloned()
+                a.model.as_ref().filter(|m| !m.id.is_empty()).cloned()
             }
             _ => None,
         })
     }) else {
         return;
     };
-    s.sessions[idx].model = model;
+    s.sessions[idx].model = Some(model);
 }
 
 fn min_due(a: Option<f64>, b: Option<f64>) -> Option<f64> {

@@ -568,7 +568,7 @@ impl Feature<App> for ProjectsFeature {
                 opencode_i18n::key!("command.project.copyID"),
                 crate::commands::order::COPY_PROJECT,
                 |s, tx| {
-                    let id = s.active_session_id().and_then(|id| s.session(id)).map(|i| i.project.clone());
+                    let id = s.active_session_id().and_then(|id| s.session(id)).map(|i| i.project.as_str().to_owned());
                     s.copy_id(id, tx);
                 },
             )

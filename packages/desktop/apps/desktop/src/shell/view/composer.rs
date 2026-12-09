@@ -147,7 +147,7 @@ impl session_view::dock::DockHost for App {
         self.pending_for(id).into_iter().cloned().collect()
     }
     fn dock_parent(&self, id: &str) -> Option<String> {
-        self.session(id).and_then(|i| i.parent.clone())
+        self.session(id).and_then(|i| i.parent.as_deref().map(str::to_owned))
     }
     fn dock_session_label(&self, id: &str) -> Option<String> {
         let info = self.session(id)?;

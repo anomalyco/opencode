@@ -135,7 +135,7 @@ impl App {
         let mut iter = sessions.into_iter();
         // Fast path: stay read-only on `self.sessions` while every child matches so `CATALOG`
         // stays warm with zero heap allocations and zero `DerefMut` bumps.
-        let (first_info, first_idx) = loop {
+        let (mut first_info, first_idx) = loop {
             let Some(mut info) = iter.next() else {
                 return changed;
             };
@@ -167,10 +167,13 @@ impl App {
         let track_pushed = !rest.is_empty();
         let rows = &mut *self.sessions;
         match first_idx {
-            Some(idx) => rows[idx] = first_info,
+            Some(idx) => {
+                first_info.id = rows[idx].id.clone();
+                rows[idx] = first_info;
+            }
             None => {
                 if track_pushed {
-                    pushed.insert(first_info.id.clone(), rows.len());
+                    pushed.insert(first_info.id.to_string(), rows.len());
                 }
                 rows.push(first_info);
             }
@@ -179,16 +182,17 @@ impl App {
             if rune::Tracked::untracked(&self.recent_page).would_record_info(&info) {
                 self.recent_page.record_info(&info);
             }
-            match existing.or_else(|| pushed.get(&info.id).copied()) {
+            match existing.or_else(|| pushed.get(info.id.as_str()).copied()) {
                 Some(idx) => {
                     let old = &rows[idx];
                     info.viewed = info.viewed.max(old.viewed);
                     if !session_info_eq(old, &info) {
+                        info.id = old.id.clone();
                         rows[idx] = info;
                     }
                 }
                 None => {
-                    pushed.insert(info.id.clone(), rows.len());
+                    pushed.insert(info.id.to_string(), rows.len());
                     rows.push(info);
                 }
             }
@@ -233,11 +237,12 @@ pub(crate) fn session_info_eq(a: &SessionInfo, b: &SessionInfo) -> bool {
         agent,
         created,
         outcome,
-        revert,
         archived,
         metadata,
+        cold,
         browser,
     } = a;
+    let _ = (outcome, cold);
     *id == b.id
         && *parent == b.parent
         && *project == b.project
@@ -251,8 +256,8 @@ pub(crate) fn session_info_eq(a: &SessionInfo, b: &SessionInfo) -> bool {
         && *busy == b.busy
         && *agent == b.agent
         && *created == b.created
-        && *outcome == b.outcome
-        && *revert == b.revert
+        && a.outcome_str() == b.outcome_str()
+        && a.revert() == b.revert()
         && *archived == b.archived
         && *metadata == b.metadata
         && *browser == b.browser

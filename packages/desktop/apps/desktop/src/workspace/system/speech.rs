@@ -528,7 +528,7 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
         "session.execution.failed" if open => Heard::Failed { session, error: data["error"]["message"].as_str().or(data["error"].as_str()).map(str::to_owned) },
         "session.execution.interrupted" if open => Heard::Interrupted { session },
         "session.execution.succeeded" | "session.execution.failed" if eligible() => {
-            let title = app.session(sid).filter(|s| s.parent.is_none()).map(|s| s.title.clone())?;
+            let title = app.session(sid).filter(|s| s.parent.is_none()).map(|s| s.title.to_string())?;
             Heard::Elsewhere { title, failed: ty == "session.execution.failed" }
         }
         // The open page's own requests are said as its dock shows them (`poll`).

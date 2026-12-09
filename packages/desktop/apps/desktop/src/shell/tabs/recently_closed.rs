@@ -52,14 +52,14 @@ fn menu(s: &App, query: &str) -> Menu {
         .list(&s.tabs)
         .filter(|e| !crate::servers::registry::is_hidden(s, &e.tab.server))
         .filter(|e| e.prompted)
-        .filter(|e| matches(s.session(&e.tab.id).map_or(e.tab.title.as_str(), |i| i.title.as_str())))
+        .filter(|e| matches(s.session(&e.tab.id).map_or(e.tab.title.as_str(), |i| &*i.title)))
         .take(LIMIT)
         .collect();
     let closed: Vec<Item> = entries
         .iter()
         .map(|e| {
             let info = s.session(&e.tab.id);
-            let title = info.map_or(e.tab.title.as_str(), |i| i.title.as_str());
+            let title = info.map_or(e.tab.title.as_str(), |i| &*i.title);
             let dir = if e.tab.directory.is_empty() { info.map_or("", |i| i.directory.as_str()) } else { e.tab.directory.as_str() };
             row("closed", &e.tab.id, title, dir)
         })

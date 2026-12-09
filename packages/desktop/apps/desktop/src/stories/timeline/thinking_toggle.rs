@@ -70,7 +70,7 @@ fn setup_silent(s: &mut App, id: &str) {
             project: from.project,
             directory: from.directory,
             title: "Release health watch".into(),
-            agent: "general".into(),
+            agent: opencode_kit::model::intern_agent_opt("general"),
             created: *s.now_ms,
             updated: *s.now_ms,
             ..Default::default()

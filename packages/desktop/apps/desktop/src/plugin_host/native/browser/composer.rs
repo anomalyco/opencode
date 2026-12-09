@@ -357,7 +357,7 @@ impl binding::Service for ComposerServiceHost {
                             crate::settings::FollowUp::Queue => spec::ComposerDelivery::Queue,
                         };
                         Ok(Some(d))
-                    } else if app.session(id).and_then(|i| i.revert.as_ref()).is_none()
+                    } else if !app.session(id).is_some_and(opencode_kit::model::SessionInfo::has_revert)
                         && app.inbox_for(id).is_some_and(|i| i.steering().next().is_some())
                     {
                         Ok(Some(spec::ComposerDelivery::Steer))

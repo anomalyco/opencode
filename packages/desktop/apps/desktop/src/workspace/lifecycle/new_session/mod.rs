@@ -300,12 +300,12 @@ impl App {
             created: *self.now_ms,
             updated: *self.now_ms,
             id: id.into(),
-            directory: directory.to_owned(),
-            agent: selection.agent,
-            model: selection.model,
+            directory: opencode_kit::model::intern_directory(directory),
+            agent: opencode_kit::model::intern_agent_opt(&selection.agent),
+            model: opencode_kit::model::intern_model_opt(selection.model),
             ..Default::default()
         };
-        info.project = self.project_for_session(&info).map(|p| p.id.clone()).unwrap_or_default();
+        info.project = self.project_for_session(&info).map(|p| opencode_kit::model::intern_project(&p.id)).unwrap_or_default();
         self.sessions.insert(0, info);
         // The draft's tab becomes the session's, where it stands.
         self.promote_draft(id, directory)
@@ -520,7 +520,7 @@ impl App {
         if !self.queue.starts.take_cancelled(&info.id) {
             return false;
         }
-        let id = info.id.clone();
+        let id = info.id.to_string();
         if self.session(&id).is_none() {
             self.sessions.insert(0, info);
         }
@@ -589,8 +589,7 @@ impl App {
 
     fn set_start_directory(&mut self, id: &str, directory: &str) {
         if let Some(info) = self.sessions.iter_mut().find(|s| s.id == id) {
-            info.directory.clear();
-            info.directory.push_str(directory);
+            info.directory = opencode_kit::model::intern_directory(directory);
         }
         let server = crate::servers::runtime::active(self).clone();
         let mut updated = false;

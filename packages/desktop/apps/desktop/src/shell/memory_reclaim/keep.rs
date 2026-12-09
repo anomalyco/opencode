@@ -85,7 +85,7 @@ impl<'a> ServerKeep<'a> {
         let mut seen_raw_dirs: HashSet<&str> = HashSet::new();
         for sess in self.sessions {
             if !self.is_session_kept(sess) { continue; }
-            if !kept_ids.contains(sess.id.as_str()) { kept_ids.insert(sess.id.clone()); }
+            if !kept_ids.contains(sess.id.as_str()) { kept_ids.insert(sess.id.to_string()); }
             if let Some(dirs) = keep_dirs.as_deref_mut() && seen_raw_dirs.insert(sess.directory.as_str()) {
                 let d = crate::review::dir_key(&sess.directory);
                 if !d.is_empty() { dirs.insert(d); }

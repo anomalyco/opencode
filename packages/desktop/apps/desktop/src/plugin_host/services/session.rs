@@ -193,7 +193,7 @@ fn last_usage_for<'a>(
     let server = crate::servers::runtime::active(app);
     let transcripts = Stamp(rune::Tracked::id(&app.transcripts), app.own_transcript_version(id));
     let window = Stamp::of(&app.context_windows);
-    let revert = info.revert.as_deref();
+    let revert = info.revert();
     let last_usage = &rune::Tracked::untracked(&app.plugins).last_usage;
     if let Some((_, at)) = last_usage.borrow().get(id).filter(|(k, _)| {
         &k.server == server
@@ -210,7 +210,7 @@ fn last_usage_for<'a>(
         server: server.clone(),
         transcripts,
         window,
-        revert: info.revert.clone(),
+        revert: revert.map(str::to_owned),
     };
     let mut cache = last_usage.borrow_mut();
     if let Some(slot) = cache.get_mut(id) {
@@ -227,7 +227,7 @@ fn last_usage<'a>(
     id: &str,
 ) -> Option<(&'a opencode_kit::model::Assistant, opencode_kit::model::Tokens)> {
     let info = app.session(id)?;
-    let t = rune::Tracked::untracked(&app.transcripts).get(&info.id);
+    let t = rune::Tracked::untracked(&app.transcripts).get(info.id.as_str());
     last_usage_for(app, info, t)
 }
 
@@ -285,7 +285,7 @@ pub(super) fn session_version_for(
     info: &opencode_kit::model::SessionInfo,
     busy: bool,
 ) -> u64 {
-    let t = rune::Tracked::untracked(&app.transcripts).get(&info.id);
+    let t = rune::Tracked::untracked(&app.transcripts).get(info.id.as_str());
     let (failed, err_status) = last_assistant_failure(t);
     let status = session_status_for(app, info, busy, failed);
     let proj_id = session_project_id(app, info);
@@ -318,9 +318,9 @@ pub(super) fn session_version_with(
         usage,
         last.map(|(a, _)| (&a.id, a.completed)),
         (
-            &info.model.provider,
-            &info.model.id,
-            &info.model.variant,
+            info.model.as_deref().map_or("", |m| m.provider.as_str()),
+            info.model.as_deref().map_or("", |m| m.id.as_str()),
+            info.model.as_deref().map_or("", |m| m.variant.as_str()),
             &info.agent,
             proj_id,
             app.held(id),
@@ -434,7 +434,7 @@ pub(super) fn other_server_session(
 
 fn build_session(app: &App, id: &str) -> Option<spec::Session> {
     let info = app.session(id)?;
-    let t = rune::Tracked::untracked(&app.transcripts).get(&info.id);
+    let t = rune::Tracked::untracked(&app.transcripts).get(info.id.as_str());
     let last = last_usage(app, id);
     let busy = app.subtree_running(&info.id);
     let status = spec::SessionStatus::parse(session_status_for(app, info, busy, has_assistant_failure(t)));
@@ -459,17 +459,17 @@ fn build_session(app: &App, id: &str) -> Option<spec::Session> {
         Some(crate::context_window::Held::Unknown) => Some(String::new()),
         None => None,
     };
-    let has_model = !info.model.id.is_empty();
+    let model = info.model.as_deref();
+    let has_model = model.is_some_and(|m| !m.id.is_empty());
     Some(spec::Session {
-        id: info.id.clone(),
+        id: info.id.to_string(),
         server_id: server_id(crate::servers::runtime::active(app)),
         directory: info.directory.clone(),
-        title: info.title.clone(),
-        parent_id: info.parent.clone(),
+        title: info.title.to_string(),
+        parent_id: info.parent.as_deref().map(str::to_owned),
         project_id: session_project_id(app, info).map(str::to_owned),
-        agent: (!info.agent.is_empty()).then(|| info.agent.clone()),
-        variant: (!info.model.variant.is_empty() && info.model.variant != "default")
-            .then(|| info.model.variant.clone()),
+        agent: (!info.agent.is_empty()).then(|| info.agent.as_str().to_owned()),
+        variant: model.and_then(|m| (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone())),
         busy,
         version: (session_version(app, id) >> 11) as i64,
         messages_version: (messages_version(app, &info.id) >> 11) as i64,
@@ -480,8 +480,8 @@ fn build_session(app: &App, id: &str) -> Option<spec::Session> {
         usage_message_id,
         window_start,
         usage_created,
-        provider_id: has_model.then(|| info.model.provider.clone()),
-        model_id: has_model.then(|| info.model.id.clone()),
+        provider_id: has_model.then(|| model.map(|m| m.provider.clone()).unwrap_or_default()),
+        model_id: has_model.then(|| model.map(|m| m.id.clone()).unwrap_or_default()),
         created: Some(info.created as f64),
         updated: Some(info.updated as f64),
         messages: t.map(|t| t.total_message_count() as i64),

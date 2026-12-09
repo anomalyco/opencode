@@ -119,10 +119,10 @@ fn resolve_root_chain(
 ) -> Option<Vec<SessionInfo>> {
     let mut chain = vec![session.clone()];
     let mut seen = HashSet::new();
-    seen.insert(session.id.clone());
+    seen.insert(session.id.to_string());
     let mut parent = session.parent.clone();
     while let Some(pid) = parent {
-        if chain.len() >= MAX_ROOT_HOPS || !seen.insert(pid.clone()) {
+        if chain.len() >= MAX_ROOT_HOPS || !seen.insert(pid.to_string()) {
             return None;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());

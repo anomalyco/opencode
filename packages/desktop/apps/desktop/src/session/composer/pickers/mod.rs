@@ -38,18 +38,29 @@ impl PickerHost for App {
     }
     fn picker_running(&self) -> Option<Selection> {
         let Route::Session { id, .. } = &*self.route else { return None };
-        self.session(id).map(|i| Selection { model: i.model.clone(), agent: i.agent.clone(), effort: Effort::Chosen })
+        self.session(id).map(|i| Selection {
+            model: i.model.as_deref().cloned().unwrap_or_default(),
+            agent: i.agent.as_str().to_owned(),
+            effort: Effort::Chosen,
+        })
     }
     fn picker_reverted(&self) -> bool {
         let Route::Session { id, .. } = &*self.route else { return false };
-        self.session(id).and_then(|i| i.revert.as_ref()).is_some()
+        self.session(id).is_some_and(opencode_kit::model::SessionInfo::has_revert)
     }
     /// Desktop's order, not another session's model: a server with no sessions still names one.
     fn picker_fallback_model(&self) -> Option<ModelRef> {
         self.composer_ext.pickers.fallback_model()
     }
     fn picker_subagent(&self) -> Option<(String, Selection)> {
-        self.subagent_page().map(|i| (i.id.clone(), Selection { model: i.model.clone(), agent: i.agent.clone(), effort: Effort::Chosen }))
+        self.subagent_page().map(|i| (
+            i.id.to_string(),
+            Selection {
+                model: i.model.as_deref().cloned().unwrap_or_default(),
+                agent: i.agent.as_str().to_owned(),
+                effort: Effort::Chosen,
+            },
+        ))
     }
     fn picker_changed(&mut self, scope: &str) {
         saved::save(self, scope);
@@ -213,13 +224,17 @@ impl App {
         if !matches!(ty, "session.agent.selected" | "session.model.selected") { return None; }
         let info = self.sessions.iter_mut().find(|s| s.id == sid)?;
         if ty == "session.agent.selected" {
-            info.agent = data["agent"].as_str().unwrap_or("").to_owned();
+            info.agent = opencode_kit::model::intern_agent_opt(data["agent"].as_str().unwrap_or(""));
         } else {
             let m = &data["model"];
             let s = |v: &Value| v.as_str().unwrap_or("").to_owned();
-            info.model = ModelRef { id: s(&m["id"]), provider: s(&m["providerID"]), variant: s(&m["variant"]) };
+            info.model = opencode_kit::model::intern_model_opt(ModelRef { id: s(&m["id"]), provider: s(&m["providerID"]), variant: s(&m["variant"]) });
         }
-        Some(Box::new(Selection { model: info.model.clone(), agent: info.agent.clone(), effort: Effort::Chosen }))
+        Some(Box::new(Selection {
+            model: info.model.as_deref().cloned().unwrap_or_default(),
+            agent: info.agent.as_str().to_owned(),
+            effort: Effort::Chosen,
+        }))
     }
 
     /// After `apply_selected`, in each window: a pick it now runs with is forgotten, so the

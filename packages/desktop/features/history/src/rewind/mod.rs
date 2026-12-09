@@ -197,7 +197,7 @@ pub fn can_rewind_session(host: &dyn RewindHost, session: &str) -> bool {
 
 /// Visible user messages (`id < revert`) in `session`, in chronological order.
 pub fn visible_user_ids(host: &dyn RewindHost, session: &str) -> Vec<String> {
-    let revert = host.session(session).and_then(|i| i.revert.as_deref());
+    let revert = host.session(session).and_then(SessionInfo::revert);
     let Some(t) = host.transcript(session) else { return Vec::new() };
     t.user_message_ids().into_iter().filter(|id| revert.is_none_or(|b| *id < b)).map(str::to_owned).collect()
 }
@@ -205,7 +205,7 @@ pub fn visible_user_ids(host: &dyn RewindHost, session: &str) -> Vec<String> {
 /// What `/undo` rewinds to (`revert-machine.ts` `undo.requested`): the newest user message
 /// before the session's boundary, an undelivered one in the inbox included (which Undo withdraws).
 fn undo_target(host: &dyn RewindHost, session: &str) -> Option<String> {
-    let boundary = host.session(session).and_then(|i| i.revert.as_deref());
+    let boundary = host.session(session).and_then(SessionInfo::revert);
     let sent = host.transcript(session).into_iter().flat_map(Transcript::user_message_ids);
     let waiting = host.inbox(session).into_iter().flat_map(|i| i.items.iter().map(|i| i.id.as_str()));
     sent.chain(waiting).filter(|id| boundary.is_none_or(|b| *id < b)).max().map(str::to_owned)
@@ -220,7 +220,7 @@ pub fn can_undo_session(host: &dyn RewindHost) -> bool {
 /// Whether `/redo` and `⌘K → Redo` are enabled on the open session.
 pub fn can_redo_session(host: &dyn RewindHost) -> bool {
     let Some(id) = host.active_session_id() else { return false };
-    can_rewind_session(host, id) && !host.rewind().busy(id) && host.session(id).and_then(|i| i.revert.as_ref()).is_some()
+    can_rewind_session(host, id) && !host.rewind().busy(id) && host.session(id).is_some_and(SessionInfo::has_revert)
 }
 
 /// Builds the composer draft to restore from user message `(id, body)` using `host` for
@@ -283,7 +283,7 @@ pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx
         return;
     };
 
-    let prior = host.session(session).and_then(|i| i.revert.clone());
+    let prior = host.session(session).and_then(|i| i.revert().map(str::to_owned));
     let prior_draft = host.capture_draft(session);
     let restored = draft_from_message(host, message_id, &body);
     let stopped = host.stop_running_family(session);
@@ -327,7 +327,7 @@ pub fn redo_revert(host: &mut dyn RewindHost, _tx: &mut Tx) -> bool {
     if !can_rewind_session(host, &session) || host.rewind().busy(&session) {
         return false;
     }
-    let Some(prior) = host.session(&session).and_then(|i| i.revert.clone()) else {
+    let Some(prior) = host.session(&session).and_then(|i| i.revert().map(str::to_owned)) else {
         return false;
     };
     host.set_session_revert(&session, None);
@@ -352,7 +352,7 @@ pub fn undo_rewind(host: &mut dyn RewindHost, undo: UndoRewind, _tx: &mut Tx) {
         _ => return,
     };
     let rollback = Rollback {
-        revert: host.session(&undo.session).and_then(|i| i.revert.clone()),
+        revert: host.session(&undo.session).and_then(|i| i.revert().map(str::to_owned)),
         draft: Some(host.capture_draft(&undo.session)),
         ..Rollback::default()
     };
@@ -469,7 +469,7 @@ pub fn set_session_revert(host: &mut dyn RewindHost, session: &str, revert: Opti
 /// Commits a staged revert locally right before sending a new prompt (`composer/submit.ts`),
 /// so the reverted tail is dropped and the new prompt isn't hidden behind the old boundary.
 pub fn commit_staged_revert(host: &mut dyn RewindHost, session: &str) -> bool {
-    let Some(boundary) = host.session(session).and_then(|i| i.revert.clone()) else {
+    let Some(boundary) = host.session(session).and_then(|i| i.revert().map(str::to_owned)) else {
         return false;
     };
     host.set_session_revert(session, None);
@@ -544,7 +544,7 @@ pub fn read_sessions(host: &mut dyn RewindHost) {
         .sessions
         .iter()
         .filter(|(_, r)| r.doubtful())
-        .map(|(id, _)| (id.clone(), h.session(id).and_then(|i| i.revert.clone())))
+        .map(|(id, _)| (id.clone(), h.session(id).and_then(|i| i.revert().map(str::to_owned))))
         .collect();
     for (sid, revert) in doubtful {
         step_revert(host, &sid, Event::Read(revert));
@@ -689,7 +689,7 @@ fn pending_body(host: &dyn RewindHost, session: &str, mid: &str) -> Option<Strin
 }
 
 fn message_body(host: &dyn RewindHost, session: &str, mid: &str) -> Option<String> {
-    let revert = host.session(session).and_then(|i| i.revert.as_deref());
+    let revert = host.session(session).and_then(SessionInfo::revert);
     let t = host.transcript(session)?;
     let shown = t.visible_len(revert);
     t.messages[..shown].iter().find_map(|m| match m {

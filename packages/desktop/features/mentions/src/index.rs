@@ -153,7 +153,7 @@ fn build_sessions(host: &dyn MentionsHost, key: SessionsKey) -> Sessions {
     let rows = mention_sessions(host)
         .into_iter()
         .map(|s| Session {
-            id: s.id.clone(),
+            id: s.id.to_string(),
             description: labels.entry((s.project.as_str(), s.directory.as_str())).or_insert_with(|| host.project_label(s)).clone(),
             local: project.as_ref().is_none_or(|id| *id == s.project) || s.directory == key.directory,
             open: host.is_session_tab_open(&s.id),

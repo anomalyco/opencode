@@ -655,12 +655,12 @@ pub(crate) fn scene(s: &mut App, shown: Shown) {
     let (root, name) = s.project_for_session(&info).map(|p| (p.directory.clone(), p.name.clone())).unwrap_or_default();
     let directory = format!("{}/.worktrees/removed-worktree", root.trim_end_matches('/'));
     if let Some(x) = s.sessions.iter_mut().find(|x| x.id == id) {
-        x.directory = directory.clone();
+        x.directory = opencode_kit::model::intern_directory(&directory);
     }
     // The project is a Git checkout, so Choose worktree shows.
     let _ = opencode_kit::model::parse_project(&json!({ "id": info.project, "canonical": root, "name": name, "vcs": "git" }));
     let made: Vec<String> = (1..=3).map(|n| format!("{}/.worktrees/feature-{n:02}", root.trim_end_matches('/'))).collect();
-    s.worktrees_listed(info.project.clone(), made.clone(), made);
+    s.worktrees_listed(info.project.as_str().to_owned(), made.clone(), made);
     let st = s.kernel.slots.get_mut(&LOCATION_MISSING);
     st.connected = false;
     st.running = Vec::new();

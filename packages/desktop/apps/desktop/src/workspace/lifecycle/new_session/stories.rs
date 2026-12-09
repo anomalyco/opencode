@@ -57,7 +57,7 @@ fn start_scene(s: &mut App, worktree: bool) {
         _ => String::new(),
     };
     let (id, prompt) = ("ses_zzzzstartscene".to_owned(), "msg_zzzzstartscene".to_owned());
-    s.sessions.insert(0, opencode_kit::model::SessionInfo { id: id.clone(), directory: directory.clone(), ..Default::default() });
+    s.sessions.insert(0, opencode_kit::model::SessionInfo { id: id.as_str().into(), directory: opencode_kit::model::intern_directory(&directory), ..Default::default() });
     s.transcripts.insert(id.clone(), opencode_kit::model::Transcript::new(id.clone(), vec![Message::User { id: prompt.clone(), text: TEXT.into() }]));
     *s.route = Route::here(id.clone());
     let start = if worktree {

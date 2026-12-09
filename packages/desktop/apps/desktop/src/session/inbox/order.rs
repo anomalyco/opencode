@@ -185,7 +185,7 @@ pub fn inbox_successor(keys: &[String], key: &str, available: impl Fn(&str) -> b
 }
 
 fn shown(e: &Entry<'_>) -> Shown {
-    Shown { server: e.server.clone(), id: e.session.id.clone(), directory: e.session.directory.clone(), working: e.status == crate::inbox_model::InboxStatus::Working, key: format!("ib-{}", e.key()) }
+    Shown { server: e.server.clone(), id: e.session.id.to_string(), directory: e.session.directory.clone(), working: e.status == crate::inbox_model::InboxStatus::Working, key: format!("ib-{}", e.key()) }
 }
 
 thread_local! {

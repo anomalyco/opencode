@@ -198,7 +198,7 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
         .collect();
     for id in ids {
         let status = s.tab_status(&id);
-        if let Some((title, dir)) = s.session(&id).map(|i| (i.title.clone(), i.directory.clone()))
+        if let Some((title, dir)) = s.session(&id).map(|i| (i.title.to_string(), i.directory.clone()))
             && Tracked::untracked(&s.tabs)
                 .iter()
                 .any(|t| t.id == id && t.server == *key && (t.title != title || t.directory != dir))

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::mention;
-use opencode_kit::model::{Message, SessionInfo, Transcript};
+use opencode_kit::model::{Message, OptTimestamp, SessionInfo, SessionOutcome, SharedStr, Transcript};
 use opencode_kit::wire_error::WireError;
 use opencode_search::query::cycle;
 use opencode_ui::widgets::{DialogSize, dialog_window};
@@ -203,7 +203,7 @@ fn is_root_session(host: &dyn ForkHost, session: &str) -> bool {
 }
 
 fn has_visible_user_message(host: &dyn ForkHost, session: &str) -> bool {
-    let revert = host.session(session).and_then(|i| i.revert.as_deref());
+    let revert = host.session(session).and_then(SessionInfo::revert);
     let Some(t) = host.transcript(session) else { return false };
     match revert {
         None => t.has_user_message(),
@@ -306,31 +306,31 @@ fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: O
     let now = host.now_ms();
     let info = match host.session(session).cloned() {
         Some(parent) => SessionInfo {
-            id: forked_id.clone(),
+            id: SharedStr::from(forked_id.as_str()),
             parent: None,
             project: parent.project,
-            title: fork_title(&parent.title),
+            title: fork_title(&parent.title).into_boxed_str(),
             directory: parent.directory,
             updated: now,
             model: parent.model,
             cost: 0.0,
-            idle: Some(now),
-            viewed: Some(now),
+            idle: OptTimestamp::some(now),
+            viewed: OptTimestamp::some(now),
             agent: parent.agent,
             created: now,
-            outcome: None,
-            revert: None,
+            outcome: SessionOutcome::None,
+            cold: None,
             ..Default::default()
         },
         None => SessionInfo {
-            id: forked_id.clone(),
-            title: fork_title(""),
+            id: SharedStr::from(forked_id.as_str()),
+            title: fork_title("").into_boxed_str(),
             updated: now,
             created: now,
             ..Default::default()
         },
     };
-    let revert = host.session(session).and_then(|i| i.revert.as_deref());
+    let revert = host.session(session).and_then(SessionInfo::revert);
     let copied: Vec<Message> = host
         .transcript(session)
         .map(|t| {
@@ -403,7 +403,7 @@ pub fn close(host: &mut dyn ForkHost, restore_focus: bool) {
 /// All non-empty user messages of the open session, newest first (`fork-dialog.tsx`).
 pub fn messages(host: &dyn ForkHost) -> Vec<ForkableMessage> {
     let Some(session) = host.active_session_id() else { return Vec::new() };
-    let revert = host.session(session).and_then(|i| i.revert.as_deref());
+    let revert = host.session(session).and_then(SessionInfo::revert);
     let Some(t) = host.transcript(session) else { return Vec::new() };
     let shown = t.visible_len(revert);
     let mut out: Vec<ForkableMessage> = t.messages[..shown]
@@ -511,7 +511,7 @@ pub fn settled(host: &mut dyn ForkHost, attempt: u32, result: Result<Option<Sess
     let attempt = Attempt(attempt);
     let event = match result {
         Ok(Some(forked)) => {
-            let id = forked.id.clone();
+            let id = forked.id.to_string();
             host.upsert_session_front(forked);
             Event::Succeeded { attempt, forked: id }
         }

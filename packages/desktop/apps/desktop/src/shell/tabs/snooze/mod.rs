@@ -453,7 +453,7 @@ pub fn rows(s: &App, keep: impl Fn(&str) -> bool) -> Vec<Item> {
 /// A snoozed tab's title and folder, read as its tab would.
 fn title(s: &App, away: &Away) -> (String, String) {
     let info = (away.tab.server == *crate::servers::runtime::active(s)).then(|| s.session(&away.tab.id)).flatten();
-    let title = info.map_or(away.tab.title.as_str(), |i| i.title.as_str());
+    let title = info.map_or(away.tab.title.as_str(), |i| &*i.title);
     let dir = if away.tab.directory.is_empty() { info.map_or("", |i| i.directory.as_str()) } else { away.tab.directory.as_str() };
     (title.to_owned(), dir.to_owned())
 }

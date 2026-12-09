@@ -43,7 +43,7 @@ fn resolve_project<'a>(
     {
         return Some(p);
     }
-    let key = (info.project.clone(), info.directory.clone());
+    let key = (info.project.as_str().to_owned(), info.directory.clone());
     if let Some(&cached) = dir_cache.get(&key) {
         return cached;
     }
@@ -189,7 +189,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         } else if in_sessions && (info.unread() || crate::session_menu::unread::manual(s, &here, &info.id)) {
             if crate::session_menu::preferences::muted(&here, &info.id) {
                 Status::Idle
-            } else if info.outcome.as_deref() == Some("failed") {
+            } else if info.outcome_str() == Some("failed") {
                 Status::Failed
             } else {
                 Status::Unread
@@ -218,8 +218,8 @@ pub fn collect_input(s: &App) -> ViewInput {
             {
                 continue;
             }
-            if c.nav.title == info.title
-                && c.nav.parent_id == info.parent
+            if c.nav.title.as_str() == &*info.title
+                && c.nav.parent_id.as_deref() == info.parent.as_deref()
                 && c.nav.branch == branch
                 && c.nav.running_children == running_children
                 && c.nav.status == st
@@ -239,8 +239,8 @@ pub fn collect_input(s: &App) -> ViewInput {
                 vkey: c.nav.vkey.clone(),
                 server: here.clone(),
                 id: c.nav.id.clone(),
-                parent_id: info.parent.clone(),
-                title: info.title.clone(),
+                parent_id: info.parent.as_deref().map(str::to_owned),
+                title: info.title.to_string(),
                 directory: info.directory.clone(),
                 project_id: c.nav.project_id.clone(),
                 project_name: c.nav.project_name.clone(),
@@ -264,7 +264,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         let project = resolve_project(s, info, by_id, &mut dir_cache);
         let project_id = project
             .map(|p| p.id.clone())
-            .or_else(|| (!info.project.is_empty() && info.project != "global").then(|| info.project.clone()));
+            .or_else(|| (!info.project.is_empty() && info.project != "global").then(|| info.project.as_str().to_owned()));
         if project_id.as_deref().is_some_and(|pid| s.is_project_closed(pid))
             && current_root_id != Some(info.id.as_str())
         {
@@ -284,9 +284,9 @@ pub fn collect_input(s: &App) -> ViewInput {
             uid,
             vkey,
             server: here.clone(),
-            id: info.id.clone(),
-            parent_id: info.parent.clone(),
-            title: info.title.clone(),
+            id: info.id.to_string(),
+            parent_id: info.parent.as_deref().map(str::to_owned),
+            title: info.title.to_string(),
             directory: info.directory.clone(),
             project_id,
             project_name,
@@ -302,10 +302,10 @@ pub fn collect_input(s: &App) -> ViewInput {
             hidden_at,
         });
         cache.by_id.insert(
-            info.id.clone(),
+            info.id.to_string(),
             CachedSession {
                 projects_stamp,
-                raw_project: info.project.clone(),
+                raw_project: info.project.as_str().to_owned(),
                 raw_dir: info.directory.clone(),
                 nav: Rc::clone(&nav),
             },

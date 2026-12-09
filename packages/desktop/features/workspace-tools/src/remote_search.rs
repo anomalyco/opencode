@@ -123,9 +123,9 @@ impl RemoteSearch {
             return false;
         }
         if let Some(s) = self.results.iter_mut().find(|s| s.id == id)
-            && s.title != title
+            && &*s.title != title
         {
-            s.title = title.to_owned();
+            s.title = Box::from(title);
             return true;
         }
         false

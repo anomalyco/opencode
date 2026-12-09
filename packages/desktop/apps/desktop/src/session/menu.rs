@@ -130,7 +130,7 @@ impl SessionMenuHost for App {
 
     fn session_copy_info(&self, server: &ServerKey, id: &str) -> Option<(String, String)> {
         if *server == self.active_server() {
-            return self.session(id).map(|i| (i.title.clone(), i.project.clone()));
+            return self.session(id).map(|i| (i.title.to_string(), i.project.as_str().to_owned()));
         }
         if !self.checkout.known(server, id) {
             return None;

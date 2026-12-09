@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use opencode_kit::model::SessionInfo;
 use rune::Tracked;
@@ -20,10 +21,10 @@ pub struct Catalog(RefCell<Vec<Snapshot>>);
 struct Snapshot {
     key: (u64, u64),
     costs_key: Option<(u64, u64)>,
-    row: HashMap<String, usize>,
-    levels: HashMap<usize, Vec<f64>>,
+    row: HashMap<Arc<str>, u32>,
+    levels: HashMap<u32, Vec<f64>>,
     /// Only families with children need a sum, kept in the scalar path's depth/row order.
-    total: HashMap<usize, f64>,
+    total: HashMap<u32, f64>,
 }
 
 impl Snapshot {
@@ -32,15 +33,26 @@ impl Snapshot {
             return;
         }
         let same_ids = self.row.len() == sessions.len()
-            && sessions.iter().enumerate().all(|(i, s)| self.row.get(s.id.as_str()) == Some(&i));
+            && sessions.iter().enumerate().all(|(i, s)| {
+                u32::try_from(i).ok().is_some_and(|idx| {
+                    self.row
+                        .get_key_value(s.id.as_str())
+                        .is_some_and(|(k, &v)| v == idx && Arc::ptr_eq(k, s.id.as_arc()))
+                })
+            });
         if !same_ids {
             self.row.clear();
+            if self.row.capacity() > sessions.len().saturating_mul(2).saturating_add(64) {
+                self.row.shrink_to(sessions.len());
+            }
             self.row.reserve(sessions.len());
             for (i, s) in sessions.iter().enumerate() {
-                self.row.entry(s.id.clone()).or_insert(i);
+                if let Ok(idx) = u32::try_from(i) {
+                    self.row.entry(s.id.clone_arc()).or_insert(idx);
+                }
             }
             if self.levels.len() > sessions.len() {
-                self.levels.retain(|&idx, _| idx < sessions.len());
+                self.levels.retain(|&idx, _| (idx as usize) < sessions.len());
             }
         }
         self.key = key;
@@ -58,7 +70,7 @@ impl Snapshot {
             let mut parent = s.parent.as_deref();
             for depth in 0..32 {
                 let Some(&i) = parent.and_then(|p| self.row.get(p)) else { break };
-                parent = sessions[i].parent.as_deref();
+                parent = sessions[i as usize].parent.as_deref();
                 if parent.is_none() {
                     let sums = self.levels.entry(i).or_default();
                     if sums.len() <= depth {
@@ -72,7 +84,7 @@ impl Snapshot {
         self.total.clear();
         for (&i, depths) in &self.levels {
             if !depths.is_empty() {
-                self.total.insert(i, depths.iter().fold(sessions[i].cost, |sum, &v| sum + v));
+                self.total.insert(i, depths.iter().fold(sessions[i as usize].cost, |sum, &v| sum + v));
             }
         }
         self.costs_key = Some(key);
@@ -115,7 +127,7 @@ impl Catalog {
 
     /// Looks up `id`'s row index without computing family cost sums (tracked read on `sessions`).
     pub fn lookup_index(&self, sessions: &Tracked<Vec<SessionInfo>>, id: &str) -> Option<usize> {
-        self.with_snapshot(sessions, false, |snap| snap.row.get(id).copied())
+        self.with_snapshot(sessions, false, |snap| snap.row.get(id).map(|&i| i as usize))
     }
 
     /// Untracked read-only lookup when the row index for `(id, version)` is already warm.
@@ -131,7 +143,7 @@ impl Catalog {
         }
         let slots = self.0.borrow();
         let snap = slots.iter().rev().find(|s| s.key == key)?;
-        Some(snap.row.get(id).copied())
+        Some(snap.row.get(id).map(|&i| i as usize))
     }
 
     pub fn lookup(&self, sessions: &Tracked<Vec<SessionInfo>>, id: &str) -> Option<(usize, f64)> {
@@ -139,7 +151,7 @@ impl Catalog {
         // A tracked read is intentional: a memo that uses this result must depend on the sessions.
         self.with_snapshot(sessions, true, |snap| {
             let i = *snap.row.get(id)?;
-            Some((i, snap.total.get(&i).copied().unwrap_or(sessions[i].cost)))
+            Some((i as usize, snap.total.get(&i).copied().unwrap_or(sessions[i as usize].cost)))
         })
     }
 }

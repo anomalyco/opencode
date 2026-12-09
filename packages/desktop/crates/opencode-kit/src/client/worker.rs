@@ -296,7 +296,7 @@ fn wait_after_create(inbox_tx: &Sender<Incoming>, wake: &Waker, info: &crate::mo
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     if inbox_tx
         .send(Incoming::PromptGate {
-            session: info.id.clone(),
+            session: info.id.to_string(),
             directory: info.directory.clone(),
             release: tx,
         })
@@ -473,10 +473,10 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                                 wait_after_create(&inbox_tx, &wake, &info);
                                 // The reply to the create came before the switches.
                                 if let Some(agent) = &prompt.agent {
-                                    info.agent.clone_from(agent);
+                                    info.agent = crate::model::intern_agent_opt(agent);
                                 }
                                 if let Some(m) = &prompt.model {
-                                    info.model = m.clone();
+                                    info.model = crate::model::intern_model_opt(m.clone());
                                 }
                                 // Promote the draft tab before posting so a long-running `/command`
                                 // never leaves the tab stuck on "Starting..." or stalls the lane.

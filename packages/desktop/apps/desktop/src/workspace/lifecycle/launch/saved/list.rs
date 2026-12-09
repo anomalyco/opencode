@@ -48,7 +48,7 @@ impl SavedList {
     /// The server's list is in: the saved one's sessions leave `sessions`, for the list to add
     /// back those it still has.
     pub(crate) fn retire(self, sessions: &mut Vec<SessionInfo>) {
-        sessions.retain(|s| !self.sessions.contains(&s.id));
+        sessions.retain(|s| !self.sessions.contains(s.id.as_str()));
     }
 }
 
@@ -67,7 +67,7 @@ pub(crate) fn restore(s: &mut App) -> bool {
     // A saved row says nothing about who holds the session's browser now.
     sessions.iter_mut().for_each(|x| x.browser = BrowserGrant::Unread);
     rune::marks::mark("state.list");
-    let ids = sessions.iter().map(|x| x.id.clone()).collect();
+    let ids = sessions.iter().map(|x| x.id.to_string()).collect();
     *s.projects = projects;
     s.sessions_listed(sessions);
     let used = match &*s.source {
@@ -106,27 +106,31 @@ pub(crate) fn save(s: &App) {
 fn session_json(x: &SessionInfo) -> Value {
     let mut time = json!({ "created": x.created, "updated": x.updated });
     for (key, at) in [("idle", x.idle), ("viewed", x.viewed), ("busy", x.busy), ("archived", x.archived)] {
-        if let Some(at) = at {
+        if let Some(at) = at.get() {
             time[key] = at.into();
         }
     }
+    let (model_id, model_provider, model_variant) = x
+        .model
+        .as_deref()
+        .map_or(("", "", ""), |m| (m.id.as_str(), m.provider.as_str(), m.variant.as_str()));
     let mut v = json!({
         "id": x.id,
         "projectID": x.project,
         "title": x.title,
         "location": { "directory": x.directory },
         "time": time,
-        "model": { "id": x.model.id, "providerID": x.model.provider, "variant": x.model.variant },
+        "model": { "id": model_id, "providerID": model_provider, "variant": model_variant },
         "cost": x.cost,
         "agent": x.agent,
     });
-    if let Some(parent) = &x.parent {
-        v["parentID"] = parent.as_str().into();
+    if let Some(parent) = x.parent.as_deref() {
+        v["parentID"] = parent.into();
     }
-    if let Some(outcome) = &x.outcome {
-        v["outcome"] = outcome.as_str().into();
+    if let Some(outcome) = x.outcome_str() {
+        v["outcome"] = outcome.into();
     }
-    if let Some(message) = &x.revert {
+    if let Some(message) = x.revert() {
         v["revert"] = json!({ "messageID": message });
     }
     if !x.metadata.is_empty() {

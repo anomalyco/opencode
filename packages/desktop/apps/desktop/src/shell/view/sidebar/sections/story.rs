@@ -52,7 +52,7 @@ fn setup(s: &mut App) {
     let mut tabs = Vec::new();
     for (id, title) in TABS {
         if let Some(info) = s.sessions.iter_mut().find(|x| x.id == id) {
-            info.title = title.to_owned();
+            info.title = Box::from(title);
             tabs.push(crate::tabs::Tab::session(id, title, info.directory.clone()));
         }
     }
@@ -200,7 +200,7 @@ fn full_scene(s: &mut App) {
         ("ses_fx0016aaaaaaaaaaaaaaaaaa", "Pin linker version"),
     ] {
         if let Some(info) = s.sessions.iter_mut().find(|x| x.id == id) {
-            info.title = title.to_owned();
+            info.title = Box::from(title);
             s.tabs.push(crate::tabs::Tab::session(id, title, info.directory.clone()));
         }
     }

@@ -383,7 +383,7 @@ impl App {
         }
         if ty == "session.renamed" && let Some(title) = data["title"].as_str()
             && let Some(session) = self.sessions.iter_mut().find(|s| s.id == sid) {
-            session.title = title.to_owned();
+            session.title = Box::from(title);
             done.renamed = true;
         }
         // The session runs in another folder now, and maybe another project (`session.moved` in
@@ -391,11 +391,11 @@ impl App {
         if ty == "session.moved" && let Some(directory) = data["location"]["directory"].as_str()
             && let Some(session) = self.sessions.iter_mut().find(|s| s.id == sid) {
             if session.directory != directory {
-                session.directory = directory.to_owned();
+                session.directory = opencode_kit::model::intern_directory(directory);
                 done.info = true;
             }
             if let Some(project) = data["projectID"].as_str().filter(|p| !p.is_empty() && *p != session.project) {
-                session.project = project.to_owned();
+                session.project = opencode_kit::model::intern_project(project);
                 done.info = true;
             }
         }
@@ -441,7 +441,7 @@ impl App {
                 crate::rewind::take_back::forget(self, sid);
                 // The run's start, as the server stamps `time.busy`: the inbox's Working age.
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
-                    s.busy = Some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
+                    s.busy = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
                 }
                 self.running.insert(sid.to_owned())
             }
@@ -454,7 +454,7 @@ impl App {
                     return was;
                 }
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
-                    s.idle = Some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
+                    s.idle = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
                 }
                 // The server's own idle mark, like Desktop's re-read after a run ends.
                 if let Source::Live { requests: Some(r), .. } = &*self.source {
@@ -469,7 +469,7 @@ impl App {
                 true
             }
             "session.viewed" => {
-                let idle = data["idle"].as_i64();
+                let idle = opencode_kit::model::OptTimestamp::from_option(data["idle"].as_i64());
                 self.sessions.iter_mut().find(|s| s.id == sid).is_some_and(|s| {
                     s.viewed = s.viewed.max(idle);
                     true
@@ -505,8 +505,11 @@ impl App {
         };
         let mut changed = false;
         let boundary = next.clone();
-        if let Some(info) = self.sessions.iter_mut().find(|i| i.id == sid) {
-            changed |= std::mem::replace(&mut info.revert, next) != info.revert;
+        if let Some(info) = self.sessions.iter_mut().find(|i| i.id == sid)
+            && info.revert() != next.as_deref()
+        {
+            info.set_revert(next);
+            changed = true;
         }
         if let Some(b) = boundary.as_deref() {
             self.unpack_cold_for_revert(sid, b);
@@ -708,10 +711,10 @@ impl App {
         let mut changed = false;
         if let Some(next) = crate::rewind::landed(self, ty, data, sid)
             && let Some(info) = self.sessions.iter_mut().find(|i| i.id == sid)
-            && info.revert != next
+            && info.revert() != next.as_deref()
         {
             let boundary = next.clone();
-            info.revert = next;
+            info.set_revert(next);
             if let Some(b) = boundary.as_deref() {
                 self.unpack_cold_for_revert(sid, b);
             }
@@ -735,21 +738,21 @@ impl App {
         };
         if let Some(existing) = self.sessions.iter_mut().find(|s| s.id == sid) {
             if existing.parent.is_none() {
-                existing.parent = Some(parent.to_owned());
+                existing.parent = Some(Box::from(parent));
                 return true;
             }
             return false;
         }
         let created = data["eventCreated"].as_i64().unwrap_or(now);
         self.sessions.push(opencode_kit::model::SessionInfo {
-            id: sid.to_owned(),
-            parent: Some(parent.to_owned()),
-            project: data["projectID"].as_str().unwrap_or("").to_owned(),
-            title: data["title"].as_str().unwrap_or("").to_owned(),
-            directory: data["location"]["directory"].as_str().unwrap_or("").to_owned(),
+            id: opencode_kit::model::SharedStr::new(sid),
+            parent: Some(Box::from(parent)),
+            project: opencode_kit::model::intern_project(data["projectID"].as_str().unwrap_or("")),
+            title: Box::from(data["title"].as_str().unwrap_or("")),
+            directory: opencode_kit::model::intern_directory(data["location"]["directory"].as_str().unwrap_or("")),
             updated: created,
-            model: opencode_kit::model::ModelRef::parse(&data["model"]),
-            agent: data["agent"].as_str().unwrap_or("").to_owned(),
+            model: opencode_kit::model::intern_model_opt(opencode_kit::model::ModelRef::parse(&data["model"])),
+            agent: opencode_kit::model::intern_agent_opt(data["agent"].as_str().unwrap_or("")),
             created,
             metadata: opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]),
             browser: opencode_kit::model::BrowserGrant::of(&data["permissions"]),
@@ -777,7 +780,7 @@ impl App {
         };
         match ty {
             "session.archived" => {
-                i.archived = Some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
+                i.archived = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
                 let info = i.clone();
                 self.inbox_file(info);
             }

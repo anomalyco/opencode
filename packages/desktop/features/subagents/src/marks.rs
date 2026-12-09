@@ -198,8 +198,8 @@ fn note_failed(
         return false;
     }
     let info = host.session_info(id);
-    let revert = info.and_then(|i| i.revert.as_deref());
-    let busy = info.and_then(|i| i.busy);
+    let revert = info.and_then(opencode_kit::model::SessionInfo::revert);
+    let busy = info.and_then(|i| i.busy.get());
     if !failed(host, revert, busy) {
         return false;
     }
@@ -281,11 +281,11 @@ fn is_subagent_failed(host: &dyn SubagentsHost, id: &str) -> bool {
         return true;
     }
     let info = host.session_info(id);
-    if !host.running_sessions().contains(id) && info.and_then(|i| i.outcome.as_deref()) == Some("failed") {
+    if !host.running_sessions().contains(id) && info.and_then(|i| i.outcome_str()) == Some("failed") {
         return true;
     }
-    let revert = info.and_then(|i| i.revert.as_deref());
-    let busy = info.and_then(|i| i.busy);
+    let revert = info.and_then(opencode_kit::model::SessionInfo::revert);
+    let busy = info.and_then(|i| i.busy.get());
     host.transcript(id).is_some_and(|t| transcript_failed(t, revert, busy))
 }
 

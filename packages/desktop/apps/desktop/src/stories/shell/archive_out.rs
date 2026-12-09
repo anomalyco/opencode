@@ -39,7 +39,7 @@ fn undo(s: &mut App, tx: &mut Tx) {
 fn start(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     crate::status_toast::dismiss(s);
-    let archived: Vec<String> = s.inbox_archived().iter().map(|a| a.id.clone()).collect();
+    let archived: Vec<String> = s.inbox_archived().iter().map(|a| a.id.to_string()).collect();
     for id in archived {
         s.unarchive_session(&id);
         s.reopen_closed(Some(&id), false, tx);

@@ -9,10 +9,11 @@ use serde_json::Value;
 
 use super::{
     Assistant, AssistantCold, BrowserGrant, Compaction, Message, ModelRef, OptTimestamp,
-    PackedTokens, Part, Project, Retry, SessionInfo, SessionMetadata, StepError, TextPhase, Tokens,
-    ToolPayload, ToolStatus, i, inbox, intern_agent, model_of, notice, parse_attachments,
-    parse_user_attachments, s, set_user_comments, set_user_created, set_user_files,
-    shrink_string_slack, strings, tool,
+    PackedTokens, Part, Project, Retry, SessionCold, SessionInfo, SessionMetadata, SessionOutcome,
+    SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
+    intern_agent_opt, intern_directory, intern_model_opt, intern_project, model_of, notice,
+    parse_attachments, parse_user_attachments, s, set_user_comments, set_user_created,
+    set_user_files, shrink_string_slack, strings, tool,
 };
 
 pub fn parse_projects(v: &Value) -> Vec<Project> {
@@ -21,24 +22,26 @@ pub fn parse_projects(v: &Value) -> Vec<Project> {
 }
 
 pub fn parse_session(p: &Value) -> SessionInfo {
+    let (outcome, custom_outcome) = SessionOutcome::parse(p["outcome"].as_str());
+    let revert = p["revert"]["messageID"].as_str().map(Box::<str>::from);
     SessionInfo {
-        id: s(&p["id"]),
-        parent: p["parentID"].as_str().map(str::to_owned),
-        project: s(&p["projectID"]),
-        title: s(&p["title"]),
-        directory: s(&p["location"]["directory"]),
+        id: SharedStr::new(p["id"].as_str().unwrap_or("")),
+        parent: p["parentID"].as_str().map(Box::<str>::from),
+        project: intern_project(p["projectID"].as_str().unwrap_or("")),
+        title: Box::from(p["title"].as_str().unwrap_or("")),
+        directory: intern_directory(p["location"]["directory"].as_str().unwrap_or("")),
         updated: i(&p["time"]["updated"]),
-        model: ModelRef::parse(&p["model"]),
+        model: intern_model_opt(ModelRef::parse(&p["model"])),
         cost: p["cost"].as_f64().unwrap_or(0.0),
-        idle: p["time"]["idle"].as_i64(),
-        viewed: p["time"]["viewed"].as_i64(),
-        busy: p["time"]["busy"].as_i64(),
-        agent: s(&p["agent"]),
+        idle: OptTimestamp::from_option(p["time"]["idle"].as_i64()),
+        viewed: OptTimestamp::from_option(p["time"]["viewed"].as_i64()),
+        busy: OptTimestamp::from_option(p["time"]["busy"].as_i64()),
+        agent: intern_agent_opt(p["agent"].as_str().unwrap_or("")),
         created: i(&p["time"]["created"]),
-        outcome: p["outcome"].as_str().map(str::to_owned),
-        revert: p["revert"]["messageID"].as_str().map(str::to_owned),
-        archived: p["time"]["archived"].as_i64(),
+        outcome,
+        archived: OptTimestamp::from_option(p["time"]["archived"].as_i64()),
         metadata: SessionMetadata::from_ref(&p["metadata"]),
+        cold: SessionCold::pack(revert, custom_outcome),
         browser: BrowserGrant::of(&p["permissions"]),
     }
 }

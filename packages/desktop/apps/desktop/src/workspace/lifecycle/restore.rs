@@ -378,7 +378,7 @@ impl RestoreHost for App {
     }
 
     fn session_title(&self, id: &str) -> Option<&str> {
-        self.sessions.iter().find(|s| s.id == id).map(|s| s.title.as_str())
+        self.sessions.iter().find(|s| s.id == id).map(|s| &*s.title)
     }
 
     fn session_updated(&self, id: &str) -> Option<i64> {

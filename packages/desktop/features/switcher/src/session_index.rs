@@ -106,9 +106,9 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     hits.into_iter()
         .map(|(_, _, s)| Entry {
             key: format!("session:{}", s.id),
-            action: Action::Session(s.id.clone()),
+            action: Action::Session(s.id.to_string()),
             title: title_of(s),
-            project: s.project.clone(),
+            project: s.project.as_str().to_owned(),
             description: project_label(host, s),
             hint: None,
             chord: None,

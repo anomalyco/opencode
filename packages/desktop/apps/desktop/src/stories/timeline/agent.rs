@@ -151,12 +151,12 @@ fn spawn_as(s: &mut App, tx: &mut Tx, titled: bool) {
     let call_id = format!("call_story_agent_{k:02}");
     let from = s.session(&parent).cloned().unwrap_or_default();
     s.sessions.push(SessionInfo {
-        id: id.clone(),
-        parent: Some(parent.clone()),
+        id: id.as_str().into(),
+        parent: Some(Box::from(parent.as_str())),
         project: from.project,
         directory: from.directory,
         title: title.into(),
-        agent: agent.into(),
+        agent: opencode_kit::model::intern_agent_opt(agent),
         created: *s.now_ms,
         updated: *s.now_ms,
         ..Default::default()

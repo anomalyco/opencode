@@ -2,7 +2,7 @@
 //! server, as the Inbox's Unarchive does (`App::unarchive_session`, which puts it back if the
 //! server refuses); Show archived sessions' restore waits for the server, then opens it.
 
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{OptTimestamp, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
@@ -19,7 +19,7 @@ impl Switcher {
     /// Its copies of session `id` say `archived` now: an Unarchive made, or one refused.
     pub fn set_archived(&mut self, id: &str, archived: Option<i64>) {
         for s in self.loaded.iter_mut().filter(|s| s.id == id) {
-            s.archived = archived;
+            s.archived = OptTimestamp::from_option(archived);
         }
         for r in &mut self.remotes {
             r.set_archived(id, archived);

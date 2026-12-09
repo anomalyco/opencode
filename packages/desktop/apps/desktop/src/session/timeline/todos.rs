@@ -33,7 +33,7 @@ impl TodosHost for App {
     }
 
     fn session_revert(&self, id: &str) -> Option<&str> {
-        self.session(id).and_then(|i| i.revert.as_deref())
+        self.session(id).and_then(opencode_kit::model::SessionInfo::revert)
     }
 
     fn knobs(&self) -> &Knobs {

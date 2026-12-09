@@ -74,11 +74,11 @@ pub fn call(s: &mut App, tx: &mut Tx) {
         let from = s.session(&parent).cloned().unwrap_or_default();
         s.sessions.push(SessionInfo {
             id: CHILD.into(),
-            parent: Some(parent.clone()),
+            parent: Some(Box::from(parent.as_str())),
             project: from.project,
             directory: from.directory,
             title: CALLS[0].0.into(),
-            agent: "explore".into(),
+            agent: opencode_kit::model::intern_agent_opt("explore"),
             created: *s.now_ms,
             updated: *s.now_ms,
             ..Default::default()

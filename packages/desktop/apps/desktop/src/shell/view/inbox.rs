@@ -776,11 +776,11 @@ mod archived_peek_scene {
         let make = |id: &str, title: &str, updated: i64, archived: Option<i64>| SessionInfo {
             id: id.into(),
             title: title.into(),
-            directory: dir.clone(),
+            directory: opencode_kit::model::intern_directory(&dir),
             updated,
-            idle: Some(updated),
-            viewed: Some(updated),
-            archived,
+            idle: opencode_kit::model::OptTimestamp::some(updated),
+            viewed: opencode_kit::model::OptTimestamp::some(updated),
+            archived: opencode_kit::model::OptTimestamp::from_option(archived),
             ..SessionInfo::default()
         };
         *s.sessions = vec![make("ses_peek_active", "Active session", t0, None)];

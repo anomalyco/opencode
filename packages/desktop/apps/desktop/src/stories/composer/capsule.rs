@@ -101,15 +101,15 @@ pub fn run_thirty(s: &mut App) {
         let ago = 20_000 + k as i64 * 47_000;
         let (created, idle) = if k % 3 == 2 { (*s.now_ms - ago * 40, Some(*s.now_ms - ago)) } else { (*s.now_ms - ago, None) };
         s.sessions.push(SessionInfo {
-            id: id.clone(),
-            parent: Some(parent.clone()),
+            id: id.as_str().into(),
+            parent: Some(Box::from(parent.as_str())),
             project: from.project.clone(),
-            directory: from.directory.clone(),
+            directory: from.directory.share(),
             title: (*title).into(),
-            agent: (*agent).into(),
+            agent: opencode_kit::model::intern_agent_opt(agent),
             created,
             updated: *s.now_ms,
-            idle,
+            idle: opencode_kit::model::OptTimestamp::from_option(idle),
             ..Default::default()
         });
         s.running.insert(id);

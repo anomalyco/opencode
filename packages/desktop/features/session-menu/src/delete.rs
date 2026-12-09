@@ -65,7 +65,7 @@ pub fn step(delete: &mut Delete, event: Event) -> Effects<Effect> {
             if tree.is_empty() {
                 return Effects::none();
             }
-            let hide = Effect::Hide(asked.server.clone(), tree.iter().map(|s| s.id.clone()).collect());
+            let hide = Effect::Hide(asked.server.clone(), tree.iter().map(|s| s.id.to_string()).collect());
             Effects::two(hide, Effect::Defer { server: asked.server, session: asked.session, hidden: tree })
         }
         (state, _) => {
@@ -121,7 +121,7 @@ impl Sent {
                 };
                 let s = self.0.remove(at);
                 if ok {
-                    return Effects::one(SentEffect::Removed(s.server, s.hidden.into_iter().map(|h| h.id).collect()));
+                    return Effects::one(SentEffect::Removed(s.server, s.hidden.into_iter().map(|h| h.id.to_string()).collect()));
                 }
                 Effects::one(SentEffect::Failed(s.server, s.hidden))
             }
@@ -177,7 +177,7 @@ pub fn delete_session(host: &mut dyn SessionMenuHost, tx: &mut Tx) {
         let mut at = 0;
         while at < gone.len() {
             let parent = gone[at].clone();
-            gone.extend(h.sessions().iter().filter(|s| s.parent.as_deref() == Some(&parent)).map(|s| s.id.clone()));
+            gone.extend(h.sessions().iter().filter(|s| s.parent.as_deref() == Some(&parent)).map(|s| s.id.to_string()));
             at += 1;
         }
         gone.iter().filter_map(|g| h.session(g).cloned()).collect()
@@ -227,7 +227,7 @@ fn dispatch(host: &mut dyn SessionMenuHost, event: Event, tx: &mut Tx) {
                 let _ = on_server(host, &server, |h| {
                     h.record_inbox_shown();
                     if let Some(sessions) = h.sessions_mut() {
-                        sessions.retain(|s| !ids.contains(&s.id));
+                        sessions.retain(|s| !ids.iter().any(|id| id == &s.id));
                     }
                     h.on_sessions_hidden(&server, &ids);
                 });
@@ -279,7 +279,7 @@ pub(crate) fn sent_event(host: &mut dyn SessionMenuHost, event: SentEvent, why: 
                 let _ = on_server(host, &server, |h| {
                     h.record_inbox_shown();
                     if let Some(sessions) = h.sessions_mut() {
-                        sessions.retain(|s| !gone.contains(&s.id));
+                        sessions.retain(|s| !gone.iter().any(|id| id == &s.id));
                     }
                     h.on_sessions_removed(&server, &gone, tx);
                 });

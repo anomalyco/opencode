@@ -44,7 +44,7 @@ fn init(s: &mut App) {
     let now = *s.now_ms;
     for ses in s.sessions.iter_mut() {
         if let Some((_, title, ago)) = TITLED.iter().find(|(id, ..)| *id == ses.id) {
-            (ses.title, ses.updated) = ((*title).to_owned(), now - ago * MIN - 20_000);
+            (ses.title, ses.updated) = (Box::from(*title), now - ago * MIN - 20_000);
         } else if let Some((_, ago, ..)) = FOUND.iter().find(|(id, ..)| *id == ses.id) {
             ses.updated = now - ago * MIN - 20_000;
         }

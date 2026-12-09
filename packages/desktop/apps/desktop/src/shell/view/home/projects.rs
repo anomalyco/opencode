@@ -312,7 +312,7 @@ impl App {
 
     /// Clear notifications: its sessions read, here and on the server.
     pub(crate) fn clear_project_notifications(&mut self, proj: &model::Project, tx: &mut Tx) {
-        let ids: Vec<String> = project_unread(self, proj).map(|i| i.id.clone()).collect();
+        let ids: Vec<String> = project_unread(self, proj).map(|i| i.id.to_string()).collect();
         tx.instant();
         for id in ids {
             crate::session_menu::unread::read(self, &id);

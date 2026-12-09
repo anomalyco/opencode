@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use opencode_kit::client::{Server, Write};
-use opencode_kit::model::{SessionInfo, Transcript};
+use opencode_kit::model::{OptTimestamp, SessionInfo, Transcript};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::popup::{Menu, PopupAnchor};
@@ -147,7 +147,7 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     /// (`packages/app/src/session/session-copy-menu.tsx`, `opencode#66576`).
     fn session_copy_info(&self, server: &ServerKey, id: &str) -> Option<(String, String)> {
         if *server == self.active_server() {
-            return self.session(id).map(|i| (i.title.clone(), i.project.clone()));
+            return self.session(id).map(|i| (i.title.to_string(), i.project.as_str().to_owned()));
         }
         None
     }
@@ -172,9 +172,9 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     /// Reports root session `root` viewed up to its latest idle mark when it's unread
     /// (`notification.session.markViewed`).
     fn mark_viewed(&mut self, root: &str) {
-        let Some(idle) = self.session(root).filter(|info| info.unread()).and_then(|info| info.idle) else { return };
+        let Some(idle) = self.session(root).filter(|info| info.unread()).and_then(|info| info.idle.get()) else { return };
         if let Some(info) = self.sessions_mut().and_then(|sessions| sessions.iter_mut().find(|i| i.id == root)) {
-            info.viewed = Some(idle);
+            info.viewed = OptTimestamp::some(idle);
         }
         self.write_server(Write::View { session: root.to_owned(), idle });
     }

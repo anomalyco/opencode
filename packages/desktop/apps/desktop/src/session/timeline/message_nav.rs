@@ -52,7 +52,7 @@ impl MessageNavHost for App {
     }
 
     fn session_revert(&self, session: &str) -> Option<&str> {
-        self.session(session).and_then(|i| i.revert.as_deref())
+        self.session(session).and_then(opencode_kit::model::SessionInfo::revert)
     }
 
     fn timeline_at_end(&self, session: &str) -> bool {

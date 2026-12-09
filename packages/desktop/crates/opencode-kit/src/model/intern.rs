@@ -13,11 +13,17 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use serde_json::Value;
 
+mod strings;
+
+pub use strings::{InternedDir, OptInternedStr, SharedStr};
+
 use super::{AssistantCold, ModelRef, Tokens};
 
 const META_INTERN_CAP: usize = 256;
 const MODEL_INTERN_CAP: usize = 256;
 const AGENT_INTERN_CAP: usize = 128;
+const PROJECT_INTERN_CAP: usize = 256;
+const DIR_INTERN_CAP: usize = 256;
 // Matches serde_json's default recursion limit.
 const CANONICAL_MAX_DEPTH: usize = 128;
 
@@ -105,6 +111,8 @@ impl<T, const CAP: usize> WeakInterner<T, CAP> {
 static META_INTERNER: WeakInterner<InternedMeta, META_INTERN_CAP> = WeakInterner::new();
 static MODEL_INTERNER: WeakInterner<ModelRef, MODEL_INTERN_CAP> = WeakInterner::new();
 static AGENT_INTERNER: WeakInterner<Box<str>, AGENT_INTERN_CAP> = WeakInterner::new();
+static PROJECT_INTERNER: WeakInterner<Box<str>, PROJECT_INTERN_CAP> = WeakInterner::new();
+static DIR_INTERNER: WeakInterner<String, DIR_INTERN_CAP> = WeakInterner::new();
 
 fn hash_str(s: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -125,10 +133,53 @@ pub fn intern_model(model: ModelRef) -> Arc<ModelRef> {
     MODEL_INTERNER.get_or_insert(hash, model, |existing, m| existing == m, |m| m)
 }
 
+/// Interns `model` when non-empty, returning `None` for `ModelRef::default()`.
+pub fn intern_model_opt(model: ModelRef) -> Option<Arc<ModelRef>> {
+    (!model.is_empty()).then(|| intern_model(model))
+}
+
 /// Returns a thin (`8 B`) shared agent string interned through a bounded weak table (`<= 128` slots).
 pub fn intern_agent(agent: &str) -> InternedStr {
     let hash = hash_str(agent);
     InternedStr(AGENT_INTERNER.get_or_insert(hash, agent, |existing, a| &**existing == *a, Box::from))
+}
+
+/// Interns an optional agent name through `AGENT_INTERNER`, storing `""` as `None` (zero heap).
+pub fn intern_agent_opt(agent: &str) -> OptInternedStr {
+    if agent.is_empty() {
+        OptInternedStr::EMPTY
+    } else {
+        OptInternedStr::from_interned(intern_agent(agent))
+    }
+}
+
+/// Interns an optional project ID through `PROJECT_INTERNER` (`<= 256` slots), storing `""` as `None`.
+pub fn intern_project(project: &str) -> OptInternedStr {
+    if project.is_empty() {
+        return OptInternedStr::EMPTY;
+    }
+    let hash = hash_str(project);
+    let arc = PROJECT_INTERNER.get_or_insert(hash, project, |existing, p| &**existing == *p, Box::from);
+    OptInternedStr::from_interned(InternedStr(arc))
+}
+
+/// Interns an optional session directory through `DIR_INTERNER` (`<= 256` slots), storing `""` as `None`.
+pub fn intern_directory(dir: &str) -> InternedDir {
+    if dir.is_empty() {
+        return InternedDir::EMPTY;
+    }
+    let hash = hash_str(dir);
+    let arc = DIR_INTERNER.get_or_insert(
+        hash,
+        dir,
+        |existing, d| existing.as_str() == *d,
+        |d| {
+            let mut owned = String::with_capacity(d.len());
+            owned.push_str(d);
+            owned
+        },
+    );
+    InternedDir::from_arc(arc)
 }
 
 /// Sweeps dead weak slots from all model interners and trims excess slot-table slack.
@@ -136,6 +187,8 @@ pub fn prune_interners() {
     META_INTERNER.prune();
     MODEL_INTERNER.prune();
     AGENT_INTERNER.prune();
+    PROJECT_INTERNER.prune();
+    DIR_INTERNER.prune();
 }
 
 /// Approximate heap bytes reserved by the model interner weak-slot tables.
@@ -144,6 +197,8 @@ pub fn interner_table_bytes() -> usize {
         .table_bytes()
         .saturating_add(MODEL_INTERNER.table_bytes())
         .saturating_add(AGENT_INTERNER.table_bytes())
+        .saturating_add(PROJECT_INTERNER.table_bytes())
+        .saturating_add(DIR_INTERNER.table_bytes())
 }
 
 /// Thin (`8 B`) interned UTF-8 string backed by `Arc<Box<str>>`.
@@ -394,7 +449,9 @@ fn serialize_canonical(v: &Value) -> Option<String> {
 }
 
 /// Compact optional epoch-millisecond timestamp (`8 B` via `i64::MIN` sentinel).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// `NONE` (`i64::MIN`) orders strictly below every `Some(ms)`, matching `Option<i64>::cmp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct OptTimestamp(i64);
 
@@ -437,6 +494,16 @@ impl OptTimestamp {
     #[inline]
     pub fn is_some_and(self, f: impl FnOnce(i64) -> bool) -> bool {
         self.get().is_some_and(f)
+    }
+
+    #[inline]
+    pub fn is_none_or(self, f: impl FnOnce(i64) -> bool) -> bool {
+        self.get().is_none_or(f)
+    }
+
+    #[inline]
+    pub fn or(self, other: Option<i64>) -> Option<i64> {
+        self.get().or(other)
     }
 
     #[inline]

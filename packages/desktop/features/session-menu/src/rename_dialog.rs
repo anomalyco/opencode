@@ -124,7 +124,7 @@ pub fn open(host: &mut dyn SessionMenuHost, t: &Target) {
     if host.menus().generating(&t.server, &t.id) {
         return;
     }
-    let Some(title) = on_server(host, &t.server, |h| h.session(&t.id).map(|i| i.title.clone())).flatten() else {
+    let Some(title) = on_server(host, &t.server, |h| h.session(&t.id).map(|i| i.title.to_string())).flatten() else {
         return;
     };
     crate::finish_rename(host, true);

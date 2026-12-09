@@ -79,7 +79,7 @@ fn subagents(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
     let from = s.session(parent).cloned().unwrap_or_default();
     let tasks = ["Audit print invariants", "Trace field order", "Build the sample project", "Repeat the full audit"];
     for (k, title) in tasks.iter().enumerate() {
-        s.sessions.push(SessionInfo { id: child(k), parent: Some(parent.into()), project: from.project.clone(), directory: from.directory.clone(), title: (*title).into(), agent: "general".into(), ..Default::default() });
+        s.sessions.push(SessionInfo { id: child(k).into(), parent: Some(parent.into()), project: from.project.clone(), directory: from.directory.share(), title: (*title).into(), agent: opencode_kit::model::intern_agent_opt("general"), ..Default::default() });
     }
     let call = |k: usize, agent: &str, title: &str, status, metadata: Value| tool(k, "subagent", status, json!({ "agent": agent, "description": title, "background": true }), metadata);
     let parts = vec![
@@ -192,15 +192,15 @@ fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
     let from = s.session(parent).cloned().unwrap_or_default();
     let push_child = |s: &mut App, k: usize, agent: &str, title: &str, created: i64, ended: Option<i64>| {
         s.sessions.push(SessionInfo {
-            id: child(k),
+            id: child(k).into(),
             parent: Some(parent.into()),
             project: from.project.clone(),
-            directory: from.directory.clone(),
+            directory: from.directory.share(),
             title: title.into(),
-            agent: agent.into(),
+            agent: opencode_kit::model::intern_agent_opt(agent),
             created,
             updated: ended.unwrap_or(now),
-            idle: ended,
+            idle: opencode_kit::model::OptTimestamp::from_option(ended),
             ..Default::default()
         });
     };
@@ -281,15 +281,15 @@ fn push_story_child(
     now: i64,
 ) {
     s.sessions.push(SessionInfo {
-        id: child(k),
+        id: child(k).into(),
         parent: Some(parent.into()),
         project: from.project.clone(),
-        directory: from.directory.clone(),
+        directory: from.directory.share(),
         title: title.into(),
-        agent: agent.into(),
+        agent: opencode_kit::model::intern_agent_opt(agent),
         created,
         updated: ended.unwrap_or(now),
-        idle: ended,
+        idle: opencode_kit::model::OptTimestamp::from_option(ended),
         ..Default::default()
     });
 }

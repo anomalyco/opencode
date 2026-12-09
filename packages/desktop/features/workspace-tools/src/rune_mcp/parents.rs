@@ -23,14 +23,14 @@ const MAX_OVERLAY: usize = 64;
 ///
 /// The dense index in `0..map.len()` lets [`diff`] verify an exact bijection against a new
 /// `&[SessionInfo]` slice so duplicate session IDs cannot produce a false cache hit.
-pub(super) type ParentsMap = HashMap<String, (usize, Option<String>)>;
+pub(super) type ParentsMap = HashMap<Arc<str>, (usize, Option<Box<str>>)>;
 
 /// Immutable shared snapshot of `(session_id -> parent_id)` pairs with a small incremental
 /// overlay so spawning a new session/subagent does not clone and rehash every known session.
 #[derive(Clone)]
 pub(super) struct KnownParents {
     base: Arc<ParentsMap>,
-    overlay: Option<Arc<Vec<(String, Option<String>)>>>,
+    overlay: Option<Arc<Vec<(Arc<str>, Option<Box<str>>)>>>,
     /// False in the common append-only case (no session re-parented), letting `diff` skip scanning
     /// `overlay` for every unchanged `base` entry.
     has_base_override: bool,
@@ -52,16 +52,16 @@ impl KnownParents {
 
     pub(super) fn contains_key(&self, sid: &str) -> bool {
         self.base.contains_key(sid)
-            || self.overlay.as_deref().is_some_and(|ov| ov.iter().any(|(k, _)| k == sid))
+            || self.overlay.as_deref().is_some_and(|ov| ov.iter().any(|(k, _)| &**k == sid))
     }
 
     pub(super) fn for_each<'a>(&'a self, mut f: impl FnMut(&'a str, Option<&'a str>)) {
         for (k, (_, v)) in self.base.iter() {
-            f(k.as_str(), v.as_deref());
+            f(k.as_ref(), v.as_deref());
         }
         if let Some(ov) = &self.overlay {
             for (k, v) in ov.iter() {
-                f(k.as_str(), v.as_deref());
+                f(k.as_ref(), v.as_deref());
             }
         }
     }
@@ -176,7 +176,7 @@ pub(super) fn resolve(
                     Arc::new(
                         pending
                             .iter()
-                            .map(|&i| (sessions[i].id.clone(), sessions[i].parent.clone()))
+                            .map(|&i| (sessions[i].id.clone_arc(), sessions[i].parent.clone()))
                             .collect(),
                     )
                 });
@@ -232,7 +232,7 @@ fn diff(cached: &KnownParents, sessions: &[SessionInfo], seen: &mut Vec<u64>, pe
     let mut next_has_base_override = false;
 
     for (i, info) in sessions.iter().enumerate() {
-        if let Some((idx, base_parent)) = base.get(&info.id) {
+        if let Some((idx, base_parent)) = base.get(info.id.as_str()) {
             let idx = *idx;
             let word = idx >> 6;
             let bit = 1u64 << (idx & 63);
@@ -307,7 +307,7 @@ fn build(sessions: &[SessionInfo]) -> KnownParents {
     let mut map: ParentsMap = HashMap::with_capacity(sessions.len());
     for info in sessions {
         let next_idx = map.len();
-        match map.entry(info.id.clone()) {
+        match map.entry(info.id.clone_arc()) {
             Entry::Occupied(mut e) => e.get_mut().1 = info.parent.clone(),
             Entry::Vacant(e) => {
                 e.insert((next_idx, info.parent.clone()));

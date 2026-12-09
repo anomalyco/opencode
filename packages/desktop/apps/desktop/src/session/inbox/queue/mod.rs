@@ -217,7 +217,7 @@ impl QueueHost for App {
     }
 
     fn has_staged_revert(&self, session: &str) -> bool {
-        self.session(session).and_then(|i| i.revert.as_ref()).is_some()
+        self.session(session).is_some_and(opencode_kit::model::SessionInfo::has_revert)
     }
 
     fn dock_shown(&self) -> bool {

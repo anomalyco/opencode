@@ -41,12 +41,12 @@ pub fn start(s: &mut App) {
     clear(s);
     let from = s.sessions.first().cloned().unwrap_or_default();
     s.sessions.insert(0, SessionInfo {
-        id: ids.session.clone(),
+        id: ids.session.as_str().into(),
         project: from.project,
-        directory: from.directory.clone(),
+        directory: from.directory.share(),
         title: "New session".into(),
         model: from.model,
-        agent: "build".into(),
+        agent: opencode_kit::model::intern_agent_opt("build"),
         created: *s.now_ms,
         updated: *s.now_ms,
         ..Default::default()
@@ -88,13 +88,13 @@ pub fn apply(s: &mut App, ty: &str, data: &Value, tx: &mut Tx) {
             let id = data["id"].as_str().unwrap_or("").to_owned();
             let from = s.session(&parent).cloned().unwrap_or_default();
             s.sessions.push(SessionInfo {
-                id: id.clone(),
-                parent: Some(parent),
+                id: id.as_str().into(),
+                parent: Some(parent.into_boxed_str()),
                 project: from.project,
                 directory: from.directory,
                 title: data["title"].as_str().unwrap_or("").into(),
                 model: from.model,
-                agent: "general".into(),
+                agent: opencode_kit::model::intern_agent_opt("general"),
                 created: *s.now_ms,
                 updated: *s.now_ms,
                 ..Default::default()

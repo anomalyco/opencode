@@ -94,7 +94,7 @@ fn ticking(s: &mut App, tx: &mut Play<App>) {
         crate::stories::timeline::agent::spawn(s, tx);
         let now = *s.now_ms;
         let parent = s.fixture_run.fixture["open"].as_str().map(str::to_owned);
-        if let Some(c) = s.sessions.iter_mut().rev().find(|x| x.parent.is_some() && x.parent == parent) {
+        if let Some(c) = s.sessions.iter_mut().rev().find(|x| x.parent.is_some() && x.parent.as_deref() == parent.as_deref()) {
             c.created = now - 7_500;
         }
     });

@@ -63,7 +63,7 @@ pub fn session_ref_of(host: &dyn MentionsHost, id: &str) -> Option<SessionRef> {
     }
     let parent = info.parent.as_deref().map(|p| host.session_info(p).map(title_of).unwrap_or_default());
     let busy = host.is_session_live(id);
-    Some(SessionRef { title: info.title.clone(), parent, busy, updated: if busy { 0 } else { info.updated } })
+    Some(SessionRef { title: info.title.to_string(), parent, busy, updated: if busy { 0 } else { info.updated } })
 }
 
 fn look_up_session(host: &dyn MentionsHost, id: &str) {

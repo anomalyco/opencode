@@ -133,8 +133,8 @@ impl SubagentsHost for App {
 
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
         let info = self.session(id)?;
-        let m = if !info.model.id.is_empty() {
-            info.model.clone()
+        let m = if let Some(m) = info.model.as_deref().filter(|m| !m.id.is_empty()) {
+            m.clone()
         } else {
             // Fall back to the last assistant message's model (`region.tsx:565-568`).
             let t = rune::Tracked::untracked(&self.transcripts).get(id)?;
@@ -182,12 +182,12 @@ impl SubagentsHost for App {
         if self.session(child).is_none() {
             let from = self.session(parent).cloned().unwrap_or_default();
             self.sessions.push(SessionInfo {
-                id: child.to_owned(),
-                parent: Some(parent.to_owned()),
+                id: opencode_kit::model::SharedStr::new(child),
+                parent: Some(Box::from(parent)),
                 project: from.project,
                 directory: from.directory,
-                title: title.to_owned(),
-                agent: agent.to_owned(),
+                title: Box::from(title),
+                agent: opencode_kit::model::intern_agent_opt(agent),
                 ..Default::default()
             });
             self.fetch_info(child);

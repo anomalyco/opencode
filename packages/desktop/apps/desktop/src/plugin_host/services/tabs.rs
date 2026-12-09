@@ -210,7 +210,7 @@ pub(crate) fn apply_open(
                                 sessions
                                     .iter()
                                     .find(|s| s.id == root)
-                                    .map(|s| (s.title.clone(), s.directory.clone()))
+                                    .map(|s| (s.title.to_string(), s.directory.clone()))
                             })
                         })
                         .flatten()

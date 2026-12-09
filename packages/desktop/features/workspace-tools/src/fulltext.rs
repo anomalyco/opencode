@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use opencode_kit::model::{Project, SessionInfo};
+use opencode_kit::model::{Project, SessionInfo, SharedStr, intern_directory};
 use opencode_search::SearchFold;
 use opencode_search::fulltext::{self, Kind, Snippet};
 use opencode_storage::Storage;
@@ -423,9 +423,9 @@ fn fulltext_rank(host: &dyn FulltextHost, which: Surface, query: &str, stored: V
         if info.archived.is_some() != archived || home_project.as_deref().is_some_and(|p| Some(p) != project) {
             continue;
         }
-        let title = if h.title.is_empty() { info.title.clone() } else { h.title.clone() };
+        let title = if h.title.is_empty() { info.title.to_string() } else { h.title.clone() };
         hits.push(fulltext::Hit {
-            session: info.id.clone(),
+            session: info.id.to_string(),
             entity: Some(h.entity.clone()),
             kind: kind(&h.kind),
             title,
@@ -457,7 +457,7 @@ fn fulltext_fallback(host: &dyn FulltextHost, h: &Stored) -> Option<SessionInfo>
         None if !h.title.is_empty() => (h.title.clone(), String::new()),
         None => return None,
     };
-    Some(SessionInfo { id: h.session.clone(), title, directory, updated: h.updated_ms, ..SessionInfo::default() })
+    Some(SessionInfo { id: SharedStr::from(h.session.as_str()), title: title.into_boxed_str(), directory: intern_directory(&directory), updated: h.updated_ms, ..SessionInfo::default() })
 }
 
 /// `which`'s full text rows now (none while it shows nothing or is off).

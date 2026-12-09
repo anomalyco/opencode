@@ -34,7 +34,7 @@ fn toggle(s: &mut App, _: &mut Play<App>) {
 
 fn current(s: &App) -> Option<String> {
     let Route::Session { id, .. } = &*s.route else { return None };
-    s.sessions.iter().find(|x| &x.id == id).map(|i| i.title.clone())
+    s.sessions.iter().find(|x| &x.id == id).map(|i| i.title.to_string())
 }
 
 fn set(s: &mut App, to: &str) {

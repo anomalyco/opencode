@@ -484,7 +484,7 @@ fn session_snapshot(host: &dyn SwitcherHost) -> Snapshot {
     let mut ends = Vec::with_capacity(root_count);
     let mut rows = Vec::with_capacity(root_count);
     for s in host.sessions().iter().filter(|s| s.parent.is_none()) {
-        let (label, project) = labels.entry((&s.project, &s.directory)).or_insert_with(|| {
+        let (label, project) = labels.entry((s.project.as_str(), s.directory.as_str())).or_insert_with(|| {
             let project = host.project_for_session(s).map_or(u32::MAX, |p| match projects.iter().position(|x| x.as_ref() == p.id) {
                 Some(i) => i as u32,
                 None => {

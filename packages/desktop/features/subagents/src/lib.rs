@@ -118,7 +118,7 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn run_started(&self, child: &str, call: Option<i64>) -> i64 {
         let info = self.session_info(child);
         let created = info.map_or(0, |i| i.created);
-        let idle = info.and_then(|i| i.idle).unwrap_or(0);
+        let idle = info.and_then(|i| i.idle.get()).unwrap_or(0);
         created.max(idle).max(call.unwrap_or(0))
     }
 

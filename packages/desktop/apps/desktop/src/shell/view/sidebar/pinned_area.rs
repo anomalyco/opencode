@@ -179,7 +179,7 @@ fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[String]) -> SessionD
     let info = (r.server == *crate::servers::runtime::active(s)).then(|| s.session(&r.session_id)).flatten();
     let closed = s.gestures.closed.entries().find(|c| c.tab.is(&r.server, &r.session_id));
     let raw_title = info
-        .map(|i| i.title.as_str())
+        .map(|i| &*i.title)
         .or_else(|| tab.map(|t| t.title.as_str()))
         .or_else(|| closed.map(|c| c.tab.title.as_str()))
         .unwrap_or("");
@@ -544,7 +544,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         s.settings.navigation = crate::settings::Navigation::Tabs;
         *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
         let server = crate::servers::runtime::active(s).clone();
-        let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).take(3).map(|i| i.id.clone()).collect();
+        let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).take(3).map(|i| i.id.to_string()).collect();
         if let Some(first) = ids.first() {
             pins::update(s, |d| d.pin(PinRef::new(server.clone(), first)));
         }
@@ -564,7 +564,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         s.settings.tab_layout = crate::layout_state::TabLayout::Horizontal;
         *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
         let server = crate::servers::runtime::active(s).clone();
-        let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).take(3).map(|i| i.id.clone()).collect();
+        let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).take(3).map(|i| i.id.to_string()).collect();
         if let Some(first) = ids.first() {
             pins::update(s, |d| d.pin(PinRef::new(server.clone(), first)));
         }

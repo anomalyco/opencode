@@ -175,7 +175,7 @@ pub fn begin_rename(host: &mut dyn SessionMenuHost, t: &Target) {
     if host.menus().generating(&t.server, &t.id) {
         return;
     }
-    let Some(title) = on_server(host, &t.server, |h| h.session(&t.id).map(|i| i.title.clone())).flatten() else {
+    let Some(title) = on_server(host, &t.server, |h| h.session(&t.id).map(|i| i.title.to_string())).flatten() else {
         return;
     };
     finish_rename(host, true);
@@ -222,7 +222,7 @@ pub(crate) fn dispatch(host: &mut dyn SessionMenuHost, event: Event<'_>, why: Wh
                         if let Some(sessions) = h.sessions_mut()
                             && let Some(info) = sessions.iter_mut().find(|s| s.id == session)
                         {
-                            info.title = title.clone();
+                            info.title = Box::from(title.as_str());
                         }
                         h.on_session_renamed(&server, &session, &title);
                         h.save_tabs();
@@ -278,7 +278,7 @@ pub(crate) fn dispatch(host: &mut dyn SessionMenuHost, event: Event<'_>, why: Wh
 /// event confirms it.
 pub fn rename_session(host: &mut dyn SessionMenuHost, id: &str, title: &str) -> bool {
     let title = title.trim();
-    let Some(current) = host.session(id).map(|s| s.title.as_str()) else {
+    let Some(current) = host.session(id).map(|s| &*s.title) else {
         return false;
     };
     if title.is_empty() || title == current {
@@ -287,7 +287,7 @@ pub fn rename_session(host: &mut dyn SessionMenuHost, id: &str, title: &str) -> 
     if let Some(sessions) = host.sessions_mut()
         && let Some(info) = sessions.iter_mut().find(|s| s.id == id)
     {
-        info.title = title.to_owned();
+        info.title = Box::from(title);
     }
     let server = host.active_server();
     host.on_session_renamed(&server, id, title);

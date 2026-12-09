@@ -95,7 +95,7 @@ fn placeholder(s: &App, selected: Option<&model::Project>) -> String {
 /// every side but the bottom; `pt-9` keeps the field's room, then `pt-4` before the results.
 fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window_h: f32, narrow: bool) -> El {
     let results = s.home_search_results(selected);
-    let ids: Vec<String> = results.iter().map(|r| r.id.clone()).collect();
+    let ids: Vec<String> = results.iter().map(|r| r.id.to_string()).collect();
     let active = s.home_search_active(&ids);
     let show_project = selected.is_none();
     // A result: `pl-[18px] pr-6`, the avatar and `gap-1.5`, inside the panel 12 wider than the field.
@@ -194,7 +194,7 @@ fn result_row(s: &App, p: &Pal, ses: &SessionInfo, selected: bool, show_project:
         .hover(if selected { rune::Color::TRANSPARENT } else { p.hover })
         .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
             if inside {
-                s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).activate(hover_id.clone());
+                s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).activate(hover_id.to_string());
             }
             super::hover_session(s, &hover_id, inside, tx);
             if inside {

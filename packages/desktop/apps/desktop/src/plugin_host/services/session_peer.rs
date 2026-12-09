@@ -80,7 +80,7 @@ pub(crate) fn peer_session_value(
         && let Some(peer) = crate::servers::runtime::peer(key)
         && let Some(Some((info, busy, msgs))) = peer.with_data(|sessions, running, transcripts| {
             sessions.iter().find(|s| s.id == id).map(|s| {
-                (s.clone(), running.contains(&s.id), transcripts.get(&s.id).map(|t| t.messages.len()))
+                (s.clone(), running.contains(s.id.as_str()), transcripts.get(s.id.as_str()).map(|t| t.messages.len()))
             })
         })
     {
@@ -111,8 +111,8 @@ pub(crate) fn push_peer_sessions(
                 .iter()
                 .filter(|s| dir_filter.is_none_or(|d| s.directory == d))
                 .map(|s| {
-                    let busy = running.contains(&s.id);
-                    let msgs = transcripts.get(&s.id).map(|t| t.messages.len());
+                    let busy = running.contains(s.id.as_str());
+                    let msgs = transcripts.get(s.id.as_str()).map(|t| t.messages.len());
                     (s.clone(), busy, msgs)
                 })
                 .collect()
@@ -242,7 +242,7 @@ pub(super) fn session_status_for(
         "waiting-question"
     } else if busy {
         "busy"
-    } else if has_error || info.outcome.as_deref() == Some("failed") {
+    } else if has_error || info.outcome_str() == Some("failed") {
         "error"
     } else {
         "idle"
@@ -258,11 +258,12 @@ fn peer_session_record(
 ) -> JsResult<TypedVal<spec::Session>> {
     let status = if busy {
         spec::SessionStatus::Busy
-    } else if info.outcome.as_deref() == Some("failed") {
+    } else if info.outcome_str() == Some("failed") {
         spec::SessionStatus::Error
     } else {
         spec::SessionStatus::Idle
     };
+    let model = info.model.as_deref();
     let mut h = std::hash::DefaultHasher::new();
     (
         &info.title,
@@ -271,30 +272,29 @@ fn peer_session_record(
         busy,
         status.as_str(),
         messages,
-        &info.model.provider,
-        &info.model.id,
-        &info.model.variant,
+        model.map_or("", |m| m.provider.as_str()),
+        model.map_or("", |m| m.id.as_str()),
+        model.map_or("", |m| m.variant.as_str()),
         &info.agent,
     )
         .hash(&mut h);
     let version = h.finish();
     TypedVal::snapshot(ctx, &format!("session:{}:{}", server_id(key), info.id), version, || {
-        let has_model = !info.model.id.is_empty();
+        let has_model = model.is_some_and(|m| !m.id.is_empty());
         Ok(spec::Session {
-            id: info.id.clone(),
+            id: info.id.to_string(),
             server_id: server_id(key),
             directory: info.directory.clone(),
-            title: info.title.clone(),
-            parent_id: info.parent.clone(),
+            title: info.title.to_string(),
+            parent_id: info.parent.as_deref().map(str::to_owned),
             project_id: (!info.project.is_empty() && info.project != "global")
-                .then(|| info.project.clone()),
-            agent: (!info.agent.is_empty()).then(|| info.agent.clone()),
-            variant: (!info.model.variant.is_empty() && info.model.variant != "default")
-                .then(|| info.model.variant.clone()),
+                .then(|| info.project.as_str().to_owned()),
+            agent: (!info.agent.is_empty()).then(|| info.agent.as_str().to_owned()),
+            variant: model.and_then(|m| (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone())),
             busy,
             version: (version >> 11) as i64,
-            provider_id: has_model.then(|| info.model.provider.clone()),
-            model_id: has_model.then(|| info.model.id.clone()),
+            provider_id: has_model.then(|| model.map(|m| m.provider.clone()).unwrap_or_default()),
+            model_id: has_model.then(|| model.map(|m| m.id.clone()).unwrap_or_default()),
             created: Some(info.created as f64),
             updated: Some(info.updated as f64),
             messages: messages.map(|m| m as i64),
