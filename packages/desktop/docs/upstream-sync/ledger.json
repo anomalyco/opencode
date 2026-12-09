@@ -2,12 +2,12 @@
   "generated_at": "2026-12-09",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "bab170512e3e98a90b84f0afb916dc11ce78d699",
+  "upstream_head": "9a82d6927689550918da57d84fcde1e125deba52",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "23576b22ad",
-  "post_1114_commit_count": 1655,
-  "post_1114_in_ledger": 514,
+  "rune_desktop_head": "e3f35f4107",
+  "post_1114_commit_count": 1656,
+  "post_1114_in_ledger": 515,
   "post_1114_skipped": 1141,
   "post_1114_skipped_breakdown": {
     "test-only": 87,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 667
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 535,
+  "total_ledger_rows": 536,
   "status_counts": {
     "have it": 384,
     "not applicable": 146,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 3
+    "missing": 4
   },
   "rows": [
     {
@@ -14202,6 +14202,41 @@
       "status": "missing",
       "rune_files": [],
       "status_evidence": "Blocked on UP-509 (#68890 MCP Apps inline renderer): extends MCP Apps rendering to tools called from Code Mode scripts (execute toolCalls metadata and flattened Code Mode rows); should ship alongside UP-509 in the BROWSER-UI workstream.",
+      "depends_on": "UP-509 (#68890 MCP Apps)",
+      "risks": "none",
+      "workstream": "BROWSER-UI"
+    },
+    {
+      "id": "UP-515",
+      "window": "post-1120",
+      "pr": 69269,
+      "sha": "9a82d69276",
+      "title": "feat(app): move MCP Apps to the side panel",
+      "merged": "2026-12-09",
+      "packages": [
+        "app",
+        "gui-plugins",
+        "session-ui",
+        "ui"
+      ],
+      "main_files": [
+        "packages/app/src/shell/routes/session-ui-provider.tsx",
+        "packages/gui-plugins/src/mcp-app/index.ts",
+        "packages/gui-plugins/src/mcp-app/renderer.tsx",
+        "packages/gui-plugins/src/mcp-app/i18n/en.ts",
+        "packages/gui-plugins/src/main.ts",
+        "packages/gui-plugins/src/renderer.ts",
+        "packages/session-ui/src/tools/mcp-app-panel.ts",
+        "packages/session-ui/src/tools/mcp-app-view.tsx",
+        "packages/session-ui/src/components/message-part.css",
+        "packages/session-ui/src/context/data.tsx",
+        "packages/ui/src/i18n/en.ts"
+      ],
+      "summary": "Adds a built-in mcp-app side panel plugin (520 px transient side tab per moved view) and McpAppPanel store so users can move an inline MCP App frame out of the timeline into the side panel, leave a timeline placeholder with Show and Bring back actions, and return the view when closing the tab.",
+      "size": "M",
+      "status": "missing",
+      "rune_files": [],
+      "status_evidence": "Blocked on UP-509 (#68890 MCP Apps inline renderer): moves rendered MCP App views between the session timeline and a transient side panel tab via the built-in mcp-app plugin and McpAppPanel store; should ship alongside UP-509 in the BROWSER-UI workstream.",
       "depends_on": "UP-509 (#68890 MCP Apps)",
       "risks": "none",
       "workstream": "BROWSER-UI"
