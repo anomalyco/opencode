@@ -323,6 +323,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&crate::view::sidebar::recent_view::RECENT_VIEW);
     b.register_slot(&crate::view::home::tip::PROVIDER_TIP);
     b.register_slot(&crate::shell::perf::PERF);
+    b.register_slot(&WORKING_STAMP);
     b.add_visibility("perf.visibility", |s, shown, _tx| {
         if !shown {
             crate::shell::perf::on_visibility_hidden(s);
@@ -509,13 +510,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     });
 
     // ── Phase 2: Derive ──────────────────────────────────────────────────────────────────────────
-    b.schedule(stage::DERIVE_TIMELINE, "working.sync", |s, _, tx| {
-        let changed = crate::working::sync(s, tx);
-        if changed && let Some(sid) = s.active_session_id().map(str::to_owned) {
-            s.tail_moves(&sid);
-        }
-        changed
-    });
+    b.schedule(stage::DERIVE_TIMELINE, "working.sync", |s, _, tx| poll_working(s, tx));
     b.schedule(stage::DERIVE_TIMELINE, "timeline.dock_morph", |s, _, tx| {
         session_view::dock::permission::sync(s);
         let asked = s.take_asked_dock_face();
@@ -657,4 +652,121 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     .after("restore.persist");
     b.schedule(stage::PERSIST_FLUSH, "tab_hibernate.poll", crate::shell::tab_hibernate::poll)
         .after("windows.persist");
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WorkingLivenessStamp {
+    running: (u32, u64),
+    inboxes: (u32, u64),
+    pending: (u32, u64),
+    sessions: (u32, u64),
+    stops: (u32, u64),
+    starts: (u32, u64),
+    unsent: (u32, u64),
+    source: (u32, u64),
+    transcripts_cell: u32,
+    checkout: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WorkingActiveStamp {
+    route: u64,
+    settings: u64,
+    ends: u64,
+    working: u64,
+    reduced_motion: u64,
+    language: u64,
+    knobs: u64,
+    shells: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WorkingStamp {
+    liveness: WorkingLivenessStamp,
+    active: WorkingActiveStamp,
+    transcripts_ver: u64,
+}
+
+#[derive(Default)]
+struct WorkingStampCell(std::cell::Cell<Option<WorkingStamp>>);
+
+static WORKING_STAMP: opencode_kernel::Slot<WorkingStampCell> = opencode_kernel::Slot::new();
+
+enum WorkingSyncMode {
+    Idle,
+    ActiveOnly,
+    Full,
+}
+
+fn working_stamp(s: &App) -> WorkingStamp {
+    use rune::Tracked;
+    WorkingStamp {
+        liveness: WorkingLivenessStamp {
+            running: (Tracked::id(&s.running), Tracked::version(&s.running)),
+            inboxes: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
+            pending: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
+            sessions: (Tracked::id(&s.sessions), Tracked::version(&s.sessions)),
+            stops: (Tracked::id(&s.stops), Tracked::version(&s.stops)),
+            starts: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
+            unsent: (Tracked::id(&s.unsent), Tracked::version(&s.unsent)),
+            source: (Tracked::id(&s.source), Tracked::version(&s.source)),
+            transcripts_cell: Tracked::id(&s.transcripts),
+            checkout: s.checkout.version(),
+        },
+        active: WorkingActiveStamp {
+            route: Tracked::version(&s.route),
+            settings: Tracked::version(&s.settings),
+            ends: Tracked::version(&s.timeline_fx.ends),
+            working: Tracked::version(&s.timeline_fx.working),
+            reduced_motion: Tracked::version(&s.appearance_state.reduced_motion),
+            language: Tracked::version(&s.appearance_state.language),
+            knobs: Tracked::version(&s.diag.knobs),
+            shells: s.kernel.slots.version(&crate::subagents::SHELLS),
+        },
+        transcripts_ver: Tracked::version(&s.transcripts),
+    }
+}
+
+/// Stamp-gates `working::sync` so steady/animation/drip frames skip tracked-session scans and
+/// transcript-only SSE deltas inspect only edited session IDs via `TranscriptEdits`.
+fn poll_working(s: &mut App, tx: &mut rune::Tx) -> bool {
+    let cur = working_stamp(s);
+    let prev = s.kernel.slots.untracked(&WORKING_STAMP).0.get();
+    let mode = match prev {
+        None => WorkingSyncMode::Full,
+        Some(p) if p.liveness != cur.liveness => WorkingSyncMode::Full,
+        Some(p) if p.transcripts_ver == cur.transcripts_ver => {
+            if p.active == cur.active { WorkingSyncMode::Idle } else { WorkingSyncMode::ActiveOnly }
+        }
+        Some(p) => match s.transcript_edits.edited_sessions(cur.liveness.transcripts_cell, p.transcripts_ver, cur.transcripts_ver) {
+            None => WorkingSyncMode::Full,
+            Some(edited) => {
+                let active_sid = s.active_session_id();
+                let working = rune::Tracked::untracked(&s.timeline_fx.working);
+                let (mut flipped, mut active_edited) = (false, false);
+                for id in edited {
+                    active_edited |= active_sid == Some(id);
+                    if working.since(id).is_some() != s.subtree_busy(id) {
+                        flipped = true;
+                        break;
+                    }
+                }
+                if flipped { WorkingSyncMode::Full }
+                else if active_edited || p.active != cur.active { WorkingSyncMode::ActiveOnly }
+                else { WorkingSyncMode::Idle }
+            }
+        },
+    };
+    let changed = match mode {
+        WorkingSyncMode::Idle if crate::working::idle_tick(s, tx) => false,
+        WorkingSyncMode::Idle | WorkingSyncMode::ActiveOnly => crate::working::sync_active(s, tx),
+        WorkingSyncMode::Full => crate::working::sync(s, tx),
+    };
+    let mut stored = cur;
+    stored.active.working = rune::Tracked::version(&s.timeline_fx.working);
+    s.kernel.slots.untracked(&WORKING_STAMP).0.set(Some(stored));
+    if changed && let Some(sid) = s.active_session_id().map(str::to_owned) {
+        s.tail_moves(&sid);
+    }
+    changed
 }

@@ -653,10 +653,21 @@ impl App {
         if self.stops.pending(id) {
             return false;
         }
+        if !self.running.is_empty() && self.running.iter().any(|x| x != id && self.descends(x, id)) {
+            return true;
+        }
+        if !self.inboxes.is_empty()
+            && self.inboxes.iter().any(|(x, inbox)| {
+                x != id && (!inbox.items.is_empty() || inbox.compaction.is_some()) && self.descends(x, id)
+            })
+        {
+            return true;
+        }
+        if !self.pending.iter().any(|p| matches!(p, Pending::Permission { .. })) {
+            return false;
+        }
         let root = self.root_of(id);
-        self.running.iter().any(|x| x != id && self.descends(x, id))
-            || self.inboxes.iter().any(|(x, inbox)| x != id && (!inbox.items.is_empty() || inbox.compaction.is_some()) && self.descends(x, id))
-            || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
+        self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
     }
 
     /// The composer's own session, as Desktop's session status (`sessionBusy` for `id`, plus

@@ -102,7 +102,7 @@ impl PublishedView {
         match self {
             Self::None => true,
             Self::Ready { snapshot, .. } => {
-                (snapshot.window.latency.count == 0 && snapshot.window.frames.is_empty())
+                !snapshot.window.has_frames()
                     || snapshot.process.status == ProcessStatus::Waiting
             }
         }
@@ -668,8 +668,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
         ) => {
             let next_activity = snapshot.window.activity;
             let next_capture = snapshot.window.capture;
-            let has_frames =
-                snapshot.window.latency.count > 0 || !snapshot.window.frames.is_empty();
+            let has_frames = snapshot.window.has_frames();
             counters.win_rev = win_rev;
             counters.last_raw_gen = raw_gen;
             counters.last_proc_rev = snapshot.process.revision;

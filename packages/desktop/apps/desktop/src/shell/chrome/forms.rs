@@ -13,15 +13,18 @@ impl App {
     /// `packages/app/src/session/requests/model.ts:121-141`,
     /// `packages/client/src/solid/data.ts:2310`).
     pub fn pending_for(&self, id: &str) -> Vec<&Pending> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
         let root = self.root_of(id);
-        let dir = self.session(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty());
         let mut out: Vec<&Pending> = self
             .pending
             .iter()
             .filter(|p| self.root_of(p.session()) == root)
             .collect();
         if root != "global"
-            && let Some(sdir) = dir
+            && self.pending.iter().any(|p| p.session() == "global")
+            && let Some(sdir) = self.session(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty())
         {
             let sdir = opencode_kit::path::trim(sdir);
             out.extend(self.pending.iter().filter(|p| {

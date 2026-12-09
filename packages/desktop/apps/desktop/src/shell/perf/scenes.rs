@@ -400,6 +400,7 @@ fn build_seeded(preset: Preset) -> PerfSnapshot {
         dominant_breach_stage: dom_stage,
         caches,
         ceil_ms: None,
+        frame_summary: None,
     };
     let proc_view = project_history(&ph, origin, 24);
     PerfSnapshot { window: win, process: proc_view }

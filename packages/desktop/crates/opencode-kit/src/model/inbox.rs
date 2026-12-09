@@ -196,6 +196,15 @@ impl Inbox {
         std::mem::take(&mut self.notice_effects)
     }
 
+    /// True when the entry holds no items, compaction, notices, pending effects, or sync mark.
+    pub fn is_prunable(&self) -> bool {
+        !self.synced
+            && self.items.is_empty()
+            && self.compaction.is_none()
+            && self.notices.is_empty()
+            && self.notice_effects.is_empty()
+    }
+
     /// Steps the waiting notice `id` (or a new one, when admitted), dropping it once it's done.
     fn step_notice(&mut self, id: &str, event: NoticeEvent) {
         let at = self.notices.iter().position(|n| matches!(n, NoticeState::Waiting(w) if w.id == id));

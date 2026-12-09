@@ -139,6 +139,18 @@ pub struct PerfWindow {
     pub caches: PerfCaches,
     /// Hysteresis-smoothed Y-axis ceiling from live `CeilState`; `None` for `Seeded`/empty scenes.
     pub ceil_ms: Option<f32>,
+    /// Inline scalar frame aggregates for summary-only live publishes where `frames` is omitted.
+    pub frame_summary: Option<FrameSummary>,
+}
+
+impl PerfWindow {
+    /// True when at least one drawn frame exists (whether `frames[]` is materialized or summarized).
+    #[inline]
+    pub fn has_frames(&self) -> bool {
+        self.latency.count > 0
+            || !self.frames.is_empty()
+            || self.frame_summary.is_some_and(|fs| fs.has_frames)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +268,7 @@ impl PerfSnapshot {
                 dominant_breach_stage: None,
                 caches: PerfCaches::default(),
                 ceil_ms: None,
+                frame_summary: None,
             },
             process: PerfProcess::empty(),
         }
@@ -353,15 +366,19 @@ fn project_detail(s: &FrameSample, origin: Instant) -> PerfFrameDetail {
     }
 }
 
-/// Projects a borrowed upstream [`WindowSnapshot`] into an immutable [`PerfWindow`] without
-/// duplicating any histogram, quantile, stage-unwind, or cache reducer logic.
-pub fn project_window(
-    snap: &WindowSnapshot<'_>,
-    revision: u64,
-    observed: bool,
-    minimum_samples: u16,
-    origin: Instant,
-    ceil_ms: Option<f32>,
+/// Allocation-free scalar frame aggregates stored inline on summary-only live [`PerfWindow`]s.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameSummary {
+    pub has_frames: bool,
+    pub mean_alloc_bytes: Option<f64>,
+    pub latest_input_ms: Option<f64>,
+}
+
+/// Projects a scalar [`PerfWindow`] omitting unused `frames[]` and `recent_breaches[]` `Vec`s,
+/// computing `hasFrames`, `meanAllocBytes`, `latestInputMs`, and `worst` in one allocation-free
+/// pass (`Diagnostics.Perf()` re-reads atomically from `WindowMonitor` on demand).
+pub fn project_window_summary(
+    snap: &WindowSnapshot<'_>, revision: u64, observed: bool, minimum_samples: u16, origin: Instant, ceil_ms: Option<f32>,
 ) -> PerfWindow {
     let hist = snap.latency();
     let verdict = match snap.verdict() {
@@ -370,39 +387,35 @@ pub fn project_window(
         BudgetVerdict::Breach => VerdictKind::Breach,
     };
     let latency = PerfLatency {
-        count: hist.len(),
-        minimum_samples,
-        budget_ms: dur_ms(hist.budget()),
-        breaches: hist.breaches(),
-        verdict,
-        p50: hist.quantile(Quantile::P50).map(PerfBin::from),
-        p95: hist.quantile(Quantile::P95).map(PerfBin::from),
-        p99: hist.quantile(Quantile::P99).map(PerfBin::from),
-        p995: hist.quantile(Quantile::P995).map(PerfBin::from),
-        mean_ms: hist.mean().map(dur_ms),
-        max_ms: hist.max().map(dur_ms),
+        count: hist.len(), minimum_samples, budget_ms: dur_ms(hist.budget()), breaches: hist.breaches(), verdict,
+        p50: hist.quantile(Quantile::P50).map(PerfBin::from), p95: hist.quantile(Quantile::P95).map(PerfBin::from),
+        p99: hist.quantile(Quantile::P99).map(PerfBin::from), p995: hist.quantile(Quantile::P995).map(PerfBin::from),
+        mean_ms: hist.mean().map(dur_ms), max_ms: hist.max().map(dur_ms),
     };
     let cs = snap.cache_summary();
-    let caches = PerfCaches {
-        memo: cs.memo.into(),
-        paint: cs.paint.into(),
-        app: snap.app_cache(0).into(),
+    let caches = PerfCaches { memo: cs.memo.into(), paint: cs.paint.into(), app: snap.app_cache(0).into() };
+    let (mut has_frames, mut alloc_sum, mut alloc_count) = (false, 0u128, 0u64);
+    let (mut latest_input_ms, mut worst_sample): (Option<f64>, Option<(&FrameSample, Duration)>) = (None, None);
+    for s in snap.frames() {
+        has_frames = true;
+        if let Some(a) = s.ui_alloc { alloc_sum += u128::from(a.bytes); alloc_count += 1; }
+        if let Some(ms) = s.input_to_frame.map(dur_ms).filter(|v| v.is_finite()) { latest_input_ms = Some(ms); }
+        if let Some(w) = s.work && worst_sample.is_none_or(|(_, prev)| w > prev) { worst_sample = Some((s, w)); }
+    }
+    let summary = FrameSummary {
+        has_frames,
+        mean_alloc_bytes: (alloc_count > 0).then(|| (alloc_sum as f64) / (alloc_count as f64)),
+        latest_input_ms,
     };
     PerfWindow {
-        revision,
-        observed,
-        capture: snap.capture(),
-        activity: snap.activity().into(),
-        latency,
-        frames: snap.frames().map(|s| project_point(s, origin)).collect(),
-        recent_breaches: snap.recent_breaches().map(|s| project_detail(s, origin)).collect(),
-        worst: snap.worst().map(|s| project_detail(s, origin)),
+        revision, observed, capture: snap.capture(), activity: snap.activity().into(), latency,
+        frames: Vec::new(), recent_breaches: Vec::new(),
+        worst: worst_sample.map(|(s, _)| project_detail(s, origin)),
         held_peak: snap.held_peak().map(|s| project_detail(s, origin)),
         mean_stages: snap.mean_stages().as_ref().map(project_stages),
         eligible_stage_frames: snap.eligible_stage_frames(),
         dominant_breach_stage: snap.dominant_breach_stage().map(stage_name),
-        caches,
-        ceil_ms,
+        caches, ceil_ms, frame_summary: Some(summary),
     }
 }
 
@@ -596,28 +609,9 @@ fn frame_summary_obj(ctx: &mut HostCtx<'_>, d: &PerfFrameDetail) -> Val {
     o
 }
 
-/// Serializes an immutable [`PerfSnapshot`] directly into a Psychoscript JS object.
-pub fn to_js_val(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
-    let w = &snap.window;
-    let act = activity_obj(ctx, w.activity);
-    let lat = latency_obj(ctx, &w.latency);
-    let caches = caches_obj(ctx, w.caches);
-
-    let frame_vals: Vec<Val> = w
-        .frames
-        .iter()
-        .map(|pt| {
-            let o = ctx.new_object(6);
-            point_fields(ctx, o, pt);
-            o
-        })
-        .collect();
-    let frames_arr = ctx.new_array_from(&frame_vals);
-    let breach_vals: Vec<Val> = w.recent_breaches.iter().map(|d| detail_obj(ctx, d)).collect();
-    let breaches_arr = ctx.new_array_from(&breach_vals);
-
-    let win = ctx.new_object(13);
-    let cap_s = ctx.new_str(capture_str(w.capture));
+fn write_window_js(ctx: &mut HostCtx<'_>, w: &PerfWindow, frames_arr: Val, breaches_arr: Val) -> Val {
+    let (act, lat, caches) = (activity_obj(ctx, w.activity), latency_obj(ctx, &w.latency), caches_obj(ctx, w.caches));
+    let (win, cap_s) = (ctx.new_object(13), ctx.new_str(capture_str(w.capture)));
     ctx.obj_set_str(win, "revision", Val::num(w.revision as f64));
     ctx.obj_set_str(win, "observed", Val::bool(w.observed));
     ctx.obj_set_str(win, "capture", cap_s);
@@ -625,21 +619,49 @@ pub fn to_js_val(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
     ctx.obj_set_str(win, "latency", lat);
     ctx.obj_set_str(win, "frames", frames_arr);
     ctx.obj_set_str(win, "recentBreaches", breaches_arr);
-    if let Some(d) = w.worst.as_ref() {
-        let v = detail_obj(ctx, d);
-        ctx.obj_set_str(win, "worst", v);
-    }
-    if let Some(d) = w.held_peak.as_ref() {
-        let v = detail_obj(ctx, d);
-        ctx.obj_set_str(win, "heldPeak", v);
-    }
-    if let Some(st) = w.mean_stages.as_ref() {
-        let v = stages_obj(ctx, st);
-        ctx.obj_set_str(win, "meanStages", v);
-    }
+    if let Some(d) = w.worst.as_ref() { let v = detail_obj(ctx, d); ctx.obj_set_str(win, "worst", v); }
+    if let Some(d) = w.held_peak.as_ref() { let v = detail_obj(ctx, d); ctx.obj_set_str(win, "heldPeak", v); }
+    if let Some(st) = w.mean_stages.as_ref() { let v = stages_obj(ctx, st); ctx.obj_set_str(win, "meanStages", v); }
     ctx.obj_set_str(win, "eligibleStageFrames", Val::num(w.eligible_stage_frames as f64));
     set_opt_str(ctx, win, "dominantBreachStage", w.dominant_breach_stage);
     ctx.obj_set_str(win, "caches", caches);
+    win
+}
+
+/// Serializes an immutable [`PerfSnapshot`] directly into a Psychoscript JS object.
+/// For summary-only live windows (`frames` omitted), projects both scalars and history arrays
+/// atomically from a single borrowed `WindowSnapshot` so `frames[]` never disagrees with `latency`/`worst`.
+pub fn to_js_val(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
+    let w = &snap.window;
+    let win = if w.frames.is_empty() && w.frame_summary.is_some() {
+        crate::plugin_host::cx::with_app(|app| {
+            super::with_live_snapshot(app, |live, origin| {
+                let live_win = project_window_summary(live, w.revision, w.observed, w.latency.minimum_samples, origin, w.ceil_ms);
+                let fvs: Vec<Val> = live.frames().map(|s| {
+                    let (pt, o) = (project_point(s, origin), ctx.new_object(6));
+                    point_fields(ctx, o, &pt);
+                    o
+                }).collect();
+                let bvs: Vec<Val> = live.recent_breaches().map(|s| detail_obj(ctx, &project_detail(s, origin))).collect();
+                let (fa, ba) = (ctx.new_array_from(&fvs), ctx.new_array_from(&bvs));
+                write_window_js(ctx, &live_win, fa, ba)
+            })
+        })
+        .flatten()
+        .unwrap_or_else(|| {
+            let (empty_f, empty_b) = (ctx.new_array_from(&[]), ctx.new_array_from(&[]));
+            write_window_js(ctx, w, empty_f, empty_b)
+        })
+    } else {
+        let fvs: Vec<Val> = w.frames.iter().map(|pt| {
+            let o = ctx.new_object(6);
+            point_fields(ctx, o, pt);
+            o
+        }).collect();
+        let bvs: Vec<Val> = w.recent_breaches.iter().map(|d| detail_obj(ctx, d)).collect();
+        let (fa, ba) = (ctx.new_array_from(&fvs), ctx.new_array_from(&bvs));
+        write_window_js(ctx, w, fa, ba)
+    };
 
     let p = &snap.process;
     let mem_vals: Vec<Val> = p.samples.iter().map(|m| mem_point_obj(ctx, m)).collect();
@@ -673,20 +695,19 @@ pub fn to_summary_js_val(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
             w.latency.p995.as_ref().map(|b| b.lower_ms as f32),
         )
     });
-    let has_frames = w.latency.count > 0 || !w.frames.is_empty();
-    let (mut alloc_sum, mut alloc_count) = (0u128, 0u64);
-    for pt in &w.frames {
-        if let Some(b) = pt.ui_alloc_bytes {
-            alloc_sum += u128::from(b);
-            alloc_count += 1;
+    let (has_frames, mean_alloc_bytes, latest_input_ms) = if let Some(fs) = w.frame_summary {
+        (w.has_frames(), fs.mean_alloc_bytes, fs.latest_input_ms)
+    } else if w.frames.is_empty() {
+        (w.latency.count > 0, None, None)
+    } else {
+        let (mut alloc_sum, mut alloc_count) = (0u128, 0u64);
+        for pt in &w.frames {
+            if let Some(b) = pt.ui_alloc_bytes { alloc_sum += u128::from(b); alloc_count += 1; }
         }
-    }
-    let mean_alloc_bytes = (alloc_count > 0).then(|| (alloc_sum as f64) / (alloc_count as f64));
-    let latest_input_ms = w
-        .frames
-        .iter()
-        .rev()
-        .find_map(|pt| pt.input_to_frame_ms.filter(|v| v.is_finite()));
+        let mean = (alloc_count > 0).then(|| (alloc_sum as f64) / (alloc_count as f64));
+        let input = w.frames.iter().rev().find_map(|pt| pt.input_to_frame_ms.filter(|v| v.is_finite()));
+        (true, mean, input)
+    };
 
     let win = ctx.new_object(15);
     let cap_s = ctx.new_str(capture_str(w.capture));

@@ -315,6 +315,7 @@ impl App {
             let had_waiting = in_inbox(&self.inboxes, waiting);
             done.inbox = self.apply_inbox(ty, data, &sid);
             done.inbox_notice = done.inbox && (had_waiting || in_inbox(&self.inboxes, waiting));
+            self.prune_empty_inbox(&sid);
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() {
             done.revert = self.apply_revert(ty, data, &sid);
@@ -359,6 +360,7 @@ impl App {
             && let Some(item) = self.inboxes.get_mut(&sid).and_then(|i| i.remove(id))
         {
             if !item.files.is_empty() { opencode_kit::model::set_user_files(id, item.files); }
+            self.prune_empty_inbox(&sid);
             done.inbox = true;
         }
         if ty == "session.renamed" && let Some(title) = data["title"].as_str()
@@ -498,7 +500,17 @@ impl App {
             inbox.items.retain(|i| i.id.as_str() < to);
             changed |= inbox.items.len() != before;
         }
+        if ty == "session.revert.committed" {
+            self.prune_empty_inbox(sid);
+        }
         changed
+    }
+
+    /// Drops an empty, unsynced inbox map entry once drained so `self.inboxes` does not grow monotonically.
+    fn prune_empty_inbox(&mut self, sid: &str) {
+        if self.inboxes.get(sid).is_some_and(opencode_kit::model::Inbox::is_prunable) {
+            self.inboxes.remove(sid);
+        }
     }
 
     /// Whether `sid`'s transcript is on screen: the open session's family (its page, agent

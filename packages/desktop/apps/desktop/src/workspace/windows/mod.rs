@@ -44,6 +44,57 @@ pub enum Kind {
 pub use open::{launch, open_rest, opened};
 pub use reopen::reopen;
 
+const PLACEMENT_SETTLE_SECS: f64 = 0.5;
+const PLACEMENT_STATIONARY_SECS: f64 = 5.0;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum PlacementPoll {
+    #[default]
+    Initial,
+    Settling { read_at: f64, focused: bool },
+    Stationary { read_at: f64, focused: bool },
+}
+
+#[derive(Clone, Copy)]
+enum PlacementEvent {
+    /// Tab strip rect changed on layout; keeps `read_at` so polling stays capped at `<= 2 Hz`.
+    StripChanged,
+    Polled { clock: f64, focused: bool, moved: bool },
+    Unavailable { clock: f64, focused: bool },
+}
+
+impl PlacementPoll {
+    fn due(self, clock: f64, focused: bool) -> bool {
+        match self {
+            Self::Initial => true,
+            Self::Settling { read_at, focused: prev } => focused != prev || (clock - read_at).abs() >= PLACEMENT_SETTLE_SECS,
+            Self::Stationary { read_at, focused: prev } => focused != prev || (clock - read_at).abs() >= PLACEMENT_STATIONARY_SECS,
+        }
+    }
+
+    fn focus_changed(self, focused: bool) -> bool {
+        match self {
+            Self::Initial => true,
+            Self::Settling { focused: prev, .. } | Self::Stationary { focused: prev, .. } => focused != prev,
+        }
+    }
+
+    fn step(&mut self, event: PlacementEvent) {
+        *self = match (*self, event) {
+            (Self::Stationary { read_at, focused }, PlacementEvent::StripChanged) => Self::Settling { read_at, focused },
+            (cur, PlacementEvent::StripChanged) => cur,
+            (cur, PlacementEvent::Polled { clock, focused, moved }) => {
+                if moved || cur.focus_changed(focused) { Self::Settling { read_at: clock, focused } }
+                else { Self::Stationary { read_at: clock, focused } }
+            }
+            (cur, PlacementEvent::Unavailable { clock, focused }) => {
+                if cur.focus_changed(focused) { Self::Settling { read_at: clock, focused } }
+                else { Self::Stationary { read_at: clock, focused } }
+            }
+        };
+    }
+}
+
 /// One window's identity and what it tracks of itself.
 #[derive(Default)]
 pub struct Window {
@@ -59,8 +110,8 @@ pub struct Window {
     pub fresh: bool,
     /// Where it is, and the frame restoring it returns to.
     pub placement: placement::Placement,
-    /// When `placement` was last read (`App::clock`).
-    read_at: std::cell::Cell<f64>,
+    /// Explicit polling cadence for OS window `placement()` (fast while moving, slow at rest).
+    placement_poll: std::cell::Cell<PlacementPoll>,
     /// What its taskbar button shows.
     pub taskbar: taskbar::Taskbar,
     /// The frame last saved.
@@ -530,15 +581,25 @@ pub fn connect(server: &opencode_kit::client::Server, wake: rune::Waker) -> (Sen
 impl App {
     /// Notes the strip's rect for drops from other windows: laid out in the view's points, kept
     /// in the window's (times the zoom), as other windows find it.
+    fn step_placement_poll(&self, event: PlacementEvent) {
+        let mut poll = self.window.placement_poll.get();
+        poll.step(event);
+        self.window.placement_poll.set(poll);
+    }
+
     pub(crate) fn strip_laid_out(&mut self, rect: [f32; 4]) {
         let rect = rect.map(|v| v * *self.zoom);
+        if self.window.strip != Some(rect) {
+            self.step_placement_poll(PlacementEvent::StripChanged);
+        }
         self.window.strip = Some(rect);
         let id = self.window.id.clone();
         OPEN.with(|o| o.borrow_mut().iter_mut().filter(|w| w.id == id).for_each(|w| w.strip = Some(rect)));
     }
 
-    /// `poll`: twice a second at most, reads where the window is and saves it when it moved
-    /// (written behind, coalesced), so a restart, an update or a crash reopens it there too.
+    /// `poll`: reads OS window placement at `0.5 s` while moving/refocusing and drops to `5.0 s`
+    /// once stationary so steady streaming avoids 2 Hz synchronous AppKit `placement()` queries.
+    /// Close and quit still read and persist unconditionally.
     pub(crate) fn poll_window(&mut self) {
         self.poll_tear();
         if self.window.strip.is_some() && self.tab_layout() == crate::layout_state::TabLayout::Inbox {
@@ -547,15 +608,23 @@ impl App {
             let id = self.window.id.clone();
             OPEN.with(|o| o.borrow_mut().iter_mut().filter(|w| w.id == id).for_each(|w| w.strip = None));
         }
-        if self.window.id.is_empty() || !self.persists() || (*self.clock - self.window.read_at.get()).abs() < 0.5 {
+        if self.window.id.is_empty() || !self.persists() {
             return;
         }
-        self.window.read_at.set(*self.clock);
-        let Some(frame) = self.window_frame() else { return };
-        if self.window.saved != Some(frame) {
+        let (clock, focused) = (*self.clock, self.window.focused);
+        if !self.window.placement_poll.get().due(clock, focused) {
+            return;
+        }
+        let Some(frame) = self.window_frame() else {
+            self.step_placement_poll(PlacementEvent::Unavailable { clock, focused });
+            return;
+        };
+        let moved = self.window.saved != Some(frame);
+        if moved {
             self.window.saved = Some(frame);
             store::save_frame(&self.window.id, frame);
         }
+        self.step_placement_poll(PlacementEvent::Polled { clock, focused, moved });
     }
 
     /// Reads where the window is (`placement`); the frame to save, unless it's minimized.

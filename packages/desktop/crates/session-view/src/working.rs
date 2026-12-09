@@ -311,12 +311,8 @@ struct SyncUpdate {
 }
 
 fn eval_sync<S: TimelineHost>(
-    s: &S,
-    clock: f64,
-    active_sid: Option<&str>,
-    active_live: bool,
-    turn_info: Option<(&str, Option<&str>)>,
-    steady_changed: bool,
+    s: &S, clock: f64, active_sid: Option<&str>, active_live: bool,
+    turn_info: Option<(&str, Option<&str>)>, steady_changed: bool, check_tracked: bool,
 ) -> Option<SyncUpdate> {
     let w = s.working_state();
     let active_draining = active_sid.zip(turn_info.and_then(|(_, r)| r)).is_some_and(|(id, mid)| s.line_hold().is_draining(id, mid));
@@ -361,10 +357,12 @@ fn eval_sync<S: TimelineHost>(
     let same_activity = w.last_activity.as_ref().map(|(sid, act)| (sid.as_str(), *act)) == next_activity;
     let words = raw;
     let same_words = w.shown.as_ref().map(|(a, x)| (a.as_str(), *x)) == words;
+    let is_live = |id: &str| if active_sid == Some(id) { active_live } else { s.is_session_live(id) };
     let mut quiet = !steady_changed && same_words && same_activity && matches!(handoff_next, HandoffNext::Keep)
-        && !w.fades.due(clock) && pass_end(s, w).is_none_or(|end| clock < end) && w.since.keys().all(|id| s.is_session_live(id));
-    if quiet {
-        s.for_each_tracked_session(|id| if quiet { quiet = w.since.contains_key(id) || !s.is_session_live(id); });
+        && !w.fades.due(clock) && pass_end(s, w).is_none_or(|end| clock < end);
+    if quiet && check_tracked {
+        quiet = w.since.keys().all(|id| is_live(id));
+        if quiet { s.for_each_tracked_session(|id| if quiet { quiet = w.since.contains_key(id) || !is_live(id); }); }
     }
     if quiet { return None; }
     // New words on the same run: the pass under way carries on from where it was rather than
@@ -390,15 +388,35 @@ fn eval_sync<S: TimelineHost>(
     })
 }
 
+/// Fast path when all host state inputs to [`sync`] are unchanged: updates `poll_clock`, arms
+/// `tx` for pending timers, and returns `true` when no deadline or post-turn drip drain is due.
+pub fn idle_tick<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
+    let (clock, w) = (s.clock(), s.working_state());
+    w.poll_clock.set(clock);
+    let active_live = s.active_session_id().is_some_and(|id| w.since.contains_key(id));
+    let steady_due = w.steady.borrow().due(Timing::of(s.knobs())).is_some_and(|until| clock >= until);
+    let due = steady_due
+        || matches!(w.handoff, Handoff::Settling { deadline, .. } if clock >= deadline)
+        || (!active_live && (!s.line_hold().is_empty() || matches!(w.handoff, Handoff::Active { .. })))
+        || w.fades.due(clock) || pass_end(s, w).is_some_and(|end| clock >= end);
+    if due { return false; }
+    arm(s, clock, tx);
+    true
+}
+
+/// Like [`sync`], when the host already verified that no tracked session's liveness changed.
+pub fn sync_active<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool { sync_with(s, tx, false) }
+
 /// After the frame's events: starts the clock of each run that began and drops those that
 /// ended, and ends a pass a new label interrupted once it's over. True when what's drawn
 /// changed. It asks `tx` to wake when a fade finishes leaving, a finishing pass ends, or the
 /// status line's waiting activity may show, so none waits on input that never comes.
-pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
+pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool { sync_with(s, tx, true) }
+
+fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool) -> bool {
     // Every poll comes here: with every live session counted, none ended, the active one's
     // words and activity as they were, no finishing pass over and no fade out, nothing below
-    // changes, so the state isn't written (a write marks `Tracked<Working>` changed for every
-    // view that reads it). Suppressed sub-settle blips only arm `tx.wake_after` below.
+    // changes, so the state isn't written (`Tracked<Working>` stays clean). Suppressed blips only arm `tx`.
     let clock = s.clock();
     s.working_state().poll_clock.set(clock);
     let steady_changed = step_steady(s, clock);
@@ -408,8 +426,8 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     let need_turn_info = active_sid.is_some()
         && (active_live || !sr.line_hold().is_empty() || !matches!(sr.working_state().handoff, Handoff::Idle));
     let update = match active_sid.filter(|_| need_turn_info) {
-        Some(sid) => read_turn_info(sr, sid, |info| eval_sync(sr, clock, active_sid, active_live, info, steady_changed)),
-        None => eval_sync(sr, clock, active_sid, active_live, None, steady_changed),
+        Some(sid) => read_turn_info(sr, sid, |info| eval_sync(sr, clock, active_sid, active_live, info, steady_changed, check_tracked)),
+        None => eval_sync(sr, clock, active_sid, active_live, None, steady_changed, check_tracked),
     };
     let Some(update) = update else {
         arm(s, clock, tx);
@@ -446,15 +464,15 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
         working.relabeled = next;
     }
     let prev_active_since = active_sid.as_deref().and_then(|id| working.since.get(id).copied());
-    let runs = working.since.len();
-    working.since.retain(|id, _| s.is_session_live(id));
-    changed |= working.since.len() != runs;
-    s.for_each_tracked_session(|id| {
-        if !working.since.contains_key(id) && s.is_session_live(id) {
-            working.since.insert(id.to_owned(), clock);
-            changed = true;
-        }
-    });
+    if check_tracked {
+        let runs = working.since.len();
+        working.since.retain(|id, _| if active_sid.as_deref() == Some(id.as_str()) { active_live } else { s.is_session_live(id) });
+        changed |= working.since.len() != runs;
+        s.for_each_tracked_session(|id| {
+            let live = if active_sid.as_deref() == Some(id) { active_live } else { s.is_session_live(id) };
+            if !working.since.contains_key(id) && live { working.since.insert(id.to_owned(), clock); changed = true; }
+        });
+    }
     if pass_end(s, &working).is_some_and(|end| clock >= end) {
         // The new words' passes run from the end of the one they interrupted, where the
         // band is out of sight: a row that mounts again picks up the same rhythm.
