@@ -550,6 +550,7 @@ impl App {
         if matches!(*self.source, Source::Fixture) { self.fixture_run.served.record(ty, data); }
         crate::plugin_host::server_event(self, ty, data);
         let mut changed = self.note_agent(ty, data, &sid);
+        changed |= crate::subagents::marks::event(self, ty, data, &sid, &done.deleted);
         changed |= done.status | self.status_landed(ty, data);
         changed |= self.note_review_event(ty, data);
         crate::files::watch::on_event(self, ty, data, &sid);

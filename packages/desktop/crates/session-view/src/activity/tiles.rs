@@ -112,7 +112,7 @@ pub fn tint_ink(p: &Pal) -> Color {
     p.text.alpha(if p.dark { 0.075 } else { 0.06 })
 }
 
-fn glyph_of(kind: TileKind) -> &'static Icon {
+pub fn glyph_of(kind: TileKind) -> &'static Icon {
     match kind {
         TileKind::Subagent => &ANTENNA_TWIN_O_14,
         TileKind::Script => &BOLT_SF_F_14,

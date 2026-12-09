@@ -200,6 +200,7 @@ impl App {
         self.forget_refreshed_worktrees();
         crate::subagents::shells::forget_lists(self);
         crate::subagents::jobs::reset(self);
+        crate::subagents::marks::reset(self);
         let active_srv = crate::servers::runtime::active(self).clone();
         let open_id = match &*self.route {
             Route::Session { id, server } if *server == active_srv && !self.queue.starts.has(id) => Some(id.clone()),

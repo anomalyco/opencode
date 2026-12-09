@@ -1,3 +1,4 @@
+pub(crate) mod activity_rows;
 pub(crate) mod auto_accept;
 pub(crate) mod capsule;
 pub(crate) mod commands;

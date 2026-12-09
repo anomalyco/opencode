@@ -12,6 +12,7 @@ use super::tail;
 use super::{Shell, dispatch};
 use crate::activity::{End, EndStatus, Event, Kind, Phase};
 use crate::jobs::Script;
+use crate::marks;
 use crate::{ELAPSED, PANEL_PAD, PANEL_RADIUS, PANEL_W, ROW_RADIUS, SubagentsHost, elapsed, panel_clock, panel_row, run_time};
 
 /// The command in a row and the panel's header: the code face at 13/20 (`session-activity-shell-command`).
@@ -26,8 +27,11 @@ const STOP: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(16.0);
 const BADGE: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(11.0);
 /// How long a first press on Stop waits for the second, on the panel's whole-second clock.
 const ARM_MS: i64 = 3000;
-/// Extra space before the trailing run-time / Stop column (on top of the row's 6 pt gap).
-pub(crate) const END_GAP_EXTRA: f32 = 8.0;
+/// Space before the trailing run-time / Stop column on top of the row's 6 pt gap: less, so a title
+/// box ends 2 pt short of the column and its fade runs out right before the time or Stop.
+pub(crate) const END_GAP_EXTRA: f32 = -4.0;
+/// A row title's trailing fade, in ems: long and soft, so a cut title thins out into the column.
+pub(crate) const TITLE_FADE_EM: f32 = 2.5;
 /// Gap between the run-time column and the always-visible Stop pill in touch (`hover_none`) mode.
 const TOUCH_END_GAP: f32 = 6.0;
 /// Minimum hit width for the always-visible Stop pill in touch (`hover_none`) mode.
@@ -35,24 +39,24 @@ const TOUCH_STOP_MIN_W: f32 = 44.0;
 /// The tail shows its last 14 lines (`TAIL_LINES`).
 const TAIL_LINES: usize = 14;
 
-/// A shell's row in the list: the console mark, its command, and its run time in the panel's
+/// A shell's row in the list: the shell tile, its command, and its run time in the panel's
 /// shared trailing column, which hover swaps for the Stop pill.
 pub fn row_of<H: SubagentsHost + 'static>(host: &H, p: &Pal, sh: &Shell, time_col_w: f32) -> El {
     let open = sh.clone();
     let stop_key = sh.id.clone();
     let end_el = end(host, p, &sh.id, Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
-    build_row_shell(p, &format!("shell-{}", sh.id), &ic::CONSOLE, &sh.command, end_el)
+    build_row_shell(p, &format!("shell-{}", sh.id), marks::lead(p, Kind::Shell, None), &sh.command, end_el)
         .on_press_tx(move |s: &mut H, tx: &mut Tx| select_shell(s, open.clone(), tx))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Shell, ev, tx))
 }
 
-/// A background Code Mode script's row: the code mark, its first line, and its run time in the
+/// A background Code Mode script's row: the script tile, its first line, and its run time in the
 /// panel's shared trailing column, which hover swaps for the Stop pill. Selecting it does nothing
 /// (a script has nowhere to open, `activity-chips.tsx`'s `row`).
 pub fn script_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, sc: &Script, time_col_w: f32) -> El {
     let stop_key = sc.id.clone();
     let end_el = end(host, p, &sc.id, Kind::Script, (sc.started > 0).then(|| panel_clock(host) - sc.started), time_col_w);
-    build_row_shell(p, &format!("script-{}", sc.id), &ic::CODE, &sc.label, end_el)
+    build_row_shell(p, &format!("script-{}", sc.id), marks::lead(p, Kind::Script, None), &sc.label, end_el)
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Script, ev, tx))
 }
 
@@ -195,7 +199,7 @@ fn back_pressed(host: &mut dyn SubagentsHost, tx: &mut Tx) {
     dispatch(host, Event::Back);
 }
 
-fn build_row_shell(p: &Pal, key: &str, mark: &'static rune::Icon, command: &str, end_el: El) -> El {
+fn build_row_shell(p: &Pal, key: &str, mark: El, command: &str, end_el: El) -> El {
     row()
         .key(key)
         .role("menuitem")
@@ -210,8 +214,8 @@ fn build_row_shell(p: &Pal, key: &str, mark: &'static rune::Icon, command: &str,
         .hover(p.row_active)
         .hover_motion(INSTANT, INSTANT)
         .hover_group_focus()
-        .child(icon(mark, 16.0).key("mark").color(p.icon_muted))
-        .child(text(one_line(command)).key("command").font(COMMAND).color(p.text).truncate_fade().grow(1.0).shrink().min_w(0.0))
+        .child(mark)
+        .child(text(one_line(command)).key("command").font(COMMAND).color(p.text).truncate_fade_width(TITLE_FADE_EM).grow(1.0).shrink().min_w(0.0))
         .child(end_el)
 }
 

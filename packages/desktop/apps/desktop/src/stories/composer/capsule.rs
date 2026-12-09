@@ -70,7 +70,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
 }
 
 /// Ends an `execute` call on `session` that moved job `job` to the background, running `code`.
-fn name_script(s: &mut App, session: &str, job: &str, code: &str) {
+pub(crate) fn name_script(s: &mut App, session: &str, job: &str, code: &str) {
     use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
     let Some(t) = s.transcripts.get_mut(session) else { return };
     let call = Part::Tool {

@@ -307,6 +307,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             } else {
                 t.merge(messages);
             }
+            crate::subagents::marks::note_transcript(s, &session);
             reconnect::page_in(s, &session);
             s.settle_inbox(&session, &delivered);
             if (first || cold) && s.route == Route::here(session.clone()) {

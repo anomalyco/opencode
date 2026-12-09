@@ -11,15 +11,17 @@
 pub mod activity;
 mod cache;
 pub mod jobs;
+pub mod marks;
 pub mod reply;
 pub mod shells;
 
 pub use cache::running_subagents;
+pub use marks::SubagentFailures;
 
 use std::collections::HashSet;
 
 use opencode_kit::model::{SessionInfo, Transcript};
-use rune::{Edge, Effect, El, KeyEvent, Reveal, SpringPair, Transition, Tx, col, el, icon, row, text};
+use rune::{Edge, Effect, El, KeyEvent, Reveal, SpringPair, Transition, Tx, col, el, row, text};
 use rune_knobs::{Knob, Knobs};
 use session_view::focus::FocusExt;
 use session_view::inline::InlineSwap;
@@ -52,12 +54,11 @@ pub struct Running {
     pub started: i64,
 }
 
-/// Display labels and provider logo for a subagent's model in `SubagentBar` and activity rows
+/// Display labels for a subagent's model in `SubagentBar` and activity-row tooltips
 /// (`subagent-bar.tsx:16`, `activity-chips.tsx:22`, `opencode#68460`).
 #[derive(Clone, Debug)]
 pub struct SubagentModel {
     pub provider: Option<String>,
-    pub provider_icon: Option<&'static rune::Icon>,
     pub name: String,
     pub variant: Option<String>,
 }
@@ -137,6 +138,24 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// Resolved provider, model name, and optional variant for subagent `id`
     /// (`packages/app/src/session/composer/region.tsx:565-583`).
     fn subagent_model(&self, _id: &str) -> Option<SubagentModel> {
+        None
+    }
+    /// Whether subagent `id`, or a session below it, waits on a permission or question.
+    fn subagent_waiting(&self, _id: &str) -> bool {
+        false
+    }
+    /// Whether subagent `id`'s latest live step failed or is waiting to retry over SSE.
+    fn subagent_failed(&self, _id: &str) -> bool {
+        false
+    }
+    /// Untracked read of the host's live subagent step-failure tracker, used to skip no-op
+    /// mutations without dirtying [`rune::Tracked`] state.
+    fn subagent_failures_untracked(&self) -> Option<&SubagentFailures> {
+        None
+    }
+    /// Tracked mutable access to the host's live subagent step-failure tracker (invoked only
+    /// after [`Self::subagent_failures_untracked`] confirms the set will change).
+    fn subagent_failures_mut(&mut self) -> Option<&mut SubagentFailures> {
         None
     }
     /// Whether shell call `call`'s timeline console is currently open (and thus follows its
@@ -441,7 +460,7 @@ pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: b
 }
 
 /// The capsule's list (`session-activity-panel`): a floating menu above the capsule, start
-/// edges aligned, one 28pt row per running subagent with the spinner, a named agent's badge
+/// edges aligned, one 28pt row per running subagent with its kind mark (`marks`), a named agent's badge
 /// (none for the default `general`), its task in muted text, and its run time in a shared
 /// right-aligned 11pt trailing column, then one per background script or shell with its mark
 /// and command. The task fills the space before the trailing column and fades out where it's
@@ -468,8 +487,9 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
         let model = host.subagent_model(&it.session);
         let ms = (it.started > 0).then(|| clock - it.started);
         let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms, layout.time_w);
+        let lead = marks::lead(p, activity::Kind::Subagent, marks::subagent_dot(host, p, &it.session));
         list = list.child(
-            build_subagent_row_shell(p, it, name, model.as_ref(), end_el)
+            build_subagent_row_shell(p, it, name, model.as_ref(), lead, end_el)
                 .on_visible(move |s: &mut H, on, tx: &mut Tx| prefetch_on_visible(s, &visible, on, tx))
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| prefetch_on_hover(s, &hover, inside, tx))
                 .on_press_tx(move |s: &mut H, tx: &mut Tx| open_child_instant(s, &parent, &child, &title, &agent, tx))
@@ -527,7 +547,7 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     let starts = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(shell_items.iter().map(|sh| sh.started));
     let time_w = starts.map(|started| shells_view::time_w((started > 0).then(|| clock - started))).fold(0.0, f32::max);
     // Panel inset 4 + hairline 0.5, row inset 4, then the mark, the task (or command) and the
-    // shared trailing column, 6 apart with 8 more before the column (`activity-chips.css:9-64`).
+    // shared trailing column, 6 after the mark and 2 (`6 + END_GAP_EXTRA`) before the column.
     let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 6.0 + shells_view::END_GAP_EXTRA + shells_view::panel_end_w(time_w);
     // A list with shells opens as wide as a shell's panel, so drilling into one doesn't jump.
     let width = if shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil() } else { PANEL_W };
@@ -543,13 +563,10 @@ fn subagent_name(it: &Running) -> String {
     session_view::activity::events::agent_name(Some(&it.agent)).unwrap_or_default()
 }
 
-fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&SubagentModel>, end_el: El) -> El {
-    // Leading 16x16 glyph: the subagent model's provider logo when known, else the activity ring
-    // (`activity-chips.tsx:373-387`, `opencode#68460`).
-    let leading = match model.and_then(|m| m.provider_icon) {
-        Some(logo) => el().key("model-icon").size(16.0, 16.0).center().child(icon(logo, 16.0).color(p.icon_muted)),
-        None => activity_ring_sized(p, 16.0),
-    };
+fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&SubagentModel>, leading: El, end_el: El) -> El {
+    // Desktop leads with the model's provider logo (`activity-chips.tsx:373-387`, `opencode#68460`),
+    // nearly always the same mark; the subagent tile says what the row is, and the model (with
+    // its provider) moves to the tooltip.
     let mut r = row()
         .key(format!("sub-{}", it.session))
         .role("menuitem")
@@ -568,13 +585,16 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&
         // A `general` row's task sits right after the leading glyph; a named agent's compact badge
         // comes before its task.
         .children((!name.is_empty()).then(|| session_view::popover::badge(p, &name).key("agent")))
-        .child(text(it.label.clone()).key("label").dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade().grow(1.0).shrink().min_w(0.0))
+        .child(text(it.label.clone()).key("label").dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade_width(shells_view::TITLE_FADE_EM).grow(1.0).shrink().min_w(0.0))
         .child(end_el);
     if let Some(m) = model {
-        let tip = match &m.variant {
+        let mut tip = match &m.variant {
             Some(v) => format!("{} {}", m.name, opencode_kit::model::capitalize(v)),
             None => m.name.clone(),
         };
+        if let Some(provider) = m.provider.as_deref().filter(|pr| !pr.is_empty() && !m.name.starts_with(*pr)) {
+            tip = format!("{tip} · {provider}");
+        }
         let side = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { rune::Side::Right } else { rune::Side::Left };
         r = r.help(tip).help_side(side);
     }

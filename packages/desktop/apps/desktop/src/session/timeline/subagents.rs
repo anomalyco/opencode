@@ -18,6 +18,9 @@ pub(crate) static SHELLS: Slot<Shells> = Slot::new();
 /// Whole-second elapsed-time clock for the open activity panel, isolated from [`SHELLS`] so
 /// 1-second ticks dirty only the open activity overlay, never the timeline or capsule (`ours.md` §3.2).
 pub(crate) static ACTIVITY_CLOCK: Slot<i64> = Slot::new();
+/// Per-server sessions whose latest live step failed or is waiting to retry over SSE, isolated
+/// from [`SHELLS`] so only the open activity panel subscribes to it.
+pub(crate) static SUBAGENT_FAILURES: Slot<SubagentFailures> = Slot::new();
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PollStamp {
@@ -141,11 +144,25 @@ impl SubagentsHost for App {
             })?
         };
         let provider = self.composer_ext.pickers.provider_label(&m);
-        let canonical = self.composer_ext.pickers.catalog.provider_integrations.get(&m.provider).map(String::as_str);
-        let provider_icon = session_view::pickers::mark::icon_for(&m.provider, canonical, Some(&m.id));
         let name = self.composer_ext.pickers.model_name(&m);
         let variant = (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone());
-        Some(SubagentModel { provider, provider_icon, name, variant })
+        Some(SubagentModel { provider, name, variant })
+    }
+
+    fn subagent_waiting(&self, id: &str) -> bool {
+        session_view::TimelineHost::subagent_waiting(self, id)
+    }
+
+    fn subagent_failed(&self, id: &str) -> bool {
+        self.kernel.slots.get(&SUBAGENT_FAILURES).contains(self.server_scope(), id)
+    }
+
+    fn subagent_failures_untracked(&self) -> Option<&SubagentFailures> {
+        Some(self.kernel.slots.untracked(&SUBAGENT_FAILURES))
+    }
+
+    fn subagent_failures_mut(&mut self) -> Option<&mut SubagentFailures> {
+        Some(self.kernel.slots.get_mut(&SUBAGENT_FAILURES))
     }
 
     fn is_shell_console_open(&self, call: &session_view::tools::Call<'_>) -> bool {
@@ -304,6 +321,7 @@ impl Feature<App> for SubagentsFeature {
         );
         builder.register_slot(&SHELLS);
         builder.register_slot(&ACTIVITY_CLOCK);
+        builder.register_slot(&SUBAGENT_FAILURES);
         builder.register_slot(&POLL_STAMP);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.subagents")
