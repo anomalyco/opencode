@@ -911,13 +911,7 @@ impl Oauth {
                 ]));
                 let closing = me.clone();
                 cx.on_dismiss(move || closing.close());
-                oauth_view(
-                    cx,
-                    &me.title,
-                    Some(&me.attempt),
-                    "Waiting for authorization…",
-                    Some((copy, open)),
-                )
+                oauth_view(cx, &me.title, Some(&me.attempt), "Waiting for authorization…", Some((copy, open)))
             },
             None,
             DialogOptions::default(),
