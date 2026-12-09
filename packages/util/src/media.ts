@@ -16,7 +16,7 @@ export const MEDIA_EXTENSIONS: Record<string, string> = {
 
 export const PLAYABLE = Object.values(MEDIA_EXTENSIONS).filter((mime) => mime.startsWith("video/"))
 // The extensions of PLAYABLE, as diff previews and prompt attachment labels also match them.
-const PLAYABLE_EXTENSION = /\.(?:mp4|mov|m4v)/i
+export const PLAYABLE_EXTENSION = /\.(?:mp4|mov|m4v)/i
 
 export function mediaMime(name: string, flavor = path): string | undefined {
   return MEDIA_EXTENSIONS[flavor.extname(name).toLowerCase()]

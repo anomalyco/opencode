@@ -99,7 +99,9 @@ export function collectSessionMedia(
     }
     if (message.type !== "synthetic") return []
     const metadata = message.metadata
-    if (metadata?.source !== "experimental_image_generate" || metadata.state !== "completed") return []
+    // The tool was named `experimental_image_generate` before `generate_image`.
+    if (metadata?.source !== "generate_image" && metadata?.source !== "experimental_image_generate") return []
+    if (metadata.state !== "completed") return []
     // The metadata's path lacks the extension; the notice names the saved file, a POSIX or Windows server path.
     const file = /Saved image: (.+) \([^()\r\n]+\)\./.exec(message.text)?.[1]
     if (!file || !/^(?:\/|[a-z]:[\\/])/i.test(file)) return []

@@ -628,16 +628,14 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         params: { sessionID: Session.ID },
         success: Schema.Struct({ data: Schema.Array(SessionMedia.Item) }),
         error: [SessionNotFoundError, UnknownError],
-      })
-        .middleware(sessionLocationMiddleware)
-        .annotateMerge(
-          OpenApi.annotations({
-            identifier: "experimental.session.media",
-            summary: "List session media",
-            description:
-              "Experimental: may change without compatibility guarantees. List the images and videos the transcript shows, oldest first, without their bytes: user attachments, tool files, generated images and the existing videos finished replies name. Excludes messages at or after a staged revert and queued prompts.",
-          }),
-        ),
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.media",
+          summary: "List session media",
+          description:
+            "Experimental: may change without compatibility guarantees. List the images and videos the transcript shows, oldest first, without their bytes: user attachments, tool files, generated images and the existing videos finished replies name. Excludes messages at or after a staged revert and queued prompts.",
+        }),
+      ),
     )
     .add(
       HttpApiEndpoint.get("session.context", "/api/session/:sessionID/context", {

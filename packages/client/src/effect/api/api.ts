@@ -619,6 +619,7 @@ export type ExperimentalSessionMediaOutput = ReadonlyArray<{
   readonly uri?: string | undefined
   readonly source?: string | undefined
   readonly contentHash?: string | undefined
+  readonly pending?: boolean | undefined
 }>
 export type ExperimentalSessionMediaOperation<E = never> = (
   input: ExperimentalSessionMediaInput,

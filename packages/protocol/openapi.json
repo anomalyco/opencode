@@ -3416,18 +3416,11 @@
             }
           },
           "404": {
-            "description": "SessionNotFoundError | LocationNotFoundError",
+            "description": "SessionNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
-                    },
-                    {
-                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
                 }
               }
             }
@@ -29959,7 +29952,7 @@
           },
           "uri": {
             "type": "string",
-            "description": "A media:<sha256> ref or a file:// URL on the server. Omitted for inline files: read them from the message."
+            "description": "A media:<sha256> ref or a file:// URL on the server. Omitted for inline files: read them from the message, or from session.inbox.list while pending."
           },
           "source": {
             "type": "string",
@@ -29968,6 +29961,10 @@
           "contentHash": {
             "type": "string",
             "description": "The lowercase hex SHA-256 of an inline file's bytes, the hash a media: ref would name."
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "True for a steered prompt the session has not delivered yet, so it is still in session.inbox.list."
           }
         },
         "required": ["id", "messageID", "kind", "mime"],

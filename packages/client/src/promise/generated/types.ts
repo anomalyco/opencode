@@ -587,6 +587,7 @@ export type SessionMediaItem = {
   uri?: string
   source?: string
   contentHash?: string
+  pending?: boolean
 }
 
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }

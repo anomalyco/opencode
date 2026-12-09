@@ -570,6 +570,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           const info = yield* requireSession(ctx.params.sessionID)
           return {
             data: yield* SessionMedia.list(info).pipe(
+              Effect.provideService(Instance.Service, instances),
               Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),
             ),
           }

@@ -3416,6 +3416,8 @@ pub struct SessionMediaItem {
     pub source: Option<String>,
     #[serde(rename = "contentHash", default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<bool>,
 }
 
 /// Output of `Client::experimental_session_media`.

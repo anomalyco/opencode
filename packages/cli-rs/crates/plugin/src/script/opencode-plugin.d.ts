@@ -3538,6 +3538,7 @@ declare module "opencode:plugin" {
     uri?: string
     source?: string
     contentHash?: string
+    pending?: boolean
   }
 
   export type SessionMessageAgentSelected = {

@@ -97,7 +97,8 @@ it.live("lists a session's media without inline bytes, before its staged revert 
                 },
                 {
                   type: "text",
-                  text: `Rendered \`clip.mp4\`, not missing.mp4, ../outside.mp4 or ${root}/outside.mp4.`,
+                  // A name too long for the filesystem names no file, and fails nothing.
+                  text: `Rendered \`clip.mp4\`, not missing.mp4, ../outside.mp4, ${root}/outside.mp4 or ${"a".repeat(300)}.mp4.`,
                 },
                 { type: "text", text: "Again: clip.mp4" },
               ],
@@ -108,7 +109,7 @@ it.live("lists a session's media without inline bytes, before its staged revert 
               id: "msg_c",
               type: "synthetic",
               text: "Saved image: /generated/cat.png (1 KB).",
-              metadata: { source: "experimental_image_generate", state: "completed" },
+              metadata: { source: "generate_image", state: "completed" },
               time: created,
             },
             user("msg_d", [{ data: gif, mime: "image/gif", source: inline }]),
@@ -140,12 +141,43 @@ it.live("lists a session's media without inline bytes, before its staged revert 
         })
         const before = await client.experimental.session.media({ sessionID })
         db.run("UPDATE session_v2 SET revert = ? WHERE id = ?", [JSON.stringify({ messageID: "msg_d" }), sessionID])
-        db.close()
         const after = await client.experimental.session.media({ sessionID })
+        // A session whose directory is gone, so its Location can't start, still lists what the database holds, and its
+        // replies name no video.
+        const orphan = Session.ID.create()
+        await client.experimental.session.import({
+          info: { ...template, id: orphan },
+          location: { directory },
+          messages: [
+            user("msg_e", [{ data: png, mime: "image/png", source: inline }]),
+            {
+              id: "msg_f",
+              type: "synthetic",
+              text: "Saved image: /generated/old.png (1 KB).",
+              metadata: { source: "experimental_image_generate", state: "completed" },
+              time: created,
+            },
+            {
+              id: "msg_g",
+              type: "assistant",
+              agent: "build",
+              model: { providerID: "test", id: "test" },
+              content: [{ type: "text", text: "Rendered clip.mp4" }],
+              finish: "stop",
+              time: { created: 110, completed: 120 },
+            },
+          ],
+        })
+        db.run("UPDATE session_v2 SET directory = ? WHERE id = ?", [
+          path.join(root, "gone").replaceAll("\\", "/"),
+          orphan,
+        ])
+        db.close()
+        const orphaned = await client.experimental.session.media({ sessionID: orphan })
         const missing = await handler(
           new Request(`http://opencode.local/api/experimental/session/${Session.ID.create()}/media`),
         )
-        return { before, after, steered: steered.id, missing: missing.status }
+        return { before, after, orphaned, steered: steered.id, missing: missing.status }
       })
 
       const reverted: SessionMediaItem[] = [
@@ -189,9 +221,27 @@ it.live("lists a session's media without inline bytes, before its staged revert 
         { id: "msg_d:file:0", messageID: "msg_d", kind: "image", mime: "image/gif", uri: media(gif) },
         // An inline file is described by its bytes' hash, the one a `media:` ref names.
         { id: "msg_ca:file:0", messageID: "msg_ca", kind: "image", mime: "image/gif", contentHash: hash(gif) },
-        { id: `${items.steered}:file:0`, messageID: items.steered, kind: "image", mime: "image/png", uri: media(png) },
+        {
+          id: `${items.steered}:file:0`,
+          messageID: items.steered,
+          kind: "image",
+          mime: "image/png",
+          uri: media(png),
+          pending: true,
+        },
       ])
       expect(items.after).toEqual(reverted)
+      expect(items.orphaned).toEqual([
+        { id: "msg_e:file:0", messageID: "msg_e", kind: "image", mime: "image/png", uri: media(png) },
+        {
+          id: "msg_f:generated",
+          messageID: "msg_f",
+          kind: "image",
+          mime: "image/png",
+          name: "old.png",
+          uri: "file:///generated/old.png",
+        },
+      ])
       expect(items.missing).toBe(404)
     })
   }),
