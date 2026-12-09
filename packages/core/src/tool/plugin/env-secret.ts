@@ -65,6 +65,7 @@ export const Plugin = {
           const message = redactor.text(event.error.message)
           const metadata = event.error.metadata === undefined ? undefined : redactor.value(event.error.metadata)
           if (message !== event.error.message || metadata !== event.error.metadata) {
+            // The cause is dropped on purpose: a defect's message or stack can hold the raw value.
             event.error = new Tool.Error({
               message,
               ...(metadata === undefined ? {} : { metadata }),

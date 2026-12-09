@@ -103,25 +103,28 @@ export function Composer(props: {
         }
         onSecretRemove={(name) => composerSecrets.detach(secretScope(), name)}
         secretEditor={
-          <Show when={envSecrets() ? composerSecrets.draft(secretScope()) : undefined} keyed>
-            {(draft) => (
-              <InlineSecretBar
-                mode={draft.mode}
-                initialName={draft.name}
-                initialScope={draft.scope}
-                projectID={draft.mode === "rotate" ? draft.projectID : workspace().current?.project.id}
-                onSaved={(saved) => {
-                  composerSecrets.attach(secretScope(), saved)
-                  composerSecrets.close(secretScope())
-                  props.model.restoreFocus()
-                }}
-                onCancel={() => {
-                  composerSecrets.close(secretScope())
-                  props.model.restoreFocus()
-                }}
-              />
-            )}
-          </Show>
+          // Only while a draft is open: the editor wraps whatever it gets in padding, so an empty element would still show.
+          envSecrets() && composerSecrets.draft(secretScope()) ? (
+            <Show when={composerSecrets.draft(secretScope())} keyed>
+              {(draft) => (
+                <InlineSecretBar
+                  mode={draft.mode}
+                  initialName={draft.name}
+                  initialScope={draft.scope}
+                  projectID={draft.mode === "rotate" ? draft.projectID : workspace().current?.project.id}
+                  onSaved={(saved) => {
+                    composerSecrets.attach(secretScope(), saved)
+                    composerSecrets.close(secretScope())
+                    props.model.restoreFocus()
+                  }}
+                  onCancel={() => {
+                    composerSecrets.close(secretScope())
+                    props.model.restoreFocus()
+                  }}
+                />
+              )}
+            </Show>
+          ) : undefined
         }
         modelControl={
           <ComposerModelControl

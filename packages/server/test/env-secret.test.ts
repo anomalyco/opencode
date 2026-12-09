@@ -46,7 +46,7 @@ it.live("gates env secrets behind experimental.env_secrets and supports write-on
         api.experimental.secret.set({ name: "ELEVENLABS_API_KEY", value: globalValue, scope: "global" }),
       ).rejects.toMatchObject({ _tag: "ForbiddenError" })
 
-      // Opt in via Settings > Experimental (PATCH /api/experimental/config).
+      // Opt in with experimental.env_secrets in the global config (PATCH /api/experimental/config).
       await api.experimental.config.update({ experimental: { env_secrets: true } })
 
       const createdGlobal = await api.experimental.secret.set({

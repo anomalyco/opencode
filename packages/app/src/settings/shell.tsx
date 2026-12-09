@@ -208,7 +208,9 @@ function RootSettings() {
 
     if (view.tab === "roles" && !settings.general.modelRoles()) surface.open("models")
 
-    if (view.tab === "secrets" && !envSecrets()) surface.open("general")
+    // Wait for the server's flags, so a cold link to Secrets does not bounce while they load.
+    if (view.tab === "secrets" && reachableCtx()?.data.location.flags.list() !== undefined && !envSecrets())
+      surface.open("general")
   })
 
   const selectServer = (server: ServerConnection.Any) => surface.selectServer(ServerConnection.key(server))

@@ -3,7 +3,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Select } from "@opencode/ui/select"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { createEffect, createMemo, onCleanup, onMount, Show, type Component } from "solid-js"
+import { createEffect, createMemo, on, onCleanup, onMount, Show, type Component } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
@@ -62,15 +62,26 @@ export const InlineSecretBar: Component<{
   let nameInput: HTMLInputElement | undefined
   let valueInput: HTMLInputElement | undefined
 
+  // A new request resets the bar; a project that loads later only fills an empty choice, keeping what was typed.
+  createEffect(
+    on(
+      () => [props.initialName, props.initialScope] as const,
+      ([initialName, initialScope]) =>
+        setState({
+          name: normalizeSecretName(initialName ?? ""),
+          value: "",
+          error: undefined,
+          scope: initialScope ?? (projects().length > 0 ? "project" : "global"),
+          projectID: props.projectID ?? projects()[0]?.id,
+        }),
+      { defer: true },
+    ),
+  )
+
   createEffect(() => {
-    const nextName = normalizeSecretName(props.initialName ?? "")
-    setState({
-      name: nextName,
-      value: "",
-      error: undefined,
-      scope: props.initialScope ?? (projects().length > 0 ? "project" : "global"),
-      projectID: props.projectID ?? projects()[0]?.id,
-    })
+    const projectID = props.projectID ?? projects()[0]?.id
+
+    if (state.projectID === undefined && projectID !== undefined) setState("projectID", projectID)
   })
 
   onMount(() => {
