@@ -153,6 +153,9 @@
 "experimental.artifacts.update":{"artifactID":"s0","location":{"directory":"s3"},"title":"s0","files":{"key":"s1"},"entry":"s0","sessionID":"s0"},
 "experimental.artifacts.delete":{"artifactID":"s0","location":{"directory":"s3"}},
 "experimental.artifacts.view":{"artifactID":"s0","location":{"directory":"s3"},"path":"a/b c"},
+"experimental.secret.list":{"projectID":"s1","scope":"global"},
+"experimental.secret.set":{"name":"s0","value":"s0","scope":"global","projectID":"s0"},
+"experimental.secret.remove":{"name":"s0","scope":"global","projectID":"s1"},
 "experimental.job.list":{"sessionID":"s1","kind":"shell","status":"running","descendants":true},
 "experimental.job.cancel":{"id":"s0"},
 "experimental.machine.list":{},
@@ -202,5 +205,5 @@
 "experimental.flag.get":{"location":{"directory":"s3"}},
 "config.get":{"location":{"directory":"s3"}},
 "config.shells":{},
-"experimental.config.update":{"shell":"s1","agents":{"title":{"model":"s3"}},"experimental":{"mcp_apps":true}}
+"experimental.config.update":{"shell":"s1","agents":{"key":{"model":"s3"}},"experimental":{"mcp_apps":true,"env_secrets":true}}
 }
