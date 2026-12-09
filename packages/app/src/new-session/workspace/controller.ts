@@ -41,9 +41,13 @@ export function resolveNewSessionBranch(input: {
   worktree: string
   root: string
   createBranch?: string
+  /** The base branch Settings picks for a new worktree the draft has not picked one for. */
+  defaultBase?: string
   worktreeBranch: (worktree: string) => string | undefined
 }) {
   if (input.worktree === "create" && input.createBranch) return input.createBranch
+
+  if (input.worktree === "create" && input.defaultBase) return input.defaultBase
 
   return input.worktreeBranch(checkoutDirectory(input.worktree, input.root))
 }
@@ -216,11 +220,24 @@ export function createNewSessionWorkspaceController(input: {
     void data.location.vcs.sync({ directory: selection }).catch(() => undefined)
   })
 
+  // "current" leaves the base to the project folder's checked-out branch, as before this setting.
+  const defaultBase = createMemo(() => {
+    const mode = settings.workspaces.baseBranch()
+
+    if (mode === "default") return data.location.vcs.info({ directory: projectRoot() })?.branch.default
+
+    if (mode !== "last-used") return
+    const project = currentProject()
+
+    return project ? settings.workspaces.lastBaseBranch(serverSDK.scope, project.id) : undefined
+  })
+
   const branch = createMemo(() =>
     resolveNewSessionBranch({
       worktree: value(),
       root: projectRoot(),
       createBranch: input.selectedBranch(),
+      defaultBase: defaultBase(),
       worktreeBranch: (worktree) => data.location.vcs.info({ directory: worktree })?.branch.current,
     }),
   )
@@ -239,6 +256,9 @@ export function createNewSessionWorkspaceController(input: {
     tabs.initializeDraftWorktrees(ServerConnection.key(serverSDK.server), sdk().directory, fallback())
     const local = workspaceSelectionDestination(worktree, project.worktree) === "main"
     settings.workspaces.setLastUsed(serverSDK.scope, project.id, local ? "local" : "workspace")
+    const base = worktree === "create" ? input.selectedBranch() : undefined
+
+    if (base) settings.workspaces.setLastBaseBranch(serverSDK.scope, project.id, base)
   }
 
   const select = (worktree: string) => {

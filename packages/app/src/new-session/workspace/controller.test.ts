@@ -67,6 +67,16 @@ describe("new session workspace selection", () => {
     ).toBe(row.expected)
   })
 
+  test("a new worktree starts from the Settings base unless the draft picked one", () => {
+    const resolve = (worktree: string, createBranch?: string) =>
+      resolveNewSessionBranch({ worktree, root: "/project", createBranch, defaultBase: "main", worktreeBranch: branch })
+
+    expect(resolve("create")).toBe("main")
+    expect(resolve("create", "release")).toBe("release")
+    expect(resolve("/project/feature")).toBe("feature")
+    expect(resolve("main")).toBe("dev")
+  })
+
   test("uses location VCS state when the project inventory is stale", () => {
     expect(resolveNewSessionGit({ branch: "dev" })).toBe(true)
     expect(resolveNewSessionGit({ projectVcs: "git" })).toBe(true)

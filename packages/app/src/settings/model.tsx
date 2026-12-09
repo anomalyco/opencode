@@ -30,6 +30,8 @@ export type WorkspaceDefaultDestination = Settings["workspaces"]["defaultDestina
 
 export type WorkspaceLastUsed = Settings["workspaces"]["lastUsed"][string]
 
+export type WorkspaceBaseBranch = NonNullable<Settings["workspaces"]["baseBranch"]>
+
 export type FollowUpBehavior = Settings["general"]["followUpBehavior"]
 
 export type QuestionSubmitKey = Settings["general"]["questionSubmitKey"]
@@ -194,6 +196,13 @@ const workspacesSchema = Persistence.struct({
   defaultDestination: Schema.Literals(["last-used", "local", "new"]),
   lastUsed: Persistence.record(
     Schema.Literals(["local", "workspace"]).pipe(Schema.catchDecoding(() => Effect.succeed(Option.none()))),
+  ),
+  // The branch a new worktree starts from: the project folder's checked-out branch, the repository's default
+  // branch, or the base last picked in that project.
+  baseBranch: Persistence.optional(Schema.Literals(["current", "default", "last-used"])),
+  // The base branch last picked for a new worktree, keyed by server scope and project ID.
+  lastBaseBranch: Persistence.optional(
+    Persistence.record(Schema.String.pipe(Schema.catchDecoding(() => Effect.succeed(Option.none())))),
   ),
 })
 
@@ -747,6 +756,20 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         },
         lastUsed(scope: ServerScope, projectID: string) {
           return store.workspaces?.lastUsed?.[ScopedKey.from(scope, projectID)]
+        },
+        baseBranch: withFallback((): WorkspaceBaseBranch | undefined => store.workspaces?.baseBranch, "current"),
+        setBaseBranch(value: WorkspaceBaseBranch) {
+          setStore("workspaces", (current) => ({ ...defaultSettings.workspaces, ...current, baseBranch: value }))
+        },
+        lastBaseBranch(scope: ServerScope, projectID: string) {
+          return store.workspaces?.lastBaseBranch?.[ScopedKey.from(scope, projectID)]
+        },
+        setLastBaseBranch(scope: ServerScope, projectID: string, branch: string) {
+          setStore("workspaces", (current) => ({
+            ...defaultSettings.workspaces,
+            ...current,
+            lastBaseBranch: { ...current?.lastBaseBranch, [ScopedKey.from(scope, projectID)]: branch },
+          }))
         },
         setLastUsed(scope: ServerScope, projectID: string, value: WorkspaceLastUsed) {
           setStore("workspaces", (current) => ({
