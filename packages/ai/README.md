@@ -97,11 +97,12 @@ calls, which may be cut off. `toolChoice` takes a mode (`"auto"`, `"none"` or `"
 values the name is checked at compile time, and a name that none of the request's tools has fails before sending. A
 forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
 a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
-loop is interrupted.
+loop is interrupted, which ends the loop with the abort rather than an error result.
 `input` is an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...) that
 validates and types the arguments, or a raw JSON Schema object, such as an MCP tool's, whose arguments arrive as
 `unknown`. An optional `output` describes the result: an Effect Schema or Standard Schema next to a typed `input`,
-which also validates it, or a JSON Schema next to a raw one. `tool` from `@opencode/ai/effect` takes the same options
+which also validates it, or a JSON Schema next to a raw one. A result that doesn't match `output` is a bug in the tool,
+not something the model can fix, so it fails the loop with an `AIError` instead of going back to the model. `tool` from `@opencode/ai/effect` takes the same options
 with an Effect execute:
 
 ```ts
@@ -194,7 +195,9 @@ const res = await ai.generate({ model, prompt: "Pick a city.", schema: City }) /
 res.object.city
 ```
 
-`stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. When a
+`stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. Without
+`until`, a `loop` finish always has `object`; with `until`, `object` is optional, since `until` can end the loop before
+the model answers. When a
 `loop` step calls the hidden tool alongside other tools, those tools still run and the loop ends with that step's
 answer, without another model call. The hidden call then stays in `message` with a plain success result, so every call
 in the history has a result. A decode failure is an `AIError` whose `partial` holds the response; in that case the
