@@ -1181,6 +1181,11 @@ export const dict = {
   "session.goAction.resume": "{{product}} fortsetzen",
   "session.goAction.extraUsage": "Use balance aktivieren",
   "session.goAction.upgrade": "Auf Go Plus upgraden",
+  "session.goAction.addBalance": "Guthaben aufladen",
+  "session.goBalance.goTitle": "Go-Limit aufgebraucht.",
+  "session.goBalance.title": "Dein Guthaben ist leer.",
+  "session.goBalance.empty": "Use balance ist aktiviert, aber das Guthaben ist leer.",
+  "session.goBalance.ownerOrAdmin": "Ein Inhaber oder Administrator kann Guthaben aufladen.",
   "session.queue.first": "Als Erstes einreihen",
   "session.queue.undo": "Rückgängig",
   "session.queue.undoShell":
