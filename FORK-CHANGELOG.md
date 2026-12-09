@@ -1,0 +1,12 @@
+# Poke Code fork changelog
+
+Changes from upstream opencode, newest first.
+
+## December 9, 2026
+
+- Brand: fork renamed Poke Code, by Roblox Tableboard Studios, with its own amber-on-navy theme (pokecode) set as the default.
+- One format: the whole fork identity lives in one labeled spec block in the README and as a comment header in the config.
+- Free, keyless, unlimited: Google sign-in auth plugin (jenslys/opencode-gemini-auth), no API key, no fork-side usage caps.
+- Systems: every agent and command definition moved to google/gemini-3.8-flash; small_model set the same; share links disabled; auto-update on.
+- Revamp: main synced with the latest upstream dev.
+- Removed the Safety Mark 58 plugin entirely.
