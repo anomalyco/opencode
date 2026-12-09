@@ -9,7 +9,7 @@ use std::rc::Rc;
 use opencode_ui::keymap::Bind;
 use opencode_ui::panel_chrome as chrome;
 use opencode_ui::popup::{Item, Menu};
-use rune::{Anim, Color, El, GrowthSpec, KeyEvent, PointerPress, ScrollPos, TextEdit, Tx, col, el, icon, row, text};
+use rune::{Anim, Color, Direction, El, GrowthSpec, KeyEvent, PointerPress, ScrollPos, Span, TextEdit, Tx, col, el, icon, rich, row, text};
 use rune_kit::diff::FileStatus;
 use rune_theme_opencode::icons as ic;
 use rune_theme_opencode::tree_icons;
@@ -359,26 +359,31 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
                     .map_or(i == 0, |hp| hp == path);
                 let active = act_owned.as_deref() == Some(path.as_str());
                 let on = active || highlighted;
-                let name = opencode_kit::path::basename(path);
-                let dir = &path[..path.len() - name.len()];
+                let trimmed = opencode_kit::path::trim(path);
+                let (dir, name) = opencode_kit::path::split(path);
                 let (click_p, dbl_p) = (path.clone(), path.clone());
                 let t = tree_icons::file(name);
                 // `file-tree-v2-row` (`packages/gui-plugins/src/file/list.tsx:201-206`): 28 tall,
                 // 8 in, 6 apart, 6 round; folder muted, filename `text-text-base` (v1 `--text-base`,
                 // `#6f6f6f` / `#a0a0a0`, selected or not), both `.text-12-medium`.
-                let label = row()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .mr(12.0)
-                    .children((!dir.is_empty()).then(|| text(dir.to_owned()).font(LIST_LABEL).color(pal.muted)))
-                    .child(
-                        text(name.to_owned())
-                            .font(LIST_LABEL)
-                            .color(pal.v1_text_base)
-                            .shrink()
-                            .min_w(0.0)
-                            .truncate_fade(),
-                    );
+                // Single head-elided rich text keeps the filename whole and flush against `dir/`
+                // instead of crushing `name` beside an un-shrunk directory prefix.
+                let label = if !dir.is_empty() && !name.is_empty() {
+                    rich(trimmed.to_owned(), vec![Span::new(dir.len(), trimmed.len()).color(pal.v1_text_base)])
+                        .font(LIST_LABEL)
+                        .color(pal.muted)
+                        .truncate_head()
+                } else {
+                    text(trimmed.to_owned())
+                        .font(LIST_LABEL)
+                        .color(if dir.is_empty() { pal.v1_text_base } else { pal.muted })
+                        .truncate_fade()
+                }
+                .dir(Direction::Ltr)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .mr(12.0);
                 let r = row()
                     .w_full()
                     .h(LIST_ROW_H)

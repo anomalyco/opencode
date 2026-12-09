@@ -9,7 +9,7 @@ use opencode_code_view::notes::LineNotes;
 use opencode_code_view::prepared::drop_off_ui;
 use opencode_code_view::{DiffDocState, DiffViewer, PreparedDiffDoc, scroll_bar, scroll_gutter};
 use opencode_i18n::t;
-use rune::{Color, Direction, El, Icon, ScrollSpec, Shadow, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, Direction, El, Icon, ScrollSpec, Shadow, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::ScrollBar;
 use rune_kit::diff::{FileDiff, FileStatus};
 use rune_theme_opencode::icons as ic;
@@ -384,7 +384,24 @@ fn list<H: ReviewHost + 'static>(
 }
 
 fn trigger_shell(p: &Pal, m: &ReviewFileMeta, open: bool, last: bool) -> El {
+    let trimmed = opencode_kit::path::trim(&m.path);
     let (dir, name) = opencode_kit::path::split(&m.path);
+    let path_label = if !dir.is_empty() && !name.is_empty() {
+        rich(trimmed.to_owned(), vec![Span::new(dir.len(), trimmed.len()).color(p.standard.text)])
+            .font(ROW)
+            .color(p.v1_text_base)
+            .truncate_head()
+    } else {
+        text(trimmed.to_owned())
+            .font(ROW)
+            .color(if dir.is_empty() { p.standard.text } else { p.v1_text_base })
+            .truncate()
+    }
+    .key("name")
+    .dir(Direction::Ltr)
+    .grow(1.0)
+    .shrink()
+    .min_w(0.0);
     let can = m.additions + m.deletions > 0;
     let r = row()
         .key("trigger")
@@ -411,16 +428,7 @@ fn trigger_shell(p: &Pal, m: &ReviewFileMeta, open: bool, last: bool) -> El {
                 .gap(12.0)
                 .center_y()
                 .child(icon(rune_theme_opencode::file_icons::file(&m.path), 16.0))
-                .child(
-                    row()
-                        .key("name")
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .center_y()
-                        .children((!dir.is_empty()).then(|| text(dir.to_owned()).font(ROW).color(p.v1_text_base).shrink().min_w(0.0).truncate_head()))
-                        .child(text(name.to_owned()).font(ROW).color(p.standard.text).truncate()),
-                ),
+                .child(path_label),
         );
     if !can {
         return r.disabled(true).focusable(false);

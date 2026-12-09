@@ -9,7 +9,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::hash::{Hash, Hasher};
 
-use rune::{El, col, icon, row, rule, text};
+use rune::{El, Span, col, icon, rich, row, rule, text};
 use rune_kit::diff::{FileDiff, parse};
 use serde_json::Value;
 
@@ -505,13 +505,7 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
         Some(at) => (&shown[..=at], &shown[at + 1..]),
         None => ("", shown),
     };
-    // A path reads left to right in any window, beside its icon: `src/util/` keeps its slash
-    // last and `format.ts` stays after it.
-    let mut words = row().key("name").dir(rune::Direction::Ltr).shrink().min_w(0.0).center_y();
-    if !dir.is_empty() {
-        words = words.child(text(dir.to_owned()).key("dir").font(PATH).color(p.muted).truncate_head().shrink().min_w(0.0));
-    }
-    words = words.child(text(name.to_owned()).key("file").font(PATH).color(p.text).truncate_fade().shrink().min_w(0.0));
+    let words = file_path_label(p, shown, dir, name);
     let kind = item.kind();
     let (chained, counts) = if open {
         let ch = item.chained();
@@ -647,6 +641,25 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     out
 }
 
+/// A file row's path, reading left to right beside its icon: `dir/` muted and `name` bright.
+///
+/// One head-elided `rich` text element keeps `name` flush against `dir/` and prevents Taffy from
+/// shrinking `name` proportionally beside `+N -M` while directory segments remain visible. Root
+/// files with no directory fade their trailing edge instead.
+fn file_path_label(p: &Pal, shown: &str, dir: &str, name: &str) -> El {
+    let label = if dir.is_empty() {
+        text(name.to_owned()).font(PATH).color(p.text).truncate_fade()
+    } else {
+        let spans = if name.is_empty() {
+            Vec::new()
+        } else {
+            vec![Span::new(dir.len(), shown.len()).color(p.text)]
+        };
+        rich(shown.to_owned(), spans).font(PATH).color(p.muted).truncate_head()
+    };
+    label.key("name").dir(rune::Direction::Ltr).shrink().min_w(0.0)
+}
+
 /// "Created", "Deleted" (13 px medium) or `+N` / `-M`, showing only the side that changed
 /// (`[data-component="diff-changes"] [data-empty] { display: none }`, `timeline-next.css:99-101`).
 fn change_badge(p: &Pal, kind: Kind, counts: (u64, u64)) -> Option<El> {
@@ -686,11 +699,7 @@ pub(super) fn counts_row_summary<S: TimelineHost>(
         Some(at) => (&shown[..=at], &shown[at + 1..]),
         None => ("", shown),
     };
-    let mut words = row().key("name").dir(rune::Direction::Ltr).shrink().min_w(0.0).center_y();
-    if !dir.is_empty() {
-        words = words.child(text(dir.to_owned()).key("dir").font(PATH).color(p.muted).truncate_head().shrink().min_w(0.0));
-    }
-    words = words.child(text(name.to_owned()).key("file").font(PATH).color(p.text).truncate_fade().shrink().min_w(0.0));
+    let words = file_path_label(p, shown, dir, name);
     // Intentionally match `file_item`'s 13 px medium sans "Created"/"Deleted" badge rather than
     // official `ScriptChangeCounts` (`tool-renderer.tsx:1312-1320`), which reused the 14 px mono
     // `diff-changes-*` classes for the words and mismatched adjacent diff rows in the same card.
