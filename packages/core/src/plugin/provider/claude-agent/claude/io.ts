@@ -2,6 +2,7 @@ export * as ClaudeIO from "./io.js"
 
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import { readdir, stat } from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { which } from "../../../../util/which.js"
 import { ClaudeFork } from "./fork.js"
@@ -20,7 +21,7 @@ export interface Interface {
 }
 
 export const real: Interface = {
-  which: () => process.env.OPENCODE_CLAUDE_PATH || which("claude") || undefined,
+  which: () => resolveClaudeExecutable(),
   env: () => process.env,
   sessionExists: async (sessionID, configDir) => {
     if (configDir) {
@@ -51,6 +52,22 @@ export const real: Interface = {
 }
 
 class WorkerUnavailableError extends Error {}
+
+/** `OPENCODE_CLAUDE_PATH` wins, then `PATH`, then `$HOME/.local/bin`, which startup files never put on `PATH` for the WSL sidecar. */
+export function resolveClaudeExecutable(env: NodeJS.ProcessEnv = process.env, homeDir?: string) {
+  if (env.OPENCODE_CLAUDE_PATH) return env.OPENCODE_CLAUDE_PATH
+  const home = homeDir || env.HOME || env.USERPROFILE || homedir()
+  return which("claude", env, home ? path.join(home, ".local", "bin") : undefined) || undefined
+}
+
+// `os.homedir()` throws when the platform cannot resolve one; without a home there is only `PATH` to search.
+function homedir() {
+  try {
+    return os.homedir()
+  } catch {
+    return undefined
+  }
+}
 
 export const helpers = {
   fork: ClaudeFork.create,
