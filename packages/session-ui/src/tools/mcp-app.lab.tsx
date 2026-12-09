@@ -87,8 +87,8 @@ const source = (fail = false): McpAppSource => ({
 const metadata = {
   mcpApp: {
     server: "weather",
-    tool: "forecast",
     resourceUri: URI,
+    content: [{ type: "text", text: "Oslo: 2°, light snow" }],
     structuredContent: { temperature: 2, sky: "Light snow" },
   },
 }
@@ -112,7 +112,7 @@ const script = labTool(
   { code: 'return await tools.weather.forecast({ city: "Oslo" })' },
   {
     output: "Oslo: 2°, light snow",
-    metadata: { toolCalls: [{ tool: "weather.forecast", status: "completed", input: { city: "Oslo" }, ...metadata }] },
+    metadata: { toolCalls: [{ tool: "weather.forecast", status: "completed", input: { city: "Oslo" }, metadata }] },
   },
 )
 

@@ -25,20 +25,20 @@ const view = (part: { mimeType?: string; _meta?: McpResourceContent["contents"][
 
 describe("MCP App documents", () => {
   test("read the call a tool part records", () => {
-    expect(
-      mcpAppCall({ mcpApp: { server: "charts", tool: "chart", resourceUri: URI, structuredContent: [1] } }),
-    ).toEqual({ server: "charts", tool: "chart", resourceUri: URI, structuredContent: [1] })
+    expect(mcpAppCall({ mcpApp: { server: "charts", resourceUri: URI, content: [], structuredContent: [1] } })).toEqual(
+      { server: "charts", resourceUri: URI, content: [], structuredContent: [1] },
+    )
     expect(mcpAppCall({ mcpApp: { server: "charts" } })).toBeUndefined()
+    // The server's blocks are always recorded with the view.
+    expect(mcpAppCall({ mcpApp: { server: "charts", resourceUri: URI } })).toBeUndefined()
     expect(mcpAppCall({})).toBeUndefined()
   })
 
   test("read the views a finished call or a script's completed calls record", () => {
-    const call = { server: "charts", tool: "chart", resourceUri: URI }
-    const direct = { tool: "charts_chart", input: { range: "week" }, metadata: { mcpApp: call }, output: "3 points" }
+    const call = { server: "charts", resourceUri: URI, content: [] }
+    const direct = { tool: "charts_chart", input: { range: "week" }, metadata: { mcpApp: call } }
 
-    expect(mcpAppViews({ ...direct, status: "completed" })).toEqual(
-      new Map([[0, { call, input: { range: "week" }, output: "3 points" }]]),
-    )
+    expect(mcpAppViews({ ...direct, status: "completed" })).toEqual(new Map([[0, { call, input: { range: "week" } }]]))
     expect(mcpAppViews({ ...direct, status: "running" }).size).toBe(0)
     expect(
       mcpAppViews({
@@ -48,9 +48,9 @@ describe("MCP App documents", () => {
         metadata: {
           toolCalls: [
             { tool: "shell", status: "completed", input: { command: "ls" } },
-            { tool: "charts.chart", status: "completed", input: { range: "week" }, mcpApp: call },
-            { tool: "charts.chart", status: "running", mcpApp: call },
-            { tool: "charts.chart", status: "completed", mcpApp: { server: "charts" } },
+            { tool: "charts.chart", status: "completed", input: { range: "week" }, metadata: { mcpApp: call } },
+            { tool: "charts.chart", status: "running", metadata: { mcpApp: call } },
+            { tool: "charts.chart", status: "completed", metadata: { mcpApp: { server: "charts" } } },
           ],
         },
       }),
@@ -149,10 +149,12 @@ describe("MCP App bridge", () => {
       document,
       post: (message) => posted.push(message),
       toolInput: { city: "Oslo" },
-      toolResult: mcpAppToolResult(
-        { server: "charts", tool: "chart", resourceUri: URI, structuredContent: { t: 3 } },
-        "3°",
-      ),
+      toolResult: mcpAppToolResult({
+        server: "charts",
+        resourceUri: URI,
+        content: [{ type: "text", text: "3°" }],
+        structuredContent: { t: 3 },
+      }),
     })
     // Messages reach the bridge as the frame's listener decodes them.
 
@@ -162,15 +164,10 @@ describe("MCP App bridge", () => {
     return { receive, posted, calls, links, heights }
   }
 
-  test("send a view the server's own result blocks, and the call's text for calls recorded without them", () => {
+  test("send a view the server's own result blocks", () => {
     const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" }
 
-    expect(
-      mcpAppToolResult({ server: "charts", tool: "chart", resourceUri: URI, content: [image] }, "").content,
-    ).toEqual([image])
-    expect(mcpAppToolResult({ server: "charts", tool: "chart", resourceUri: URI }, "3°").content).toEqual([
-      { type: "text", text: "3°" },
-    ])
+    expect(mcpAppToolResult({ server: "charts", resourceUri: URI, content: [image] }).content).toEqual([image])
   })
 
   test("answer the handshake, then send the call's input and result", async () => {

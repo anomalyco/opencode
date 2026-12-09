@@ -256,7 +256,6 @@ export function SessionUIProvider(
               .then((result) => result.data),
           openLink: (url) => platform.openExternal(url),
           version: platform.version ?? "unknown",
-          panel: true,
         }
       : undefined
 

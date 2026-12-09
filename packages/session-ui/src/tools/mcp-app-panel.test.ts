@@ -7,13 +7,12 @@ const source: McpAppSource = {
   call: () => Promise.reject(new Error("unused")),
   openLink: () => {},
   version: "test",
-  panel: true,
 }
 
 const view = (id: string, sessionID = "ses_a"): McpAppPanelView => ({
   id,
   sessionID,
-  call: { server: "charts", tool: "chart", resourceUri: "ui://charts/view" },
+  call: { server: "charts", resourceUri: "ui://charts/view", content: [] },
   input: {},
   source,
 })
@@ -62,5 +61,13 @@ describe("MCP App side panel", () => {
     McpAppPanel.show("call_a-0")
 
     expect(shown).toEqual(["second"])
+  })
+
+  test("lets views move only while a side panel is connected", () => {
+    expect(McpAppPanel.available()).toBe(false)
+    const disconnect = McpAppPanel.connect({ show: () => {}, close: () => {} })
+    expect(McpAppPanel.available()).toBe(true)
+    disconnect()
+    expect(McpAppPanel.available()).toBe(false)
   })
 })
