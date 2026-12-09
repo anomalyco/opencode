@@ -161,6 +161,20 @@ export const SettingsExperimental: Component = () => {
               </SettingsRow>
             </Show>
             <SettingsRow
+              title={language.t("settings.experimental.row.modelPresets.title")}
+              description={language.t("settings.experimental.row.modelPresets.description")}
+            >
+              <div data-action="settings-model-presets">
+                <Switch
+                  checked={settings.general.modelPresets() !== "off"}
+                  onChange={(checked) => settings.general.setModelPresets(checked ? "group" : "off")}
+                  hideLabel
+                >
+                  {language.t("settings.experimental.row.modelPresets.title")}
+                </Switch>
+              </div>
+            </SettingsRow>
+            <SettingsRow
               title={language.t("settings.experimental.row.newTimeline.title")}
               description={language.t("settings.experimental.row.newTimeline.description")}
               nested="parent"
