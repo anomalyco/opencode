@@ -45,16 +45,14 @@
 
 ## This fork
 
-**Poke Code** is Roblox Tableboard Studios' fork of opencode, running Google Gemini 3.8 Flash everywhere: the default model, the small model, background tasks, and every agent and command definition in `.opencode`. No other model is wired to any real config path.
+**Poke Code** is Roblox Tableboard Studios' fork of opencode. One format, the whole fork:
 
-Also different from upstream:
-
-- The Safety Mark 58 safety plugin is not included.
-- Fully free: no subscriptions and no usage limits added by the fork (your Google account's own Gemini quotas still apply).
-- Keyless: sign in with your Google account on first run, no API key to paste (via the `jenslys/opencode-gemini-auth` plugin).
-- Session share links are disabled.
-- Auto-update is on.
-- `main` tracks the latest upstream `dev`.
+- Brand: Poke Code, by Roblox Tableboard Studios
+- Model: Google Gemini 3.8 Flash everywhere (default, small model, background tasks, all agents and commands)
+- Price: fully free and unlimited, no fork-side usage caps (your Google account's own Gemini quotas still apply)
+- Auth: keyless, Google sign-in on first run, no API key to paste (via the `jenslys/opencode-gemini-auth` plugin)
+- Extras: share links disabled, auto-update on, no Safety Mark 58 plugin
+- Sync: `main` tracks the latest upstream `dev`
 
 ### Installation
 
