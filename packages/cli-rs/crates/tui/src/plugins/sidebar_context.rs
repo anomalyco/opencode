@@ -7,7 +7,7 @@ use opencode_plugin::abi::v2::{Node, Place, Surface};
 use opencode_plugin::abi::{self, Changed, Placement, Span};
 use opencode_plugin::slot;
 
-use super::{hidden, kept};
+use super::{hidden, kept, recent};
 
 pub fn plugin() -> abi::Plugin {
     abi::Plugin { id: "opencode.sidebar.context", setup }
@@ -16,18 +16,16 @@ pub fn plugin() -> abi::Plugin {
 const ROOT: &str = "context";
 
 fn setup(setup: &mut abi::Setup) -> Result<(), String> {
-    let last: RefCell<Option<Last>> = RefCell::default();
+    let last: RefCell<Vec<Last>> = RefCell::default();
     let surface = Surface::new("context", Place::Slot(Placement::append(slot::SIDEBAR_CONTENT)), move |cx| {
         let Some(session) = cx.input.slot.as_ref().and_then(|slot| slot.session_id.as_deref()) else {
             return hidden(ROOT);
         };
         let changed = &cx.input.changed;
         let mut last = last.borrow_mut();
-        let fresh = changed.all || last.as_ref().is_none_or(|last| last.session != session);
-        let last = match &mut *last {
-            Some(last) if !fresh => last,
-            last => last.insert(Last::new(session)),
-        };
+        let fresh = changed.all || last.first().is_none_or(|last| last.session != session);
+        // A fresh read keeps the usage it read at the tail, while the transcript is away from it.
+        let last = recent(&mut last, |last| last.session == session, || Last::new(session));
         let model = last.update(cx.read, changed, fresh);
         if !fresh && last.shown == Some(model) {
             return kept(ROOT);
@@ -127,7 +125,8 @@ impl Last {
                 read.message(&self.session, id, &mut |message| stale = message.map(mark) != Some(*was));
             }
         }
-        if stale {
+        // Away from the tail, the loaded messages are older history: the usage read at the tail stands.
+        if stale && read.at_tail(&self.session) {
             (self.usage, self.from) = match self.location {
                 Some(_) => {
                     let mut found = (None, 0);

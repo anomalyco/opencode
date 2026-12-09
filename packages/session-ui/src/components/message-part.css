@@ -783,6 +783,74 @@
   padding-top: 8px;
 }
 
+[data-component="mcp-app"] {
+  padding-top: 8px;
+
+  /* In the side panel: the view fills it and stays put while the timeline scrolls. */
+  &[data-fill] {
+    height: 100%;
+    padding-top: 0;
+  }
+}
+
+/* Above the view rather than over it: the pointer is inside the view's frame, so a hover-only action never shows. */
+[data-slot="mcp-app-bar"] {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+}
+
+[data-slot="mcp-app-moved"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 6px 6px 10px;
+  border: 0.5px dashed var(--v2-border-border-base);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: var(--line-height-compact);
+  color: var(--v2-text-text-muted);
+}
+
+[data-slot="mcp-app-moved-label"] {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-slot="mcp-app-status"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 13px;
+  line-height: var(--line-height-compact);
+  color: var(--v2-text-text-muted);
+}
+
+[data-slot="mcp-app-error"] {
+  color: var(--v2-text-text-faint);
+}
+
+[data-slot="mcp-app-frame"] {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color-scheme: normal;
+
+  /* A real border: an inset box-shadow does not paint over the frame's content. */
+  &[data-border] {
+    border: 0.5px solid var(--v2-border-border-base);
+  }
+}
+
 [data-slot="tool-result-image"] {
   position: relative;
   display: flex;

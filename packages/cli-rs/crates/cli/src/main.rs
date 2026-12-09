@@ -21,6 +21,8 @@ use std::process::ExitCode;
 use parse::Outcome;
 
 fn main() -> ExitCode {
+    // `mallopt` is MT-Unsafe, so the allocator is tuned before the log and signal threads start.
+    opencode_util::memory::tune();
     env::apply_no_proxy();
     let resume_token = env::take_resume_token();
     // OpenSSH runs this binary as its askpass helper; that mode skips the CLI and its logs.

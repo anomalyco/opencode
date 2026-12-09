@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema, SchemaGetter } from "effect"
 import { z } from "zod"
-import { emptyInputJsonSchema } from "@opencode/ai/internal"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -111,8 +110,8 @@ test("empty input normalization preserves explicit Effect overrides and raw JSON
   }
 })
 
-// Projection rules are covered by @opencode/ai; core must delegate to them and execute the decoded input.
-test("Effect inputs delegate empty-input projection to the shared helper", async () => {
+// Core projects empty Effect inputs the same way @opencode/ai does, and executes the decoded input.
+test("Effect inputs project an empty input as an empty object", async () => {
   // Callers send `{}`; the handler receives a token.
   const defaulted = Schema.Struct({}).pipe(
     Schema.decodeTo(Schema.Struct({ token: Schema.String }), {
@@ -128,13 +127,11 @@ test("Effect inputs delegate empty-input projection to the shared helper", async
     execute: (value) => Effect.succeed({ content: JSON.stringify(value) }),
   })
 
-  expect(emptyInputJsonSchema(defaulted)).toEqual(definition(tool(defaulted)).inputSchema)
   expect(definition(tool(defaulted)).inputSchema).toEqual({
     type: "object",
     properties: {},
     additionalProperties: false,
   })
-  expect(emptyInputJsonSchema(checked)).toBeUndefined()
   expect(definition(tool(checked)).inputSchema).toEqual({ not: { type: "null" }, minProperties: 1 })
   expect(await Effect.runPromise(execute(tool(defaulted), {}, context))).toMatchObject({
     content: [{ type: "text", text: JSON.stringify({ token: "default" }) }],

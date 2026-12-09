@@ -41,7 +41,7 @@ const looped = ai.loop({ model, prompt: "Hello", tools: [], schema: User })
 type LoopObject = Assert<
   Equal<
     Extract<StreamEvent<typeof looped>, { readonly type: "finish" }>,
-    Finish & { readonly object?: { name: string; age: number } }
+    Finish & { readonly object: { name: string; age: number } }
   >
 >
 
