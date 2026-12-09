@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { PersistenceSyncAPI, PersistenceSyncCallback, SyncStorage } from "@solid-primitives/storage"
-import { createRoot } from "solid-js"
+import { createRoot, enableScheduling, requestCallback, startTransition } from "solid-js"
 import { createStore } from "solid-js/store"
 import { flushPersisted, persistStore } from "./persist"
 import { isPersistReady } from "./persist-machine"
@@ -47,6 +47,37 @@ describe("persistStore", () => {
     await wait(30)
     expect(value.writes).toEqual([JSON.stringify({ count: 2, label: "a" })])
     value.dispose()
+  })
+
+  test("writes an edit made inside a suspended transition once it commits", async () => {
+    const scheduled: Array<() => void> = []
+    enableScheduling((fn) => {
+      scheduled.push(fn)
+
+      return { id: scheduled.length, fn: null, startTime: 0, expirationTime: 0 }
+    })
+
+    try {
+      const value = setup({ delay: 10 })
+
+      const done = startTransition(() => {
+        value.set("count", 1)
+      })
+
+      await wait(30)
+      expect(value.writes).toEqual([])
+      expect(scheduled).not.toHaveLength(0)
+
+      while (scheduled.length) scheduled.shift()!()
+      await done
+
+      expect(value.store.count).toBe(1)
+      flushPersisted()
+      expect(value.writes).toEqual([JSON.stringify({ count: 1, label: "" })])
+      value.dispose()
+    } finally {
+      enableScheduling(requestCallback)
+    }
   })
 
   test("skips the write when the serialized value did not change", () => {
