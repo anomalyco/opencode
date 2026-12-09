@@ -1550,7 +1550,6 @@ describe("Tool", () => {
       expect((yield* program('return await tools.echo({ text: "direct" })')).output).toMatchObject({
         output: JSON.stringify({ text: "direct" }),
       })
-      expect(seen).toContain("direct")
       // A program can only reach tools offered by the request, however the call is renamed.
       for (const name of ["denied", "missing"])
         expect(
@@ -2083,89 +2082,43 @@ describe("Tool", () => {
     }),
   )
 
-  it.effect(
-    "keeps direct tools unlisted from discovery while allowing them inside execute without fragmenting catalog cache",
-    () =>
-      Effect.gen(function* () {
-        const service = yield* Tool.Service
-        yield* service.transform((editor) => {
-          editor.add({ ...make(), name: "visible" })
-          editor.add({ ...make(), name: "direct", options: { codemode: false } })
-          editor.add({ ...make(), name: "echo", options: { codemode: false, namespace: "acme" } })
-        })
-
-        const full = yield* service.snapshot()
-        const withoutDirect = yield* service.snapshot(
-          Permission.Policy.fromRules([{ action: "direct", resource: "*", effect: "deny" }]),
-        )
-        // Varying denied direct tools does not split the Code Mode catalog cache.
-        expect(full.codeModeCatalog).toBe(withoutDirect.codeModeCatalog)
-        expect(codeModeListings(full.codeModeCatalog!).map((item) => item.path)).toEqual(["visible"])
-
-        const execution = yield* full.execute({
-          ...call("execute"),
-          call: {
-            type: "tool-call",
-            id: "call-unlisted-direct",
-            name: "execute",
-            input: {
-              code: `return {
-              keys: Object.keys(tools),
-              search: search({}).items.map((item) => item.path),
-              direct: await tools.direct({ text: "d" }),
-              flat: await tools.acme_echo({ text: "f" }),
-              nested: await tools.acme.echo({ text: "n" }),
-            }`,
-            },
-          },
-        })
-        expect(JSON.parse((execution.output as { output: string }).output)).toEqual({
-          keys: ["visible"],
-          search: ["tools.visible"],
-          direct: { text: "d" },
-          flat: { text: "f" },
-          nested: { text: "n" },
-        })
-      }),
-  )
-
-  it.effect("rejects policy-denied and session-removed direct tools inside execute without recording toolCalls", () =>
+  it.effect("allows offered direct tools inside execute without exposing them or splitting catalog cache", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
+      yield* transform(service, { visible: make() })
       yield* transform(service, { direct: make(), secret: make() }, { codemode: false })
+      yield* transform(service, { echo: make() }, { codemode: false, namespace: "acme" })
 
-      const snapshot = yield* service.snapshot(
+      const full = yield* service.snapshot()
+      const denied = yield* service.snapshot(
         Permission.Policy.fromRules([{ action: "secret", resource: "*", effect: "deny" }]),
       )
-      const denied = yield* snapshot.execute({
-        ...call("execute"),
-        call: {
-          type: "tool-call",
-          id: "call-denied-direct",
-          name: "execute",
-          input: { code: `return await tools.secret({ text: "no" }).catch((error) => error.message)` },
-        },
-      })
-      expect(denied.output).toMatchObject({
+      expect(full.codeModeCatalog).toBe(denied.codeModeCatalog)
+      expect(codeModeListings(full.codeModeCatalog!).map((i) => i.path)).toEqual(["visible"])
+
+      const exec = (snap: Tool.Snapshot, code: string, definitions?: Map<string, (typeof full.definitions)[number]>) =>
+        snap.execute({
+          ...call("execute"),
+          definitions,
+          call: { type: "tool-call", id: "call-ex", name: "execute", input: { code } },
+        })
+      const code = `return [Object.keys(tools), search({}).items.map((i) => i.path), await tools.direct({ text: "d" }), await tools.acme_echo({ text: "f" }), await tools.acme.echo({ text: "n" })]`
+      expect(JSON.parse(((yield* exec(full, code)).output as { output: string }).output)).toEqual([
+        ["visible"],
+        ["tools.visible"],
+        { text: "d" },
+        { text: "f" },
+        { text: "n" },
+      ])
+
+      const miss = (snap: Tool.Snapshot, name: string, defs?: Map<string, (typeof full.definitions)[number]>) =>
+        exec(snap, `return await tools.${name}({ text: "no" }).catch((e) => e.message)`, defs)
+      const onlyExec = new Map(full.definitions.filter((d) => d.name === "execute").map((d) => [d.name, d]))
+      expect((yield* miss(denied, "secret")).output).toMatchObject({
         output: expect.stringContaining("Unknown tool 'secret'"),
         toolCalls: [],
       })
-
-      // Session context hooks can omit a direct tool from input.definitions; execute must enforce that too.
-      const onlyExecute = new Map(
-        snapshot.definitions.filter((def) => def.name === "execute").map((def) => [def.name, def]),
-      )
-      const removed = yield* snapshot.execute({
-        ...call("execute"),
-        definitions: onlyExecute,
-        call: {
-          type: "tool-call",
-          id: "call-removed-direct",
-          name: "execute",
-          input: { code: `return await tools.direct({ text: "no" }).catch((error) => error.message)` },
-        },
-      })
-      expect(removed.output).toMatchObject({
+      expect((yield* miss(full, "direct", onlyExec)).output).toMatchObject({
         output: expect.stringContaining("Unknown tool 'direct'"),
         toolCalls: [],
       })

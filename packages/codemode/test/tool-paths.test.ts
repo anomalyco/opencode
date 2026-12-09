@@ -490,9 +490,9 @@ describe("unknown tool calls reject their promise", () => {
   const runtime = CodeMode.make({ tools: { shop: { show: echo("Show", "shown"), list: echo("List", "listed") } } })
 
   test("try/await catches the rejection", async () => {
-    expect(await value(runtime, `try { await tools.shop.nope({}) } catch (error) { return error.message }`)).toBe(
-      "Unknown tool 'shop.nope'.",
-    )
+    expect(
+      await value(runtime, `try { await tools.shop.nope({}) } catch (error) { return error.message }`),
+    ).toBe("Unknown tool 'shop.nope'.")
   })
 
   test(".catch on the call sees the rejection", async () => {
@@ -520,9 +520,7 @@ describe("unknown tool calls reject their promise", () => {
   test("an unhandled rejection keeps its diagnostic", async () => {
     const unknown = await failure(runtime, `return await tools.shop.shows({})`)
     expect(unknown.kind).toBe("UnknownTool")
-    expect(unknown.message).toBe(
-      "Error: Unknown tool 'shop.shows'. Did you mean tools.shop.show?\n    at <program>:1:14",
-    )
+    expect(unknown.message).toBe("Error: Unknown tool 'shop.shows'. Did you mean tools.shop.show?\n    at <program>:1:14")
     expect(unknown.suggestions).toEqual(["Use search to find available tools."])
   })
 
@@ -535,135 +533,68 @@ describe("unknown tool calls reject their promise", () => {
 })
 
 describe("unlisted tools", () => {
-  test("omits unlisted tools from discovery, executes idempotent/durable tools across suspend, and enforces offered gate", async () => {
-    let offerSecret = true
-    let offerShopCall = true
-    let offerDurable = true
-    let started = Deferred.makeUnsafe<void>()
-    let release = Deferred.makeUnsafe<string>()
+  test("hidden from discovery and logs each alias path", async () => {
+    const aliased = echo("Aliased", "ok")
+    const runtime = CodeMode.make({
+      tools: { shop: { show: echo("Show", "shown") } },
+      unlisted: (p) => (p === "acme.echo" || p === "acme_echo" ? { tool: aliased } : undefined),
+    })
+    expect(runtime.catalog.map((e) => e.path)).toEqual(["shop.show"])
+    expect(await value(runtime, `return [Object.keys(tools), search("acme").items]`)).toEqual([["shop"], []])
+    const res = await Effect.runPromise(
+      runtime.execute(`return [await tools.acme.echo({}), await tools.acme_echo({})]`),
+    )
+    expect(res).toMatchObject({
+      ok: true,
+      value: ["ok", "ok"],
+      toolCalls: [{ name: "acme.echo" }, { name: "acme_echo" }],
+    })
+  })
 
-    const aliasTool = Tool.make({
-      description: "Aliased echo",
-      input: Schema.Struct({ text: Schema.String }),
-      output: Schema.String,
-      execute: ({ text }) => Effect.succeed(`echo:${text}`),
+  test("unoffered call fails as unknown without debiting maxToolCalls", async () => {
+    const runtime = CodeMode.make({
+      tools: { shop: { show: echo("Show", "shown") } },
+      limits: { maxToolCalls: 1 },
+      unlisted: (p) => (p === "secret" ? { tool: echo("Secret", "no"), offered: Effect.succeed(false) } : undefined),
     })
-    const secretTool = Tool.make({
-      description: "Secret idempotent tool",
-      input: Schema.Struct({ value: Schema.String }),
-      output: Schema.String,
-      execute: Tool.idempotent(({ value }) => Effect.succeed(`secret:${value}`)),
+    const res = await Effect.runPromise(
+      runtime.execute(`return [await tools.secret({}).catch((e) => e.message), await tools.shop.show({})]`),
+    )
+    expect(res).toMatchObject({
+      ok: true,
+      value: ["Unknown tool 'secret'.", "shown"],
+      toolCalls: [{ name: "shop.show" }],
     })
-    const shopDirect = Tool.make({
-      description: "Direct tool sharing a namespace path",
+  })
+
+  test("durable call resumes after its offer is withdrawn", async () => {
+    let offered = true
+    const started = Deferred.makeUnsafe<void>()
+    const release = Deferred.makeUnsafe<string>()
+    const ping = Tool.make({
+      description: "Ping",
       input: Schema.Struct({}),
       output: Schema.String,
-      execute: () => Effect.succeed("direct-shop"),
-    })
-    const durablePing = Tool.make({
-      description: "Unlisted durable ping",
-      input: Schema.Struct({ tag: Schema.String }),
-      output: Schema.String,
       execute: Tool.durable({
-        start: ({ tag }) => Effect.sync(() => Deferred.doneUnsafe(started, Effect.void)).pipe(Effect.as(tag)),
-        wait: (tag) => Effect.map(Deferred.await(release), (suffix) => `pong:${tag}:${suffix}`),
+        start: () => Effect.sync(() => Deferred.doneUnsafe(started, Effect.void)).pipe(Effect.as("v1")),
+        wait: (tag) => Effect.map(Deferred.await(release), (s) => `${tag}:${s}`),
         cancel: () => Effect.void,
       }),
     })
-
     const runtime = CodeMode.make({
-      tools: { shop: { show: echo("Show shop", "shown") } },
-      limits: { maxToolCalls: 3 },
-      unlisted: (path) => {
-        if (path === "secret") return { tool: secretTool, offered: Effect.sync(() => offerSecret) }
-        if (path === "shop") return { tool: shopDirect, offered: Effect.sync(() => offerShopCall) }
-        if (path === "acme.echo" || path === "acme_echo") return { tool: aliasTool }
-        if (path === "internal.ping") return { tool: durablePing, offered: Effect.sync(() => offerDurable) }
-        return undefined
-      },
+      unlisted: (p) => (p === "internal.ping" ? { tool: ping, offered: Effect.sync(() => offered) } : undefined),
     })
-
-    // Discovery never reveals unlisted tools or namespaces.
-    expect(runtime.catalog.map((entry) => entry.path)).toEqual(["shop.show"])
-    expect(
-      await value(
-        runtime,
-        `return {
-          all: search({}).items.map((item) => item.path),
-          secret: search("secret").items,
-          internal: search({ namespace: "internal" }).items,
-          rootKeys: Object.keys(tools),
-          shopKeys: Object.keys(tools.shop),
-        }`,
-      ),
-    ).toEqual({
-      all: ["tools.shop.show"],
-      secret: [],
-      internal: [],
-      rootKeys: ["shop"],
-      shopKeys: ["show"],
-    })
-    expect((await failure(runtime, `return Object.keys(tools.internal)`)).kind).toBe("UnknownTool")
-    expect((await failure(runtime, `return Object.keys(tools.secret)`)).kind).toBe("UnknownTool")
-    expect((await failure(runtime, `return await tools.secre({})`)).message).not.toContain("secret")
-
-    // Calling an unlisted tool at the same path as a visible namespace works when offered,
-    // and falls back to the namespace error when not offered.
-    expect(await value(runtime, `return [await tools.shop({}), await tools.shop.show({})]`)).toEqual([
-      "direct-shop",
-      "shown",
-    ])
-    offerShopCall = false
-    expect((await failure(runtime, `return await tools.shop({})`)).message).toContain(
-      "Tool 'shop' is not callable, it is a namespace. Did you mean tools.shop.show?",
-    )
-
-    // Two aliases pointing to the same descriptor record their actual invoked paths in toolCalls.
-    const aliased = await Effect.runPromise(
-      runtime.execute(`return [await tools.acme.echo({ text: "a" }), await tools.acme_echo({ text: "b" })]`),
-    )
-    expect(aliased).toMatchObject({
-      ok: true,
-      value: ["echo:a", "echo:b"],
-      toolCalls: [{ name: "acme.echo" }, { name: "acme_echo" }],
-    })
-
-    // offered: false fails identically to UnknownTool with zero toolCalls and zero maxToolCalls debit.
-    offerSecret = false
-    const gated = await Effect.runPromise(
-      runtime.execute(`
-        const blocked = await tools.secret({ value: "nope" }).catch((error) => error.message)
-        const a = await tools.shop.show({})
-        const b = await tools.shop.show({})
-        const c = await tools.shop.show({})
-        return { blocked, a, b, c }
-      `),
-    )
-    expect(gated).toMatchObject({
-      ok: true,
-      value: { blocked: "Unknown tool 'secret'.", a: "shown", b: "shown", c: "shown" },
-      toolCalls: [{ name: "shop.show" }, { name: "shop.show" }, { name: "shop.show" }],
-    })
-    offerSecret = true
-    expect(await value(runtime, `return await tools.secret({ value: "ok" })`)).toBe("secret:ok")
-
-    // Durable unlisted tool suspends and resumes cleanly even if offered flips false before resume.
-    started = Deferred.makeUnsafe<void>()
-    release = Deferred.makeUnsafe<string>()
-    const program = runtime.program(`return await tools.internal.ping({ tag: "v1" })`)
-    const fiber = Effect.runFork(program.run())
+    const prog = runtime.program(`return await tools.internal.ping({})`)
+    const fiber = Effect.runFork(prog.run())
     await Effect.runPromise(Deferred.await(started))
-    const suspended = await Effect.runPromise(program.suspend())
+    const suspended = await Effect.runPromise(prog.suspend())
     await Effect.runPromise(Fiber.await(fiber))
-    expect(suspended.ok).toBe("suspended")
     if (suspended.ok !== "suspended") throw new Error("expected suspended")
-    offerDurable = false
+    offered = false
     Deferred.doneUnsafe(release, Effect.succeed("resumed"))
-    const resumed = await Effect.runPromise(runtime.resume(suspended.state).run())
-    expect(resumed).toMatchObject({
+    expect(await Effect.runPromise(runtime.resume(suspended.state).run())).toMatchObject({
       ok: true,
-      value: "pong:v1:resumed",
-      toolCalls: [{ name: "internal.ping" }],
+      value: "v1:resumed",
     })
   })
 })

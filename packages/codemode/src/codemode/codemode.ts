@@ -139,7 +139,6 @@ export type Session<R = never> = {
 }
 
 type UnlistedResolver = (path: string) => ToolRuntime.Unlisted<any> | undefined
-
 type UnlistedServices<U> = [U] extends [never]
   ? never
   : U extends (path: string) => ToolRuntime.Unlisted<infer R> | undefined
@@ -156,10 +155,7 @@ export type Options<
 > = {
   /** Explicit tools exposed to the program as `tools`. */
   tools?: Provided & Tools<Services<Provided>>
-  /**
-   * Resolves tools outside the visible tool tree (omitted from `catalog`, `search()`, `Object.keys(tools)`,
-   * and unknown-tool suggestions) by canonical dotted path.
-   */
+  /** Resolves tools outside the visible tree by canonical dotted path. */
   readonly unlisted?: Unlisted | undefined
   /** Hooks around every tool and extension call the program makes; see `Hooks`. */
   hooks?: ToolRuntime.Hooks<Environment<Provided, Extensions, Unlisted>>

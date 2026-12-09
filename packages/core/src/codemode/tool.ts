@@ -144,12 +144,10 @@ export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeT
   defaultValue: () => undefined,
 })
 
-/** Per-execution predicate for offered direct tools (e.g. reflecting post-hook `input.definitions`). */
+/** Per-execution override for offered direct tools (e.g. post-hook `input.definitions`). */
 export const DirectOffers = Context.Reference<((id: string) => boolean) | undefined>(
   "@opencode/CodeModeTool/DirectOffers",
-  {
-    defaultValue: () => undefined,
-  },
+  { defaultValue: () => undefined },
 )
 
 /**
@@ -194,7 +192,6 @@ export type Api = CodeModeApi.Service | Location.Service
 
 export type Inventory = {
   readonly tools: ReadonlyMap<string, Info>
-  /** Every tool registered in this registry revision, used to resolve offered direct tools lazily. */
   readonly registry?: ReadonlyMap<string, Info>
   readonly namespaces?: ReadonlyMap<string, ToolNamespace>
   /** Each tool's registered direct definition, by registry ID. */
@@ -242,7 +239,7 @@ const description = (full: boolean, repl: boolean) =>
     full
       ? "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`."
       : "`fetch` does HTTP. No imports, direct filesystem access or timers (no `setTimeout` or sleep). All other external access is via `tools`.",
-    'Inside `execute`, call tools listed in the Code Mode catalog instructions or returned by `search` via `tools` with their exact paths and signatures. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
+    'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
     ...(full
@@ -659,7 +656,6 @@ export const create = (options: {
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
-  /** Whether this snapshot offers the given direct tool ID (overridable per call via `DirectOffers`). */
   readonly offers?: (id: string) => boolean
 }) => {
   const locationInfo =
@@ -1239,18 +1235,19 @@ function unlisted(inventory: Inventory): ((path: string) => CodeMode.Unlisted<Ru
   const registry = inventory.registry
   if (registry === undefined) return undefined
   const cache = new Map<string, CodeMode.Unlisted<Run>>()
-  return (path: string) => {
+  return (path) => {
     const id = path.replaceAll(".", "_")
     const registration = registry.get(id)
-    if (registration === undefined || inventory.tools.has(id)) return undefined
+    if (!registration || inventory.tools.has(id)) return undefined
     if (path !== id && path !== qualifiedName(registration)) return undefined
-    const cached = cache.get(id)
-    if (cached !== undefined) return cached
-    const entry: CodeMode.Unlisted<Run> = {
-      tool: adaptTool(inventory, id, registration),
-      offered: Run.use((run) => Effect.succeed(run.offers(id))),
+    let entry = cache.get(id)
+    if (entry === undefined) {
+      entry = {
+        tool: adaptTool(inventory, id, registration),
+        offered: Run.use((run) => Effect.succeed(run.offers(id))),
+      }
+      cache.set(id, entry)
     }
-    cache.set(id, entry)
     return entry
   }
 }

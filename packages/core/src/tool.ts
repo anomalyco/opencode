@@ -736,23 +736,23 @@ const layer = Layer.effect(
                 // background receipt could start a job its script would never get to run.
                 if (mode.full && handoff.active()) return yield* new Tool.Error({ message: ServerHandoff.REFUSED })
                 // Like an execute program, it moves to the background when it runs long.
-                const run = (ctx: Tool.Context) => {
-                  const ran = (
-                    found
-                      ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
-                      : executeTool(codemode.tool, name, event.input, ctx, reachable)
-                  ).pipe(Effect.provideService(CodeModeSnapshots.Service, snapshots))
-                  if (found || !input.definitions) return ran
-                  const definitions = input.definitions
-                  let advertised: Set<string> | undefined
-                  return ran.pipe(
-                    Effect.provideService(CodeModeTool.DirectOffers, (id) => {
-                      if (!direct.has(id)) return false
-                      advertised ??= new Set(Array.from(definitions.values(), (item) => item.name))
-                      return advertised.has(id)
-                    }),
+                let advertised: Set<string> | undefined
+                const directOffers =
+                  found || !input.definitions
+                    ? undefined
+                    : (id: string) => {
+                        if (!direct.has(id)) return false
+                        advertised ??= new Set(Array.from(input.definitions!.values(), (item) => item.name))
+                        return advertised.has(id)
+                      }
+                const run = (ctx: Tool.Context) =>
+                  (found
+                    ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
+                    : executeTool(codemode.tool, name, event.input, ctx, reachable)
+                  ).pipe(
+                    Effect.provideService(CodeModeSnapshots.Service, snapshots),
+                    Effect.provideService(CodeModeTool.DirectOffers, directOffers),
                   )
-                }
                 const background = yield* CodeModeJob.Current
                 if (!background) return yield* run(context)
                 if (found) return yield* background(context, run)

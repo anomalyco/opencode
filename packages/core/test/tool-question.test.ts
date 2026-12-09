@@ -258,30 +258,22 @@ describe("QuestionTool", () => {
     }),
   )
 
-  it.effect("anchors question form metadata to the execute call ID when called inside Code Mode", () =>
+  it.effect("anchors question form metadata to the execute call ID inside Code Mode", () =>
     Effect.gen(function* () {
       captured = undefined
       reject = false
       deny = false
-      const registryService = yield* Tool.Service
-      const result = yield* executeTool(registryService, {
+      const code = `return await tools.question(${JSON.stringify(questionInput)})`
+      const result = yield* executeTool(yield* Tool.Service, {
         sessionID,
         ...toolIdentity,
-        call: {
-          type: "tool-call",
-          id: "call-execute-question",
-          name: "execute",
-          input: { code: `return await tools.question(${JSON.stringify(questionInput)})` },
-        },
+        call: { type: "tool-call", id: "call-ex-q", name: "execute", input: { code } },
       })
-
       expect(capturedInput()?.metadata).toEqual({
         kind: "question",
-        tool: { messageID: toolIdentity.messageID, id: "call-execute-question" },
+        tool: { messageID: toolIdentity.messageID, id: "call-ex-q" },
       })
-      expect(result).toMatchObject({
-        output: { output: JSON.stringify({ answers: [["Build"]] }) },
-      })
+      expect(result).toMatchObject({ output: { output: '{"answers":[["Build"]]}' } })
     }),
   )
 })

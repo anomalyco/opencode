@@ -69,23 +69,22 @@ export const Plugin = {
               })
               .pipe(
                 Effect.mapError((error) => new ToolFailure({ message: "Permission denied: question", error })),
-                Effect.andThen(
-                  Effect.flatMap(CodeModeTool.Parent, (parent) =>
-                    forms
-                      .ask({
-                        sessionID: context.sessionID,
-                        title: "Questions",
-                        metadata: {
-                          kind: "question",
-                          tool: { messageID: context.messageID, id: parent ?? context.id },
-                        },
-                        fields: [
-                          toField(input.questions[0], 0),
-                          ...input.questions.slice(1).map((question, index) => toField(question, index + 1)),
-                        ],
-                      })
-                      .pipe(Effect.orDie),
-                  ),
+                Effect.andThen(CodeModeTool.Parent),
+                Effect.andThen((parent) =>
+                  forms
+                    .ask({
+                      sessionID: context.sessionID,
+                      title: "Questions",
+                      metadata: {
+                        kind: "question",
+                        tool: { messageID: context.messageID, id: parent ?? context.id },
+                      },
+                      fields: [
+                        toField(input.questions[0], 0),
+                        ...input.questions.slice(1).map((question, index) => toField(question, index + 1)),
+                      ],
+                    })
+                    .pipe(Effect.orDie),
                 ),
                 Effect.flatMap((state) => {
                   // Deliberate defect tunnel (see Permission.assert): a dismissal must dodge
