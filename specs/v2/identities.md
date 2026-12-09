@@ -93,13 +93,14 @@ Providers and remote MCP servers take an `identity`. The token is sent as `Autho
 }
 ```
 
-When a gateway expects the token somewhere else, `{identity:<id>}` can be used in `headers`, like `{env:...}` and `{file:...}`:
+When a gateway expects the token somewhere else, `{identity:<id>}` can be used in `headers`, like `{env:...}` and `{file:...}`. The provider must also name that identity in `identity`, which is what offers its sign-in; the token is then sent only in that header, with no `Authorization` header.
 
 ```jsonc
 {
   "providers": {
     "portkey": {
       "settings": { "baseURL": "https://api.portkey.ai/v1" },
+      "identity": "acme",
       "headers": { "x-portkey-api-key": "{identity:acme}" },
     },
   },

@@ -8,9 +8,12 @@ import { Credential } from "@opencode/core/credential"
 import { Flag } from "@opencode/core/flag"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
+import { Model } from "@opencode/core/model"
+import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
+import { AI, ai } from "@opencode/ai/effect"
 import { Effect, Exit, Schedule, Schema } from "effect"
 import { identityProvider, seconds } from "./fixture/oidc"
 import { tmpdir } from "./fixture/tmpdir"
@@ -142,6 +145,53 @@ describe("Identity", () => {
       const provider = yield* providers.get(Provider.ID.make("acme-ai"))
       expect(provider?.experimental?.identity).toBe("acme")
       expect(provider?.integrationID).toBeUndefined()
+    }),
+  )
+
+  it.live("sends the token only in the header that references the identity the provider names", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      // The gateway: records each request's headers and refuses it.
+      const requests: Headers[] = []
+      const gatewayServer = Bun.serve({
+        port: 0,
+        fetch: (request) => {
+          requests.push(request.headers)
+          return Response.json({ error: { message: "captured" } }, { status: 400 })
+        },
+      })
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => Promise.all([idp.server.stop(true), gatewayServer.stop(true)])),
+      )
+      yield* configure({
+        identities: oidc(idp.issuer).identities,
+        providers: {
+          portkey: {
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: `${gatewayServer.url.origin}/v1` },
+            headers: { "x-portkey-api-key": "{identity:acme}" },
+            identity: "acme",
+            models: { chat: { name: "Chat" } },
+          },
+        },
+      })
+      const portkey = Integration.ID.make("portkey")
+      expect((yield* (yield* Integration.Service).get(portkey))?.methods).toEqual([
+        { id: viaAcme, type: "oauth", label: "Sign in with Acme SSO" },
+      ])
+      expect((yield* signIn(portkey)).status.status).toBe("complete")
+      expect((yield* saved()).value.metadata).toMatchObject({ issuer: idp.issuer, client_id: "opencode" })
+
+      const selected = yield* (yield* Model.Service).get(Provider.ID.make("portkey"), Model.ID.make("chat"))
+      if (!selected) throw new Error("Expected the configured model")
+      const resolved = yield* ModelResolver.Service.pipe(
+        Effect.flatMap((resolver) => resolver.resolveModel(selected)),
+        Effect.provide(ModelResolver.layer),
+      )
+      yield* ai.generate({ model: resolved.model, prompt: "Hello" }).pipe(Effect.provide(AI.layer), Effect.exit)
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.get("x-portkey-api-key")).toBe("access-1")
+      expect(requests[0]?.get("authorization")).toBeNull()
     }),
   )
 

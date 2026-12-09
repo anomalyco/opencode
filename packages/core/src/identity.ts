@@ -79,6 +79,10 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Id
 export const configured = (entries: readonly Entry[]): Record<string, ConfigIdentity.Info> =>
   Object.assign({}, ...entries.flatMap((entry) => (entry.type === "document" ? [entry.info.identities ?? {}] : [])))
 
+/** The identities header values reference as `{identity:<id>}`. */
+export const referenced = (headers: Readonly<Record<string, string>> | undefined) =>
+  new Set(Object.values(headers ?? {}).flatMap((value) => Array.from(value.matchAll(PLACEHOLDER), (m) => m[1])))
+
 /** Sends `token` as the bearer token, replacing any `Authorization` header in `headers`. */
 export const bearer = (
   headers: Readonly<Record<string, string>> | undefined,
@@ -298,9 +302,7 @@ const layer = Layer.effect(
         Error
       > {
         if (!headers || !(yield* flags.enabled("identities"))) return headers && { ...headers }
-        const ids = new Set(
-          Object.values(headers).flatMap((value) => Array.from(value.matchAll(PLACEHOLDER), (m) => m[1])),
-        )
+        const ids = referenced(headers)
         if (ids.size === 0) return { ...headers }
         const tokens = new Map(
           yield* Effect.forEach(ids, (id) => token(id).pipe(Effect.map((value) => [id, value] as const))),
