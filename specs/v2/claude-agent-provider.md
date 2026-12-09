@@ -88,8 +88,6 @@ Users can configure the `anthropic` provider and its models in opencode config; 
 | opencode                 | Claude Code                     |
 | ------------------------ | ------------------------------- |
 | `settings.baseURL`       | `ANTHROPIC_BASE_URL`            |
-| `settings.apiKey`        | `ANTHROPIC_API_KEY`             |
-| `settings.authToken`     | `ANTHROPIC_AUTH_TOKEN`          |
 | `settings.headerTimeout` | `API_TIMEOUT_MS`                |
 | `settings.chunkTimeout`  | `CLAUDE_STREAM_IDLE_TIMEOUT_MS` |
 | `settings.configDir`     | `CLAUDE_CONFIG_DIR`             |
@@ -99,11 +97,12 @@ Users can configure the `anthropic` provider and its models in opencode config; 
 | max output tokens        | `CLAUDE_CODE_MAX_OUTPUT_TOKENS` |
 
 - A model's config overrides the provider's.
+- `settings.apiKey` and `settings.authToken` are not passed on. A saved login outranks config credentials for every provider, and Anthropic's API key account uses the same config block. `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the user's shell still reaches Claude.
 - Settings are applied in this order, with later ones winning: the user's shell, then opencode config, then the settings we turn off.
 - Changing any of these restarts the Claude process.
 - Without an explicit max output, we drop opencode's automatic limit and let Claude pick its own.
 - `configDir` expands a leading `~/`, because Claude Code does not. Each config folder has its own transcripts, so a session keeps one record per folder, and forks are made and deleted in the folder they belong to.
-- `configDir` can be a list. When a subscription limit refuses a request before any output, the request retries on the next folder. A session starts on the folder that last answered it, then the last folder that worked; a side call starts on its parent's folder and never moves it. API keys and auth tokens never rotate.
+- `configDir` can be a list. When a subscription limit refuses a request before any output, the request retries on the next folder. A session starts on the folder that last answered it, then the last folder that worked; a side call starts on its parent's folder and never moves it.
 - A model with its own `configDir` runs another account. Its chats do not change the provider's login status, prices or model list, which describe the provider's own folder. Every folder in the provider's list is its own, so those follow the folder a chat last started on.
 - A `configDir` of `~/.claude` is the default folder, and is used by not setting `CLAUDE_CONFIG_DIR`. Setting it moves Claude Code's state from `~/.claude.json` to `~/.claude/.claude.json`, which can hold an older model list, and would give existing sessions a new record. It stays set when opencode itself was started with `CLAUDE_CONFIG_DIR`, since leaving it out would then run that folder.
 

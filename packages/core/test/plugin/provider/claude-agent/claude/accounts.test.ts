@@ -269,20 +269,6 @@ describe("Claude accounts", () => {
     }),
   )
 
-  it.effect("an API key in settings skips rotation", () =>
-    Effect.gen(function* () {
-      const claude = FakeClaude.make([FakeClaude.expectStartup(), limitTurn(), FakeClaude.expectInterrupt()])
-      const test = yield* TestSessions.start(claude, TestSessions.storage(), pool)
-      const keyed = yield* TestSessions.rotating(test.accounts, { ...pool, apiKey: "sk-test" })
-      const parts = yield* TestSessions.reply(keyed, first, "session-key")
-      expect(parts.some((part) => part.type === "error")).toBe(true)
-      expect(claude.runs.map((run) => run.env.CLAUDE_CONFIG_DIR)).toEqual([a])
-      expect(test.storage.data.has("accounts/session-key")).toBe(false)
-      yield* test.registry.close()
-      claude.check()
-    }),
-  )
-
   it.effect("a new fork starts on its parent's account and forks the parent's transcript", () =>
     Effect.gen(function* () {
       const claude = FakeClaude.make([

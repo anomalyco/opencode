@@ -41,9 +41,8 @@ export function connectionEnv(connection: {
 }): Record<string, string> {
   const env: Record<string, string> = {}
   const settings = connection.settings ?? {}
+  // `apiKey` and `authToken` are left out: a saved login outranks config credentials, as for every provider.
   if (typeof settings.baseURL === "string") env.ANTHROPIC_BASE_URL = settings.baseURL
-  if (typeof settings.apiKey === "string") env.ANTHROPIC_API_KEY = settings.apiKey
-  if (typeof settings.authToken === "string") env.ANTHROPIC_AUTH_TOKEN = settings.authToken
   if (typeof settings.headerTimeout === "number") env.API_TIMEOUT_MS = String(settings.headerTimeout)
   if (typeof settings.chunkTimeout === "number") env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = String(settings.chunkTimeout)
   // ClaudeAccounts picks the folder for each request. The login check and model list use the first.

@@ -78,8 +78,6 @@ They override the same variables set in your shell.
 | Config | Claude Code variable |
 | --- | --- |
 | `settings.baseURL` | `ANTHROPIC_BASE_URL` |
-| `settings.apiKey` | `ANTHROPIC_API_KEY` |
-| `settings.authToken` | `ANTHROPIC_AUTH_TOKEN` |
 | `settings.headerTimeout` | `API_TIMEOUT_MS` |
 | `settings.chunkTimeout` | `CLAUDE_STREAM_IDLE_TIMEOUT_MS` |
 | `settings.configDir` | `CLAUDE_CONFIG_DIR` |
@@ -87,6 +85,9 @@ They override the same variables set in your shell.
 | `body` | `CLAUDE_CODE_EXTRA_BODY` |
 
 Set them on a model to override the provider's values for that model.
+
+`apiKey` and `authToken` are not passed to Claude Code. To run it on an API key or a gateway token, set
+`ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in your shell.
 
 ## Use a second Claude account
 
@@ -147,7 +148,7 @@ Then list the folders:
 ```
 
 A chat stays on the account that last answered it, and new chats start on the account that worked last. Rotation only
-applies to Claude subscription logins, not to `apiKey` or `authToken`.
+applies to Claude subscription logins.
 
 ## Web search
 

@@ -648,7 +648,8 @@ describe("ClaudeAgentPlugin provider config", () => {
 
       const check = claude.runs[0]!.env
       expect(check.ANTHROPIC_BASE_URL).toBe("https://gateway.example")
-      expect(check.ANTHROPIC_AUTH_TOKEN).toBe("config-token")
+      // A saved login outranks credentials from config
+      expect(check.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
       expect(check.API_TIMEOUT_MS).toBe("60000")
       expect(check.CLAUDE_STREAM_IDLE_TIMEOUT_MS).toBe("600000")
       expect(check.ANTHROPIC_CUSTOM_HEADERS).toBe("X-Team: core")
@@ -671,7 +672,7 @@ describe("ClaudeAgentPlugin provider config", () => {
       const chat = claude.runs.find((run) => run.args.includes("--include-partial-messages"))!.env
       expect(chat.ANTHROPIC_BASE_URL).toBe("https://haiku-gateway.example")
       expect(chat.CLAUDE_CONFIG_DIR).toBe(path.join(os.homedir(), ".claude-work"))
-      expect(chat.ANTHROPIC_AUTH_TOKEN).toBe("config-token")
+      expect(chat.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
       expect(chat.ANTHROPIC_CUSTOM_HEADERS).toBe("X-Team: core\nX-Model: haiku")
       expect(chat.CLAUDE_CODE_EXTRA_BODY).toBe(JSON.stringify({ metadata: { user_id: "dan" } }))
       yield* registry.close()

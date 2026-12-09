@@ -26,11 +26,7 @@ export function make(input: { readonly sessions: ClaudeSessions.Interface; reado
     request: ClaudeSessions.Request,
     configDirs: readonly string[],
   ) {
-    const connection = request.connection
-    // An API key or token logs in the same way whatever the folder, so those requests never rotate.
-    if (configDirs.length < 2 || connection?.ANTHROPIC_API_KEY || connection?.ANTHROPIC_AUTH_TOKEN) {
-      return yield* input.sessions.run(request)
-    }
+    if (configDirs.length < 2) return yield* input.sessions.run(request)
     const own = request.sessionID ? yield* read(key(request.sessionID)) : undefined
     const last = yield* read(LAST)
     // Side calls and new forks start on their parent chat's account, which has its transcript and prompt cache.
@@ -43,7 +39,7 @@ export function make(input: { readonly sessions: ClaudeSessions.Interface; reado
       const attempt = watch(request.emit)
       yield* input.sessions.run({
         ...request,
-        connection: { ...connection, CLAUDE_CONFIG_DIR: dir },
+        connection: { ...request.connection, CLAUDE_CONFIG_DIR: dir },
         emit: attempt.emit,
       })
       const error = attempt.error()
