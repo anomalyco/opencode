@@ -72,6 +72,8 @@ pub struct VtCore {
     scrollback_max_bytes: usize,
     /// Bytes fed so far: a program's output, a restored screen, a clear.
     pub(crate) written: u64,
+    /// True when `row_cache`, `title`, or `pwd` changed since `worker_cache_bytes` was last synced.
+    pub(crate) cache_bytes_dirty: bool,
 }
 
 impl VtCore {
@@ -111,6 +113,7 @@ impl VtCore {
             scrollback_lines,
             scrollback_max_bytes: max_bytes,
             written: 0,
+            cache_bytes_dirty: false,
         };
         core.apply_theme_colors(&theme);
         Ok(core)
@@ -142,6 +145,7 @@ impl VtCore {
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
         self.row_lru.clear();
+        self.cache_bytes_dirty = true;
         if scheme_changed
             && self.mode_enabled(GHOSTTY_MODE_COLOR_SCHEME_REPORT)
             && let Some(report) = self.color_scheme_report()
@@ -198,11 +202,13 @@ impl VtCore {
         self.snapshot_dirty = SnapshotDirty::Dirty;
         if std::mem::take(&mut self.cb_mut().title_dirty) {
             self.title = self.term.query_string(TerminalString::Title);
+            self.cache_bytes_dirty = true;
             let title = self.title.clone();
             self.cb_mut().events.push(VtEvent::TitleChanged(title));
         }
         if std::mem::take(&mut self.cb_mut().pwd_dirty) {
             self.pwd = self.term.query_string(TerminalString::Pwd);
+            self.cache_bytes_dirty = true;
             let pwd = self.pwd.clone();
             self.cb_mut().events.push(VtEvent::PwdChanged(pwd));
         }
@@ -244,6 +250,7 @@ impl VtCore {
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
         self.row_lru.clear();
+        self.cache_bytes_dirty = true;
     }
 
     /// Opaque activity token bumped by `libghostty-vt` when scrollback compression work changes.
@@ -272,6 +279,39 @@ impl VtCore {
             self.row_lru.clear();
             self.row_lru.shrink_to(0);
         }
+        self.cache_bytes_dirty = true;
+    }
+
+    /// Publishes updated off-screen cache bytes to `shared` only when cache state changed.
+    pub(crate) fn sync_cache_bytes(&mut self, shared: &crate::pty::SharedState) {
+        if std::mem::take(&mut self.cache_bytes_dirty) {
+            shared
+                .worker_cache_bytes
+                .store(self.cached_row_bytes(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Approximate off-screen heap bytes held by `VtCore`'s row cache and metadata strings,
+    /// excluding rows already shared with `last_viewport_rows` (counted by `TerminalSnapshot`).
+    pub(crate) fn cached_row_bytes(&self) -> usize {
+        let mut total = self.title.capacity().saturating_add(self.pwd.capacity());
+        total = total.saturating_add(
+            self.row_cache
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(u128, Arc<TerminalRow>)>() + 8),
+        );
+        total = total.saturating_add(self.row_lru.capacity().saturating_mul(std::mem::size_of::<u128>()));
+        total = total.saturating_add(
+            self.last_viewport_rows
+                .capacity()
+                .saturating_mul(std::mem::size_of::<Arc<TerminalRow>>()),
+        );
+        for row in self.row_cache.values() {
+            if !self.last_viewport_rows.iter().any(|v| Arc::ptr_eq(v, row)) {
+                total = total.saturating_add(row.estimated_bytes());
+            }
+        }
+        total
     }
 
     pub fn scroll(&mut self, op: ScrollOp) {
@@ -286,5 +326,47 @@ impl VtCore {
 
     pub fn mode_enabled(&self, mode: GhosttyMode) -> bool {
         self.term.mode_enabled(mode)
+    }
+}
+
+impl crate::TerminalSession {
+    /// Approximate retained heap bytes for this session's `Arc<SharedState>`, published snapshot,
+    /// off-screen worker row cache, queued events, and selection/status strings (strictly
+    /// non-blocking via `try_lock`).
+    pub fn estimated_bytes(&self) -> usize {
+        use std::sync::atomic::Ordering;
+        let snap = self
+            .shared
+            .snapshot
+            .try_lock()
+            .map(|guard| Arc::clone(&*guard))
+            .map_or(0, |s| s.estimated_bytes());
+        let worker = self.shared.worker_cache_bytes.load(Ordering::Relaxed);
+        let selected = self
+            .shared
+            .selected_text
+            .try_lock()
+            .map_or(0, |g| g.as_ref().map_or(0, String::capacity));
+        let status = self.shared.status.try_lock().map_or(0, |g| match &*g {
+            crate::SessionStatus::Failed(msg) => msg.capacity(),
+            _ => 0,
+        });
+        let events = self.shared.events.try_lock().map_or(0, |evs| {
+            let items = evs.capacity().saturating_mul(std::mem::size_of::<VtEvent>());
+            let strings = evs
+                .iter()
+                .map(|e| match e {
+                    VtEvent::TitleChanged(s) | VtEvent::PwdChanged(s) => s.capacity(),
+                    VtEvent::Bell | VtEvent::RenderHold(_) => 0,
+                })
+                .fold(0usize, usize::saturating_add);
+            items.saturating_add(strings)
+        });
+        std::mem::size_of::<crate::pty::SharedState>()
+            .saturating_add(snap)
+            .saturating_add(worker)
+            .saturating_add(selected)
+            .saturating_add(status)
+            .saturating_add(events)
     }
 }

@@ -21,6 +21,11 @@ use terminal::{CursorShape, TerminalSnapshot};
 
 pub(crate) use self::pointer::poll_edge_scroll;
 pub use self::quote::{QuotePlace, QuoteSource};
+pub use self::rows::{clear_idle_rows, trim_hidden_rows};
+pub(crate) use self::rows::{
+    estimated_bytes as grid_rows_estimated_bytes, evict_expired_rows, evict_tab_rows, has_cached_rows,
+    mark_tab_narrow_shown, scan_hidden_rows, trim_hidden_rows_for_pane,
+};
 use self::pointer::{ViewportInput, attach_text_drag, attach_viewport_handlers, render_quote_bar, render_scrollbar};
 use self::rows::{build_rows, cell_fg_color};
 use crate::mount::TextDrag;
@@ -222,6 +227,7 @@ pub fn render_terminal_pane<H: TerminalSurfaceHost + 'static>(
         fit_cols,
         body_h,
         focused,
+        shown,
     );
 
     // A stopped attachment keeps its last screen under Desktop's notice (`text-12-regular
@@ -297,6 +303,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
     fit_cols: u16,
     body_h: f32,
     focused: bool,
+    shown: bool,
 ) -> El {
     let style_key = (font_choice, style.size.to_bits(), cell_w.to_bits(), cell_h.to_bits(), scale.to_bits());
     let avail_h = body_h.max(cell_h);
@@ -316,7 +323,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
     let follows = !hovered.is_empty() && follow_mod;
 
     let cols = snap.screen_rows.first().map_or(fit_cols, |r| r.cells.len() as u16);
-    let rows = build_rows(s.terminal(), &tab.id, snap, p, style, style_key, cell_w, cell_h, scale, slot_rows);
+    let rows = build_rows(&tab.id, snap, p, style, style_key, cell_w, cell_h, scale, slot_rows, shown);
     let input = ViewportInput {
         ws_key: ws_key.to_owned(),
         tab_id: tab.id.clone(),

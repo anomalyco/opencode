@@ -367,7 +367,7 @@ impl Worker<'_> {
             self.screen.show(self.shared, self.waker, reply);
         }
         if !more {
-            self.screen.tick_idle();
+            self.screen.tick_idle(self.shared);
         }
         (Flow::Continue, more)
     }

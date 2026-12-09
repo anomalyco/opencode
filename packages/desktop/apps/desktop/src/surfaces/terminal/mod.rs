@@ -37,7 +37,7 @@ fn from_session_pane(pane: SessionPane) -> PaneTarget {
 fn write_terminal_storage_batch(
     namespace: &'static str,
     prefix: String,
-    rows: Vec<(String, Option<String>)>,
+    rows: Vec<(String, persist::BatchRow)>,
 ) {
     crate::storage::with_storage(move |s| {
         // Evicted workspaces (past the 20 kept) leave with the save that dropped them.
@@ -48,9 +48,14 @@ fn write_terminal_storage_batch(
         }
         for (key, value) in rows {
             match value {
-                Some(v) => s.state().set(namespace, &key, v),
-                None => s.state().delete(namespace, &key),
-            };
+                persist::BatchRow::Keep => {}
+                persist::BatchRow::Set(v) => {
+                    let _ = s.state().set(namespace, &key, v);
+                }
+                persist::BatchRow::Delete => {
+                    let _ = s.state().delete(namespace, &key);
+                }
+            }
         }
     });
 }
@@ -174,6 +179,10 @@ impl TerminalSurfaceHost for App {
 
     fn terminal_storage_writer(&self) -> Option<persist::StorageBatchWriter> {
         Some(write_terminal_storage_batch)
+    }
+
+    fn terminal_storage_reader(&self) -> Option<persist::StorageRowReader> {
+        Some(|ns, key| crate::storage::json(ns, key))
     }
 
     fn open_link(&mut self, sid: &str, href: &str, tx: &mut Tx) {

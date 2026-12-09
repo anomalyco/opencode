@@ -62,6 +62,7 @@ impl VtCore {
                     ));
                     if !self.has_selection {
                         cache_row(&mut self.row_cache, &mut self.row_lru, id, built.clone());
+                        self.cache_bytes_dirty = true;
                     }
                     built
                 }
@@ -223,15 +224,16 @@ fn extract_row(
             fg = resolved_bg;
         }
 
-        // The cell's text straight as UTF-8, inline for nearly every cell (`Grapheme`).
+        // Inline `char` for single-scalar cells, or a slice into `text` for multi-codepoint clusters.
         let grapheme = if summary.grapheme_len > 0 && !flags.contains(CellFlags::WIDE_SPACER_TAIL) {
             let mut small = [0u8; 15];
             let s = cell.grapheme_utf8(&mut small, grapheme_overflow);
             for &b in s.as_bytes() {
                 mix(&mut hash, u64::from(b));
             }
+            let start = text.len();
             text.push_str(s);
-            Grapheme::from(s)
+            Grapheme::from_row_slice(s, start, s.len())
         } else {
             if !flags.contains(CellFlags::WIDE_SPACER_TAIL) {
                 text.push(' ');
@@ -281,12 +283,11 @@ fn extract_row(
 
         cells.push(RenderedCell {
             grapheme,
-            width,
-            fg,
-            bg,
             underline_color,
-            underline,
             flags,
+            fg,
+            width,
+            underline,
             selected,
         });
         col = col.saturating_add(1);

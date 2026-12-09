@@ -408,6 +408,7 @@ pub(crate) fn remove_exited_pty(host: &mut dyn TerminalSurfaceHost, pty_id: &str
 
     // An exited terminal's tab leaves the strip with the panel's listing (it's transient).
     if removed {
+        crate::grid::evict_tab_rows(pty_id);
         persist::queue_terminal_save(host);
     }
     removed

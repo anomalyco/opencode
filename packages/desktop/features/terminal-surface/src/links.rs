@@ -51,14 +51,21 @@ fn line_at(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<Line> {
             if here == (col, row) {
                 at = Some(chars.len());
             }
-            let text: &str = &cell.grapheme;
-            let mut it = text.chars();
-            chars.push(it.next().unwrap_or(' '));
-            cells.push(here);
-            // Combining marks ride on their cell.
-            for extra in it {
-                chars.push(extra);
+            if let Some(ch) = cell.grapheme.single_char() {
+                chars.push(ch);
                 cells.push(here);
+            } else if cell.grapheme.is_empty() {
+                chars.push(' ');
+                cells.push(here);
+            } else {
+                let mut it = row_data.cluster_str(cell.grapheme).chars();
+                chars.push(it.next().unwrap_or(' '));
+                cells.push(here);
+                // Combining marks ride on their cell.
+                for extra in it {
+                    chars.push(extra);
+                    cells.push(here);
+                }
             }
         }
     }
@@ -276,7 +283,10 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
             .is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK));
         let osc8 = linked.then(|| t.session.hyperlink_at(col, row)).flatten();
         let osc8_visible = osc8.as_ref().map(|_| {
-            let cells = snap.screen_rows.get(usize::from(row)).map(|r| r.cells.as_slice()).unwrap_or(&[]);
+            let Some(row_data) = snap.screen_rows.get(usize::from(row)) else {
+                return String::new();
+            };
+            let cells = row_data.cells.as_slice();
             let mut a = usize::from(col);
             while a > 0 && cells.get(a - 1).is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK)) {
                 a -= 1;
@@ -285,13 +295,13 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
             while cells.get(b).is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK)) {
                 b += 1;
             }
-            cells[a..b]
-                .iter()
-                .filter(|c| !c.flags.contains(CellFlags::WIDE_SPACER_TAIL))
-                .map(|c| if c.grapheme.is_empty() { " " } else { c.grapheme.as_str() })
-                .collect::<String>()
-                .trim()
-                .to_owned()
+            let mut visible = String::new();
+            for c in &cells[a..b] {
+                if !c.flags.contains(CellFlags::WIDE_SPACER_TAIL) {
+                    row_data.push_cell_text(c, &mut visible);
+                }
+            }
+            visible.trim().to_owned()
         });
         let plain = if osc8.is_none() { at(&snap, col, row) } else { None };
         let folder = shell_folder(&snap, &t.cwd);

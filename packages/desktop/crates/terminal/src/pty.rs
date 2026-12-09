@@ -9,7 +9,7 @@
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::Duration;
 use rune_core::time::Instant;
@@ -143,20 +143,16 @@ pub(crate) struct SharedState {
     pub(crate) events: Mutex<Vec<VtEvent>>,
     pub(crate) cursor: AtomicI64,
     pub(crate) revealed: AtomicBool,
+    pub(crate) worker_cache_bytes: AtomicUsize,
 }
 
 impl SharedState {
     fn new(snapshot: Arc<TerminalSnapshot>, status: SessionStatus, cursor: i64, revealed: bool) -> SharedState {
         SharedState {
-            snapshot: Mutex::new(snapshot),
-            handoff: Handoff::default(),
-            generation: AtomicU64::new(0),
-            read_at: AtomicU64::new(0),
-            status: Mutex::new(status),
-            selected_text: Mutex::new(None),
-            events: Mutex::new(Vec::new()),
-            cursor: AtomicI64::new(cursor),
-            revealed: AtomicBool::new(revealed),
+            snapshot: Mutex::new(snapshot), handoff: Handoff::default(), generation: AtomicU64::new(0),
+            read_at: AtomicU64::new(0), status: Mutex::new(status), selected_text: Mutex::new(None),
+            events: Mutex::new(Vec::new()), cursor: AtomicI64::new(cursor),
+            revealed: AtomicBool::new(revealed), worker_cache_bytes: AtomicUsize::new(0),
         }
     }
 
@@ -212,7 +208,7 @@ impl SessionPersistHandle {
 }
 
 pub struct TerminalSession {
-    shared: Arc<SharedState>,
+    pub(crate) shared: Arc<SharedState>,
     inbox: Inbox,
 }
 
@@ -513,8 +509,9 @@ impl Screen {
     }
 
     /// Advances the idle scrollback compression and off-screen `row_cache` trimming machine.
-    pub(crate) fn tick_idle(&mut self) {
+    pub(crate) fn tick_idle(&mut self, shared: &SharedState) {
         compress::run(&mut self.compress, &mut self.core);
+        self.core.sync_cache_bytes(shared);
     }
 
     /// Re-arms idle compression after a formatter/selection read that may decompress pages without
@@ -556,6 +553,7 @@ impl Screen {
         if !shared.revealed.load(Ordering::Acquire) && snap.screen_rows.iter().any(|r| !r.trimmed_text().is_empty()) {
             shared.revealed.store(true, Ordering::Release);
         }
+        self.core.sync_cache_bytes(shared);
         *shared.snapshot.lock() = snap;
         shared.generation.fetch_add(1, Ordering::Release);
         waker();
@@ -791,7 +789,7 @@ fn run_stream_worker(
             screen.show(&shared, &waker, reply);
         }
         if !more {
-            screen.tick_idle();
+            screen.tick_idle(&shared);
         }
     }
 }

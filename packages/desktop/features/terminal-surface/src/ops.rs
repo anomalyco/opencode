@@ -236,6 +236,7 @@ pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_
         host.spawn_job(TerminalJob::Remove { pty_id: tab_id.to_owned() });
     }
 
+    grid::evict_tab_rows(tab_id);
     tx.instant();
     persist::queue_terminal_save(host);
 }

@@ -11,6 +11,7 @@ pub mod grid;
 pub mod input;
 pub mod integration;
 pub mod links;
+pub mod memory;
 pub mod menu;
 pub mod mount;
 pub mod narrow;
@@ -453,6 +454,7 @@ impl TerminalWorkspace {
     }
 }
 
+#[derive(Default)]
 pub struct TerminalPane {
     pub workspaces: HashMap<String, TerminalWorkspace>,
     pub stored: HashMap<String, StoredWorkspace>,
@@ -486,31 +488,8 @@ pub struct TerminalPane {
     /// Each server's own shell (by its address), once a terminal with marks needed it;
     /// `None` when it couldn't be told.
     pub server_shells: RefCell<HashMap<String, Option<String>>>,
-}
-
-impl Default for TerminalPane {
-    fn default() -> Self {
-        Self {
-            workspaces: HashMap::new(),
-            stored: HashMap::new(),
-            saved: persist::Saved::default(),
-            lru_order: Vec::new(),
-            blink: CursorBlink::default(),
-            bell: Bell::default(),
-            last_theme: None,
-            painted_dark: Cell::new(None),
-            dirty_flag: Arc::new(AtomicBool::new(false)),
-            story: StoryStage::default(),
-            renaming: rename::Renames::default(),
-            connections: 0,
-            spare_field: TextEdit::default(),
-            focus_claim: FocusClaim::default(),
-            asked: None,
-            pending_paste: None,
-            pending_osc8: None,
-            server_shells: RefCell::new(HashMap::new()),
-        }
-    }
+    /// Explicit idle-trim state for hidden `GRID_ROWS` caches.
+    pub(crate) grid_trim: memory::GridTrim,
 }
 
 impl TerminalPane {
@@ -527,7 +506,11 @@ impl TerminalPane {
         self.lru_order.push(key.to_owned());
         while self.lru_order.len() > MAX_TERMINAL_WORKSPACES {
             let oldest = self.lru_order.remove(0);
-            self.workspaces.remove(&oldest);
+            if let Some(ws) = self.workspaces.remove(&oldest) {
+                for tab in &ws.tabs {
+                    grid::evict_tab_rows(&tab.id);
+                }
+            }
             self.stored.remove(&oldest);
         }
     }
@@ -656,6 +639,10 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
     }
     /// Background-thread batch writer used by debounced terminal persistence (`persist::flush`).
     fn terminal_storage_writer(&self) -> Option<persist::StorageBatchWriter> {
+        None
+    }
+    /// Background-thread row reader used on demand to preserve persisted VT buffers on fallback paths.
+    fn terminal_storage_reader(&self) -> Option<persist::StorageRowReader> {
         None
     }
 

@@ -1,0 +1,226 @@
+//! Persisted terminal workspace models (`StoredPty`, `StoredWorkspace`) and base64url key codec.
+
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
+use terminal::RestoreState;
+
+use crate::MAX_TERMINAL_WORKSPACES;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredPty {
+    pub id: String,
+    pub title: String,
+    pub title_number: usize,
+    pub custom_title: bool,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+    pub scroll_y: Option<usize>,
+    pub cursor: Option<i64>,
+    pub buffer: Option<String>,
+}
+
+impl StoredPty {
+    pub fn to_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(self.id));
+        obj.insert("title".into(), json!(self.title));
+        obj.insert("titleNumber".into(), json!(self.title_number));
+        if self.custom_title {
+            obj.insert("customTitle".into(), json!(true));
+        }
+        if let Some(c) = self.cols {
+            obj.insert("cols".into(), json!(c));
+        }
+        if let Some(r) = self.rows {
+            obj.insert("rows".into(), json!(r));
+        }
+        if let Some(y) = self.scroll_y {
+            obj.insert("scrollY".into(), json!(y));
+        }
+        if let Some(cur) = self.cursor {
+            obj.insert("cursor".into(), json!(cur));
+        }
+        if let Some(buf) = &self.buffer
+            && !buf.is_empty()
+        {
+            obj.insert("buffer".into(), json!(buf));
+        }
+        Value::Object(obj)
+    }
+
+    pub fn from_json(v: &Value) -> Option<Self> {
+        Self::from_json_with(v, true)
+    }
+
+    /// Parses tab metadata without cloning the 2,000-row serialized VT `buffer` into memory.
+    pub fn from_json_meta(v: &Value) -> Option<Self> {
+        Self::from_json_with(v, false)
+    }
+
+    fn from_json_with(v: &Value, include_buffer: bool) -> Option<Self> {
+        let id = v["id"].as_str()?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let title = v["title"].as_str().unwrap_or("").to_owned();
+        let raw_num = v["titleNumber"].as_u64().unwrap_or(0) as usize;
+        let title_number = if raw_num > 0 { raw_num } else { number_from_title(&title).unwrap_or(0) };
+        let custom_title = v["customTitle"].as_bool().unwrap_or(false);
+        let cols = v["cols"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|&n| n > 0);
+        let rows = v["rows"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|&n| n > 0);
+        let scroll_y = v["scrollY"].as_u64().map(|n| n as usize);
+        let cursor = v["cursor"].as_i64();
+        let buffer = include_buffer
+            .then(|| v["buffer"].as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+            .flatten();
+        Some(Self { id: id.to_owned(), title, title_number, custom_title, cols, rows, scroll_y, cursor, buffer })
+    }
+
+    pub fn to_restore_state(&self) -> RestoreState {
+        RestoreState {
+            buffer: self.buffer.as_deref().unwrap_or("").as_bytes().to_vec(),
+            cols: self.cols,
+            rows: self.rows,
+            scroll_y: self.scroll_y,
+            cursor: self.cursor,
+        }
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.id
+            .capacity()
+            .saturating_add(self.title.capacity())
+            .saturating_add(self.buffer.as_ref().map_or(0, String::capacity))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StoredWorkspace {
+    pub active: Option<String>,
+    pub all: Vec<StoredPty>,
+}
+
+impl StoredWorkspace {
+    pub fn to_json(&self) -> Value {
+        let all: Vec<Value> = self.all.iter().map(StoredPty::to_json).collect();
+        json!({
+            "active": self.active,
+            "all": all,
+        })
+    }
+
+    pub fn from_json(v: &Value) -> Self {
+        Self::from_json_with(v, true)
+    }
+
+    /// Parses workspace metadata without pinning persisted 2,000-row VT buffers in `TerminalPane::stored`.
+    pub fn from_json_meta(v: &Value) -> Self {
+        Self::from_json_with(v, false)
+    }
+
+    fn from_json_with(v: &Value, include_buffer: bool) -> Self {
+        let mut seen = HashSet::new();
+        let mut all = Vec::new();
+        if let Some(arr) = v["all"].as_array() {
+            for item in arr {
+                if let Some(pty) = StoredPty::from_json_with(item, include_buffer)
+                    && seen.insert(pty.id.clone())
+                {
+                    all.push(pty);
+                }
+            }
+        }
+        let active = v["active"]
+            .as_str()
+            .filter(|id| seen.contains(*id))
+            .map(str::to_owned)
+            .or_else(|| all.first().map(|p| p.id.clone()));
+        Self { active, all }
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let tab_heap: usize = self.all.iter().map(StoredPty::heap_bytes).fold(0, usize::saturating_add);
+        std::mem::size_of::<Self>()
+            .saturating_add(self.active.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.all.capacity().saturating_mul(std::mem::size_of::<StoredPty>()))
+            .saturating_add(tab_heap)
+    }
+}
+
+pub fn number_from_title(title: &str) -> Option<usize> {
+    let rest = title.strip_prefix("Terminal ")?;
+    let n: usize = rest.parse().ok()?;
+    (1..=MAX_TERMINAL_WORKSPACES).contains(&n).then_some(n)
+}
+
+/// A workspace's row, `workspace:<server>:<base64url(directory)>`, as the importer keyed the
+/// old `terminals.json`'s.
+pub(super) fn row_key(server_base: &str, dir: &str) -> String {
+    format!("workspace:{server_base}:{}", base64url_encode(dir.as_bytes()))
+}
+
+pub(super) fn row_dir(key: &str, server_base: &str) -> Option<String> {
+    let encoded = key.strip_prefix("workspace:")?.strip_prefix(server_base)?.strip_prefix(':')?;
+    String::from_utf8(base64url_decode(encoded)?).ok()
+}
+
+fn base64url_encode(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        out.push(char::from(ABC[(n >> 18) as usize & 63]));
+        out.push(char::from(ABC[(n >> 12) as usize & 63]));
+        if chunk.len() > 1 {
+            out.push(char::from(ABC[(n >> 6) as usize & 63]));
+        }
+        if chunk.len() > 2 {
+            out.push(char::from(ABC[n as usize & 63]));
+        }
+    }
+    out
+}
+
+fn base64url_decode(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if b.len() % 4 == 1 {
+        return None;
+    }
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Some(u32::from(c - b'A')),
+        b'a'..=b'z' => Some(u32::from(c - b'a' + 26)),
+        b'0'..=b'9' => Some(u32::from(c - b'0' + 52)),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(b.len() * 3 / 4);
+    for chunk in b.chunks(4) {
+        let v0 = val(chunk[0])?;
+        let v1 = val(chunk[1])?;
+        match chunk.len() {
+            2 => {
+                let n = (v0 << 18) | (v1 << 12);
+                out.push((n >> 16) as u8);
+            }
+            3 => {
+                let v2 = val(chunk[2])?;
+                let n = (v0 << 18) | (v1 << 12) | (v2 << 6);
+                out.push((n >> 16) as u8);
+                out.push((n >> 8) as u8);
+            }
+            _ => {
+                let v2 = val(chunk[2])?;
+                let v3 = val(chunk[3])?;
+                let n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+                out.push((n >> 16) as u8);
+                out.push((n >> 8) as u8);
+                out.push(n as u8);
+            }
+        }
+    }
+    Some(out)
+}

@@ -256,5 +256,6 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
         }
     }
 
+    crate::memory::poll_hidden_grid_trim(host, tx);
     changed
 }
