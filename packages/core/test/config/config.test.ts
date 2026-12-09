@@ -5,6 +5,7 @@ import { Duration, Arbitrary, Clock, Context, Effect, Fiber, Layer, Logger, Sche
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
+import { ConfigHost } from "@opencode/core/config/host"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
 import { ConfigModel } from "@opencode/schema/config/model"
@@ -455,11 +456,11 @@ describe("Config", () => {
 
   test("reads the Config value from reg.exe output", () => {
     expect(
-      ConfigDiscovery.parseRegistryConfig(
+      ConfigHost.parseRegistryConfig(
         '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\opencode\r\n    Config    REG_SZ    {"share": "disabled"}\r\n\r\n',
       ),
     ).toBe('{"share": "disabled"}')
-    expect(ConfigDiscovery.parseRegistryConfig("")).toBeUndefined()
+    expect(ConfigHost.parseRegistryConfig("")).toBeUndefined()
   })
 
   it.live("loads explicit file and content overrides in priority order", () =>

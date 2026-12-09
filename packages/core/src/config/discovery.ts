@@ -68,11 +68,6 @@ export function stripPreferenceMetadata(json: string) {
 /** Windows Group Policy key whose `Config` string value holds managed config; only administrators can write HKLM. */
 export const registryKey = "HKLM\\SOFTWARE\\Policies\\opencode"
 
-/** Reads the `Config` REG_SZ data from `reg.exe query <key> /v Config` output. */
-export function parseRegistryConfig(output: string) {
-  return output.match(/^ +Config +REG_SZ {4}([^\r\n]*)/m)?.[1]
-}
-
 /** The project's personal config dir under the global config dir, layered above the repo's own `.opencode` dirs. */
 export const overlay = Effect.fn("ConfigDiscovery.overlay")(function* (options?: Options) {
   const fs = yield* FSUtil.Service

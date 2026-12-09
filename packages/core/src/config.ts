@@ -302,25 +302,15 @@ export const layer = (options?: Options) =>
       })
 
       const loadRegistry = Effect.fn("Config.loadRegistry")(function* (references: Set<string>) {
-        const result = yield* processes
-          .run(
-            ChildProcess.make(
-              path.win32.join(ConfigHost.windowsDirectory(), "System32", "reg.exe"),
-              ["query", ConfigDiscovery.registryKey, "/v", "Config", "/reg:64"],
-              { stdin: "ignore" },
-            ),
-            { timeout: "10 seconds" },
-          )
-          .pipe(Effect.option)
-        // reg.exe exits 1 when the key or value is missing, which means no policy is deployed.
-        if (Option.isSome(result) && result.value.exitCode !== 0) return []
-        const value = Option.isSome(result)
-          ? ConfigDiscovery.parseRegistryConfig(result.value.stdout.toString())
-          : undefined
-        if (value === undefined) {
-          yield* Effect.logWarning("failed to read managed registry config", { source: ConfigDiscovery.registryKey })
-          return []
-        }
+        const value = yield* Effect.tryPromise({ try: () => ConfigHost.registryConfig(), catch: String }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("failed to read managed registry config", {
+              source: ConfigDiscovery.registryKey,
+              error,
+            }).pipe(Effect.as(undefined)),
+          ),
+        )
+        if (value === undefined) return []
         const text = yield* ConfigVariable.substitute({
           type: "virtual",
           source: ConfigDiscovery.registryKey,
