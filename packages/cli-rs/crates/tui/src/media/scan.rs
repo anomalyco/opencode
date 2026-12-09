@@ -241,8 +241,13 @@ pub(crate) fn pause(tui: &Tui) {
 fn step(tui: &Rc<Tui>, session: &SessionID) {
     let mut scans = tui.media.scans.borrow_mut();
     let Some(scan) = scans.iter_mut().find(|scan| scan.session == *session) else { return };
-    // A scan the store has moved past, as when the window dropped messages it met, reads no more.
-    let Some(cursor) = scan.next.clone().filter(|_| tui.data.read(|state| scan.current(state))) else { return };
+    let Some(cursor) = scan.next.clone() else { return };
+    // A scan the store has moved past, as when the window dropped messages it met, starts over.
+    if !tui.data.read(|state| scan.current(state)) {
+        let open = scan.open;
+        drop(scans);
+        return start(tui, session, open);
+    }
     let place = Place {
         location: tui.data.read(|state| location(state, session)),
         local: tui.startup.args.local,
