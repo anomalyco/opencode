@@ -45,7 +45,7 @@
 
 ## This fork
 
-**Tableboard Code** is Poke's fork of opencode (by Roblox Tableboard Studios), running Google Gemini 3.8 Flash everywhere: the default model, the small model, background tasks, and every agent and command definition in `.opencode`. No other model is wired to any real config path.
+**Poke Code** is Roblox Tableboard Studios' fork of opencode, running Google Gemini 3.8 Flash everywhere: the default model, the small model, background tasks, and every agent and command definition in `.opencode`. No other model is wired to any real config path.
 
 Also different from upstream:
 
