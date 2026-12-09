@@ -9,6 +9,13 @@ export function time(input: number): string {
   return date.toLocaleTimeString(undefined, { timeStyle: "short" })
 }
 
+export function clock(input: number): string {
+  const date = new Date(input)
+  return [date.getHours(), date.getMinutes(), date.getSeconds()]
+    .map((value) => String(value).padStart(2, "0"))
+    .join(":")
+}
+
 export function datetime(input: number): string {
   const date = new Date(input)
   const localTime = time(input)
