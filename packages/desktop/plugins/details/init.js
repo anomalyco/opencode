@@ -1,6 +1,6 @@
-// Desktop's built-in Session details plugin (`packages/gui-plugins/src/details`): the `[grid]`
-// button in the session header (its `session.header` slot, order 20) and the popover it opens
-// (mod+shift+y), with the server's Extensions: its MCP servers (each with its status, its switch
+// Desktop's built-in Session details plugin (`packages/gui-plugins/src/details`): the popover
+// opened from the native session header button (order 20) or `mod+shift+y`, with the server's
+// Extensions: its MCP servers (each with its status, its switch
 // or Sign in, and its error), its plugins and its skills, each list beside its row; the MCP
 // error and sign-in dialogs; and in a narrow window the same card as More > Session details,
 // each row opening its list as a view of the drawer. Offered for sessions of a project only.
@@ -211,46 +211,6 @@ module.exports = plugin.defineWindow((ctx) => {
         run: () => {
             toggle();
             return null;
-        },
-    });
-
-    // The header's button, for a session of a project.
-    ctx.AddSlot({
-        id: "details",
-        at: "session.header",
-        order: 20,
-        render: (view, props) => {
-            const session = Sessions.Get(props.sessionId || "");
-            if (session == null || !ofProject(session)) {
-                return null;
-            }
-            const open = Popover.IsOpen("main");
-            const keys = Commands.Keybind("details.toggle");
-            const tip = keys ? `${I18n.T("tooltip")}  ${keys}` : I18n.T("tooltip");
-            const version = `${open}:${tip}:${Theme.Current().id}:${Theme.IsDark()}`;
-            return view.Memo(`trigger-${session.id}`, version, () => {
-                // The memo keys its root, so the button's own key sits a level down.
-                return ui.row({}, [
-                    ui.row(
-                        {
-                            key: "details-trigger",
-                            role: "button",
-                            label: I18n.T("title"),
-                            help: tip,
-                            w: 28,
-                            h: 28,
-                            center: true,
-                            radius: 6,
-                            hover: "surface-hover",
-                            press: "surface-press",
-                            hoverTransition: "instant",
-                            fill: open ? "surface-press" : null,
-                            onPress: toggle,
-                        },
-                        [ui.icon("window-analytics", { size: 16, color: open ? "icon-base" : "icon-weak" })]
-                    ),
-                ]);
-            });
         },
     });
 

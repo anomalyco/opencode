@@ -1,5 +1,6 @@
-// Built-in Context plugin: session header context ring (`session.header` slot, order 10)
-// and the unified Context tab (compact proportional Map + temporal strip + granular Ledger).
+// Built-in Context plugin: compact usage popover, raw context dialog, and the unified Context
+// tab (compact proportional Map + temporal strip + granular Ledger). Its `session.header` ring
+// trigger is rendered natively by the desktop shell and wakes this plugin on demand.
 
 const plugin = require("@opencode/plugin");
 const indicator = require("./indicator");
@@ -29,8 +30,6 @@ module.exports = plugin.defineWindow((ctx) => {
         Popover: ctx.GetService("Popover"),
         Dialog: ctx.GetService("Dialog"),
         System: ctx.GetService("System"),
-        // ⌘⇧K › Composer chrome › Ring and cost (`Diagnostics.Get("chrome.usage")`).
-        Diagnostics: ctx.GetService("Diagnostics"),
         state: null,
         refresh: () => {
             changed.Fire();
@@ -80,13 +79,6 @@ module.exports = plugin.defineWindow((ctx) => {
             }
         }
     );
-
-    ctx.AddSlot({
-        id: "usage",
-        at: "session.header",
-        order: 10,
-        render: (view, props) => indicator.header(env, view, props),
-    });
 
     ctx.AddPopover({
         id: "usage",

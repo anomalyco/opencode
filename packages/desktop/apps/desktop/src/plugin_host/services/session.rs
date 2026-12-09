@@ -183,7 +183,7 @@ pub(crate) struct UsageInputs {
 pub(crate) type CachedUsage = (UsageInputs, Option<usize>);
 
 /// Session `info`'s step whose tokens fill the context window (`session_view::usage`).
-fn last_usage_for<'a>(
+pub(crate) fn last_usage_for<'a>(
     app: &'a App,
     info: &'a opencode_kit::model::SessionInfo,
     t: Option<&'a opencode_kit::model::Transcript>,
@@ -234,7 +234,7 @@ fn last_usage<'a>(
 /// Session `info`'s project ID as Desktop's `MountedSession.project` resolves it
 /// (`mounted-session.ts:297-301`, `session/model.ts:129-137`): a listed project matching the
 /// session (`project_for_session`), else a non-`"global"` raw `projectID`.
-fn session_project_id<'a>(app: &'a App, info: &'a opencode_kit::model::SessionInfo) -> Option<&'a str> {
+pub(crate) fn session_project_id<'a>(app: &'a App, info: &'a opencode_kit::model::SessionInfo) -> Option<&'a str> {
     app.project_for_session(info)
         .map(|p| p.id.as_str())
         .or_else(|| (!info.project.is_empty() && info.project != "global").then_some(info.project.as_str()))

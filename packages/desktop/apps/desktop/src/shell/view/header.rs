@@ -1,3 +1,5 @@
+pub(super) mod plugins;
+
 use crate::popup::MenuButton as _;
 use std::cell::Cell;
 
@@ -106,22 +108,26 @@ pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Tr
         crate::servers::version(),
         info.map(|i| header_info_hash(s, i)),
         toggle_in_strip,
-        crate::plugin_host::header_surfaces_version(s),
-        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:session.header:"]),
+        (
+            plugins::version(s),
+            crate::plugin_host::header_surfaces_version(s),
+            crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:session.header:"]),
+        ),
     );
     rune::region_with("session-header", inputs, || header_in_with_toggle(s, p, info, t, "", toggle_in_strip))
 }
 
 /// The session header (`SessionIdentityHeader`, `SessionHeaderLayout`), keyed `{scope}-header`
 /// when `scope` isn't empty (copies on one stage): the location, a subagent's parent, the title
-/// section, then the actions (the Find bar and plugins' `session.header` slots: the context ring,
-/// Session details). In a narrow window the location's worktree name hides, then its project
-/// name, then the actions drop their details; only then does the title truncate.
+/// section, then the actions (the Find bar, native triggers for the context ring and Session
+/// details, and any third-party `session.header` plugin slots). In a narrow window the location's
+/// worktree name hides, then its project name, then the actions drop their details; only then does
+/// the title truncate.
 pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str) -> El {
     header_in_with_toggle(s, p, info, t, scope, crate::panels::view::toggle_in_strip(s))
 }
 
-fn header_in_with_toggle(s: &App, p: &Pal, info: Option<&SessionInfo>, _t: Option<&Transcript>, scope: &str, toggle_in_strip: bool) -> El {
+fn header_in_with_toggle(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str, toggle_in_strip: bool) -> El {
     let reserve_side = !toggle_in_strip && s.fixture_run.stage.is_none();
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
     let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));
@@ -190,10 +196,13 @@ fn header_in_with_toggle(s: &App, p: &Pal, info: Option<&SessionInfo>, _t: Optio
         title_box = title_box.children(header_title(s, p, info, joint == Crumb::TitleMenu));
     }
     let crumbs = row().key("crumbs").gap(0.0).center_y().grow(1.0).min_w(0.0).child(location).child(title_box);
-    let sid = info.map(|i| i.id.as_str()).unwrap_or("");
-    // The actions: the Find bar and the plugins' `session.header` slots, 8 apart, 6 after the
-    // title (`.session-header-actions`).
-    let slots = if info.is_some() { crate::plugin_host::slot_with(s, p, "session.header", sid, true, compact) } else { Vec::new() };
+    // The actions: the Find bar and the `session.header` triggers (native context ring &
+    // details triggers interleaved with third-party plugin slots), 8 apart, 6 after the title
+    // (`.session-header-actions`).
+    let slots = match info {
+        Some(info) => plugins::header_actions(s, p, info, t, compact, scope),
+        None => Vec::new(),
+    };
     let actions = row()
         .key("header-actions")
         .ml(6.0)

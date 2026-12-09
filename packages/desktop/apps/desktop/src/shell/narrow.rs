@@ -194,6 +194,10 @@ impl NarrowHost for App {
         };
         crate::session_menu::open(self, target, press, tx);
     }
+
+    fn on_narrow_more_open(&mut self) {
+        crate::plugin_host::panels::wake_mobile_panels(self);
+    }
 }
 
 impl App {

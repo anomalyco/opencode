@@ -717,41 +717,43 @@ fn progress_circle(a: &mut NodeArgs) -> Result<El, String> {
 /// Maximum cached `(view, stroke, percent)` ring handles kept per thread.
 const MAX_RING_CACHE_ENTRIES: usize = 256;
 
-/// The ring's track and arc icons (`None` for an empty arc), cached in the bounded ephemeral
-/// `DynamicIconCache` and regenerated transparently if LRU-evicted.
-fn ring_icons(view: f32, stroke: f32, percent: u32) -> (Option<OwnedIcon>, Option<OwnedIcon>) {
-    type RingCache = HashMap<(u32, u32, u32), (DynamicIconId, Option<DynamicIconId>)>;
+/// The ring's track and arc icons (`None` for an empty arc), sharing one cached track slot per
+/// `(view, stroke)` and bounded ephemeral arc entries regenerated transparently if evicted.
+pub fn ring_icons(view: f32, stroke: f32, percent: u32) -> (Option<OwnedIcon>, Option<OwnedIcon>) {
     thread_local! {
-        static RINGS: RefCell<RingCache> = RefCell::default();
+        static TRACKS: RefCell<HashMap<(u32, u32), DynamicIconId>> = RefCell::default();
+        static ARCS: RefCell<HashMap<(u32, u32, u32), Option<DynamicIconId>>> = RefCell::default();
     }
-    let key = (view.to_bits(), stroke.to_bits(), percent);
-    if let Some((tid, aid)) = RINGS.with_borrow(|r| r.get(&key).copied())
-        && let Some(track) = icons::icon(tid)
-        && let Some(arc) = aid.map_or(Some(None), |id| icons::icon(id).map(Some))
-    {
-        return (Some(track), arc);
+    let tk = (view.to_bits(), stroke.to_bits());
+    let ak = (tk.0, tk.1, percent);
+    let hit_track = TRACKS.with_borrow(|t| t.get(&tk).copied()).and_then(icons::icon);
+    let hit_arc = ARCS.with_borrow(|a| a.get(&ak).copied()).and_then(|aid| aid.map_or(Some(None), |id| icons::icon(id).map(Some)));
+    if let (Some(track), Some(arc)) = (hit_track.as_ref(), hit_arc.as_ref()) {
+        return (Some(track.clone()), arc.clone());
     }
     let (c, r) = (view / 2.0, view / 2.0 - stroke / 2.0);
     let circle = format!(r#"<circle cx="{c}" cy="{c}" r="{r}" stroke="currentColor" stroke-width="{stroke}"/>"#);
-    let arc_body = match percent {
-        0 => None,
-        100 => Some(circle.clone()),
-        _ => {
-            let angle = percent as f32 / 100.0 * std::f32::consts::TAU;
-            let (x, y) = (c + r * angle.sin(), c - r * angle.cos());
-            Some(format!(r#"<path d="M{c} {top}A{r} {r} 0 {large} 1 {x:.3} {y:.3}" stroke="currentColor" stroke-width="{stroke}"/>"#, top = c - r, large = u8::from(percent > 50)))
+    let track = hit_track.or_else(|| {
+        let (tid, ic) = icons::register_ephemeral(&format!("ring-track-{view}-{stroke}"), view, &circle)?;
+        TRACKS.with_borrow_mut(|t| { if t.len() >= 16 { t.clear(); t.shrink_to(16); } t.insert(tk, tid); });
+        Some(ic)
+    });
+    let arc = hit_arc.unwrap_or_else(|| {
+        let body = match percent {
+            0 => None,
+            100 => Some(circle),
+            _ => {
+                let a = percent as f32 / 100.0 * std::f32::consts::TAU;
+                Some(format!(r#"<path d="M{c} {t}A{r} {r} 0 {l} 1 {:.3} {:.3}" stroke="currentColor" stroke-width="{stroke}"/>"#, c + r * a.sin(), c - r * a.cos(), t = c - r, l = u8::from(percent > 50)))
+            }
+        };
+        let made = body.and_then(|b| icons::register_ephemeral(&format!("ring-arc-{view}-{stroke}-{percent}"), view, &b));
+        if percent == 0 || made.is_some() {
+            ARCS.with_borrow_mut(|a| { if a.len() >= MAX_RING_CACHE_ENTRIES { a.clear(); a.shrink_to(MAX_RING_CACHE_ENTRIES); } a.insert(ak, made.as_ref().map(|(id, _)| *id)); });
         }
-    };
-    let track = icons::register_ephemeral(&format!("ring-track-{view}-{stroke}"), view, &circle);
-    let arc = arc_body.and_then(|a| icons::register_ephemeral(&format!("ring-arc-{view}-{stroke}-{percent}"), view, &a));
-    if let Some((tid, _)) = &track {
-        let aid = arc.as_ref().map(|(id, _)| *id);
-        RINGS.with_borrow_mut(|c| {
-            if c.len() >= MAX_RING_CACHE_ENTRIES { c.clear(); c.shrink_to(MAX_RING_CACHE_ENTRIES); }
-            c.insert(key, (*tid, aid));
-        });
-    }
-    (track.map(|(_, ic)| ic), arc.map(|(_, ic)| ic))
+        made.map(|(_, ic)| ic)
+    });
+    (track, arc)
 }
 
 /// `ui.segmented`: the app's segmented control (`segmented-control-v2`): a 28 pt track on

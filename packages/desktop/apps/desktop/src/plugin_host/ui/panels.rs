@@ -756,10 +756,25 @@ pub fn home_pane(app: &App, plugin: &str) -> Option<SessionPane> {
     })
 }
 
+/// Wakes queued or dormant plugins declaring a mobile (`PanelSpec.mobile`) view for narrow mode.
+pub fn wake_mobile_panels(app: &mut App) -> bool {
+    let adopted = crate::plugin_host::runtime::boot::adopt_later_kinds(app, &["Panel"]);
+    let woke = crate::plugin_host::dormant::wake_owners(app, |c| c.panels.iter().any(|p| p.spec.mobile.is_some()));
+    adopted || woke
+}
+
 /// The narrow-window views the plugins' panels offer the routed session (`PanelSpec.mobile`),
 /// each keyed by its panel's tab key, `<plugin>:<panel>`.
 pub fn narrow_views(app: &App) -> Vec<(String, opencode_plugin_spec::PanelMobileView)> {
     let session = app.active_session_id().unwrap_or_default();
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    for (_, p) in plugins.listed() {
+        if !p.running()
+            && p.half.contribs.borrow().panels.iter().any(|c| c.spec.mobile.is_some())
+        {
+            crate::plugin_host::dormant::want_now(app, &p.manifest.id);
+        }
+    }
     let ids: Vec<String> = app.plugins.running().map(|(_, p)| p.manifest.id.clone()).collect();
     ids.iter()
         .filter_map(|id| panels(app, id).map(|(i, all)| (id, i, all)))

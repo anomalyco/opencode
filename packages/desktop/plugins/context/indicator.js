@@ -1,6 +1,6 @@
-// `SessionContextUsage` (indicator.tsx): the session header's button (its context ring, its token
-// count and, when anything costs, its spend), which opens the Context tab; in a narrow header
-// only the ring, which opens the usage menu; and the ring that leads the tab's title.
+// `SessionContextUsage` (indicator.tsx): the narrow header's usage popover menu and the ring
+// that leads the Context tab's title. The session header button itself is rendered natively by
+// the desktop shell and wakes this plugin on click.
 
 const ui = require("@opencode/ui");
 
@@ -38,160 +38,20 @@ indicator.usage = function (env, s) {
     return { total, percent, cost: s.cost, showCost };
 };
 
-// The ring at `percent`: Desktop's ProgressCircle, the header's look or the tab's.
-function ring(percent, indicatorLook) {
-    if (indicatorLook) {
-        return ui.progressCircle({
-            appearance: "indicator",
-            size: 16,
-            strokeWidth: 2,
-            percentage: percent,
-            overlay: "surface-press",
-        });
-    }
-    return ui.progressCircle({ appearance: "compact", size: 16, percentage: percent });
+// The Context tab label's ring at `percent`: Desktop's ProgressCircle in its indicator look.
+function ring(percent) {
+    return ui.progressCircle({
+        appearance: "indicator",
+        size: 16,
+        strokeWidth: 2,
+        percentage: percent,
+        overlay: "surface-press",
+    });
 }
 
 function themeKey(env) {
     return `${env.Theme.Current().id}:${env.Theme.IsDark()}`;
 }
-
-// The `session.header` slot: the usage button, or in a narrow header the ring alone.
-indicator.header = function (env, view, props) {
-    const sid = props.sessionId || "";
-    const session = env.Sessions.Get(sid);
-    if (session == null || session.id === "") {
-        return null;
-    }
-    const usage = indicator.usage(env, session);
-    const open = env.Popover.IsOpen("usage");
-    const compact = props.compact === true;
-    // ⌘⇧K › Composer chrome › Ring and cost: dot (today), airy, hairline, wide or pill.
-    const spacing = env.Diagnostics.Get("chrome.usage") || "dot";
-    const version = `${usage.total}:${usage.percent}:${usage.cost}:${usage.showCost}:${compact}:${open}:${spacing}:${themeKey(env)}`;
-    return view.Memo(`header-${sid}`, version, () => {
-        function button(label, children, onPress, pressed, spaced) {
-            return ui.row(
-                {
-                    key: "context-usage",
-                    role: "button",
-                    h: 28,
-                    px: 6,
-                    // The tuned spacings set each gap themselves; wide breathes 6 past the button.
-                    gap: spaced ? 0 : 8,
-                    mr: spaced === "wide" ? 6 : 0,
-                    align: "center",
-                    radius: 6,
-                    hover: "surface-hover",
-                    press: "surface-press",
-                    hoverTransition: "instant",
-                    fill: pressed ? "surface-press" : null,
-                    label,
-                    help: label,
-                    onPress,
-                },
-                children
-            );
-        }
-        const circle = ring(usage.percent ?? 0, false);
-        if (compact) {
-            const label = env.I18n.T("usage.view");
-            // The memo keys its root, so the button's own key sits a level down.
-            return ui.row({}, [
-                button(
-                    label,
-                    [circle],
-                    () => {
-                        env.Popover.Toggle({
-                            id: "usage",
-                            anchorKey: "context-usage",
-                            side: "bottom",
-                            align: "end",
-                            gap: 4,
-                        });
-                    },
-                    open
-                ),
-            ]);
-        }
-        function figure(key, words, value, extra) {
-            return ui.metric(
-                Object.assign(
-                    {
-                        key,
-                        value,
-                        text: words,
-                        // The count sits in a `button-v2`, which sets figures at one width (`button.css:21`).
-                        tabular: true,
-                        size: 13,
-                        weight: "regular",
-                        lineHeight: 20,
-                        tracking: -0.04,
-                        color: "text-faint",
-                    },
-                    extra || {}
-                )
-            );
-        }
-        const tokens = env.I18n.Number(usage.total, { notation: "compact" });
-        const cost = env.I18n.Number(usage.cost, { style: "currency" });
-        const label = env.I18n.T("usage.toggle");
-        const toggle = () => {
-            env.Layout.TogglePanel("main");
-        };
-        const tuned = spacing !== "dot";
-        // Tuned spacings set the count in `text-muted`, 5 after the ring (6 when wide).
-        const children = [
-            circle,
-            figure(
-                `ctx-${sid}`,
-                tokens,
-                usage.total,
-                tuned ? { color: "text-muted", ml: spacing === "wide" ? 6 : 5 } : null
-            ),
-        ];
-        if (usage.showCost) {
-            const money = (extra) => figure(`cost-${sid}`, cost, Math.round(usage.cost * 100), extra);
-            if (!tuned) {
-                children.push(
-                    ui.box({ w: 6, center: true }, [
-                        ui.text("\u00b7", {
-                            size: 13,
-                            weight: "regular",
-                            lineHeight: 20,
-                            tracking: -0.04,
-                            color: "text-faint",
-                        }),
-                    ]),
-                    money()
-                );
-            } else if (spacing === "airy") {
-                children.push(money({ ml: 10 }));
-            } else if (spacing === "wide") {
-                children.push(money({ ml: 12 }));
-            } else if (spacing === "hairline") {
-                children.push(ui.box({ w: 1, h: 12, mx: 8, fill: "border-base" }, []), money());
-            } else {
-                children.push(
-                    ui.row(
-                        {
-                            h: 18,
-                            px: 6,
-                            ml: 8,
-                            radius: 5,
-                            fill: "surface-2",
-                            border: "border-weak",
-                            borderWidth: 0.5,
-                            align: "center",
-                        },
-                        [money({ size: 12, lineHeight: 16, tracking: -0.02 })]
-                    )
-                );
-            }
-        }
-        return ui.row({}, [button(label, children, toggle, false, tuned ? spacing : null)]);
-    });
-};
 
 // The narrow header's usage menu: tokens, cost, context share, then View context usage.
 indicator.menu = function (env, view, _props) {
@@ -281,7 +141,7 @@ indicator.label = function (env, view, props) {
     const percent = session ? (indicator.usage(env, session).percent ?? 0) : 0;
     return view.Memo("tab-label", `${percent}:${themeKey(env)}`, () => {
         return ui.row({ shrink: true, minW: 0, gap: 8, align: "center" }, [
-            ring(percent, true),
+            ring(percent),
             ui.text(env.I18n.T("tab.title"), {
                 size: 13,
                 weight: "regular",

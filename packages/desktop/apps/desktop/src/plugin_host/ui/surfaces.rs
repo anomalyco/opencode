@@ -312,7 +312,7 @@ fn take<S: Clone>(list: &[Contrib<S>], f: &str) -> Vec<(&'static str, S, Option<
 pub use super::slots::{
     draft_composer_after_slots, has_running_slot, has_slot, home_main_slots,
     message_footer_slots, message_footer_version, message_menu_slots, pill_views,
-    sidebar_header_slots, sidebar_items, sidebar_section_slots, slot_with, titlebar_items,
+    sidebar_header_slots, sidebar_items, sidebar_section_slots, slot_with_orders, titlebar_items,
     window_overlay_slots,
 };
 pub(crate) use super::window_slots::WINDOW_SLOT_REGIONS;

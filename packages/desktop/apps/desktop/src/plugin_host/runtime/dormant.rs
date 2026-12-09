@@ -555,6 +555,7 @@ fn for_session(app: &App, session: &str) -> Vec<String> {
     let with_tabs: Vec<&str> = split_tabs.iter().map(|&(plugin, _)| plugin).collect();
     let file_instances: Vec<&str> = split_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
     let on_new_tab = shows_launchers(app, session);
+    let mobile = app.narrow();
     let has = |a: &Asleep, kind: &str| a.record.window.get(kind).is_some_and(|es| !es.is_empty());
 
     app.plugins
@@ -565,7 +566,8 @@ fn for_session(app: &App, session: &str) -> Vec<String> {
             let non_new_tab_slot = a.record.window.get("slots").is_some_and(|es| es.iter().any(|e| !is_new_tab_slot(e)));
             let slot = non_new_tab_slot && (id.as_str() != "debug" || super::first_screen::debug_bar_shown());
             let launcher = on_new_tab && launcher_needs(&a.record);
-            slot || has(a, "composer_pills") || with_tabs.contains(&id.as_str()) || needs_file_viewer(&a.record, &file_instances) || launcher
+            let mobile_panel = mobile && a.record.window.get("panels").is_some_and(|es| es.iter().any(|e| e.spec.get("mobile").is_some_and(|v| !v.is_null())));
+            slot || has(a, "composer_pills") || with_tabs.contains(&id.as_str()) || needs_file_viewer(&a.record, &file_instances) || launcher || mobile_panel
         })
         .map(|(id, _)| id.clone())
         .collect()

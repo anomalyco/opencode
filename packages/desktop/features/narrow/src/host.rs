@@ -136,4 +136,7 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn open_tab_menu(&mut self, uid: &str, press: PointerPress, tx: &mut Tx) {
         let _ = (uid, press, tx);
     }
+    /// Called when the viewport enters narrow mode or the More drawer opens so the host can
+    /// synchronously wake any dormant or deferred mobile-panel plugins.
+    fn on_narrow_more_open(&mut self) {}
 }

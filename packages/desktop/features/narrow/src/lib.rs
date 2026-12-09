@@ -153,6 +153,9 @@ pub fn tabs_drawer(host: &mut dyn NarrowHost, event: TabsEvent, tx: &mut Tx) {
 
 /// The More drawer hears `event`.
 pub fn more_drawer(host: &mut dyn NarrowHost, event: MoreEvent, tx: &mut Tx) {
+    if matches!(event, MoreEvent::Open) {
+        host.on_narrow_more_open();
+    }
     let now = host.clock();
     let narrow = host.narrow_state_mut();
     narrow.more = std::mem::take(&mut narrow.more).step(event);
@@ -180,7 +183,9 @@ pub fn settle(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
     let crossed: Vec<ModeEffect> = host.narrow_state().crossed.borrow_mut().drain(..).collect();
     for ModeEffect::Crossed { narrow } in &crossed {
         tabs_drawer(host, TabsEvent::ViewportChanged { narrow: *narrow }, tx);
-        if !narrow {
+        if *narrow {
+            host.on_narrow_more_open();
+        } else {
             more_drawer(host, MoreEvent::Close, tx);
         }
     }

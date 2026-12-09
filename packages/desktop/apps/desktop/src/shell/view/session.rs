@@ -117,6 +117,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
         crate::servers::version(),
         session_ver_id,
+        with_header.then(|| super::header::plugins::version(s)),
     );
     let timeline_area_inputs = (
         (id, displayed, with_header, toggle_in_strip, opening_inert, opening_err),

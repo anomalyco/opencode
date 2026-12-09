@@ -142,14 +142,14 @@ pub(super) fn find_slots(app: &App, name: &str) -> Vec<SlotHit> {
     found
 }
 
-fn render_ordered(
+fn render_ordered_pairs(
     app: &App,
     p: &Pal,
     found: Vec<SlotHit>,
     surface_key: impl Fn(&str) -> String,
     props_hash: u64,
     build_props: impl Fn() -> Data,
-) -> Vec<El> {
+) -> Vec<(i64, El)> {
     let mut all = found
         .into_iter()
         .filter_map(|(i, order, id, f)| {
@@ -161,7 +161,21 @@ fn render_ordered(
     if all.len() > 1 {
         all.sort_by_key(|(order, _)| *order);
     }
-    all.into_iter().map(|(_, built)| built).collect()
+    all
+}
+
+fn render_ordered(
+    app: &App,
+    p: &Pal,
+    found: Vec<SlotHit>,
+    surface_key: impl Fn(&str) -> String,
+    props_hash: u64,
+    build_props: impl Fn() -> Data,
+) -> Vec<El> {
+    render_ordered_pairs(app, p, found, surface_key, props_hash, build_props)
+        .into_iter()
+        .map(|(_, built)| built)
+        .collect()
 }
 
 pub(super) fn opt_str(v: Option<&str>) -> Data {
@@ -194,15 +208,23 @@ pub(super) fn active_context(app: &App) -> (&str, Option<Cow<'_, str>>) {
 }
 
 /// What plugins put in session shell slot `name` (e.g. `session.header`): `active` for the
-/// routed session, `compact` in a narrow header. In `order`.
-pub fn slot_with(app: &App, p: &Pal, name: &str, session: &str, active: bool, compact: bool) -> Vec<El> {
+/// routed session, `compact` in a narrow header. Returns each rendered slot paired with its
+/// declared `order` so native host triggers can interleave cleanly around third-party slots.
+pub fn slot_with_orders(
+    app: &App,
+    p: &Pal,
+    name: &str,
+    session: &str,
+    active: bool,
+    compact: bool,
+) -> Vec<(i64, El)> {
     let found = find_slots(app, name);
     if found.is_empty() {
         return Vec::new();
     }
     let directory = app.session(session).map_or("", |s| s.directory.as_str());
     let ph = hash_of(&(session, directory, active, compact, true));
-    render_ordered(app, p, found, |id| format!("slot:{name}:{id}:{session}"), ph, || {
+    render_ordered_pairs(app, p, found, |id| format!("slot:{name}:{id}:{session}"), ph, || {
         map([
             ("sessionId", Data::String(session.to_owned())),
             ("directory", Data::String(directory.to_owned())),
