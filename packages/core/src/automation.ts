@@ -368,7 +368,10 @@ const layer = Layer.effect(
       key: string,
       read: Effect.Effect<A>,
       fallback: A,
-      onTimeout: Effect.Effect<void> = Effect.void,
+      options?: {
+        readonly onTimeout?: Effect.Effect<void>
+        readonly wait?: "bounded" | "unbounded"
+      },
     ) =>
       Effect.gen(function* () {
         // One step, so two callers cannot both start a read for the same directory.
@@ -392,13 +395,14 @@ const layer = Layer.effect(
               ),
             ),
           ).pipe(Effect.forkIn(scope, { startImmediately: true }))
+        if (options?.wait === "unbounded") return Option.some(yield* Deferred.await(entry.result))
         // The mount never answered, so do not wait again or start another blocked read.
         if (entry.timedOut) return Option.none<A>()
         const value = yield* Deferred.await(entry.result).pipe(Effect.timeoutOption(VISIBILITY_TIMEOUT))
         if (Option.isSome(value)) return value
         if (!entry.timedOut) {
           entry.timedOut = true
-          yield* onTimeout
+          if (options?.onTimeout) yield* options.onTimeout
         }
         return Option.none<A>()
       })
@@ -424,21 +428,18 @@ const layer = Layer.effect(
         ),
       )
 
-    const visibility = (directory: string) => {
+    const visibility = (directory: string, wait: "bounded" | "unbounded" = "bounded") => {
       const key = canonicalDirectory(directory)
-      return share(
-        probes,
-        key,
-        readVisibility(directory, key),
-        UNKNOWN,
-        Effect.logWarning("automation directory visibility timed out", { directory }),
-      ).pipe(Effect.map(Option.getOrElse(() => UNKNOWN)))
+      return share(probes, key, readVisibility(directory, key), UNKNOWN, {
+        onTimeout: Effect.logWarning("automation directory visibility timed out", { directory }),
+        wait,
+      }).pipe(Effect.map(Option.getOrElse(() => UNKNOWN)))
     }
 
     /**
      * Whether automations are on in `directory`. The read is shared and bounded: a wedged mount answers "unknown"
      * rather than hanging, which keeps the automation visible to `list`, `get`, `pause` and `remove`. Calls that may
-     * run an action require "enabled".
+     * run an action wait for the shared read and require "enabled".
      */
     const visible = (directory: string) =>
       visibility(directory).pipe(Effect.map((value) => value.kind !== "disabled"))
@@ -469,13 +470,14 @@ const layer = Layer.effect(
       })
 
     /**
-     * The row of an automation callers may run: a directory whose config could not be read is refused instead of
-     * assumed enabled. Waiting for a slow boot here matches what running the action does anyway.
+     * The row of an automation callers may run: waits for the shared directory read with no timeout, and refuses a
+     * directory whose config says disabled or could not be read. Waiting for a slow boot here matches what running the
+     * action does anyway.
      */
     const findRunnable = (id: ID) =>
       Effect.gen(function* () {
         const row = yield* find(id)
-        if ((yield* visibility(row.directory)).kind !== "enabled") return yield* new DisabledError()
+        if ((yield* visibility(row.directory, "unbounded")).kind !== "enabled") return yield* new DisabledError()
         return row
       })
 

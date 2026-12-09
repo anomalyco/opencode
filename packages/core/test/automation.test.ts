@@ -1198,20 +1198,60 @@ describe("Automation", () => {
     }),
   )
 
-  it.effect("refuses to run or resume while a directory's config cannot be read", () =>
+  it.effect("waits for a slow enabled directory in runNow and resume, sharing the in-flight probe", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
-      const id = yield* insertAutomation(hangingDirectories[0], "wedged")
-      const running = yield* Effect.forkChild(automations.runNow(id))
+      const active = yield* insertAutomation(hangingEnabledDirectory, "slow-active")
+      const paused = yield* insertAutomation(hangingEnabledDirectory, "slow-paused")
+
+      // A prior list times out and marks the shared probe timedOut without blocking management calls.
+      const listing = yield* Effect.forkChild(automations.list())
       yield* passVisibilityTimeout
+      expect((yield* Fiber.join(listing)).map((item) => item.id).toSorted()).toEqual([active, paused].toSorted())
+      expect((yield* automations.pause(paused)).status).toBe("paused")
+      expect(boots.get(hangingEnabledDirectory)).toBe(1)
+
+      // Execution calls join the same in-flight probe and wait past the visibility timeout instead of failing.
+      const running = yield* Effect.forkChild(automations.runNow(active))
+      const resuming = yield* Effect.forkChild(automations.resume(paused))
+      yield* passVisibilityTimeout
+      expect(running.pollUnsafe()).toBeUndefined()
+      expect(resuming.pollUnsafe()).toBeUndefined()
+      expect(boots.get(hangingEnabledDirectory)).toBe(1)
+
+      yield* unblock(hangingEnabledDirectory)
+      expect(yield* Fiber.join(running)).toMatchObject({ id: active, runCount: 1, lastOutcome: "fired" })
+      expect(yield* Fiber.join(resuming)).toMatchObject({ id: paused, status: "active" })
+      expect(wakes).toEqual([sessionID])
+      expect((yield* pendingIDs).length).toBe(1)
+      expect(boots.get(hangingEnabledDirectory)).toBe(1)
+    }),
+  )
+
+  it.effect("waits for a slow disabled directory in runNow and resume, then fails with DisabledError", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const active = yield* insertAutomation(hangingDirectories[0], "wedged-active")
+      const paused = yield* insertAutomation(hangingDirectories[0], "wedged-paused")
+      const running = yield* Effect.forkChild(automations.runNow(active))
+      const listing = yield* Effect.forkChild(automations.list())
+      yield* passVisibilityTimeout
+
+      // Management calls stay bounded while execution calls keep waiting for the shared probe.
+      expect((yield* Fiber.join(listing)).map((item) => item.id).toSorted()).toEqual([active, paused].toSorted())
+      expect((yield* automations.pause(paused)).status).toBe("paused")
+      const resuming = yield* Effect.forkChild(automations.resume(paused))
+      yield* TestClock.adjust("1 millis")
+      expect(running.pollUnsafe()).toBeUndefined()
+      expect(resuming.pollUnsafe()).toBeUndefined()
+      expect(boots.get(hangingDirectories[0])).toBe(1)
+
+      yield* unblock(hangingDirectories[0])
       expect(yield* Effect.flip(Fiber.join(running))).toMatchObject({ _tag: "Automation.DisabledError" })
+      expect(yield* Effect.flip(Fiber.join(resuming))).toMatchObject({ _tag: "Automation.DisabledError" })
       expect(wakes).toEqual([])
       expect(yield* pendingIDs).toEqual([])
-      expect(yield* Effect.flip(automations.resume(id))).toMatchObject({ _tag: "Automation.DisabledError" })
-
-      // It stays manageable: the admin can still see and delete it.
-      expect((yield* automations.list()).map((item) => item.id)).toEqual([id])
-      yield* unblock(hangingDirectories[0])
+      expect(boots.get(hangingDirectories[0])).toBe(1)
     }),
   )
 
@@ -1233,12 +1273,16 @@ describe("Automation", () => {
     }),
   )
 
-  it.effect("keeps automations visible and manageable when their directory's location fails", () =>
+  it.effect("keeps automations visible and manageable when their directory's location fails, while refusing to run", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
       const id = yield* insertAutomation(failingDirectory, "broken")
       expect((yield* automations.list()).map((item) => item.id)).toEqual([id])
+      expect(yield* Effect.flip(automations.runNow(id))).toMatchObject({ _tag: "Automation.DisabledError" })
+      expect(wakes).toEqual([])
+      expect(yield* pendingIDs).toEqual([])
       expect(yield* automations.pause(id)).toMatchObject({ status: "paused" })
+      expect(yield* Effect.flip(automations.resume(id))).toMatchObject({ _tag: "Automation.DisabledError" })
       yield* automations.remove(id)
       expect(yield* automations.list()).toEqual([])
     }),
