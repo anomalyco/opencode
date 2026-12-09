@@ -5,9 +5,9 @@
   "upstream_head": "4ebe6735ca0b23b25b5373c7ae86305732643fba",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "930ea54fd2",
-  "post_1114_commit_count": 1699,
-  "post_1114_in_ledger": 528,
+  "rune_desktop_head": "f3d7d91852",
+  "post_1114_commit_count": 1701,
+  "post_1114_in_ledger": 530,
   "post_1114_skipped": 1171,
   "post_1114_skipped_breakdown": {
     "test-only": 91,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 683
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 549,
+  "total_ledger_rows": 551,
   "status_counts": {
-    "have it": 391,
-    "not applicable": 151,
+    "have it": 392,
+    "not applicable": 152,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -14759,6 +14759,79 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3069"
+    },
+    {
+      "id": "UP-529",
+      "window": "post-1120",
+      "pr": 69460,
+      "sha": "dca97920b8",
+      "title": "feat(core): hold back the Google AI Ultra plan sign-in notice",
+      "merged": "2026-12-09",
+      "packages": [
+        "app",
+        "cli-rs",
+        "cli",
+        "client",
+        "core",
+        "plugin",
+        "protocol",
+        "schema",
+        "tui"
+      ],
+      "main_files": [
+        "packages/app/src/providers/connect/dialog.tsx",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/plugin/src/effect/integration.ts",
+        "packages/plugin/src/promise/integration.ts"
+      ],
+      "summary": "Removes the optional sign-in notice field from OAuth integration authorization attempts (reversing UP-527 / #69435) and stops rendering the notice below the OAuth description in both code-entry and browser sign-in steps.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/integration.rs",
+        "features/connect/src/steps/auth.rs",
+        "apps/desktop/src/dialogs/connect.rs"
+      ],
+      "status_evidence": "Ported in #3072 (346ac8a5da): removes the optional notice field and parse_authorization parsing from Authorization in crates/opencode-kit/src/integration.rs, removes auth_notice and its calls from both code and browser OAuth steps in features/connect/src/steps/auth.rs, and removes the connect-signin-notice preview scene in apps/desktop/src/dialogs/connect.rs (exact revert of #3058 / UP-527). Server/core/plugin/schema/protocol/cli/cli-rs/tui/lab hunks are N/A on Rune desktop.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3072"
+    },
+    {
+      "id": "UP-530",
+      "window": "post-1120",
+      "pr": 69316,
+      "sha": "62376753f5",
+      "title": "chore(release): v2.5.0",
+      "merged": "2026-12-09",
+      "packages": [
+        "app",
+        "desktop",
+        "client",
+        "ui",
+        "session-ui",
+        "gui-plugins",
+        "plugin",
+        "plugin-browser"
+      ],
+      "main_files": [
+        "CHANGELOG.md",
+        "bun.lock",
+        "package.json",
+        "packages/app/package.json",
+        "packages/desktop/package.json",
+        "packages/client/package.json",
+        "packages/plugin-browser/package.json"
+      ],
+      "summary": "Version bump release commit for official v2.5.0 updating workspace package.json manifests, bun.lock, and CHANGELOG.md with zero code changes.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Release version bump and CHANGELOG.md commit only (2.4.6 -> 2.5.0 across package.json files and bun.lock); zero runtime or UI code changed.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
