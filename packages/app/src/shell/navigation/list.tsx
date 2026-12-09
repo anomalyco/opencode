@@ -523,6 +523,11 @@ function SectionView(props: {
               collapsed={props.section.collapsed}
               mark={props.section.collapsed ? props.section.hiddenMark : undefined}
               tray={props.section.heading?.type === "running"}
+              trayLabel={
+                props.section.collapsed && props.section.running > 0
+                  ? language.plural("navigation.running", props.section.running)
+                  : undefined
+              }
               menu={hasMenu() ? groupMenu : undefined}
               renaming={renaming()}
               onToggle={props.onToggle}
@@ -614,9 +619,11 @@ function SectionHeader(props: {
   mark: "attention" | "unread" | "working" | undefined
   /**
    * The Running tray at the bottom: a chevron at the end, in the column of the other headers' marks, that points up
-   * while collapsed; while collapsed the activity ring sits beside its label.
+   * while collapsed; while collapsed it says how many are running, followed by the activity ring.
    */
   tray?: boolean
+  /** What a collapsed Running tray says in place of its name, such as "4 running". */
+  trayLabel?: string
   /** The header's menu items, for its options button and its context menu. */
   menu?: () => JSX.Element
   /** Keeps focus off the header while its rename field takes over. */
@@ -662,7 +669,7 @@ function SectionHeader(props: {
         >
           {leading()}
           <span class="min-w-0 truncate" classList={{ "ms-1": !!props.leading }}>
-            {props.label}
+            {props.trayLabel ?? props.label}
           </span>
           <Show
             when={props.tray}
@@ -674,8 +681,8 @@ function SectionHeader(props: {
               />
             }
           >
-            <Show when={props.mark === "working"}>
-              <ActivityRing class="ms-1 shrink-0 text-v2-icon-icon-muted" />
+            <Show when={props.trayLabel}>
+              <ActivityRing class="ms-0.5 shrink-0 text-v2-icon-icon-muted" />
             </Show>
             <span class="min-w-0 flex-1" />
             <Icon

@@ -318,6 +318,8 @@ export type Section = {
   /** Every session the section holds, shown or not, by read state: its header menu marks them all read or unread. */
   unread: NavigationKey[]
   read: NavigationKey[]
+  /** Running sessions the section holds; a collapsed Running tray says how many. */
+  running: number
 }
 
 export type ListView = {

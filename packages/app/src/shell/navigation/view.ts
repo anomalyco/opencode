@@ -474,6 +474,7 @@ function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Sec
     hiddenMark: collapsed ? hiddenMark(hidden) : undefined,
     unread: sessionKeys(item, (status) => status === "unread" || status === "failed"),
     read: sessionKeys(item, (status) => status === "idle"),
+    running: sessionKeys(item, (status) => status === "working").length,
   }
 }
 
