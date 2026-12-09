@@ -176,6 +176,24 @@ pub(super) fn live_compaction(t: &Transcript, revert: Option<&str>) -> bool {
     false
 }
 
+/// Resolves `TurnTailState` across server state, Adaptive Drip drain, and `Handoff::Settling`
+/// without letting `settling && !raw_busy` pull an already-aborted or stopped turn back into `Live`.
+pub(super) fn tail_state<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    run: crate::run_state::SessionRunState,
+    raw_busy: bool,
+    settling: bool,
+    anchor_msg: &Message,
+) -> TurnTailState {
+    match TurnTailState::of(run, raw_busy || settling, anchor_msg) {
+        TurnTailState::Live(_) if settling && !raw_busy => {
+            TurnTailState::Live(s.working_state().settling_activity(session).unwrap_or(LiveActivity::Working))
+        }
+        state => state,
+    }
+}
+
 /// Whether the tail status line (`Working`, `Thinking`, `Waiting...`) should show: steps aside
 /// when a separate live `Thought` row stands in for `Thinking`, or when a running compaction
 /// shows its own Compacting indicator during `Working` (`opencode#68921`).
@@ -254,14 +272,11 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     let draining = reply.is_some_and(|i| s.line_hold().is_draining(session, t.messages[i].id()));
     let settling = s.working_state().is_settling(session, run_key);
     let raw_busy = busy || draining;
-    let busy = raw_busy || settling;
     let run = s.run_state(session);
-    let tail_state = if settling && !raw_busy {
-        TurnTailState::Live(s.working_state().settling_activity(session).unwrap_or(LiveActivity::Working))
-    } else {
-        TurnTailState::of(run, busy, anchor_msg)
-    };
-    let shown = !busy && has_text;
+    let tail_state = tail_state(s, session, run, raw_busy, settling, anchor_msg);
+    // Copy shows once the tail stops being live: a stopped turn's while a steer waits too.
+    let live = tail_state.status().is_some();
+    let shown = !live && has_text;
     let interrupted = matches!(tail_state, TurnTailState::Interrupted);
     let detail = s.timeline_detail();
     let revert = s.session_revert(session);
@@ -360,7 +375,7 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
         None => tail.opacity(if on { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
     };
     let plugin_footer = if s.message_footer_version() != 0 {
-        turn_footer_info(t, reply.unwrap_or(anchor), !busy).map_or_else(Vec::new, |info| s.message_footer(p, &info))
+        turn_footer_info(t, reply.unwrap_or(anchor), !live).map_or_else(Vec::new, |info| s.message_footer(p, &info))
     } else {
         Vec::new()
     };
@@ -595,13 +610,10 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
         crate::working::HEADING_STAGGER,
     )
     .key("thought-heading");
-    let mut status_pair = row()
-        .key("status-pair")
-        .h(H)
-        .center_y()
-        .gap(0.0)
-        .shrink()
-        .min_w(0.0)
+    // Only a thought heading shrinks: with a retry note or "Move to background ⌃B" beside the
+    // status words, shrinking the pair would squeeze the words under what sits after them.
+    let status_pair = row().key("status-pair").h(H).center_y().gap(0.0);
+    let mut status_pair = if !heading_text.is_empty() { status_pair.shrink().min_w(0.0) } else { status_pair }
         .animate_layout()
         .animated_changes()
         .motion(opencode_ui::roll::SLIDE)
@@ -614,7 +626,9 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
         let a = el().key("arrow").w(16.0).h(24.0).ml(6.0).center().child(crate::style::arrow(p, toggle.open));
         status_pair = status_pair.child(if toggle.open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     }
-    if drawn && !reduced {
+    // Only a line still on flies: one leaving (a stopped run's, fading for 90 ms) when the steer
+    // the stop resumed opens its turn would otherwise fly down across that steer's bubble.
+    if working && drawn && !reduced {
         // Floating matched Working status: when a steer delivers and opens a new turn below,
         // the exact same Working label glides smoothly downward into its new space while Copy
         // fades cleanly into the vacated spot above. The line keeps its own size as it flies
@@ -632,8 +646,7 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
         Some(f) => status_pair.live_opacity(f.working.binding_working(delay_in)),
         None => status_pair.opacity(if working { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
     };
-    let hint = s.turn_tail_extra(p, session, hint_lane);
-    let hint = retry.or(hint);
+    let hint = retry.or_else(|| s.turn_tail_extra(p, session, hint_lane));
     let gap = if drawn && hint.is_some() { 8.0 } else { 0.0 };
     let mut status = row()
         .key("status")

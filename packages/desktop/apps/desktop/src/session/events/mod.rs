@@ -312,10 +312,14 @@ impl App {
             let delivered = |of: fn(&opencode_kit::model::Inbox, &str) -> bool| ty == "session.inbox.delivered" && in_inbox(&self.inboxes, of);
             done.queued_delivery = delivered(|i, id| i.queued().any(|item| item.id == id));
             done.steer_delivery = delivered(|i, id| i.steering().any(|item| item.id == id));
+            let compaction_delivery = delivered(|i, id| i.compaction.as_deref() == Some(id));
             let had_waiting = in_inbox(&self.inboxes, waiting);
             done.inbox = self.apply_inbox(ty, data, &sid);
             done.inbox_notice = done.inbox && (had_waiting || in_inbox(&self.inboxes, waiting));
             self.prune_empty_inbox(&sid);
+            if (done.steer_delivery || compaction_delivery) && rune::Tracked::untracked(&self.stops).confirmed(&sid) {
+                done.status |= self.stops.resumed(&sid);
+            }
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() {
             done.revert = self.apply_revert(ty, data, &sid);
@@ -362,6 +366,20 @@ impl App {
             if !item.files.is_empty() { opencode_kit::model::set_user_files(id, item.files); }
             self.prune_empty_inbox(&sid);
             done.inbox = true;
+        }
+        if !sid.is_empty()
+            && (done.transcript || !self.transcripts.contains_key(&sid))
+            && matches!(
+                ty,
+                "session.user.message"
+                    | "session.prompted"
+                    | "session.step.started"
+                    | "session.compaction.started"
+                    | "session.shell.started"
+            )
+            && rune::Tracked::untracked(&self.stops).confirmed(&sid)
+        {
+            done.status |= self.stops.resumed(&sid);
         }
         if ty == "session.renamed" && let Some(title) = data["title"].as_str()
             && let Some(session) = self.sessions.iter_mut().find(|s| s.id == sid) {
@@ -418,7 +436,8 @@ impl App {
                 if let Some(missing) = self.missing_ancestor(sid) {
                     self.fetch_info(&missing);
                 }
-                self.stops.forget(sid);
+                let waiting = self.inbox_for(sid).is_some_and(crate::stop::resuming);
+                self.stops.started(sid, waiting);
                 crate::rewind::take_back::forget(self, sid);
                 // The run's start, as the server stamps `time.busy`: the inbox's Working age.
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {

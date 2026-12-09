@@ -56,9 +56,14 @@ enum Event {
     Failed { attempt: Attempt },
     /// `now` is past its confirmation window.
     Due { now: i64 },
-    /// A run started, or a prompt went to it.
+    /// A run started; `waiting` says steer or compaction inbox work still waits to deliver.
+    Started { waiting: bool },
+    /// Resumed inbox work delivered, or a new prompt or step opened in the transcript.
+    Resumed,
+    /// A prompt went to the session, or a send failed before asking.
     Forgotten,
-    /// Its last step closed after the confirmation.
+    /// Its last step closed after the confirmation (or a live run resumed), with no steer or
+    /// compaction waiting to deliver.
     Closed,
 }
 
@@ -71,10 +76,16 @@ enum Effect {
     Resume { failed: bool },
 }
 
+fn is_due(at: i64, now: i64) -> bool {
+    (now - at) as f64 / 1000.0 >= CONFIRM_SECS
+}
+
 /// One session's stop machine: `None` is not stopping.
 fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect> {
     match (*stop, event) {
-        (None, Event::Pressed { now }) => {
+        // Confirmed, a stop holds while a steer waits for the resumed run; Stop pressed again
+        // then (the waiting steer keeps the session busy) asks again.
+        (None | Some(Stop::Confirmed), Event::Pressed { now }) => {
             let attempt = seq.next();
             *stop = Some(Stop::Asked { at: now, attempt });
             Effects::one(Effect::Interrupt(attempt))
@@ -87,11 +98,13 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
             *stop = None;
             Effects::one(Effect::Resume { failed: true })
         }
-        (Some(Stop::Asked { at, .. }), Event::Due { now }) if (now - at) as f64 / 1000.0 >= CONFIRM_SECS => {
+        (Some(Stop::Asked { at, .. }), Event::Due { now }) if is_due(at, now) => {
             *stop = None;
             Effects::one(Effect::Resume { failed: false })
         }
-        (Some(_), Event::Forgotten) | (Some(Stop::Confirmed), Event::Closed) => {
+        (Some(Stop::Confirmed), Event::Started { waiting: true }) => Effects::none(),
+        (Some(_), Event::Forgotten | Event::Started { .. })
+        | (Some(Stop::Confirmed), Event::Closed | Event::Resumed) => {
             *stop = None;
             Effects::none()
         }
@@ -110,6 +123,12 @@ impl Stops {
         matches!(self.by.get(sid), Some(Stop::Asked { .. }))
     }
 
+    /// Stopped and confirmed by the server: holds while the run's last step is open or resumed
+    /// inbox work still waits to deliver.
+    pub fn confirmed(&self, sid: &str) -> bool {
+        matches!(self.by.get(sid), Some(Stop::Confirmed))
+    }
+
     fn step(&mut self, sid: &str, event: Event) -> Effects<Effect> {
         let mut stop = self.by.get(sid).copied();
         let effects = step(&mut stop, &mut self.seq, event);
@@ -120,7 +139,27 @@ impl Stops {
         effects
     }
 
-    /// A run started in `sid`, or a prompt went to it: it's no longer being stopped.
+    /// `session.execution.started` in `sid`: keeps a confirmed stop while steer or compaction
+    /// inbox work still waits to deliver into the resumed run.
+    pub fn started(&mut self, sid: &str, waiting: bool) {
+        self.step(sid, Event::Started { waiting });
+    }
+
+    /// Resumed work opened in `sid` (inbox delivery or a new transcript prompt/step): drops a
+    /// confirmed stop held across `session.execution.started`.
+    pub fn resumed(&mut self, sid: &str) -> bool {
+        let had = self.confirmed(sid);
+        self.step(sid, Event::Resumed);
+        had && !self.by.contains_key(sid)
+    }
+
+    fn close(&mut self, sid: &str) -> bool {
+        let had = self.confirmed(sid);
+        self.step(sid, Event::Closed);
+        had && !self.by.contains_key(sid)
+    }
+
+    /// A prompt went to `sid`: it's no longer being stopped.
     pub fn forget(&mut self, sid: &str) {
         self.step(sid, Event::Forgotten);
     }
@@ -148,7 +187,7 @@ impl App {
         if self.cancel_start(&sid, tx) {
             return;
         }
-        if !self.busy(&sid) || self.stops.has(&sid) {
+        if !self.busy(&sid) || self.stops.pending(&sid) {
             return;
         }
         // The fixture and the storybook answer as a server would, a little later.
@@ -180,7 +219,8 @@ impl App {
 
     /// The fixture's server interrupting `sid`, as a live one does: what's already on its way
     /// lands, the rest of the run never comes, then its open step fails as interrupted and the
-    /// run ends.
+    /// run ends. Asked with `resume`, it starts the next run as that one settles and delivers the
+    /// steers already waiting into it (`packages/core/src/session/execution.ts`, `interrupt`).
     fn fixture_interrupt(&mut self, sid: &str) {
         let on_the_way = *self.clock + ON_THE_WAY_SECS;
         self.fixture_run.playback.retain(|(at, _, d)| *at <= on_the_way || d["sessionID"].as_str() != Some(sid));
@@ -194,6 +234,14 @@ impl App {
             self.schedule(at, "session.step.failed", json!({ "sessionID": sid, "assistantMessageID": step, "error": error }));
         }
         self.schedule(at, "session.execution.interrupted", json!({ "sessionID": sid, "reason": "user" }));
+        let steers: Vec<String> = self.inbox_for(sid).map_or_else(Vec::new, |i| i.steering().map(|i| i.id.clone()).collect());
+        let Some(last) = steers.last().cloned() else { return };
+        let step = format!("{last}_resumed");
+        self.schedule(at + 0.02, "session.execution.started", json!({ "sessionID": sid }));
+        for id in steers {
+            self.schedule(at + 0.04, "session.inbox.delivered", json!({ "sessionID": sid, "inboxID": id }));
+        }
+        self.schedule(at + 0.06, "session.step.started", json!({ "sessionID": sid, "assistantMessageID": step }));
     }
 
     /// Whether this session's stop is still waiting on the server.
@@ -245,6 +293,11 @@ pub fn press(s: &mut App, tx: &mut rune::Tx) {
     s.stop_tx(tx);
 }
 
+/// Whether steer or compaction work waits in `inbox` for the resumed run to deliver it.
+pub fn resuming(inbox: &opencode_kit::model::Inbox) -> bool {
+    inbox.steering().next().is_some() || inbox.compaction.is_some()
+}
+
 /// The server ended `sid`'s run.
 pub fn confirmed(s: &mut App, sid: &str) {
     s.stops.step(sid, Event::Confirmed);
@@ -265,15 +318,33 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
 }
 
 /// Each frame: a stop the server hasn't confirmed in time shows the run again and re-reads
-/// what's running; a confirmed one ends once its last step closes. True when a run came back.
+/// what's running; a confirmed one ends once its last step closes (or a live run is active with
+/// nothing waiting to resume). True when a run came back or a confirmed stop closed.
 pub fn poll(s: &mut App, _clock: f64, tx: &mut rune::Tx) -> bool {
-    if s.stops.by.is_empty() {
+    let stops = rune::Tracked::untracked(&s.stops);
+    if stops.by.is_empty() {
         return false;
     }
     let now = *s.now_ms;
-    let ids: Vec<String> = s.stops.by.keys().cloned().collect();
+    let mut due = Vec::new();
+    let mut closing = Vec::new();
+    for (sid, stop) in &stops.by {
+        match *stop {
+            Stop::Asked { at, .. } if is_due(at, now) => due.push(sid.clone()),
+            Stop::Confirmed => {
+                // The interrupt resumes with steer or compaction work already waiting: until that
+                // work delivers or opens its turn, the stopped turn stays interrupted rather than
+                // reading as busy again.
+                let waiting = s.inbox_for(sid).is_some_and(resuming);
+                if !waiting && (s.running.contains(sid) || !s.transcripts.get(sid).is_some_and(|t| t.busy())) {
+                    closing.push(sid.clone());
+                }
+            }
+            Stop::Asked { .. } => {}
+        }
+    }
     let mut late = false;
-    for sid in ids {
+    for sid in due {
         for effect in s.stops.step(&sid, Event::Due { now }) {
             if effect == (Effect::Resume { failed: false }) {
                 late = true;
@@ -283,18 +354,24 @@ pub fn poll(s: &mut App, _clock: f64, tx: &mut rune::Tx) -> bool {
                 crate::status_toast::fail(s, why, "");
             }
         }
-        if !s.transcripts.get(&sid).is_some_and(|t| t.busy()) {
-            s.stops.step(&sid, Event::Closed);
+    }
+    let mut closed = false;
+    for sid in closing {
+        if s.stops.close(&sid) {
+            closed = true;
+            s.tail_moves(&sid);
         }
     }
     if late {
         crate::reconnect::request_active(s, false);
+    }
+    if late || closed {
         crate::windows::peer::touch(s);
     }
     let left = |st: &Stop| match *st { Stop::Asked { at, .. } => Some((at - now) as f64 / 1000.0 + CONFIRM_SECS), Stop::Confirmed => None };
-    if let Some(next) = s.stops.by.values().filter_map(left).reduce(f64::min) {
+    if let Some(next) = rune::Tracked::untracked(&s.stops).by.values().filter_map(left).reduce(f64::min) {
         tx.wake_after(std::time::Duration::from_secs_f64(next.max(0.0)));
     }
-    late
+    late || closed
 }
 

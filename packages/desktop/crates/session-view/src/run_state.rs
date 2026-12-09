@@ -93,11 +93,16 @@ pub enum TurnTailState {
 
 impl TurnTailState {
     /// The tail of a turn whose anchor message is `message`: `busy`, the lane is the run's.
+    /// An aborted turn or a stop on record wins over `busy`: inbox work waiting for the resumed
+    /// run keeps the session busy, but the stopped turn stays interrupted until the new turn opens.
     pub fn of(run: SessionRunState, busy: bool, message: &Message) -> TurnTailState {
+        if aborted(message) || run.stopped() {
+            return TurnTailState::Interrupted;
+        }
         if busy {
             return TurnTailState::Live(run.activity().unwrap_or(LiveActivity::Working));
         }
-        if aborted(message) || run.stopped() { TurnTailState::Interrupted } else { TurnTailState::Completed }
+        TurnTailState::Completed
     }
     /// The status line's activity while it shows: `None` while a live thought row stands in for
     /// it (`LiveActivity::Thinking` is only produced when thinking isn't hidden).
