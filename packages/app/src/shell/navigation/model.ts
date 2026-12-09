@@ -27,10 +27,16 @@ export const ROW_DETAILS = ["compact", "detailed", "custom"] as const
 
 export type RowDetails = (typeof ROW_DETAILS)[number]
 
-/** How much of the list, or of each headed group, shows before Show more. Sessions that need you always show. */
-export const SHOW_COUNTS = ["5", "10", "30", "week", "all"] as const
+/**
+ * How far back the list, or each headed group, reaches before Show more: the last 24 hours, 7 or 30 days, everything,
+ * or `showDays` days. The open session, sessions that need you and running ones always show.
+ */
+export const SHOW_WINDOWS = ["day", "week", "month", "all", "custom"] as const
 
-export type ShowCount = (typeof SHOW_COUNTS)[number]
+export type ShowWindow = (typeof SHOW_WINDOWS)[number]
+
+/** The days a Custom window can reach back, and its value before you set one. */
+export const SHOW_DAYS = { min: 1, max: 365, default: 14 } as const
 
 /** Inline row buttons, always rendered in this order. */
 export const ROW_ACTIONS = ["markRead", "hideUntilReply", "pin", "archive"] as const
@@ -103,7 +109,9 @@ export type NavigationSettings = {
   rowDetails: RowDetails
   /** The Custom layout; absent until the layout editor saves one. */
   rowLayout?: RowLayout
-  show: ShowCount
+  show: ShowWindow
+  /** The Custom window, in days. */
+  showDays: number
   /** In `ROW_ACTIONS` order. The settings accessor normalizes stored values. */
   rowActions: RowAction[]
   /** On: children nest under their parent. Off: children are hidden and the root carries their requests. */
@@ -124,6 +132,7 @@ export const DEFAULT_NAVIGATION: NavigationSettings = {
   groupBy: "none",
   rowDetails: "compact",
   show: "week",
+  showDays: SHOW_DAYS.default,
   rowActions: ["archive"],
   subagents: false,
   archived: false,

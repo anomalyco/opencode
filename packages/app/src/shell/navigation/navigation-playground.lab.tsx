@@ -25,7 +25,7 @@ import {
   ROW_ACTIONS,
   ROW_DETAILS,
   ROW_ITEMS,
-  SHOW_COUNTS,
+  SHOW_WINDOWS,
   type GroupBy,
   type NavigationSettings,
   type RowDetails,
@@ -469,7 +469,13 @@ const GROUP_BY_LABELS: Record<GroupBy, string> = {
 
 const DETAIL_LABELS: Record<RowDetails, string> = { compact: "Compact", detailed: "Detailed", custom: "Custom" }
 
-const SHOW_LABELS = { "5": "5", "10": "10", "30": "30", week: "Last 7 days", all: "All" } as const
+const SHOW_LABELS = {
+  day: "Today",
+  week: "Last 7 days",
+  month: "Last 30 days",
+  all: "All",
+  custom: "Custom (14 days)",
+} as const
 
 const ACTION_LABELS = { markRead: "Mark read", hideUntilReply: "Hide until reply", pin: "Pin", archive: "Archive" }
 
@@ -534,7 +540,7 @@ function readSettings(args: LabArgs): ListSettings {
   return {
     groupBy: pick(args.groupBy, GROUP_BYS, DEFAULT_NAVIGATION.groupBy),
     rowDetails: pick(args.rowDetails, ROW_DETAILS, DEFAULT_NAVIGATION.rowDetails),
-    show: pick(args.show, SHOW_COUNTS, DEFAULT_NAVIGATION.show),
+    show: pick(args.show, SHOW_WINDOWS, DEFAULT_NAVIGATION.show),
     rowActions: ROW_ACTIONS.filter((action) => flag(args[`action.${action}`])),
     subagents: flag(args.subagents),
     archived: flag(args.archived),
@@ -601,7 +607,7 @@ const ARG_TYPES = {
   },
   groupBy: choiceArg("Settings", "Group by", GROUP_BYS, GROUP_BY_LABELS, DEFAULT_NAVIGATION.groupBy),
   rowDetails: choiceArg("Settings", "Row details", ROW_DETAILS, DETAIL_LABELS, DEFAULT_NAVIGATION.rowDetails),
-  show: choiceArg("Settings", "Sessions to show", SHOW_COUNTS, SHOW_LABELS, DEFAULT_NAVIGATION.show),
+  show: choiceArg("Settings", "Sessions to show", SHOW_WINDOWS, SHOW_LABELS, DEFAULT_NAVIGATION.show),
   ...Object.fromEntries(
     ROW_ACTIONS.map((action) => [`action.${action}`, arg("Settings", `Row action: ${ACTION_LABELS[action]}`)]),
   ),

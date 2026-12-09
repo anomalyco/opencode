@@ -4,6 +4,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { Menu } from "@opencode/ui/menu"
 import { Select } from "@opencode/ui/select"
 import { Switch } from "@opencode/ui/switch"
+import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ModeCheck, ModeSketch } from "@/settings/general/interface-mode"
 import { SettingsList } from "@/settings/list"
@@ -19,7 +20,8 @@ import {
   NAVIGATION_MODES,
   ROW_ACTIONS,
   ROW_DETAILS,
-  SHOW_COUNTS,
+  SHOW_DAYS,
+  SHOW_WINDOWS,
   TAB_POSITIONS,
 } from "./model"
 import { NavigationLayoutDialog } from "./layout-editor"
@@ -187,10 +189,11 @@ function SessionListRows() {
       <SettingsRow
         title={language.t("navigation.setting.show.title")}
         description={language.t("navigation.setting.show.description")}
+        nested={navigation().show === "custom" ? "parent" : undefined}
       >
         <Select
           data-action="settings-navigation-show"
-          options={[...SHOW_COUNTS]}
+          options={[...SHOW_WINDOWS]}
           current={navigation().show}
           label={(value) => language.t(`navigation.setting.show.${value}`)}
           onSelect={(value) => value && settings.navigation.set({ show: value })}
@@ -198,6 +201,30 @@ function SessionListRows() {
           gutter={6}
         />
       </SettingsRow>
+      <Show when={navigation().show === "custom"}>
+        <SettingsRow
+          title={language.t("navigation.setting.show.days.title")}
+          description={language.t("navigation.setting.show.days.description")}
+          nested="child"
+        >
+          <TextInput
+            data-action="settings-navigation-show-days"
+            type="number"
+            numeric
+            min={SHOW_DAYS.min}
+            max={SHOW_DAYS.max}
+            class="w-20"
+            aria-label={language.t("navigation.setting.show.days.title")}
+            value={navigation().showDays}
+            onChange={(event) => {
+              const days = Math.round(event.currentTarget.valueAsNumber)
+
+              if (!Number.isFinite(days)) return
+              settings.navigation.set({ showDays: Math.min(SHOW_DAYS.max, Math.max(SHOW_DAYS.min, days)) })
+            }}
+          />
+        </SettingsRow>
+      </Show>
       <SettingsRow
         title={language.t("navigation.setting.rowActions.title")}
         description={language.t("navigation.setting.rowActions.description")}

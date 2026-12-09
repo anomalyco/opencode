@@ -22,7 +22,7 @@ import { NavigationViewMenu } from "./view-menu"
 import { NavigationRowActionButtons, toggleRowAction } from "./row-actions"
 import { layoutLines, shownLayout } from "./row-layout"
 import { createNavigationSource } from "./source"
-import { moreStep, navigationView } from "./view"
+import { navigationView } from "./view"
 
 const SessionsViewSchema = Persistence.struct({
   collapsed: Persistence.record(Schema.Boolean),
@@ -245,7 +245,7 @@ export function NavigationSessions(props: {
         const section = view().sections.find((item) => item.id === id)
 
         if (!section) return
-        setState("expanded", id, (state.expanded[id] ?? 0) + moreStep(settings.navigation.get().show))
+        setState("expanded", id, (state.expanded[id] ?? 0) + 1)
       }}
       onNewSession={props.onNewSession}
       onPin={pin}
