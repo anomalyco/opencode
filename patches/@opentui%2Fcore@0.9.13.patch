@@ -1,0 +1,66 @@
+diff --git a/runtime-plugin.js b/runtime-plugin.js
+index 287360082354229bf4abba038c90b6d4bf642ae8..f9acec182d19c35fae972ff43c48695fae6c5e6a 100644
+--- a/runtime-plugin.js
++++ b/runtime-plugin.js
+@@ -39,7 +39,7 @@
+  * - `package.json#type` caching is per plugin setup, not module-global, so a
+  *   later plugin instance in the same process can observe filesystem changes.
+  */
+-import { existsSync, readFileSync, realpathSync } from "node:fs";
++import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+ import { basename, dirname, isAbsolute, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import * as coreRuntime from "@opentui/core";
+@@ -72,9 +72,32 @@ const exactPathFilter = (paths) => {
+ export const runtimeModuleIdForSpecifier = (specifier) => {
+     return `${RUNTIME_MODULE_PREFIX}${encodeURIComponent(specifier)}`;
+ };
++const isFile = (candidate) => {
++    try {
++        return statSync(candidate).isFile();
++    }
++    catch {
++        return false;
++    }
++};
+ const sourcePath = (path) => {
+-    const searchIndex = path.indexOf("?");
+-    const hashIndex = path.indexOf("#");
++    if (!path.includes("?") && !path.includes("#")) {
++        return path;
++    }
++    if (isFile(path)) {
++        return path;
++    }
++    for (let index = path.length - 1; index >= 0; index -= 1) {
++        const char = path[index];
++        if ((char === "?" || char === "#") && isFile(path.slice(0, index))) {
++            return path.slice(0, index);
++        }
++    }
++    const queryIndex = path.indexOf("?");
++    const prefix = queryIndex >= 0 ? path.slice(0, queryIndex) : path;
++    const sep = Math.max(prefix.lastIndexOf("/"), prefix.lastIndexOf("\\"));
++    const searchIndex = path.indexOf("?", sep + 1);
++    const hashIndex = path.indexOf("#", sep + 1);
+     const end = [searchIndex, hashIndex].filter((index) => index >= 0).sort((a, b) => a - b)[0];
+     return end === undefined ? path : path.slice(0, end);
+ };
+@@ -268,7 +291,7 @@ const resolveSourcePathFromSpecifier = (specifier, importer) => {
+         return null;
+     }
+     if (specifier.startsWith("file:")) {
+-        return sourcePath(fileURLToPath(specifier));
++        return fileURLToPath(specifier);
+     }
+     if (isAbsolute(specifier)) {
+         return sourcePath(specifier);
+@@ -278,7 +301,7 @@ const resolveSourcePathFromSpecifier = (specifier, importer) => {
+         return null;
+     }
+     if (resolvedSpecifier.startsWith("file:")) {
+-        return sourcePath(fileURLToPath(resolvedSpecifier));
++        return fileURLToPath(resolvedSpecifier);
+     }
+     if (isAbsolute(resolvedSpecifier)) {
+         return sourcePath(resolvedSpecifier);
