@@ -591,7 +591,41 @@ test("shows the sign-in notice below the instructions while waiting and in the p
   }
 })
 
-async function renderOAuth(input: { paste?: true; notice?: string; newDesigns: boolean }) {
+test("keeps the paste prompt on screen with a long link and a notice", async () => {
+  const url = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
+    client_id: "680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com",
+    redirect_uri: "http://127.0.0.1:52011/oauth2callback",
+    response_type: "code",
+    scope: "openid email profile https://www.googleapis.com/auth/generative-language.peruserquota",
+    access_type: "offline",
+    code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    code_challenge_method: "S256",
+    state: "c0fd8a1f4e3b4a6c9d2e7f8a1b2c3d4e",
+    nonce: "5b7e9c1d3f2a4b6c8d0e1f2a3b4c5d6e",
+  })}`
+  const notice =
+    "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review. https://ai.google.dev/gemini-api/terms#unpaid-services"
+  for (const size of [
+    { width: 100, height: 40 },
+    { width: 80, height: 24 },
+  ]) {
+    await using fixture = await renderOAuth({ paste: true, notice, url, newDesigns: true, ...size })
+    const frame = await fixture.app.waitForFrame((frame) => frame.includes("Redirect URL"))
+    // The link stays on one row, shortened in the middle.
+    expect(frame.split("\n").filter((line) => line.includes("https://accounts.google.c"))).toHaveLength(1)
+    expect(frame).toContain("terms#unpaid-services")
+    expect(frame).toContain("Submit")
+  }
+})
+
+async function renderOAuth(input: {
+  paste?: true
+  notice?: string
+  url?: string
+  newDesigns: boolean
+  width?: number
+  height?: number
+}) {
   const calls = createFetch(async (url, request) => {
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
@@ -613,7 +647,7 @@ async function renderOAuth(input: { paste?: true; notice?: string; newDesigns: b
         location,
         data: {
           attemptID: "att_test",
-          url: "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code",
+          url: input.url ?? "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code",
           instructions: "Authorize opensend in your browser. This window will close automatically.",
           mode: "auto",
           ...(input.paste ? { paste: true } : {}),
@@ -661,7 +695,7 @@ async function renderOAuth(input: { paste?: true; notice?: string; newDesigns: b
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
+    { width: input.width ?? 100, height: input.height ?? 30, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
 

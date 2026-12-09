@@ -1111,7 +1111,10 @@ impl Oauth {
 }
 
 fn link(cx: &DialogCx, url: &str, open: Option<Rc<dyn Fn()>>) -> Text {
-    let text = Text::new(&cx.app, vec![url.fg(cx.theme.markdown.link).link(url.to_owned())]).wrap(WrapMode::Word);
+    // One row, shortened when it doesn't fit: the copy and open actions use the whole URL.
+    let text = Text::new(&cx.app, vec![url.fg(cx.theme.markdown.link).link(url.to_owned())])
+        .wrap(WrapMode::None)
+        .truncate(true);
     if let Some(open) = open {
         crate::features::links::on_click(&cx.app, &text, move || open());
     }

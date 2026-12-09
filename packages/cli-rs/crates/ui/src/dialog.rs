@@ -78,6 +78,8 @@ struct Inner {
     backdrop: View,
     /// Told when the backdrop shows or goes ([`Dialogs::on_backdrop`]).
     on_backdrop: RefCell<Option<Box<dyn Fn()>>>,
+    /// The space above a dialog that isn't centered. It gives way before the dialog runs off a short terminal.
+    gap: View,
     panel: View,
     stack: RefCell<Vec<Entry>>,
     size: Cell<DialogSize>,
@@ -109,7 +111,9 @@ impl Dialogs {
             .align_items(Align::Center)
             .bg(Color::rgba(0, 0, 0, 150))
             .visible(false);
-        let panel = View::new(app).padding_edge(Edge::Top, 1);
+        let gap = View::new(app).shrink(1.0).min_height(0);
+        let panel = View::new(app).padding_edge(Edge::Top, 1).shrink(0.0);
+        backdrop.add(&gap);
         backdrop.add(&panel);
         host.add(&backdrop);
         app.root().add(&host);
@@ -120,6 +124,7 @@ impl Dialogs {
             host,
             backdrop,
             on_backdrop: RefCell::default(),
+            gap,
             panel,
             stack: RefCell::new(Vec::new()),
             size: Cell::new(DialogSize::Medium),
@@ -371,8 +376,8 @@ impl Dialogs {
             .backdrop
             .size(u32::from(width), u32::from(height))
             .justify(if centered { Justify::Center } else { Justify::Start })
-            .padding_edge(Edge::Top, if centered { 0.0 } else { f32::from(height) / 4.0 })
             .visible(open);
+        self.0.gap.basis(f32::from(height) / 4.0).visible(!centered);
         // The open dialog drew its rows in the theme it was built in, so the panel keeps that background until it
         // is built again.
         let background = match self.0.stack.borrow().last() {

@@ -64,12 +64,16 @@ export function Dialog(
         justifyContent={props.centered ? "center" : undefined}
         position="absolute"
         zIndex={3000}
-        paddingTop={props.centered ? 0 : dimensions().height / 4}
         left={0}
         top={0}
         backgroundColor={RGBA.fromInts(0, 0, 0, 150)}
       >
+        {/* The gap above a dialog gives way before the dialog runs off the bottom of a short terminal. */}
+        <Show when={!props.centered}>
+          <box flexBasis={dimensions().height / 4} flexShrink={1} minHeight={0} />
+        </Show>
         <box
+          flexShrink={0}
           onMouseUp={(e: { stopPropagation(): void }) => {
             // A selection release must bubble up to the copy-on-select handler in
             // DialogProvider; the backdrop's dismiss flag keeps it from closing the dialog.

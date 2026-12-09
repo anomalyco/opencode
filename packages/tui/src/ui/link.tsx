@@ -9,6 +9,8 @@ export interface LinkProps {
   bg?: RGBA
   width?: number | "auto" | `${number}%`
   wrapMode?: "word" | "none"
+  /** With `wrapMode="none"`, ends a link that doesn't fit with an ellipsis. */
+  truncate?: boolean
 }
 
 /**
@@ -24,6 +26,7 @@ export function Link(props: LinkProps) {
       bg={props.bg}
       width={props.width}
       wrapMode={props.wrapMode}
+      truncate={props.truncate}
       onMouseUp={() => {
         openUrl(props.href).catch(() => {})
       }}

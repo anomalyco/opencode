@@ -90,6 +90,11 @@ fn attempt() -> Value {
     })
 }
 
+const GOOGLE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth?client_id=680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1%3A52011%2Foauth2callback&response_type=code&scope=openid+email+profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgenerative-language.peruserquota&access_type=offline&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=c0fd8a1f4e3b4a6c9d2e7f8a1b2c3d4e&nonce=5b7e9c1d3f2a4b6c8d0e1f2a3b4c5d6e";
+const GOOGLE_NOTICE: &str = "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, \
+    code and responses to improve its models, including through human review. \
+    https://ai.google.dev/gemini-api/terms#unpaid-services";
+
 fn fake(integrations: Value, status: Arc<Mutex<Value>>, mode: &'static str) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/location") => (
@@ -117,6 +122,13 @@ fn fake(integrations: Value, status: Arc<Mutex<Value>>, mode: &'static str) -> F
             attempt["mode"] = json!(if mode == "paste" { "auto" } else { mode });
             if mode == "paste" {
                 attempt["paste"] = json!(true);
+            }
+            if mode == "google" {
+                attempt["mode"] = json!("auto");
+                attempt["paste"] = json!(true);
+                attempt["url"] = json!(GOOGLE_URL);
+                attempt["instructions"] = json!("Complete Google sign-in in your browser.");
+                attempt["notice"] = json!(GOOGLE_NOTICE);
             }
             if mode == "notice" {
                 attempt["mode"] = json!("auto");
@@ -154,6 +166,10 @@ impl Kit {
     }
 
     fn with(integrations: Value, mode: &'static str) -> Self {
+        Self::sized(integrations, mode, 100, 40)
+    }
+
+    fn sized(integrations: Value, mode: &'static str, width: u16, height: u16) -> Self {
         let home = opencode_util::temp::tempdir().unwrap();
         let status = Arc::new(Mutex::new(pending()));
         let fake = fake(integrations, status.clone(), mode);
@@ -165,7 +181,7 @@ impl Kit {
             route: Route::Home,
             ..support::deps(Arc::new(fake))
         };
-        let harness = support::mount_on(support::dark_app(100, 40), deps, Args::default());
+        let harness = support::mount_on(support::dark_app(width, height), deps, Args::default());
         // Never a browser: record what would open.
         let opened = Rc::new(RefCell::new(Vec::new()));
         {
@@ -312,6 +328,30 @@ fn a_sign_in_notice_shows_under_the_instructions() {
     let instructions = screen.find("Complete Google sign-in in your browser.").expect("instructions are shown");
     let notice = screen.find("Requests follow Google's Unpaid Services Terms.").unwrap();
     assert!(instructions < notice, "the notice shows after the instructions");
+}
+
+#[test]
+fn the_google_paste_prompt_stays_on_screen_with_a_long_link_and_the_notice() {
+    for (width, height) in [(100, 40), (80, 24)] {
+        let kit = Kit::sized(
+            json!([{
+                "id": "google-ai-plan", "name": "Google AI Ultra plan",
+                "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
+                "connections": [],
+            }]),
+            "google",
+            width,
+            height,
+        );
+        kit.connect();
+        kit.wait_for("Google AI Ultra plan");
+        kit.app.press("return");
+        let screen = kit.wait_for_all(&["terms#unpaid-services", "Redirect URL", "Submit"]);
+        // The link keeps to one row, shortened, while opening it still takes the whole URL.
+        assert_eq!(screen.lines().filter(|line| line.contains("https://accounts.google.c")).count(), 1, "{screen}");
+        kit.app.press("return");
+        assert!(kit.app.wait_until(WAIT, || kit.opened.borrow().iter().any(|url| url == GOOGLE_URL)));
+    }
 }
 
 #[test]

@@ -804,7 +804,7 @@ function OAuthAuto(props: {
           <box gap={1}>
             <text fg={theme.text.muted}>{props.attempt.instructions}</text>
             <Show when={props.attempt.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
-            <Link href={props.attempt.url} fg={theme.markdown.link} />
+            <Link href={props.attempt.url} fg={theme.markdown.link} wrapMode="none" truncate />
             <text fg={theme.text.muted}>
               Waiting for authorization… Press enter to open the link. If the browser can't reach this machine, paste
               the URL it was redirected to.
@@ -864,7 +864,7 @@ function OAuthCode(props: {
         <box gap={1}>
           <text fg={theme.text.muted}>{props.attempt.instructions}</text>
           <Show when={props.attempt.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
-          <Link href={props.attempt.url} fg={theme.markdown.link} />
+          <Link href={props.attempt.url} fg={theme.markdown.link} wrapMode="none" truncate />
           <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
         </box>
       )}
@@ -916,7 +916,7 @@ function OAuthView(props: {
         <Show when={props.url}>
           {(url) => (
             <box gap={1}>
-              <Link href={url()} fg={theme.markdown.link} />
+              <Link href={url()} fg={theme.markdown.link} wrapMode="none" truncate />
               <Show when={props.instructions}>
                 {(instructions) => <text fg={theme.text.muted}>{instructions()}</text>}
               </Show>
