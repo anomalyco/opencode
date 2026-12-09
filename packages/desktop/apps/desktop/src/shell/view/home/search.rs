@@ -41,7 +41,7 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
                 .on_input_key(|s: &mut App, ev, tx| {
                     crate::tab_hints::key_down(s, ev, tx);
                     crate::keys::global(s, ev, tx)
-                        || crate::knobs::escape(s, ev, tx)
+                        || crate::knobs::open_key(s, ev, tx)
                         || s.home_search_key(ev, tx)
                 }),
         );
