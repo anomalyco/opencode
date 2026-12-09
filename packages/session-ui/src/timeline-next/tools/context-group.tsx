@@ -410,7 +410,6 @@ function GroupItem(props: {
       fallback={
         <ToolDisplay
           id={tool().id}
-          completed={tool().time.completed}
           tool={name()}
           input={currentToolInput(tool())}
           metadata={currentToolMetadata(tool())}

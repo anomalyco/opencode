@@ -10,7 +10,6 @@ import type {
 } from "@opencode/client/promise"
 import { createSimpleContext } from "@opencode/ui/context"
 import { PreloadMultiFileDiffResult } from "@pierre/diffs/ssr"
-import type { McpAppPanelMode } from "../tools/mcp-app-panel"
 
 export type SessionSummary = Pick<SessionInfo, "id" | "parentID" | "title" | "time">
 
@@ -85,8 +84,8 @@ export type McpAppSource = {
   openLink: (url: string) => void
   /** The app's version, which views read in `hostInfo`. */
   version: string
-  /** What a view's side panel action does; without it, views have none. */
-  panel?: McpAppPanelMode
+  /** Views can move to the side panel, as the desktop app's can. */
+  panel?: boolean
 }
 
 export const {

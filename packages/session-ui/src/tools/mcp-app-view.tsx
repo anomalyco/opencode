@@ -1,5 +1,4 @@
 import { Button } from "@opencode/ui/button"
-import { IconButton } from "@opencode/ui/icon-button"
 import { Icon } from "@opencode/ui/icon"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
@@ -27,18 +26,20 @@ import type { ToolProps } from "./tool-renderer"
 
 /**
  * The MCP App a finished call of an MCP tool shows under its row, when the server attached a view to the tool and the
- * host can show it (`mcp_apps`). A Code Mode script shows the views of the MCP tools it called.
+ * host can show it (`mcp_apps`). A Code Mode script shows the views of the MCP tools it called. A view moved to the side
+ * panel leaves a placeholder that brings it back.
  */
 export function ToolMcpApp(props: ToolProps) {
   const data = useData()
-  const i18n = useI18n()
   const views = createMemo(() => mcpAppViews(props))
   // Keyed: a running script's metadata is replaced on every update, which must not reload the views it shows.
   const keys = createMemo(() => [...views().keys()])
   const sessionID = () => props.sessionID ?? data.sessionID
   const source = () => (data.flag("mcp_apps") ? data.mcpApp : undefined)
 
-  // The view as the side panel shows it, when the app offers a side panel and the call has an id to key its tab by.
+  const panelID = (key: number) => `${props.id}-${key}`
+
+  // The view as the side panel shows it, when the app has one and the call has an id to key its tab by.
   const panelView = (key: number): McpAppPanelView | undefined => {
     const view = views().get(key)
     const app = source()
@@ -46,25 +47,14 @@ export function ToolMcpApp(props: ToolProps) {
 
     if (!view || !app?.panel || !session || !props.id) return undefined
 
-    return { id: `${props.id}-${key}`, sessionID: session, ...view, source: app }
+    return { id: panelID(key), sessionID: session, ...view, source: app }
   }
 
-  // A moved view leaves a placeholder; an opened copy leaves the view where it was.
-  const docked = (key: number) => source()?.panel !== "open" && McpAppPanel.has(`${props.id}-${key}`)
+  const move = (key: number) => {
+    const target = panelView(key)
 
-  // A view of a call seen running moves to the side panel by itself, replacing the one before.
-  createEffect(() => {
-    const id = props.id
-
-    if (!id || source()?.panel !== "follow") return
-
-    if (props.status === "streaming" || props.status === "running") McpAppPanel.watch(id)
-    keys().forEach((key) => {
-      const view = panelView(key)
-
-      if (view) McpAppPanel.follow(id, view, props.completed)
-    })
-  })
+    if (target) McpAppPanel.open(target)
+  }
 
   return (
     <Show when={source()} keyed>
@@ -76,26 +66,8 @@ export function ToolMcpApp(props: ToolProps) {
                 <Show when={views().get(key)}>
                   {(view) => (
                     <Show
-                      when={!docked(key)}
-                      fallback={
-                        <div data-slot="mcp-app-docked">
-                          <Icon name="layout-right" size="small" />
-                          <span data-slot="mcp-app-docked-label">
-                            {i18n.t("ui.mcpApp.docked", { server: view().call.server })}
-                          </span>
-                          <Button size="small" variant="ghost" onClick={() => McpAppPanel.show(`${props.id}-${key}`)}>
-                            {i18n.t("ui.mcpApp.show")}
-                          </Button>
-                          <Button
-                            size="small"
-                            variant="ghost"
-                            icon="outline-undo"
-                            onClick={() => McpAppPanel.close(`${props.id}-${key}`)}
-                          >
-                            {i18n.t("ui.mcpApp.return")}
-                          </Button>
-                        </div>
-                      }
+                      when={!McpAppPanel.has(panelID(key))}
+                      fallback={<McpAppMoved server={view().call.server} id={panelID(key)} />}
                     >
                       <McpApp
                         call={view().call}
@@ -104,15 +76,7 @@ export function ToolMcpApp(props: ToolProps) {
                         input={view().input}
                         output={view().output}
                         onContentRendered={props.onContentRendered}
-                        onPanel={
-                          panelView(key)
-                            ? () => {
-                                const target = panelView(key)
-
-                                if (target) McpAppPanel.open(target)
-                              }
-                            : undefined
-                        }
+                        onPanel={panelView(key) ? () => move(key) : undefined}
                       />
                     </Show>
                   )}
@@ -123,6 +87,24 @@ export function ToolMcpApp(props: ToolProps) {
         </Show>
       )}
     </Show>
+  )
+}
+
+/** Where a view moved to the side panel was: shows its tab, or brings it back. */
+function McpAppMoved(props: { server: string; id: string }) {
+  const i18n = useI18n()
+
+  return (
+    <div data-slot="mcp-app-moved">
+      <Icon name="layout-right" size="small" />
+      <span data-slot="mcp-app-moved-label">{i18n.t("ui.mcpApp.moved", { server: props.server })}</span>
+      <Button size="small" variant="ghost" onClick={() => McpAppPanel.show(props.id)}>
+        {i18n.t("ui.mcpApp.show")}
+      </Button>
+      <Button size="small" variant="ghost" icon="outline-undo" onClick={() => McpAppPanel.close(props.id)}>
+        {i18n.t("ui.mcpApp.return")}
+      </Button>
+    </div>
   )
 }
 
@@ -162,7 +144,6 @@ export function GroupMcpApps(props: { tools: readonly SessionMessageAssistantToo
       {(tool) => (
         <ToolMcpApp
           id={tool.id}
-          completed={tool.time.completed}
           tool={tool.name}
           status={tool.state.status}
           input={currentToolInput(tool)}
@@ -221,15 +202,16 @@ function McpApp(props: McpAppProps) {
   return (
     <div data-component="mcp-app" data-fill={props.fill ? "" : undefined}>
       <Show when={props.onPanel && view().document}>
-        <IconButton
-          data-slot="mcp-app-panel-action"
-          icon={<Icon name="layout-right" size="small" />}
-          size="small"
-          variant="ghost"
-          aria-label={i18n.t(props.source.panel === "open" ? "ui.mcpApp.open" : "ui.mcpApp.move")}
-          title={i18n.t(props.source.panel === "open" ? "ui.mcpApp.open" : "ui.mcpApp.move")}
-          onClick={() => props.onPanel?.()}
-        />
+        <div data-slot="mcp-app-bar">
+          <Button
+            size="small"
+            variant="ghost"
+            icon="outline-arrow-to-corner-top-right"
+            onClick={() => props.onPanel?.()}
+          >
+            {i18n.t("ui.mcpApp.move")}
+          </Button>
+        </div>
       </Show>
       <Switch>
         <Match when={view().loading}>

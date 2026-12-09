@@ -2,11 +2,11 @@ import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/
 import type { McpAppSource } from "@opencode/session-ui/context"
 import type { SessionDocument } from "@opencode/session-ui/document"
 import { CURRENT_SESSION_ID, LAB_MODEL, LAB_TIME, editThenTestDocument } from "@opencode/session-ui/lab"
-import { McpAppPanel, type McpAppPanelMode } from "@opencode/session-ui/tools/mcp-app-panel"
+import { McpAppPanel } from "@opencode/session-ui/tools/mcp-app-panel"
 import { McpAppPanelContent } from "@opencode/session-ui/tools/mcp-app-view"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createSignal, For, onCleanup, Show } from "solid-js"
 import { SessionPreview } from "./lab-model"
 
 export default {
@@ -92,7 +92,7 @@ const forecast = (city: string, temperature: number, sky: string) => ({
   })),
 })
 
-const source = (panel: McpAppPanelMode): McpAppSource => ({
+const source: McpAppSource = {
   read: (input) =>
     Promise.resolve({
       server: input.server,
@@ -107,105 +107,92 @@ const source = (panel: McpAppPanelMode): McpAppSource => ({
     }),
   openLink: (url) => window.open(url, "_blank", "noopener"),
   version: "lab",
-  panel,
-})
+  panel: true,
+}
 
-function forecastCall(
-  id: string,
-  city: string,
-  weather: ReturnType<typeof forecast> | undefined,
-): SessionMessageAssistantTool {
-  const input = { city }
-  const time = { created: LAB_TIME + 40_000, ran: LAB_TIME + 40_100 }
-
-  if (!weather)
-    return { type: "tool", id, name: "weather_forecast", state: { status: "running", input, metadata: {} }, time }
-
+function forecastCall(id: string, weather: ReturnType<typeof forecast>): SessionMessageAssistantTool {
   return {
     type: "tool",
     id,
     name: "weather_forecast",
     state: {
       status: "completed",
-      input,
-      content: [{ type: "text", text: `${city}: ${weather.temperature}°, ${weather.sky.toLowerCase()}` }],
+      input: { city: weather.city },
+      content: [{ type: "text", text: `${weather.city}: ${weather.temperature}°, ${weather.sky.toLowerCase()}` }],
       metadata: { mcpApp: { server: "weather", tool: "forecast", resourceUri: URI, structuredContent: weather } },
     },
-    time: { ...time, completed: LAB_TIME + 40_400 },
+    time: { created: LAB_TIME + 40_000, ran: LAB_TIME + 40_100, completed: LAB_TIME + 40_400 },
   }
 }
 
 // The session so far, a forecast for each city, then more conversation, so the timeline scrolls past the views.
-function sessionDocument(oslo: boolean, bergen: boolean): SessionDocument {
-  const messages: SessionMessageInfo[] = [
-    ...editThenTestDocument.messages,
-    {
-      id: "msg_user_weather",
-      type: "user",
-      text: "Check the weather for the team offsite in Oslo, and Bergen as a backup.",
-      time: { created: LAB_TIME + 39_000 },
-      metadata: { agent: "build", model: LAB_MODEL },
-    },
-    {
-      id: "msg_assistant_weather",
-      type: "assistant",
-      agent: "build",
-      model: LAB_MODEL,
-      content: [
-        { type: "text", text: "I'll pull the forecast for both cities." },
-        forecastCall("tool_weather_oslo", "Oslo", oslo ? forecast("Oslo", 2, "Light snow") : undefined),
-        forecastCall("tool_weather_bergen", "Bergen", bergen ? forecast("Bergen", 6, "Rain showers") : undefined),
-        {
-          type: "text",
-          text: [
-            "Oslo looks colder but drier; Bergen stays mild with showers most days.",
-            "",
-            "For an outdoor afternoon, Saturday in Oslo is the best window: the snow clears by noon and the wind drops.",
-            "If you'd rather avoid the cold, Bergen on Friday has a dry spell between 13:00 and 17:00.",
-            "",
-            "I can book the venue once you pick a city.",
-          ].join("\n"),
-        },
-      ],
-      time:
-        oslo && bergen ? { created: LAB_TIME + 39_500, completed: LAB_TIME + 41_000 } : { created: LAB_TIME + 39_500 },
-    },
-    {
-      id: "msg_user_followup",
-      type: "user",
-      text: "Draft a short message to the team comparing both options.",
-      time: { created: LAB_TIME + 60_000 },
-      metadata: { agent: "build", model: LAB_MODEL },
-    },
-    {
-      id: "msg_assistant_followup",
-      type: "assistant",
-      agent: "build",
-      model: LAB_MODEL,
-      content: [
-        {
-          type: "text",
-          text: [
-            "Here's a draft:",
-            "",
-            "> **Offsite weather check**",
-            ">",
-            "> - **Oslo**: 2° with light snow on Thursday, clearing to a dry Saturday afternoon. Pack warm layers.",
-            "> - **Bergen**: 6° and showery most days, with a dry window on Friday afternoon.",
-            ">",
-            "> Oslo gives us the better outdoor slot on Saturday; Bergen is the milder backup if we keep things indoors.",
-            "> Vote in the thread by Wednesday and I'll lock in the venue.",
-            "",
-            "Want me to post it to the team channel?",
-          ].join("\n"),
-        },
-      ],
-      time: { created: LAB_TIME + 61_000, completed: LAB_TIME + 64_000 },
-    },
-  ]
+const messages: SessionMessageInfo[] = [
+  ...editThenTestDocument.messages,
+  {
+    id: "msg_user_weather",
+    type: "user",
+    text: "Check the weather for the team offsite in Oslo, and Bergen as a backup.",
+    time: { created: LAB_TIME + 39_000 },
+    metadata: { agent: "build", model: LAB_MODEL },
+  },
+  {
+    id: "msg_assistant_weather",
+    type: "assistant",
+    agent: "build",
+    model: LAB_MODEL,
+    content: [
+      { type: "text", text: "I'll pull the forecast for both cities." },
+      forecastCall("tool_weather_oslo", forecast("Oslo", 2, "Light snow")),
+      forecastCall("tool_weather_bergen", forecast("Bergen", 6, "Rain showers")),
+      {
+        type: "text",
+        text: [
+          "Oslo looks colder but drier; Bergen stays mild with showers most days.",
+          "",
+          "For an outdoor afternoon, Saturday in Oslo is the best window: the snow clears by noon and the wind drops.",
+          "If you'd rather avoid the cold, Bergen on Friday has a dry spell between 13:00 and 17:00.",
+          "",
+          "I can book the venue once you pick a city.",
+        ].join("\n"),
+      },
+    ],
+    time: { created: LAB_TIME + 39_500, completed: LAB_TIME + 41_000 },
+  },
+  {
+    id: "msg_user_followup",
+    type: "user",
+    text: "Draft a short message to the team comparing both options.",
+    time: { created: LAB_TIME + 60_000 },
+    metadata: { agent: "build", model: LAB_MODEL },
+  },
+  {
+    id: "msg_assistant_followup",
+    type: "assistant",
+    agent: "build",
+    model: LAB_MODEL,
+    content: [
+      {
+        type: "text",
+        text: [
+          "Here's a draft:",
+          "",
+          "> **Offsite weather check**",
+          ">",
+          "> - **Oslo**: 2° with light snow on Thursday, clearing to a dry Saturday afternoon. Pack warm layers.",
+          "> - **Bergen**: 6° and showery most days, with a dry window on Friday afternoon.",
+          ">",
+          "> Oslo gives us the better outdoor slot on Saturday; Bergen is the milder backup if we keep things indoors.",
+          "> Vote in the thread by Wednesday and I'll lock in the venue.",
+          "",
+          "Want me to post it to the team channel?",
+        ].join("\n"),
+      },
+    ],
+    time: { created: LAB_TIME + 61_000, completed: LAB_TIME + 64_000 },
+  },
+]
 
-  return { sessionID: CURRENT_SESSION_ID, messages, status: { type: oslo && bergen ? "idle" : "busy" }, diffs: [] }
-}
+const document: SessionDocument = { sessionID: CURRENT_SESSION_ID, messages, status: { type: "idle" }, diffs: [] }
 
 // The side region as the app draws it for this panel: a tab per view in the strip, the selected one filling the rest.
 function SidePanel() {
@@ -255,37 +242,19 @@ function SidePanel() {
   )
 }
 
-function Story(props: { panel: McpAppPanelMode; live?: boolean }) {
-  const [calls, setCalls] = createSignal({ oslo: !props.live, bergen: !props.live })
-  // One document per change: the timeline keys its rows by the messages' identity.
-  const document = createMemo(() => sessionDocument(calls().oslo, calls().bergen))
-
-  // A live story lets the calls finish after it mounts, as they would while the user watches.
-  onMount(() => {
-    if (!props.live) return
-
-    const timers = [
-      setTimeout(() => setCalls((value) => ({ ...value, oslo: true })), 1500),
-      setTimeout(() => setCalls((value) => ({ ...value, bergen: true })), 5000),
-    ]
-
-    onCleanup(() => timers.forEach(clearTimeout))
-  })
-
+function Story() {
   return (
     <SessionPreview
       title="Plan the team offsite"
       description="opencode · mcp-app-side-panel"
-      document={document()}
+      document={document}
       flags={{ mcp_apps: true }}
-      mcpApp={source(props.panel)}
+      mcpApp={source}
       side={McpAppPanel.list(CURRENT_SESSION_ID).length > 0 ? <SidePanel /> : undefined}
     />
   )
 }
 
-export const OpenInSidePanel = { render: () => <Story panel="open" /> }
+export const MoveToSidePanel = { render: () => <Story /> }
 
-export const MoveToSidePanel = { render: () => <Story panel="move" /> }
-
-export const FollowInSidePanel = { render: () => <Story panel="follow" live /> }
+export const MoveToSidePanelDark = { globals: { theme: "dark" }, render: () => <Story /> }
