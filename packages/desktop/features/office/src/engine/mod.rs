@@ -17,7 +17,7 @@ mod unpack;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use office_protocol::{Request, Response};
+use office_protocol::{GpuLaneCapabilities, Request, Response};
 
 pub use installer::{Distrust, Fault, Net, OFFICE_ENGINE_REVISION, Version};
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,6 +37,8 @@ pub enum EngineStatus {
 }
 
 pub(crate) enum EngineEvent {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Hello { gpu_lane: Option<GpuLaneCapabilities> },
     StatusChanged(EngineStatus),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Message(Box<Response>, Vec<u8>),
@@ -188,6 +190,7 @@ fn boot_worker(generation: u64) {
         Err(fault) => return fail_boot(generation, fault),
     };
 
+    let gpu_lane = sidecar.gpu_lane_caps().cloned();
     let still_current = {
         let mut guard = manager().state.lock().unwrap_or_else(|e| e.into_inner());
         let ok = matches!(&*guard, State::Working { generation: cur, .. } if *cur == generation);
@@ -203,6 +206,8 @@ fn boot_worker(generation: u64) {
     if !still_current {
         return;
     }
+    // Emit Hello BEFORE Ready so opt-in ConfigureGpuLane goes out ahead of queued Request::Open.
+    emit(EngineEvent::Hello { gpu_lane });
     emit(EngineEvent::StatusChanged(EngineStatus::Ready));
 
     for ev in sidecar_rx {
@@ -279,6 +284,7 @@ pub(crate) fn drain_events() -> Vec<EngineEvent> {
 /// Stops the running sidecar cleanly when the desktop app quits. Releases the manager lock
 /// before shutting down the child process so reader threads can never deadlock.
 pub fn quit() {
+    let _ = crate::gpu_lane::on_engine_stopped();
     let previous = {
         let mut guard = manager().state.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::replace(&mut *guard, State::Idle)

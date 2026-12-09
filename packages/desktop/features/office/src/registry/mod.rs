@@ -11,9 +11,11 @@ use office_protocol::{GridMeta, HyperlinkRegion, Kind, PageInfo, Request, Respon
 use super::engine::{self, EngineEvent, EngineStatus};
 use super::sheet::select::{Cell, Selection};
 mod bitmaps;
+mod gpu;
 mod grid;
 
 pub use bitmaps::*;
+pub use gpu::*;
 pub use grid::*;
 
 use super::sheet::state::{Ask, Grid, Read, UiEffect};
@@ -56,17 +58,6 @@ fn next_bitmap_seq() -> u64 {
     NEXT_BITMAP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// One rendered page or sheet bitmap received from opencode-office-engine.
-pub struct Bitmap {
-    /// Monotonic sequence number so texture cache keys never suffer allocator pointer ABA reuse.
-    pub seq: u64,
-    pub css_width: f64,
-    pub css_height: f64,
-    pub pixel_width: u32,
-    pub pixel_height: u32,
-    pub rgba: Vec<u8>,
-}
-
 /// One viewport of a sheet: its rendered bitmap, the grid its headers follow, and its links.
 pub struct SheetFrame {
     pub bitmap: Bitmap,
@@ -97,7 +88,7 @@ impl PageDraw {
 pub(super) struct Doc {
     kind: Kind,
     /// Original OOXML bytes retained so the document can reopen on engine restart/retry.
-    bytes: Arc<Vec<u8>>,
+    pub(super) bytes: Arc<Vec<u8>>,
     pub(super) state: State,
     pub(super) version: u64,
     zoom: f32,
@@ -136,8 +127,8 @@ pub(super) enum State {
 
 pub(super) struct Open {
     pages: Vec<PageInfo>,
-    bitmaps: HashMap<usize, PageSlot>,
-    page_ticket: u64,
+    pub(super) bitmaps: HashMap<usize, PageSlot>,
+    pub(super) page_ticket: u64,
     /// Active page anchored strictly by the latest compositor paint frame; exempt from host-RAM
     /// bitmap eviction so the displayed page stays instant.
     anchor_page: Option<usize>,
@@ -156,12 +147,12 @@ pub(super) struct Open {
 }
 
 /// Per-page rasterization state: keeps the last bitmap visible while a higher-res zoom renders.
-struct PageSlot {
-    bitmap: Option<Arc<Bitmap>>,
-    asked_size: Option<[u32; 2]>,
+pub(super) struct PageSlot {
+    pub(super) bitmap: Option<Arc<Bitmap>>,
+    pub(super) asked_size: Option<[u32; 2]>,
     pub(super) ticket: u64,
-    paint_epoch: u64,
-    failed: bool,
+    pub(super) paint_epoch: u64,
+    pub(super) failed: bool,
 }
 
 #[derive(Default)]
@@ -172,7 +163,7 @@ pub(super) struct Sheet {
     pub(super) asked: Option<[f64; 4]>,
     pub(super) last_scroll: [f64; 2],
     pub(super) ratio: f64,
-    ticket: u64,
+    pub(super) ticket: u64,
     /// Highest frame ticket shown (or invalidated by sheet switch / reopen) for monotonic updates.
     pub(super) shown_ticket: u64,
     pub(super) grid: Grid,
@@ -317,6 +308,9 @@ pub fn poll() -> bool {
     REGISTRY.with_borrow_mut(|r| {
         for event in events {
             changed |= match event {
+                EngineEvent::Hello { gpu_lane } => {
+                    crate::gpu_lane::on_engine_hello(gpu_lane) && gpu::invalidate_pending_in(r, false)
+                }
                 EngineEvent::StatusChanged(status) => on_engine_status(r, status),
                 EngineEvent::Message(resp, payload) => on_message(r, *resp, payload),
             };
@@ -341,6 +335,7 @@ fn on_engine_status(r: &mut Registry, status: EngineStatus) -> bool {
             }
         }
         EngineStatus::Failed(fault) => {
+            let _ = crate::gpu_lane::on_engine_stopped();
             let reason = fault.to_string();
             for (id, doc) in r.docs.iter_mut() {
                 match &mut doc.state {
@@ -379,20 +374,25 @@ fn on_engine_status(r: &mut Registry, status: EngineStatus) -> bool {
 }
 
 fn on_message(r: &mut Registry, resp: Response, payload: Vec<u8>) -> bool {
-    let doc_id = match &resp {
+    let resp = match resp {
         Response::Hello { .. } => return false,
-        Response::Opened { doc_id, .. }
-        | Response::Failed { doc_id, .. }
-        | Response::Page { doc_id, .. }
-        | Response::PageFailed { doc_id, .. }
-        | Response::Layout { doc_id, .. }
-        | Response::Frame { doc_id, .. }
-        | Response::FrameFailed { doc_id, .. }
-        | Response::Cells { doc_id, .. }
-        | Response::Copied { doc_id, .. }
-        | Response::Position { doc_id, .. } => *doc_id,
+        Response::GpuLane { status } => {
+            return crate::gpu_lane::on_engine_status(status) && gpu::invalidate_pending_in(r, true);
+        }
+        Response::GpuSlotRegistered { slot } => {
+            return crate::gpu_lane::on_slot_registered(slot) && gpu::invalidate_pending_in(r, true);
+        }
+        Response::GpuSlotRetired { epoch, slot_id, generation } => {
+            let _ = crate::gpu_lane::on_slot_retired(epoch, slot_id, generation);
+            return false;
+        }
+        other => other,
     };
-    let Some(doc) = r.docs.get_mut(&doc_id) else { return false };
+    let Some(doc_id) = gpu::response_doc_id(&resp) else { return false };
+    let Some(doc) = r.docs.get_mut(&doc_id) else {
+        gpu::discard_orphan_gpu(&resp);
+        return false;
+    };
     let changed = step_doc(doc_id, doc, resp, payload);
     if changed {
         doc.version += 1;
@@ -492,12 +492,15 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             if let Some(slot) = open.bitmaps.get_mut(&page)
                 && slot.ticket == ticket
             {
-                slot.bitmap = Some(Arc::new(Bitmap { seq: next_bitmap_seq(), css_width, css_height, pixel_width, pixel_height, rgba: payload }));
+                slot.bitmap = Some(Arc::new(Bitmap { seq: next_bitmap_seq(), css_width, css_height, pixel_width, pixel_height, pixels: BitmapPixels::Rgba(payload) }));
                 slot.failed = false;
                 bitmaps::enforce_budget(open);
                 return open.bitmaps.get(&page).is_some_and(|s| s.bitmap.is_some());
             }
             false
+        }
+        (State::Open(open), Response::PageGpu { page, ticket, css_width, css_height, frame, .. }) => {
+            gpu::accept_page_gpu(id, open, page, ticket, css_width, css_height, frame, &payload)
         }
         (State::Open(open), Response::PageFailed { page, ticket, error, .. }) => {
             eprintln!("office: page {page} failed: {error}");
@@ -543,19 +546,25 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
         {
             open.sheet.shown_ticket = ticket;
             open.sheet.frame = Some(Arc::new(SheetFrame {
-                bitmap: Bitmap { seq: next_bitmap_seq(), css_width, css_height, pixel_width, pixel_height, rgba: payload },
+                bitmap: Bitmap { seq: next_bitmap_seq(), css_width, css_height, pixel_width, pixel_height, pixels: BitmapPixels::Rgba(payload) },
                 grid,
                 links,
                 viewport,
             }));
             true
         }
+        (State::Open(open), Response::FrameGpu { sheet, ticket, css_width, css_height, grid, links, viewport, frame, .. }) => {
+            gpu::accept_sheet_gpu(id, open, sheet, ticket, css_width, css_height, grid, links, viewport, frame, &payload)
+        }
         (State::Open(open), Response::FrameFailed { sheet, ticket, error, .. }) if sheet == open.sheet.index && ticket == open.sheet.ticket => {
             open.sheet.asked = None;
             eprintln!("office: sheet frame failed: {error}");
             false
         }
-        _ => false,
+        (_, other) => {
+            gpu::discard_orphan_gpu(&other);
+            false
+        }
     }
 }
 

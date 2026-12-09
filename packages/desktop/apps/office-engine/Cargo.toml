@@ -18,6 +18,16 @@ office-protocol = { path = "../../crates/office-protocol" }
 pollster = "0.4"
 vello = { version = "0.11", default-features = false, features = ["wgpu", "wgpu_default"] }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+
 # BetterOffice's Word engine builds against its own yrs fork, as its workspace patches it.
 [patch.crates-io]
 yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "e785c00611ebce79ece115defa25295982cac165" }
@@ -31,7 +41,7 @@ incremental = false
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [lints.clippy]
 await_holding_lock = "deny"

@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use office_protocol::{PROTOCOL_VERSION, Request, Response, read_frame, write_frame};
+use office_protocol::{GpuLaneCapabilities, PROTOCOL_VERSION, Request, Response, read_frame, write_frame};
 
 use super::installer::Fault;
 
@@ -27,6 +27,7 @@ pub(crate) enum SidecarEvent {
 pub(crate) struct Sidecar {
     requests: Sender<(Request, Option<Arc<Vec<u8>>>)>,
     child: Arc<Mutex<Option<Child>>>,
+    gpu_lane_caps: Option<GpuLaneCapabilities>,
     #[cfg(windows)]
     _job: Option<WinJob>,
 }
@@ -126,8 +127,8 @@ impl Sidecar {
             })
             .map_err(|e| Fault::Launch(e.to_string()))?;
 
-        match hello_rx.recv_timeout(HANDSHAKE_TIMEOUT) {
-            Ok(Ok(Some(Response::Hello { protocol, .. }))) if protocol == PROTOCOL_VERSION => {}
+        let gpu_lane_caps = match hello_rx.recv_timeout(HANDSHAKE_TIMEOUT) {
+            Ok(Ok(Some(Response::Hello { protocol, gpu_lane, .. }))) if protocol == PROTOCOL_VERSION => gpu_lane,
             Ok(Ok(Some(Response::Hello { protocol, .. }))) => {
                 return Err(Fault::ProtocolMismatch { expected: PROTOCOL_VERSION, got: protocol });
             }
@@ -143,7 +144,7 @@ impl Sidecar {
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(Fault::Stopped { stderr: drain_stderr(&stderr_tail) });
             }
-        }
+        };
 
         let (req_tx, req_rx) = mpsc::channel::<(Request, Option<Arc<Vec<u8>>>)>();
         std::thread::Builder::new()
@@ -170,9 +171,14 @@ impl Sidecar {
         Ok(Self {
             requests: req_tx,
             child: child_slot,
+            gpu_lane_caps,
             #[cfg(windows)]
             _job: job,
         })
+    }
+
+    pub(crate) fn gpu_lane_caps(&self) -> Option<&GpuLaneCapabilities> {
+        self.gpu_lane_caps.as_ref()
     }
 
     pub(crate) fn send(&self, req: Request, payload: Option<Arc<Vec<u8>>>) -> bool {

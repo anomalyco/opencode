@@ -1418,6 +1418,7 @@ dependencies = [
  "office-protocol",
  "pollster",
  "vello",
+ "windows",
 ]
 
 [[package]]

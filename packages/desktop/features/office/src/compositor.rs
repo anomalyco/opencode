@@ -1,15 +1,16 @@
 //! Draws Office pages and sheet viewports into their Rune effect slots: each page or sheet
-//! bitmap rendered by the `opencode-office-engine` sidecar is uploaded into an `Rgba8Unorm`
-//! texture on the window's GPU and blitted with `blit.wgsl`. While zooming, the previous bitmap
-//! stays visible (smoothly scaled by the linear sampler) until the sidecar delivers a fresh
-//! crisp rasterization at the new device-pixel size.
+//! bitmap rendered by the `opencode-office-engine` sidecar is either imported from a same-adapter
+//! shared `Bgra8Unorm` GPU texture via `rune::NativeSurface` (Windows GPU frame lane, zero CPU
+//! pixel readback) or uploaded into an `Rgba8Unorm` texture on the window's GPU, and blitted with
+//! `blit.wgsl`. Both textures carry straight-alpha sRGB texels so channel order, transfer curve,
+//! rounded-corner clipping, and partial alpha match identically across lanes.
 
 use std::collections::HashMap;
 
 use rune::compose::{DeviceKey, Frame};
 use rune::render::{Instance, KIND_EFFECT};
 
-use super::registry;
+use super::registry::{self, BitmapPixels};
 
 /// Maximum pixels per rendered texture, matching the sidecar's ceiling.
 const MAX_PIXELS: f64 = 4096.0 * 4096.0;
@@ -17,6 +18,16 @@ const MAX_PIXELS: f64 = 4096.0 * 4096.0;
 #[derive(Default)]
 pub struct OfficeCompositor {
     gpu: Option<Result<Gpu, (DeviceKey, String)>>,
+    /// Per-slot `NativeSurface` handles (at most `MAX_GPU_POOL_SLOTS`) scoped to `surfaces_epoch`
+    /// so Rune's `SurfaceImporter` caches opened D3D12 textures and per-slot release fences cleanly.
+    #[cfg(target_os = "windows")]
+    last_device_key: Option<DeviceKey>,
+    #[cfg(target_os = "windows")]
+    surfaces_epoch: u64,
+    #[cfg(target_os = "windows")]
+    slot_surfaces: HashMap<u32, rune::NativeSurface>,
+    #[cfg(target_os = "windows")]
+    slot_retire_seen: [u64; office_protocol::MAX_GPU_POOL_SLOTS as usize],
 }
 
 struct Gpu {
@@ -25,9 +36,15 @@ struct Gpu {
     targets: HashMap<u32, Target>,
 }
 
-/// One page or sheet viewport's uploaded texture.
+enum TargetBacking {
+    Uploaded(wgpu::Texture),
+    #[cfg(target_os = "windows")]
+    Imported(#[allow(dead_code)] rune::native_surface::ImportedSurface),
+}
+
+/// One page or sheet viewport's bound texture.
 struct Target {
-    texture: wgpu::Texture,
+    backing: TargetBacking,
     bind: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     size: [u32; 2],
@@ -58,23 +75,132 @@ impl OfficeCompositor {
         matches!(self.gpu, Some(Ok(_)))
     }
 
-    /// Uploads visible Office bitmaps and notifies the registry of each slot's device-pixel size.
+    /// Imports pending shared GPU frames via `rune::NativeSurface`, uploads visible RGBA8 byte
+    /// bitmaps, and notifies the registry of each slot's device-pixel size.
     pub fn prepare<S>(&mut self, f: &mut Frame<'_, S>) -> bool {
-        let key = f.device_key();
-        self.prepare_inner(&f.rt.instances, f.device, f.queue, key)
-    }
-
-    fn prepare_inner(&mut self, instances: &[Instance], device: &wgpu::Device, queue: &wgpu::Queue, key: DeviceKey) -> bool {
-        let slots: Vec<(u32, [f32; 4])> = instances
+        let slots: Vec<(u32, [f32; 4])> = f
+            .rt
+            .instances
             .iter()
             .filter(|i| i.params[1] == KIND_EFFECT)
             .filter(|i| registry::is_mark(mark(i)))
             .map(|i| (mark(i), i.rect))
             .collect();
+        let key = f.device_key();
+        let max_dim = f.device.limits().max_texture_dimension_2d;
+
+        #[cfg(target_os = "windows")]
+        {
+            let device_reset = self.last_device_key.is_some_and(|prev| prev != key);
+            self.last_device_key = Some(key);
+            if crate::gpu_lane::sync_host_device(key, device_reset) {
+                self.slot_surfaces.clear();
+                self.surfaces_epoch = 0;
+                registry::invalidate_pending_gpu();
+            }
+            self.prune_retired_slot_surfaces();
+            self.import_pending_gpu(f, key, max_dim);
+        }
+
         if slots.is_empty() {
             self.gpu = None;
+            #[cfg(target_os = "windows")]
+            if !self.slot_surfaces.is_empty() {
+                self.slot_surfaces.clear();
+                self.surfaces_epoch = 0;
+            }
             return false;
         }
+        #[cfg(not(target_os = "windows"))]
+        let _ = max_dim;
+        self.prepare_inner(&slots, f.device, f.queue, key)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn prune_retired_slot_surfaces(&mut self) {
+        for (slot_idx, seen) in self.slot_retire_seen.iter_mut().enumerate() {
+            let current = crate::gpu_lane::slot_retire_gen(slot_idx as u32);
+            if current != *seen {
+                *seen = current;
+                if let Some(surface) = self.slot_surfaces.remove(&(slot_idx as u32)) {
+                    surface.clear();
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn import_pending_gpu<S>(&mut self, f: &mut Frame<'_, S>, key: DeviceKey, max_dim: u32) {
+        let active_epoch = crate::gpu_lane::active_epoch();
+        if active_epoch != Some(self.surfaces_epoch) {
+            self.slot_surfaces.clear();
+            self.surfaces_epoch = active_epoch.unwrap_or(0);
+        }
+        let mut pending = registry::collect_pending_gpu();
+        if pending.is_empty() {
+            return;
+        }
+        pending.sort_unstable_by_key(|item| (item.lease.slot_id, item.lease.release_fence_value));
+        for item in pending {
+            let lease = &item.lease;
+            if !crate::gpu_lane::is_epoch_active(lease.epoch) {
+                lease.mark_abandoned();
+                registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+                continue;
+            }
+            if lease.width == 0 || lease.height == 0 || lease.width > max_dim || lease.height > max_dim {
+                let reason = format!(
+                    "GPU frame {}x{} exceeds device max texture dimension {max_dim}",
+                    lease.width, lease.height
+                );
+                let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
+                lease.mark_abandoned();
+                self.slot_surfaces.clear();
+                self.surfaces_epoch = 0;
+                registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+                continue;
+            }
+            if self.surfaces_epoch != lease.epoch {
+                self.slot_surfaces.clear();
+                self.surfaces_epoch = lease.epoch;
+            }
+            let surface = self.slot_surfaces.entry(lease.slot_id).or_default().clone();
+            let shared = rune::native_surface::windows::SharedTexture::named(
+                lease.texture_name.as_str(),
+                lease.width,
+                lease.height,
+            )
+            .release_fence(lease.release_fence_name.as_str(), lease.release_fence_value);
+            if let Err(reason) = surface.push_shared(shared, lease.release_fence_value) {
+                let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
+                lease.mark_abandoned();
+                self.slot_surfaces.clear();
+                self.surfaces_epoch = 0;
+                registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+                continue;
+            }
+            match f.surface_texture(&surface) {
+                Ok(Some(imported)) => {
+                    // Rune has submitted the D3D12 copy into `imported.texture()` and queued the
+                    // per-slot `ID3D12Fence::Signal` for `lease.release_fence_value`.
+                    lease.mark_fence_signaled();
+                    registry::promote_gpu_frame(item.doc_id, item.target, item.seq, key, imported);
+                }
+                Ok(None) => {
+                    registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+                }
+                Err(reason) => {
+                    let _ = crate::gpu_lane::report_import_failed(lease.epoch, reason);
+                    lease.mark_abandoned();
+                    self.slot_surfaces.clear();
+                    self.surfaces_epoch = 0;
+                    registry::retry_after_gpu_fallback(item.doc_id, item.target, item.seq);
+                }
+            }
+        }
+    }
+
+    fn prepare_inner(&mut self, slots: &[(u32, [f32; 4])], device: &wgpu::Device, queue: &wgpu::Queue, key: DeviceKey) -> bool {
         let marks: Vec<u32> = slots.iter().map(|(m, _)| *m).collect();
         let same = match &self.gpu {
             Some(Ok(g)) => g.key == key,
@@ -98,7 +224,7 @@ impl OfficeCompositor {
         let max_dim = device.limits().max_texture_dimension_2d;
         let max = f64::from(max_dim);
         let blit = &gpu.blit;
-        for (mark, rect) in &slots {
+        for (mark, rect) in slots {
             let (w, h) = (f64::from(rect[2]).max(1.0), f64::from(rect[3]).max(1.0));
             let fit = (MAX_PIXELS / (w * h)).sqrt().min(max / w.max(h)).min(1.0);
             let want = [(w * fit).round().max(1.0) as u32, (h * fit).round().max(1.0) as u32];
@@ -111,42 +237,81 @@ impl OfficeCompositor {
             if size[0] == 0 || size[1] == 0 || size[0] > max_dim || size[1] > max_dim {
                 continue;
             }
-            let Some(bytes_per_row) = size[0].checked_mul(4) else { continue };
-            let Some(expected_len) = (bytes_per_row as usize).checked_mul(size[1] as usize) else { continue };
-            if bmp.rgba.len() != expected_len {
-                continue;
-            }
             let version = draw.version();
             if gpu.targets.get(mark).is_some_and(|t| t.size == size && t.version == version) {
                 continue;
             }
-            let existing = gpu.targets.remove(mark).filter(|t| t.size == size);
-            let uploaded = catch(|| {
-                let target = existing.unwrap_or_else(|| Target::new(device, blit, size));
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &target.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &bmp.rgba,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(bytes_per_row),
-                        rows_per_image: Some(size[1]),
-                    },
-                    wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                );
-                Ok(target)
-            });
-            match uploaded {
-                Ok(target) => {
-                    gpu.targets.insert(*mark, Target { version, ..target });
+
+            match &bmp.pixels {
+                BitmapPixels::Rgba(rgba) => {
+                    let Some(bytes_per_row) = size[0].checked_mul(4) else { continue };
+                    let Some(expected_len) = (bytes_per_row as usize).checked_mul(size[1] as usize) else { continue };
+                    if rgba.len() != expected_len {
+                        continue;
+                    }
+                    let existing = gpu
+                        .targets
+                        .remove(mark)
+                        .filter(|t| t.size == size && matches!(t.backing, TargetBacking::Uploaded(_)));
+                    let uploaded = catch(|| {
+                        let target = existing.unwrap_or_else(|| Target::new_uploaded(device, blit, size));
+                        match &target.backing {
+                            TargetBacking::Uploaded(texture) => {
+                                queue.write_texture(
+                                    wgpu::TexelCopyTextureInfo {
+                                        texture,
+                                        mip_level: 0,
+                                        origin: wgpu::Origin3d::ZERO,
+                                        aspect: wgpu::TextureAspect::All,
+                                    },
+                                    rgba,
+                                    wgpu::TexelCopyBufferLayout {
+                                        offset: 0,
+                                        bytes_per_row: Some(bytes_per_row),
+                                        rows_per_image: Some(size[1]),
+                                    },
+                                    wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                                );
+                            }
+                            #[cfg(target_os = "windows")]
+                            TargetBacking::Imported(_) => {}
+                        }
+                        Ok(target)
+                    });
+                    match uploaded {
+                        Ok(target) => {
+                            gpu.targets.insert(*mark, Target { version, ..target });
+                        }
+                        Err(reason) => {
+                            eprintln!("office: page could not be shown: {reason}");
+                            registry::fail_marks(&[*mark], &reason);
+                        }
+                    }
                 }
-                Err(reason) => {
-                    eprintln!("office: page could not be shown: {reason}");
-                    registry::fail_marks(&[*mark], &reason);
+                #[cfg(target_os = "windows")]
+                BitmapPixels::GpuPending(_) => {
+                    // Pending frames are imported above before `prepare_inner`; if one remains it
+                    // was abandoned or scheduled for retry.
+                }
+                #[cfg(target_os = "windows")]
+                BitmapPixels::GpuImported { device: imported_key, surface } => {
+                    if *imported_key != key {
+                        registry::invalidate_mark_device(*mark, *imported_key);
+                        continue;
+                    }
+                    let reuse_uniform = gpu.targets.remove(mark).map(|t| t.uniform);
+                    let bound = catch(|| {
+                        Ok(Target::new_imported(device, blit, size, version, surface.clone(), reuse_uniform))
+                    });
+                    match bound {
+                        Ok(target) => {
+                            gpu.targets.insert(*mark, target);
+                        }
+                        Err(reason) => {
+                            eprintln!("office: imported GPU page could not be bound: {reason}");
+                            registry::fail_marks(&[*mark], &reason);
+                        }
+                    }
                 }
             }
         }
@@ -212,8 +377,29 @@ impl Gpu {
     }
 }
 
+fn create_uniform(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("office slot"),
+        size: std::mem::size_of::<SlotUniform>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn create_bind_group(device: &wgpu::Device, blit: &Blit, uniform: &wgpu::Buffer, view: &wgpu::TextureView) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("office slot"),
+        layout: &blit.layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&blit.sampler) },
+        ],
+    })
+}
+
 impl Target {
-    fn new(device: &wgpu::Device, blit: &Blit, size: [u32; 2]) -> Target {
+    fn new_uploaded(device: &wgpu::Device, blit: &Blit, size: [u32; 2]) -> Target {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("office page"),
             size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
@@ -225,22 +411,24 @@ impl Target {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("office slot"),
-            size: std::mem::size_of::<SlotUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("office slot"),
-            layout: &blit.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&blit.sampler) },
-            ],
-        });
-        Target { texture, bind, uniform, size, version: u64::MAX }
+        let uniform = create_uniform(device);
+        let bind = create_bind_group(device, blit, &uniform, &view);
+        Target { backing: TargetBacking::Uploaded(texture), bind, uniform, size, version: u64::MAX }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn new_imported(
+        device: &wgpu::Device,
+        blit: &Blit,
+        size: [u32; 2],
+        version: u64,
+        surface: rune::native_surface::ImportedSurface,
+        reuse_uniform: Option<wgpu::Buffer>,
+    ) -> Target {
+        let view = surface.texture().create_view(&wgpu::TextureViewDescriptor::default());
+        let uniform = reuse_uniform.unwrap_or_else(|| create_uniform(device));
+        let bind = create_bind_group(device, blit, &uniform, &view);
+        Target { backing: TargetBacking::Imported(surface), bind, uniform, size, version }
     }
 }
 
