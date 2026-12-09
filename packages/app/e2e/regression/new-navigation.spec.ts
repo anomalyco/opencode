@@ -101,6 +101,26 @@ test("enabling New navigation from top tabs seeds top tabs", async ({ page }) =>
   await expect(settings.locator('[data-action="settings-navigation-tab-position"]')).toHaveText(/Top/)
 })
 
+test("tab shortcuts work in New navigation's top tabs while a session is pinned", async ({ page }) => {
+  await mockWorkspace(page, { name: "NavPinned", sessions: [a, b, c], seed: { tabs: [a.id, b.id, c.id] } })
+  await page.goto(sessionHref(a.id))
+  await expectSessionTitle(page, a.title)
+  await setNewNavigation(page, true)
+  const tabs = page.locator('[data-slot="titlebar-v2"] [data-component="navigation-tabs"][data-position="top"]')
+  await tabs.locator(`a[href="${sessionHref(c.id)}"]`).first().click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Pin", exact: true }).click()
+  await expect(page.getByRole("menuitem", { name: "Pin", exact: true })).toBeHidden()
+  await page.getByRole("textbox", { name: "Prompt", exact: true }).click()
+
+  // Pinned sessions are numbered first.
+  await page.keyboard.press("ControlOrMeta+3")
+  await expectSessionTitle(page, b.title)
+  await page.keyboard.press("ControlOrMeta+1")
+  await expectSessionTitle(page, c.title)
+  await page.keyboard.press("ControlOrMeta+Alt+ArrowRight")
+  await expectSessionTitle(page, a.title)
+})
+
 test("Group by Status lists a session waiting on you under Needs you first", async ({ page }) => {
   await mockWorkspace(page, {
     name: "NavStatus",
