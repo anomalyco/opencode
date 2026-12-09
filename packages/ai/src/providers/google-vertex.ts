@@ -19,6 +19,7 @@ import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { GoogleADC } from "../protocols/utils/google-adc.js"
 import { Provider } from "../provider.js"
+import { Secret, type ApiKeyInput } from "../secret.js"
 import { Auth } from "../route/auth.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
@@ -201,7 +202,7 @@ export const googleVertex = (
     Location &
     // Gemini, Interactions, images, speech, transcription and embeddings take project credentials or an Express Mode API key.
     (| { readonly accessToken?: string; readonly apiKey?: never }
-      | { readonly accessToken?: never; readonly apiKey?: string }
+      | { readonly accessToken?: never; readonly apiKey?: ApiKeyInput }
     ) = {},
 ) => {
   const { accessToken, apiKey, baseURL, location, project, ...settings } = input
@@ -222,7 +223,7 @@ export const googleVertex = (
     accessToken !== undefined
       ? undefined
       : apiKey !== undefined
-        ? apiKey
+        ? Secret.value(apiKey)
         : project !== undefined || location !== undefined
           ? undefined
           : env(["GOOGLE_VERTEX_API_KEY"])

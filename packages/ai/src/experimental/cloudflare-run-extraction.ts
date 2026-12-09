@@ -7,6 +7,7 @@ import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
+import type { ApiKeyInput } from "../secret.js"
 import {
   ModelID,
   Usage,
@@ -125,7 +126,7 @@ export const model = (input: {
 /** Experimental: Clairic extraction on Cloudflare Workers AI's Run API, at `accountId` or a `baseURL` ending in `/ai/v1`. */
 export const cloudflareWorkersAIExtractionModel = (
   modelID: string,
-  settings: { readonly accountId?: string; readonly baseURL?: string; readonly apiKey?: string | false } = {},
+  settings: { readonly accountId?: string; readonly baseURL?: string; readonly apiKey?: ApiKeyInput | false } = {},
 ) =>
   model({
     id: modelID,

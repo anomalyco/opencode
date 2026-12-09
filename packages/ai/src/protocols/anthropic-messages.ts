@@ -631,11 +631,11 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
       data: Buffer.from(media.base64, "base64").toString("utf8"),
     })
 
-  if (media.mime === "application/pdf")
+  if (media.mediaType === "application/pdf")
     return document({ type: "base64", media_type: "application/pdf", data: media.base64 })
-  if (!media.mime.startsWith("image/"))
+  if (!media.mediaType.startsWith("image/"))
     return yield* invalid(`Anthropic Messages does not support media type ${part.media.mediaType}`)
-  return image({ type: "base64", media_type: media.mime, data: media.base64 })
+  return image({ type: "base64", media_type: media.mediaType, data: media.base64 })
 })
 
 // Tool results may carry structured text, images, and documents. Keep media as provider-native

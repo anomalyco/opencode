@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { AI, ai, type AIError, LanguageModel, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
@@ -278,7 +278,15 @@ describe("HTTP transport timeouts", () => {
         "transcription.result": ai.transcription.result(timedTranscription, "tr_1"),
         "transcription.cancel": ai.transcription.cancel(timedTranscription, "tr_1"),
       }
+      // Asset reads download with the asset's own options, not a model's.
       const local = [
+        "bytes",
+        "base64",
+        "dataUrl",
+        "chunks",
+        "materialize",
+        "file",
+        "write",
         "request",
         "collect",
         "canCompact",
@@ -317,7 +325,7 @@ describe("HTTP transport timeouts", () => {
         Realtime.connect({
           engine: Realtime.engines[1],
           model: "gpt-realtime",
-          apiKey: Redacted.make("test"),
+          apiKey: "test",
           transport: { type: "websocket" },
           timeout,
         }),

@@ -90,7 +90,7 @@ describe("Image", () => {
         data: Uint8Array.from([1, 2, 3]),
         mediaType: "image/webp",
       })
-      expect(yield* response.images[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.bytes(response.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
       expect(response.images[0].info).toEqual({ format: "webp", width: 2048, height: 2048 })
       expect(response.usage).toMatchObject({ inputTokens: 4, outputTokens: 8, totalTokens: 12 })
       expect(response.native).toEqual({
@@ -893,7 +893,7 @@ describe("Image", () => {
       })
 
       expect(response.images).toHaveLength(3)
-      expect(yield* Effect.forEach(response.images, (image) => image.bytes())).toEqual([
+      expect(yield* Effect.forEach(response.images, (image) => ai.bytes(image))).toEqual([
         Uint8Array.from([1, 2, 3]),
         Uint8Array.from([4, 5, 6]),
         Uint8Array.from([7, 8, 9]),

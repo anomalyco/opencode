@@ -280,7 +280,7 @@ export const mediaContent = Effect.fnUntraced(function* (asset: Media.Asset) {
       : MediaInput.refID(asset, ProviderID.make("google"))
   if (uri !== undefined) return { type, uri, mime_type: asset.mediaType }
   const inline = yield* ProviderShared.requireInlineMedia("Google Interactions", asset)
-  return { type, data: inline.base64, mime_type: inline.mime }
+  return { type, data: inline.base64, mime_type: inline.mediaType }
 })
 
 const signature = (metadata: NativeMetadata | undefined, key: string) => {

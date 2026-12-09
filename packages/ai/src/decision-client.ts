@@ -11,6 +11,7 @@ import type {
   DecisionResponse,
   DecisionResponseFor,
 } from "./decision.js"
+import { MediaIO } from "./media-io.js"
 import { jsonRouteOf } from "./media-model.js"
 import { RequestExecutor } from "./route/executor.js"
 import { AIError, InvalidProviderOutputError, mergeTransport, type RequestTimeout } from "./schema/index.js"
@@ -50,7 +51,7 @@ const materialize = (
   timeout: RequestTimeout | undefined,
 ) =>
   part.type === "media" && part.media.source.type === "url"
-    ? part.media.materialize().pipe(
+    ? MediaIO.materialize(part.media).pipe(
         Effect.provideContext(http),
         (download) =>
           timeout === undefined

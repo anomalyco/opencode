@@ -63,7 +63,7 @@ describe("MiniMax Images", () => {
       })
 
       expect(response.images).toHaveLength(2)
-      expect(yield* response.images[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.bytes(response.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
       // MiniMax documents that output URLs expire after 24 hours; the test clock starts at 0.
       expect(response.images[1].source).toEqual({
         type: "url",
