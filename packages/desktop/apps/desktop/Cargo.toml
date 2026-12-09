@@ -119,9 +119,11 @@ ureq = { workspace = true, features = ["rustls"] }
 # The build's identity everywhere; its install, uninstall and update registration on Windows.
 win-install = { path = "../../crates/win-install" }
 
-# `mimalloc` stays the global allocator on macOS and Linux; Windows uses `std::alloc::System`
-# backed by `SegmentHeap` (`apps/desktop/assets/windows/app.manifest`, merged in #2685).
-[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))'.dependencies]
+# `mimalloc` stays the global allocator on Linux (and other non-Apple Unix targets); Windows uses
+# `std::alloc::System` backed by `SegmentHeap` (`apps/desktop/assets/windows/app.manifest`, #2685),
+# and macOS uses `std::alloc::System` backed by `libmalloc` / `xzone_malloc` so Rust shares one
+# 16 KiB-scavenging heap with AppKit/CoreText/Metal instead of pinning 64 KiB–4 MiB mimalloc slices.
+[target.'cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
 
 # Browser (`wasm32`) equivalents used by desktop's own cross-target modules (ureq-web, audio

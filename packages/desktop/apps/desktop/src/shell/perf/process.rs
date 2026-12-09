@@ -58,7 +58,7 @@ mod native {
         reserved_bytes: Option<u64>,
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     mod mimalloc_stats {
         use super::AllocatorStats;
 
@@ -228,15 +228,16 @@ mod native {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     fn sample_mimalloc_stats() -> Option<AllocatorStats> {
         mimalloc_stats::sample()
     }
 
-    /// Windows uses `std::alloc::System` backed by `SegmentHeap` (not `mimalloc`), so arena stats
-    /// are omitted (`plugins/perf/view.js` renders the 2-segment `Heap live | Non-heap private`
-    /// hairline automatically when `allocatorCommittedBytes` is `None`).
-    #[cfg(target_os = "windows")]
+    /// Windows (`SegmentHeap`) and macOS (`libmalloc` / `xzone_malloc`) use `std::alloc::System`
+    /// rather than `mimalloc`, so arena stats are omitted (`plugins/perf/view.js` renders the
+    /// 2-segment `Heap live | Non-heap private` hairline automatically when
+    /// `allocatorCommittedBytes` is `None`).
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     fn sample_mimalloc_stats() -> Option<AllocatorStats> {
         None
     }

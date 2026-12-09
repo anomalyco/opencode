@@ -612,7 +612,7 @@ pub fn register_reports() {
         let (used, high) = opencode_storage::sqlite_memory();
         format!("sqlite {used} {high}\n")
     });
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     procwatch::alloc::sites::contribute("mimalloc-pages", mimalloc_pages);
 }
 
@@ -620,7 +620,7 @@ pub fn register_reports() {
 /// (committed less live) largest first, then `total` and the same for abandoned pages (a thread
 /// that ended; seen only with `MIMALLOC_VISIT_ABANDONED=1`). Read from the dump thread while
 /// others allocate, so a measure, not an exact count.
-#[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32"), not(target_os = "windows")))]
+#[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
 #[allow(unsafe_code)]
 fn mimalloc_pages() -> String {
     #[repr(C)]
@@ -671,8 +671,8 @@ fn mimalloc_pages() -> String {
     out
 }
 
-/// Bytes the OS has committed in `[start, start + len)` (0 on Unix where `mimalloc_pages` runs).
-#[cfg(all(feature = "alloc-sites", not(target_os = "windows"), not(target_arch = "wasm32")))]
+/// Bytes the OS has committed in `[start, start + len)` (0 on Linux where `mimalloc_pages` runs).
+#[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
 fn os_committed(_start: usize, _len: usize) -> usize {
     0
 }
@@ -681,7 +681,7 @@ fn os_committed(_start: usize, _len: usize) -> usize {
 /// by kind: `arena-slices <kind> <slices>`, then the map itself as `arena-map` lines. Kinds: p/f/s
 /// pages in use (P/F/S not abandoned), i arena info, m metadata, ~ free and purgeable (committed,
 /// purge scheduled), _ free and committed, . free and reserved only.
-#[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32"), not(target_os = "windows")))]
+#[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
 #[allow(unsafe_code)]
 fn arena_slices() -> String {
     unsafe extern "C" {

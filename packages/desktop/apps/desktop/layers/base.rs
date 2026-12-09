@@ -2,8 +2,8 @@
 // linked into this lowest library, and Rust takes the allocator from the file that holds the
 // standard library: defined in the exe, as `main.rs` does for a one-file build, it would serve the
 // exe alone while every library allocated from the system heap, and memory would be freed by the
-// wrong one. The same allocator as `main.rs`: mimalloc, counted per thread, with the app told when
-// an allocation fails.
+// wrong one. The same allocator as `main.rs`: the macOS system heap (`std::alloc::System` ->
+// `libmalloc` / `xzone_malloc`), counted per thread, with the app told when an allocation fails.
 use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -67,4 +67,4 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Guard<A> {
 }
 
 #[global_allocator]
-static ALLOC: procwatch::alloc::Counting<Guard<mimalloc::MiMalloc>> = procwatch::alloc::Counting::new(Guard(mimalloc::MiMalloc));
+static ALLOC: procwatch::alloc::Counting<Guard<std::alloc::System>> = procwatch::alloc::Counting::new(Guard(std::alloc::System));

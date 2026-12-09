@@ -131,7 +131,7 @@ def main():
             placed |= inside
     if not layers or layers[0]["name"] != "base":
         fail("the first library must be `base` (the standard library and the allocator)")
-    for want in ("procwatch", "mimalloc"):
+    for want in ("procwatch",):
         if not any(packages[i]["name"] == want for i in layers[0]["named"]):
             fail("`base` must name %s (layers/base.rs)" % want)
 

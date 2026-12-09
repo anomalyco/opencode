@@ -20,6 +20,6 @@
 #
 # `base` must stay the first line: it holds the standard library and the allocator every other
 # file uses (layers/base.rs).
-base: procwatch mimalloc @third @rune
+base: procwatch @third @rune
 # BetterOffice and Vello live in the standalone lazy-downloaded opencode-office-engine sidecar.
 exe: opencode-feature-office
