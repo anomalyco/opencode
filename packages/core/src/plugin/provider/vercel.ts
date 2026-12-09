@@ -5,19 +5,15 @@ import { Credential } from "../../credential.js"
 import { Flag } from "../../flag.js"
 import { Integration } from "../../integration.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
-import { Provider } from "../../provider.js"
 import type { PluginInternal } from "../internal.js"
-import { credentialSettings, metadataSettings } from "./credential-settings.js"
 
 const integrationID = Integration.ID.make("vercel")
-const providerID = Provider.ID.make("vercel")
 const methodID = Integration.MethodID.make("gateway-oauth")
 // https://vercel.com/docs/sign-in-with-vercel/authorization-server-api
 const authorizeURL = "https://vercel.com/oauth/authorize"
 const tokenURL = "https://api.vercel.com/login/oauth/token"
 const introspectURL = "https://api.vercel.com/login/oauth/token/introspect"
 const revokeURL = "https://api.vercel.com/login/oauth/token/revoke"
-const teamHeader = "x-vercel-ai-gateway-team"
 // FIXME: the client ID of OpenCode's Vercel OAuth app.
 export const clientID = "FIXME"
 
@@ -59,18 +55,6 @@ export const VercelPlugin = define({
       })
       editor.method.update({ integrationID, method: { type: "key", label: "Use an existing API key" } })
     })
-
-    // AI Gateway bills the team in this header. The model resolver does not pass credential metadata to packages.
-    const login = yield* credentialSettings(ctx, integrationID, (value) =>
-      value.type === "oauth" && value.methodID === methodID ? metadataSettings(value.metadata, ["teamID"]) : {},
-    )
-    yield* ctx.provider.transform((editor) => {
-      const team = login.settings.teamID
-      if (typeof team !== "string" || !editor.get(providerID)) return
-      editor.update(providerID, (provider) => {
-        provider.headers = { ...provider.headers, [teamHeader]: team }
-      })
-    })
   }),
 } satisfies PluginInternal.InternalPlugin)
 
@@ -95,8 +79,9 @@ function authorize(http: HttpClient.HttpClient) {
         code_challenge: flow.challenge,
         code_challenge_method: "S256",
         state: flow.state,
-        // The consent page has the user choose exactly one team. The issued token is scoped to that team, and
-        // introspection returns it. Vercel skips that page for returning users unless consent is requested.
+        // The consent page has the user choose exactly one team. The issued token is scoped to that team, so AI
+        // Gateway needs no team header, and introspection returns it. Vercel skips that page for returning users
+        // unless consent is requested.
         teamSelection: "single-team",
         prompt: "consent",
       })}`,
@@ -119,7 +104,7 @@ function authorize(http: HttpClient.HttpClient) {
               new Error("Vercel did not scope this sign-in to a team. Sign in with Vercel again and choose a team."),
             )
           }
-          return yield* credential(issued, { teamID: team.id, teamName: team.name ?? team.slug })
+          return yield* credential(issued, { teamName: team.name ?? team.slug })
         }),
       ),
       submit: flow.submit,

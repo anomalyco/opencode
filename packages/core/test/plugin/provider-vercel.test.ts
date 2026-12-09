@@ -29,8 +29,7 @@ const token = { access_token: "test-access", refresh_token: "test-refresh", expi
 type Reply = { status: number; body: unknown }
 
 function backend() {
-  const requests: { method: string; url: string; body: string; authorization: string | null; team: string | null }[] =
-    []
+  const requests: { method: string; url: string; body: string; authorization: string | null }[] = []
   const replies = {
     tokens: [{ status: 200, body: token }] as Reply[],
     introspect: [{ status: 200, body: { active: true, team } }] as Reply[],
@@ -47,7 +46,6 @@ function backend() {
         url: web.url,
         body: yield* Effect.promise(() => web.text()),
         authorization: web.headers.get("authorization"),
-        team: web.headers.get("x-vercel-ai-gateway-team"),
       })
       const response = (() => {
         if (web.url === tokenEndpoint) return reply(replies.tokens)
@@ -111,7 +109,7 @@ const stored = (refresh: string) =>
         access: "expired-access",
         refresh,
         expires: 1,
-        metadata: { teamID: team.id, teamName: team.name },
+        metadata: { teamName: team.name },
       }),
     })
   })
@@ -124,7 +122,7 @@ describe("Vercel OAuth", () => {
     }),
   )
 
-  it.live("signs in to the team chosen on Vercel and sends its token and team header to AI Gateway", () =>
+  it.live("signs in to the team chosen on Vercel and sends its token to AI Gateway", () =>
     withEnv({ AI_GATEWAY_API_KEY: undefined }, () =>
       Effect.gen(function* () {
         const server = backend()
@@ -172,12 +170,12 @@ describe("Vercel OAuth", () => {
           methodID,
           access: token.access_token,
           refresh: token.refresh_token,
-          metadata: { teamID: team.id, teamName: team.name },
+          metadata: { teamName: team.name },
         })
 
         const selected = yield* eventually(
           models.get(providerID, modelID),
-          (model) => model?.headers?.["x-vercel-ai-gateway-team"] === team.id,
+          (model) => model !== undefined,
         )
         if (!selected) throw new Error("Expected the catalog model")
         const resolved = yield* ModelResolver.resolveModel(selected, undefined, saved?.value)
@@ -189,10 +187,7 @@ describe("Vercel OAuth", () => {
               Layer.fresh(AI.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, server.client)))),
             ),
           )
-        expect(server.requests.at(-1)).toMatchObject({
-          authorization: `Bearer ${token.access_token}`,
-          team: team.id,
-        })
+        expect(server.requests.at(-1)).toMatchObject({ authorization: `Bearer ${token.access_token}` })
       }),
     ),
   )
@@ -206,7 +201,7 @@ describe("Vercel OAuth", () => {
       expect((yield* login(integrations)).status.status).toBe("complete")
       const saved = (yield* credentials.list(integrationID))[0]
       expect(saved?.label).toBe(team.slug)
-      expect(saved?.value).toMatchObject({ metadata: { teamID: team.id, teamName: team.slug } })
+      expect(saved?.value).toMatchObject({ metadata: { teamName: team.slug } })
     }),
   )
 
@@ -253,7 +248,7 @@ describe("Vercel OAuth", () => {
       expect(yield* credentials.get(saved.id)).toMatchObject({
         id: saved.id,
         label: "Work",
-        value: { ...value, metadata: { teamID: team.id, teamName: team.name } },
+        value: { ...value, metadata: { teamName: team.name } },
       })
     }),
   )
