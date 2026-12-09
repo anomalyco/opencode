@@ -758,11 +758,7 @@ pub fn code_block(app: &App, p: &Pal, language: &str, key: &str, code: &str, str
     let mut ph = std::hash::DefaultHasher::new();
     (code, language, sid, streaming, version).hash(&mut ph);
     struct RestoreNative(Option<El>);
-    impl Drop for RestoreNative {
-        fn drop(&mut self) {
-            NATIVE.set(self.0.take());
-        }
-    }
+    impl Drop for RestoreNative { fn drop(&mut self) { NATIVE.set(self.0.take()); } }
     let _restore_native = RestoreNative(NATIVE.replace(Some(native)));
     let built = render_lazy(app, p, i, &format!("code:{}:{}:{key}", spec.id, sid.unwrap_or_default()), &f, ph.finish(), || {
         map([
