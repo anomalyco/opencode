@@ -1727,6 +1727,27 @@ test.each([
   }
 })
 
+test("a committed revert at a queued prompt keeps the replies delivered before it", async () => {
+  // msg_3 was queued during the first turn, so it keeps an ID older than msg_4, the reply delivered ahead of it.
+  const order = [1, 2, 4, 3, 5]
+  const setup = transcript(order.map((index) => notes(index, index)[0]))
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    expect(setup.ids()).toEqual(order.map((index) => `msg_00${index}`))
+
+    setup.emit({
+      id: "evt_revert",
+      created: 1,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_refresh", seq: 1, version: 1 },
+      data: { sessionID: "ses_refresh", to: "msg_003" },
+    } as OpenCodeEvent)
+
+    expect(setup.ids()).toEqual(["msg_001", "msg_002", "msg_004"])
+  } finally {
+    setup.dispose()
+  }
+})
 test("a newest page too far ahead of the loaded history replaces it, and the older page that continued it", async () => {
   const older = Promise.withResolvers<void>()
   const setup = transcript(notes(1, 40))
