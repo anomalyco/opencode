@@ -339,13 +339,17 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
   )
   const settings = {
     ...(credential ? Struct.omit(mapped, ["accessToken", "apiKey", "authToken"]) : mapped),
-    ...(resolved.canonical === undefined ? {} : { provider: resolved.canonical }),
+    ...(resolved.canonical === undefined || !takesProviderSetting(specifier) ? {} : { provider: resolved.canonical }),
     ...nativeCredentialSettings(resolved, specifier, credential),
     headers: resolved.headers,
     body: resolved.body,
   }
   return { resolved, configured, module, settings }
 })
+
+// Only the compatible packages declare a `provider` setting; any other package sends unknown settings to the host.
+const takesProviderSetting = (specifier: string) =>
+  /^@opencode\/ai\/providers\/(?:openai-compatible(?:-responses)?|anthropic-compatible)(?:\/|$)/.test(specifier)
 
 type MediaModel = ImageModel | VideoModel | DecisionModel
 

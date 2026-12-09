@@ -1175,6 +1175,42 @@ describe("ModelResolver", () => {
     }),
   )
 
+  it.effect("passes the canonical provider only to packages that declare a provider setting", () =>
+    Effect.gen(function* () {
+      const native = yield* ModelResolver.fromCatalogModel(
+        model(Provider.aisdk("@ai-sdk/openai"), {
+          settings: { baseURL: "https://openai.example/v1" },
+        }),
+      )
+      const packages = [
+        ["@opencode/ai/providers/google", undefined],
+        ["@opencode/ai/providers/openai-compatible", "google"],
+        ["@opencode/ai/providers/openai-compatible-responses", "google"],
+        ["@opencode/ai/providers/anthropic-compatible", "google"],
+      ] as const
+
+      yield* Effect.forEach(packages, ([nativePackage, provider]) =>
+        ModelResolver.fromCatalogModel(
+          model(nativePackage, {
+            canonical: Provider.ID.google,
+            settings: { baseURL: "https://provider.example/v1" },
+          }),
+          Credential.Key.make({ type: "key", key: "secret" }),
+          {
+            loadPackage: () =>
+              Effect.succeed({
+                model: (modelID, settings) => {
+                  expect(settings.provider).toBe(provider)
+                  return LanguageModel.make({ id: modelID, provider: "native-provider", api: native.api })
+                },
+              }),
+            loadAISDK: () => Effect.die("AI SDK loader should not be called"),
+          },
+        ),
+      )
+    }),
+  )
+
   it.effect("never loads the AI SDK for packages with native implementations", () =>
     Effect.gen(function* () {
       const packages = [
