@@ -9,7 +9,7 @@
   "heroText": "static",
   "heroInstall": "off",
   "homeAnnouncement": "on",
-  "announcementStyle": "banner",
+  "announcementStyle": "chip",
   "bannerLabel": "badge",
   "providerLogos": "none",
   "subsStyle": "grid",
