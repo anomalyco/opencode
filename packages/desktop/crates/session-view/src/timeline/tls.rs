@@ -145,11 +145,12 @@ fn row_spec_heap_bytes(r: &RowSpec, seen_rc: &mut HashSet<usize>) -> usize {
             .iter()
             .fold(tools.len().saturating_mul(std::mem::size_of::<String>()), |a, s| a.saturating_add(s.capacity())),
         RowContent::TurnDiff { from, detail } => from
-            .capacity()
+            .len()
             .saturating_add(std::mem::size_of::<TurnDiffDetail>())
             .saturating_add(detail.files.len().saturating_mul(std::mem::size_of::<String>()))
             .saturating_add(detail.files.iter().fold(0usize, |a, s| a.saturating_add(s.capacity()))),
-        RowContent::User { .. }
+        RowContent::Gap { .. }
+        | RowContent::User { .. }
         | RowContent::PendingFooter
         | RowContent::Notice { .. }
         | RowContent::Error { .. }
