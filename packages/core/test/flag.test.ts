@@ -38,7 +38,6 @@ const every = (
   ...Record.map(ConfigFlag.registry, () => state),
   todo: { enabled: false, source: "default" },
   opencode_api: local,
-  google_ai_plan: local,
 })
 
 describe("Flag.resolve", () => {
