@@ -377,7 +377,6 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
         )
       })
     })
-    yield* Effect.addFinalizer(() => settle)
     const sent = yield* socket.channel.send(message).pipe(
       Effect.withSpan("WebSocketPool.send"),
       Effect.onInterrupt(() => retire(owner, socket)),
@@ -403,6 +402,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       yield* streamFailure(owner)
       return yield* annotate(failure, { phase: "send", delivery: "ambiguous" })
     }
+    yield* Effect.addFinalizer(() => settle)
     yield* emit(owner, "send")
 
     // The request's chunk timeout; reasoning models can stream nothing for several minutes while still working.

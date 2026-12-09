@@ -214,6 +214,37 @@ describe("WebSocket pool lifecycle", () => {
     }),
   )
 
+  it.effect("a send that never left reports a fallback and no cancellation", () =>
+    Effect.gen(function* () {
+      const events: string[] = []
+      const pool = yield* WebSocket.pool({
+        fallback: "request",
+        onEvent: (event) => Effect.sync(() => events.push(event.type)),
+        connector: {
+          connect: () =>
+            Effect.succeed({
+              send: () =>
+                Effect.fail(
+                  new AIError({
+                    reason: new TransportError({
+                      message: "not open",
+                      transport: "websocket",
+                      operation: "write",
+                      phase: "send",
+                      delivery: "not-sent",
+                    }),
+                  }),
+                ),
+              receive: Stream.never,
+              close: Effect.void,
+            }),
+        },
+      })
+      expect(yield* run(pool, exchange("first"))).toEqual(["http:first"])
+      expect(events).toEqual(["connect", "close", "fallback"])
+    }),
+  )
+
   it.effect("falls back when the network refuses the connection", () =>
     Effect.gen(function* () {
       const pool = yield* WebSocket.pool({
