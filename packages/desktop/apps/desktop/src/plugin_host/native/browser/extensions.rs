@@ -331,7 +331,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         let options_url = arg_opt_str(ctx, args, 2)?;
         let tab_id = tab_id_str.as_deref().and_then(|s| s.parse::<u64>().ok());
         with_app("Browser.ExtClick", |app| {
-            app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 let host = &mut s.workspace_panes.browser.host;
                 let has_action = host.extension_actions().iter().any(|a| a.ext_id == ext_id);
                 if !has_action
@@ -345,7 +345,26 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                     s.workspace_panes.browser.host.focus_tab(new_id);
                     return;
                 }
+                let toggle_owner = if let Some(p) = host.extension_popup()
+                    && p.ext_id == ext_id
+                {
+                    p.about_tab.or_else(|| host.focused_tab_id())
+                } else {
+                    None
+                };
+                let was_focused = host.popup_focused();
                 host.click_extension(&ext_id, browser_pane::PopupPlacement::default(), tab_id);
+                let closed = host.popup_tab_id().is_none();
+                if closed
+                    && !was_focused
+                    && let Some(owner) = toggle_owner
+                {
+                    crate::surfaces::browser::extensions::restore_popup_owner_focus_if_pane_focused(
+                        s,
+                        owner,
+                        tx.focused(),
+                    );
+                }
             }));
             Ok(())
         })?;
@@ -355,8 +374,8 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "ExtClosePopup", |ctx, _| {
         require_builtin_user(ctx)?;
         with_app("Browser.ExtClosePopup", |app| {
-            app.later(Box::new(|s: &mut App, _: &mut Tx| {
-                s.workspace_panes.browser.host.close_extension_popup();
+            app.later(Box::new(|s: &mut App, tx: &mut Tx| {
+                crate::surfaces::browser::extensions::dismiss_popup_preserving_focus(s, tx.focused());
             }));
             Ok(())
         })?;

@@ -665,6 +665,54 @@ fn poll_extension_notifications(app: &mut App, engine_ready: bool) {
     }
 }
 
+/// Re-sends `HostMsg::FocusTab` for `owner` when the host window is active, `owner` is still the
+/// active browser tab, the browser pane or its surface holds focus, and no plugin embed owns focus.
+pub fn restore_popup_owner_focus_if_pane_focused(
+    app: &App,
+    owner: u64,
+    focused_key: Option<&str>,
+) {
+    let in_browser =
+        focused_key == Some("browser-surface") || app.focused_browser_pane(false).is_some();
+    if app.plugins.window_blurred.get()
+        || app.composer.focused
+        || app.find_focused()
+        || !in_browser
+        || app.active_browser_tab_id() != Some(owner)
+        || app
+            .kernel
+            .slots
+            .untracked(&crate::plugin_host::native::embeds::EMBEDS)
+            .focused_embed_tab
+            .is_some()
+    {
+        return;
+    }
+    rune::Tracked::untracked(&app.workspace_panes.browser)
+        .host
+        .restore_active_tab_focus(owner);
+}
+
+/// Closes any open extension popup and restores engine tab focus only when the owning tab is
+/// still active and the browser pane still holds focus (never stealing focus from another pane).
+pub fn dismiss_popup_preserving_focus(app: &mut App, focused_key: Option<&str>) {
+    let (owner, was_focused) = {
+        let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+        let owner = host
+            .extension_popup()
+            .and_then(|p| p.about_tab.or_else(|| host.focused_tab_id()));
+        (owner, host.popup_focused())
+    };
+    if !app.workspace_panes.browser.host.close_extension_popup() {
+        return;
+    }
+    if !was_focused
+        && let Some(owner) = owner
+    {
+        restore_popup_owner_focus_if_pane_focused(app, owner, focused_key);
+    }
+}
+
 /// Focuses a newly opened extension popup immediately, keeps popup focus state synced with Rune's
 /// real focus target, and restores focus to the page on close.
 pub fn poll_popup_focus(app: &mut App, tx: &mut rune::Tx) -> bool {

@@ -541,7 +541,7 @@ impl BrowserHost {
         if !self.tabs.iter().any(|t| t.id == id) { return false; }
         let changed = self.focused_tab != Some(id);
         if changed {
-            self.close_extension_popup();
+            self.close_extension_popup_inner(true, false);
             self.rearm_tab_prompts(id);
             self.focused_tab = Some(id);
         }
@@ -1132,7 +1132,7 @@ impl BrowserHost {
     /// Builds a focusable Rune `El` displaying `tab_id`'s zero-copy `NativeSurface` and forwarding
     /// layout resizes, pointer clicks/drags/wheel, cursor shapes, and non-shell keys.
     pub fn shutdown_sidecar(&mut self) {
-        self.close_extension_popup();
+        self.close_extension_popup_inner(false, false);
         let effect = self.shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::Shutdown);
         #[cfg(feature = "engine")]
         {

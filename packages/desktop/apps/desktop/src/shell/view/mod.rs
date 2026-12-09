@@ -191,7 +191,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 crate::tabs::navigation::cancel(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
-                s.workspace_panes.browser.host.close_extension_popup();
+                s.workspace_panes.browser.host.close_extension_popup_without_engine_focus();
                 s.clear_app_link_reviews();
                 s.clear_preview(tx);
                 crate::tab_hints::window_left(s, tx);
@@ -202,6 +202,16 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 crate::launch::network_available(s, tx);
                 if was_blurred {
                     crate::type_to_compose::restore_focus_on_window_return(s, tx);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if tx.focused() == Some("browser-surface")
+                        && let Some(id) = s.active_browser_tab_id()
+                    {
+                        crate::surfaces::browser::extensions::restore_popup_owner_focus_if_pane_focused(
+                            s,
+                            id,
+                            tx.focused(),
+                        );
+                    }
                 }
             }
             // The coordinator's `tip` opens on the window's `focus`.

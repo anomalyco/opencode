@@ -122,8 +122,15 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                         .child(col().clip_rounded(MENU.row_radius).child(surface).children(popup_ime));
                     el().key("browser-ext-popup-backdrop")
                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .on_press(|app: &mut App| {
-                            app.workspace_panes.browser.host.close_extension_popup();
+                        .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+                            if app.active_browser_tab_id() == Some(tab_id) {
+                                app.workspace_panes.browser.host.close_extension_popup_without_engine_focus();
+                                tx.focus("browser-surface", false);
+                                app.focus_browser_page(tab_id);
+                                app.workspace_panes.browser.host.focus_tab(tab_id);
+                            } else {
+                                super::extensions::dismiss_popup_preserving_focus(app, tx.focused());
+                            }
                         })
                         .child(card)
                 });

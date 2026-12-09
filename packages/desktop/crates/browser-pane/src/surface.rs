@@ -477,6 +477,15 @@ impl BrowserHost {
         })
     }
 
+    /// Whether a surface other than `key` (for example a plugin `ui.embed`) currently owns
+    /// Rune keyboard focus on this host.
+    pub(crate) fn has_focused_other_surface(&self, key: &str) -> bool {
+        with_host_ime(self.ime_host_key(), |st| {
+            st.and_then(|s| s.focused.as_ref())
+                .is_some_and(|(k, tid)| k != key && !self.is_tab_replaced(*tid))
+        })
+    }
+
     /// Snapshot of IME focus, click anchor, and live CEF caret rect for hashing inside plugin
     /// surface version stamps so updates rebuild the cached `El::ime_cursor`.
     pub fn surface_ime_stamp(&self, key: &str, tab_id: u64) -> SurfaceImeStamp {

@@ -29,7 +29,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift) {
         if s.workspace_panes.browser.host.popup_tab_id().is_some() {
-            s.workspace_panes.browser.host.close_extension_popup();
+            crate::surfaces::browser::extensions::dismiss_popup_preserving_focus(s, tx.focused());
             tx.instant();
             return true;
         }

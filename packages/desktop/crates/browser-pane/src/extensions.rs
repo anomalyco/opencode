@@ -428,17 +428,30 @@ impl BrowserHost {
     }
 
     /// Closes any open anchored extension popup and releases its OSR browser & surface.
+    ///
+    /// When the popup still held focus, also re-sends `HostMsg::FocusTab` for the owning tab if
+    /// it remains the active, mounted engine tab and no other surface (such as an embed) holds
+    /// focus, keeping engine focus and clipboard gating aligned after dismissal (`#2711`).
     pub fn close_extension_popup(&mut self) -> bool {
+        self.close_extension_popup_inner(true, true)
+    }
+
+    /// Closes any open anchored extension popup without emitting `HostMsg::FocusTab` (used on
+    /// OS window blur so a blurred window cannot steal engine focus from an auxiliary window's
+    /// embedded surface, or when the caller immediately issues `focus_tab`).
+    pub fn close_extension_popup_without_engine_focus(&mut self) -> bool {
+        self.close_extension_popup_inner(true, false)
+    }
+
+    pub(crate) fn close_extension_popup_inner(&mut self, refocus_page: bool, focus_engine: bool) -> bool {
         let was_focused = self.extensions.popup_focused;
         self.extensions.popup_focused = false;
         self.extensions.popup_needs_focus = false;
         match std::mem::replace(&mut self.extensions.popup, PopupState::Closed) {
             PopupState::Closed => false,
             PopupState::AwaitingUrl { .. } => true,
-            PopupState::Open { tab_id, surface, .. } => {
-                if was_focused {
-                    self.extensions.popup_refocus_page = true;
-                }
+            PopupState::Open { tab_id, about_tab, surface, .. } => {
+                self.extensions.popup_refocus_page = refocus_page && was_focused;
                 self.clear_tab_ime(tab_id);
                 surface.clear();
                 self.surfaces
@@ -446,9 +459,35 @@ impl BrowserHost {
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(&tab_id);
                 self.send(HostMsg::CloseTab { tab_id });
+                if focus_engine
+                    && was_focused
+                    && let Some(owner) = about_tab.or(self.focused_tab)
+                {
+                    self.restore_active_tab_focus(owner);
+                }
                 true
             }
         }
+    }
+
+    /// Re-sends `HostMsg::FocusTab` for `tab_id` when it is still the active, mounted engine tab
+    /// and no other surface (such as a plugin `ui.embed`) holds keyboard focus.
+    pub fn restore_active_tab_focus(&self, tab_id: u64) {
+        if self.focused_tab != Some(tab_id) {
+            return;
+        }
+        if !self.tabs.iter().any(|t| t.id == tab_id && t.has_engine_tab) {
+            return;
+        }
+        let mounted = if self.caps.tab_lifecycle() {
+            self.visible_tabs.contains(&tab_id)
+        } else {
+            self.visible_tabs.is_empty() || self.visible_tabs.contains(&tab_id)
+        };
+        if !mounted || self.has_focused_other_surface("browser-surface") {
+            return;
+        }
+        self.send(HostMsg::FocusTab { tab_id });
     }
 
     /// Closes any open anchored extension popup if its backing tab matches `tab_id`.
@@ -558,7 +597,7 @@ impl BrowserHost {
     /// restoring every open tab (`url`, `file_roots`, `device`, `isolated`, `allow_extension_pages`,
     /// `focused_tab`) without dropping any tab from the user's strip.
     pub fn restart_engine_for_extensions(&mut self) {
-        self.close_extension_popup();
+        self.close_extension_popup_inner(false, false);
         self.extensions.actions.clear();
         let _ = self.extensions.filter_gate.release();
         if !self.is_connected() && self.tabs.is_empty() {
@@ -678,6 +717,9 @@ impl BrowserHost {
             frame::draw(node, surface)
                 .surface_anchor(Align::Start, Align::Start)
                 .surface_unscaled(true)
+                .on_focus_change(move |s: &mut S, focused: bool, _tx| {
+                    access(s).set_popup_focused(focused);
+                })
                 .on_layout_tx(move |s: &mut S, [_, _, w, h], tx| {
                     let host = access(s);
                     let width_pt = (w * z).max(POPUP_MIN_W as f32);
@@ -817,26 +859,19 @@ impl BrowserHost {
                 true
             }
             EngineMsg::ExtensionPopupRequested { ext_id, url } => {
-                let (placement, about_tab) = match std::mem::replace(&mut self.extensions.popup, PopupState::Closed) {
-                    PopupState::AwaitingUrl { ext_id: wanted, placement, about_tab } if wanted == ext_id => {
-                        (placement, about_tab)
-                    }
-                    PopupState::Open { tab_id, surface, .. } => {
-                        surface.clear();
-                        self.surfaces
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .remove(&tab_id);
-                        self.send(HostMsg::CloseTab { tab_id });
-                        (PopupPlacement::default(), self.focused_tab_id())
-                    }
-                    _ => (PopupPlacement::default(), self.focused_tab_id()),
-                };
                 // Only allow opening a page of `ext_id`'s own `chrome-extension://<ext_id>/` origin.
                 let prefix = format!("chrome-extension://{ext_id}/");
                 if !url.starts_with(&prefix) {
+                    self.close_extension_popup();
                     return true;
                 }
+                let (placement, about_tab) = match &self.extensions.popup {
+                    PopupState::AwaitingUrl { ext_id: wanted, placement, about_tab } if wanted == &ext_id => {
+                        (*placement, *about_tab)
+                    }
+                    _ => (PopupPlacement::default(), self.focused_tab_id()),
+                };
+                self.close_extension_popup_inner(false, false);
                 let tab_id = self.alloc_tab_id();
                 let surface = TabSurface::new();
                 if let Some(w) = &self.waker {
@@ -966,7 +1001,7 @@ impl BrowserHost {
     pub(crate) fn on_tab_closed_extensions(&mut self, id: u64) {
         self.extensions.filter_gate.cancel_tab(id);
         if matches!(self.extensions.popup, PopupState::Open { about_tab: Some(tid), .. } | PopupState::AwaitingUrl { about_tab: Some(tid), .. } if tid == id) {
-            self.close_extension_popup();
+            self.close_extension_popup_inner(false, false);
         }
     }
 }
