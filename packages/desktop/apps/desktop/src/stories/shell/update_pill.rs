@@ -13,10 +13,15 @@ use crate::stories::{Story, Trigger, replay, stage};
 const SIDE: &str = "story-update-side";
 const TOP: &str = "story-update-top";
 
+const KNOBS: &[rune_knobs::Group] = &[titlebar_pill::GROUP];
+
 const VARIANTS: &[(&str, usize)] = &[("Ready", 0), ("Installing", 1)];
 
 const KEYS: &[Trigger] = &[
-    replay(|s, _| s.plugins.titlebar_hover = None),
+    replay(|s, _| {
+        s.plugins.titlebar_hover = None;
+        titlebar_pill::reset_attention(s);
+    }),
     Trigger { key: 'h', label: "Hover the sidebar's", run: |s, play| enter(s, SIDE, play) },
     Trigger { key: 't', label: "Hover the titlebar's", run: |s, play| enter(s, TOP, play) },
     Trigger { key: 'l', label: "Leave", run: leave },
@@ -50,5 +55,5 @@ fn view(s: &App, p: &Pal) -> El {
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
-    Story { path: "Components/Update pill", scene: |s| stage(s, view), knobs: &[], keys: KEYS, variants: VARIANTS },
+    Story { path: "Components/Update pill", scene: |s| stage(s, view), knobs: KNOBS, keys: KEYS, variants: VARIANTS },
 ]);

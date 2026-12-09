@@ -276,6 +276,24 @@ pub(crate) fn revision_untracked(s: &App) -> u64 {
     }
 }
 
+/// Staged or required update version string while an update pill is shown (`None` otherwise or on `wasm32`).
+pub(crate) fn pending_version_untracked(s: &App) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        s.kernel.slots.untracked(&UPDATER).service().and_then(|svc| match &svc.borrow().snapshot().state {
+            opencode_feature_updater::machine::View::Ready(v)
+            | opencode_feature_updater::machine::View::DownloadRequired(v)
+            | opencode_feature_updater::machine::View::Installing(v) => Some(v.clone()),
+            _ => None,
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = s;
+        None
+    }
+}
+
 /// Running version shown in Settings › About (bundle version once reported, else build version).
 pub(crate) fn display_version(s: &App) -> String {
     #[cfg(not(target_arch = "wasm32"))]

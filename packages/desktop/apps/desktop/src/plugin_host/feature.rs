@@ -312,6 +312,10 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
     fn register(&self, builder: &mut opencode_kernel::KernelBuilder<App>) {
         builder.register_slot(&services::notifications::PLUGIN_NOTIFICATIONS);
         builder.register_slot(&ui::tooltip::TOOLTIP);
+        builder.register_slot(&ui::titlebar_pill::PILL_ATTENTION);
+        builder.schedule(crate::tick::stage::REACT_SHELL, "plugin_host.pill_attention", |s, _, tx| {
+            ui::titlebar_pill::poll(s, tx)
+        });
         builder.register_slot(&ui::dnd::DRAG);
         builder.register_slot(&ui::split_pane::SPLIT_PANE);
         builder.register_slot(&services::ui::LAYOUT_SCROLL);

@@ -145,6 +145,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let mut inner = match *s.fixture_run.stage {
         Some(st) => {
             crate::shell::perf::note_slot_display(s, crate::shell::perf::SlotDisplay::Hidden, None);
+            cx.time_scale(crate::knobs::time_scale(s));
             cx.reduced_motion(*s.appearance_state.reduced_motion);
             crate::stories::page(s, p, st)
         }
@@ -196,6 +197,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             }
             // The coordinator's `tip` opens on the window's `focus`.
             crate::tips::on_focus(s, focused);
+            crate::plugin_host::ui::titlebar_pill::on_window_focus(s, focused, tx);
         })
         // A resize across the breakpoint reaches the drawers in the frame it lands.
         .on_layout_tx(|s: &mut App, rect, tx: &mut Tx| {
