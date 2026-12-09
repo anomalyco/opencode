@@ -19,6 +19,7 @@ use tungstenite::{Message, WebSocket};
 use super::protocol::{handle_frame, outbound_message};
 use super::{CONNECT_TIMEOUT, ClientMcpOptions, Conn, McpCall, Outbound, Outbox, Shared, lock, transition};
 use crate::client::Server;
+use crate::client::polled::{PolledSocket, PolledWebSocket, tcp_ref};
 
 /// How long a read waits for the rest of a frame once the socket said it has data.
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
@@ -189,15 +190,6 @@ fn resolve_ws_addr(url: &str) -> Option<SocketAddr> {
     host_port.to_socket_addrs().ok()?.next()
 }
 
-fn tcp_ref(ws: &WebSocket<MaybeTlsStream<TcpStream>>) -> &TcpStream {
-    match ws.get_ref() {
-        MaybeTlsStream::Plain(s) => s,
-        MaybeTlsStream::Rustls(s) => s.get_ref(),
-        #[allow(unreachable_patterns)]
-        _ => unreachable!(),
-    }
-}
-
 pub(super) fn run_worker(server: Server, options: ClientMcpOptions, calls: Sender<McpCall>, waker: Waker, shared: Arc<Shared>) {
     let url = server.client_mcp_url(&options.directory, &options.name);
     let mut delay = options.reconnect_min;
@@ -238,31 +230,30 @@ pub(super) fn run_worker(server: Server, options: ClientMcpOptions, calls: Sende
             continue;
         };
         let wake = Arc::new(wake);
-        // SAFETY: the socket is removed from the poller (`delete` below) before `ws` closes it.
-        #[allow(unsafe_code)]
-        let added = unsafe { wake.add(tcp_ref(&ws), polling::Event::readable(0)) };
-        if added.is_err() {
-            send_normal_close(&mut ws);
-            drop(ws);
-            drop(wake);
-            if !wait_backoff(&shared, delay, false, &waker, &mut idle) {
-                return;
+        let mut ws = match PolledSocket::add(wake.clone(), ws, polling::Event::readable(0)) {
+            Ok(ws) => ws,
+            Err((mut ws, _)) => {
+                send_normal_close(&mut ws);
+                drop(ws);
+                drop(wake);
+                if !wait_backoff(&shared, delay, false, &waker, &mut idle) {
+                    return;
+                }
+                continue;
             }
-            continue;
-        }
+        };
         let (tx, out_rx) = channel::<Outbound>();
         let out = Outbox { tx, wake: wake.clone() };
-        let tcp = tcp_ref(&ws).try_clone().ok();
+        let tcp = ws.tcp().try_clone().ok();
         let open = out.clone();
         if !transition(&shared, move |_| Some(Conn::Open { tcp, out: open, ready: None, list_changed: true }), &waker) {
-            wake.delete(tcp_ref(&ws)).ok();
-            send_normal_close(&mut ws);
+            send_normal_close(ws.deregister_mut());
             return;
         }
 
         let mut initialized = false;
         let disconnected = serve_socket(&mut ws, &options, &calls, &waker, &shared, &out, &out_rx, &mut initialized, &mut idle);
-        wake.delete(tcp_ref(&ws)).ok();
+        ws.delete();
         if initialized {
             delay = options.reconnect_min;
         }
@@ -270,7 +261,7 @@ pub(super) fn run_worker(server: Server, options: ClientMcpOptions, calls: Sende
         let stopping = matches!(disconnected, LoopExit::ReceiverDropped) || !transition(&shared, |_| Some(Conn::Waiting { unsupported: false }), &waker);
         if stopping {
             lock(&shared.state).conn = Conn::Closed;
-            send_normal_close(&mut ws);
+            send_normal_close(ws.deregister_mut());
             waker();
             return;
         }
@@ -296,7 +287,7 @@ enum LoopExit {
 
 #[allow(clippy::too_many_arguments)]
 fn serve_socket(
-    ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    ws: &mut PolledWebSocket,
     options: &ClientMcpOptions,
     calls: &Sender<McpCall>,
     waker: &Waker,
@@ -307,8 +298,8 @@ fn serve_socket(
     idle: &mut McpIdle,
 ) -> LoopExit {
     let mut in_flight: usize = 0;
-    tcp_ref(ws).set_write_timeout(Some(CONNECT_TIMEOUT)).ok();
-    tcp_ref(ws).set_read_timeout(Some(READ_TIMEOUT)).ok();
+    ws.tcp().set_write_timeout(Some(CONNECT_TIMEOUT)).ok();
+    ws.tcp().set_read_timeout(Some(READ_TIMEOUT)).ok();
     let mut events = polling::Events::new();
 
     loop {
@@ -361,7 +352,7 @@ fn serve_socket(
 /// without stalling on a `200 ms` read timeout, and draining the thread-local mimalloc heap once
 /// after the `2 s` quiet grace (`30 s` cooldown) with no locks held before parking indefinitely.
 fn wait_socket(
-    ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    ws: &mut PolledWebSocket,
     shared: &Shared,
     out: &Outbox,
     out_rx: &Receiver<Outbound>,
@@ -391,7 +382,7 @@ fn wait_socket(
         // Everything read: sleep until the socket has data, the app queued a reply, or the grace
         // deadline fires. `modify` re-arms the one-shot interest; a nudge sent meanwhile is kept.
         events.clear();
-        if out.wake.modify(tcp_ref(ws), polling::Event::readable(0)).is_err() {
+        if ws.modify(polling::Event::readable(0)).is_err() {
             return false;
         }
         let Ok(ready) = out.wake.wait(events, timeout) else {
@@ -403,7 +394,7 @@ fn wait_socket(
     }
 }
 
-fn drain_outbound(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, out_rx: &Receiver<Outbound>, in_flight: &mut usize) -> OutboundDrain {
+fn drain_outbound(ws: &mut PolledWebSocket, out_rx: &Receiver<Outbound>, in_flight: &mut usize) -> OutboundDrain {
     let mut wrote = false;
     loop {
         let Ok(out) = out_rx.try_recv() else { break };
@@ -419,7 +410,7 @@ fn drain_outbound(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, out_rx: &Receiv
     if ws.flush().is_ok() { OutboundDrain::Sent } else { OutboundDrain::Closed }
 }
 
-fn send_json(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, msg: &Value) -> bool {
+fn send_json(ws: &mut PolledWebSocket, msg: &Value) -> bool {
     ws.send(Message::Text(msg.to_string().into())).is_ok()
 }
 

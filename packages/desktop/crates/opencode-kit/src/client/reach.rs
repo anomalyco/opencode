@@ -27,6 +27,7 @@ use rune::time::Instant;
 use socket2::{Domain, Protocol, Socket, Type};
 
 use super::Server;
+use super::polled::PolledSocket;
 
 /// How often an address is tried: Desktop's `reconnectDelay`.
 const TICK: Duration = Duration::from_secs(1);
@@ -98,15 +99,7 @@ enum Try {
 
 /// A connect in flight, watched by [`POLLER`] when there is one, so the thread wakes the moment
 /// it connects rather than at the next tick.
-struct Armed(Socket);
-
-impl Drop for Armed {
-    fn drop(&mut self) {
-        if let Some(p) = poller() {
-            p.delete(&self.0).ok();
-        }
-    }
-}
+type Armed = PolledSocket<Socket, &'static Poller>;
 
 struct Entry {
     server: Server,
@@ -269,14 +262,14 @@ fn connected_early(b: &mut Book) -> Vec<Waker> {
     let mut came = Vec::new();
     b.entries.retain_mut(|e| {
         let Try::Pending(armed) = &e.attempt else { return true };
-        if connected(&armed.0) {
+        if connected(armed.get_ref()) {
             return keep(e, Check::Accepted, &mut came, &mut woken);
         }
-        if matches!(armed.0.take_error(), Ok(Some(_)) | Err(_)) {
+        if matches!(armed.get_ref().take_error(), Ok(Some(_)) | Err(_)) {
             e.attempt = Try::Failed;
-        } else if let Some(p) = poller() {
+        } else {
             // Woken for something else: watch it again (a poller's interest lasts one event).
-            p.modify(&armed.0, Event::writable(0)).ok();
+            armed.modify(Event::writable(0)).ok();
         }
         true
     });
@@ -315,7 +308,7 @@ fn look(b: &mut Book, tick: u64) -> Vec<Waker> {
             return true;
         }
         let check = match &e.attempt {
-            Try::Pending(armed) if connected(&armed.0) => Some(Check::Accepted),
+            Try::Pending(armed) if connected(armed.get_ref()) => Some(Check::Accepted),
             Try::Idle if e.addr.is_some() => None,
             _ => Some(Check::Missed { at: now }),
         };
@@ -326,7 +319,7 @@ fn look(b: &mut Book, tick: u64) -> Vec<Waker> {
         }
         e.attempt = e.addr.map_or(Try::Idle, start);
         match &e.attempt {
-            Try::Pending(armed) if connected(&armed.0) => keep(e, Check::Accepted, &mut came, &mut woken),
+            Try::Pending(armed) if connected(armed.get_ref()) => keep(e, Check::Accepted, &mut came, &mut woken),
             _ => true,
         }
     });
@@ -397,10 +390,10 @@ fn start(addr: SocketAddr) -> Try {
     }
     keep_trying(&sock);
     sock.connect(&addr.into()).ok();
-    if let Some(p) = poller() {
-        // SAFETY: `Armed` deletes it from the poller before the socket closes.
-        #[allow(unsafe_code)]
-        unsafe { p.add(&sock, Event::writable(0)) }.ok();
-    }
-    Try::Pending(Armed(sock))
+    let armed = match poller() {
+        Some(p) => PolledSocket::add(p, sock, Event::writable(0))
+            .unwrap_or_else(|(sock, _)| PolledSocket::unregistered(sock)),
+        None => PolledSocket::unregistered(sock),
+    };
+    Try::Pending(armed)
 }
