@@ -310,6 +310,10 @@ impl App {
     /// An inbox row opens its session on its server; outside the Inbox layout it also adds a tab
     /// (`packages/app/src/shell/titlebar/inbox-model.ts:407-409`, `opencode#66496`).
     pub fn open_inbox_session(&mut self, key: &str, tx: &mut Tx) {
+        self.open_inbox_session_mode(key, crate::session::meta::open::OpenMode::Immediate, tx);
+    }
+
+    pub(crate) fn open_inbox_session_mode(&mut self, key: &str, mode: crate::session::meta::open::OpenMode, tx: &mut Tx) {
         let (server, id) = self.inbox_target(key);
         let (title, dir) = self.sidebar_inbox.servers.iter().find(|(k, _)| *k == server).and_then(|(_, rows)| rows.iter().find(|r| r.session.id == id)).map(|r| (r.session.title.clone(), r.session.directory.clone())).unwrap_or_default();
         crate::servers::runtime::switch(self, &server);
@@ -318,7 +322,7 @@ impl App {
             self.tabs.push(crate::tabs::Tab::session(id.clone(), title, dir).on(server));
             self.save_tabs();
         }
-        self.open(&id, tx);
+        self.open_mode(&id, mode, tx);
         self.record_inbox_shown();
     }
 

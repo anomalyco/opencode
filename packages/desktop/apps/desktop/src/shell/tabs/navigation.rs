@@ -131,24 +131,29 @@ impl App {
         {
             return;
         }
+        let mode = if repeat {
+            crate::session::meta::open::OpenMode::RapidRepeat
+        } else {
+            crate::session::meta::open::OpenMode::Immediate
+        };
         if self.nav_surface() == NavSurface::Inbox {
             if self.tab(id).is_some_and(Tab::is_draft) {
-                self.select_tab(id, tx);
+                self.select_tab_mode(id, mode, tx);
             } else {
-                self.open_inbox_session(id, tx);
+                self.open_inbox_session_mode(id, mode, tx);
             }
             return;
         }
         if self.tab(id).is_some() {
-            self.select_tab(id, tx);
+            self.select_tab_mode(id, mode, tx);
             return;
         }
         if let Some((server, sid)) = self.resolve_session_uid(id) {
             crate::servers::runtime::switch(self, &server);
-            self.open(&sid, tx);
+            self.open_mode(&sid, mode, tx);
             return;
         }
-        self.select_tab(id, tx);
+        self.select_tab_mode(id, mode, tx);
     }
 
     /// ⌘1–⌘9: the `n`th tab, or inbox row, from the top.
@@ -233,6 +238,9 @@ impl Feature<App> for NavigationFeature {
     fn id(&self) -> &'static str { "feature.tab-navigation" }
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&NAVIGATION);
-        builder.schedule(crate::tick::stage::INGEST_HYDRATE, "tabs.navigation", |s, _, tx| flush(s, tx));
+        builder.register_slot(&crate::session::meta::open::PENDING_SIDE_EFFECTS);
+        builder.schedule(crate::tick::stage::INGEST_HYDRATE, "tabs.navigation", |s, now, tx| {
+            flush(s, tx) | crate::session::meta::open::poll_pending_side_effects(s, now, tx)
+        });
     }
 }

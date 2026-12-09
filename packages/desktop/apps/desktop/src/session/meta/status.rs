@@ -513,9 +513,14 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         Route::Session { id, server } if *server == active_srv && !s.queue.starts.has(id) => Some(id.clone()),
         _ => None,
     };
-    let settled = active_tab_settled(s, active_open.as_deref());
+    let deferring = active_open.as_deref().is_some_and(|id| {
+        crate::session::meta::open::is_side_effects_armed(s, &active_srv, id)
+    });
+    let settled = !deferring && active_tab_settled(s, active_open.as_deref());
     let stamp_of = |s: &App, settled: bool| -> StatusPollStamp {
-        let flags = u8::from(layout == TabLayout::Inbox) | (u8::from(settled) << 1);
+        let flags = u8::from(layout == TabLayout::Inbox)
+            | (u8::from(settled) << 1)
+            | (u8::from(deferring) << 2);
         (
             [
                 rune::Tracked::version(&s.sessions),
@@ -548,8 +553,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if !(settled && rr.has_timers()) && rr.poll_stamp.get() == Some(stamp_of(s, settled)) {
         return false;
     }
-    // Active tab goes immediately (`P0`), ahead of all background tab sync.
-    if let Some(open_id) = active_open.as_deref() {
+    // Active tab goes immediately (`P0`), ahead of all background tab sync, unless rapid-repeat
+    // route side effects are still coalescing for this intermediate tab.
+    if !deferring
+        && let Some(open_id) = active_open.as_deref()
+    {
         s.read_open_requests(open_id);
         // Sync location-scoped global forms only for open sessions with a known directory
         // (`packages/app/src/session/requests/model.ts:94-99`).
@@ -559,7 +567,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     // Hold background tabs until `ActiveSync` and the active tab's page + pending reads settle,
     // then stagger strictly in priority order: visible split -> MRU -> rest.
-    let after_settled = active_tab_settled(s, active_open.as_deref());
+    let after_settled = !deferring && active_tab_settled(s, active_open.as_deref());
     if after_settled {
         let shown = active_open.as_deref().map(|id| s.root_of(id).to_owned());
         let ordered = crate::shell::tab_hibernate::ordered_tabs(s, &active_srv);

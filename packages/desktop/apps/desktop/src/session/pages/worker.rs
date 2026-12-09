@@ -502,9 +502,19 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
         let cursor = wire.next_cursor;
         let messages = wire.messages;
         let preparing = Instant::now();
-        // Decode thumbnails eagerly only on explicit foreground opens, never on speculative
-        // prefetches (`WARM` / hover) whose sessions may never be mounted.
-        let prepared = if foreground && job.cursor.is_none() { crate::attachments::prepare_images(&messages, images) } else { vec![] };
+        // Decode thumbnails eagerly only while this foreground job is still the active routed
+        // session, never for speculative prefetches (`WARM` / hover) or tabs already left behind.
+        let still_active = foreground
+            && job.cursor.is_none()
+            && match &*q.lock().unwrap_or_else(PoisonError::into_inner) {
+                QueueState::Running(inner) => inner.active_session.as_deref() == Some(job.key.id.as_str()),
+                QueueState::Stopped => return,
+            };
+        let prepared = if still_active {
+            crate::attachments::prepare_images(&messages, images)
+        } else {
+            vec![]
+        };
         let done = Instant::now();
         (read.parse, read.images, read.messages) = (Some((parsing, preparing)), Some((preparing, done)), messages.len());
         (read.inline_images, read.inline_image_bytes) = crate::attachments::inline_images(&messages);
@@ -587,32 +597,42 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                 eprintln!("opencode-rune: session read failed, retrying: {error}");
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    enum Requeue { Requeued, Obsolete(Job), Stopped }
+                    enum Requeue { Requeued, Dropped, Obsolete(Job), Stopped }
                     let requeued = {
                         let mut state = q.lock().unwrap_or_else(PoisonError::into_inner);
                         let at = now();
                         match &mut *state {
                             QueueState::Running(inner) if inner.epoch == job.epoch => {
-                                inner.health.step(LaneHealthEvent::TransientFailure(at));
                                 inner.active.remove(&(job.epoch, job.key.clone(), job.cursor.clone(), explicit_open));
-                                job.limit = effective_limit;
-                                job.retry = job.retry.after_transient(at);
-                                if !inner.jobs.iter().any(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
-                                    inner.jobs.push_back(job);
+                                // Do not retry a transient failure for a tab the reader already left.
+                                if job.cursor.is_none()
+                                    && inner.active_session.as_deref() != Some(job.key.id.as_str())
+                                {
+                                    forgive_if_no_fg(inner);
+                                    Requeue::Dropped
+                                } else {
+                                    inner.health.step(LaneHealthEvent::TransientFailure(at));
+                                    job.limit = effective_limit;
+                                    job.retry = job.retry.after_transient(at);
+                                    if !inner.jobs.iter().any(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
+                                        inner.jobs.push_back(job);
+                                    }
+                                    Requeue::Requeued
                                 }
-                                Requeue::Requeued
                             }
                             QueueState::Running(_) => Requeue::Obsolete(job),
                             QueueState::Stopped => Requeue::Stopped,
                         }
                     };
-                    wake();
                     match requeued {
                         Requeue::Requeued => {
+                            wake();
                             pool::notify();
                             return true;
                         }
+                        Requeue::Dropped => return true,
                         Requeue::Obsolete(returned) => {
+                            wake();
                             job = returned;
                             break Err(error);
                         }
@@ -621,10 +641,38 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
-                    q.lock().unwrap_or_else(PoisonError::into_inner).step(QueueEvent::Health(LaneHealthEvent::TransientFailure(now())));
+                    let dropped = {
+                        let mut state = q.lock().unwrap_or_else(PoisonError::into_inner);
+                        match &mut *state {
+                            QueueState::Running(inner)
+                                if inner.epoch == job.epoch
+                                    && job.cursor.is_none()
+                                    && inner.active_session.as_deref() != Some(job.key.id.as_str()) =>
+                            {
+                                inner.active.remove(&(job.epoch, job.key.clone(), job.cursor.clone(), explicit_open));
+                                forgive_if_no_fg(inner);
+                                true
+                            }
+                            _ => {
+                                state.step(QueueEvent::Health(LaneHealthEvent::TransientFailure(now())));
+                                false
+                            }
+                        }
+                    };
+                    if dropped {
+                        return true;
+                    }
                     wake();
-                    match pause(q, backoff(attempt), job.epoch) {
+                    match pause(q, backoff(attempt), job.epoch, job.cursor.is_none().then_some(job.key.id.as_str())) {
                         Pause::Waited => {}
+                        Pause::Abandoned => {
+                            let mut state = q.lock().unwrap_or_else(PoisonError::into_inner);
+                            if let QueueState::Running(inner) = &mut *state {
+                                inner.active.remove(&(job.epoch, job.key.clone(), job.cursor.clone(), explicit_open));
+                                forgive_if_no_fg(inner);
+                            }
+                            return true;
+                        }
                         Pause::Obsolete => break Err(error),
                         Pause::Stopped => return false,
                     }
@@ -689,17 +737,44 @@ fn epoch_changed(q: &Shared, epoch: u64) -> bool {
     !matches!(&*q.lock().unwrap_or_else(PoisonError::into_inner), QueueState::Running(inner) if inner.epoch == epoch)
 }
 
-#[cfg(target_arch = "wasm32")]
-enum Pause { Waited, Obsolete, Stopped }
+/// Cancels unstarted foreground newest-page jobs for left tabs, keeping preloaded boot pages and
+/// promoted resident refreshes as `Lane::Resident`, and clears stale stall health when idle.
+pub(super) fn cancel_inactive_fg(q: &mut super::Queue, active: Option<&str>) {
+    let mut dropped = false;
+    q.jobs.retain_mut(|j| {
+        if j.lane != Lane::Foreground || j.cursor.is_some() || active == Some(j.key.id.as_str()) {
+            return true;
+        }
+        if j.preloaded.is_some() || j.had_resident { j.lane = Lane::Resident; return true; }
+        dropped = true;
+        false
+    });
+    if dropped { forgive_if_no_fg(q); }
+}
 
-/// Sleeps `total`, returning early if the pool stopped or `epoch` was superseded.
+/// Clears `LaneHealth::Stalled` once cancelling or dropping an abandoned foreground retry leaves
+/// zero foreground jobs queued or in flight.
+fn forgive_if_no_fg(q: &mut super::Queue) {
+    let queued = q.jobs.iter().any(|j| j.lane == Lane::Foreground);
+    let active = q.active.iter().any(|(_, _, cursor, explicit)| cursor.is_none() && *explicit);
+    if !queued && !active { q.health.step(LaneHealthEvent::Forgiven); }
+}
+
 #[cfg(target_arch = "wasm32")]
-fn pause(q: &Shared, total: Duration, epoch: u64) -> Pause {
+enum Pause { Waited, Abandoned, Obsolete, Stopped }
+
+/// Sleeps `total`, returning early if the pool stopped, `epoch` was superseded, or `active_id`
+/// ceased to be the active routed session.
+#[cfg(target_arch = "wasm32")]
+fn pause(q: &Shared, total: Duration, epoch: u64, active_id: Option<&str>) -> Pause {
     let until = Instant::now() + total;
     while Instant::now() < until {
         match &*q.lock().unwrap_or_else(PoisonError::into_inner) {
             QueueState::Stopped => return Pause::Stopped,
             QueueState::Running(inner) if inner.epoch != epoch => return Pause::Obsolete,
+            QueueState::Running(inner) if active_id.is_some_and(|id| inner.active_session.as_deref() != Some(id)) => {
+                return Pause::Abandoned;
+            }
             QueueState::Running(_) => {}
         }
         rune::task::sleep(Duration::from_millis(10).min(until - Instant::now()));
@@ -707,6 +782,9 @@ fn pause(q: &Shared, total: Duration, epoch: u64) -> Pause {
     match &*q.lock().unwrap_or_else(PoisonError::into_inner) {
         QueueState::Stopped => Pause::Stopped,
         QueueState::Running(inner) if inner.epoch != epoch => Pause::Obsolete,
+        QueueState::Running(inner) if active_id.is_some_and(|id| inner.active_session.as_deref() != Some(id)) => {
+            Pause::Abandoned
+        }
         QueueState::Running(_) => Pause::Waited,
     }
 }

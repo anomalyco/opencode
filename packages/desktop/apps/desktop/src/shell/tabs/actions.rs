@@ -372,9 +372,13 @@ impl App {
     /// Shows tab `key` (`tab_at`): a session tab opens its session, a draft tab its new-session
     /// page.
     pub fn select_tab(&mut self, key: &str, tx: &mut Tx) {
+        self.select_tab_mode(key, crate::session::meta::open::OpenMode::Immediate, tx);
+    }
+
+    pub(crate) fn select_tab_mode(&mut self, key: &str, mode: crate::session::meta::open::OpenMode, tx: &mut Tx) {
         #[cfg(feature = "frame-profile")]
         let _profile = crate::tab_profile::scope("select_tab");
-        let Some(tab) = self.tab(key).cloned() else { return self.open(key, tx) };
+        let Some(tab) = self.tab(key).cloned() else { return self.open_mode(key, mode, tx) };
         let changing = self.current_tab().as_deref() != Some(tab.uid().as_str());
         if changing && (tab.is_draft() || tab.server != *crate::servers::runtime::active(self)) {
             crate::shell::memory_reclaim::on_tab_switched(self);
@@ -382,12 +386,14 @@ impl App {
         // The window works against the tab's server from here on (`servers::runtime`).
         crate::servers::runtime::switch(self, &tab.server);
         if !tab.is_draft() {
-            return self.open(&tab.id, tx);
+            return self.open_mode(&tab.id, mode, tx);
         }
         self.close_settings();
         self.close_picker(false);
         *self.opening = None;
         *self.route = Route::Draft(tab.id);
+        self.pages.set_active(None);
+        crate::session::meta::open::cancel_pending_side_effects(self, tx);
         let _ = self.show_draft();
         if !crate::auto_focus_composer(tx) {
             if rune::Tracked::untracked(&self.composer).focused { self.composer.focused = false; }

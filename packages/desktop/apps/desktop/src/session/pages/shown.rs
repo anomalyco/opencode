@@ -176,18 +176,23 @@ impl crate::App {
             if let Some(pool) = &self.pages.pool {
                 pool.set_active(active);
             }
+            crate::session::meta::open::on_cancel_open(self, tx);
             let _ = self.show_draft();
             session_view::jump::settle(self, tx);
         }
     }
 
     pub fn begin_open(&mut self, id: &str, tx: &mut rune::Tx) {
+        self.begin_open_mode(id, crate::session::meta::open::OpenMode::Immediate, tx);
+    }
+
+    pub(crate) fn begin_open_mode(&mut self, id: &str, mode: crate::session::meta::open::OpenMode, tx: &mut rune::Tx) {
         self.close_picker(false);
         crate::subagents::shells::set_open(self, false);
         *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
         let from = self.opening.as_ref().filter(|o| !o.loading()).map_or_else(|| (*self.route).clone(), |o| o.from.clone());
         *self.opening = Some(Opening::new(id, from, self.transcripts.contains_key(id), *self.clock));
-        self.open_now(id, tx);
+        self.open_now_mode(id, mode, tx);
         self.open_page(id, tx);
         self.poll_open(tx);
         if self.opening.is_some() { tx.wake_after(HOLD); }
