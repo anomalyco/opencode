@@ -51,12 +51,12 @@
 - Model: Google Gemini 3.8 Flash everywhere (default, small model, background tasks, all agents and commands)
 - Price: fully free and unlimited, no fork-side usage caps (your Google account's own Gemini quotas still apply)
 - Auth: keyless, Google sign-in on first run, no API key to paste (via the `jenslys/opencode-gemini-auth` plugin)
-- Extras: built-in Luau copilot agent, `/luau` review, `/poke` status command and a ship-systems skill for the Cruise Ship Simulator; share links disabled, auto-update on, no Safety Mark 58 plugin
+- Extras: built-in Luau copilot agent, `/luau` review, `/poke` status command, `/ship` scaffolding and a ship-systems skill for the Cruise Ship Simulator; share links disabled, auto-update on, no Safety Mark 58 plugin
 - Sync: `main` tracks the latest upstream `dev`
 
 ### Quick start
 
-1. Install Freebuff Code (below).
+1. Install opencode (below).
 2. On first run, sign in with your Google account; no API key is needed (the `jenslys/opencode-gemini-auth` plugin handles it).
 3. The config already sets Gemini 3.8 Flash everywhere and the pokecode theme. Type `/poke` anytime to see the fork's state, and `/luau` before committing Roblox changes.
 
@@ -65,6 +65,7 @@
 - The tableboard agent (`.opencode/agent/tableboard.md`): a Roblox Luau copilot subagent for Tableboard Studios projects. It covers typed Luau, performance, RemoteEvent validation, cleanup, and modular ship systems like alarms and safety systems for the Spirit class.
 - `/luau` (`.opencode/command/luau.md`): reviews changed Luau files for Roblox-specific issues before you commit, on Gemini 3.8 Flash.
 - `/poke` (`.opencode/command/poke.md`): prints the fork's state in one format (Brand, Model, Auth, Price, Extras, Sync), reading the config and FORK-CHANGELOG.md.
+- `/ship` (`.opencode/command/ship.md`): scaffolds Cruise Ship Simulator Luau modules straight from the ship-systems skill architecture.
 - The ship-systems skill (`.opencode/skills/ship-systems/SKILL.md`): the Cruise Ship Simulator alarm and safety-system architecture, including the Spirit class, the alarm state machine and server-authoritative state.
 - The speed rules (`.opencode/rules/speed.md`): loaded for every agent; batch reads, one-pass multi-file edits, no re-reading unchanged files, terse replies.
 - The smarts rules (`.opencode/rules/smarts.md`): loaded for every agent; follow existing patterns, handle unhappy paths, run tests before claiming done, smallest change that works.
@@ -82,35 +83,69 @@
 ### Installation
 
 ```bash
-npm install -g freebuff
+# YOLO
+curl -fsSL https://opencode.ai/v2/install | bash
+
+# Package managers
+npm i -g @opencode/cli@latest      # or bun/pnpm/yarn
+brew install anomalyco/tap/opencode-v2 # macOS and Linux (recommended, always up to date)
+brew install opencode              # macOS and Linux (official brew formula, updated less)
+sudo pacman -S opencode            # Arch Linux (Stable)
+paru -S opencode-beta              # Arch Linux (Latest from AUR)
+mise use -g opencode               # Any OS
+nix run github:anomalyco/opencode  # Nix
 ```
 
-Then run `freebuff` in your project.
+> [!TIP]
+> Remove versions older than 0.1.x before installing.
 
-Desktop and mobile: [download from freebuff.com/code](https://freebuff.com/code) (macOS arm64 direct [installer](https://freebuff.com/api/desktop/download/mac-arm64)), or continue on the web with no install.
+### Desktop App (BETA)
+
+OpenCode is also available as a desktop application. Download it from [opencode.ai/download](https://opencode.ai/download).
+
+| Platform              | Download                           |
+| --------------------- | ---------------------------------- |
+| macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
+| macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
+| Windows               | `opencode-desktop-win-x64.exe`     |
+| Linux                 | `.deb`, `.rpm`, or `.AppImage`     |
+
+```bash
+# macOS (Homebrew)
+brew install --cask opencode-desktop
+```
+
+#### Installation Directory
+
+The install script installs OpenCode to `$HOME/.opencode/bin`.
 
 ### Agents
 
-Freebuff Code plans, edits, runs and checks your code on free models. Highlights:
+OpenCode includes two built-in agents you can switch between with the `Tab` key.
 
-- **One session, every screen**: start at your desk, then steer the same session from your phone with remote sessions.
-- **Free cloud VMs and browsers**: it keeps building after your laptop closes and tests pages with a real browser.
-- **Team sharing**: share a project and everyone joins the same chats and code, live.
+- **build** - Default, full-access agent for development work
+- **plan** - Read-only agent for analysis and code exploration
+  - Denies file edits by default
+  - Asks permission before running bash commands
+  - Ideal for exploring unfamiliar codebases or planning changes
 
-Start it with `freebuff` in any repo.
+Also included is a **general** subagent for complex searches and multistep tasks.
+This is used internally and can be invoked using `@general` in messages.
+
+Learn more about [agents](https://opencode.ai/docs/agents).
 
 ### Documentation
 
-For more info on how to configure Freebuff Code, [**head over to the docs**](https://freebuff.com/docs).
+For more info on how to configure OpenCode, [**head over to our docs**](https://opencode.ai/docs).
 
 ### Contributing
 
-Freebuff Code's code base lives at [github.com/CodebuffAI/codebuff](https://github.com/CodebuffAI/codebuff). Read its contributing docs there before submitting a pull request.
+If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before submitting a pull request.
 
-### Building on Freebuff
+### Building on OpenCode
 
-If you are working on a project related to Freebuff and using "freebuff" as part of its name, for example "freebuff-dashboard", add a note to your README clarifying that it is not built by the Freebuff team and is not affiliated with them in any way. This repo, Poke Code, is likewise not built by and not affiliated with the Freebuff or OpenCode teams.
+If you are working on a project that's related to OpenCode and is using "opencode" as part of its name, for example "opencode-dashboard" or "opencode-mobile", please add a note to your README to clarify that it is not built by the OpenCode team and is not affiliated with us in any way.
 
 ---
 
-**Join our community** [Discord](https://discord.gg/yXG3w7wxfs) | [GitHub](https://github.com/CodebuffAI/codebuff)
+**Join our community** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)
