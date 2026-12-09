@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::preview::{R, W};
 use super::{
-    Assistant, Attachment, Compaction, CompactionStatus, Finished, Message, ModelRef, Notice,
+    Assistant, AssistantCold, Attachment, Compaction, CompactionStatus, Finished, Message, ModelRef, Notice, OptTimestamp, PackedTokens, intern_agent, intern_model,
     NoticeKind, Outcome, Part, Parts, Retry, StepError, TextPhase, Tokens, ToolPayload, ToolStatus,
     Transcript,
 };
@@ -495,8 +495,14 @@ fn read_message(r: &mut R<'_>) -> Option<Message> {
 }
 
 fn write_assistant(w: &mut W, a: &Assistant) {
-    let Assistant { id, completed, parts, text_phases, cost, tokens, error, failure, retry, created, first_token, streamed, model, agent, changed } = a;
-    w.s(id); w.oi(*completed);
+    let Assistant { id, completed, parts, cost, tokens, created, first_token, streamed, model, agent, cold } = a;
+    let empty_cold;
+    let AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: _ } = match cold.as_deref() {
+        Some(c) => c,
+        None => { empty_cold = AssistantCold::default(); &empty_cold }
+    };
+    let full_tokens = tokens.get(cold.as_deref());
+    w.s(id); w.oi(completed.get());
     w.n(parts.len()); for p in parts { write_part(w, p); }
     let gens = parts.gens();
     w.n(gens.len()); for &g in gens { w.u64(g); }
@@ -504,20 +510,20 @@ fn write_assistant(w: &mut W, a: &Assistant) {
     for &(idx, phase) in text_phases {
         w.n(idx); w.push(match phase { TextPhase::Commentary => 0, TextPhase::FinalAnswer => 1 });
     }
-    w.f(*cost); write_tokens(w, tokens.as_ref()); w.os(error.as_deref());
+    w.f(*cost); write_tokens(w, full_tokens.as_ref()); w.os(error.as_deref());
     w.b(failure.is_some());
     if let Some(StepError { kind, message, status, retry_after_ms, body }) = failure {
         w.s(kind); w.s(message); w.oi(status.map(i64::from)); w.oi(*retry_after_ms); w.os(body.as_deref());
     }
     w.b(retry.is_some());
     if let Some(Retry { attempt, at, message }) = retry { w.u64(u64::from(*attempt)); w.i(*at); w.s(message); }
-    w.i(*created); w.oi(*first_token); w.oi(*streamed);
-    write_model(w, model.as_ref()); w.os(agent.as_deref());
+    w.i(*created); w.oi(first_token.get()); w.oi(streamed.get());
+    write_model(w, model.as_deref()); w.os(agent.as_deref());
     w.n(changed.len()); for c in changed { w.s(c); }
 }
 
 fn read_assistant(r: &mut R<'_>) -> Option<Assistant> {
-    let (id, completed) = (r.s()?, r.oi()?);
+    let (id, completed) = (r.s()?, OptTimestamp::from_option(r.oi()?));
     let items = (0..r.n()?).map(|_| read_part(r)).collect::<Option<Vec<_>>>()?;
     let gens = (0..r.n()?).map(|_| r.u64()).collect::<Option<Vec<_>>>()?;
     if gens.len() != items.len() { return None; }
@@ -527,7 +533,7 @@ fn read_assistant(r: &mut R<'_>) -> Option<Assistant> {
         let phase = match r.u8()? { 0 => TextPhase::Commentary, 1 => TextPhase::FinalAnswer, _ => return None };
         Some((idx, phase))
     }).collect::<Option<Vec<_>>>()?;
-    let (cost, tokens, error) = (r.f()?, read_tokens(r)?, r.os()?);
+    let (cost, raw_tokens, error) = (r.f()?, read_tokens(r)?, r.os()?);
     let failure = if r.b()? {
         Some(StepError {
             kind: r.s()?, message: r.s()?,
@@ -538,9 +544,14 @@ fn read_assistant(r: &mut R<'_>) -> Option<Assistant> {
     let retry = if r.b()? {
         Some(Retry { attempt: u32::try_from(r.u64()?).ok()?, at: r.i()?, message: r.s()? })
     } else { None };
-    let (created, first_token, streamed, model, agent) = (r.i()?, r.oi()?, r.oi()?, read_model(r)?, r.os()?);
+    let (created, first_token, streamed, model, agent) = (
+        r.i()?, OptTimestamp::from_option(r.oi()?), OptTimestamp::from_option(r.oi()?),
+        read_model(r)?, r.os()?.map(|s| intern_agent(&s)),
+    );
     let changed = (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()?;
-    Some(Assistant { id, completed, parts, text_phases, cost, tokens, error, failure, retry, created, first_token, streamed, model, agent, changed })
+    let mut cold = AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: None };
+    let tokens = PackedTokens::pack_with_cold(raw_tokens, &mut cold);
+    Some(Assistant { id, completed, parts, cost, tokens, created, first_token, streamed, model, agent, cold: Assistant::box_cold(cold) })
 }
 
 fn write_part(w: &mut W, p: &Part) {
@@ -604,9 +615,9 @@ fn write_model(w: &mut W, m: Option<&ModelRef>) {
     if let Some(ModelRef { id, provider, variant }) = m { w.s(id); w.s(provider); w.s(variant); }
 }
 
-fn read_model(r: &mut R<'_>) -> Option<Option<ModelRef>> {
+fn read_model(r: &mut R<'_>) -> Option<Option<Arc<ModelRef>>> {
     if !r.b()? { return Some(None); }
-    Some(Some(ModelRef { id: r.s()?, provider: r.s()?, variant: r.s()? }))
+    Some(Some(intern_model(ModelRef { id: r.s()?, provider: r.s()?, variant: r.s()? })))
 }
 
 fn write_outcome(w: &mut W, o: Outcome) {
@@ -621,7 +632,7 @@ fn write_notice(w: &mut W, Notice { id, kind }: &Notice) {
     w.s(id);
     match kind {
         NoticeKind::Agent { agent, previous } => { w.push(0); w.s(agent); w.os(previous.as_deref()); }
-        NoticeKind::Model { model, previous } => { w.push(1); write_model(w, Some(model)); write_model(w, previous.as_ref()); }
+        NoticeKind::Model { model, previous } => { w.push(1); write_model(w, Some(model)); write_model(w, previous.as_deref()); }
         NoticeKind::Moved { directory, previous } => { w.push(2); w.s(directory); w.os(previous.as_deref()); }
         NoticeKind::Instructions { sources } => { w.push(3); w.n(sources.len()); for s in sources { w.s(s); } }
         NoticeKind::Restart => w.push(4),

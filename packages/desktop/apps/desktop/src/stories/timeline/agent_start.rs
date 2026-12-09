@@ -20,7 +20,7 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     // The turn is still writing the call, as it is in a real session.
     let id = sid(s);
     if let Some(Message::Assistant(a)) = s.transcripts.get_mut(&id).and_then(|t| t.messages.last_mut()) {
-        a.completed = None;
+        a.completed = None.into();
     }
     s.running.insert(id);
     tx.after(0.3, |s, tx| delegate(s, tx));

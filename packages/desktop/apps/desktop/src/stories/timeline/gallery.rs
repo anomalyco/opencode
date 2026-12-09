@@ -69,7 +69,7 @@ fn setup(s: &mut App) {
     let input = json!({ "app": "Launcher" });
     let reply = Assistant {
         id: "msg_zzzzgallery".into(),
-        completed: Some(1),
+        completed: Some(1).into(),
         parts: vec![Part::Tool {
             id: TOOL.into(),
             name: "screenshot".into(),
@@ -131,7 +131,7 @@ fn setup_tool_result_images(s: &mut App) {
     ];
     let reply = Assistant {
         id: "msg_zzzztoolimages".into(),
-        completed: Some(1),
+        completed: Some(1).into(),
         parts: vec![Part::Tool {
             id: "call_zzzztoolimages".into(),
             name: "screenshot".into(),

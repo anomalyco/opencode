@@ -78,7 +78,7 @@ pub fn stamp(messages: &[Message], version: Option<u64>) -> u64 {
     if let Some(last) = messages.last() {
         last.id().hash(&mut h);
         match last {
-            Message::Assistant(a) => (a.completed, a.parts.len(), a.error.is_some()).hash(&mut h),
+            Message::Assistant(a) => (a.completed, a.parts.len(), a.has_error()).hash(&mut h),
             Message::Note { failed, step, .. } => (failed, step.completed).hash(&mut h),
             _ => {}
         }
@@ -263,7 +263,7 @@ fn is_busy(host: &dyn RestoreHost, id: &str, messages: &[Message]) -> bool {
     }
     match messages.last() {
         Some(Message::Assistant(a)) => {
-            (a.completed.is_none() && a.error.is_none())
+            (a.completed.is_none() && !a.has_error())
                 || a.parts.iter().any(|p| matches!(p, Part::Tool { status: ToolStatus::Pending | ToolStatus::Running, .. }))
         }
         Some(Message::Note { step, .. }) => {

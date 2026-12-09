@@ -280,9 +280,9 @@ pub(super) fn rest_trim(kept: &[(u64, String)]) {
 
 fn barrier(entry: &Entry) -> bool {
     let Entry::Step(a) = entry else { return false };
-    a.error.is_none()
-        && a.failure.is_none()
-        && a.retry.is_none()
+    !a.has_error()
+        && a.failure().is_none()
+        && a.retry().is_none()
         && matches!(a.parts.last(), Some(Part::Text { text }) if !text.trim().is_empty())
 }
 
@@ -357,8 +357,8 @@ fn project_chunk(
                 if parts::last_reply_text(m).is_some() {
                     last_reply = Some(mi);
                 }
-                aborted = a.failure.as_ref().is_some_and(|f| interrupted(&f.kind));
-                changed_set.extend(a.changed.iter().cloned());
+                aborted = a.failure().is_some_and(|f| interrupted(&f.kind));
+                changed_set.extend(a.changed().iter().cloned());
             }
             Message::Notice(n) if n.kind == NoticeKind::Idle => has_idle = true,
             _ => {}

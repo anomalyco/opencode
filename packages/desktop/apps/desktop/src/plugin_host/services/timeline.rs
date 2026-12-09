@@ -299,7 +299,7 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
                     }
                 });
                 entry.steps += 1;
-                entry.all_settled &= a.completed.is_some() || a.error.is_some();
+                entry.all_settled &= a.completed.is_some() || a.has_error();
                 if entry.timestamp == 0.0 {
                     let ts = if a.created > 0 { a.created } else { a.completed.unwrap_or(0) };
                     if ts > 0 {

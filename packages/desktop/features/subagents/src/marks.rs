@@ -291,9 +291,9 @@ pub fn messages_failed(messages: &[Message], revert: Option<&str>, busy: Option<
         if a.completed.is_some_and(|done| busy.is_some_and(|b| done < b)) {
             return false;
         }
-        let errored = a.error.is_some()
-            && !a.failure.as_ref().is_some_and(|f| session_view::timeline::interrupted(&f.kind));
-        a.retry.is_some() || errored
+        let errored = a.has_error()
+            && !a.failure().is_some_and(|f| session_view::timeline::interrupted(&f.kind));
+        a.retry().is_some() || errored
     })
 }
 

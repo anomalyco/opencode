@@ -428,7 +428,7 @@ fn hash_child_transcript(cid: &str, ct: &Transcript, is_running: bool) -> u64 {
     ct.messages.len().hash(&mut h);
     for m in &ct.messages {
         let Message::Assistant(a) = m else { continue };
-        (&a.id, a.created, a.completed, a.error.is_some(), a.failure.is_some(), a.parts.len()).hash(&mut h);
+        (&a.id, a.created, a.completed, a.has_error(), a.failure().is_some(), a.parts.len()).hash(&mut h);
         let settle_text = !is_running || a.completed.is_some();
         for p in &a.parts {
             match p {

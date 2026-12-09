@@ -139,7 +139,7 @@ impl SubagentsHost for App {
             // Fall back to the last assistant message's model (`region.tsx:565-568`).
             let t = rune::Tracked::untracked(&self.transcripts).get(id)?;
             t.messages.iter().rev().find_map(|msg| match msg {
-                opencode_kit::model::Message::Assistant(a) => a.model.as_ref().filter(|m| !m.id.is_empty()).cloned(),
+                opencode_kit::model::Message::Assistant(a) => a.model.as_deref().filter(|m| !m.id.is_empty()).cloned(),
                 _ => None,
             })?
         };

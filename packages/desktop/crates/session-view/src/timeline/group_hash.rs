@@ -376,8 +376,8 @@ fn detail_assistant_hash(
     mut part_detail: Option<&mut SessionLru<NonZeroU64, u64, PART_KEPT>>,
     h: &mut impl Hasher,
 ) {
-    (&a.id, a.completed, &a.error, &a.text_phases, a.parts.len()).hash(h);
-    if let Some(f) = &a.failure {
+    (&a.id, a.completed, a.error(), a.text_phases(), a.parts.len()).hash(h);
+    if let Some(f) = a.failure() {
         (true, &f.kind, &f.message, f.retry_after_ms, &f.body).hash(h);
     } else {
         false.hash(h);
@@ -453,7 +453,7 @@ fn message_hash(m: &Message, trailing_from: Option<usize>) -> u64 {
         _ => None,
     };
     if let Some(a) = step {
-        (&a.id, a.completed, a.parts.len(), &a.text_phases).hash(&mut h);
+        (&a.id, a.completed, a.parts.len(), a.text_phases()).hash(&mut h);
         for (pi, p) in a.parts.iter().enumerate() {
             match p {
                 Part::Tool { id, name, title, status, files, payload } => {

@@ -33,15 +33,15 @@ const KEYS: &[Trigger] = &[
     Trigger { key: 'b', label: "Toggle side panel", run: toggle_panel },
 ];
 
-fn model() -> Option<ModelRef> {
-    Some(ModelRef { provider: "anthropic".into(), id: "claude-opus-5-5".into(), variant: String::new() })
+fn model() -> Option<std::sync::Arc<ModelRef>> {
+    Some(opencode_kit::model::intern_model(ModelRef { provider: "anthropic".into(), id: "claude-opus-5-5".into(), variant: String::new() }))
 }
 
 fn assistant_msg(id: String, created: i64, text: &str) -> Message {
     Message::Assistant(Assistant {
         id,
         created,
-        completed: Some(created + 400),
+        completed: Some(created + 400).into(),
         model: model(),
         agent: Some("build".into()),
         parts: [Part::Text { text: text.to_owned() }].into(),

@@ -12,8 +12,8 @@ use self::streaming::{
 };
 
 use super::{
-    Assistant, Compaction, CompactionStatus, Message, Part, Retry, StepError, Tokens, ToolPayload, ToolStatus,
-    compaction, model_of, notice, parse_attachments, s, set_user_created, strings, tool,
+    Assistant, AssistantCold, Compaction, CompactionStatus, Message, OptTimestamp, Part, Retry, StepError, Tokens, ToolPayload, ToolStatus,
+    compaction, intern_agent, model_of, notice, parse_attachments, s, set_user_created, strings, tool,
 };
 
 /// In a dropped stream's gapped steps (`Transcript::apply_caught`): a step not known yet when it
@@ -41,7 +41,7 @@ impl Transcript {
     pub fn busy(&self) -> bool {
         // A notice (a model switched with the prompt) doesn't end the turn it lands in.
         let last = self.messages.iter().rev().find(|m| !matches!(m, Message::Notice(_)));
-        matches!(last, Some(Message::Assistant(a)) if a.completed.is_none() && a.error.is_none())
+        matches!(last, Some(Message::Assistant(a)) if a.completed.is_none() && !a.has_error())
             || matches!(last, Some(Message::User { .. }))
     }
 
@@ -60,7 +60,7 @@ impl Transcript {
     /// ([`UNSEEN`]) any step the drop hides the start of, until the next page read says.
     pub fn open_steps(&self) -> HashSet<String> {
         self.messages.iter().filter_map(|m| match m {
-            Message::Assistant(a) if a.completed.is_none() && a.error.is_none() => Some(a.id.clone()),
+            Message::Assistant(a) if a.completed.is_none() && !a.has_error() => Some(a.id.clone()),
             _ => None,
         }).chain(std::iter::once(UNSEEN.to_owned())).collect()
     }
@@ -105,7 +105,7 @@ impl Transcript {
         let unseen = gapped.remove(UNSEEN);
         for m in &fresh {
             let Message::Assistant(new) = m else { continue };
-            let open = new.completed.is_none() && new.error.is_none();
+            let open = new.completed.is_none() && !new.has_error();
             // An open step this page brings that the drop hid: what streams next is its middle.
             if unseen && open && !self.contains_id(&new.id) {
                 gapped.insert(new.id.clone());
@@ -152,7 +152,7 @@ impl Transcript {
                     && new.completed.is_none()
                 {
                     if old.parts.len() > new.parts.len() { continue; }
-                    let both_open = old.completed.is_none() && old.error.is_none() && new.error.is_none();
+                    let both_open = old.completed.is_none() && !old.has_error() && !new.has_error();
                     let (mut text_ord, mut reasoning_ord) = (0usize, 0usize);
                     // OpenCode writes a part's text when the part ends: a page read mid-reply has
                     // it empty or short, and taking it would wipe what streamed (and the deltas
@@ -182,7 +182,7 @@ impl Transcript {
                             Part::Tool { .. } => false,
                         }
                     });
-                    for &(idx, phase) in &old.text_phases {
+                    for &(idx, phase) in old.text_phases() {
                         if new.text_phase(idx).is_none() { new.set_text_phase(idx, phase); }
                     }
                 }
@@ -342,7 +342,7 @@ impl Transcript {
                 let Message::Note { failed, step, .. } = &mut self.messages[at] else { return unpacked.then_some(0); };
                 let status = shell["status"].as_str().unwrap_or("exited");
                 *failed = status == "timeout" || (status == "exited" && shell["exit"].as_i64().is_some_and(|e| e != 0));
-                step.completed = Some(now);
+                step.completed = OptTimestamp::some(now);
                 step.parts.update_first(|part| {
                     if let Part::Tool { status: tool_status, payload, .. } = part {
                         *tool_status = if status == "running" { ToolStatus::Running } else { ToolStatus::Completed };
@@ -364,18 +364,16 @@ impl Transcript {
             "session.step.started" => {
                 // `packages/client/src/solid/data.ts:1152-1172`: use `started` and clear `completed` on retry.
                 let started = d["started"].as_i64().unwrap_or(now);
-                let (model, agent) = (model_of(&d["model"]), d["agent"].as_str().filter(|a| !a.is_empty()).map(str::to_owned));
+                let (model, agent) = (model_of(&d["model"]), d["agent"].as_str().filter(|a| !a.is_empty()).map(intern_agent));
                 match self.assistant_at(&mid) {
                     // A retried step starts again under its own id.
                     Some((at, a)) => {
                         clear_streaming_message(&mid);
-                        a.retry = None;
-                        a.error = None;
-                        a.failure = None;
+                        a.clear_error_state();
                         a.created = started;
-                        a.first_token = None;
-                        a.streamed = None;
-                        a.completed = None;
+                        a.first_token = OptTimestamp::NONE;
+                        a.streamed = OptTimestamp::NONE;
+                        a.completed = OptTimestamp::NONE;
                         a.model = model.or(a.model.take());
                         a.agent = agent.or(a.agent.take());
                         a.restamp_parts();
@@ -393,7 +391,7 @@ impl Transcript {
                             .rev()
                             .find(|(_, m)| matches!(m, Message::Assistant(a) if a.completed.is_none()))
                         {
-                            prev.completed = Some(now);
+                            prev.completed = OptTimestamp::some(now);
                             prev.shrink_settled();
                             clear_streaming_message(&prev.id);
                             low = low.min(idx);
@@ -404,7 +402,7 @@ impl Transcript {
                             .enumerate()
                             .rev()
                             .find(|(_, m)| matches!(m, Message::Assistant(_)))
-                            && latest.retry.take().is_some()
+                            && latest.take_retry().is_some()
                         {
                             low = low.min(idx);
                         }
@@ -415,17 +413,17 @@ impl Transcript {
             }
             "session.step.first-token" => {
                 let (at, a) = self.assistant_at(&mid)?;
-                a.first_token = Some(now);
+                a.first_token = OptTimestamp::some(now);
                 Some(at)
             }
             "session.step.streamed" => {
                 let (at, a) = self.assistant_at(&mid)?;
-                a.streamed = Some(now);
+                a.streamed = OptTimestamp::some(now);
                 Some(at)
             }
             "session.retry.scheduled" => {
                 let (at, a) = self.assistant_at(&mid)?;
-                a.retry = Retry::parse(d);
+                a.set_retry(Retry::parse(d));
                 Some(at)
             }
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
@@ -443,7 +441,7 @@ impl Transcript {
                     .find(|(_, m)| matches!(m, Message::Assistant(_)))
                 {
                     if ending { a.shrink_settled(); }
-                    if a.retry.take().is_some() { low = Some(low.map_or(idx, |l| l.min(idx))); }
+                    if a.take_retry().is_some() { low = Some(low.map_or(idx, |l| l.min(idx))); }
                 }
                 low
             }
@@ -630,18 +628,18 @@ impl Transcript {
             "session.step.ended" | "session.step.failed" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;
                 clear_streaming_message(&mid);
-                a.completed = Some(now);
+                a.completed = OptTimestamp::some(now);
                 a.cost = d["cost"].as_f64().unwrap_or(a.cost);
                 if d["tokens"].is_object() {
-                    a.tokens = Some(Tokens::parse(&d["tokens"]));
+                    a.set_tokens(Some(Tokens::parse(&d["tokens"])));
                 }
-                a.retry = None;
+                a.set_retry(None);
                 if d["files"].is_array() {
-                    a.changed = strings(&d["files"]);
+                    a.set_changed(strings(&d["files"]));
                 }
                 if ty == "session.step.failed" {
-                    a.error = Some(d["error"]["message"].as_str().unwrap_or("The step failed").to_owned());
-                    a.failure = StepError::parse(&d["error"]);
+                    a.set_error(Some(d["error"]["message"].as_str().unwrap_or("The step failed").to_owned()));
+                    a.set_failure(StepError::parse(&d["error"]));
                 }
                 a.shrink_settled();
                 Some(msg_at)
@@ -714,11 +712,27 @@ fn message_eq(a: &Message, b: &Message) -> bool {
     }
 }
 
+fn assistant_cold_eq(a: Option<&AssistantCold>, b: Option<&AssistantCold>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(c), None) | (None, Some(c)) => {
+            let AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: _ } = c;
+            text_phases.is_empty() && error.is_none() && failure.is_none() && retry.is_none() && changed.is_empty()
+        }
+        (
+            Some(AssistantCold { text_phases: atp, error: ae, failure: af, retry: ar, changed: ach, tokens_overflow: _ }),
+            Some(AssistantCold { text_phases: btp, error: be, failure: bf, retry: br, changed: bch, tokens_overflow: _ }),
+        ) => atp == btp && ae == be && af == bf && ar == br && ach == bch,
+    }
+}
+
 fn assistant_eq(a: &Assistant, b: &Assistant) -> bool {
-    let Assistant { id: ai, completed: ac, parts: ap, text_phases: atp, cost: aco, tokens: at, error: ae, failure: af, retry: ar, created: acr, first_token: aft, streamed: as_, model: am, agent: aag, changed: ach } = a;
-    let Assistant { id: bi, completed: bc, parts: bp, text_phases: btp, cost: bco, tokens: bt, error: be, failure: bf, retry: br, created: bcr, first_token: bft, streamed: bs, model: bm, agent: bag, changed: bch } = b;
+    let Assistant { id: ai, completed: ac, parts: ap, cost: aco, tokens: _, created: acr, first_token: aft, streamed: as_, model: am, agent: aag, cold: acold } = a;
+    let Assistant { id: bi, completed: bc, parts: bp, cost: bco, tokens: _, created: bcr, first_token: bft, streamed: bs, model: bm, agent: bag, cold: bcold } = b;
     ai == bi && ac == bc && acr == bcr && aft == bft && as_ == bs && aco.to_bits() == bco.to_bits()
-        && atp == btp && at == bt && ae == be && af == bf && ar == br && am == bm && aag == bag && ach == bch
+        && a.tokens() == b.tokens()
+        && assistant_cold_eq(acold.as_deref(), bcold.as_deref())
+        && am == bm && aag == bag
         && ap.len() == bp.len() && ap.iter().zip(bp.iter()).all(|(x, y)| part_eq(x, y))
 }
 

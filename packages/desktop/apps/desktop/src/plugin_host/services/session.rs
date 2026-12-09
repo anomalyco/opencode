@@ -187,7 +187,7 @@ fn last_usage_for<'a>(
     app: &'a App,
     info: &'a opencode_kit::model::SessionInfo,
     t: Option<&'a opencode_kit::model::Transcript>,
-) -> Option<(&'a opencode_kit::model::Assistant, &'a opencode_kit::model::Tokens)> {
+) -> Option<(&'a opencode_kit::model::Assistant, opencode_kit::model::Tokens)> {
     let t = t?;
     let id = info.id.as_str();
     let server = crate::servers::runtime::active(app);
@@ -225,7 +225,7 @@ fn last_usage_for<'a>(
 fn last_usage<'a>(
     app: &'a App,
     id: &str,
-) -> Option<(&'a opencode_kit::model::Assistant, &'a opencode_kit::model::Tokens)> {
+) -> Option<(&'a opencode_kit::model::Assistant, opencode_kit::model::Tokens)> {
     let info = app.session(id)?;
     let t = rune::Tracked::untracked(&app.transcripts).get(&info.id);
     last_usage_for(app, info, t)
@@ -245,7 +245,7 @@ fn session_project_id<'a>(app: &'a App, info: &'a opencode_kit::model::SessionIn
 pub(super) fn last_assistant_failure(
     t: Option<&opencode_kit::model::Transcript>,
 ) -> (bool, Option<u16>) {
-    match last_assistant(t).and_then(|a| a.failure.as_ref()) {
+    match last_assistant(t).and_then(|a| a.failure()) {
         Some(f) => (f.kind != "aborted", f.status),
         None => (false, None),
     }

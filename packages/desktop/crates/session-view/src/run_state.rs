@@ -116,7 +116,7 @@ impl TurnTailState {
 
 /// Whether `message` is a step the user stopped (`timeline::interrupted`).
 pub fn aborted(message: &Message) -> bool {
-    matches!(message, Message::Assistant(a) if a.failure.as_ref().is_some_and(|f| crate::timeline::interrupted(&f.kind)))
+    matches!(message, Message::Assistant(a) if a.failure().is_some_and(|f| crate::timeline::interrupted(&f.kind)))
 }
 
 /// The retry the server waits on: the last step shown before a staged revert (`revert`), still
@@ -126,7 +126,7 @@ pub fn open_retry<'a>(t: &'a Transcript, revert: Option<&str>) -> Option<&'a Ret
     visible.iter().rev().find_map(|m| match m {
         Message::Assistant(a) => Some(a),
         _ => None,
-    }).filter(|a| a.completed.is_none()).and_then(|a| a.retry.as_ref())
+    }).filter(|a| a.completed.is_none()).and_then(|a| a.retry())
 }
 
 /// [`TimelineHost::run_state`] from what any host knows: whether the session is live and
@@ -160,7 +160,7 @@ pub(crate) fn thought_folded_in_group<S: TimelineHost>(s: &S, session: &str, det
             Message::User { .. } | Message::Note { .. } | Message::Compaction(_) => true,
             Message::Notice(n) if n.kind == NoticeKind::Idle => s.turn_diffs() && t.messages[..i].iter().rev()
                 .take_while(|m| !matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle))
-                .any(|m| matches!(m, Message::Assistant(a) if !a.changed.is_empty())),
+                .any(|m| matches!(m, Message::Assistant(a) if !a.changed().is_empty())),
             Message::Notice(n) => !crate::detail::notice_folds(n, detail) && notice_placement(n, detail) != Placement::Hidden,
             Message::Assistant(_) => aborted(m) && matches!(t.messages.get(i + 1), Some(Message::Assistant(_))),
         }).map_or(0, |i| i + 1);

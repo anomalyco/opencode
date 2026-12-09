@@ -539,7 +539,7 @@ fn has_unsettled_work(messages: &[Message]) -> bool {
             .iter()
             .any(|p| matches!(p, Part::Tool { status: ToolStatus::Pending | ToolStatus::Running, .. })),
         Message::Assistant(a) => {
-            (a.completed.is_none() && a.error.is_none())
+            (a.completed.is_none() && !a.has_error())
                 || a.parts.iter().any(|p| {
                     matches!(p, Part::Tool { status: ToolStatus::Pending | ToolStatus::Running, .. })
                 })

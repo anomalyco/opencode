@@ -32,7 +32,7 @@ pub enum Limit {
 
 /// The limit a step's error is, and when it resets (epoch ms), if known.
 pub fn limit(a: &Assistant) -> Option<(Limit, Option<i64>)> {
-    let e = a.failure.as_ref()?;
+    let e = a.failure()?;
     Some(match e.kind.as_str() {
         "provider.free-limit" | "provider.go-limit" => {
             let kind = if e.kind == "provider.go-limit" { Limit::Go } else { Limit::Free };
@@ -202,7 +202,7 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
         }
         return row().key("limit").w_full().role("status").label(words).child(readable(p, line));
     }
-    let message = unwrap_error(a.failure.as_ref().map_or(a.error.as_deref().unwrap_or(""), |f| f.message.as_str()));
+    let message = unwrap_error(a.failure().map_or(a.error().unwrap_or(""), |f| f.message.as_str()));
     row().key("error").w_full().gap(8.0).role("alert").label(message.clone()).child(mark(p)).child(titled(p, &message))
 }
 
@@ -499,7 +499,7 @@ fn switched_divider<S: TimelineHost>(
         _ => None,
     });
     let model = pair.iter().flatten().find_map(|x| match &x.kind {
-        NoticeKind::Model { model, previous } => Some((model, previous.as_ref())),
+        NoticeKind::Model { model, previous } => Some((model.as_ref(), previous.as_deref())),
         _ => None,
     });
     let lead = agent.map(|a| opencode_i18n::t!("ui.timeline.notice.agentSwitched", agent = capitalize(a)));
@@ -518,7 +518,7 @@ fn switched_divider<S: TimelineHost>(
     } else {
         let previous = from
             .and_then(|f| match &f.kind {
-                NoticeKind::Model { previous, .. } => previous.as_ref(),
+                NoticeKind::Model { previous, .. } => previous.as_deref(),
                 _ => None,
             })
             .or(own_previous);

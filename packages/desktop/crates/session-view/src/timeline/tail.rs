@@ -88,7 +88,7 @@ pub(super) fn turn_footer_info<'a>(t: &'a Transcript, idx: usize, completed: boo
             }
             steps = steps.saturating_add(1);
             cost += a.cost;
-            if let Some(tok) = &a.tokens {
+            if let Some(tok) = a.tokens() {
                 input_tokens = input_tokens.saturating_add(tok.input);
                 output_tokens = output_tokens.saturating_add(tok.output);
                 reasoning_tokens = reasoning_tokens.saturating_add(tok.reasoning);

@@ -83,7 +83,7 @@ fn setup_silent(s: &mut App, id: &str) {
         });
         t.messages.push(Message::Assistant(Assistant {
             id: ASST_ID.into(),
-            completed: Some(1_800),
+            completed: Some(1_800).into(),
             parts: vec![
                 Part::Reasoning {
                     text: SILENT_TASK_TEXT.into(),
@@ -112,7 +112,7 @@ fn setup_silent(s: &mut App, id: &str) {
         }));
         t.messages.push(Message::Assistant(Assistant {
             id: ASST2_ID.into(),
-            completed: Some(2_500),
+            completed: Some(2_500).into(),
             parts: vec![Part::Reasoning {
                 text: SILENT_OBSERVATION_TEXT.into(),
                 started: 2_000,
@@ -176,7 +176,7 @@ fn setup(s: &mut App) {
         ];
         t.messages.push(Message::Assistant(Assistant {
             id: ASST_ID.into(),
-            completed: None,
+            completed: None.into(),
             parts: parts.into(),
             ..Default::default()
         }));

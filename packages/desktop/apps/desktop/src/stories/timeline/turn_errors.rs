@@ -202,7 +202,7 @@ fn silent_wakes(s: &mut App, open: bool) {
         },
         Message::Assistant(Assistant {
             id: "msg_storywake_a0".into(),
-            completed: Some(2_400),
+            completed: Some(2_400).into(),
             parts: vec![
                 Part::Reasoning {
                     text: "**Checking Canary Baseline**\n\nInspecting the canary health summary before arming the channel watch.".into(),
@@ -246,7 +246,7 @@ fn silent_wakes(s: &mut App, open: bool) {
         }));
         msgs.push(Message::Assistant(Assistant {
             id: format!("msg_storywake_a{k}"),
-            completed: Some(t0 + 800),
+            completed: Some(t0 + 800).into(),
             parts: vec![Part::Reasoning {
                 text: thought.into(),
                 started: t0,

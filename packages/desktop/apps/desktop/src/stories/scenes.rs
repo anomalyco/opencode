@@ -15,7 +15,7 @@ pub(crate) fn busy_scene(s: &mut App) {
     s.finish_stream();
     if let Route::Session { id, .. } = (*s.route).clone() {
         if let Some(Message::Assistant(a)) = s.transcripts.get_mut(&id).and_then(|t| t.messages.last_mut()) {
-            a.completed = None;
+            a.completed = None.into();
         }
         s.running.insert(id);
     }

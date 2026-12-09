@@ -404,7 +404,7 @@ pub(super) fn shell_step(id: &str, m: &Value) -> super::Assistant {
     let title = payload.title("shell");
     super::Assistant {
         id: id.to_owned(),
-        completed: m["time"]["completed"].as_i64(),
+        completed: super::OptTimestamp::from_option(m["time"]["completed"].as_i64()),
         created: m["time"]["created"].as_i64().unwrap_or(0),
         parts: vec![super::Part::Tool {
             id: id.to_owned(),

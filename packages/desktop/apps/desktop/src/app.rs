@@ -631,7 +631,7 @@ impl App {
                     matches!(
                         self.last_settled_message(t),
                         Some(opencode_kit::model::Message::Assistant(a))
-                            if (a.completed.is_none() && a.error.is_none()) || a.retry.is_some()
+                            if (a.completed.is_none() && !a.has_error()) || a.retry().is_some()
                     )
                 });
         }
@@ -652,7 +652,7 @@ impl App {
     /// completed nor errored.
     pub(crate) fn transcript_unsettled(&self, t: &Transcript) -> bool {
         matches!(self.last_settled_message(t), Some(opencode_kit::model::Message::User { .. }))
-            || matches!(self.last_settled_message(t), Some(opencode_kit::model::Message::Assistant(a)) if a.completed.is_none() && a.error.is_none())
+            || matches!(self.last_settled_message(t), Some(opencode_kit::model::Message::Assistant(a)) if a.completed.is_none() && !a.has_error())
     }
 
     /// Whether session `id` itself is busy: running on the server, waiting on queued/steered

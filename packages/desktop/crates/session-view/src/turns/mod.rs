@@ -226,7 +226,7 @@ pub fn live_thinking_shows(detail: &Detail) -> bool {
 
 /// Whether step `a` halted on an error, pending retry, or user interruption.
 pub(crate) fn step_halted(a: &Assistant) -> bool {
-    a.error.is_some() || a.retry.is_some() || a.failure.as_ref().is_some_and(|f| crate::timeline::interrupted(&f.kind))
+    a.has_error() || a.retry().is_some() || a.failure().is_some_and(|f| crate::timeline::interrupted(&f.kind))
 }
 
 /// Whether the active run at the end of `messages` ends in thoughts (`projection.ts`'s `quietTail`

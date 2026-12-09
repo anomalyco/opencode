@@ -69,7 +69,7 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     if working {
         let id = sid(s);
         if let Some(Message::Assistant(a)) = s.transcripts.get_mut(&id).and_then(|t| t.messages.last_mut()) {
-            a.completed = None;
+            a.completed = None.into();
         }
         s.running.insert(id);
     }
@@ -201,7 +201,7 @@ pub fn finish_oldest(s: &mut App, tx: &mut Tx) {
         let id = all[k].clone();
         let answer = Assistant {
             id: format!("msg_story_answer_{k:02}"),
-            completed: Some(*s.now_ms),
+            completed: Some(*s.now_ms).into(),
             parts: vec![Part::Text { text: ANSWERS[k % ANSWERS.len()].into() }].into(),
             ..Default::default()
         };

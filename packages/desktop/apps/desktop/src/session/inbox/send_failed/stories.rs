@@ -80,7 +80,7 @@ fn waiting(s: &mut App) {
         });
         if let Some(mut a) = reply {
             a.parts = vec![opencode_kit::model::Part::Text { text: "Got it — stopped. The changes are saved locally.".into() }].into();
-            a.completed = Some(a.created + 1000);
+            a.completed = Some(a.created + 1000).into();
             t.messages = vec![
                 Message::User { id: "msg_outbox_previous".into(), text: "Stop there for now.".into() },
                 Message::Assistant(a),

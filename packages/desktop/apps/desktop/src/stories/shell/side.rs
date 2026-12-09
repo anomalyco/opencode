@@ -369,7 +369,7 @@ fn scene_browser_new_tab_links(s: &mut App) {
     {
         t.messages.push(Message::Assistant(Assistant {
             id: "msg_bntl_a1".into(),
-            completed: Some(1),
+            completed: Some(1).into(),
             parts: vec![Part::Text {
                 text: [
                     "Here are the session links:",

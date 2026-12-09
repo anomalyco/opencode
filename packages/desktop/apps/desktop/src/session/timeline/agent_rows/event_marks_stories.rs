@@ -130,7 +130,7 @@ fn shells() -> (Vec<Part>, Vec<NoticeKind>) {
 }
 
 fn notices() -> (Vec<Part>, Vec<NoticeKind>) {
-    let model = |id: &str, variant: &str| ModelRef { provider: "anthropic".into(), id: id.into(), variant: variant.into() };
+    let model = |id: &str, variant: &str| opencode_kit::model::intern_model(ModelRef { provider: "anthropic".into(), id: id.into(), variant: variant.into() });
     let parts = vec![text("These are session notices, not links: the pointer adds nothing over them.")];
     let notices = vec![
         NoticeKind::Agent { agent: "plan".into(), previous: Some("build".into()) },
@@ -439,9 +439,9 @@ fn setup_open(s: &mut App) {
         let now = *s.now_ms;
         let Some(t) = s.transcripts.get_mut(&parent) else { return };
         t.messages = vec![
-            Message::Assistant(Assistant { id: "msg_story_life_a".into(), completed: Some(now), parts: vec![first_text].into(), ..Default::default() }),
+            Message::Assistant(Assistant { id: "msg_story_life_a".into(), completed: Some(now).into(), parts: vec![first_text].into(), ..Default::default() }),
             Message::Notice(Notice { id: "msg_story_life_n".into(), kind: done_notice }),
-            Message::Assistant(Assistant { id: "msg_story_life_b".into(), completed: Some(now), parts: parts.into(), ..Default::default() }),
+            Message::Assistant(Assistant { id: "msg_story_life_b".into(), completed: Some(now).into(), parts: parts.into(), ..Default::default() }),
         ];
         return;
     }
@@ -454,7 +454,7 @@ fn setup_open(s: &mut App) {
         6 => running_stack(s, &parent),
         _ => notices(),
     };
-    let answer = Assistant { id: "msg_story_marks".into(), completed: Some(*s.now_ms), parts: parts.into(), ..Default::default() };
+    let answer = Assistant { id: "msg_story_marks".into(), completed: Some(*s.now_ms).into(), parts: parts.into(), ..Default::default() };
     let Some(t) = s.transcripts.get_mut(&parent) else { return };
     if variant == 6 {
         t.messages = vec![
@@ -478,14 +478,14 @@ fn switch_compaction_separators_scene(s: &mut App) {
     s.finish_stream();
     let sid = sid(s);
     let Some(t) = s.transcripts.get_mut(&sid) else { return };
-    let sonnet = ModelRef { id: "claude-sonnet-4-5".into(), provider: "anthropic".into(), variant: String::new() };
-    let sonnet_high = ModelRef { id: "claude-sonnet-4-5".into(), provider: "anthropic".into(), variant: "high".into() };
-    let opus = ModelRef { id: "claude-opus-4-5".into(), provider: "anthropic".into(), variant: String::new() };
+    let sonnet = opencode_kit::model::intern_model(ModelRef { id: "claude-sonnet-4-5".into(), provider: "anthropic".into(), variant: String::new() });
+    let sonnet_high = opencode_kit::model::intern_model(ModelRef { id: "claude-sonnet-4-5".into(), provider: "anthropic".into(), variant: "high".into() });
+    let opus = opencode_kit::model::intern_model(ModelRef { id: "claude-opus-4-5".into(), provider: "anthropic".into(), variant: String::new() });
     t.messages = vec![
         Message::User { id: "msg_sc_u1".into(), text: "Check paired switches and failed compaction.".into() },
         Message::Assistant(Assistant {
             id: "msg_sc_a1".into(),
-            completed: Some(1),
+            completed: Some(1).into(),
             parts: vec![Part::Text { text: "First turn done.".into() }].into(),
             ..Default::default()
         }),
@@ -501,7 +501,7 @@ fn switch_compaction_separators_scene(s: &mut App) {
         Message::User { id: "msg_sc_u2".into(), text: "After paired agent+model switch.".into() },
         Message::Assistant(Assistant {
             id: "msg_sc_a2".into(),
-            completed: Some(2),
+            completed: Some(2).into(),
             parts: vec![Part::Text { text: "Second turn done.".into() }].into(),
             ..Default::default()
         }),
@@ -517,7 +517,7 @@ fn switch_compaction_separators_scene(s: &mut App) {
         Message::User { id: "msg_sc_u3".into(), text: "After cancelled round-trip switch.".into() },
         Message::Assistant(Assistant {
             id: "msg_sc_a3".into(),
-            completed: Some(3),
+            completed: Some(3).into(),
             parts: vec![Part::Text { text: "Third turn done.".into() }].into(),
             ..Default::default()
         }),

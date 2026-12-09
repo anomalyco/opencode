@@ -81,7 +81,7 @@ fn finished(host: &dyn AgentRowsHost, child: &str, from: Option<i64>, to: Option
     let answered = last.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.trim().is_empty()));
     let called = last.parts.iter().any(|p| matches!(p, Part::Tool { .. }));
     let at = last.completed.filter(|_| answered && !called && (from.is_some() || to.is_some()))?;
-    Some((at, last.error.is_some()))
+    Some((at, last.has_error()))
 }
 
 fn tool_step(p: &Part) -> Option<String> {

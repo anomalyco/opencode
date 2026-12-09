@@ -107,12 +107,11 @@ fn ticking(s: &mut App, tx: &mut Play<App>) {
             if let Some(i) = s.sessions.iter_mut().find(|x| x.id == id) {
                 i.cost += add;
             }
-            let last = s.transcripts.get_mut(&id).and_then(|t| t.messages.iter_mut().rev().find_map(|m| match m {
-                Message::Assistant(a) => a.tokens.as_mut().filter(|t| t.context() > 0),
+            if let Some(a) = s.transcripts.get_mut(&id).and_then(|t| t.messages.iter_mut().rev().find_map(|m| match m {
+                Message::Assistant(a) if a.tokens().is_some_and(|t| t.context() > 0) => Some(a),
                 _ => None,
-            }));
-            if let Some(t) = last {
-                t.input += 2_300;
+            })) {
+                a.update_tokens(|t| t.input += 2_300);
             }
         });
     }

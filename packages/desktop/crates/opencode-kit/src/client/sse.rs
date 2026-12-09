@@ -327,10 +327,12 @@ impl Server {
             if !matches!(state, StreamState::Open { .. }) && Instant::now() >= handshake_deadline {
                 return Err(down(WireKind::TimedOut));
             }
-            let shrink = line.len() <= 64 * 1024 && line.capacity() > 256 * 1024;
+            const LINE_SHRINK_TRIGGER: usize = 64 * 1024;
+            const LINE_SHRINK_FLOOR: usize = 8 * 1024;
+            let shrink = line.len() <= LINE_SHRINK_FLOOR && line.capacity() > LINE_SHRINK_TRIGGER;
             line.clear();
             if shrink {
-                line.shrink_to(64 * 1024);
+                line.shrink_to(LINE_SHRINK_FLOOR);
                 let _ = step_stream_heap(&mut heap, StreamHeapEvent::Activity(Instant::now()));
                 heap_guard.0.set(true);
             }
@@ -367,6 +369,10 @@ impl Server {
                     if matches!(accumulator, FrameAccumulator::Idle)
                         && step_stream_heap(&mut heap, StreamHeapEvent::Quiet(now))
                     {
+                        if line.capacity() > LINE_SHRINK_FLOOR {
+                            line.clear();
+                            line.shrink_to(LINE_SHRINK_FLOOR);
+                        }
                         heap_guard.0.set(false);
                         rune_core::task::idle();
                     }

@@ -681,8 +681,8 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
     let execute_block = script_diffs && !flatten_cm;
     let mut h = hasher();
     let step = |h: &mut _, a: &model::Assistant| {
-        (&a.id, a.completed.is_some(), a.error.is_some(), a.retry.is_some(), a.failure.as_ref().map(|f| super::interrupted(&f.kind)), &a.changed, a.parts.len()).hash(h);
-        a.text_phases.hash(h);
+        (&a.id, a.completed.is_some(), a.has_error(), a.retry().is_some(), a.failure().map(|f| super::interrupted(&f.kind)), a.changed(), a.parts.len()).hash(h);
+        a.text_phases().hash(h);
         crate::sources_chip::hash_assistant_sources(a, h);
         for p in &a.parts {
             match p {

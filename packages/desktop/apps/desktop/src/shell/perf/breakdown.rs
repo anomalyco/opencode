@@ -7,8 +7,9 @@
 //! - **Frozen captures:** `app.*` entries are sampled live at export time even when exporting a
 //!   frozen capture, whereas `rune.*` procwatch gauges retain their freeze-time values.
 //! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.storage.cache`, `app.plugins.vm_app`,
-//!   and `PickerReads`'s `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide); the remaining `app.*`
-//!   keys reflect the exporting window (including its active and parked server halves in `App::checkout`).
+//!   `app.model.interners`, and `PickerReads`'s `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide);
+//!   the remaining `app.*` keys reflect the exporting window (including its active and parked server halves
+//!   in `App::checkout`).
 //! - **Calling VM:** because `start_export` runs synchronously inside `Diagnostics.PerfExportAsync`,
 //!   the calling `perf` plugin window VM is currently borrowed and reports `0` safely via `try_borrow`.
 //! - Walks active and parked server halves without swapping or bumping `Tracked` cells,
@@ -19,12 +20,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use opencode_kit::model::{
-    Assistant, Attachment, ColdChunk, Compaction, Inbox, InboxItem, Message, ModelRef, Notice,
-    NoticeKind, Part, SessionInfo, TextPhase, Transcript,
+    Assistant, AssistantCold, Attachment, ColdChunk, Compaction, Inbox, InboxItem, Message,
+    ModelRef, Notice, NoticeKind, Part, SessionInfo, TextPhase, Transcript,
 };
 use rune_psychoscript::Data;
 use rune::Tracked;
-use serde_json::Value;
 
 use crate::App;
 
@@ -42,6 +42,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     push("app.transcripts", srv.transcripts);
     push("app.pages", srv.pages);
     push("app.sessions", srv.sessions);
+    push("app.model.interners", opencode_kit::model::interner_table_bytes());
     push("app.servers.search", srv.search);
     push("app.servers.inboxes", srv.inboxes);
     let picker_catalogs = srv.pickers;
@@ -135,7 +136,7 @@ fn collect_servers(app: &App, seen_bytes: &mut HashSet<usize>) -> ServerBreakdow
     let mut out = ServerBreakdown {
         transcripts: transcripts_bytes(Tracked::untracked(&app.transcripts), seen_bytes),
         pages: pages_bytes(Tracked::untracked(&app.pages), seen_bytes).saturating_add(cold_flags_bytes),
-        sessions: sessions_vec_bytes(Tracked::untracked(&app.sessions)),
+        sessions: sessions_vec_bytes(Tracked::untracked(&app.sessions), seen_bytes),
         pickers: Tracked::untracked(&app.composer_ext.pickers.catalog).estimated_bytes(&mut seen_pickers),
         search: app.session_search.estimated_bytes(),
         inboxes: inboxes_bytes(Tracked::untracked(&app.inboxes), seen_bytes),
@@ -150,7 +151,7 @@ fn collect_servers(app: &App, seen_bytes: &mut HashSet<usize>) -> ServerBreakdow
             return;
         }
         let _ = link.with_home_data(|parked_sessions, parked_transcripts, parked_inboxes, parked_search| {
-            out.sessions = out.sessions.saturating_add(sessions_slice_bytes(parked_sessions));
+            out.sessions = out.sessions.saturating_add(sessions_slice_bytes(parked_sessions, seen_bytes));
             out.transcripts = out.transcripts.saturating_add(transcripts_bytes(parked_transcripts, seen_bytes));
             out.inboxes = out.inboxes.saturating_add(inboxes_bytes(parked_inboxes, seen_bytes));
             out.search = out.search.saturating_add(parked_search.estimated_bytes());
@@ -365,7 +366,7 @@ fn inboxes_bytes(map: &HashMap<String, Inbox>, seen_bytes: &mut HashSet<usize>) 
         for n in inbox.waiting_notices() {
             total = total
                 .saturating_add(size_of::<Notice>())
-                .saturating_add(notice_heap_bytes(n));
+                .saturating_add(notice_heap_bytes(n, seen_bytes));
         }
     }
     total
@@ -381,7 +382,7 @@ fn message_heap_bytes(msg: &Message, seen_bytes: &mut HashSet<usize>) -> usize {
             .saturating_add(size_of::<Assistant>())
             .saturating_add(assistant_heap_bytes(step, seen_bytes)),
         Message::Compaction(c) => compaction_heap_bytes(c),
-        Message::Notice(n) => notice_heap_bytes(n),
+        Message::Notice(n) => notice_heap_bytes(n, seen_bytes),
     }
 }
 
@@ -389,23 +390,27 @@ fn assistant_heap_bytes(a: &Assistant, seen_bytes: &mut HashSet<usize>) -> usize
     let mut total = a
         .id
         .capacity()
-        .saturating_add(a.error.as_ref().map_or(0, String::capacity))
-        .saturating_add(a.agent.as_ref().map_or(0, String::capacity))
-        .saturating_add(a.model.as_ref().map_or(0, model_ref_bytes))
-        .saturating_add(a.text_phases.capacity().saturating_mul(size_of::<(usize, TextPhase)>()))
-        .saturating_add(a.changed.capacity().saturating_mul(size_of::<String>()))
+        .saturating_add(a.agent.as_ref().map_or(0, |ag| ag.heap_bytes(seen_bytes)))
+        .saturating_add(a.model.as_ref().map_or(0, |m| model_ref_arc_bytes(m, seen_bytes)))
         .saturating_add(a.parts.len().saturating_mul(size_of::<Part>() + size_of::<u64>()));
-    if let Some(f) = &a.failure {
+    if let Some(c) = a.cold.as_deref() {
         total = total
-            .saturating_add(f.kind.capacity())
-            .saturating_add(f.message.capacity())
-            .saturating_add(f.body.as_ref().map_or(0, String::capacity));
-    }
-    if let Some(r) = &a.retry {
-        total = total.saturating_add(r.message.capacity());
-    }
-    for path in &a.changed {
-        total = total.saturating_add(path.capacity());
+            .saturating_add(size_of::<AssistantCold>())
+            .saturating_add(c.error.as_ref().map_or(0, String::capacity))
+            .saturating_add(c.text_phases.capacity().saturating_mul(size_of::<(usize, TextPhase)>()))
+            .saturating_add(c.changed.capacity().saturating_mul(size_of::<String>()));
+        if let Some(f) = &c.failure {
+            total = total
+                .saturating_add(f.kind.capacity())
+                .saturating_add(f.message.capacity())
+                .saturating_add(f.body.as_ref().map_or(0, String::capacity));
+        }
+        if let Some(r) = &c.retry {
+            total = total.saturating_add(r.message.capacity());
+        }
+        for path in &c.changed {
+            total = total.saturating_add(path.capacity());
+        }
     }
     for part in &a.parts {
         total = total.saturating_add(match part {
@@ -445,14 +450,13 @@ fn compaction_heap_bytes(c: &Compaction) -> usize {
         .saturating_add(c.error.as_ref().map_or(0, |(k, m)| k.capacity().saturating_add(m.capacity())))
 }
 
-fn notice_heap_bytes(n: &Notice) -> usize {
+fn notice_heap_bytes(n: &Notice, seen_bytes: &mut HashSet<usize>) -> usize {
     let body = match &n.kind {
         NoticeKind::Agent { agent, previous } => {
             agent.capacity().saturating_add(previous.as_ref().map_or(0, String::capacity))
         }
-        NoticeKind::Model { model, previous } => {
-            model_ref_bytes(model).saturating_add(previous.as_ref().map_or(0, model_ref_bytes))
-        }
+        NoticeKind::Model { model, previous } => model_ref_arc_bytes(model, seen_bytes)
+            .saturating_add(previous.as_ref().map_or(0, |p| model_ref_arc_bytes(p, seen_bytes))),
         NoticeKind::Moved { directory, previous } => {
             directory.capacity().saturating_add(previous.as_ref().map_or(0, String::capacity))
         }
@@ -477,17 +481,25 @@ fn model_ref_bytes(m: &ModelRef) -> usize {
     m.id.capacity().saturating_add(m.provider.capacity()).saturating_add(m.variant.capacity())
 }
 
-fn sessions_vec_bytes(sessions: &Vec<SessionInfo>) -> usize {
+fn model_ref_arc_bytes(m: &Arc<ModelRef>, seen_bytes: &mut HashSet<usize>) -> usize {
+    if seen_bytes.insert(Arc::as_ptr(m) as usize) {
+        size_of::<ModelRef>().saturating_add(model_ref_bytes(m))
+    } else {
+        0
+    }
+}
+
+fn sessions_vec_bytes(sessions: &Vec<SessionInfo>, seen_bytes: &mut HashSet<usize>) -> usize {
     let base = sessions.capacity().saturating_mul(size_of::<SessionInfo>());
-    sessions.iter().fold(base, |acc, s| acc.saturating_add(session_heap_bytes(s)))
+    sessions.iter().fold(base, |acc, s| acc.saturating_add(session_heap_bytes(s, seen_bytes)))
 }
 
-fn sessions_slice_bytes(sessions: &[SessionInfo]) -> usize {
+fn sessions_slice_bytes(sessions: &[SessionInfo], seen_bytes: &mut HashSet<usize>) -> usize {
     let base = sessions.len().saturating_mul(size_of::<SessionInfo>());
-    sessions.iter().fold(base, |acc, s| acc.saturating_add(session_heap_bytes(s)))
+    sessions.iter().fold(base, |acc, s| acc.saturating_add(session_heap_bytes(s, seen_bytes)))
 }
 
-fn session_heap_bytes(s: &SessionInfo) -> usize {
+fn session_heap_bytes(s: &SessionInfo, seen_bytes: &mut HashSet<usize>) -> usize {
     s.id.capacity()
         .saturating_add(s.parent.as_ref().map_or(0, String::capacity))
         .saturating_add(s.project.capacity())
@@ -497,43 +509,7 @@ fn session_heap_bytes(s: &SessionInfo) -> usize {
         .saturating_add(s.agent.capacity())
         .saturating_add(s.outcome.as_ref().map_or(0, String::capacity))
         .saturating_add(s.revert.as_ref().map_or(0, String::capacity))
-        .saturating_add(if s.metadata.is_empty() { 0 } else { size_of::<Value>() })
-        .saturating_add(json_value_bytes(&s.metadata))
-}
-
-fn json_value_bytes(root: &Value) -> usize {
-    if matches!(root, Value::Null | Value::Bool(_) | Value::Number(_)) {
-        return 0;
-    }
-    const MAX_NODES: usize = 256;
-    let mut total = 0usize;
-    let mut visited = 0usize;
-    let mut stack = vec![root];
-    while let Some(v) = stack.pop() {
-        visited += 1;
-        if visited > MAX_NODES {
-            break;
-        }
-        let room = MAX_NODES.saturating_sub(visited.saturating_add(stack.len()));
-        match v {
-            Value::String(s) => total = total.saturating_add(s.capacity()),
-            Value::Array(items) => {
-                total = total.saturating_add(items.capacity().saturating_mul(size_of::<Value>()));
-                for item in items.iter().take(room) {
-                    stack.push(item);
-                }
-            }
-            Value::Object(map) => {
-                total = total.saturating_add(map.len().saturating_mul(size_of::<(String, Value)>()));
-                for (k, val) in map.iter().take(room) {
-                    total = total.saturating_add(k.capacity());
-                    stack.push(val);
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
-        }
-    }
-    total
+        .saturating_add(s.metadata.heap_bytes(seen_bytes))
 }
 
 fn string_set_bytes(set: &HashSet<String>) -> usize {

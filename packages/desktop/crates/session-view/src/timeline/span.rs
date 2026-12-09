@@ -206,7 +206,7 @@ impl<'a> TurnBuild<'a> {
         let shell_live = |failed: bool, step: &model::Assistant| {
             !failed
                 && step.completed.is_none()
-                && step.error.is_none()
+                && !step.has_error()
                 && step.parts.iter().any(|p| matches!(p, model::Part::Tool { status: model::ToolStatus::Running | model::ToolStatus::Pending, .. }))
         };
         let shell_failed = match self {
@@ -402,7 +402,7 @@ pub(super) fn run_at(messages: &[Message], c: usize) -> Option<(String, BTreeSet
     let first = run_start(messages, c)?;
     let Message::User { id, .. } = &messages[first] else { return None };
     let files = messages[first..c].iter().filter_map(|m| match m {
-        Message::Assistant(a) => Some(a.changed.iter().cloned()),
+        Message::Assistant(a) => Some(a.changed().iter().cloned()),
         _ => None,
     }).flatten().collect();
     Some((id.clone(), files))
@@ -496,10 +496,10 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     continue;
                 }
                 if let Some(r) = &mut run {
-                    r.1.extend(a.changed.iter().cloned());
+                    r.1.extend(a.changed().iter().cloned());
                 }
                 open.last_step = Some(mi);
-                let step_aborted = a.failure.as_ref().is_some_and(|f| interrupted(&f.kind));
+                let step_aborted = a.failure().is_some_and(|f| interrupted(&f.kind));
                 if super::parts::last_reply_text(m).is_some() {
                     open.reply = Some(mi);
                 }
@@ -674,8 +674,8 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
 }
 
 fn assistant_step_live(a: &model::Assistant, executing: bool) -> bool {
-    (a.error.is_none() || a.retry.is_some())
-        && !a.failure.as_ref().is_some_and(|f| crate::timeline::interrupted(&f.kind))
+    (!a.has_error() || a.retry().is_some())
+        && !a.failure().is_some_and(|f| crate::timeline::interrupted(&f.kind))
         && (a.completed.is_none() || executing)
 }
 

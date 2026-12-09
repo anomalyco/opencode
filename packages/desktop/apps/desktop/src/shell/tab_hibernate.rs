@@ -586,7 +586,7 @@ fn backfill_subagent_model(s: &mut App, sid: &str) {
     let Some(model) = Tracked::untracked(&s.transcripts).get(sid).and_then(|t| {
         t.messages.iter().rev().find_map(|msg| match msg {
             opencode_kit::model::Message::Assistant(a) => {
-                a.model.as_ref().filter(|m| !m.id.is_empty()).cloned()
+                a.model.as_deref().filter(|m| !m.id.is_empty()).cloned()
             }
             _ => None,
         })

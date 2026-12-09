@@ -68,13 +68,13 @@ fn open(s: &mut App, _: &mut Play<App>) {
         can_save: true,
         required: true,
     });
-    let failed = Assistant {
+    let mut failed = Assistant {
         id: "msg_story_rows_failed".into(),
-        error: Some("Provider overloaded".into()),
-        retry: Some(Retry { attempt: 2, at: now + 8_000, message: "Provider overloaded".into() }),
         created: now - 20_000,
         ..Default::default()
     };
+    failed.set_error(Some("Provider overloaded".into()));
+    failed.set_retry(Some(Retry { attempt: 2, at: now + 8_000, message: "Provider overloaded".into() }));
     s.transcripts.insert(child(FAILED), Transcript::new(child(FAILED), vec![Message::Assistant(failed)]));
     let info = serde_json::json!({
         "id": "cm_story_rows_script",

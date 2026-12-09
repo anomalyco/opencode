@@ -560,10 +560,10 @@ pub fn turn_rows(session: &str, out: &mut Vec<RowSpec>, steps: &[Entry], start: 
         _ => None,
     }) else { return };
     let message = start + at;
-    if live && a.retry.is_some() {
+    if live && a.retry().is_some() {
         return;
     }
-    if a.error.is_some() && !a.failure.as_ref().is_some_and(|f| interrupted(&f.kind)) {
+    if a.has_error() && !a.failure().is_some_and(|f| interrupted(&f.kind)) {
         // 24 below what's above it (`pt-6`), until `rhythm` respaces it.
         out.push(RowSpec { key: format!("e-{}", a.id), content: RowContent::Error { message, pt: 24.0 }, streaming: false, under: 0.0, divider: None });
     }

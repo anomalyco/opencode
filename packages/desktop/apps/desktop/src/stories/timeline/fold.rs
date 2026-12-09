@@ -97,7 +97,7 @@ fn open(s: &mut App, tx: &mut Play<App>) {
                 },
                 opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant {
                     id: "msg_plain_ack".into(),
-                    completed: Some(1),
+                    completed: Some(1).into(),
                     parts: vec![opencode_kit::model::Part::Text {
                         text: "Checked the backoff bounds — send over the handoff checklist when ready.".into(),
                     }]

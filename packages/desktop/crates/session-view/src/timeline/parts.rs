@@ -473,7 +473,7 @@ pub(super) fn reply_meta_stamp<S: TimelineHost>(s: &S, t: &Transcript, message: 
     });
     let end = t.messages[message..].iter().position(|m| matches!(m, Message::User { .. } | Message::Note { .. })).map_or(t.messages.len(), |n| message + n);
     let done = t.messages[from..end].iter().rev().find_map(|m| match m {
-        Message::Assistant(a) => a.completed,
+        Message::Assistant(a) => a.completed.get(),
         _ => None,
     });
     if let (Some(done), Some(since)) = (done, started.or(first_step)) {
@@ -515,7 +515,7 @@ pub(super) fn reply_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize)
     let from = prompt.map_or(0, |i| i + 1);
     let end = t.messages[message..].iter().position(|m| matches!(m, Message::User { .. } | Message::Note { .. })).map_or(t.messages.len(), |n| message + n);
     let done = t.messages[from..end].iter().rev().find_map(|m| match m {
-        Message::Assistant(a) => a.completed,
+        Message::Assistant(a) => a.completed.get(),
         _ => None,
     });
     if let (Some(done), Some(from)) = (done, started.or(first_step)) {

@@ -20,8 +20,8 @@ pub fn tokens_per_second(messages: &[Message], index: usize) -> Option<f64> {
     for m in &messages[start.min(end)..end] {
         let Message::Assistant(a) = m else { continue };
         steps += 1;
-        total += (a.streamed? - a.first_token.unwrap_or(a.created)).max(0);
-        output += a.tokens.as_ref().map_or(0, |t| t.output + t.reasoning);
+        total += (a.streamed.get()? - a.first_token.unwrap_or(a.created)).max(0);
+        output += a.tokens().map_or(0, |t| t.output + t.reasoning);
     }
     if steps == 0 || output == 0 || total <= 0 {
         return None;
