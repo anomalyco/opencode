@@ -136,6 +136,39 @@ describe("MCP tools", () => {
     }),
   )
 
+  it.live("fit names over 64 characters and still call the tool under its own name", () =>
+    Effect.gen(function* () {
+      const long = "a_server_whose_name_alone_pushes_every_tool_it_offers_past_sixty_four"
+      const echo = McpTool.name(long, "echo")
+      expect(echo).toHaveLength(64)
+      expect(echo.startsWith(`${long}_echo`.slice(0, 55))).toBe(true)
+      expect(McpTool.name(long, "echo")).toBe(echo)
+      expect(McpTool.name(long, "result")).not.toBe(echo)
+      expect(McpTool.name("context7", "resolve_library_id")).toBe("context7_resolve_library_id")
+
+      const server = yield* serve({ era: "modern" })
+      const asked: Permission.AssertInput[] = []
+      const places = yield* world
+      const place = yield* places.open({
+        servers: { [long]: remote(server.url, { codemode: false }) },
+        permission: permissionLayer({ assert: (input) => Effect.sync(() => void asked.push(input)) }),
+      })
+      yield* place.settled(long)
+      yield* place.mcpTool.flush
+      const snapshot = yield* place.tools.snapshot()
+      const offered = snapshot.definitions.map((tool) => tool.name).filter((name) => name.startsWith(long.slice(0, 20)))
+      expect(offered).toContain(echo)
+      expect(offered.every((name) => name.length <= 64)).toBe(true)
+      const result = yield* executeTool(place.tools, {
+        sessionID: SESSION,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call_long_echo", name: echo, input: {} },
+      })
+      expect(result.output).toMatchObject({ sessionID: SESSION })
+      expect(asked[0]).toMatchObject({ action: echo })
+    }),
+  )
+
   it.live("mark read-only and idempotent tools as idempotent in Code Mode", () =>
     Effect.gen(function* () {
       const { tools } = yield* setup
