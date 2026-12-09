@@ -107,6 +107,22 @@ impl session_view::TimelineHost for App {
             settings::BackgroundActivity::Left | settings::BackgroundActivity::Off => session_view::jump::Align::Start,
         }
     }
+    fn composer_rim_card(&self) -> bool {
+        let Route::Session { id, .. } = rune::Tracked::untracked(&self.route) else {
+            return false;
+        };
+        if self.session(id).is_some_and(|i| i.parent.is_some())
+            || crate::location_missing::replaces_composer(self)
+            || session_view::dock::bare(self)
+        {
+            return false;
+        }
+        let has_queued = rune::Tracked::untracked(&self.inboxes)
+            .get(id)
+            .is_some_and(|i| i.queued().next().is_some());
+        let has_ops = self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).contains_key(id);
+        !((has_queued || has_ops) && !crate::queue::rows(self, id).is_empty())
+    }
     fn content_width(&self) -> f32 {
         narrow::content_width(self).unwrap_or_else(|| self.settings.timeline_width.width().content())
     }

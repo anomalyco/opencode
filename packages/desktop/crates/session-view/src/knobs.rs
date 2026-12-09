@@ -4,14 +4,50 @@ use rune::{Curve, Easing, Spring};
 use rune_knobs::{Group, Knob, Knobs};
 
 
+/// The subagent capsule's fill: 1 is Desktop's (the composer's surface), 0 a bare hairline.
+pub const CAPSULE_FILL: Knob = Knob::new("Capsule fill", 0.0, 1.0, 1.0).about("How solid the subagent capsule fill is");
 /// Its corner radius in points: 12 is Desktop's; 14 makes a full pill.
 pub const CAPSULE_RADIUS: Knob = Knob::new("Capsule radius", 0.0, 14.0, 8.0).step(1.0).about("Corner radius of the subagent capsule");
+/// Its hairline: 1 is Desktop's raised ring (the composer's), 0 the faint muted border.
+pub const CAPSULE_RING: Knob = Knob::new("Capsule ring", 0.0, 1.0, 1.0).about("Strength of the subagent capsule hairline");
+
+/// Visual surface and placement style for "Jump to latest" (`0`..=`8`), defaulting to today's look.
+pub const JUMP_STYLE: Knob = Knob::choice(
+    "Jump style",
+    &[
+        "Today",
+        "Subagents pill",
+        "Opaque circle",
+        "Soft dome",
+        "Slim squircle",
+        "Wide capsule",
+        "Latest pill",
+        "Composer tab",
+        "Frosted circle",
+    ],
+    0,
+)
+.label("Style")
+.about("Surface and shape of Jump to latest")
+.hints(&[
+    "Semi-transparent 32×28 squircle, matching today's default",
+    "28 pt composer-matched pill with muted arrow and Latest",
+    "32×32 solid floating disc with crisp down arrow",
+    "30×30 top-lit monochrome dome with subtle glaze",
+    "28×28 solid continuous squircle with soft arrow",
+    "44×26 low horizontal capsule over the composer",
+    "28 pt rounded pill with Latest and live stream dot",
+    "48×20 tab docked on the composer's top trailing rim",
+    "32×32 backdrop-blur glass circle (opt-in GPU blur)",
+]);
 
 /// Where "Jump to latest" sits: centred above the composer as on Desktop (`virtualizer.tsx:1128`,
-/// the default), or at the composer's right end.
+/// the default), or at the composer's trailing end. Key stays `"Jump to latest"` so saved overrides
+/// persist seamlessly.
 pub const JUMP_PLACE: Knob = Knob::choice("Jump to latest", &["Right", "Centre"], 1)
+    .label("Position")
     .about("Where Jump to latest sits over composer")
-    .hints(&["At the composer's right end", "Centred above the composer"]);
+    .hints(&["At the composer's trailing end", "Centred above the composer"]);
 /// How far above the composer, and above the pills over it, the timeline fades out into the
 /// composer's top edge (p248).
 pub const COMPOSER_FADE: Knob = Knob::new("Composer fade", 0.0, 48.0, 16.0).step(1.0).about("Timeline fade reach above composer and pills");
@@ -110,7 +146,7 @@ pub const USER_MARKDOWN: Knob = Knob::choice("User message Markdown", &["Off", "
 
 pub const TIMELINE: &[Knob] = &[
     USER_MARKDOWN, GLOW_LENGTH, GLOW_RISE, GLOW_DECAY, GLOW_TAIL, GLOW_FADE, ROW_GROWTH,
-    ACTIONS_TAIL, JUMP_IN, JUMP_OUT, JUMP_RISE, IMAGE_FLIGHT,
+    ACTIONS_TAIL, IMAGE_FLIGHT,
 ];
 
 pub const TIMELINE_GROUP: Group = Group::new("Timeline", "timeline", TIMELINE);
@@ -374,6 +410,20 @@ pub fn growth(k: &Knobs) -> Spring {
 
 pub fn actions_tail(k: &Knobs) -> Spring {
     Spring::new(k.get(&ACTIONS_TAIL), 0.0)
+}
+
+/// Bit-exact stamp of all knobs read by `jump::over_scroll` for `timeline-area` memo invalidation.
+pub fn jump_knobs_stamp(k: &Knobs) -> [u32; 8] {
+    [
+        k.get(&JUMP_STYLE).to_bits(),
+        k.get(&JUMP_PLACE).to_bits(),
+        k.get(&JUMP_IN).to_bits(),
+        k.get(&JUMP_OUT).to_bits(),
+        k.get(&JUMP_RISE).to_bits(),
+        k.get(&CAPSULE_RADIUS).to_bits(),
+        k.get(&CAPSULE_FILL).to_bits(),
+        k.get(&CAPSULE_RING).to_bits(),
+    ]
 }
 
 /// Jump to latest's fade and rise: a quick ease out as it shows, a quicker ease in as it hides.

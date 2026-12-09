@@ -604,6 +604,12 @@ pub trait TimelineHost: Sized + 'static {
     fn lane_align(&self) -> jump::Align {
         jump::Align::Start
     }
+    /// Whether a raised composer-surface card (`Pal::ring_out(p.bg_base)` + `p.raised`) sits
+    /// directly below `timeline-area`'s bottom edge, so `JumpStyle::ComposerTab` can dock flush
+    /// onto its top rim; `false` falls back to a self-contained closed capsule.
+    fn composer_rim_card(&self) -> bool {
+        false
+    }
     /// Settings › Preferences › Timeline width: the column the timeline draws at.
     fn content_width(&self) -> f32 {
         style::CONTENT_W
@@ -694,6 +700,7 @@ pub fn poll_math<S: TimelineHost>(s: &S) -> bool {
 /// All ⌥⇧⌘K knob groups owned by `session-view`.
 pub const KNOB_GROUPS: &[rune_knobs::Group] = &[
     knobs::TIMELINE_GROUP,
+    jump::GROUP,
     knobs::TILES,
     knobs::TABLES,
     disclosure::GROUP,

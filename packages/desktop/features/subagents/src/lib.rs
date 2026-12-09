@@ -22,7 +22,7 @@ use std::collections::HashSet;
 
 use opencode_kit::model::{SessionInfo, Transcript};
 use rune::{Edge, Effect, El, KeyEvent, Reveal, SpringPair, Transition, Tx, col, el, row, text};
-use rune_knobs::{Knob, Knobs};
+use rune_knobs::Knobs;
 use session_view::focus::FocusExt;
 use session_view::inline::InlineSwap;
 use session_view::odometer::odometer;
@@ -30,17 +30,12 @@ use session_view::palette::{Elevate as _, Pal};
 use session_view::roll::SLIDE;
 use session_view::style::{INSTANT, UI, activity_ring_sized};
 
-pub use session_view::knobs::CAPSULE_RADIUS;
+pub use session_view::knobs::{CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING};
 pub use session_view::subagent_card::{elapsed, run_time};
 pub use shells::follow as shell_follow;
 pub use shells::tail as shell_tail;
 pub use shells::view as shells_view;
 pub use shells::{JobListReply, Shell, Shells, StopTarget, SubagentJob, SubagentReply, SubagentRequest, apply_reply, execute_request};
-
-/// The subagent capsule's fill: 1 is Desktop's (the composer's surface), 0 a bare hairline.
-pub const CAPSULE_FILL: Knob = Knob::new("Capsule fill", 0.0, 1.0, 1.0).about("How solid the subagent capsule fill is");
-/// Its hairline: 1 is Desktop's raised ring (the composer's), 0 the faint muted border.
-pub const CAPSULE_RING: Knob = Knob::new("Capsule ring", 0.0, 1.0, 1.0).about("Strength of the subagent capsule hairline");
 
 /// A composer pill's height (`composer-lane.css:7`).
 pub const CHIP_H: f32 = session_view::jump::CHIP_H;

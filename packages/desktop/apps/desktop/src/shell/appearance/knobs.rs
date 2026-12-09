@@ -241,10 +241,11 @@ pub fn time_scale(s: &App) -> f32 {
 /// `wasm32` too, where `linkme` falls back to an empty slice.
 const GROUPS: &[Group] = &[
     Group::new("Global", "window", &[SPEED, SLOW]),
-    Group::new("Composer", "composer", &[CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING, JUMP_PLACE, COMPOSER_FADE]),
+    Group::new("Composer", "composer", &[CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING, COMPOSER_FADE]),
     session_view::knobs::CHROME,
     QUESTION_DOCK,
     TIMELINE_GROUP,
+    session_view::jump::GROUP,
     TILES,
     TABLES,
     crate::disclosure::GROUP,

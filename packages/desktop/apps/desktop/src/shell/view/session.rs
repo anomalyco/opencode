@@ -82,7 +82,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
     let displayed = s.displayed_session(id);
     let opening_inert = s.opening.as_ref().is_some_and(|o| !o.loading());
     let opening_err = displayed.and_then(|shown| s.opening.as_ref().filter(|o| o.id == shown).and_then(|o| o.error()));
-    let palette_key = (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp());
+    let palette_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
     let locale_id = opencode_i18n::locale().id();
     let chrome_now = super::chrome::chrome();
     let device_scale = session_view::scroller::device_scale().to_bits();
@@ -108,6 +108,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
             session_view::TimelineHost::more_above(s, shown),
             crate::plugin_host::services::timeline::highlighted_row(s, shown),
             if shown == id { session_ver_id } else { crate::plugin_host::services::session_version(s, shown) },
+            s.session_executing(shown),
         )
     });
     let header_meta = (
@@ -119,8 +120,14 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         session_ver_id,
         with_header.then(|| super::header::plugins::version(s)),
     );
+    let knobs_ref = rune::Tracked::untracked(&s.diag.knobs);
+    let jump_knobs = session_view::knobs::jump_knobs_stamp(knobs_ref.as_ref());
+    let composer_rim = session_view::jump::styles::JumpStyle::from_knob(
+        knobs_ref.get(&session_view::knobs::JUMP_STYLE),
+    ) == session_view::jump::styles::JumpStyle::ComposerTab
+        && session_view::TimelineHost::composer_rim_card(s);
     let timeline_area_inputs = (
-        (id, displayed, with_header, toggle_in_strip, opening_inert, opening_err),
+        (id, displayed, with_header, toggle_in_strip, opening_inert, opening_err, jump_knobs, composer_rim),
         palette_key,
         locale_id,
         chrome_now,
@@ -131,9 +138,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         (header_meta, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
     );
     let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, pill_tip_ver, Some((id, session_ver_id)));
-    let page_inputs = (min_h_zero, &timeline_area_inputs, composer_hash);
+    let page_inputs = (min_h_zero, timeline_area_inputs, composer_hash);
     let page = rune::region_with(page_key, page_inputs, || {
-        let timeline = rune::region_with("timeline-area", &timeline_area_inputs, || {
+        let timeline = rune::region_with("timeline-area", timeline_area_inputs, || {
             let area = match displayed {
                 Some(shown) => {
                     let child = s.session(id).is_some_and(|i| i.parent.is_some());
@@ -142,6 +149,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                     // Nor does a session whose folder is gone (`region.tsx`: `above` hides while `missing()`).
                     let pill_list = if child || crate::location_missing::replaces_composer(s) { Vec::new() } else { pills(s, p, id) };
                     let has_pills = !pill_list.is_empty();
+                    let pill_lift_bits = session_view::jump::pills_lift(s, shown, has_pills).to_bits();
                     // A long transcript's projection fills in above its newest rows on the frame after its first.
                     let fade_inputs = (
                         palette_key,
@@ -160,7 +168,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                             device_scale,
                             shown_extras,
                             shells_follow_ver,
-                            has_pills,
+                            (has_pills, pill_lift_bits),
                             opening_err,
                             header_meta,
                         ),

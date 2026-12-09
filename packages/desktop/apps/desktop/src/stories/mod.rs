@@ -104,7 +104,6 @@ const WORKING_KNOBS: &[Group] = &[WORKING];
 const ACTIONS_KNOBS: &[Group] = &[Group::new("Turn actions", "stage", &[ACTIONS_TAIL])];
 const SUBAGENT_KNOBS: &[Group] = &[Group::new("Subagent", "stage", &[CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING])];
 const IMAGE_KNOBS: &[Group] = &[Group::new("Images", "stage", &[IMAGE_FLIGHT, ROW_GROWTH])];
-const JUMP_KNOBS: &[Group] = &[Group::new("Jump to latest", "stage", &[JUMP_PLACE, JUMP_IN, JUMP_OUT, JUMP_RISE])];
 
 const COMPOSER_KEYS: &[Trigger] = &[replay(composer_open)];
 const HEADER_KEYS: &[Trigger] = &[replay(|s, _| s.finish_stream())];
@@ -137,11 +136,6 @@ const IMAGE_KEYS: &[Trigger] = &[
     Trigger { key: 'z', label: "Zoom in", run: |s, tx| s.composer_ext.attach.store.zoom.zoom_in(tx) },
     Trigger { key: 'e', label: "Escape", run: |_, tx| tx.press(rune::Key::Escape) },
 ];
-const JUMP_KEYS: &[Trigger] = &[
-    replay(jump_open),
-    Trigger { key: 'u', label: "Scroll up", run: scroll_up },
-    Trigger { key: 'b', label: "Back to latest", run: |s, tx| tx.scroll_to_bottom(scroll_key(s)) },
-];
 
 slice!(pub STORY_LIST: Story);
 
@@ -157,7 +151,6 @@ register!(STORY_LIST: Story = [
     Story::session("Timeline/Steer and Pending", STEER_KEYS).knobs(ROW_KNOBS),
     Story::session("Timeline/Subagent", SUBAGENT_KEYS).knobs(SUBAGENT_KNOBS),
     Story::session("Timeline/Images", IMAGE_KEYS).knobs(IMAGE_KNOBS),
-    Story::session("Timeline/Jump to latest", JUMP_KEYS).knobs(JUMP_KNOBS),
     Story::session("Timeline/Turn actions", TURN_KEYS).knobs(ACTIONS_KNOBS),
     Story::session("Timeline/Copy tick", COPY_KEYS).knobs(&[crate::copied::GROUP]),
 ]);
@@ -689,15 +682,4 @@ fn images_open(s: &mut App, tx: &mut Play<App>) {
 fn view_image(s: &mut App, tx: &mut Play<App>) {
     let id = format!("{ARRIVED}img");
     crate::attachments::view_image(s, &format!("user-attachments:{id}"), &opencode_kit::model::user_files(&id), 0, tx);
-}
-
-/// The timeline glides up past a screen, Jump to latest shows, and takes it back down.
-fn jump_open(s: &mut App, tx: &mut Play<App>) {
-    s.finish_stream();
-    tx.after(0.4, scroll_up);
-    tx.after(2.0, |s, tx| tx.scroll_to_bottom(scroll_key(s)));
-}
-
-fn scroll_up(s: &mut App, tx: &mut Play<App>) {
-    tx.scroll_to(scroll_key(s), 0.0, 0.0);
 }
