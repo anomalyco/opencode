@@ -99,16 +99,23 @@ describe("MCP Apps", () => {
         },
       })
       expect(JSON.stringify(result.output)).not.toContain(CHART.uri)
+    }),
+  )
 
-      // The view gets the input the tool did, past the row's cap on long strings, while the rows' budget lasts.
-      const rows = (code: string) =>
-        call("execute", { code }).pipe(Effect.map((result) => result.metadata?.toolCalls as Array<Record<string, any>>))
-      const [long] = yield* rows('return await tools.charts.chart({ note: "x".repeat(20_000) })')
-      expect(long?.mcpApp).toBeDefined()
-      expect(long?.input.note).toHaveLength(20_000)
-      const [over] = yield* rows('return await tools.charts.chart({ note: "x".repeat(1_100_000) })')
-      expect(over?.status).toBe("completed")
-      expect(over?.mcpApp).toBeUndefined()
+  it.live("give a script's view the call's whole input while the rows' budget lasts", () =>
+    Effect.gen(function* () {
+      const { call } = yield* setup("mcp_apps", true)
+      const chart = (note: number) =>
+        call("execute", { code: `return await tools.charts.chart({ note: "x".repeat(${note}) })` })
+
+      // Past the 16k characters a row keeps of a string.
+      expect(yield* chart(20_000)).toMatchObject({
+        metadata: { toolCalls: [{ input: { note: "x".repeat(20_000) }, mcpApp: { resourceUri: CHART.uri } }] },
+      })
+      // Past the rows' 1M character budget, the call still completes, without its view.
+      expect((yield* chart(1_100_000)).metadata?.toolCalls).toEqual([
+        expect.not.objectContaining({ mcpApp: expect.anything() }),
+      ])
     }),
   )
 

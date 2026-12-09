@@ -12,11 +12,10 @@ import {
   createMcpAppBridge,
   decodeMcpAppMessage,
   MCP_APP_MAX_HEIGHT,
-  mcpAppCall,
   mcpAppDocument,
   mcpAppErrorMessage,
-  mcpAppScriptCalls,
   mcpAppToolResult,
+  mcpAppViews,
   type McpAppCall,
   type McpAppDocument,
 } from "./mcp-app"
@@ -29,10 +28,9 @@ import type { ToolProps } from "./tool-renderer"
  */
 export function ToolMcpApp(props: ToolProps) {
   const data = useData()
-  const call = createMemo(() => (props.status === "completed" ? mcpAppCall(props.metadata) : undefined))
-  const scripted = createMemo(() => (props.tool === "execute" ? mcpAppScriptCalls(props.metadata) : new Map()))
-  // Keyed by row: a running script's metadata is replaced on every update, which must not reload the views it has.
-  const rows = createMemo(() => [...scripted().keys()])
+  const views = createMemo(() => mcpAppViews(props))
+  // Keyed: a running script's metadata is replaced on every update, which must not reload the views it shows.
+  const keys = createMemo(() => [...views().keys()])
   const sessionID = () => props.sessionID ?? data.sessionID
   const source = () => (data.flag("mcp_apps") ? data.mcpApp : undefined)
 
@@ -41,35 +39,22 @@ export function ToolMcpApp(props: ToolProps) {
       {(source) => (
         <Show when={sessionID()} keyed>
           {(sessionID) => (
-            <>
-              <Show when={call()} keyed>
-                {(call) => (
-                  <McpApp
-                    call={call}
-                    source={source}
-                    sessionID={sessionID}
-                    input={props.input}
-                    output={props.output}
-                    onContentRendered={props.onContentRendered}
-                  />
-                )}
-              </Show>
-              <For each={rows()}>
-                {(row) => (
-                  <Show when={scripted().get(row)}>
-                    {(view) => (
-                      <McpApp
-                        call={view().call}
-                        source={source}
-                        sessionID={sessionID}
-                        input={view().input}
-                        onContentRendered={props.onContentRendered}
-                      />
-                    )}
-                  </Show>
-                )}
-              </For>
-            </>
+            <For each={keys()}>
+              {(key) => (
+                <Show when={views().get(key)}>
+                  {(view) => (
+                    <McpApp
+                      call={view().call}
+                      source={source}
+                      sessionID={sessionID}
+                      input={view().input}
+                      output={view().output}
+                      onContentRendered={props.onContentRendered}
+                    />
+                  )}
+                </Show>
+              )}
+            </For>
           )}
         </Show>
       )}
@@ -85,8 +70,12 @@ export function GroupMcpApps(props: { tools: readonly SessionMessageAssistantToo
   const apps = createMemo(() =>
     props.tools.filter(
       (tool) =>
-        currentToolMetadata(tool).mcpApp !== undefined ||
-        (tool.name === "execute" && mcpAppScriptCalls(currentToolMetadata(tool)).size > 0),
+        mcpAppViews({
+          tool: tool.name,
+          status: tool.state.status,
+          input: currentToolInput(tool),
+          metadata: currentToolMetadata(tool),
+        }).size > 0,
     ),
   )
 

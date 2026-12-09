@@ -139,11 +139,20 @@ export function mcpAppCall(metadata: ToolProps["metadata"]) {
 }
 
 /**
- * The views a Code Mode script's calls attached, by the call's row in the execute call's `toolCalls`. A row gets its
- * view once the call completes, which may be while the script still runs.
+ * The views a tool part shows, by key: a finished MCP tool call's own, or a Code Mode script's, by the row of the call
+ * that attached each in the execute call's `toolCalls`. A script's row gets its view once the call completes, which may
+ * be while the script still runs.
  */
-export function mcpAppScriptCalls(metadata: ToolProps["metadata"]) {
-  const rows = Option.getOrUndefined(decodeScriptCalls(metadata))?.toolCalls ?? []
+export function mcpAppViews(
+  tool: Pick<ToolProps, "tool" | "status" | "metadata" | "input" | "output">,
+): Map<number, { call: McpAppCall; input: ToolProps["input"]; output?: string }> {
+  if (tool.tool !== "execute") {
+    const call = tool.status === "completed" ? mcpAppCall(tool.metadata) : undefined
+
+    return new Map(call ? [[0, { call, input: tool.input, output: tool.output }]] : [])
+  }
+
+  const rows = Option.getOrUndefined(decodeScriptCalls(tool.metadata))?.toolCalls ?? []
 
   return new Map(
     rows.flatMap((row, index) =>

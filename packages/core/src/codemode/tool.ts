@@ -783,12 +783,12 @@ export const create = (options: {
                     if (row === undefined || row >= items.length) return
                     // The view reads the call's own input rather than the row's capped copy. Both count toward the
                     // rows' budget, since every update resends them; past it, the row shows no view.
-                    const args = jsonValue(input)
-                    const size = JSON.stringify(view).length + JSON.stringify(args ?? null).length
+                    const args = displayInput(input)
+                    const size = JSON.stringify(view).length + JSON.stringify(args ?? {}).length
                     if (shown.chars + size > ROW_BUDGET_CHARS) return
                     shown.chars += size
                     const entry = { ...items[row], mcpApp: view }
-                    items[row] = isJsonRecord(args) ? { ...entry, input: args } : entry
+                    items[row] = args === undefined ? entry : { ...entry, input: args }
                   })
                 return resultValue(executed)
               }),
@@ -1413,10 +1413,6 @@ export function qualifiedName(registration: Info) {
 }
 
 // Tool inputs arrive as parsed JSON, so the JSON value cast is a boundary fact.
-function isJsonRecord(value: Schema.Json | undefined): value is Record<string, Schema.Json> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
 function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> | undefined {
   if (input === null || input === undefined) return
   if (typeof input !== "object" || Array.isArray(input)) return { input: input as typeof Schema.Json.Type }

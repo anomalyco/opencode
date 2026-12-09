@@ -1,6 +1,7 @@
 import { CurrentSessionProviders } from "../lab/current-session-lab"
 import { labDocument, labTool } from "../lab/current-session-scenarios"
 import type { McpAppSource } from "../context/data"
+import { currentToolInput, currentToolMetadata, currentToolOutput } from "../message/current-tool-state"
 import { ToolMcpApp } from "./mcp-app-view"
 import { ToolDisplay } from "./tool-renderer"
 
@@ -103,51 +104,39 @@ const call = labTool(
   },
 )
 
-const Story = (props: { fail?: boolean }) => (
-  <section style={{ width: "100%", "max-width": "720px", padding: "24px" }}>
-    <CurrentSessionProviders document={labDocument([call])} flags={{ mcp_apps: true }} mcpApp={source(props.fail)}>
-      <ToolDisplay
-        id={call.id}
-        tool={call.name}
-        status="completed"
-        input={{ city: "Oslo" }}
-        output="Oslo: 2°, light snow"
-        metadata={metadata}
-      />
-    </CurrentSessionProviders>
-  </section>
-)
-
 // A Code Mode script that called the tool: the call's row in the script's metadata records the view.
-const scriptMetadata = {
-  toolCalls: [{ tool: "weather.forecast", status: "completed", input: { city: "Oslo" }, ...metadata }],
-}
-
 const script = labTool(
   "mcp_app_script",
   "execute",
   "completed",
   { code: 'return await tools.weather.forecast({ city: "Oslo" })' },
-  { output: "Oslo: 2°, light snow", metadata: scriptMetadata },
+  {
+    output: "Oslo: 2°, light snow",
+    metadata: { toolCalls: [{ tool: "weather.forecast", status: "completed", input: { city: "Oslo" }, ...metadata }] },
+  },
 )
 
-const ScriptStory = () => (
+const Story = (props: { part: typeof call; fail?: boolean }) => (
   <section style={{ width: "100%", "max-width": "720px", padding: "24px" }}>
-    <CurrentSessionProviders document={labDocument([script])} flags={{ mcp_apps: true }} mcpApp={source()}>
+    <CurrentSessionProviders
+      document={labDocument([props.part])}
+      flags={{ mcp_apps: true }}
+      mcpApp={source(props.fail)}
+    >
       <ToolDisplay
-        id={script.id}
-        tool={script.name}
+        id={props.part.id}
+        tool={props.part.name}
         status="completed"
-        input={{ code: 'return await tools.weather.forecast({ city: "Oslo" })' }}
-        output="Oslo: 2°, light snow"
-        metadata={scriptMetadata}
+        input={currentToolInput(props.part)}
+        output={currentToolOutput(props.part)}
+        metadata={currentToolMetadata(props.part)}
       />
     </CurrentSessionProviders>
   </section>
 )
 
-export const Weather = { render: () => <Story /> }
+export const Weather = { render: () => <Story part={call} /> }
 
-export const CodeMode = { render: () => <ScriptStory /> }
+export const CodeMode = { render: () => <Story part={script} /> }
 
-export const ServerUnavailable = { render: () => <Story fail /> }
+export const ServerUnavailable = { render: () => <Story part={call} fail /> }

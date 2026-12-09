@@ -85,10 +85,8 @@ export function collapseExecuteCallsFromMetadata(metadata: ExecuteCallsMetadata)
 
     if (previous && key === previousKey) {
       previous.count += 1
-
-      // The row shows the latest result's view.
-      if (normalized.mcpApp !== undefined) previous.mcpApp = normalized.mcpApp
       previous.status = previous.status === "running" || normalized.status === "running" ? "running" : normalized.status
+      previous.mcpApp = normalized.mcpApp ?? previous.mcpApp
       continue
     }
 
@@ -334,11 +332,7 @@ function normalizeExecuteCall(raw: JsonValue): Omit<CollapsedExecuteCall, "count
 
   if (raw.tool === "llm") return { tool: CODEMODE_LLM_TOOL, status, input }
 
-  const call: Omit<CollapsedExecuteCall, "count"> = { tool: toolName(raw.tool), status, input }
-
-  if (raw.mcpApp !== undefined) call.mcpApp = raw.mcpApp
-
-  return call
+  return { tool: toolName(raw.tool), status, input, mcpApp: raw.mcpApp }
 }
 
 function isEditTool(name: string): boolean {
