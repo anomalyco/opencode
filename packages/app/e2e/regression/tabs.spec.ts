@@ -768,17 +768,46 @@ test.describe("touch gestures in the mobile tab drawer", () => {
     await expectPath(page, sessionHref(sessions[0]!.id))
   })
 
-  test("holding a tab with slight finger movement starts reordering", async ({ page }) => {
-    const workspace = await mockWorkspace(page, { name: "Tabs", sessions: [a, b, c] })
-    await page.goto(sessionHref(a.id))
-    await expectSessionTitle(page, a.title)
+  test("holding a tab still opens its menu without starting a drag", async ({ page }) => {
+    await openSession(page, { name: "Tabs", sessions: [a, b, c], sessionID: a.id })
+    await page.locator('[data-slot="mobile-tabs-trigger"]').tap()
+
+    const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
+    const source = drawer.locator(`a[href="${sessionHref(c.id)}"]`)
+    await expect(source.locator("[data-titlebar-tab-title]")).toHaveText(c.title)
+    await expect(source).toBeInViewport({ ratio: 1 })
+    await source.click({ trial: true })
+    const box = await source.boundingBox()
+
+    if (!box) throw new Error("mobile tab has no bounding box")
+
+    const now = Date.now()
+    await page.clock.install({ time: now })
+    await page.clock.pauseAt(now + 1_000)
+    const touch = await page.context().newCDPSession(page)
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] })
+    await page.clock.runFor(750)
+    const rename = page.getByRole("menuitem", { name: "Rename", exact: true })
+    await expect(rename).toBeVisible()
+    await expect(drawer.locator('[data-titlebar-tab][data-dragging="true"]')).toHaveCount(0)
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    await page.clock.resume()
+    await expect(rename).toBeVisible()
+    await expectPath(page, sessionHref(a.id))
+  })
+
+  test("holding and dragging a tab reorders without opening its menu", async ({ page }) => {
+    const rest = Array.from({ length: 11 }, (_, index) => ({ id: `ses_extra_${index}`, title: `Extra tab ${index}` }))
+    const workspace = await openSession(page, { name: "Tabs", sessions: [a, b, c, ...rest], sessionID: a.id })
     await page.locator('[data-slot="mobile-tabs-trigger"]').tap()
 
     const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
     const titles = drawer.locator("[data-titlebar-tab-title]")
     const source = drawer.locator(`a[href="${sessionHref(c.id)}"]`)
     const target = drawer.locator(`a[href="${sessionHref(a.id)}"]`)
-    await expect(titles).toHaveText([a.title, b.title, c.title])
+    await expect(titles).toHaveText([a.title, b.title, c.title, ...rest.map((session) => session.title)])
     await expect(source).toBeInViewport({ ratio: 1 })
     await source.click({ trial: true })
     const start = await source.boundingBox()
@@ -788,18 +817,27 @@ test.describe("touch gestures in the mobile tab drawer", () => {
 
     const x = start.x + start.width / 2
     const y = start.y + start.height / 2
+    const destinationY = end.y + end.height / 2
+    const now = Date.now()
+    await page.clock.install({ time: now })
+    await page.clock.pauseAt(now + 1_000)
     const touch = await page.context().newCDPSession(page)
     await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] })
-    await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - 3 }] })
+    await page.clock.runFor(300)
+    await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - 12 }] })
+    await page.clock.runFor(35)
     await expect(drawer.locator('[data-titlebar-tab][data-dragging="true"]')).not.toHaveCount(0)
     await touch.send("Input.dispatchTouchEvent", {
       type: "touchMove",
-      touchPoints: [{ x, y: end.y + end.height / 2 }],
+      touchPoints: [{ x, y: destinationY }],
     })
+    await page.clock.runFor(450)
+    await expect(page.getByRole("menu")).toHaveCount(0)
     await expect
       .poll(() => target.evaluate((link) => link.getBoundingClientRect().top))
-      .toBeGreaterThan(end.y + end.height / 2)
+      .toBeGreaterThan(destinationY)
 
+    await page.clock.resume()
     const renamed = "Renamed tab A session"
     await workspace.push([
       {
@@ -814,7 +852,7 @@ test.describe("touch gestures in the mobile tab drawer", () => {
     await expect(target.locator("[data-titlebar-tab-title]")).toHaveText(renamed)
     await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
 
-    await expect(titles).toHaveText([c.title, renamed, b.title])
+    await expect(titles).toHaveText([c.title, renamed, b.title, ...rest.map((session) => session.title)])
     await expectPath(page, sessionHref(a.id))
     await source.tap()
     await expectPath(page, sessionHref(c.id))
