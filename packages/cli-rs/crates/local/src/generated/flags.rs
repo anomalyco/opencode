@@ -19,6 +19,7 @@ pub const FLAGS: &[&str] = &[
     "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",
+    "vercel_signin",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.

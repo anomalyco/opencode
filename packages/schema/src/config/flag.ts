@@ -37,6 +37,8 @@ export const registry = {
     "In the TUI, show videos inline, in a fullscreen viewer and in picture-in-picture, and attach videos to prompts.",
   mcp_apps:
     "Show MCP Apps (the io.modelcontextprotocol/ui extension) in the desktop app: the interactive view an MCP server attaches to a tool draws in a sandboxed frame under the call, and can call that server's tools with the session's permissions. Tools the server shows only to its app are hidden from the model.",
+  vercel_signin:
+    "Offer Sign in with Vercel for AI Gateway: OpenCode uses the Vercel OAuth token for inference, billed to a team the user picks, instead of an API key.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 

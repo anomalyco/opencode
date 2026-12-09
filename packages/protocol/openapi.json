@@ -20981,6 +20981,9 @@
               "mcp_apps": {
                 "type": "boolean"
               },
+              "vercel_signin": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {
