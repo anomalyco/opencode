@@ -7,8 +7,13 @@
 //!
 //! Desktop keeps no copy: a tab whose session its server can't give shows the unavailable panel.
 //! Written when the shown session settles (its stamp changed, nothing streaming), never per token;
-//! only its last [`MESSAGES`] messages, at most [`BYTES`].
+//! only its last [`MESSAGES`] messages, at most [`BYTES`] uncompressed (`zstd -1` packed by
+//! `opencode_kit::model::preview`). During the [`COPY_COOLDOWN_SECS`] per-session cooldown, the
+//! already-encoded `v7` compressed bytes are buffered in memory and only the SQLite write is
+//! deferred, so tab close (after transcript eviction), cross-server tab switches, window
+//! hide/close, and app quit (even mid-stream) flush them immediately without reading live state.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,31 +29,81 @@ const KEEP: usize = 30;
 /// How much of a session a copy keeps: what a reader scrolls back through offline.
 pub(crate) const MESSAGES: usize = 200;
 const BYTES: usize = 2 << 20;
+/// Minimum interval between background `rune.copy` SQLite writes for the same session.
+/// Urgent flushes (tab switch away, tab close, cross-server switch, hide/close, quit) bypass this.
+const COPY_COOLDOWN_SECS: f64 = 120.0;
+/// Sub-millisecond tolerance so early timer wakeups flush immediately instead of re-arming.
+const COOLDOWN_EPS: f64 = 1e-3;
+/// Upper bound on buffered sessions in [`Copies::deferred`] before flushing the oldest entry.
+const MAX_DEFERRED_SESSIONS: usize = 8;
+/// Upper bound on total compressed bytes buffered in [`Copies::deferred`] (`4 MiB`).
+const MAX_DEFERRED_BYTES: usize = 4 << 20;
 /// The copies, most recently written first (`[server, session]` pairs).
 const INDEX: (&str, &str) = ("rune.copies", "index");
 
-type ArrivedCopy = (String, String, Vec<Message>);
+type PayloadSig = (usize, u64);
+type ArrivedCopy = (String, String, Vec<Message>, Option<PayloadSig>);
 type EncodedCopy = (ServerKey, String, u64, Vec<u8>);
+
+/// Pre-encoded `v7` compressed copy waiting out [`COPY_COOLDOWN_SECS`] before hitting SQLite.
+struct DeferredCopy {
+    server: ServerKey,
+    stamp: u64,
+    bytes: Vec<u8>,
+    sig: PayloadSig,
+    /// Monotonic `host.clock()` deadline; preserved across in-cooldown replacements so continuous
+    /// rapid turns still flush every 120 s without starvation.
+    until: f64,
+}
 
 #[derive(Default)]
 pub struct Copies {
-    /// What each session's copy was last written (or read) from.
+    /// What each session's copy was last written to storage (or read from storage) from.
     written: HashMap<String, u64>,
-    /// Newest stamp queued for background encoding per session (prevents duplicate spawns and
-    /// drops stale worker output superseded by a newer stamp or synchronous shutdown write).
-    pending: HashMap<String, u64>,
-    /// Reads the storage thread answered: the server, the session and its decoded messages (none
-    /// when it had no copy), for the window's next poll.
+    /// `(len, hash)` of the last v7 payload persisted to or read from storage per session (scoped
+    /// by `server`), used to skip rewriting byte-identical copies. Never updated for deferred-only
+    /// buffered payloads.
+    written_sig: HashMap<String, PayloadSig>,
+    /// Monotonic `host.clock()` timestamp when each session's copy was last written to storage.
+    last_write: HashMap<String, f64>,
+    /// Pre-encoded `v7` payloads held back from SQLite by [`COPY_COOLDOWN_SECS`], keyed by session
+    /// ID. Flushing requires no live transcript lookup.
+    deferred: HashMap<String, DeferredCopy>,
+    /// Previously shown `(server, session_id)` route, used to flush a session's buffered copy
+    /// immediately on tab switch away, tab close, cross-server switch, or route to Home/Draft.
+    last_shown: Option<(ServerKey, String)>,
+    /// Last cooldown wake timestamp armed via `tx.wake_at`, avoiding duplicate wakes per poll.
+    armed_wake: Cell<Option<f64>>,
+    /// Newest `(server, stamp)` queued for background encoding per session (prevents duplicate
+    /// spawns, drops stale worker output superseded by a newer stamp or sync write, and lets
+    /// synchronous close/quit flush unlanded non-active workers).
+    pending: HashMap<String, (ServerKey, u64)>,
+    /// Reads the storage thread answered: the server, the session, its decoded messages (none
+    /// when it had no copy), and the raw v7 payload signature, for the window's next poll.
     arrived: Arc<Mutex<Vec<ArrivedCopy>>>,
     /// Lock-free flag set after pushing into `arrived`.
     has_arrived: Arc<AtomicBool>,
-    /// Copies finished encoding on a background worker, waiting to be handed to storage.
+    /// Copies finished encoding on a background worker, waiting to be stored or buffered.
     encoded: Arc<Mutex<Vec<EncodedCopy>>>,
     /// Lock-free flag set after pushing into `encoded`.
     has_encoded: Arc<AtomicBool>,
     /// Sessions asked for: answered or not, each is asked once a run (one with no copy gets one
     /// only by being shown, which fills its transcript anyway).
     asked: HashSet<String>,
+}
+
+impl Copies {
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub(crate) fn pending_iter(&self) -> impl Iterator<Item = (&str, &ServerKey)> {
+        self.pending.iter().map(|(id, (srv, _))| (id.as_str(), srv))
+    }
+
+    pub(crate) fn deferred_stamp(&self, server: &ServerKey, id: &str) -> Option<u64> {
+        self.deferred.get(id).filter(|d| d.server == *server).map(|d| d.stamp)
+    }
 }
 
 fn key(server: &str, session: &str) -> String {
@@ -82,8 +137,21 @@ pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
             &key(&server, &id),
             i64::from(preview::MIN_VERSION)..=i64::from(preview::VERSION),
             Box::new(move |bytes| {
-                let messages = bytes.and_then(|b| preview::decode(&b)).unwrap_or_default();
-                arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((server, id, messages));
+                let (messages, sig) = match bytes {
+                    Some(b) => {
+                        // Only seed `written_sig` for current-version rows so legacy v2..=v6
+                        // copies upgrade to compressed v7 on their first settled rewrite.
+                        let sig = (b.first() == Some(&preview::VERSION))
+                            .then(|| crate::preview::payload_sig(&server, &b));
+                        let msgs = preview::decode(&b).unwrap_or_default();
+                        (msgs, sig)
+                    }
+                    None => (Vec::new(), None),
+                };
+                arrived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((server, id, messages, sig));
                 has_arrived.store(true, Ordering::Release);
                 if let Some(w) = wake {
                     w();
@@ -93,11 +161,41 @@ pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
     }));
 }
 
+/// Arms at most one future wake for the earliest buffered cooldown deadline (`until > now`).
+/// Keeps idle wakeup count at zero once all deferred copies have flushed.
+fn arm_cooldown_wake(host: &dyn RestoreHost, tx: &mut Tx) {
+    let copies = &host.restore().copies;
+    if copies.deferred.is_empty() {
+        copies.armed_wake.set(None);
+        return;
+    }
+    let now = host.clock();
+    let next = copies
+        .deferred
+        .values()
+        .map(|d| d.until)
+        .filter(|&until| until.is_finite() && until > now + 1e-9)
+        .reduce(f64::min);
+    let Some(at) = next else {
+        copies.armed_wake.set(None);
+        return;
+    };
+    if let Some(prev) = copies.armed_wake.get()
+        && prev > now + 1e-9
+        && prev <= at + 1e-9
+    {
+        return;
+    }
+    copies.armed_wake.set(Some(at));
+    tx.wake_at(at);
+}
+
 /// The shown session without its transcript asks for its copy; copies that arrived go into
 /// transcripts nothing filled meanwhile, and an opening tab waiting on its page lands on its
 /// copy. True when the screen changed.
 pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
-    flush_encoded(host);
+    flush_encoded(host, false);
+    arm_cooldown_wake(host, tx);
     if let Some(id) = host.active_session_id()
         && !host.has_transcript(id)
         && let RestoreRoute::Session { server, id } = host.route()
@@ -109,16 +207,25 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
     if !has_arrived.load(Ordering::Acquire) || !has_arrived.swap(false, Ordering::AcqRel) {
         return false;
     }
-    let arrived = std::mem::take(&mut *host.restore().copies.arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let arrived = std::mem::take(
+        &mut *host.restore().copies.arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
     let mut changed = false;
-    for (server, id, messages) in arrived {
+    for (server, id, messages, sig) in arrived {
         if messages.is_empty() || host.active_server().as_str() != server || host.has_transcript(&id) {
             continue;
         }
         rune::marks::mark("state.copy");
         host.insert_transcript(id.clone(), Transcript::new(id.clone(), messages));
-        let stamp = host.transcript(&id).map(|t| crate::preview::stamp(&t.messages, host.transcript_version(&id))).unwrap_or_default();
-        host.restore_mut().copies.written.insert(id.clone(), stamp);
+        let stamp = host
+            .transcript(&id)
+            .map(|t| crate::preview::stamp(&t.messages, host.transcript_version(&id)))
+            .unwrap_or_default();
+        let copies = &mut host.restore_mut().copies;
+        copies.written.insert(id.clone(), stamp);
+        if let Some(sig) = sig {
+            copies.written_sig.insert(id.clone(), sig);
+        }
         host.on_copy_received(&id);
         host.settle_timeline_jump(tx);
         changed = true;
@@ -126,12 +233,39 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Whether session `id`'s copy needs writing for `stamp`. When `sync` is false, an in-flight
-/// background encode of the same `stamp` suppresses duplicate spawns; when `sync` is true
-/// (window hide/close/quit), unlanded background encodes still flush synchronously.
-pub(crate) fn copy_due(host: &dyn RestoreHost, id: &str, stamp: u64, sync: bool) -> bool {
+/// Updates the last-shown `(server, session)` route and returns the previous one when the window
+/// just switched away from a session (tab switch, tab close, cross-server switch, or Home/Draft).
+/// Avoids touching `restore_mut` when the route has not changed.
+pub(crate) fn track_shown(
+    host: &mut dyn RestoreHost,
+    current: Option<&(ServerKey, String)>,
+) -> Option<(ServerKey, String)> {
+    if host.restore().copies.last_shown.as_ref() == current {
+        return None;
+    }
+    std::mem::replace(&mut host.restore_mut().copies.last_shown, current.cloned())
+}
+
+/// Whether session `id` on `server` needs encoding for `stamp`.
+///
+/// When `sync` is false, already-persisted (`written`), already-buffered (`deferred`), and
+/// in-flight (`pending`) encodes of the same `stamp` suppress duplicate worker spawns. When `sync`
+/// is true (window hide/close/quit), unlanded background encodes flush synchronously unless
+/// already written to storage.
+pub(crate) fn copy_due(host: &dyn RestoreHost, server: &ServerKey, id: &str, stamp: u64, sync: bool) -> bool {
     let copies = &host.restore().copies;
-    copies.written.get(id) != Some(&stamp) && (sync || copies.pending.get(id) != Some(&stamp))
+    if copies.written.get(id) == Some(&stamp) {
+        return false;
+    }
+    if !sync {
+        if copies.deferred.get(id).is_some_and(|d| d.server == *server && d.stamp == stamp) {
+            return false;
+        }
+        if copies.pending.get(id).is_some_and(|(s, st)| s == server && *st == stamp) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Returns the suffix slice of `messages` that [`encode`] serializes.
@@ -139,7 +273,8 @@ pub(crate) fn encode_slice(messages: &[Message]) -> &[Message] {
     &messages[messages.len().saturating_sub(MESSAGES)..]
 }
 
-/// Encodes `messages` on a background worker thread and queues the bytes for [`flush_encoded`].
+/// Encodes `messages` on a background worker thread and queues the compressed `v7` bytes for
+/// [`flush_encoded`].
 pub(crate) fn queue_encode(
     host: &mut dyn RestoreHost,
     server: ServerKey,
@@ -150,14 +285,17 @@ pub(crate) fn queue_encode(
     let wake = host.waker();
     let (encoded, has_encoded) = {
         let copies = &mut host.restore_mut().copies;
-        copies.pending.insert(id.clone(), stamp);
+        copies.pending.insert(id.clone(), (server.clone(), stamp));
         (copies.encoded.clone(), copies.has_encoded.clone())
     };
     host.run_background(Box::new(move || {
         rune::marks::mark("state.copy.encode");
         let bytes = encode(&messages);
         rune::marks::mark("state.copy.encoded");
-        encoded.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((server, id, stamp, bytes));
+        encoded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((server, id, stamp, bytes));
         has_encoded.store(true, Ordering::Release);
         if let Some(w) = wake {
             w();
@@ -165,8 +303,9 @@ pub(crate) fn queue_encode(
     }));
 }
 
-/// Hands any background-encoded copies that are still current to storage.
-pub(crate) fn flush_encoded(host: &mut dyn RestoreHost) {
+/// Drains finished background-encoded copies that are still current, either writing immediately
+/// (`force`, non-active route, first write, or expired cooldown) or buffering in `deferred`.
+pub(crate) fn flush_encoded(host: &mut dyn RestoreHost, force: bool) {
     let has_encoded = &host.restore().copies.has_encoded;
     if !has_encoded.load(Ordering::Acquire) || !has_encoded.swap(false, Ordering::AcqRel) {
         return;
@@ -175,17 +314,193 @@ pub(crate) fn flush_encoded(host: &mut dyn RestoreHost) {
         &mut *host.restore().copies.encoded.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
     );
     for (server, id, stamp, bytes) in ready {
-        if host.restore().copies.pending.get(&id) == Some(&stamp) {
-            store_copy(host, &server, &id, stamp, bytes);
+        if host.restore().copies.pending.get(&id).is_some_and(|(s, st)| *s == server && *st == stamp) {
+            store_or_defer(host, &server, &id, stamp, bytes, force);
         }
     }
 }
 
-/// Writes session `id`'s copy on `server` (`bytes`, from [`encode`]) as of `stamp`.
-pub(crate) fn store_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str, stamp: u64, bytes: Vec<u8>) {
-    let copies = &mut host.restore_mut().copies;
-    copies.pending.remove(id);
-    copies.written.insert(id.to_owned(), stamp);
+/// Flushes a single session's buffered `v7` copy straight to SQLite (no live transcript needed).
+pub(crate) fn flush_deferred_session(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
+    if host.restore().copies.deferred.get(id).is_none_or(|d| d.server != *server) {
+        return;
+    }
+    if let Some(entry) = host.restore_mut().copies.deferred.remove(id) {
+        let clock = host.clock();
+        write_to_storage(host, &entry.server, id, entry.stamp, entry.bytes, entry.sig, clock);
+    }
+}
+
+/// Flushes buffered `v7` copies whose cooldown expired or that are no longer on screen — or, when
+/// `force_all` is true (window hide/close/quit), every buffered copy except `skip_id` (when the
+/// active session is about to synchronously encode a newer stamp on this same tick).
+/// Zero heap allocation when nothing is ready to flush.
+pub(crate) fn flush_due_deferred(
+    host: &mut dyn RestoreHost,
+    current_route: Option<&(ServerKey, String)>,
+    force_all: bool,
+    skip_id: Option<&str>,
+) {
+    if host.restore().copies.deferred.is_empty() {
+        return;
+    }
+    let clock = host.clock();
+    let mut due: Vec<String> = Vec::new();
+    for (id, d) in &host.restore().copies.deferred {
+        if skip_id == Some(id.as_str()) {
+            continue;
+        }
+        let is_active = current_route.is_some_and(|(s, i)| *s == d.server && i == id);
+        let expired = !d.until.is_finite() || !clock.is_finite() || clock + COOLDOWN_EPS >= d.until;
+        if force_all || !is_active || expired {
+            due.push(id.clone());
+        }
+    }
+    for id in due {
+        if let Some(entry) = host.restore_mut().copies.deferred.remove(&id) {
+            write_to_storage(host, &entry.server, &id, entry.stamp, entry.bytes, entry.sig, clock);
+        }
+    }
+}
+
+/// Stores session `id`'s encoded `v7` copy to SQLite immediately when `force` is true, the session
+/// is no longer shown (e.g. tab closed or switched mid-encode), it has not been written yet, or
+/// its [`COPY_COOLDOWN_SECS`] cooldown has elapsed. Otherwise buffers the compressed bytes in
+/// `deferred`, preserving the existing cooldown deadline and enforcing memory caps.
+pub(crate) fn store_or_defer(
+    host: &mut dyn RestoreHost,
+    server: &ServerKey,
+    id: &str,
+    stamp: u64,
+    bytes: Vec<u8>,
+    force: bool,
+) {
+    let sig = crate::preview::payload_sig(server.as_str(), &bytes);
+    let clock = host.clock();
+    let is_shown = host
+        .restore()
+        .copies
+        .last_shown
+        .as_ref()
+        .is_some_and(|(s, i)| s == server && i == id);
+    let cooldown_deadline = if !force && is_shown && clock.is_finite() {
+        host.restore().copies.last_write.get(id).and_then(|&last| {
+            let elapsed = clock - last;
+            (elapsed.is_finite() && elapsed >= 0.0 && elapsed + COOLDOWN_EPS < COPY_COOLDOWN_SECS)
+                .then_some(last + COPY_COOLDOWN_SECS)
+        })
+    } else {
+        None
+    };
+
+    if host.restore().copies.written_sig.get(id) == Some(&sig) {
+        let copies = &mut host.restore_mut().copies;
+        copies.pending.remove(id);
+        if copies.deferred.get(id).is_some_and(|d| d.server == *server) {
+            copies.deferred.remove(id);
+        }
+        copies.written.insert(id.to_owned(), stamp);
+        prune_maps(host, id);
+        // Intentionally skip bumping `rune.copies/index` on byte-identical payloads to avoid an
+        // extra 16 KiB SQLite page write on unchanged revisits (matching the `written` fast path).
+        return;
+    }
+
+    if let Some(deadline) = cooldown_deadline {
+        let displaced = {
+            let copies = &mut host.restore_mut().copies;
+            copies.pending.remove(id);
+            let until = copies
+                .deferred
+                .get(id)
+                .filter(|d| d.server == *server)
+                .map_or(deadline, |prev| prev.until.min(deadline));
+            let old = copies.deferred.insert(
+                id.to_owned(),
+                DeferredCopy { server: server.clone(), stamp, bytes, sig, until },
+            );
+            old.filter(|prev| prev.server != *server)
+        };
+        if let Some(prev) = displaced {
+            write_to_storage(host, &prev.server, id, prev.stamp, prev.bytes, prev.sig, clock);
+        }
+        enforce_deferred_budget(host, id);
+        return;
+    }
+
+    let displaced = {
+        let copies = &mut host.restore_mut().copies;
+        copies.pending.remove(id);
+        copies.deferred.remove(id).filter(|prev| prev.server != *server)
+    };
+    if let Some(prev) = displaced {
+        write_to_storage(host, &prev.server, id, prev.stamp, prev.bytes, prev.sig, clock);
+    }
+    write_to_storage(host, server, id, stamp, bytes, sig, clock);
+}
+
+fn enforce_deferred_budget(host: &mut dyn RestoreHost, prefer_keep: &str) {
+    loop {
+        let evict_id = {
+            let deferred = &host.restore().copies.deferred;
+            let total_bytes: usize = deferred.values().map(|d| d.bytes.len()).sum();
+            if deferred.len() <= MAX_DEFERRED_SESSIONS && total_bytes <= MAX_DEFERRED_BYTES {
+                break;
+            }
+            deferred
+                .iter()
+                .filter(|(k, _)| deferred.len() == 1 || k.as_str() != prefer_keep)
+                .min_by(|(_, a), (_, b)| a.until.total_cmp(&b.until))
+                .map(|(k, _)| k.clone())
+        };
+        let Some(id) = evict_id else { break };
+        if let Some(entry) = host.restore_mut().copies.deferred.remove(&id) {
+            let clock = host.clock();
+            write_to_storage(host, &entry.server, &id, entry.stamp, entry.bytes, entry.sig, clock);
+        }
+    }
+}
+
+fn prune_maps(host: &mut dyn RestoreHost, keep_id: &str) {
+    if host.restore().copies.written.len() <= 64 {
+        return;
+    }
+    let tabs = host.session_tab_ids();
+    let Copies { written, written_sig, last_write, pending, deferred, .. } = &mut host.restore_mut().copies;
+    let keep = |s: &String| s == keep_id || tabs.contains(s) || pending.contains_key(s) || deferred.contains_key(s);
+    written.retain(|s, _| keep(s));
+    written_sig.retain(|s, _| keep(s));
+    last_write.retain(|s, _| keep(s));
+}
+
+/// Persists `bytes` (already encoded as `v7`) to `cache` and updates `rune.copies/index` unless
+/// `(server, id)` is already at position 0 with no duplicates and within [`KEEP`].
+fn write_to_storage(
+    host: &mut dyn RestoreHost,
+    server: &ServerKey,
+    id: &str,
+    stamp: u64,
+    bytes: Vec<u8>,
+    sig: PayloadSig,
+    clock: f64,
+) {
+    let unchanged = {
+        let copies = &mut host.restore_mut().copies;
+        copies.written.insert(id.to_owned(), stamp);
+        let same = copies.written_sig.get(id) == Some(&sig);
+        if !same {
+            copies.written_sig.insert(id.to_owned(), sig);
+            if clock.is_finite() {
+                copies.last_write.insert(id.to_owned(), clock);
+            }
+        }
+        same
+    };
+    prune_maps(host, id);
+    if unchanged {
+        // See comment in `store_or_defer`: skip LRU index bump to avoid an extra SQLite write.
+        return;
+    }
     let (server, id) = (server.as_str().to_owned(), id.to_owned());
     let data: Arc<[u8]> = bytes.into();
     // The index's namespace is read lazily: it's updated on the storage thread once it's in.
@@ -196,6 +511,12 @@ pub(crate) fn store_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &st
             &[INDEX.0],
             Some(Box::new(move || {
                 let mut index: Vec<(String, String)> = store.state().json(INDEX.0, INDEX.1).unwrap_or_default();
+                if index.first().is_some_and(|(s, i)| *s == server && *i == id)
+                    && index.len() <= KEEP
+                    && !index[1..].iter().any(|(s, i)| *s == server && *i == id)
+                {
+                    return;
+                }
                 index.retain(|(s, i)| !(*s == server && *i == id));
                 index.insert(0, (server, id));
                 let evicted = index.split_off(index.len().min(KEEP));
