@@ -278,7 +278,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     // Office pages draw their Vello scenes into effect slots, and the new-session Easter egg its
     // pins and lodger; a window without one draws as Rune's default frame does.
     let app = app.compositor(compositor::AppCompositor::default());
-    menubar::install(
+    let app = menubar::install(
         app
             .gpu_backend(rune::GpuBackend::Metal)
             // Windows: opt into Rune's drag-only synchronized resize path so top/left-edge drags
@@ -322,7 +322,10 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
                 traffic_lights: Some((20.0, 25.0)),
                 drag_regions: true,
             }),
-    )
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    let app = app.on_active_trim(App::active_trim);
+    app
 }
 
 /// The windows' last step on the way out (`rune::fast_exit`), on the UI thread once every window's

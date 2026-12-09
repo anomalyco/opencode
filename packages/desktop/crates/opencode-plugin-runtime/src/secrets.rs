@@ -224,9 +224,8 @@ pub fn set(plugin_id: &str, key: &str, value: &str) -> bool {
 /// Deletes a secret in `plugin_id`'s isolated namespace from `store`. Returns `false` if absent,
 /// invalid, unavailable, or on backend error.
 ///
-/// Serializes same-service mutations (`delete_in` and `set_in`) so concurrent removals of one
-/// stored credential cannot both observe it present before either deletes it (upstream
-/// `Credentials::delete` treats a missing entry as `Ok(())`).
+/// Uses atomic `Credentials::delete -> Result<bool, CredentialError>` without reading secret bytes
+/// while keeping per-service serialization with `set_in`.
 pub fn delete_in(store: &Credentials, plugin_id: &str, key: &str) -> bool {
     let Some(service) = entry_service(plugin_id, key) else {
         return false;
@@ -234,14 +233,7 @@ pub fn delete_in(store: &Credentials, plugin_id: &str, key: &str) -> bool {
     if !available_in(store) {
         return false;
     }
-    with_service_lock(&service, || match store.read(&service) {
-        Ok(Some(cred)) => {
-            // Drop and zeroize the read `Credential` before deleting the entry.
-            drop(cred);
-            store.delete(&service).is_ok()
-        }
-        Ok(None) | Err(_) => false,
-    })
+    with_service_lock(&service, || store.delete(&service).unwrap_or(false))
 }
 
 /// Deletes a secret in `plugin_id`'s isolated namespace. Returns `false` if absent, invalid, or

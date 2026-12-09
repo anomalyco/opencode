@@ -203,9 +203,7 @@ pub(super) fn commit_phase(
 ) {
     let slot = s.kernel.slots.get_or_default(&super::SWEEP);
     slot.phase = next;
-    if matches!(prev, super::MemorySweep::Rested)
-        && matches!(next, super::MemorySweep::Scheduled { .. })
-    {
+    if matches!(prev, super::MemorySweep::Rested) && next.is_scheduled() {
         let _ = step_maintenance(&mut slot.maintenance, MaintenanceEvent::Activity { now });
     }
 }

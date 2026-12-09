@@ -570,6 +570,13 @@ impl App {
         crate::shell::memory_reclaim::rest_all(s, tx)
     }
 
+    /// `App::on_active_trim`: bounded periodic sweep on Rune's 30 s sustained active drawing
+    /// schedule (`RestEffect::TrimUnused`, zero idle wakeups). Returns `false` (no redraw).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn active_trim(s: &mut App, tx: &mut rune::Tx) -> bool {
+        crate::shell::memory_reclaim::active_trim(s, tx)
+    }
+
     /// `id` and its loaded parents, up to 32 steps.
     pub(crate) fn ancestors<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
         std::iter::successors(Some(id), |cur| self.session(cur)?.parent.as_deref()).take(33)
