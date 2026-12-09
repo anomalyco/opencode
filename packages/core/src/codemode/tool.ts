@@ -26,7 +26,7 @@ import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, S
 import { App } from "../app.js"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
-import { definition, normalizedName } from "../tool/runtime.js"
+import { definition, findDecline, normalizedName, type Decline } from "../tool/runtime.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
@@ -607,19 +607,37 @@ export const discardSaved: Effect.Effect<void> = Effect.gen(function* () {
 })
 
 // A nested call runs as the execute call's child. The program sees the same failure text the model gets for a
-// direct call.
-const nestedCall = <A, E>(parentID: CallID, effect: Effect.Effect<A, E>) =>
+// direct call, while a user decline interrupts the program so it cannot be caught and resurfaces once the run ends.
+const nestedCall = <A, E>(
+  parentID: CallID,
+  effect: Effect.Effect<A, E>,
+  onDecline?: (decline: Decline) => Effect.Effect<never>,
+) =>
   effect.pipe(
     Effect.provideService(Parent, parentID),
+    (nested) => (onDecline === undefined ? nested : Effect.catchCauseFilter(nested, findDecline, onDecline)),
     Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
   )
 
+// Built-in extensions (Bun file APIs, fetch) ask Permission.Service directly rather than through nestedCall.
+const guardPermission = (
+  permission: Permission.Interface,
+  onDecline: (decline: Decline) => Effect.Effect<never>,
+): Permission.Interface => ({
+  ...permission,
+  assert: (request) => permission.assert(request).pipe(Effect.catchCauseFilter(findDecline, onDecline)),
+})
+
 // A durable tool's phases as nested calls of the execute call `context` runs under (already marked `codemode`).
-const nestedPhases = (durable: Durable, context: ToolContext) => ({
+const nestedPhases = (
+  durable: Durable,
+  context: ToolContext,
+  onDecline?: (decline: Decline) => Effect.Effect<never>,
+) => ({
   start: (name: string, tool: Info, input: unknown) =>
-    nestedCall(context.id, durable.start(name, tool, input, context)),
+    nestedCall(context.id, durable.start(name, tool, input, context), onDecline),
   wait: (name: string, tool: Info, data: Schema.Json) =>
-    nestedCall(context.id, durable.wait(name, tool, data, context)),
+    nestedCall(context.id, durable.wait(name, tool, data, context), onDecline),
   cancel: (name: string, tool: Info, data: Schema.Json) =>
     durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
 })
@@ -711,10 +729,15 @@ export const create = (options: {
         record(() => {}),
         restored?.diffs,
       )
+      const declined = yield* Ref.make<Decline | undefined>(undefined)
+      const onDecline = (decline: Decline) =>
+        Ref.update(declined, (current) => current ?? decline).pipe(Effect.andThen(Effect.interrupt))
       // Durable phases run as nested calls of the execute call. The registry's runner sets their ID, progress and
       // cancel itself, so only the execute call's context is passed on.
       const phases =
-        options.durable === undefined ? undefined : nestedPhases(options.durable, { ...context, codemode: true })
+        options.durable === undefined
+          ? undefined
+          : nestedPhases(options.durable, { ...context, codemode: true }, onDecline)
       const collect = (index: number, executed: Result) => {
         const outputFileParts = outputFiles(resultContent(executed))
         return outputFileParts.length > 0
@@ -722,7 +745,7 @@ export const create = (options: {
           : Effect.void
       }
       const settled = Effect.gen(function* () {
-        const executed = yield* run.run().pipe(
+        const exit = yield* run.run().pipe(
           // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
           Effect.catch((error) =>
             error instanceof CodeMode.SnapshotError
@@ -766,6 +789,7 @@ export const create = (options: {
                       },
                     },
                   }),
+                  onDecline,
                 )
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 const executed = yield* CodeModeDiffs.around(diffs, name, input, call).pipe(
@@ -840,7 +864,7 @@ export const create = (options: {
           Effect.provide(
             yield* executionServices(
               context,
-              options.permission,
+              guardPermission(options.permission, onDecline),
               options.mode,
               options.services,
               options.api,
@@ -849,7 +873,11 @@ export const create = (options: {
             ),
           ),
           Effect.provideService(CodeModeDiffs.Service, diffs),
+          Effect.exit,
         )
+        const decline = yield* Ref.get(declined)
+        if (decline) return yield* Effect.die(decline)
+        const executed = yield* exit
         if (executed.ok === "suspended") return undefined
         const toolCalls = calls.slice()
         const collected = (yield* Ref.get(files))
@@ -1246,35 +1274,49 @@ export const check = (
 ) => {
   const program = prepare(input.code)
   if (!program.ok) return Effect.succeed<CodeMode.Result>({ ok: false, error: program.error, toolCalls: [] })
-  // Durable phases run as nested calls of the execute call, failing as a direct call would.
-  const context = { ...input.context, codemode: true }
-  const nested = durable === undefined ? undefined : nestedPhases(durable, context)
-  const phases: DurablePhases | undefined = nested && {
-    start: nested.start,
-    wait: (name, tool, data) => nested.wait(name, tool, data).pipe(Effect.map(resultValue)),
-    cancel: nested.cancel,
-  }
-  return CodeMode.make({
-    tools: inventoryTools(inventory),
-    extensions,
-    hooks: runHooks,
-    limits: input.limits,
-  })
-    .execute(program.script, program.inputs ? { ...input.bindings, inputs: program.inputs } : input.bindings, {
-      extensions: runExtensions(input.mode),
+  return Effect.gen(function* () {
+    const declined = yield* Ref.make<Decline | undefined>(undefined)
+    const onDecline = (decline: Decline) =>
+      Ref.update(declined, (current) => current ?? decline).pipe(Effect.andThen(Effect.interrupt))
+    // Durable phases run as nested calls of the execute call, failing as a direct call would.
+    const context = { ...input.context, codemode: true }
+    const nested = durable === undefined ? undefined : nestedPhases(durable, context, onDecline)
+    const phases: DurablePhases | undefined = nested && {
+      start: nested.start,
+      wait: (name, tool, data) => nested.wait(name, tool, data).pipe(Effect.map(resultValue)),
+      cancel: nested.cancel,
+    }
+    const exit = yield* CodeMode.make({
+      tools: inventoryTools(inventory),
+      extensions,
+      hooks: runHooks,
+      limits: input.limits,
     })
-    .pipe(
-      Effect.provideService(Run, {
-        executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
-        durable: phases,
-        hooks: {},
-      }),
-      (program) =>
-        Effect.flatMap(executionServices(input.context, input.permission, input.mode, input.services), (services) =>
-          Effect.provide(program, services),
-        ),
-      Effect.scoped,
-    )
+      .execute(program.script, program.inputs ? { ...input.bindings, inputs: program.inputs } : input.bindings, {
+        extensions: runExtensions(input.mode),
+      })
+      .pipe(
+        Effect.provideService(Run, {
+          executeTool: (name, tool, input) =>
+            executeTool(name, tool, input).pipe(
+              Effect.catchCauseFilter(findDecline, onDecline),
+              Effect.map(resultValue),
+            ),
+          durable: phases,
+          hooks: {},
+        }),
+        (program) =>
+          Effect.flatMap(
+            executionServices(input.context, guardPermission(input.permission, onDecline), input.mode, input.services),
+            (services) => Effect.provide(program, services),
+          ),
+        Effect.scoped,
+        Effect.exit,
+      )
+    const decline = yield* Ref.get(declined)
+    if (decline) return yield* Effect.die(decline)
+    return yield* exit
+  })
 }
 
 /** Whether a registered tool's Code Mode call may run again after a suspend. */
