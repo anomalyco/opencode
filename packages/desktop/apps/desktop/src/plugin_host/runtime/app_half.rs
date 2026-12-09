@@ -211,6 +211,7 @@ pub fn stop(id: &str) {
     let gone = HALVES.with_borrow_mut(|h| h.iter().position(|a| &*a.half.id == id).map(|i| h.remove(i)));
     if let Some(a) = gone {
         fire_half_signal(&a, None, "ctx.Disposing", Some(Data::String(DisposeReason::Disable.as_str().to_owned())));
+        a.script.close_completions();
         services::reap(&a.half, None);
         services::notifications::reap_app(id);
         services::store::withdraw_owner(id, Kind::App, None);
@@ -278,6 +279,7 @@ fn run_dispose_all(app: Option<&App>) {
     }
     for a in halves {
         fire_half_signal(&a, app, "ctx.Disposing", Some(Data::String(DisposeReason::Quit.as_str().to_owned())));
+        a.script.close_completions();
         services::reap(&a.half, None);
         services::store::withdraw_owner(&a.half.id, Kind::App, None);
     }

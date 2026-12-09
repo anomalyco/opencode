@@ -258,6 +258,7 @@ pub fn dispose_window(app: &mut App, reason: opencode_plugin_spec::DisposeReason
         let vm = app.plugins.list[i].script().and_then(|s| s.vm_id()).or_else(|| half.adopted_vm.get());
         if let Some(script) = app.plugins.list[i].script() {
             fire_disposing(app, &half, script, reason);
+            script.close_completions();
         }
         services::reap(&half, None);
         if let Some(vm) = vm {
@@ -277,6 +278,7 @@ fn stop(app: &mut App, i: usize, script: Script) {
     let half = app.plugins.list[i].half.clone();
     let vm = script.vm_id().or_else(|| half.adopted_vm.get());
     fire_disposing(app, &half, &script, opencode_plugin_spec::DisposeReason::Disable);
+    script.close_completions();
     drop(script);
     half.adopted_vm.set(None);
     half.in_flight_async.borrow_mut().clear();

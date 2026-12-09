@@ -9,7 +9,6 @@ pub mod askpass;
 pub mod audio;
 pub mod bindings;
 pub mod boot;
-pub mod bytes;
 pub mod catalogs;
 pub mod chunk;
 pub mod console;

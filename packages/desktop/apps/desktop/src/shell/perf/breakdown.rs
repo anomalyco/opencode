@@ -30,7 +30,7 @@ use crate::App;
 
 /// Collects disjoint, non-zero `("app.*", bytes)` rows for `CaptureExport::with_memory_breakdown`.
 pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
-    let mut out = Vec::with_capacity(29);
+    let mut out = Vec::with_capacity(30);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -54,11 +54,12 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     push("app.media.md_bytes", media.md_bytes);
     push("app.session_view.tls", session_view::tools::tls_cache_bytes());
 
-    let (vm_window, vm_app, plugin_resources, plugin_host_caches) = collect_plugins(app, &mut seen_bytes);
-    push("app.plugins.vm_window", vm_window);
-    push("app.plugins.vm_app", vm_app);
-    push("app.plugins.resources", plugin_resources);
-    push("app.plugins.host_caches", plugin_host_caches);
+    let plugins = collect_plugins(app, &mut seen_bytes);
+    push("app.plugins.vm_window", plugins.vm_window);
+    push("app.plugins.vm_app", plugins.vm_app);
+    push("app.plugins.resources", plugins.resources);
+    push("app.plugins.host_caches", plugins.host_caches);
+    push("app.plugins.completions", plugins.completions);
 
     if let Some(files) = app.kernel.slots.try_untracked(&crate::files::FILES) {
         let (docs, images, paths) = files.estimated_bytes();
@@ -174,7 +175,15 @@ fn pages_bytes(pages: &crate::session_pages::State, seen_bytes: &mut HashSet<usi
     total
 }
 
-fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> (usize, usize, usize, usize) {
+struct PluginBreakdown {
+    vm_window: usize,
+    vm_app: usize,
+    resources: usize,
+    host_caches: usize,
+    completions: usize,
+}
+
+fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdown {
     use crate::plugin_host::cx::{Answer, Dep};
     use crate::plugin_host::ui::panel_cache::{AnswerEntry, AnswerKey, Listed, ListedKey, ListedKeyRef};
     use opencode_plugin_spec::PanelTab;
@@ -183,6 +192,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> (usize, usize,
     let mut seen_halves: HashSet<usize> = HashSet::new();
     let mut seen_tabs: HashSet<usize> = HashSet::new();
     let mut vm_window = 0usize;
+    let mut completions = 0usize;
     let mut resources = 0usize;
     let mut host_caches = 0usize;
 
@@ -224,6 +234,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> (usize, usize,
     for plugin in &plugins.list {
         if let Some(script) = plugin.script() {
             vm_window = vm_window.saturating_add(script.memory());
+            completions = completions.saturating_add(script.completion_usage().bytes);
         }
         add_half(&plugin.half);
     }
@@ -231,6 +242,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> (usize, usize,
     let mut vm_app = 0usize;
     let _ = crate::plugin_host::runtime::app_half::each(|half| {
         vm_app = vm_app.saturating_add(half.script.memory());
+        completions = completions.saturating_add(half.script.completion_usage().bytes);
         add_half(&half.half);
         None::<()>
     });
@@ -315,7 +327,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> (usize, usize,
         host_caches = host_caches.saturating_add(images.estimated_bytes(seen_bytes));
     }
 
-    (vm_window, vm_app, resources, host_caches)
+    PluginBreakdown { vm_window, vm_app, resources, host_caches, completions }
 }
 
 fn transcripts_bytes(map: &HashMap<String, Transcript>, seen_bytes: &mut HashSet<usize>) -> usize {

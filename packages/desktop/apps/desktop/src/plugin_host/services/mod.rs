@@ -75,7 +75,6 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
     process::reap(half, keep_vm);
     websocket::reap(half, keep_vm);
     workspace::reap(half, keep_vm);
-    half.bytes_stash.reap(keep_vm);
     app_meta::reap_plugin_badge(Rc::as_ptr(&half.token) as usize, keep_vm);
     let gone: Vec<Held> = {
         let mut held = half.held.borrow_mut();
@@ -117,10 +116,10 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Sessions" | "Models" | "Server" | "Servers" | "Theme" => {
             session::build(ctx, vmx, name, obj)?
         }
-        "Http" => net::build(ctx, vmx, name, obj)?,
+        "Http" => net::build(ctx, obj)?,
         "Workspace" => {
             workspace::build(ctx, vmx, obj)?;
-            workspace_fs::build(ctx, vmx, obj)?;
+            workspace_fs::build(ctx, obj)?;
             super::native::build(ctx, vmx, name, obj)?;
         }
         "Secrets" => secrets::build(ctx, vmx, obj)?,

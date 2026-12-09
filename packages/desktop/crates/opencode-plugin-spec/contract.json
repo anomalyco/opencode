@@ -2682,7 +2682,7 @@
       { "name": "Endpoint", "kind": "method", "sig": "(key: string?) -> ServerEndpointInfo?", "since": "1.15", "doc": "Returns a server's base URL and `sameMachine` flag (defaults to the window's active server, or `local` in the app half). Never exposes credentials." },
       { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the list or a server's state changes." }
     ] },
-    { "name": "Http", "halves": ["window", "app"], "rustReason": "FetchAsync wraps its Promise in FETCH_BYTES_JS to claim raw Uint8Array payloads from ByteStash (64 pending / 256 MiB per-half cap) and validates binary HttpRequest.bytes before record decoding", "doc": "HTTP requests off the UI thread.", "members": [
+    { "name": "Http", "halves": ["window", "app"], "rustReason": "FetchAsync validates binary HttpRequest.bytes before record decoding and resolves binary responses via Completer::try_complete with a custom quota-error fallback", "doc": "HTTP requests off the UI thread.", "members": [
       { "name": "FetchAsync", "kind": "method", "sig": "(request: HttpRequest) -> HttpResponse", "yields": true, "doc": "Sends a request." }
     ] },
     { "name": "Process", "halves": ["window", "app"], "rust": true, "doc": "Child processes the host supervises.", "members": [

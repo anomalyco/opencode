@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use rune::{TextStyle, Tx};
 use rune_psychoscript::bridge::{HostCtx, Val};
-use rune_psychoscript::{Data, Host, JsError, JsFn, JsObj, JsResult, LogLevel, ScriptOptions};
+use rune_psychoscript::{CompletionLimits, Data, Host, JsError, JsFn, JsObj, JsResult, LogLevel, ScriptOptions};
 
 pub use opencode_plugin_runtime::theme::palette;
 use opencode_plugin_runtime::theme::shadows;
@@ -84,6 +84,7 @@ pub fn options(half: Rc<Half>) -> ScriptOptions {
     let around_half = half.clone();
     let mut options = ScriptOptions::new()
         .with_ui(kind == Kind::Window)
+        .completion_limits(CompletionLimits::DEFAULT)
         .strict_props(strict_props)
         .palette(Rc::new(palette))
         .shadows(Rc::new(shadows))

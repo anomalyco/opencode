@@ -11,8 +11,8 @@ use opencode_plugin_runtime::bindings::{
 use opencode_plugin_spec as spec;
 
 use super::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Key, Val, arg_opt_i64, arg_str,
-    arg_val, async_method, bytes_of, json_to_data, make_bytes, map,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Key, Val, arg_str, arg_val,
+    async_method, bytes_of, json_to_data, map,
 };
 use crate::App;
 use crate::plugin_host::cx;
@@ -25,48 +25,10 @@ const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_HTTP_TIMEOUT_S: f64 = 0.1;
 const MAX_HTTP_TIMEOUT_S: f64 = 3600.0;
 
-const FETCH_BYTES_JS: &str = r#"
-return (function(rawFetch, take) {
-  return function(req) {
-    return rawFetch(req).then(function(res) {
-      if (res != null && typeof res === "object" && res._bytesToken != null) {
-        res.bytes = take(res._bytesToken);
-        delete res._bytesToken;
-      }
-      return res;
-    });
-  };
-});
-"#;
-
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, _name: &str, obj: Val) -> JsResult<()> {
+pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     const KEY_FETCH_ASYNC: Key = Key::new("FetchAsync");
-    let stash = vmx.half.bytes_stash.clone();
-    let v_vm = vmx.clone();
-    let raw_fetch = opencode_plugin_runtime::js::tracked_async_fn(
-        ctx,
-        "Http.FetchAsync",
-        move |ctx, args, done| fetch(ctx, args, done, &stash, v_vm.vm.get()),
-    )?;
-
-    let stash = vmx.half.bytes_stash.clone();
-    let take = ctx.new_local_fn("take_http_bytes", move |ctx, args| {
-        let token = arg_opt_i64(args, 0).map_err(|e| e.to_val(ctx))?;
-        let Some(tok) = token.filter(|&t| t > 0) else {
-            return Ok(Val::NULL);
-        };
-        match stash.take(tok as u64) {
-            Some(bytes) => Ok(make_bytes(ctx, &bytes)),
-            None => Ok(Val::NULL),
-        }
-    });
-    let wrap = opencode_plugin_runtime::chunk::eval_call(
-        ctx,
-        "=Http.FetchAsync",
-        FETCH_BYTES_JS,
-        &[raw_fetch, take],
-    )?;
-    ctx.obj_set(obj, KEY_FETCH_ASYNC, wrap);
+    let fetch_fn = opencode_plugin_runtime::js::tracked_async_fn(ctx, "Http.FetchAsync", fetch)?;
+    ctx.obj_set(obj, KEY_FETCH_ASYNC, fetch_fn);
     Ok(())
 }
 
@@ -431,13 +393,7 @@ fn rpc(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: b
 }
 
 /// `Http.FetchAsync(request)`: any URL, off the UI thread; supports text and binary `Uint8Array` bodies.
-fn fetch(
-    ctx: &mut HostCtx<'_>,
-    args: DirectArgs<'_>,
-    done: Completer,
-    stash: &opencode_plugin_runtime::bytes::ByteStash,
-    vm: u64,
-) -> JsResult<()> {
+fn fetch(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let req_val = arg_val(args, 0);
     let req_bytes = if ctx.is_object(req_val) {
         const KEY_BYTES: Key = Key::new("bytes");
@@ -454,8 +410,7 @@ fn fetch(
     let req: spec::HttpRequest = Data::from_val(ctx, req_val)
         .decode()
         .map_err(|e| JsError::runtime(format!("HttpRequest: {e}")))?;
-    let stash = stash.clone();
-    crate::plugin_host::tasks::run(move || done.complete(send(&req, req_bytes, &stash, vm)));
+    crate::plugin_host::tasks::run(move || send(&req, req_bytes, done));
     Ok(())
 }
 
@@ -470,12 +425,10 @@ fn is_loopback(url: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-fn send(
-    r: &spec::HttpRequest,
-    req_bytes: Option<Vec<u8>>,
-    stash: &opencode_plugin_runtime::bytes::ByteStash,
-    vm: u64,
-) -> Data {
+fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer) {
+    if !done.is_live() {
+        return;
+    }
     let timeout = r
         .timeout
         .filter(|t| t.is_finite())
@@ -526,8 +479,14 @@ fn send(
     };
     let mut resp = match sent {
         Ok(Ok(resp)) => resp,
-        Ok(Err(e)) => return failed(e.to_string()),
-        Err(e) => return failed(e.to_string()),
+        Ok(Err(e)) => {
+            done.complete(failed(e.to_string()));
+            return;
+        }
+        Err(e) => {
+            done.complete(failed(e.to_string()));
+            return;
+        }
     };
     let status = resp.status().as_u16();
     let headers = resp
@@ -542,37 +501,50 @@ fn send(
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok());
         if declared.is_some_and(|n| n > MAX_HTTP_BINARY_BYTES) {
-            return failed("response exceeds 64 MiB limit".into());
+            done.complete(failed("response exceeds 64 MiB limit".into()));
+            return;
         }
-        return match resp.body_mut().with_config().limit(MAX_HTTP_BINARY_BYTES).read_to_vec() {
+        if !done.is_live() {
+            return;
+        }
+        match resp.body_mut().with_config().limit(MAX_HTTP_BINARY_BYTES).read_to_vec() {
             Ok(bytes) => {
-                let Some(token) = stash.insert(vm, bytes) else {
-                    return failed("binary response buffer budget exceeded".into());
-                };
-                map([
+                let response = map([
                     ("ok", Data::Bool((200..300).contains(&status))),
                     ("status", Data::Integer(i64::from(status))),
                     ("headers", Data::Map(headers)),
                     ("text", Data::String(String::new())),
-                    ("_bytesToken", Data::Integer(token as i64)),
+                    ("bytes", Data::Bytes(bytes)),
+                ]);
+                match done.try_complete(response) {
+                    Ok(()) | Err(rune_psychoscript::CompleteError::Closed) => {}
+                    Err(rune_psychoscript::CompleteError::BudgetExceeded { completer, .. }) => {
+                        completer.complete(failed("binary response buffer budget exceeded".into()));
+                    }
+                }
+            }
+            Err(e) => done.complete(failed(e.to_string())),
+        }
+        return;
+    }
+    if !done.is_live() {
+        return;
+    }
+    done.complete(
+        match resp.body_mut().with_config().limit(MAX_HTTP_TEXT_BYTES).read_to_string() {
+            Ok(text) => {
+                let json = serde_json::from_str::<serde_json::Value>(&text).ok();
+                map([
+                    ("ok", Data::Bool((200..300).contains(&status))),
+                    ("status", Data::Integer(i64::from(status))),
+                    ("headers", Data::Map(headers)),
+                    ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
+                    ("text", Data::String(text)),
                 ])
             }
             Err(e) => failed(e.to_string()),
-        };
-    }
-    match resp.body_mut().with_config().limit(MAX_HTTP_TEXT_BYTES).read_to_string() {
-        Ok(text) => {
-            let json = serde_json::from_str::<serde_json::Value>(&text).ok();
-            map([
-                ("ok", Data::Bool((200..300).contains(&status))),
-                ("status", Data::Integer(i64::from(status))),
-                ("headers", Data::Map(headers)),
-                ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
-                ("text", Data::String(text)),
-            ])
-        }
-        Err(e) => failed(e.to_string()),
-    }
+        },
+    );
 }
 
 pub(super) fn save_download_spec(

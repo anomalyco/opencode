@@ -17,53 +17,19 @@ use opencode_plugin_runtime::bindings::{
 };
 use opencode_plugin_spec as spec;
 
-use super::{Completer, Data, DirectArgs, HostCtx, JsResult, Val, arg_opt_i64, arg_str, make_bytes};
+use super::{Completer, Data, DirectArgs, HostCtx, JsResult, Val, arg_str};
 use crate::App;
 use crate::plugin_host::cx;
-use crate::plugin_host::vm::Vmx;
 
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_READ_BYTES: u64 = 32 << 20;
 
-const READ_BYTES_JS: &str = r#"
-return (function(rawRead, take) {
-  return function(path) {
-    return rawRead(path).then(function(tok) {
-      if (tok == null) return null;
-      return take(tok);
-    });
-  };
-});
-"#;
-
-/// Attaches the handwritten `Workspace.ReadBytesAsync` wrapper (stashed `Vec<u8>` returned as a
-/// native JS `Uint8Array` via `ByteStash`).
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    // Wrap Workspace.ReadBytesAsync so the stashed Vec<u8> returns as a native JS `Uint8Array`.
-    let stash = vmx.half.bytes_stash.clone();
-    let v_vm = vmx.clone();
-    let raw_read = opencode_plugin_runtime::js::tracked_async_fn(ctx, "Workspace.ReadBytesAsync", move |ctx, args, done| {
-        read_bytes(ctx, args, done, &stash, v_vm.vm.get())
-    })?;
-
-    let stash = vmx.half.bytes_stash.clone();
-    let take = ctx.new_local_fn("take_ws_bytes", move |ctx, args| {
-        let token = arg_opt_i64(args, 0).map_err(|e| e.to_val(ctx))?;
-        let Some(tok) = token.filter(|&t| t > 0) else {
-            return Ok(Val::NULL);
-        };
-        match stash.take(tok as u64) {
-            Some(bytes) => Ok(make_bytes(ctx, &bytes)),
-            None => Ok(Val::NULL),
-        }
-    });
-    let wrap = opencode_plugin_runtime::chunk::eval_call(
-        ctx,
-        "=Workspace.ReadBytesAsync",
-        READ_BYTES_JS,
-        &[raw_read, take],
-    )?;
-    ctx.obj_set(obj, binding::KEY_READ_BYTES_ASYNC, wrap);
+/// Attaches the handwritten `Workspace.ReadBytesAsync` method (resolving native `Data::Bytes`
+/// directly into a JS `Uint8Array` under the script's bounded completion budget).
+pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
+    let read_fn =
+        opencode_plugin_runtime::js::tracked_async_fn(ctx, "Workspace.ReadBytesAsync", read_bytes)?;
+    ctx.obj_set(obj, binding::KEY_READ_BYTES_ASYNC, read_fn);
     Ok(())
 }
 
@@ -320,33 +286,31 @@ pub(super) fn read_file_spec(path: String, done: TypedCompleter<spec::ReadResult
     }
 }
 
-fn read_bytes(
-    ctx: &mut HostCtx<'_>,
-    args: DirectArgs<'_>,
-    done: Completer,
-    stash: &opencode_plugin_runtime::bytes::ByteStash,
-    vm: u64,
-) -> JsResult<()> {
+fn read_bytes(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let path = arg_str(ctx, args, 0)?;
     let Ok(root) = resolve_local_workspace_root() else {
         done.complete(Data::Nil);
         return Ok(());
     };
-    let stash = stash.clone();
     #[cfg(not(target_arch = "wasm32"))]
     crate::plugin_host::tasks::run(move || {
+        if !done.is_live() {
+            return;
+        }
         let Ok(bytes) = read_bytes_confined_limit(&root, &path, MAX_READ_BYTES) else {
             done.complete(Data::Nil);
             return;
         };
-        match stash.insert(vm, bytes) {
-            Some(tok) => done.complete(Data::Integer(tok as i64)),
-            None => done.complete(Data::Nil),
+        match done.try_complete(Data::Bytes(bytes)) {
+            Ok(()) | Err(rune_psychoscript::CompleteError::Closed) => {}
+            Err(rune_psychoscript::CompleteError::BudgetExceeded { completer, .. }) => {
+                completer.complete(Data::Nil);
+            }
         }
     });
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (path, vm, root, stash);
+        let _ = (path, root);
         done.complete(Data::Nil);
     }
     Ok(())
