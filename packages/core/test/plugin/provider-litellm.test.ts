@@ -64,7 +64,7 @@ const proxy = Effect.acquireRelease(
       fetch: async (request) => {
         const url = new URL(request.url)
         const origin = url.origin
-        const authorized = ["Bearer sk-key", `Bearer ${state.live.access}`].includes(
+        const authorized = ["Bearer sk-key", "Bearer corp-token", `Bearer ${state.live.access}`].includes(
           request.headers.get("authorization") ?? "",
         )
         state.requests.push({ path: url.pathname, headers: request.headers })
@@ -279,6 +279,45 @@ describe("LiteLLMPlugin", () => {
         expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
         expect(litellm.state.requests[0]?.headers.get("authorization")).toBe("Bearer sk-key")
         expect(litellm.state.requests[0]?.headers.get("x-tenant")).toBe("engineering")
+      }),
+    ),
+  )
+
+  it.live("authenticates discovery with the identity the provider names, as chat does", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const config = yield* Config.Test
+        const credentials = yield* Credential.Service
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            info: decode({
+              experimental: { litellm: true, identities: true },
+              identities: {
+                corp: {
+                  type: "command",
+                  name: "Corp SSO",
+                  command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+                },
+              },
+              providers: {
+                litellm: {
+                  identity: "corp",
+                  settings: { baseURL: litellm.origin },
+                  headers: { "X-Tenant": "{identity:corp}" },
+                },
+              },
+            }),
+          }),
+        ])
+        // Chat ignores a saved key once the provider names an identity, so discovery must too.
+        yield* credentials.create({ integrationID, value: Credential.Key.make({ type: "key", key: "sk-key" }) })
+        yield* install()
+
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
+        expect(litellm.state.requests[0]?.headers.get("authorization")).toBe("Bearer corp-token")
+        expect(litellm.state.requests[0]?.headers.get("x-tenant")).toBe("corp-token")
       }),
     ),
   )
