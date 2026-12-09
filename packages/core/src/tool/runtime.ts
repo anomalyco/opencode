@@ -2,9 +2,20 @@ import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
-import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaAST, SchemaIssue, SchemaRepresentation } from "effect"
+import {
+  Cause,
+  Effect,
+  JsonPointer,
+  JsonSchema,
+  Result,
+  Schema,
+  SchemaAST,
+  SchemaIssue,
+  SchemaRepresentation,
+} from "effect"
 import { $ZodType, toJSONSchema } from "zod/v4/core"
 import { Permission } from "../permission.js"
+import { QuestionTool } from "./plugin/question.js"
 
 const formatEffectIssues = SchemaIssue.makeFormatterStandardSchemaV1()
 
@@ -84,6 +95,26 @@ export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode 
       ...(result.metadata === undefined ? {} : { metadata: result.metadata }),
     }
   })
+
+/** A user decline that must halt the current model turn instead of surfacing as tool output. */
+export type Decline = Permission.DeclinedError | QuestionTool.CancelledError
+
+/** Finds a user decline in a tool call's cause, including one a wrapper attached to a Tool.Error. */
+export const findDecline = <E>(cause: Cause.Cause<E>): Result.Result<Decline, Cause.Cause<E>> => {
+  const decline = cause.reasons
+    .map((r) =>
+      Cause.isDieReason(r)
+        ? r.defect
+        : Cause.isFailReason(r) && r.error instanceof Tool.Error
+          ? r.error.error
+          : undefined,
+    )
+    .find(
+      (value): value is Decline =>
+        value instanceof Permission.DeclinedError || value instanceof QuestionTool.CancelledError,
+    )
+  return decline ? Result.succeed(decline) : Result.fail(cause)
+}
 
 export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool.Context) =>
   Effect.gen(function* () {

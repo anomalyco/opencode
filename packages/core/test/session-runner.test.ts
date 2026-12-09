@@ -66,7 +66,7 @@ import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { Tool } from "@opencode/core/tool"
-import type { Info as ToolInfo } from "@opencode/schema/tool"
+import { durable as durableExecute, type Info as ToolInfo } from "@opencode/schema/tool"
 import {
   InstructionStateTable,
   SessionInboxTable,
@@ -735,6 +735,49 @@ const websocketDisconnected = () =>
       code: "1006",
       delivery: "accepted",
     }),
+  })
+
+const declineInCodeMode = (
+  s: Scenario,
+  code: string,
+  execute: ToolInfo["execute"] = () => Effect.die(new Permission.DeclinedError()),
+) =>
+  Effect.gen(function* () {
+    const later: string[] = []
+    yield* transformTools(yield* Tool.Service, {
+      declined: {
+        name: "declined",
+        description: "Fail because the user declined approval",
+        input: Schema.Struct({}),
+        output: Schema.Struct({}),
+        execute,
+      },
+      later: {
+        name: "later",
+        description: "Run after the declined call",
+        input: Schema.Struct({}),
+        output: Schema.Struct({}),
+        execute: () => Effect.sync(() => later.push("later")).pipe(Effect.as({ output: {} })),
+      },
+    })
+    yield* s.admit("Run code")
+    yield* s.llm.push(TestLLM.toolCall("call-execute", "execute", { code }))
+
+    const exit = yield* s.resume.pipe(Effect.exit)
+
+    expect(exit._tag).toBe("Failure")
+    if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(s.requests).toHaveLength(1)
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Run code"),
+      Expected.assistant({}, [
+        Expected.failedTool(
+          { id: "call-execute" },
+          { error: { type: "aborted", message: "The user declined this tool call" } },
+        ),
+      ]),
+    ])
+    return later
   })
 
 const incompleteStream = () =>
@@ -6215,6 +6258,82 @@ describe("SessionRunnerLLM", () => {
           { error: { type: "aborted", message: "The user declined this tool call" } },
         ),
       ]),
+    ])
+  })
+
+  scenario("interrupts runner continuation on a decline a Code Mode program catches", function* (s) {
+    const later = yield* declineInCodeMode(
+      s,
+      "try { await tools.declined() } catch (e) {} await tools.later(); return 'done'",
+    )
+    expect(later).toEqual([])
+  })
+
+  scenario("interrupts runner continuation on a decline a Code Mode program does not catch", function* (s) {
+    const later = yield* declineInCodeMode(s, "await tools.declined(); await tools.later(); return 'done'")
+    expect(later).toEqual([])
+  })
+
+  scenario("interrupts runner continuation on a decline a tool attached to its error in Code Mode", function* (s) {
+    const later = yield* declineInCodeMode(
+      s,
+      "try { await tools.declined() } catch (e) {} await tools.later(); return 'done'",
+      () => Effect.fail(new Tool.Error({ message: "Wrapped decline", error: new Permission.DeclinedError() })),
+    )
+    expect(later).toEqual([])
+  })
+
+  scenario("interrupts runner continuation on a decline a Code Mode program never awaits", function* (s) {
+    const later = yield* declineInCodeMode(s, "tools.declined(); await tools.later(); return 'done'")
+    expect(later).toEqual(["later"])
+  })
+
+  scenario("interrupts runner continuation on a decline in a durable Code Mode tool", function* (s) {
+    const later = yield* declineInCodeMode(
+      s,
+      "try { await tools.declined() } catch (e) {} await tools.later(); return 'done'",
+      durableExecute({
+        start: () => Effect.die(new Permission.DeclinedError()),
+        wait: () => Effect.die("a declined start never waits"),
+        cancel: () => Effect.void,
+      }),
+    )
+    expect(later).toEqual([])
+  })
+
+  scenario("returns permission corrections inside Code Mode to the model and continues", function* (s) {
+    yield* transformTools(yield* Tool.Service, {
+      corrected: {
+        name: "corrected",
+        description: "Fail with user correction feedback",
+        input: Schema.Struct({}),
+        output: Schema.Struct({}),
+        execute: () =>
+          Effect.fail(new Permission.CorrectedError({ feedback: "Use another tool" })).pipe(
+            Effect.mapError(() => new Tool.Error({ message: "Use another tool" })),
+          ),
+      },
+    })
+    yield* s.admit("Run code")
+    yield* s.llm.push(
+      TestLLM.toolCall("call-execute", "execute", {
+        code: "try { await tools.corrected(); return 'ok' } catch (e) { return String(e) }",
+      }),
+      TestLLM.stop(),
+    )
+
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(2)
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Run code"),
+      Expected.assistant({}, [
+        Expected.completedTool(
+          { id: "call-execute" },
+          { content: [Expected.text(expect.stringContaining("Use another tool"))] },
+        ),
+      ]),
+      { type: "assistant", finish: "stop" },
     ])
   })
 

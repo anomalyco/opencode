@@ -2,11 +2,12 @@ import { describe, expect, test } from "bun:test"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Tool } from "@opencode/codemode"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
+import { Permission } from "@opencode/core/permission"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { CallID, durable as durableExecute, Error as ToolError, idempotent, type Info } from "@opencode/schema/tool"
-import { Effect, Exit, Fiber, Option, Schema } from "effect"
+import { Cause, Effect, Exit, Fiber, Option, Schema } from "effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls } from "../lib/tool"
 
@@ -78,6 +79,43 @@ describe("durable calls", () => {
     )
     expect(Exit.hasInterrupts(exit)).toBe(true)
     expect(cancelled).toEqual([{ value: 1 }])
+  })
+
+  test("propagates a Permission.DeclinedError from a durable wait phase without letting the program catch it", async () => {
+    const tool = codeMode(registration("probe", { codemode: true }, durable), {
+      start: () => Effect.succeed({ value: 1 }),
+      wait: () => Effect.die(new Permission.DeclinedError()),
+      cancel: () => Effect.void,
+    })
+
+    const exit = await Effect.runPromise(
+      tool
+        .execute({ code: "try { await tools.probe({ value: 1 }) } catch (e) {} return 'survived'" }, context)
+        .pipe(Effect.exit),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      expect(Cause.squash(exit.cause)).toBeInstanceOf(Permission.DeclinedError)
+    }
+  })
+
+  test("propagates a Permission.DeclinedError from Permission.Service (fetch) without letting the program catch it", async () => {
+    const tool = CodeModeTool.create({
+      inventory: { tools: new Map() },
+      mode: CodeModeTool.plain,
+      executeTool: () => Effect.die("The runtime runs tool calls through Run."),
+      permission: permissionService({ assert: () => Effect.die(new Permission.DeclinedError()) }),
+    })
+
+    const exit = await Effect.runPromise(
+      tool
+        .execute({ code: "try { await fetch('https://example.com') } catch (e) {} return 'survived'" }, context)
+        .pipe(Effect.exit),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      expect(Cause.squash(exit.cause)).toBeInstanceOf(Permission.DeclinedError)
+    }
   })
 })
 
@@ -163,6 +201,28 @@ describe("check", () => {
     // Like create, check maps the start failure to the unwrapped error a program sees for a durable call.
     expect(result.ok).toBe(false)
     expect(result.ok ? "" : result.error.message).toContain("the real reason")
+  })
+
+  test("propagates a Permission.DeclinedError without letting the program catch it", async () => {
+    const info = registration("declined", { codemode: true })
+    const exit = await Effect.runPromise(
+      CodeModeTool.check(
+        { tools: new Map([[info.name, info]]) },
+        {
+          code: "try { await tools.declined({ value: 1 }) } catch (e) {} return 'survived'",
+          mode: CodeModeTool.plain,
+          bindings: {},
+          limits: {},
+          context,
+          permission: allowAll,
+        },
+        () => Effect.die(new Permission.DeclinedError()),
+      ).pipe(Effect.exit),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      expect(Cause.squash(exit.cause)).toBeInstanceOf(Permission.DeclinedError)
+    }
   })
 })
 
