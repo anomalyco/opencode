@@ -609,10 +609,9 @@ fn pinned_strip(s: &App, p: &Pal, strip_key: &str, sessions: &[&SessionInfo], pi
             }
             s.open(id, tx);
         })
-        .on_hover(|s: &mut App, id, inside, _| {
-            if inside {
-                s.prefetch_session(id);
-            }
+        .on_hover(|s: &mut App, id, inside, tx| {
+            tx.live_only();
+            s.hover_prefetch(id, inside, tx);
         })
         .select_on_drag_start(!session_view::style::touch_controls() && !sel_active)
         .on_reorder(move |s: &mut App, r, _| {

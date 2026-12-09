@@ -304,6 +304,8 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::popup::FALLBACK_SEQ)
         .register_slot(&crate::tick::NOW_MINUTE)
         .register_slot(&crate::tick::NOW_SECOND)
+        .register_slot(&crate::session::pages::HOVER_PREFETCH)
+        .register_slot(&crate::view::home::list::HOME_HOVER)
         .register_slot(&crate::plugin_host::WINDOW_SLOT_REGIONS)
         .register_slot(&crate::knobs::SAVED_KNOBS);
     #[cfg(feature = "stories")]
@@ -622,6 +624,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         crate::view::tab_preview::poll(s, now, tx)
     })
     .after("narrow.poll");
+    b.schedule(stage::REACT_SHELL, "hover_prefetch.poll", crate::session::pages::poll_hover_prefetch);
+    b.schedule(stage::REACT_SHELL, "home_hover.poll", crate::view::home::list::poll_home_hover);
     b.schedule(stage::REACT_SHELL, "tab_hints.poll", |s, now, tx| {
         crate::tab_hints::poll(s, now, tx)
     });

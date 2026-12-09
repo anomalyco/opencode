@@ -178,9 +178,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
             }
         })
         .on_hover(|s: &mut App, id, inside, tx| {
-            if inside {
-                s.prefetch_session(id);
-            }
+            s.hover_prefetch(id, inside, tx);
             // The hover preview (`tab_preview`).
             s.preview_hover(id, inside, tx);
         })

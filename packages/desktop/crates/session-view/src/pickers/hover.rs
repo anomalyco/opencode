@@ -17,6 +17,7 @@
 
 pub mod machine;
 
+use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 
 use rune::machine::Attempt;
@@ -67,8 +68,8 @@ pub struct Hover {
     revealed: Option<(String, u64)>,
     /// Where the list and the flyout draw, in window points ([`El::on_drawn_layout_tx`]): the
     /// flyout flips beside its row where it doesn't fit, which layout doesn't know.
-    list: Option<Rect>,
-    flyout: Option<Rect>,
+    list: Cell<Option<Rect>>,
+    flyout: Cell<Option<Rect>>,
     /// The flyout's option under the pointer, by the model whose flyout it is.
     lit: Option<(String, String)>,
 }
@@ -112,7 +113,7 @@ pub fn in_triangle(apex: Point, flyout: Rect, p: Point) -> bool {
 /// flyout, a model row (`[data-slot="search-list-row"]`) rather than a header or the list's
 /// padding, or anything else. `then` hears it after the handler.
 fn onto<S: PickerHost>(s: &S, at: Point, tx: &mut Tx, then: impl FnOnce(&mut S, Onto, &mut Tx) + 'static) {
-    if s.pickers().hover.flyout.is_some_and(|f| at[0] >= f[0] && at[0] <= f[0] + f[2] && at[1] >= f[1] && at[1] <= f[1] + f[3]) {
+    if s.pickers().hover.flyout.get().is_some_and(|f| at[0] >= f[0] && at[0] <= f[0] + f[2] && at[1] >= f[1] && at[1] <= f[1] + f[3]) {
         return tx.element_at_in("effort-flyout", at[0], at[1], move |s: &mut S, _, tx: &mut Tx| then(s, Onto::Flyout, tx));
     }
     tx.element_at_in("picker-scroll", at[0], at[1], move |s: &mut S, picked, tx: &mut Tx| {
@@ -154,7 +155,7 @@ pub trait ModelHover: PickerHost + Sized + 'static {
             return;
         }
         h.row_at = Some(at);
-        let flyout = h.flyout;
+        let flyout = h.flyout.get();
         let active = self.picker_active();
         self.flyout_event(Event::RowMoved { id: key, active: active.as_deref(), point: at, flyout }, tx);
     }
@@ -179,11 +180,11 @@ pub trait ModelHover: PickerHost + Sized + 'static {
             // Rune hears a row's move before the last row's leave, so an opening that has moved
             // on to the next row is that row's.
             State::Opening { id, .. } if id == key => {
-                let flyout = self.pickers().hover.flyout;
+                let flyout = self.pickers().hover.flyout.get();
                 self.flyout_event(Event::RowLeft { onto: Onto::Outside, point, flyout }, tx);
             }
             State::Open { .. } | State::Aiming { .. } => onto(self, point, tx, move |s: &mut Self, onto, tx: &mut Tx| {
-                let flyout = s.pickers().hover.flyout;
+                let flyout = s.pickers().hover.flyout.get();
                 s.flyout_event(Event::RowLeft { onto, point, flyout }, tx);
             }),
             _ => {}
@@ -224,7 +225,7 @@ pub trait ModelHover: PickerHost + Sized + 'static {
         }
         onto(self, at, tx, move |s: &mut Self, onto, tx: &mut Tx| {
             if onto == Onto::Outside {
-                let flyout = s.pickers().hover.flyout;
+                let flyout = s.pickers().hover.flyout.get();
                 s.flyout_event(Event::PointerOutside { point: at, flyout }, tx);
             }
         });
@@ -315,13 +316,19 @@ pub fn row<S: PickerHost + 'static>(e: El, key: &str) -> El {
 /// beside its row.
 pub fn scroll<S: PickerHost + 'static>(e: El) -> El {
     e.on_drawn_layout_tx(|s: &mut S, r, tx: &mut Tx| {
-        let was = s.pickers_mut().hover.list.replace(r);
-        if was.is_some_and(|w| w != r) {
+        let was = s.pickers().hover.list.replace(Some(r));
+        if was.is_some_and(|w| w != r)
+            && !matches!(s.pickers().hover.state, State::Closed { warm: false, .. })
+        {
             s.model_flyout_dismissed(tx);
+        } else {
+            tx.live_only();
         }
     })
     .on_wheel(|s: &mut S, _, tx: &mut Tx| {
-        s.model_list_wheeled(tx);
+        if matches!(s.pickers().hover.state, State::Closed { input: machine::Input::Keyboard, .. }) {
+            s.model_list_wheeled(tx);
+        }
         false
     })
 }
@@ -329,7 +336,7 @@ pub fn scroll<S: PickerHost + 'static>(e: El) -> El {
 /// The flyout: where it draws, and the pointer reaching it.
 pub fn flyout<S: PickerHost + 'static>(e: El) -> El {
     e.on_drawn_layout_tx(|s: &mut S, r, tx: &mut Tx| {
-        s.pickers_mut().hover.flyout = Some(r);
+        s.pickers().hover.flyout.set(Some(r));
         tx.live_only();
     })
     .on_hover_change(|s: &mut S, inside, tx: &mut Tx| {

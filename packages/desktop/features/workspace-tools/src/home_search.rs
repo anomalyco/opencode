@@ -341,6 +341,10 @@ impl HomeSearch {
         self.remote_search.set_waker(waker);
     }
 
+    pub fn is_activated(&self, id: &str) -> bool {
+        matches!(&self.active, Highlight::Chosen { key, by: opencode_search::query::Lit::Keys } if key == id)
+    }
+
     pub fn activate(&mut self, id: String) {
         self.active.set(id);
     }

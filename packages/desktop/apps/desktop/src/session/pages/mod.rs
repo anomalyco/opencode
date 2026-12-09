@@ -26,6 +26,7 @@ mod sync;
 mod worker;
 
 pub(crate) use cache_ref::CacheRef;
+pub(crate) use shown::{HOVER_PREFETCH, poll_hover_prefetch};
 pub use early::Early;
 pub use machines::{History, Key, LATEST, OpenEvent, Opening};
 use machines::{HOLD, Histories, HistoryEffect, HistoryEvent, Stall};

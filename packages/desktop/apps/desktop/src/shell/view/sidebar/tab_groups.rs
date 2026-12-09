@@ -440,9 +440,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
             s.begin_rename(&dbl_target);
         })
         .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
-            if inside {
-                s.prefetch_session(&hover_uid);
-            }
+            s.hover_prefetch(&hover_uid, inside, tx);
             s.preview_hover_at(&hover_uid, &hover_anchor, inside, tx);
         })
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {

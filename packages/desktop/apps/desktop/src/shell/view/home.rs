@@ -116,7 +116,20 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
     // Out of the Tab order, as Desktop's `ScrollView` (`tabIndex={-1}`, opencode#65758): the items
     // inside take Tab focus, and a click still focuses it so the keys scroll it. No ring
     // (opencode#65690).
-    let viewport = col().w_full().shrink().min_h(0.0).clip_soft(0.0).focusable(true).tab_index(-1).role("region").label_static(opencode_i18n::t!("ui.scrollView.ariaLabel")).no_focus_ring();
+    let viewport = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .clip_soft(0.0)
+        .focusable(true)
+        .tab_index(-1)
+        .role("region")
+        .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel"))
+        .no_focus_ring()
+        .on_wheel(|s: &mut App, _, tx: &mut Tx| {
+            list::on_home_wheel(s, tx);
+            false
+        });
     // The thumb sits in the sessions column's 12 pt gutter under its sticky header, in a track as
     // long as the page below it, shown while the pointer is on that column (`route.tsx:34-40`,
     // `sessions/view.tsx`'s `home-session-scroll-track`).
@@ -422,7 +435,13 @@ fn list_row(s: &App, p: &Pal, ses: &SessionInfo, nav_ids: &std::rc::Rc<Vec<Strin
         .hover_group()
         .hover(p.hover)
         .press(p.pressed)
-        .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| hover_session(s, &hover_id, inside, tx))
+        .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
+            if hover_session(s, &hover_id, inside, tx) {
+                tx.instant();
+            } else {
+                tx.live_only();
+            }
+        })
         .on_key(move |s: &mut App, ev, _: &mut Tx| s.prefetch_navigation(&nav, index, ev))
         .child(parts.avatar);
     if marked {
@@ -466,21 +485,10 @@ pub(super) fn opens_in_background(tx: &Tx) -> bool {
 }
 
 /// The pointer on a session row or search result: it shows its worktree and branch, and its
-/// page starts loading.
-pub(super) fn hover_session(s: &mut App, id: &str, inside: bool, tx: &mut Tx) {
-    if inside {
-        s.prefetch_session(id);
-        if s.kernel.slots.get(&crate::home_search::HOME_SEARCH).hovered.as_deref() != Some(id) {
-            s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).hovered = Some(id.to_owned());
-            tx.instant();
-            return;
-        }
-    } else if s.kernel.slots.get(&crate::home_search::HOME_SEARCH).hovered.as_deref() == Some(id) {
-        s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).hovered = None;
-        tx.instant();
-        return;
-    }
-    tx.live_only();
+/// page starts loading after hover settles (suppressed while scrolling so trackpad flings do not
+/// rebuild Home or wake prefetches on every row passing under the cursor).
+pub(super) fn hover_session(s: &mut App, id: &str, inside: bool, tx: &mut Tx) -> bool {
+    list::on_home_row_hover(s, id, inside, tx)
 }
 
 /// `createAltHold`: while Alt is held on Desktop, every Home row and search result shows its

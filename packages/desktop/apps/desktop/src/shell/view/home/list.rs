@@ -176,3 +176,170 @@ impl App {
         r.inbox.home_automations = !r.inbox.home_automations;
     }
 }
+
+/// Settle delay after the last Home scroll/hover-through tick before committing hovered location.
+const HOME_SCROLL_HOVER_SETTLE_SECS: f64 = 0.14;
+const HOME_HOVER_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x686f_6d65_686f_7672);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+enum HomeHoverState {
+    #[default]
+    Idle,
+    Scrolling { until: f64, pending: Option<String> },
+}
+
+enum HomeHoverEvent<'a> {
+    Wheel { now: f64, current_hovered: Option<String> },
+    RowHover { id: &'a str, inside: bool, now: f64 },
+    Tick { now: f64, on_home: bool },
+    Clear,
+}
+
+enum HomeHoverEffect {
+    Immediate,
+    Defer { wake_at: f64 },
+    Settle { hovered: Option<String> },
+    CancelWake,
+    None,
+}
+
+fn step_home_hover(state: &mut HomeHoverState, event: HomeHoverEvent<'_>) -> HomeHoverEffect {
+    match event {
+        HomeHoverEvent::Wheel { now, current_hovered } => {
+            let until = now + HOME_SCROLL_HOVER_SETTLE_SECS;
+            let pending = match state {
+                HomeHoverState::Idle => current_hovered,
+                HomeHoverState::Scrolling { pending, .. } => pending.clone(),
+            };
+            *state = HomeHoverState::Scrolling { until, pending };
+            HomeHoverEffect::Defer { wake_at: until }
+        }
+        HomeHoverEvent::RowHover { id, inside, now } => match state {
+            HomeHoverState::Idle => HomeHoverEffect::Immediate,
+            HomeHoverState::Scrolling { until, pending } => {
+                if inside {
+                    *pending = Some(id.to_owned());
+                } else if pending.as_deref() == Some(id) {
+                    *pending = None;
+                }
+                *until = now + HOME_SCROLL_HOVER_SETTLE_SECS;
+                HomeHoverEffect::Defer { wake_at: *until }
+            }
+        },
+        HomeHoverEvent::Tick { now, on_home } => match state {
+            HomeHoverState::Idle => HomeHoverEffect::None,
+            HomeHoverState::Scrolling { .. } if !on_home => {
+                *state = HomeHoverState::Idle;
+                HomeHoverEffect::CancelWake
+            }
+            HomeHoverState::Scrolling { until, .. } if now + 1e-6 < *until => {
+                HomeHoverEffect::Defer { wake_at: *until }
+            }
+            HomeHoverState::Scrolling { .. } => {
+                let HomeHoverState::Scrolling { pending, .. } = std::mem::take(state) else { unreachable!() };
+                HomeHoverEffect::Settle { hovered: pending }
+            }
+        },
+        HomeHoverEvent::Clear => {
+            if matches!(state, HomeHoverState::Scrolling { .. }) {
+                *state = HomeHoverState::Idle;
+                HomeHoverEffect::CancelWake
+            } else {
+                HomeHoverEffect::None
+            }
+        }
+    }
+}
+
+/// Untracked scroll-hover gate for Home's session list (`RefCell` keeps wheel and scroll-through
+/// hover transitions from bumping `Tracked` or rebuilding Home per row).
+#[derive(Default)]
+pub(crate) struct HomeHover(std::cell::RefCell<HomeHoverState>);
+
+pub(crate) static HOME_HOVER: opencode_kernel::Slot<HomeHover> = opencode_kernel::Slot::new();
+
+pub(super) fn on_home_wheel(s: &App, tx: &mut Tx) {
+    s.clear_hover_prefetch(tx);
+    let current_hovered = s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).hovered.clone();
+    let effect = {
+        let mut st = s.kernel.slots.untracked(&HOME_HOVER).0.borrow_mut();
+        step_home_hover(&mut st, HomeHoverEvent::Wheel { now: tx.clock(), current_hovered })
+    };
+    if let HomeHoverEffect::Defer { wake_at } = effect {
+        tx.wake_at_key(HOME_HOVER_WAKE_KEY, wake_at);
+    }
+}
+
+pub(super) fn on_home_row_hover(s: &mut App, id: &str, inside: bool, tx: &mut Tx) -> bool {
+    let effect = {
+        let mut st = s.kernel.slots.untracked(&HOME_HOVER).0.borrow_mut();
+        step_home_hover(&mut st, HomeHoverEvent::RowHover { id, inside, now: tx.clock() })
+    };
+    match effect {
+        HomeHoverEffect::Defer { wake_at } => {
+            tx.wake_at_key(HOME_HOVER_WAKE_KEY, wake_at);
+            false
+        }
+        HomeHoverEffect::Immediate => {
+            s.hover_prefetch(id, inside, tx);
+            if cfg!(target_arch = "wasm32") {
+                return false;
+            }
+            if inside {
+                if s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).hovered.as_deref() != Some(id) {
+                    s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).hovered = Some(id.to_owned());
+                    return true;
+                }
+            } else if s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).hovered.as_deref() == Some(id) {
+                s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).hovered = None;
+                return true;
+            }
+            false
+        }
+        HomeHoverEffect::Settle { .. } | HomeHoverEffect::CancelWake | HomeHoverEffect::None => false,
+    }
+}
+
+pub(crate) fn clear_home_hover(s: &App, tx: &mut Tx) {
+    let effect = {
+        let mut st = s.kernel.slots.untracked(&HOME_HOVER).0.borrow_mut();
+        step_home_hover(&mut st, HomeHoverEvent::Clear)
+    };
+    if matches!(effect, HomeHoverEffect::CancelWake) {
+        tx.cancel_wake(HOME_HOVER_WAKE_KEY);
+    }
+}
+
+pub(crate) fn poll_home_hover(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let on_home = *s.route == crate::Route::Home;
+    let effect = {
+        let mut st = s.kernel.slots.untracked(&HOME_HOVER).0.borrow_mut();
+        step_home_hover(&mut st, HomeHoverEvent::Tick { now, on_home })
+    };
+    match effect {
+        HomeHoverEffect::Defer { wake_at } => {
+            tx.wake_at_key(HOME_HOVER_WAKE_KEY, wake_at);
+            false
+        }
+        HomeHoverEffect::CancelWake => {
+            tx.cancel_wake(HOME_HOVER_WAKE_KEY);
+            false
+        }
+        HomeHoverEffect::Settle { hovered } => {
+            tx.cancel_wake(HOME_HOVER_WAKE_KEY);
+            if let Some(ref id) = hovered {
+                s.hover_prefetch(id, true, tx);
+            }
+            if cfg!(target_arch = "wasm32") {
+                return false;
+            }
+            if s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).hovered != hovered {
+                s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).hovered = hovered;
+                tx.instant();
+                return true;
+            }
+            false
+        }
+        HomeHoverEffect::Immediate | HomeHoverEffect::None => false,
+    }
+}

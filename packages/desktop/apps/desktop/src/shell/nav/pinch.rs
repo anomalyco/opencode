@@ -85,10 +85,11 @@ fn wheel_pixels(ev: &MagnifyEvent, zoom: f32) -> f32 {
 
 impl App {
     /// A pinch or Ctrl + wheel over the window that nothing inside took (the open diagram and
-    /// the browser's page take theirs first). Always taken, so it never scrolls.
+    /// the browser's page take theirs first). Declined when `pinch_zoom` is off so Ctrl + scroll
+    /// (e.g. a Ctrl+Opt push-to-talk hotkey) falls through to normal scrolling.
     pub fn pinch(&mut self, ev: MagnifyEvent, tx: &mut Tx) -> bool {
         if !self.settings.pinch_zoom {
-            return true;
+            return false;
         }
         let delta = wheel_pixels(&ev, *self.zoom);
         if let Some(zoom) = self.gestures.zoom_pinch.wheel(*self.zoom, delta, *self.clock) {

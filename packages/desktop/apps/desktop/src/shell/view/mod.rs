@@ -171,8 +171,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let root = if top + right + bottom + left > 0.0 { root.pt(top).pr(right).pb(bottom).pl(left).fill(p.bg_deep) } else { root };
     // Arabic, Hebrew, Persian, Urdu… mirror the whole window, as Desktop's `dir` on the
     // document root does (`language.tsx:397`); the caption buttons Rune draws stay put.
-    let root = root.dir(ui_direction());
-    root.on_key_preview(|s: &mut App, ev, tx| {
+    let root = root
+        .dir(ui_direction())
+        .on_key_preview(|s: &mut App, ev, tx| {
             let changed = crate::tabs::navigation::before_key(s, ev, tx) | crate::panels::sync_main_focus(s);
             s.inbox_focus.note_key(ev);
             crate::shell::navigation::note_key_preview(s, ev, tx);
@@ -196,6 +197,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 s.workspace_panes.browser.host.close_extension_popup_without_engine_focus();
                 s.clear_app_link_reviews();
                 s.clear_preview(tx);
+                s.clear_hover_prefetch(tx);
+                crate::view::home::list::clear_home_hover(s, tx);
                 crate::tab_hints::window_left(s, tx);
                 crate::tabs::sections::window_left(s, tx);
                 crate::panels::release_strip_width_holds(s);
@@ -228,8 +231,15 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             let closed_popup = false;
             let flipped = s.observe_app_link_window_rect(rect, tx);
             if !crate::narrow::settle(s, tx) && !flipped && !closed_popup { tx.live_only(); }
-        })
-        .on_magnify(|s: &mut App, ev, tx| s.pinch(ev, tx))
+        });
+    // Only attach root magnify when pinch-to-zoom is enabled so Ctrl + scroll (e.g. a Ctrl+Opt
+    // push-to-talk hotkey) is not routed into pinch_wheel and swallowed before scrolling.
+    let root = if s.settings.pinch_zoom {
+        root.on_magnify(|s: &mut App, ev, tx| s.pinch(ev, tx))
+    } else {
+        root
+    };
+    root
         // A text field's menu shows and flips Settings › General › Spellcheck, as Desktop's
         // context menu does (`spellcheck.ts`).
         .on_spellcheck(s.settings.spellcheck, |s: &mut App, on, _| s.change_settings(|x| x.spellcheck = on))

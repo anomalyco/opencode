@@ -193,12 +193,15 @@ fn result_row(s: &App, p: &Pal, ses: &SessionInfo, selected: bool, show_project:
         .hover_group()
         .hover(if selected { rune::Color::TRANSPARENT } else { p.hover })
         .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
-            if inside {
+            let activated = inside && !s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).is_activated(&hover_id);
+            if activated {
                 s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).activate(hover_id.to_string());
             }
-            super::hover_session(s, &hover_id, inside, tx);
-            if inside {
+            let hovered = super::hover_session(s, &hover_id, inside, tx);
+            if activated || hovered {
                 tx.instant();
+            } else {
+                tx.live_only();
             }
         })
         .pointer_buttons([rune::PointerButton::Middle])

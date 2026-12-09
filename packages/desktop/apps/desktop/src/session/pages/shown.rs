@@ -19,6 +19,24 @@ impl Pages {
         q.failed.retain(|k, _| k.id != id);
         q.bridge_users.remove(id);
     }
+
+    /// Whether `key` is already loaded (or live-synced + adopted), queued, or in flight at the
+    /// current epoch so hover prefetch needs no timer or worker wake.
+    pub(super) fn has_cached_or_inflight(&self, key: &Key, synced: bool) -> bool {
+        if key.updated == 0 {
+            return false;
+        }
+        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let QueueState::Running(q) = &*guard else { return false };
+        ready::has_key(&q.ready, key, q.epoch)
+            || (synced
+                && q.ready.iter().any(|e| {
+                    matches!(e, ready::ReadyEntry::Adopted(p) if p.epoch == q.epoch && p.key == *key && p.explicit_open)
+                }))
+            || q.active.contains(&(q.epoch, key.clone(), None, true))
+            || q.active.contains(&(q.epoch, key.clone(), None, false))
+            || q.jobs.iter().any(|j| j.epoch == q.epoch && j.key == *key && j.cursor.is_none() && !j.one)
+    }
 }
 
 impl State {
@@ -114,16 +132,68 @@ impl crate::App {
         }
     }
 
-    pub fn prefetch_session(&self, key: &str) {
-        // A draft tab has no session to read yet, and another server's tab reads as it opens.
+    fn resolve_prefetch_target<'a>(&'a self, key: &'a str) -> Option<(opencode_kit::servers::ServerKey, &'a str)> {
+        let server = crate::servers::runtime::active(self);
         let id = match self.tab(key) {
-            Some(t) if t.is_draft() || t.server != *crate::servers::runtime::active(self) => return,
+            Some(t) if t.is_draft() || t.server != *server => return None,
             Some(t) => t.id.as_str(),
+            None if is_remote_tab_uid(key) => return None,
             None => key,
         };
+        Some((server.clone(), id))
+    }
+
+    fn is_prefetch_cached(&self, id: &str) -> bool {
+        if self.queue.starts.has(id) {
+            return true;
+        }
+        let Some(pages) = &self.pages.pool else { return false };
+        let has_t = rune::Tracked::untracked(&self.transcripts).contains_key(id);
+        let synced = has_t && self.pages.sync.live(id) && !self.launch.cold_transcripts.contains_key(id);
+        let healthy_synced = synced && !crate::reconnect::down(self);
+        if healthy_synced && self.route == crate::Route::here(id.to_owned()) {
+            return true;
+        }
+        pages.has_cached_or_inflight(&self.page_key(id), healthy_synced)
+    }
+
+    fn prefetch_session_id(&self, id: &str) {
         // A session near the pointer or the keyboard: what its screen draws from plugins starts ahead.
         crate::plugin_host::dormant::near_session(self, id);
         self.prefetch_page(id);
+    }
+
+    pub fn prefetch_session(&self, key: &str) {
+        // A draft tab has no session to read yet, and another server's tab reads as it opens.
+        let Some((_, id)) = self.resolve_prefetch_target(key) else { return };
+        self.prefetch_session_id(id);
+    }
+
+    /// Debounced hover prefetch: avoids firing `prefetch_session` and dormant-plugin wakes on
+    /// every row passing under a stationary pointer during trackpad/wheel scrolling.
+    pub(crate) fn hover_prefetch(&self, key: &str, inside: bool, tx: &mut rune::Tx) {
+        let event = if inside {
+            match self.resolve_prefetch_target(key).filter(|(_, id)| !self.is_prefetch_cached(id)) {
+                Some((server, id)) => HoverPrefetchEvent::Enter { key, server, id, now: tx.clock() },
+                None => HoverPrefetchEvent::Clear,
+            }
+        } else {
+            HoverPrefetchEvent::Leave { key }
+        };
+        let effect = {
+            let mut st = self.kernel.slots.untracked(&HOVER_PREFETCH).0.borrow_mut();
+            step_hover_prefetch(&mut st, event)
+        };
+        apply_hover_prefetch(self, effect, tx);
+    }
+
+    /// Cancels any pending hover prefetch (e.g. when scroll starts or window blurs).
+    pub(crate) fn clear_hover_prefetch(&self, tx: &mut rune::Tx) {
+        let effect = {
+            let mut st = self.kernel.slots.untracked(&HOVER_PREFETCH).0.borrow_mut();
+            step_hover_prefetch(&mut st, HoverPrefetchEvent::Clear)
+        };
+        apply_hover_prefetch(self, effect, tx);
     }
 
     /// Reads session `id`'s newest page on the speculative lane, as launch warms the newest
@@ -363,4 +433,126 @@ impl crate::App {
             super::bridge::ReadOf::One => false,
         }
     }
+}
+
+/// How long the pointer must rest on a row before hover-triggered prefetch fires, so trackpad
+/// flings scrolling dozens of rows under a stationary cursor never trigger prefetch/plugin storms.
+const HOVER_PREFETCH_DELAY_SECS: f64 = 0.12;
+const HOVER_PREFETCH_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x686f_7670_7265_6674);
+
+/// Whether `key` has the `"{id}~{8-lowercase-hex}"` shape produced by [`crate::tabs::session_uid`]
+/// for non-sidecar servers (so a closed/unresolvable remote tab UID is never mistaken for a raw
+/// session ID when `App::tab(key)` returns `None`).
+fn is_remote_tab_uid(key: &str) -> bool {
+    key.rsplit_once('~').is_some_and(|(id, hex)| {
+        !id.is_empty()
+            && hex.len() == 8
+            && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+enum HoverPrefetchState {
+    #[default]
+    Idle,
+    Pending {
+        key: String,
+        server: opencode_kit::servers::ServerKey,
+        id: String,
+        due: f64,
+    },
+}
+
+enum HoverPrefetchEvent<'a> {
+    Enter {
+        key: &'a str,
+        server: opencode_kit::servers::ServerKey,
+        id: &'a str,
+        now: f64,
+    },
+    Leave {
+        key: &'a str,
+    },
+    Clear,
+    Tick {
+        now: f64,
+    },
+}
+
+enum HoverPrefetchEffect {
+    None,
+    WakeAt(f64),
+    CancelWake,
+    Prefetch {
+        server: opencode_kit::servers::ServerKey,
+        id: String,
+    },
+}
+
+fn step_hover_prefetch(state: &mut HoverPrefetchState, event: HoverPrefetchEvent<'_>) -> HoverPrefetchEffect {
+    match event {
+        HoverPrefetchEvent::Enter { key, server, id, now } => {
+            let due = now + HOVER_PREFETCH_DELAY_SECS;
+            *state = HoverPrefetchState::Pending {
+                key: key.to_owned(),
+                server,
+                id: id.to_owned(),
+                due,
+            };
+            HoverPrefetchEffect::WakeAt(due)
+        }
+        HoverPrefetchEvent::Leave { key } => {
+            if matches!(state, HoverPrefetchState::Pending { key: pending, .. } if pending == key) {
+                *state = HoverPrefetchState::Idle;
+                HoverPrefetchEffect::CancelWake
+            } else {
+                HoverPrefetchEffect::None
+            }
+        }
+        HoverPrefetchEvent::Clear => {
+            if matches!(state, HoverPrefetchState::Pending { .. }) {
+                *state = HoverPrefetchState::Idle;
+                HoverPrefetchEffect::CancelWake
+            } else {
+                HoverPrefetchEffect::None
+            }
+        }
+        HoverPrefetchEvent::Tick { now } => match state {
+            HoverPrefetchState::Idle => HoverPrefetchEffect::None,
+            HoverPrefetchState::Pending { due, .. } if now + 1e-6 < *due => HoverPrefetchEffect::WakeAt(*due),
+            HoverPrefetchState::Pending { .. } => {
+                let HoverPrefetchState::Pending { server, id, .. } = std::mem::take(state) else { unreachable!() };
+                HoverPrefetchEffect::Prefetch { server, id }
+            }
+        },
+    }
+}
+
+/// Untracked debouncer for pointer-hover session prefetches (`RefCell` keeps transient hover
+/// enter/leave transitions from bumping `Tracked` or triggering view commits).
+#[derive(Default)]
+pub(crate) struct HoverPrefetch(std::cell::RefCell<HoverPrefetchState>);
+
+pub(crate) static HOVER_PREFETCH: opencode_kernel::Slot<HoverPrefetch> = opencode_kernel::Slot::new();
+
+fn apply_hover_prefetch(s: &crate::App, effect: HoverPrefetchEffect, tx: &mut rune::Tx) {
+    match effect {
+        HoverPrefetchEffect::None => {}
+        HoverPrefetchEffect::WakeAt(due) => tx.wake_at_key(HOVER_PREFETCH_WAKE_KEY, due),
+        HoverPrefetchEffect::CancelWake => tx.cancel_wake(HOVER_PREFETCH_WAKE_KEY),
+        HoverPrefetchEffect::Prefetch { server, id } => {
+            if *crate::servers::runtime::active(s) == server {
+                s.prefetch_session_id(&id);
+            }
+        }
+    }
+}
+
+pub(crate) fn poll_hover_prefetch(s: &mut crate::App, now: f64, tx: &mut rune::Tx) -> bool {
+    let effect = {
+        let mut st = s.kernel.slots.untracked(&HOVER_PREFETCH).0.borrow_mut();
+        step_hover_prefetch(&mut st, HoverPrefetchEvent::Tick { now })
+    };
+    apply_hover_prefetch(s, effect, tx);
+    false
 }

@@ -663,8 +663,8 @@ fn render_session_row(
         })
         .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
             tx.live_only();
-            if inside && srv_hover == *crate::servers::runtime::active(s) {
-                s.prefetch_session(&id_hover);
+            if srv_hover == *crate::servers::runtime::active(s) {
+                s.hover_prefetch(&id_hover, inside, tx);
             }
         })
         .on_secondary_press(move |s: &mut App, press, tx| {

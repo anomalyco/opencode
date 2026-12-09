@@ -376,9 +376,7 @@ pub(super) fn recent_tab_row(
             })
             .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
                 tx.live_only();
-                if inside {
-                    s.prefetch_session(&hover_id);
-                }
+                s.hover_prefetch(&hover_id, inside, tx);
             })
             .non_closable_tab::<App>()
             .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
