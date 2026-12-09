@@ -481,13 +481,11 @@ function finish(item: Spec, input: ViewInput, settings: NavigationSettings, date
 
   const collapsed = collapsible && input.view.collapsed[item.id] === true
 
-  const rows = (() => {
-    if (collapsed) return item.entries.filter((entry) => entry.row.selected).map((entry) => entry.row)
-
-    if (date) return date.open ? item.entries.map((entry) => entry.row) : limited(item, input, settings, Infinity)
-
-    return limited(item, input, settings)
-  })()
+  const rows = collapsed
+    ? item.entries.filter((entry) => entry.row.selected).map((entry) => entry.row)
+    : date?.open
+      ? item.entries.map((entry) => entry.row)
+      : limited(item, input, settings, date ? Infinity : undefined)
 
   const rendered = new Set<string>(rows.map((row) => row.key))
 
@@ -627,22 +625,14 @@ export function dateSectioner(now: number, weekStart: number) {
   }
 }
 
-/** Week info, which runtimes expose as a method (`getWeekInfo`) or, in older ones, a getter (`weekInfo`). */
-type WeekLocale = Intl.Locale & { getWeekInfo?: () => { firstDay: number }; weekInfo?: { firstDay: number } }
+/** `Intl.Locale.getWeekInfo`, which TypeScript's lib doesn't declare yet. */
+type WeekLocale = Intl.Locale & { getWeekInfo: () => { firstDay: number } }
 
-/** The locale's first day of the week, 0 for Sunday … 6 for Saturday; Monday when the runtime can't tell. */
+/** The locale's first day of the week, 0 for Sunday … 6 for Saturday. */
 export function localeWeekStart(locale: string) {
-  const value = (() => {
-    try {
-      const parsed: WeekLocale = new Intl.Locale(locale)
+  const value: WeekLocale = new Intl.Locale(locale)
 
-      return parsed
-    } catch {
-      return undefined
-    }
-  })()
-
-  return ((value?.getWeekInfo?.() ?? value?.weekInfo)?.firstDay ?? 1) % 7
+  return value.getWeekInfo().firstDay % 7
 }
 
 function sessionKeys(item: Spec, matches: (status: Status) => boolean) {

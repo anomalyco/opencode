@@ -493,10 +493,9 @@ describe("navigationView", () => {
     })
   })
 
-  test("localeWeekStart reads the locale's first day, Monday when unknown", () => {
+  test("localeWeekStart reads the locale's first day of the week", () => {
     expect(localeWeekStart("en-US")).toBe(0)
     expect(localeWeekStart("de-DE")).toBe(1)
-    expect(localeWeekStart("not a locale")).toBe(1)
   })
 
   test("familyRequests only gives roots their family's requests with Subagents off", () => {
