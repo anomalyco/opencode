@@ -67,6 +67,22 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
       description:
         'How long a location can go without session activity before its services are unloaded. Running sessions and background jobs keep a location loaded. Set to false to never unload (default: "60 minutes")',
     }),
+  model_routing: Schema.Struct({
+    enabled: Schema.Boolean.pipe(optional),
+    tiers: Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        max_context_tokens: NonNegativeInt,
+        model: ConfigModel.Selection,
+      }),
+    ).pipe(optional),
+    fallback_on: Schema.Array(Schema.Literals(["context_overflow", "rate_limit", "timeout"])).pipe(optional),
+  })
+    .pipe(optional)
+    .annotate({
+      description:
+        "Experimental: automatically switch the active model based on estimated context/token size and provider failures. Disabled by default.",
+    }),
   machine_relays: Schema.Union([Schema.Array(Machine.RelayUrl), Schema.Literal(false)])
     .pipe(optional)
     .annotate({
