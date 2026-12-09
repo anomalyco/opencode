@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClient } from "effect/http"
 import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent, WebSocket } from "@opencode/ai/effect"
-import { Api, RequestExecutor } from "@opencode/ai/internal"
+import { RequestExecutor } from "@opencode/ai/internal"
+import { Api } from "../src/api.js"
 import {
   alibaba,
   assemblyai,
@@ -145,12 +146,6 @@ describe("public exports", () => {
       }).pipe(Effect.provide(AI.layerWith(counting))),
     )
     expect(built).toBe(1)
-  })
-
-  test("internal exposes API authoring", () => {
-    expect(Api.http).toBeFunction()
-    expect(Api.make).toBeFunction()
-    expect(Provider.make).toBeFunction()
   })
 
   test("internal entrypoints expose what other workspace packages use", async () => {
