@@ -138,6 +138,9 @@ fn pick(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
 }
 
 fn close_on_backdrop(host: &mut dyn ConnectHost, authorizing: bool, tx: &mut Tx) {
+    if crate::steps::accounts::close_menu(host, tx.by_keys(), tx) {
+        return;
+    }
     if !authorizing {
         crate::close(host, tx);
         tx.animated();

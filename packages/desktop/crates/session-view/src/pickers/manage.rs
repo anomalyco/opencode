@@ -6,21 +6,178 @@
 use std::collections::HashSet;
 
 use opencode_ui::model_paint::{Event as PaintEvent, PaintTracker};
-use rune::{Align, Color, Cursor, Drag, El, EscapeBand, Key, Phase, PointerButton, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, Cursor, Drag, El, EscapeBand, Key, KeyEvent, Phase, PointerButton, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::{Model, ModelAction, PickerHost, host, mark, search};
+use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 use crate::popover::{self as pop, MENU, Opt};
 use crate::style::{UI, UI_MED};
+
+const MENU_KEYS: [&str; 2] = ["enable-all", "disable-all"];
+
+/// Open provider options menu (`⋯`) in Manage models.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderMenu {
+    /// Section category key (`provider` or `FREE_GROUP_KEY`).
+    pub provider: String,
+    /// Highlighted item index (`0` = Enable all, `1` = Disable all).
+    pub active: Option<usize>,
+    /// Whether the menu was opened via keyboard (controls focus ring on restore).
+    pub by_keys: bool,
+}
 
 /// The open dialog: its query, the providers folded shut, the open provider options menu, and
 /// active drag-to-toggle paint state (`opencode#67754`).
 pub struct Manage {
     pub search: TextEdit,
     pub collapsed: HashSet<String>,
-    pub menu: Option<String>,
+    pub menu: Option<ProviderMenu>,
     pub paint: PaintTracker,
+}
+
+fn more_key(provider: &str) -> String {
+    format!("manage-more-{provider}")
+}
+
+fn menu_surface_key(provider: &str) -> String {
+    format!("manage-menu-{provider}")
+}
+
+fn focused_menu_index(tx: &Tx) -> Option<usize> {
+    let focused = tx.focused()?;
+    MENU_KEYS.iter().position(|&k| k == focused)
+}
+
+fn open_menu<S: PickerHost>(s: &mut S, provider: &str, by_keys: bool, entry: usize, tx: &mut Tx) {
+    tx.instant();
+    if let Some(m) = s.pickers_mut().manage.as_mut() {
+        m.search.focused = false;
+        m.menu = Some(ProviderMenu {
+            provider: provider.to_owned(),
+            active: by_keys.then_some(entry),
+            by_keys,
+        });
+    }
+    if by_keys {
+        tx.focus(MENU_KEYS[entry], true);
+    } else {
+        tx.focus(menu_surface_key(provider), false);
+    }
+}
+
+fn close_menu<S: PickerHost>(s: &mut S, by_keys: bool, tx: &mut Tx) -> bool {
+    let Some(menu) = s.pickers_mut().manage.as_mut().and_then(|m| m.menu.take()) else {
+        return false;
+    };
+    tx.instant();
+    tx.focus(more_key(&menu.provider), by_keys && menu.by_keys);
+    true
+}
+
+fn toggle_menu<S: PickerHost>(s: &mut S, provider: &str, tx: &mut Tx) {
+    let closing = s.pickers().manage.as_ref().and_then(|m| m.menu.as_ref()).is_some_and(|m| m.provider == provider);
+    let by_keys = tx.by_keys();
+    if closing {
+        close_menu(s, by_keys, tx);
+    } else {
+        open_menu(s, provider, by_keys, 0, tx);
+    }
+}
+
+fn trigger_menu_key<S: PickerHost>(s: &mut S, provider: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods != Default::default() || !matches!(ev.key, Key::Down | Key::Up) {
+        return false;
+    }
+    if s.pickers().manage.as_ref().and_then(|m| m.menu.as_ref()).is_some() {
+        return false;
+    }
+    let entry = if ev.key == Key::Up { MENU_KEYS.len() - 1 } else { 0 };
+    open_menu(s, provider, true, entry, tx);
+    true
+}
+
+fn hover_menu<S: PickerHost>(s: &mut S, idx: usize, tx: &mut Tx) {
+    tx.instant();
+    if let Some(m) = s.pickers_mut().manage.as_mut().and_then(|m| m.menu.as_mut()) {
+        m.active = Some(idx);
+    }
+    tx.focus(MENU_KEYS[idx], false);
+}
+
+fn sync_menu_active<S: PickerHost>(s: &mut S, idx: usize, tx: &mut Tx) {
+    if let Some(m) = s.pickers_mut().manage.as_mut().and_then(|m| m.menu.as_mut())
+        && m.active != Some(idx)
+    {
+        tx.instant();
+        m.active = Some(idx);
+    } else {
+        tx.live_only();
+    }
+}
+
+fn apply_menu_pick<S: PickerHost>(s: &mut S, provider: &str, keys: &[String], shown: bool, tx: &mut Tx) {
+    let ring = s.pickers().manage.as_ref().and_then(|m| m.menu.as_ref()).is_some_and(|m| m.by_keys);
+    tx.instant();
+    s.pickers_mut().set_shown(keys.to_vec(), shown);
+    if let Some(m) = s.pickers_mut().manage.as_mut() {
+        m.menu = None;
+    }
+    tx.focus(more_key(provider), ring);
+}
+
+fn menu_key<S: PickerHost>(s: &mut S, provider: &str, keys: &[String], ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(menu) = s.pickers().manage.as_ref().and_then(|m| m.menu.clone()) else {
+        return false;
+    };
+    let no_mod = ev.mods == Default::default();
+    let is_space = matches!(&ev.key, Key::Text(t) if t == " ") && no_mod;
+    match &ev.key {
+        Key::Escape => {
+            if !tx.key_repeat() {
+                close_menu(s, true, tx);
+            }
+            true
+        }
+        Key::Tab if !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) => {
+            if !tx.key_repeat() {
+                close_menu(s, true, tx);
+            }
+            true
+        }
+        Key::Down | Key::Up | Key::Home | Key::End if no_mod => {
+            let n = MENU_KEYS.len();
+            let cur = focused_menu_index(tx).or(menu.active);
+            let next = match &ev.key {
+                Key::Home => 0,
+                Key::End => n - 1,
+                Key::Down => cur.map_or(0, |i| (i + 1) % n),
+                _ => cur.map_or(n - 1, |i| (i + n - 1) % n),
+            };
+            if let Some(m) = s.pickers_mut().manage.as_mut().and_then(|m| m.menu.as_mut()) {
+                m.active = Some(next);
+            }
+            tx.instant();
+            tx.focus(MENU_KEYS[next], true);
+            true
+        }
+        Key::Enter if no_mod => activate_menu_item(s, provider, keys, menu.active, tx),
+        _ if is_space => activate_menu_item(s, provider, keys, menu.active, tx),
+        _ => false,
+    }
+}
+
+fn activate_menu_item<S: PickerHost>(s: &mut S, provider: &str, keys: &[String], active: Option<usize>, tx: &mut Tx) -> bool {
+    if tx.key_repeat() {
+        return true;
+    }
+    match focused_menu_index(tx).or(active) {
+        Some(0) => apply_menu_pick(s, provider, keys, true, tx),
+        Some(1) => apply_menu_pick(s, provider, keys, false, tx),
+        _ => {}
+    }
+    true
 }
 
 struct ManageSection<'a> {
@@ -136,10 +293,10 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             if ev.key != Key::Escape || s.pickers().manage.as_ref().is_some_and(|m| m.search.is_composing()) {
                 return false;
             }
-            tx.instant();
-            if let Some(m) = s.pickers_mut().manage.as_mut() && m.menu.take().is_some() {
+            if close_menu(s, true, tx) {
                 return true;
             }
+            tx.instant();
             s.pickers_mut().close_manage();
             true
         });
@@ -162,18 +319,19 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     }
     for sec in &sections {
         let open = searching || !m.collapsed.contains(&sec.category);
-        let menu_keys = (m.menu.as_deref() == Some(sec.category.as_str())).then(|| {
+        let menu = m.menu.as_ref().filter(|menu| menu.provider == sec.category).map(|menu| {
             // `packages/app/src/providers/models/manage.tsx:34-40`: toggling a section's visibility
             // scopes strictly to that provider's paid (`free == false`) or free (`free == true`) models.
-            pk.catalog.models.iter()
+            let keys = pk.catalog.models.iter()
                 .filter(|x| x.provider == sec.provider_id && x.free == sec.free)
                 .map(|x| x.key.clone())
-                .collect()
+                .collect();
+            (menu.active, keys)
         });
         // `provider-model-group` (`settings.css`): `bg-layer-01`, 8 pt radius, inset 0.5 pt `border-muted`.
         let mut section = col().key(format!("manage-provider-{}", sec.category)).w_full().radius(8.0)
             .fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)).clip_soft(0.0);
-        section = section.child(header::<S>(s, p, sec, open, searching, menu_keys));
+        section = section.child(header::<S>(s, p, sec, open, searching, menu));
         if open {
             section = section.child(rows::<S>(s, p, &sec.models));
         }
@@ -216,11 +374,11 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 
 /// A provider's header (`provider-group.tsx:222-270`, `manage.css:34-60`): icon, name, chevron to
 /// the right of the name, and an `outline-dots` menu trigger pinned 16 pt from the end.
-fn header<S: PickerHost>(s: &S, p: &Pal, sec: &ManageSection<'_>, open: bool, searching: bool, menu_keys: Option<Vec<String>>) -> El {
+fn header<S: PickerHost>(s: &S, p: &Pal, sec: &ManageSection<'_>, open: bool, searching: bool, menu: Option<(Option<usize>, Vec<String>)>) -> El {
     let category = sec.category.as_str();
     let models = sec.models.as_slice();
     let free = sec.free;
-    let menu_open = menu_keys.is_some();
+    let menu_open = menu.is_some();
     let name = if free {
         opencode_i18n::t!("provider.connect.opencode.freeName").to_owned()
     } else {
@@ -244,10 +402,10 @@ fn header<S: PickerHost>(s: &S, p: &Pal, sec: &ManageSection<'_>, open: bool, se
             }
         });
     }
-    let trigger_key = format!("manage-more-{category}");
     let menu_id = category.to_owned();
+    let key_id = category.to_owned();
     let mut more = el()
-        .key(trigger_key.clone())
+        .key(more_key(category))
         .role("button")
         .label_static(opencode_i18n::t!("common.moreOptions"))
         .expanded(menu_open)
@@ -260,28 +418,21 @@ fn header<S: PickerHost>(s: &S, p: &Pal, sec: &ManageSection<'_>, open: bool, se
         .press(p.pressed)
         .pin(None, Some(12.0), Some(16.0), None)
         .press_on_down()
-        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-            tx.instant();
-            let Some(m) = s.pickers_mut().manage.as_mut() else { return };
-            m.menu = if m.menu.as_deref() == Some(menu_id.as_str()) { None } else { Some(menu_id.clone()) };
-        })
+        .on_key(move |s: &mut S, ev, tx| trigger_menu_key(s, &key_id, ev, tx))
+        .on_press_tx(move |s: &mut S, tx: &mut Tx| toggle_menu(s, &menu_id, tx))
         .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted));
-    if let Some(keys) = menu_keys {
-        let dismiss = |s: &mut S, tx: &mut Tx| {
-            tx.instant();
-            if let Some(m) = s.pickers_mut().manage.as_mut() {
-                m.menu = None;
-            }
+    if let Some((active, keys)) = menu {
+        let dismiss_outside = |s: &mut S, tx: &mut Tx| {
+            close_menu(s, false, tx);
         };
-        let scrim = pop::scrim::<S>(format!("manage-menu-dismiss-{category}"), dismiss)
+        let scrim = pop::scrim::<S>(format!("manage-menu-dismiss-{category}"), dismiss_outside)
             .a11y_hidden()
             .press_on_down()
-            .on_secondary_press(move |s: &mut S, _: rune::PointerPress, tx: &mut Tx| dismiss(s, tx));
-        let menu = provider_menu::<S>(s, p, category, keys)
+            .on_secondary_press(move |s: &mut S, _: rune::PointerPress, tx: &mut Tx| dismiss_outside(s, tx));
+        let menu = provider_menu::<S>(s, p, category, active, keys)
             .escape_band(EscapeBand::POPOVER)
-            .on_escape(move |s: &mut S, tx: &mut Tx| {
-                dismiss(s, tx);
-                tx.return_focus(trigger_key.clone(), tx.focus_visible());
+            .on_escape(|s: &mut S, tx: &mut Tx| {
+                close_menu(s, true, tx);
             });
         more = more
             .portal(crate::portal::POPOVERS, scrim)
@@ -291,41 +442,41 @@ fn header<S: PickerHost>(s: &S, p: &Pal, sec: &ManageSection<'_>, open: bool, se
 }
 
 /// The provider header's `⋯` menu (`provider-group.tsx:251-269`): Enable all / Disable all models.
-fn provider_menu<S: PickerHost>(s: &S, p: &Pal, provider: &str, keys: Vec<String>) -> El {
-    let enable_keys = keys.clone();
-    let disable_keys = keys;
-    let menu = pop::surface::<S>(p, MENU, format!("manage-menu-{provider}"), opencode_i18n::t!("common.moreOptions"))
+fn provider_menu<S: PickerHost>(s: &S, p: &Pal, provider: &str, active: Option<usize>, keys: Vec<String>) -> El {
+    let key_provider = provider.to_owned();
+    let key_models = keys.clone();
+    let option = |idx: usize, key: &str, label: &str, shown: bool| {
+        let pick_provider = provider.to_owned();
+        let pick_keys = keys.clone();
+        pop::option_tx(
+            p,
+            MENU,
+            Opt::new(key, label).role("menuitem").active(active == Some(idx)),
+            move |s: &mut S, tx: &mut Tx| hover_menu(s, idx, tx),
+            move |s: &mut S, tx: &mut Tx| apply_menu_pick(s, &pick_provider, &pick_keys, shown, tx),
+        )
+        .focusable(true)
+        .focus_inset(p)
+        .on_focus_change(move |s: &mut S, focused: bool, tx: &mut Tx| {
+            if focused {
+                sync_menu_active(s, idx, tx);
+            } else {
+                tx.live_only();
+            }
+        })
+    };
+    let menu = pop::surface::<S>(p, MENU, menu_surface_key(provider), opencode_i18n::t!("common.moreOptions"))
         .w(180.0)
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
+        .on_key(move |s: &mut S, ev, tx| menu_key(s, &key_provider, &key_models, ev, tx))
         .child(
             col().w_full().padding(MENU.inset).gap(2.0)
-                .child(pop::option_tx(
-                    p,
-                    MENU,
-                    Opt::new("enable-all", opencode_i18n::t!("settings.models.enableAll")),
-                    |_: &mut S, _: &mut Tx| {},
-                    move |s: &mut S, tx: &mut Tx| {
-                        tx.instant();
-                        s.pickers_mut().set_shown(enable_keys.clone(), true);
-                        if let Some(m) = s.pickers_mut().manage.as_mut() {
-                            m.menu = None;
-                        }
-                    },
-                ))
-                .child(pop::option_tx(
-                    p,
-                    MENU,
-                    Opt::new("disable-all", opencode_i18n::t!("settings.models.disableAll")),
-                    |_: &mut S, _: &mut Tx| {},
-                    move |s: &mut S, tx: &mut Tx| {
-                        tx.instant();
-                        s.pickers_mut().set_shown(disable_keys.clone(), false);
-                        if let Some(m) = s.pickers_mut().manage.as_mut() {
-                            m.menu = None;
-                        }
-                    },
-                )),
+                .child(option(0, MENU_KEYS[0], opencode_i18n::t!("settings.models.enableAll"), true))
+                .child(option(1, MENU_KEYS[1], opencode_i18n::t!("settings.models.disableAll"), false)),
         );
-    pop::place(s.knobs(), menu, &format!("manage-more-{provider}"), Side::Bottom, Align::End, 4.0)
+    pop::place(s.knobs(), menu, &more_key(provider), Side::Bottom, Align::End, 4.0)
 }
 
 /// A provider's models (`manage.tsx:74-99`, `manage.css:73-91`): 8 pt sides & bottom inset, a

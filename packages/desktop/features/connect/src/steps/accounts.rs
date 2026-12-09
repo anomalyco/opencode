@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use opencode_kit::integration::Connection;
-use rune::{Align, El, EscapeBand, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row, spacer, text};
+use rune::{Align, Color, El, EscapeBand, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
@@ -16,7 +16,22 @@ use crate::dialog::{AccountAction, Event, Step};
 use crate::machine as conn;
 use crate::run;
 use crate::ui::{self, BODY};
-use crate::{ConnectHost, ConnectJob, ConnectRequest};
+use crate::{AccountMenu, ConnectHost, ConnectJob, ConnectRequest};
+
+const MENU_KEYS: [&str; 2] = ["account-rename", "account-remove"];
+
+fn options_key(id: &str) -> String {
+    format!("account-options-{id}")
+}
+
+fn menu_surface_key(id: &str) -> String {
+    format!("account-menu-{id}")
+}
+
+fn focused_menu_index(tx: &Tx) -> Option<usize> {
+    let focused = tx.focused()?;
+    MENU_KEYS.iter().position(|&k| k == focused)
+}
 
 /// Saves the account's new name (`AccountNameInput`), then leaves the field.
 fn rename_account(host: &mut dyn ConnectHost, credential: &str, tx: &mut Tx) {
@@ -54,18 +69,127 @@ fn choose_account(host: &mut dyn ConnectHost, a: &Connection, tx: &mut Tx) {
     }
 }
 
-fn toggle_menu(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
+fn open_menu(host: &mut dyn ConnectHost, id: &str, by_keys: bool, entry: usize, tx: &mut Tx) {
     tx.instant();
     if let Some(o) = host.connect_mut().dialog_mut() {
-        o.menu = if o.menu.as_deref() == Some(id) { None } else { Some(id.to_owned()) };
+        o.menu = Some(AccountMenu {
+            id: id.to_owned(),
+            active: by_keys.then_some(entry),
+            by_keys,
+        });
+    }
+    if by_keys {
+        tx.focus(MENU_KEYS[entry], true);
+    } else {
+        tx.focus(menu_surface_key(id), false);
     }
 }
 
-fn close_menu(host: &mut dyn ConnectHost, tx: &mut Tx) {
-    tx.instant();
-    if let Some(o) = host.connect_mut().dialog_mut() {
-        o.menu = None;
+fn toggle_menu(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
+    let closing = host.connect().dialog().and_then(|o| o.menu.as_ref()).is_some_and(|m| m.id == id);
+    let by_keys = tx.by_keys();
+    if closing {
+        close_menu(host, by_keys, tx);
+    } else {
+        open_menu(host, id, by_keys, 0, tx);
     }
+}
+
+/// Closes the open account options menu, returning focus to its `⋯` trigger button.
+pub(crate) fn close_menu(host: &mut dyn ConnectHost, by_keys: bool, tx: &mut Tx) -> bool {
+    let Some(menu) = host.connect_mut().dialog_mut().and_then(|o| o.menu.take()) else {
+        return false;
+    };
+    tx.instant();
+    tx.focus(options_key(&menu.id), by_keys && menu.by_keys);
+    true
+}
+
+fn trigger_menu_key(host: &mut dyn ConnectHost, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods != Default::default() || !matches!(ev.key, Key::Down | Key::Up) {
+        return false;
+    }
+    if host.connect().dialog().and_then(|o| o.menu.as_ref()).is_some() {
+        return menu_key(host, ev, tx);
+    }
+    let entry = if ev.key == Key::Up { MENU_KEYS.len() - 1 } else { 0 };
+    open_menu(host, id, true, entry, tx);
+    true
+}
+
+fn hover_menu(host: &mut dyn ConnectHost, idx: usize, tx: &mut Tx) {
+    tx.instant();
+    if let Some(m) = host.connect_mut().dialog_mut().and_then(|o| o.menu.as_mut()) {
+        m.active = Some(idx);
+    }
+    tx.focus(MENU_KEYS[idx], false);
+}
+
+fn sync_menu_active(host: &mut dyn ConnectHost, idx: usize, tx: &mut Tx) {
+    if let Some(m) = host.connect_mut().dialog_mut().and_then(|o| o.menu.as_mut())
+        && m.active != Some(idx)
+    {
+        tx.instant();
+        m.active = Some(idx);
+    } else {
+        tx.live_only();
+    }
+}
+
+/// Keyboard navigation for an open account options menu (`role="menu"`): Up/Down/Home/End step
+/// through Rename and Remove, Enter/Space activates the lit row, and Escape/Tab closes the menu
+/// and returns focus to the account's `⋯` trigger button.
+pub(crate) fn menu_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(menu) = host.connect().dialog().and_then(|o| o.menu.clone()) else {
+        return false;
+    };
+    let no_mod = ev.mods == Default::default();
+    let is_space = matches!(&ev.key, Key::Text(t) if t == " ") && no_mod;
+    match &ev.key {
+        Key::Escape => {
+            if !tx.key_repeat() {
+                close_menu(host, true, tx);
+            }
+            true
+        }
+        Key::Tab if !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) => {
+            if !tx.key_repeat() {
+                close_menu(host, true, tx);
+            }
+            true
+        }
+        Key::Down | Key::Up | Key::Home | Key::End if no_mod => {
+            let n = MENU_KEYS.len();
+            let cur = focused_menu_index(tx).or(menu.active);
+            let next = match &ev.key {
+                Key::Home => 0,
+                Key::End => n - 1,
+                Key::Down => cur.map_or(0, |i| (i + 1) % n),
+                _ => cur.map_or(n - 1, |i| (i + n - 1) % n),
+            };
+            if let Some(m) = host.connect_mut().dialog_mut().and_then(|o| o.menu.as_mut()) {
+                m.active = Some(next);
+            }
+            tx.instant();
+            tx.focus(MENU_KEYS[next], true);
+            true
+        }
+        Key::Enter if no_mod => activate_menu_item(host, &menu, tx),
+        _ if is_space => activate_menu_item(host, &menu, tx),
+        _ => false,
+    }
+}
+
+fn activate_menu_item(host: &mut dyn ConnectHost, menu: &AccountMenu, tx: &mut Tx) -> bool {
+    if tx.key_repeat() {
+        return true;
+    }
+    match focused_menu_index(tx).or(menu.active) {
+        Some(0) => start_rename(host, &menu.id, tx),
+        Some(1) => prompt_remove(host, &menu.id, tx),
+        _ => {}
+    }
+    true
 }
 
 fn start_rename(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
@@ -188,32 +312,38 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         if !busy {
             line = line.on_press_tx(move |s: &mut H, tx: &mut Tx| choose_account(s, &pick, tx));
         }
-        let menu_open = o.menu.as_deref() == Some(a.id.as_str());
-        let trigger_key = format!("account-options-{}", a.id);
+        let menu_here = o.menu.as_ref().filter(|m| m.id == a.id);
+        let trigger_key = options_key(&a.id);
         let menu_id = a.id.clone();
+        let key_id = a.id.clone();
         let mut options = el()
             .key(trigger_key.clone())
             .role("button")
             .label(opencode_i18n::t!("dialog.provider.accounts.options", account = a.label))
-            .expanded(menu_open)
+            .expanded(menu_here.is_some())
             .size(24.0, 24.0)
             .mr(4.0)
             .radius(4.0)
             .center()
             .hover(p.hover)
             .press(p.pressed)
+            .on_key(move |s: &mut H, ev, tx| trigger_menu_key(s, &key_id, ev, tx))
             .on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_menu(s, &menu_id, tx))
             .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted));
-        if menu_open {
+        if let Some(menu) = menu_here {
             let scrim = el()
                 .key(format!("account-menu-scrim-{}", a.id))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .focusable(false)
                 .a11y_hidden()
                 .press_on_down()
-                .on_press_tx(|s: &mut H, tx: &mut Tx| close_menu(s, tx))
-                .on_secondary_press(|s: &mut H, _: rune::PointerPress, tx: &mut Tx| close_menu(s, tx));
-            let menu = account_menu::<H>(p, &a.id, &a.label, trigger_key);
+                .on_press_tx(|s: &mut H, tx: &mut Tx| {
+                    close_menu(s, false, tx);
+                })
+                .on_secondary_press(|s: &mut H, _: rune::PointerPress, tx: &mut Tx| {
+                    close_menu(s, false, tx);
+                });
+            let menu = account_menu::<H>(p, &a.id, &a.label, menu.active, trigger_key);
             options = options
                 .portal(opencode_ui::portal::POPOVERS, scrim)
                 .portal(opencode_ui::portal::POPOVERS, menu);
@@ -248,41 +378,68 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .child(add)
 }
 
-fn account_menu<H: ConnectHost + 'static>(p: &Pal, id: &str, label: &str, trigger_key: String) -> El {
+fn account_menu<H: ConnectHost + 'static>(
+    p: &Pal,
+    id: &str,
+    account_label: &str,
+    active: Option<usize>,
+    trigger_key: String,
+) -> El {
     let (rename, remove) = (id.to_owned(), id.to_owned());
-    let return_key = trigger_key.clone();
-    let item = |key: &str, label: &str| {
+    let item = |idx: usize, key: &str, label: &str| {
+        let lit = active == Some(idx);
         row()
             .key(key.to_owned())
             .role("menuitem")
             .label(label.to_owned())
+            .focusable(true)
+            .focus_inset(p)
             .w_full()
             .h(28.0)
             .px(8.0)
             .center_y()
             .radius(4.0)
-            .hover(p.hover)
+            .fill(if lit { p.row_active } else { Color::TRANSPARENT })
+            .hover(p.row_active)
+            .press(p.pressed)
+            .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
+                if inside {
+                    hover_menu(s, idx, tx);
+                } else {
+                    tx.live_only();
+                }
+            })
+            .on_focus_change(move |s: &mut H, focused, tx: &mut Tx| {
+                if focused {
+                    sync_menu_active(s, idx, tx);
+                } else {
+                    tx.live_only();
+                }
+            })
             .child(text(label.to_owned()).font(BODY).color(p.text))
     };
     ui::overlay(p, col())
-        .key(format!("account-menu-{id}"))
+        .key(menu_surface_key(id))
         .role("menu")
-        .label(opencode_i18n::t!("dialog.provider.accounts.options", account = label))
+        .label(opencode_i18n::t!("dialog.provider.accounts.options", account = account_label))
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
         .w(160.0)
         .padding(4.0)
         .radius(8.0)
         .fill(p.bg_base)
         .on_press(|_: &mut H| {})
+        .on_key(|s: &mut H, ev, tx| menu_key(s, ev, tx))
         .anchored_fit(trigger_key, Side::Bottom, Align::End, 4.0)
         .anchored_round()
         .escape_band(EscapeBand::POPOVER)
-        .on_escape(move |s: &mut H, tx: &mut Tx| {
-            close_menu(s, tx);
-            tx.return_focus(return_key.clone(), tx.focus_visible());
+        .on_escape(|s: &mut H, tx: &mut Tx| {
+            close_menu(s, true, tx);
         })
-        .child(item("account-rename", opencode_i18n::t!("common.rename")).on_press_tx(move |s: &mut H, tx: &mut Tx| start_rename(s, &rename, tx)))
+        .child(item(0, MENU_KEYS[0], opencode_i18n::t!("common.rename")).on_press_tx(move |s: &mut H, tx: &mut Tx| start_rename(s, &rename, tx)))
         .child(
-            item("account-remove", opencode_i18n::t!("dialog.provider.accounts.remove"))
+            item(1, MENU_KEYS[1], opencode_i18n::t!("dialog.provider.accounts.remove"))
                 .on_press_tx(move |s: &mut H, tx: &mut Tx| prompt_remove(s, &remove, tx)),
         )
 }

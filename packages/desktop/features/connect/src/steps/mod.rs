@@ -3,7 +3,7 @@
 //! failures, the accounts list, Claude Agent's setup, the Console's sign-in and the models to
 //! start with.
 
-mod accounts;
+pub(crate) mod accounts;
 mod auth;
 mod form;
 pub mod models;

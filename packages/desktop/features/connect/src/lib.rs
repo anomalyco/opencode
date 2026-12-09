@@ -55,6 +55,17 @@ pub enum AuthHost {
     Remote(String),
 }
 
+/// Open account options menu (`⋯`) on the accounts step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountMenu {
+    /// Account credential id whose options menu is open.
+    pub id: String,
+    /// Highlighted item index (`0` = Rename, `1` = Remove).
+    pub active: Option<usize>,
+    /// Whether the menu was opened via keyboard (controls focus ring on restore).
+    pub by_keys: bool,
+}
+
 /// The open dialog and what its inputs hold.
 pub struct Open {
     /// Server this dialog was opened against; parked-server updates ignore it.
@@ -74,7 +85,7 @@ pub struct Open {
     /// A form step's text, or its own answer; a new step starts it on its default.
     pub field: TextEdit,
     /// The account whose options are open.
-    pub menu: Option<String>,
+    pub menu: Option<AccountMenu>,
     pub rename: TextEdit,
 }
 
@@ -611,14 +622,10 @@ pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ),
         None => return false,
     };
+    if menu_open && steps::accounts::menu_key(host, ev, tx) {
+        return true;
+    }
     if ev.key == Key::Escape {
-        if menu_open {
-            tx.instant();
-            if let Some(open) = host.connect_mut().dialog_mut() {
-                open.menu = None;
-            }
-            return true;
-        }
         close(host, tx);
         return true;
     }
