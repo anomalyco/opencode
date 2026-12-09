@@ -128,9 +128,16 @@ export const Plugin = {
         if (targetKind === "directory")
           return yield* new ToolFailure({ message: `Destination ${target.resource} is a directory, not a file.` })
         const policy = machines.transferPolicy({ source: source.machine, target: target.machine })
-        const chunks = Environment.paginate(undefined, policy.chunkBytes, (offset, length) =>
-          Effect.map(source.environment.files.read(source.absolute, { offset, length }), (result) => result.bytes),
-        )
+        const readChunk = (offset: number, length: number) =>
+          policy.gateRead(
+            Effect.map(source.environment.files.read(source.absolute, { offset, length }), (result) => result.bytes),
+          )
+        // Non-relayed remote sources pipeline up to 3x 1 MiB reads in order (capped at 3 MiB in flight) to keep
+        // direct Iroh and WebSocket pipes busy; relayed or local sources paginate dynamically per chunk.
+        const nonRelayedRemote = source.machine !== undefined && !policy.relayed()
+        const chunks = nonRelayedRemote
+          ? Environment.readAhead(undefined, readChunk, 3 * 1024 * 1024, policy.chunkBytes)
+          : Environment.paginate(undefined, policy.chunkBytes, readChunk)
         if (target.environment.files.writeStream) {
           yield* target.environment.files.writeStream(target.absolute, chunks)
           if (move) yield* source.environment.files.remove(source.absolute)

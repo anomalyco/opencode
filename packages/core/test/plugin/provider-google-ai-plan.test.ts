@@ -1,5 +1,6 @@
 import { Agent } from "@opencode/core/agent"
 import { Credential } from "@opencode/core/credential"
+import { Flag } from "@opencode/core/flag"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -37,7 +38,10 @@ const fixture = Effect.gen(function* () {
   const credentials = yield* Credential.Service
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
-  yield* GoogleAIPlanPlugin.effect(host).pipe(Effect.provideService(HttpClient.HttpClient, http))
+  yield* GoogleAIPlanPlugin.effect(host).pipe(
+    Effect.provideService(HttpClient.HttpClient, http),
+    Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
+  )
   const status = (attemptID: Integration.AttemptID) =>
     integrations.oauth.status({ integrationID, attemptID }).pipe(
       Effect.repeat({
@@ -207,6 +211,17 @@ it.live("rejects a sign-in that didn't grant the plan scope", () =>
   }),
 )
 
+it.effect("stays off unless its flag is on", () =>
+  Effect.gen(function* () {
+    const plugin = yield* Plugin.Service
+    const integrations = yield* Integration.Service
+    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
+      Effect.provide(Flag.testLayer([], { overrides: "-google_ai_plan" })),
+    )
+    expect(yield* integrations.get(integrationID)).toBeUndefined()
+  }),
+)
+
 const context = {
   sessionID: Session.ID.make("ses_google"),
   agent: Agent.ID.make("build"),
@@ -279,7 +294,7 @@ it.effect("rewrites plan errors and allowances into Google's copy, and keeps per
     expect(monthly.body).toContain("monthly Google AI Ultra allowance")
     expect(monthly.body).toContain("It resets in 3d 5h.")
     expect(monthly.body).toContain("Gemini API key")
-    expect(monthly.body).toContain("https://antigravity.google/")
+    expect(monthly.body).not.toContain("antigravity")
     expect(monthly.body).not.toContain("Switch to another Gemini model")
     expect(monthly.body).not.toContain("ai.dev/ultra")
     // A short default Retry-After isn't a reset time.
@@ -603,7 +618,9 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
       })
     })
     const plugin = yield* Plugin.Service
-    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test"))
+    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
+      Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
+    )
     const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
     expect(Array.from(plan?.models.keys() ?? [], String)).toEqual([
       "gemini-4-hydrogen",

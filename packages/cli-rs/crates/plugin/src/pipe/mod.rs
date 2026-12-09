@@ -1481,6 +1481,11 @@ impl Scripts {
 
     /// Whether `message` goes in parts the overflow has room for now ([`Scripts::admit`]), measured without building them.
     fn admits(&self, message: &Down) -> bool {
+        self.admits_within(message, self.config.limits.inbox.saturating_sub(self.overflow.borrow().1))
+    }
+
+    /// Whether `message` goes in parts within `room` bytes of the inbox; past an empty overflow's, it never goes.
+    fn admits_within(&self, message: &Down, room: usize) -> bool {
         let Some(parted) = Parted::of(message) else { return false };
         let envelope = json_len(&parted.part(String::new()));
         let chunk = self.chunk(envelope);
@@ -1495,7 +1500,7 @@ impl Scripts {
             .saturating_mul(envelope + base64(chunk))
             .saturating_add(last)
             .saturating_add(json_len(&parted.closing(message)));
-        bytes <= self.config.limits.inbox.saturating_sub(self.overflow.borrow().1)
+        bytes <= room
     }
 
     /// The bytes of JSON a part carries at most: what a frame of the queue takes, past its header and the part's

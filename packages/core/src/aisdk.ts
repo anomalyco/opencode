@@ -426,6 +426,8 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       native: projected.settings,
     },
     compatibility: info.compatibility,
+    capabilities:
+      info.capabilities.temperature === undefined ? undefined : { temperature: info.capabilities.temperature },
   })
 }
 

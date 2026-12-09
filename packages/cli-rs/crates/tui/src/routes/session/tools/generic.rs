@@ -60,7 +60,6 @@ impl Generic {
     pub fn update(&self, _cx: &Context<'_>, props: &Props<'_>) {
         let inner = &self.0;
         inner.expanded.key(format!("details {}", props.part.id));
-        let output = props.output.as_deref().unwrap_or_default();
         let inputs: Vec<(String, String)> = props
             .input
             .iter()
@@ -73,12 +72,15 @@ impl Generic {
             })
             .collect();
         // A change to another part of the message updates this row too: an output that stayed is compared, not
-        // copied and stripped again.
-        let same =
-            inner.entries.borrow().as_ref().is_some_and(|shown| shown.inputs == inputs && shown.output == output);
+        // copied and stripped again. No output yet shows as empty.
+        let same = inner.entries.borrow().as_ref().is_some_and(|shown| {
+            shown.inputs == inputs
+                && (props.output_is(Some(&shown.output)) || shown.output.is_empty() && props.output_is(None))
+        });
         if !same {
-            let shows_output = !shown_output(output).is_empty();
-            *inner.entries.borrow_mut() = Some(Details { inputs, output: output.to_owned(), shows_output });
+            let output = props.output().unwrap_or_default().into_owned();
+            let shows_output = !shown_output(&output).is_empty();
+            *inner.entries.borrow_mut() = Some(Details { inputs, output, shows_output });
             inner.paint();
         }
         let status = props.status();

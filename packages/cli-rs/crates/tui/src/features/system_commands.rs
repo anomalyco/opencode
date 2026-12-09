@@ -104,6 +104,7 @@ fn install_effects(tui: &Rc<Tui>) {
             crate::media::viewer::close(tui);
             crate::media::pip::close(tui);
             crate::media::set_active(tui, None);
+            crate::media::scan::pause(tui);
         }
         let next = tui.transcript_media();
         if preview.replace(next) != next {

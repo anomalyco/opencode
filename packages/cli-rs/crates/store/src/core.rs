@@ -353,7 +353,7 @@ impl State {
                 self.complete_compaction(&session, token, &proposed, result)
             }
             Completion::Permissions(read, result) => self.complete_permissions(read, result, effects),
-            Completion::PermissionReplied { session, request } => self.remove_permission(&session, &request),
+            Completion::PermissionReplied { session, request } => self.remove_permission(&session, None, &request),
             Completion::Forms(read, result) => self.complete_forms(read, result, effects),
             Completion::FormReplied { owner, id, location } => self.complete_form_reply(owner, &id, location, effects),
             Completion::Jobs(read, result) => self.complete_jobs(read, result, effects),
@@ -514,14 +514,17 @@ impl State {
             V2Event::SessionCompactionEnded(event) => self.on_compaction_ended(event),
             V2Event::SessionCompactionFailed(event) => self.on_compaction_failed_inbox(event),
             V2Event::PermissionAsked(event) => self.on_permission_asked(event, effects),
-            V2Event::PermissionReplied(event) => self.remove_permission(&event.data.session_id, &event.data.request_id),
+            V2Event::PermissionReplied(event) => {
+                let location = event.location.as_ref().map(Location::from);
+                self.remove_permission(&event.data.session_id, location, &event.data.request_id);
+            }
             V2Event::ProjectUpdated(event) => self.on_project_updated(&event.data),
             V2Event::WorktreeResolved(event) => self.on_worktree_resolved(&event.data, effects),
             V2Event::FormReplied(event) => {
-                self.remove_form(&event.data.session_id, &event.data.id);
+                self.remove_form(&event.data.session_id, event.location.as_ref().map(Location::from), &event.data.id);
             }
             V2Event::FormCancelled(event) => {
-                self.remove_form(&event.data.session_id, &event.data.id);
+                self.remove_form(&event.data.session_id, event.location.as_ref().map(Location::from), &event.data.id);
             }
             V2Event::ExperimentalJobUpdated(event) => self.on_job_updated(&event.data.info),
             _ => self.on_catalog_event(event, effects),
