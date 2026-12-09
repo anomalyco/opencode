@@ -31,10 +31,12 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const { params } = useSessionLayout()
   const data = useData()
   const sdk = useServerSDK()
+
   const envSecrets = createEnvSecretsEnabled(
     () => data,
     () => workspace().directory,
   )
+
   const model = input.model ?? local.model
   const modelCommand = withCategory(language.t("command.category.model"))
   const agentCommand = withCategory(language.t("command.category.agent"))

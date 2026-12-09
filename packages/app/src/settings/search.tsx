@@ -257,10 +257,13 @@ export function createSettingsSearchCatalog() {
   const servers = useSettingsServers()
   const surface = useSettingsSurface()
   const settings = useSettings()
+
   const envSecrets = createEnvSecretsEnabled(() => {
     const key = surface.server()?.key
+
     return key ? global.serverCtx(key)?.data : undefined
   })
+
   const mobile = createMediaQuery("(max-width: 767px)")
 
   const inventory = createMemo(() =>

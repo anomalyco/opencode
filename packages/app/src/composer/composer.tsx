@@ -42,10 +42,12 @@ export function Composer(props: {
   const language = useLanguage()
   const data = useData()
   const workspace = useWorkspaceLocation()
+
   const envSecrets = createEnvSecretsEnabled(
     () => data,
     () => workspace().directory,
   )
+
   const layout = useSessionLayout()
   const secretScope = () => secretScopeKey(layout.params.id, workspace().directory)
 

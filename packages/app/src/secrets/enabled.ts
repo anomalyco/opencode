@@ -11,8 +11,11 @@ export function createEnvSecretsEnabled(
 ) {
   const ref = () => {
     const value = directory?.()
+
     return value ? { directory: value } : undefined
   }
+
   createEffect(() => void data()?.location.flags.sync(ref()).catch(() => undefined))
+
   return () => data()?.location.flag("env_secrets", ref()) === true
 }

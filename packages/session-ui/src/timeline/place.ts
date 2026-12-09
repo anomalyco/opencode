@@ -159,6 +159,7 @@ function placeFact(fact: Placeable, detail: TimelineDetail, timeline: TimelineKi
   if (timeline === "current") {
     // The current timeline reads a call's own name, so v1 commands and patches keep their old rows.
     const failed = fact.status === "error" || (fact.failed && fact.tool !== "bash")
+
     // A secret request is the user's prompt to act, so it always stands on its own.
     const shows =
       failed ||
