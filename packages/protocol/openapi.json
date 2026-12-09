@@ -21299,7 +21299,7 @@
               "mcp_apps": {
                 "type": "boolean"
               },
-              "vercel_signin": {
+              "sidebar_multi_select": {
                 "type": "boolean"
               },
               "env_secrets": {
