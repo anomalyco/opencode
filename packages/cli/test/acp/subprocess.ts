@@ -30,6 +30,7 @@ type Waiter = {
   readonly predicate: (message: JsonRpcMessage) => boolean
   readonly resolve: (message: JsonRpcMessage) => void
   readonly reject: (error: Error) => void
+  readonly description: string
 }
 
 type AcpProcess = {
@@ -224,7 +225,11 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
   const fail = (error: Error) => {
     if (failure) return
     failure = error
-    waiters.splice(0).forEach((waiter) => waiter.reject(error))
+    // Names what each pending wait was for. When a wait hangs until the test timeout, the runner kills the agent, and
+    // this rejection carries the description and the agent's stderr.
+    waiters
+      .splice(0)
+      .forEach((waiter) => waiter.reject(new Error(`${error.message} (waiting for ${waiter.description})`)))
   }
 
   const dispatch = (message: JsonRpcMessage) => {
@@ -268,11 +273,11 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
 
   // A waiter settles when its message arrives or the process fails; a message that never comes hangs until the test
   // timeout rather than racing a wall-clock budget that a cold agent on a loaded runner can exceed.
-  const take = (predicate: (message: JsonRpcMessage) => boolean) => {
+  const take = (predicate: (message: JsonRpcMessage) => boolean, description: string) => {
     const index = messages.findIndex(predicate)
     if (index !== -1) return Promise.resolve(messages.splice(index, 1)[0])
     if (failure) return Promise.reject(failure)
-    return new Promise<JsonRpcMessage>((resolve, reject) => waiters.push({ predicate, resolve, reject }))
+    return new Promise<JsonRpcMessage>((resolve, reject) => waiters.push({ predicate, resolve, reject, description }))
   }
 
   const write = async (message: JsonRpcRequest) => {
@@ -286,7 +291,7 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
     const message: JsonRpcRequest =
       params === undefined ? { jsonrpc: "2.0", id, method } : { jsonrpc: "2.0", id, method, params }
     return write(message).then(async () => {
-      const response = await take((message) => isResponse(message) && message.id === id)
+      const response = await take((message) => isResponse(message) && message.id === id, `${method} response`)
       if (!isResponse<T>(response)) throw new Error(`Invalid ACP response: ${JSON.stringify(response)}`)
       return response
     })
@@ -296,7 +301,7 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
     pid: child.pid,
     exited: child.exited,
     request,
-    waitForMessage: (predicate) => take(predicate),
+    waitForMessage: take,
     async close() {
       if (!inputClosed) {
         inputClosed = true
