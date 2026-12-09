@@ -2,11 +2,13 @@
 // (or product page) that has it. Checked against the v2.2.0–v2.2.5 release notes on 2026-11-03.
 // Design mode offers them as copy options (home.announcement); the first is the default.
 export const announcements = [
-  // phone: the shorter line phones show, so the chip stays on one line.
+  // phone and phoneEnd: the shorter English message phones show, whose end narrow phones drop so it
+  // stays on one line clear of the × (site-banner.css).
   {
-    text: "Use your Google AI Ultra plan in OpenCode.",
-    link: "Learn more",
-    phone: "Google AI Ultra plan in OpenCode",
+    text: "Use your Google AI Ultra plan in OpenCode",
+    phone: "Google AI Ultra plan",
+    phoneEnd: " in OpenCode",
+    link: "",
     href: "/docs/providers/#google",
   },
   // v2.2.0: "Create, install and share Desktop plugins (experimental)".
@@ -22,4 +24,5 @@ export const announcements = [
 ] as const
 
 /** A message as one line of Design mode copy: the announcement, then its link text. */
-export const announcementCopy = (item: (typeof announcements)[number]) => `${item.text} ${item.link}`
+export const announcementCopy = (item: (typeof announcements)[number]) =>
+  [item.text, item.link].filter(Boolean).join(" ")
