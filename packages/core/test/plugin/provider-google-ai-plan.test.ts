@@ -1,5 +1,6 @@
 import { Agent } from "@opencode/core/agent"
 import { Credential } from "@opencode/core/credential"
+import { Flag } from "@opencode/core/flag"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -37,7 +38,10 @@ const fixture = Effect.gen(function* () {
   const credentials = yield* Credential.Service
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
-  yield* GoogleAIPlanPlugin.effect(host).pipe(Effect.provideService(HttpClient.HttpClient, http))
+  yield* GoogleAIPlanPlugin.effect(host).pipe(
+    Effect.provideService(HttpClient.HttpClient, http),
+    Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
+  )
   const status = (attemptID: Integration.AttemptID) =>
     integrations.oauth.status({ integrationID, attemptID }).pipe(
       Effect.repeat({
@@ -204,6 +208,17 @@ it.live("rejects a sign-in that didn't grant the plan scope", () =>
     expect((yield* Effect.promise(() => fetch(callback, { headers: { Connection: "close" } }))).status).toBe(400)
     expect(yield* test.status(attempt.attemptID)).toMatchObject({ status: "failed" })
     expect(yield* test.credentials.list(integrationID)).toHaveLength(0)
+  }),
+)
+
+it.effect("stays off unless its flag is on", () =>
+  Effect.gen(function* () {
+    const plugin = yield* Plugin.Service
+    const integrations = yield* Integration.Service
+    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
+      Effect.provide(Flag.testLayer([], { overrides: "-google_ai_plan" })),
+    )
+    expect(yield* integrations.get(integrationID)).toBeUndefined()
   }),
 )
 
@@ -603,7 +618,9 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
       })
     })
     const plugin = yield* Plugin.Service
-    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test"))
+    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
+      Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
+    )
     const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
     expect(Array.from(plan?.models.keys() ?? [], String)).toEqual([
       "gemini-4-hydrogen",
