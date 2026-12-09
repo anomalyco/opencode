@@ -868,7 +868,7 @@ describe("Config", () => {
   )
 
   const countReloads = () => {
-    const counter = { reloads: 0 }
+    const counter = { reloads: 0, last: 0 }
     let finished = () => {}
     const first = new Promise<void>((resolve) => (finished = resolve))
     const tracer = Tracer.make({
@@ -876,16 +876,24 @@ describe("Config", () => {
         const span = Tracer.nativeTracer.span(options)
         if (options.name !== "Config.reload") return span
         counter.reloads++
+        counter.last = performance.now()
         const end = span.end.bind(span)
         span.end = (time, exit) => {
           end(time, exit)
+          counter.last = performance.now()
           finished()
         }
         return span
       },
     })
-    // The watches' readiness reload; later counts only see what the test triggers.
-    const settled = Effect.promise(() => first).pipe(Effect.timeout("3 seconds"))
+    // The watches' readiness reloads; later counts only see what the test triggers. Each watch requests one when it
+    // attaches, after resolving its path, so on a loaded machine a late one can land after the 5 ms debounce and reload
+    // a second time: wait for the reloads to stop, not just for the first.
+    const settled = Effect.gen(function* () {
+      yield* Effect.promise(() => first).pipe(Effect.timeout("3 seconds"))
+      const deadline = performance.now() + 5_000
+      while (performance.now() - counter.last < 100 && performance.now() < deadline) yield* Effect.sleep("10 millis")
+    })
     return { counter, tracer, settled }
   }
 
