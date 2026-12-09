@@ -208,19 +208,22 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     item.entries.length > 0 || item.heading?.type === "group" ? [finish(item, input, settings)] : [],
   )
 
-  // A project or server with nothing in Show's window drops out, and projects get no Show more, unless that would
-  // leave the list with no rows at all; then they all stay, with Show more, so older sessions stay reachable.
+  // A project or server with nothing in Show's window drops out, and projects get no Show more, unless none of them
+  // would keep a row; then they all stay, with Show more, so older sessions stay reachable. Pinned, the Running tray
+  // and Archived don't count: a pinned session alone mustn't hide every project.
+  const headed = (section: Section) => section.heading?.type === "project" || section.heading?.type === "server"
+
   const kept = finished.flatMap((section) => {
     const type = section.heading?.type
 
-    if (type !== "project" && type !== "server") return [section]
+    if (!headed(section)) return [section]
 
     if (!section.collapsed && section.rows.length === 0) return []
 
     return [type === "project" ? { ...section, more: 0 } : section]
   })
 
-  const sections = kept.some((section) => section.rows.length > 0) ? kept : finished
+  const sections = kept.some((section) => headed(section) && section.rows.length > 0) ? kept : finished
 
   const base = input.sessions.filter((session) => listed(session) && (active(session) || settings.archived))
 

@@ -189,6 +189,26 @@ describe("navigationView", () => {
     expect(stale[0]?.more).toBe(1)
   })
 
+  test("projects all stay with Show more when none has a recent session, even beside a pinned or running one", () => {
+    const sessions = [
+      session("app-0", { activity: NOW - 30 * day }),
+      session("web-0", { server: REMOTE, projectID: "web", activity: NOW - 30 * day }),
+      session("pinned", { projectID: "other", activity: NOW - 30 * day }),
+      session("runs", { projectID: "other", status: "working", activity: NOW - 30 * day }),
+    ]
+
+    const result = view(
+      { sessions, pins: [key("pinned")] },
+      { groupBy: "project", show: "week", runningAtBottom: true },
+    ).sections
+
+    const projects = result.filter((item) => item.heading?.type === "project")
+
+    expect(projects.map((item) => item.id)).toContain(`project:${key("app")}`)
+    expect(projects.map((item) => item.id)).toContain(`project:${key("web", REMOTE)}`)
+    expect(projects.find((item) => item.id === `project:${key("app")}`)?.more).toBe(1)
+  })
+
   test("the selected session, sessions that need you and running ones show past the window", () => {
     const sessions = [
       session("new", { activity: NOW - hour }),
