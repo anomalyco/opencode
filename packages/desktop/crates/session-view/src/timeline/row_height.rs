@@ -1,82 +1,19 @@
 //! Resting-height seeds are opt-in per row. Prose and settled user prompts dominate remount
 //! cost; folding tool, footer and Working rows deliberately use Rune's estimate until laid out.
 //! Never key a historical row on the transcript revision or another tab's disclosures.
-use std::cell::{Cell, RefCell};
+mod text_scan;
+
+use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
 use opencode_kit::model::{Message, Part, Transcript};
 use crate::{TimelineHost, palette::Pal};
-use super::lru::SessionLru;
 use super::{RowContent, RowSpec};
 
-pub(super) const FLAG_UI: u16 = 1 << 0;
-pub(super) const FLAG_MERMAID: u16 = 1 << 1;
-pub(super) const FLAG_FENCE: u16 = 1 << 2;
-pub(super) const FLAG_MATH: u16 = 1 << 3;
-pub(super) const FLAG_IMG: u16 = 1 << 4;
-pub(super) const FLAG_LINK: u16 = 1 << 5;
-pub(super) const FLAG_SES: u16 = 1 << 6;
-pub(super) const FLAG_TICK: u16 = 1 << 7;
-pub(super) const FLAG_VIDEO: u16 = 1 << 8;
-
-/// Cached content-flag bitmask and full-body hash for a `Part::Text`.
-#[derive(Clone, Copy)]
-pub(super) struct TextScan {
-    pub(super) flags: u16,
-    pub(super) hash: u64,
-}
-
-impl TextScan {
-    #[inline]
-    pub(super) fn has(self, bit: u16) -> bool {
-        self.flags & bit != 0
-    }
-
-    fn compute(body: &str) -> Self {
-        let has_fence = body.contains("```") || body.contains("~~~");
-        let mut flags = 0u16;
-        if has_fence { flags |= FLAG_FENCE; }
-        if has_fence && crate::genui::may_have_ui(body, false) { flags |= FLAG_UI; }
-        if super::group_hash::has_mermaid_fence(body) { flags |= FLAG_MERMAID; }
-        if rune_kit::math::may_have_math(body) { flags |= FLAG_MATH; }
-        if body.contains("![") { flags |= FLAG_IMG; }
-        if body.contains("://") { flags |= FLAG_LINK; }
-        if body.contains("ses_") { flags |= FLAG_SES; }
-        if body.contains('`') { flags |= FLAG_TICK; }
-        if opencode_kit::path::mentions_video(body) { flags |= FLAG_VIDEO; }
-        let mut h = DefaultHasher::new();
-        body.hash(&mut h);
-        Self { flags, hash: h.finish() }
-    }
-}
-
-const TEXT_SCAN_KEPT: usize = 512;
-
-thread_local! {
-    static TEXT_SCANS: RefCell<SessionLru<NonZeroU64, TextScan, TEXT_SCAN_KEPT>> = RefCell::new(SessionLru::new());
-    static LIVE_SCAN: Cell<Option<(NonZeroU64, TextScan)>> = const { Cell::new(None) };
-}
-
-/// Returns cached content flags and body hash keyed by authoritative `Assistant::part_gen`.
-/// Streaming (`live`) updates stay in a single-slot cell so per-token writes never evict settled
-/// rows from the 512-entry LRU, then promote once the part stops streaming.
-pub(super) fn text_scan(part_gen: Option<NonZeroU64>, body: &str, live: bool) -> TextScan {
-    let Some(g) = part_gen else { return TextScan::compute(body) };
-    if live {
-        if let Some((prev, scan)) = LIVE_SCAN.get() && prev == g {
-            return scan;
-        }
-        let scan = TextScan::compute(body);
-        LIVE_SCAN.set(Some((g, scan)));
-        return scan;
-    }
-    if let Some((prev, scan)) = LIVE_SCAN.get() && prev == g {
-        LIVE_SCAN.set(None);
-        TEXT_SCANS.with_borrow_mut(|m| { m.insert_or_evict(g, scan); });
-        return scan;
-    }
-    TEXT_SCANS.with_borrow_mut(|m| *m.get_or_insert_with(g, || TextScan::compute(body)).0)
-}
+pub(super) use text_scan::{
+    FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
+    FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, text_scan,
+};
 
 /// Minimum column width (pt) below which cold estimation bails out rather than clamping upward.
 const MIN_ESTIMATE_COL_W: f32 = 160.0;
@@ -313,8 +250,9 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
     let Part::Text { text: body } = a.parts.get(*part)? else { return None };
     let scan = text_scan(a.part_gen(*part), body, false);
     let mut h = DefaultHasher::new();
+    let hidden_diagram = scan.has(FLAG_FENCE).then(|| s.diagrams().hidden_in(body)).flatten();
     (layout, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(),
-        s.diagrams().hidden_in(body), s.expanded().stamp(&r.key)).hash(&mut h);
+        hidden_diagram, s.expanded().stamp(&r.key)).hash(&mut h);
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
     super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key).hash(&mut h);
     // Async media/math can resize text without a transcript edit.
@@ -381,11 +319,11 @@ fn cached_markdown_estimate(part_gen: Option<NonZeroU64>, body: &str, col_w_tent
 }
 
 pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
-    TEXT_SCANS.with(|c| if let Ok(mut m) = c.try_borrow_mut() { m.trim_to(if !has_active { 0 } else if full_rest { 64 } else { 128 }); });
+    text_scan::rest_trim(has_active, full_rest);
     if full_rest || !has_active { EST_CACHE.with(|c| if let Ok(mut v) = c.try_borrow_mut() { v.clear(); v.shrink_to_fit(); }); }
 }
 pub(super) fn cache_bytes() -> usize {
-    TEXT_SCANS.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
+    text_scan::cache_bytes()
         .saturating_add(EST_CACHE.with(|c| c.try_borrow().map_or(0, |v| v.capacity().saturating_mul(std::mem::size_of::<EstSlot>()))))
 }
 

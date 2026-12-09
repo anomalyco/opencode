@@ -463,6 +463,16 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
     md
 }
 
+/// Pre-scanned content hints from `timeline::row_height::TextScan` used to skip redundant
+/// table, session-link, image, and favicon wiring on replies without those constructs.
+#[derive(Clone, Copy)]
+pub(crate) struct MarkdownHints {
+    pub(crate) has_pipe: bool,
+    pub(crate) has_img: bool,
+    pub(crate) has_link: bool,
+    pub(crate) has_ses_raw: bool,
+}
+
 /// Like [`markdown_styled`], with explicit code-block wrapping preference and per-block overrides.
 #[allow(clippy::too_many_arguments)]
 pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
@@ -479,48 +489,86 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     code_links: Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>>,
     code_wrap: CodeWrap,
 ) -> El {
+    markdown_styled_wrap_scanned::<S, H>(
+        p, src, fade, streaming, style, highlights, copied, None, || media, chips, tentative, code_links, code_wrap, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+    p: &Pal,
+    src: &str,
+    fade: f32,
+    streaming: bool,
+    style: MarkdownStyle,
+    highlights: Vec<H>,
+    copied: Vec<String>,
+    message: Option<std::rc::Rc<str>>,
+    make_media: impl FnOnce() -> Option<crate::images::markdown::MdMedia>,
+    chips: &[(String, String)],
+    tentative: Option<rune::Direction>,
+    code_links: Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>>,
+    code_wrap: CodeWrap,
+    hints: Option<MarkdownHints>,
+) -> El {
     // Its texts join the timeline's selection group rather than forming one of their own, so
     // a drag runs on out of this reply into the rest of the timeline.
     let rewritten = S::rewrite_markdown(src);
-    let enhanced = crate::table_fmt::enhance_tables(rewritten.as_deref().unwrap_or(src), streaming);
-    let md_src = enhanced.text.as_ref();
-    let has_session_refs = !chips.is_empty() || md_src.contains("session-raw:");
-    let remapped_highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)> = if enhanced.is_edited() {
-        highlights
-            .into_iter()
-            .map(|h| {
-                let (ranges, hl) = h.into_ranges();
-                (ranges.into_iter().map(|r| enhanced.remap_range(r)).collect(), hl)
-            })
-            .collect()
+    let raw_src = rewritten.as_deref().unwrap_or(src);
+    let hints = if rewritten.is_some() { None } else { hints };
+    let build = |enhanced: &crate::table_fmt::EnhancedView<'_>| -> El {
+        let md_src = enhanced.text;
+        let has_session_refs = !chips.is_empty()
+            || hints.map_or_else(|| md_src.contains("session-raw:"), |h| h.has_ses_raw);
+        let remapped_highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)> = if enhanced.is_edited() {
+            highlights
+                .into_iter()
+                .map(|h| {
+                    let (ranges, hl) = h.into_ranges();
+                    (ranges.into_iter().map(|r| enhanced.remap_range(r)).collect(), hl)
+                })
+                .collect()
+        } else {
+            highlights.into_iter().map(rune_kit::markdown::HighlightItem::into_ranges).collect()
+        };
+        let (has_img, has_link) = hints.map_or((true, true), |h| (h.has_img, h.has_link));
+        let media = if has_img || has_link { make_media() } else { None };
+        let link_opts = MarkdownLinkOpts {
+            check_can_open_session: false,
+            instant_external: false,
+            session: None,
+            message: message.or_else(|| media.as_ref().and_then(|m| m.message.clone())),
+        };
+        let mut md = configure_markdown::<S, _>(
+            p, Markdown::new(md_src).streaming(streaming), style, remapped_highlights,
+            copied, chips.to_vec(), has_session_refs, code_links, code_wrap, link_opts,
+        );
+        // Leave `Markdown::new`'s `-1.0` sentinel untouched when `fade <= 0.0` so settled
+        // replies never register word-reveal state (`rune-kit/src/markdown/render/inline.rs:247`).
+        if fade > 0.0 {
+            md = md.reveal(fade);
+        }
+        // Each block reads the way its own words do, code always left to right; until a reply's
+        // first words arrive it reads the way its prompt does.
+        let md = match tentative {
+            Some(d) => md.dir_tentative(d),
+            None => md,
+        };
+        let md = match media {
+            Some(m) if has_img => crate::images::markdown_pictures::<S>(p, md, m),
+            Some(m) if has_link => {
+                let favicons = m.store;
+                md.link_favicon(move |url| favicons.favicon(url))
+            }
+            _ => md,
+        };
+        md.build(&crate::palette::kit(p)).selection_group(false)
+    };
+    if hints.is_some_and(|h| !h.has_pipe) {
+        build(&crate::table_fmt::EnhancedView::borrowed(raw_src))
     } else {
-        highlights.into_iter().map(rune_kit::markdown::HighlightItem::into_ranges).collect()
-    };
-    let link_opts = MarkdownLinkOpts {
-        check_can_open_session: false,
-        instant_external: false,
-        session: None,
-        message: media.as_ref().and_then(|m| m.message.clone()),
-    };
-    let mut md = configure_markdown::<S, _>(
-        p, Markdown::new(md_src).streaming(streaming), style, remapped_highlights,
-        copied, chips.to_vec(), has_session_refs, code_links, code_wrap, link_opts,
-    );
-    // Leave `Markdown::new`'s `-1.0` sentinel untouched when `fade <= 0.0` so settled
-    // replies never register word-reveal state (`rune-kit/src/markdown/render/inline.rs:247`).
-    if fade > 0.0 {
-        md = md.reveal(fade);
+        crate::table_fmt::with_enhanced_tables(raw_src, streaming, build)
     }
-    // Each block reads the way its own words do, code always left to right; until a reply's
-    // first words arrive it reads the way its prompt does.
-    let md = match tentative {
-        Some(d) => md.dir_tentative(d),
-        None => md,
-    };
-    match media {
-        Some(m) => crate::images::markdown_pictures::<S>(p, md, m),
-        None => md,
-    }.build(&crate::palette::kit(p)).selection_group(false)
 }
 
 /// A code block with Desktop's hover toolbar (`markdown.css`'s `markdown-code-toolbar`): optional

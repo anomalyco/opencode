@@ -14,10 +14,11 @@
 //!   65 % of non-empty body cells match a strict numeric/metric grammar (skipped on an open
 //!   trailing table while `streaming` is true to prevent mid-stream column jitter).
 
-use std::borrow::Cow;
+mod stream_cache;
+
 use std::ops::Range;
 
-use opencode_ui::readability::table_look;
+pub(crate) use stream_cache::{cache_bytes, rest_trim, with_enhanced_tables};
 
 const UNITS: &[&str] = &[
     "KiB", "MiB", "GiB", "TiB", "KB", "MB", "GB", "TB", "ms", "µs", "us", "ns", "sec", "min",
@@ -32,22 +33,30 @@ pub(crate) struct Edit {
     rep: &'static str,
 }
 
-/// Output of [`enhance_tables`]: rewritten Markdown (borrowed when unchanged) plus the sorted
-/// edit list needed to remap byte-offset highlights.
-pub(crate) struct Enhanced<'a> {
-    pub text: Cow<'a, str>,
-    edits: Vec<Edit>,
+/// Borrowed view of enhanced Markdown plus the sorted edit list needed to remap byte-offset
+/// highlights without allocating a fresh `String` per streamed token.
+pub(crate) struct EnhancedView<'a> {
+    pub text: &'a str,
+    edits: &'a [Edit],
 }
 
-impl Enhanced<'_> {
+impl<'a> EnhancedView<'a> {
+    pub(crate) const fn borrowed(text: &'a str) -> Self {
+        Self { text, edits: &[] }
+    }
+
+    const fn edited(text: &'a str, edits: &'a [Edit]) -> Self {
+        Self { text, edits }
+    }
+
     pub(crate) fn is_edited(&self) -> bool {
         !self.edits.is_empty()
     }
 
     /// Remaps an original source byte range through the applied in-place edits.
     pub(crate) fn remap_range(&self, r: Range<usize>) -> Range<usize> {
-        let start = remap_offset(r.start, &self.edits, false);
-        let end = remap_offset(r.end, &self.edits, true);
+        let start = remap_offset(r.start, self.edits, false);
+        let end = remap_offset(r.end, self.edits, true);
         start..end.max(start)
     }
 }
@@ -103,18 +112,60 @@ fn step_fence(state: FenceState, content: &str) -> (FenceState, bool) {
     }
 }
 
-/// Enhances GFM tables in `src` when [`TableLook::ConsoleV2`] is active.
-pub(crate) fn enhance_tables(src: &str, streaming: bool) -> Enhanced<'_> {
-    if !table_look().enhances_markdown() || !src.contains('|') || !src.contains("--") {
-        return Enhanced { text: Cow::Borrowed(src), edits: Vec::new() };
-    }
+/// Explicit gate controlling whether `scan_from` may still advance the immutable settled prefix.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettleGate {
+    Open,
+    Frozen,
+}
 
-    let mut edits: Vec<Edit> = Vec::new();
-    let mut fence = FenceState::Open;
-    let mut cursor = 0usize;
+struct ScanStep {
+    settled_cursor: usize,
+    settled_fence: FenceState,
+    settled_edits_len: usize,
+}
+
+fn extra_bytes(edits: &[Edit]) -> usize {
+    edits.iter().map(|e| e.rep.len().saturating_sub(e.old_len)).sum()
+}
+
+fn append_edited_slice(out: &mut String, src: &str, range_start: usize, range_end: usize, edits: &[Edit]) {
+    let mut last = range_start;
+    for e in edits {
+        if e.pos < last || e.pos > range_end {
+            continue;
+        }
+        out.push_str(&src[last..e.pos]);
+        out.push_str(e.rep);
+        last = (e.pos + e.old_len).min(range_end);
+    }
+    if last < range_end {
+        out.push_str(&src[last..range_end]);
+    }
+}
+
+fn scan_from(src: &str, streaming: bool, start_cursor: usize, start_fence: FenceState, edits: &mut Vec<Edit>) -> ScanStep {
+    let mut fence = start_fence;
+    let mut cursor = start_cursor;
+    let mut settle = SettleGate::Open;
+    let mut settled_cursor = start_cursor;
+    let mut settled_fence = start_fence;
+    let mut settled_edits_len = edits.len();
+    // Furthest byte offset inspected as lookahead (disqualifying separator or table terminator);
+    // `settled_cursor` only advances once `cursor >= validated_through` so replacing a lookahead
+    // line can never falsely match `settled_src`.
+    let mut validated_through = start_cursor;
+    let line_end_nl = |pos: usize| -> Option<usize> {
+        if pos >= src.len() {
+            return None;
+        }
+        let (start, _, next) = next_line(src, pos);
+        (next > start && src.as_bytes()[next - 1] == b'\n').then_some(next)
+    };
 
     while cursor < src.len() {
         let (h_start, h_end, h_next) = next_line(src, cursor);
+        let line_has_nl = h_next > h_start && src.as_bytes()[h_next - 1] == b'\n';
         let h_line = &src[h_start..h_end];
         let (h_prefix, h_rest) = strip_container_prefix(h_line);
         let h_indent = leading_spaces(h_rest);
@@ -125,23 +176,51 @@ pub(crate) fn enhance_tables(src: &str, streaming: bool) -> Enhanced<'_> {
                 let (next_fence, _) = step_fence(fence, h_trimmed);
                 fence = next_fence;
                 cursor = h_next;
+                if settle == SettleGate::Open {
+                    if !line_has_nl {
+                        settle = SettleGate::Frozen;
+                    } else if cursor >= validated_through {
+                        settled_cursor = cursor;
+                        settled_fence = fence;
+                        settled_edits_len = edits.len();
+                    }
+                }
                 continue;
             }
             FenceState::Open => {
                 // Top-level 4+ space indent without container marker is an indented code block.
                 if h_prefix.is_empty() && h_indent >= 4 {
                     cursor = h_next;
+                    if settle == SettleGate::Open {
+                        if !line_has_nl {
+                            settle = SettleGate::Frozen;
+                        } else if cursor >= validated_through {
+                            settled_cursor = cursor;
+                            settled_fence = fence;
+                            settled_edits_len = edits.len();
+                        }
+                    }
                     continue;
                 }
                 let (next_fence, opened) = step_fence(fence, strip_list_marker(h_trimmed));
                 fence = next_fence;
                 if opened {
                     cursor = h_next;
+                    if settle == SettleGate::Open {
+                        if !line_has_nl {
+                            settle = SettleGate::Frozen;
+                        } else if cursor >= validated_through {
+                            settled_cursor = cursor;
+                            settled_fence = fence;
+                            settled_edits_len = edits.len();
+                        }
+                    }
                     continue;
                 }
             }
         }
 
+        let mut lookahead_pos: Option<usize> = None;
         if h_next < src.len() && h_rest.contains('|') {
             let (s_start, s_end, s_next) = next_line(src, h_next);
             let s_line = &src[s_start..s_end];
@@ -168,8 +247,9 @@ pub(crate) fn enhance_tables(src: &str, streaming: bool) -> Enhanced<'_> {
                         }
 
                         if !body_rows.is_empty() {
+                            let edits_before = edits.len();
                             let is_open_trailing = streaming && scan >= src.len();
-                            collect_header_edits(src, &h_cells, &mut edits);
+                            collect_header_edits(src, &h_cells, edits);
                             if !is_open_trailing {
                                 for (ci, &(sep_start, sep_end, explicit)) in sep_spans.iter().enumerate() {
                                     if !explicit && is_numeric_column(src, &body_rows, ci) {
@@ -181,37 +261,47 @@ pub(crate) fn enhance_tables(src: &str, streaming: bool) -> Enhanced<'_> {
                             let row_count = if is_open_trailing { body_rows.len().saturating_sub(1) } else { body_rows.len() };
                             for cells in &body_rows[..row_count] {
                                 for cell in cells {
-                                    collect_unit_edits(src, cell.clone(), &mut edits);
+                                    collect_unit_edits(src, cell.clone(), edits);
                                 }
                             }
+                            edits[edits_before..].sort_by_key(|e| e.pos);
                             cursor = scan;
+                            if settle == SettleGate::Open {
+                                // Require the `\n`-terminated line closing this table to enter
+                                // `settled_src` before settling past this table.
+                                if let Some(term_end) = line_end_nl(scan) {
+                                    validated_through = validated_through.max(term_end);
+                                } else {
+                                    settle = SettleGate::Frozen;
+                                }
+                            }
                             continue;
                         }
+                        lookahead_pos = Some(s_next);
                     }
                 }
             }
         }
         cursor = h_next;
-    }
-
-    if edits.is_empty() {
-        return Enhanced { text: Cow::Borrowed(src), edits };
-    }
-    edits.sort_by_key(|e| e.pos);
-
-    let extra: usize = edits.iter().map(|e| e.rep.len().saturating_sub(e.old_len)).sum();
-    let mut out = String::with_capacity(src.len() + extra);
-    let mut last = 0usize;
-    for e in &edits {
-        if e.pos < last {
-            continue;
+        if settle == SettleGate::Open {
+            if !line_has_nl {
+                settle = SettleGate::Frozen;
+            } else if h_rest.contains('|') {
+                let dep = lookahead_pos.unwrap_or(h_next);
+                if let Some(dep_end) = line_end_nl(dep) {
+                    validated_through = validated_through.max(dep_end);
+                } else {
+                    settle = SettleGate::Frozen;
+                }
+            } else if cursor >= validated_through {
+                settled_cursor = cursor;
+                settled_fence = FenceState::Open;
+                settled_edits_len = edits.len();
+            }
         }
-        out.push_str(&src[last..e.pos]);
-        out.push_str(e.rep);
-        last = e.pos + e.old_len;
     }
-    out.push_str(&src[last..]);
-    Enhanced { text: Cow::Owned(out), edits }
+
+    ScanStep { settled_cursor, settled_fence, settled_edits_len }
 }
 
 fn next_line(src: &str, start: usize) -> (usize, usize, usize) {
