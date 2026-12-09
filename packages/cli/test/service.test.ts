@@ -579,7 +579,9 @@ test.concurrent.each([
   30_000,
 )
 
-test.concurrent("the original managed service contender binds when the occupied port is released", async () => {
+// Not concurrent, like the next test: each waits 20s for its contender's first probes, which come only after a cold CLI
+// start, and the other service processes this file starts together slowed that start past 20s on a 4-vCPU Windows runner.
+test("the original managed service contender binds when the occupied port is released", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-bind-retry-"))
   const recognizing = Promise.withResolvers<void>()
   const requests: string[] = []
@@ -651,7 +653,7 @@ test.concurrent("the original managed service contender binds when the occupied 
 }, 45_000)
 
 
-test.concurrent("port contender recognizes an incumbent registered during the bind race", async () => {
+test("port contender recognizes an incumbent registered during the bind race", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-bind-race-"))
   const recognizing = Promise.withResolvers<void>()
   const requests = { count: 0 }
