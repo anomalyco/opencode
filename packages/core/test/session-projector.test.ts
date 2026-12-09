@@ -37,6 +37,8 @@ import { Shell } from "@opencode/schema/shell"
 import {
   InstructionStateTable,
   BlobRefTable,
+  LegacyBlobRefTable,
+  LegacyBlobTable,
   SessionInboxTable,
   SessionMessageTable,
   SessionPartTable,
@@ -1928,6 +1930,72 @@ describe("SessionProjector", () => {
           true,
         )
       }).pipe(Effect.provide(mediaBlob)),
+  )
+
+  it.effect("keeps reading, forking and releasing pre-blob-store media left in the legacy SQLite tables", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const hash = BlobStore.Bytes.of(png).hash
+      const legacyID = SessionMessage.ID.make("msg_legacy_media")
+      yield* db
+        .insert(LegacyBlobTable)
+        .values({ hash, mime: "image/png", bytes: png.byteLength, width: 3, height: 2, data: png, time_created: 1 })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionMessageTable)
+        .values({
+          id: legacyID,
+          session_id: sessionID,
+          type: "user",
+          seq: 1,
+          time_created: 1,
+          data: {
+            text: "old paste",
+            files: [{ uri: SessionStored.ref(hash), mime: "image/png", source: { type: "inline" }, name: "old.png" }],
+            time: { created: 1 },
+          },
+        })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(LegacyBlobRefTable)
+        .values({ session_id: sessionID, message_id: legacyID, hash, seq: 1 })
+        .run()
+        .pipe(Effect.orDie)
+
+      // Hydrated read, ref-preserving read, and direct media read all serve the legacy row.
+      const hydrated = yield* store.messages({ sessionID, order: "asc" })
+      expect(hydrated[0]?.type === "user" && hydrated[0].files?.[0]).toMatchObject({
+        data: png.toString("base64"),
+        name: "old.png",
+      })
+      const withRefs = yield* store.messagesWithRefs({ sessionID, order: "asc" })
+      expect(withRefs[0]?.type === "user" && withRefs[0].files?.[0]).toMatchObject({
+        uri: SessionStored.ref(hash),
+        bytes: png.byteLength,
+        width: 3,
+        height: 2,
+      })
+      expect((yield* SessionBlob.read(db, hash))?.data.equals(png)).toBe(true)
+
+      // Forking preserves a legacy ref for the child, so deleting the parent keeps the bytes until the child goes too.
+      const childID = Session.ID.make("ses_legacy_fork")
+      yield* bus.publish(SessionEvent.Forked, {
+        sessionID: childID,
+        parentID: sessionID,
+        boundary: { type: "through", messageID: legacyID },
+      })
+      yield* bus.publish(SessionEvent.Deleted, { sessionID })
+      expect((yield* SessionBlob.read(db, hash))?.data.equals(png)).toBe(true)
+
+      yield* bus.publish(SessionEvent.Deleted, { sessionID: childID })
+      expect(yield* SessionBlob.read(db, hash)).toBeUndefined()
+      expect(yield* db.select().from(LegacyBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* db.select().from(LegacyBlobRefTable).all().pipe(Effect.orDie)).toHaveLength(0)
+    }).pipe(Effect.provide(mediaBlob)),
   )
 
   it.effect("names the stored, read-only file of each pasted attachment read back from the blob store", () =>

@@ -39,7 +39,15 @@ import { SessionMessage } from "./message.js"
 import { SessionRecentText } from "./recent-text.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionSchema } from "./schema.js"
-import { BlobTable, InstructionBlobTable, InstructionStateTable, SessionMessageTable, SessionTable } from "./sql.js"
+import { BlobV2Table } from "../blob-store/sql.js"
+import { BlobStore } from "../blob-store.js"
+import {
+  InstructionBlobTable,
+  InstructionStateTable,
+  LegacyBlobTable,
+  SessionMessageTable,
+  SessionTable,
+} from "./sql.js"
 import { SessionStored } from "./stored.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
 
@@ -274,7 +282,7 @@ const loadInstructionBlobs = Effect.fnUntraced(function* (db: Db, initial: Instr
 })
 
 const loadToolBlobMeta = Effect.fnUntraced(function* (db: Db, msgs: readonly SessionMessage.MediaInfo[]) {
-  const hashes = new Set<string>()
+  const hashes = new Set<BlobStore.Hash>()
   for (const m of msgs) {
     if (m.type !== "assistant") continue
     for (const p of m.content)
@@ -283,15 +291,39 @@ const loadToolBlobMeta = Effect.fnUntraced(function* (db: Db, msgs: readonly Ses
   }
   const meta = new Map<string, BlobMeta>()
   const cols = {
-    hash: BlobTable.hash,
-    bytes: BlobTable.bytes,
-    width: BlobTable.width,
-    height: BlobTable.height,
-    mime: BlobTable.mime,
+    hash: BlobV2Table.hash,
+    bytes: BlobV2Table.bytes,
+    width: BlobV2Table.width,
+    height: BlobV2Table.height,
+    mime: BlobV2Table.mime,
   }
   for (const batch of DatabaseBatch.batches([...hashes], 1)) {
-    const rows = yield* db.select(cols).from(BlobTable).where(inArray(BlobTable.hash, batch)).all().pipe(Effect.orDie)
+    const rows = yield* db
+      .select(cols)
+      .from(BlobV2Table)
+      .where(inArray(BlobV2Table.hash, batch))
+      .all()
+      .pipe(Effect.orDie)
     for (const { hash, ...rest } of rows) meta.set(hash, rest)
+  }
+  if (meta.size < hashes.size) {
+    const missing = [...hashes].filter((hash) => !meta.has(hash))
+    const legacyCols = {
+      hash: LegacyBlobTable.hash,
+      bytes: LegacyBlobTable.bytes,
+      width: LegacyBlobTable.width,
+      height: LegacyBlobTable.height,
+      mime: LegacyBlobTable.mime,
+    }
+    for (const batch of DatabaseBatch.batches(missing, 1)) {
+      const rows = yield* db
+        .select(legacyCols)
+        .from(LegacyBlobTable)
+        .where(inArray(LegacyBlobTable.hash, batch))
+        .all()
+        .pipe(Effect.orDie)
+      for (const { hash, ...rest } of rows) meta.set(hash, rest)
+    }
   }
   return meta as ReadonlyMap<string, BlobMeta>
 })
@@ -764,11 +796,13 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
       items: b.items
         .toSorted((a, c) => c.tokens - a.tokens)
         .slice(0, topItems)
-        .map(({ inTok, outTok, ...r }): SCU.BucketItem => ({
-          ...r,
-          ...(id === "codemode" && inTok > 0 ? { inTok } : {}),
-          ...(id === "codemode" && outTok > 0 ? { outTok } : {}),
-        })),
+        .map(
+          ({ inTok, outTok, ...r }): SCU.BucketItem => ({
+            ...r,
+            ...(id === "codemode" && inTok > 0 ? { inTok } : {}),
+            ...(id === "codemode" && outTok > 0 ? { outTok } : {}),
+          }),
+        ),
     }))
     .toSorted((a, b) => b.tokens - a.tokens)
 

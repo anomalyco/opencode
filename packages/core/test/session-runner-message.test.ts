@@ -426,6 +426,38 @@ Earlier work
     ])
   })
 
+  test("combines an @-mention and stored blob path into one line", () => {
+    const message = SessionMessage.User.make({
+      id: id("pasted-mentioned"),
+      type: "user",
+      text: "Compare @cat.png",
+      files: [
+        FileAttachment.create({
+          data: Base64.make("aGVsbG8="),
+          mime: "image/png",
+          source: { type: "inline" },
+          name: "cat.png",
+          mention: { text: "@cat.png", start: 8, end: 16 },
+        }),
+      ],
+      time: { created },
+    })
+    const paths = new Map([[message.files![0]!, "/data/blobs/abc"]])
+    expect(toLLMMessages([message], model, undefined, paths)).toEqual([
+      Message.make({
+        id: id("pasted-mentioned"),
+        role: "user",
+        content: [
+          TextPart.make("Compare @cat.png"),
+          TextPart.make(
+            'The attached file "cat.png" (@cat.png) is also saved, read-only, at "/data/blobs/abc" (image/png). To edit or move it, copy it to a path ending in .png and make the copy writable.',
+          ),
+          { type: "media", media: Media.base64(Base64.make("aGVsbG8="), "image/png"), filename: "cat.png" },
+        ],
+      }),
+    ])
+  })
+
   test("does not inject skill content for reference-only attachments", () => {
     const messages = toLLMMessages(
       [

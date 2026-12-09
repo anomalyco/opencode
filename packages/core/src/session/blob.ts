@@ -15,7 +15,7 @@ import { Flag } from "../flag.js"
 import type { Instance } from "../instance/service.js"
 import type { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
-import { BlobRefTable, SessionInboxTable, SessionMessageTable } from "./sql.js"
+import { BlobRefTable, LegacyBlobRefTable, LegacyBlobTable, SessionInboxTable, SessionMessageTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -152,37 +152,54 @@ function remember(hash: BlobStore.Hash, data: string) {
 const load = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlySet<BlobStore.Hash>) {
   const blobs = new Map<BlobStore.Hash, string>()
   const store = yield* blobStore
-  if (store === undefined) return blobs
-  const named = new Set<BlobStore.Hash>()
-  for (const batch of DatabaseBatch.batches([...hashes], 1))
-    for (const row of yield* db
-      .selectDistinct({ hash: BlobV2Table.hash })
-      .from(BlobV2Table)
-      .where(inArray(BlobV2Table.hash, batch))
-      .all()
-      .pipe(Effect.orDie))
-      named.add(row.hash)
-  yield* Effect.forEach(
-    named,
-    (hash) => {
-      const hit = cache.get(hash)
-      if (hit !== undefined) {
-        cache.delete(hash)
-        cache.set(hash, hit)
-        blobs.set(hash, hit)
-        return Effect.void
+  if (store !== undefined) {
+    const named = new Set<BlobStore.Hash>()
+    for (const batch of DatabaseBatch.batches([...hashes], 1))
+      for (const row of yield* db
+        .selectDistinct({ hash: BlobV2Table.hash })
+        .from(BlobV2Table)
+        .where(inArray(BlobV2Table.hash, batch))
+        .all()
+        .pipe(Effect.orDie))
+        named.add(row.hash)
+    yield* Effect.forEach(
+      named,
+      (hash) => {
+        const hit = cache.get(hash)
+        if (hit !== undefined) {
+          cache.delete(hash)
+          cache.set(hash, hit)
+          blobs.set(hash, hit)
+          return Effect.void
+        }
+        return Effect.promise(() => readFile(store.path(hash)).catch(() => undefined)).pipe(
+          Effect.map((bytes) => {
+            if (bytes === undefined) return
+            const data = bytes.toString("base64")
+            remember(hash, data)
+            blobs.set(hash, data)
+          }),
+        )
+      },
+      { concurrency: 8, discard: true },
+    )
+  }
+  // Pre-blob-store media stay readable in the legacy SQLite table without migrating them at startup.
+  if (blobs.size < hashes.size) {
+    const missing = [...hashes].filter((hash) => !blobs.has(hash))
+    for (const batch of DatabaseBatch.batches(missing, 1))
+      for (const row of yield* db
+        .select({ hash: LegacyBlobTable.hash, data: LegacyBlobTable.data })
+        .from(LegacyBlobTable)
+        .where(inArray(LegacyBlobTable.hash, batch))
+        .all()
+        .pipe(Effect.orDie)) {
+        const hash = BlobStore.Hash.make(row.hash)
+        const data = Buffer.from(row.data).toString("base64")
+        remember(hash, data)
+        blobs.set(hash, data)
       }
-      return Effect.promise(() => readFile(store.path(hash)).catch(() => undefined)).pipe(
-        Effect.map((bytes) => {
-          if (bytes === undefined) return
-          const data = bytes.toString("base64")
-          remember(hash, data)
-          blobs.set(hash, data)
-        }),
-      )
-    },
-    { concurrency: 8, discard: true },
-  )
+  }
   return blobs
 })
 
@@ -238,6 +255,9 @@ export const keepInboxRefs = Effect.fnUntraced(function* (db: DatabaseService, r
 
 /** A blob row that some message or inbox row links to. */
 const referenced = exists(sql`(select 1 from ${BlobRefTable} where ${BlobRefTable.blob_id} = ${BlobV2Table.id})`)
+const legacyReferenced = exists(
+  sql`(select 1 from ${LegacyBlobRefTable} where ${LegacyBlobRefTable.hash} = ${LegacyBlobTable.hash})`,
+)
 
 const loadMeta = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlySet<BlobStore.Hash>) {
   const meta = new Map<string, Meta>()
@@ -254,6 +274,23 @@ const loadMeta = Effect.fnUntraced(function* (db: DatabaseService, hashes: Reado
       .all()
       .pipe(Effect.orDie)
     for (const { hash, ...rest } of found) meta.set(hash, rest)
+  }
+  if (meta.size < hashes.size) {
+    const missing = [...hashes].filter((hash) => !meta.has(hash))
+    for (const batch of DatabaseBatch.batches(missing, 1)) {
+      const found = yield* db
+        .select({
+          hash: LegacyBlobTable.hash,
+          bytes: LegacyBlobTable.bytes,
+          width: LegacyBlobTable.width,
+          height: LegacyBlobTable.height,
+        })
+        .from(LegacyBlobTable)
+        .where(and(inArray(LegacyBlobTable.hash, batch), legacyReferenced))
+        .all()
+        .pipe(Effect.orDie)
+      for (const { hash, ...rest } of found) meta.set(hash, rest)
+    }
   }
   return meta
 })
@@ -289,17 +326,27 @@ export function describe(files: ReadonlyArray<Attachment>, meta: ReadonlyMap<str
  */
 export const read = Effect.fnUntraced(function* (db: DatabaseService, hash: BlobStore.Hash) {
   const store = yield* blobStore
-  if (store === undefined) return undefined
-  const blob = yield* db
-    .select({ mime: BlobV2Table.mime })
-    .from(BlobV2Table)
-    .where(and(eq(BlobV2Table.hash, hash), referenced))
+  if (store !== undefined) {
+    const blob = yield* db
+      .select({ mime: BlobV2Table.mime })
+      .from(BlobV2Table)
+      .where(and(eq(BlobV2Table.hash, hash), referenced))
+      .limit(1)
+      .get()
+      .pipe(Effect.orDie)
+    if (blob !== undefined) {
+      const data = yield* Effect.promise(() => readFile(store.path(hash)).catch(() => undefined))
+      if (data !== undefined) return { mime: blob.mime, data }
+    }
+  }
+  const legacy = yield* db
+    .select({ mime: LegacyBlobTable.mime, data: LegacyBlobTable.data })
+    .from(LegacyBlobTable)
+    .where(and(eq(LegacyBlobTable.hash, hash), legacyReferenced))
     .limit(1)
     .get()
     .pipe(Effect.orDie)
-  if (blob === undefined) return undefined
-  const data = yield* Effect.promise(() => readFile(store.path(hash)).catch(() => undefined))
-  return data && { mime: blob.mime, data }
+  return legacy && { mime: legacy.mime, data: legacy.data }
 })
 
 /** The row a ref keeps its blob alive for: a message at its `seq`, or a pending inbox row at its `enqueued_seq`. */
@@ -497,8 +544,11 @@ const link = Effect.fnUntraced(function* (
   owner: Owner,
   refs: ReadonlyMap<BlobStore.Hash, RefInfo>,
 ) {
-  const linked = yield* Effect.forEach([...refs], ([hash, info]) => blobFor(db, owner.sessionID, hash, info))
-  const rows = linked.flatMap((id) =>
+  const entries = [...refs]
+  const linked = yield* Effect.forEach(entries, ([hash, info]) =>
+    blobFor(db, owner.sessionID, hash, info).pipe(Effect.map((id) => ({ hash, id }))),
+  )
+  const rows = linked.flatMap(({ id }) =>
     id === undefined ? [] : [{ session_id: owner.sessionID, message_id: owner.messageID, blob_id: id, seq: owner.seq }],
   )
   // The conflict update binds `seq` once more.
@@ -508,6 +558,27 @@ const link = Effect.fnUntraced(function* (
       .values(batch)
       .onConflictDoUpdate({
         target: [BlobRefTable.session_id, BlobRefTable.message_id, BlobRefTable.blob_id],
+        set: { seq: owner.seq },
+      })
+      .run()
+      .pipe(Effect.orDie)
+  const unlinked = linked.flatMap(({ hash, id }) => (id === undefined ? [hash] : []))
+  if (unlinked.length === 0) return
+  const legacyRows: Array<typeof LegacyBlobRefTable.$inferInsert> = []
+  for (const batch of DatabaseBatch.batches(unlinked, 1))
+    for (const row of yield* db
+      .select({ hash: LegacyBlobTable.hash })
+      .from(LegacyBlobTable)
+      .where(inArray(LegacyBlobTable.hash, batch))
+      .all()
+      .pipe(Effect.orDie))
+      legacyRows.push({ session_id: owner.sessionID, message_id: owner.messageID, hash: row.hash, seq: owner.seq })
+  for (const batch of DatabaseBatch.insertBatches(LegacyBlobRefTable, legacyRows, 1))
+    yield* db
+      .insert(LegacyBlobRefTable)
+      .values(batch)
+      .onConflictDoUpdate({
+        target: [LegacyBlobRefTable.session_id, LegacyBlobRefTable.message_id, LegacyBlobRefTable.hash],
         set: { seq: owner.seq },
       })
       .run()
@@ -578,8 +649,8 @@ const blobFor = Effect.fnUntraced(function* (
 export const syncRefs = Effect.fnUntraced(function* (db: DatabaseService, owner: Owner, data: Refs) {
   const present = refsOf(data)
   yield* link(db, owner, present)
+  if (present.size === 0) return yield* releaseMessage(db, owner.sessionID, owner.messageID)
   const own = [eq(BlobRefTable.session_id, owner.sessionID), eq(BlobRefTable.message_id, owner.messageID)] as const
-  if (present.size === 0) return yield* release(db, ...own)
   const stale = (yield* db
     .select({ id: BlobRefTable.blob_id, hash: BlobV2Table.hash })
     .from(BlobRefTable)
@@ -589,6 +660,18 @@ export const syncRefs = Effect.fnUntraced(function* (db: DatabaseService, owner:
     .pipe(Effect.orDie)).flatMap((ref) => (present.has(ref.hash) ? [] : [ref.id]))
   for (const batch of DatabaseBatch.batches(stale, 1, own.length))
     yield* release(db, ...own, inArray(BlobRefTable.blob_id, batch))
+  const legacyOwn = [
+    eq(LegacyBlobRefTable.session_id, owner.sessionID),
+    eq(LegacyBlobRefTable.message_id, owner.messageID),
+  ] as const
+  const legacyStale = (yield* db
+    .select({ hash: LegacyBlobRefTable.hash })
+    .from(LegacyBlobRefTable)
+    .where(and(...legacyOwn))
+    .all()
+    .pipe(Effect.orDie)).flatMap((ref) => (present.has(BlobStore.Hash.make(ref.hash)) ? [] : [ref.hash]))
+  for (const batch of DatabaseBatch.batches(legacyStale, 1, legacyOwn.length))
+    yield* releaseLegacy(db, ...legacyOwn, inArray(LegacyBlobRefTable.hash, batch))
 })
 
 /**
@@ -614,17 +697,41 @@ const release = Effect.fnUntraced(function* (db: DatabaseService, ...where: read
   }
 })
 
+/** Same cleanup for pre-blob-store rows left in the legacy SQLite tables. */
+const releaseLegacy = Effect.fnUntraced(function* (db: DatabaseService, ...where: readonly [SQL, ...SQL[]]) {
+  const released = yield* db
+    .delete(LegacyBlobRefTable)
+    .where(and(...where))
+    .returning({ hash: LegacyBlobRefTable.hash })
+    .all()
+    .pipe(Effect.orDie)
+  for (const batch of DatabaseBatch.batches([...new Set(released.map((ref) => ref.hash))], 1))
+    yield* db
+      .delete(LegacyBlobTable)
+      .where(and(inArray(LegacyBlobTable.hash, batch), not(legacyReferenced)))
+      .run()
+      .pipe(Effect.orDie)
+})
+
 /** Releases the blobs a removed message or cancelled inbox row referenced. */
 export const releaseMessage = (db: DatabaseService, sessionID: SessionSchema.ID, messageID: SessionMessage.ID) =>
-  release(db, eq(BlobRefTable.session_id, sessionID), eq(BlobRefTable.message_id, messageID))
+  release(db, eq(BlobRefTable.session_id, sessionID), eq(BlobRefTable.message_id, messageID)).pipe(
+    Effect.andThen(
+      releaseLegacy(db, eq(LegacyBlobRefTable.session_id, sessionID), eq(LegacyBlobRefTable.message_id, messageID)),
+    ),
+  )
 
 /** Releases the blobs referenced at or after `seq`, for a revert. */
 export const releaseFrom = (db: DatabaseService, sessionID: SessionSchema.ID, seq: number) =>
-  release(db, eq(BlobRefTable.session_id, sessionID), gte(BlobRefTable.seq, seq))
+  release(db, eq(BlobRefTable.session_id, sessionID), gte(BlobRefTable.seq, seq)).pipe(
+    Effect.andThen(releaseLegacy(db, eq(LegacyBlobRefTable.session_id, sessionID), gte(LegacyBlobRefTable.seq, seq))),
+  )
 
 /** Releases every blob a deleted session referenced. */
 export const releaseSession = (db: DatabaseService, sessionID: SessionSchema.ID) =>
-  release(db, eq(BlobRefTable.session_id, sessionID))
+  release(db, eq(BlobRefTable.session_id, sessionID)).pipe(
+    Effect.andThen(releaseLegacy(db, eq(LegacyBlobRefTable.session_id, sessionID))),
+  )
 
 /** The hash of each user attachment decoded from a stored ref, so the request builder needn't hash its bytes again. */
 const storedHashes = new WeakMap<FileAttachment, BlobStore.Hash>()

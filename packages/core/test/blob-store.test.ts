@@ -262,4 +262,3 @@ it.effect("removes a released file only once no row names its bytes", () =>
     expect(yield* files()).toEqual([sha256(png)])
   }),
 )
-
