@@ -33,6 +33,12 @@ export type McpAppCall = typeof Call.Type
 
 const decodeCall = Schema.decodeUnknownOption(Schema.Struct({ mcpApp: Call }))
 
+const decodeScriptCalls = Schema.decodeUnknownOption(Schema.Struct({ toolCalls: Schema.Array(Schema.Unknown) }))
+
+const decodeScriptCall = Schema.decodeUnknownOption(
+  Schema.Struct({ status: Schema.Literal("completed"), mcpApp: Call, input: lenient(JsonRecord) }),
+)
+
 const Domains = lenient(Schema.Array(Schema.String))
 
 /** The view's own settings in its resource's `_meta.ui`. */
@@ -130,6 +136,23 @@ export type McpAppOutgoing =
 
 export function mcpAppCall(metadata: ToolProps["metadata"]) {
   return Option.getOrUndefined(decodeCall(metadata))?.mcpApp
+}
+
+/**
+ * The views a Code Mode script's calls attached, by the call's row in the execute call's `toolCalls`. A row gets its
+ * view once the call completes, which may be while the script still runs.
+ */
+export function mcpAppScriptCalls(metadata: ToolProps["metadata"]) {
+  const rows = Option.getOrUndefined(decodeScriptCalls(metadata))?.toolCalls ?? []
+
+  return new Map(
+    rows.flatMap((row, index) =>
+      Option.match(decodeScriptCall(row), {
+        onNone: () => [],
+        onSome: (call) => [[index, { call: call.mcpApp, input: call.input ?? {} }] as const],
+      }),
+    ),
+  )
 }
 
 /** The view in a `resources/read` result, or undefined when the server sent no HTML for it. */

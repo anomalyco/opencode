@@ -118,6 +118,36 @@ const Story = (props: { fail?: boolean }) => (
   </section>
 )
 
+// A Code Mode script that called the tool: the call's row in the script's metadata records the view.
+const scriptMetadata = {
+  toolCalls: [{ tool: "weather.forecast", status: "completed", input: { city: "Oslo" }, ...metadata }],
+}
+
+const script = labTool(
+  "mcp_app_script",
+  "execute",
+  "completed",
+  { code: 'return await tools.weather.forecast({ city: "Oslo" })' },
+  { output: "Oslo: 2°, light snow", metadata: scriptMetadata },
+)
+
+const ScriptStory = () => (
+  <section style={{ width: "100%", "max-width": "720px", padding: "24px" }}>
+    <CurrentSessionProviders document={labDocument([script])} flags={{ mcp_apps: true }} mcpApp={source()}>
+      <ToolDisplay
+        id={script.id}
+        tool={script.name}
+        status="completed"
+        input={{ code: 'return await tools.weather.forecast({ city: "Oslo" })' }}
+        output="Oslo: 2°, light snow"
+        metadata={scriptMetadata}
+      />
+    </CurrentSessionProviders>
+  </section>
+)
+
 export const Weather = { render: () => <Story /> }
+
+export const CodeMode = { render: () => <ScriptStory /> }
 
 export const ServerUnavailable = { render: () => <Story fail /> }

@@ -6,6 +6,7 @@ import {
   decodeMcpAppMessage,
   mcpAppCall,
   mcpAppDocument,
+  mcpAppScriptCalls,
   mcpAppToolResult,
   withPolicy,
   type McpAppHost,
@@ -29,6 +30,21 @@ describe("MCP App documents", () => {
     ).toEqual({ server: "charts", tool: "chart", resourceUri: URI, structuredContent: [1] })
     expect(mcpAppCall({ mcpApp: { server: "charts" } })).toBeUndefined()
     expect(mcpAppCall({})).toBeUndefined()
+  })
+
+  test("read the views a script's completed calls record, by their row", () => {
+    const call = { server: "charts", tool: "chart", resourceUri: URI }
+    expect(
+      mcpAppScriptCalls({
+        toolCalls: [
+          { tool: "shell", status: "completed", input: { command: "ls" } },
+          { tool: "charts.chart", status: "completed", input: { range: "week" }, mcpApp: call },
+          { tool: "charts.chart", status: "running", mcpApp: call },
+          { tool: "charts.chart", status: "completed", mcpApp: { server: "charts" } },
+        ],
+      }),
+    ).toEqual(new Map([[1, { call, input: { range: "week" } }]]))
+    expect(mcpAppScriptCalls({}).size).toBe(0)
   })
 
   test("put the default CSP first in the document when the server declares none", () => {

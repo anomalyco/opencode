@@ -14,7 +14,7 @@ const it = testEffect(Layer.empty)
 const SESSION = Session.ID.make("ses_mcp_app")
 
 // A Location connected to a fixture that offers an MCP App, with MCP Apps on unless `flags` says otherwise.
-const setup = (flags = "mcp_apps") =>
+const setup = (flags = "mcp_apps", codemode = false) =>
   Effect.gen(function* () {
     const server = yield* serve({ era: "legacy", apps: true })
     const initialized: unknown[] = []
@@ -25,7 +25,7 @@ const setup = (flags = "mcp_apps") =>
     const asked: Permission.AssertInput[] = []
     const decision: { current: Effect.Effect<void, Permission.Error> } = { current: Effect.void }
     const place = yield* (yield* world).open({
-      servers: { charts: remote(server.url, { codemode: false }) },
+      servers: { charts: remote(server.url, { codemode }) },
       permission: permissionLayer({ assert: (input) => Effect.suspend(() => (asked.push(input), decision.current)) }),
       flags,
     })
@@ -74,6 +74,31 @@ describe("MCP Apps", () => {
       const imaged = yield* call("charts_chart", { image: true })
       expect(imaged).toMatchObject({ content: [{ type: "text" }, { type: "file", mime: "image/png" }] })
       expect(imaged).toMatchObject({ metadata: { mcpApp: { content: [{ type: "text", text: "chart: 3 points" }] } } })
+    }),
+  )
+
+  it.live("record the view on a call a Code Mode script makes, out of what the script returns", () =>
+    Effect.gen(function* () {
+      const { call } = yield* setup("mcp_apps", true)
+      const result = yield* call("execute", { code: "return await tools.charts.chart({})" })
+      expect(result).toMatchObject({
+        status: "completed",
+        metadata: {
+          toolCalls: [
+            {
+              status: "completed",
+              mcpApp: {
+                server: "charts",
+                tool: "chart",
+                resourceUri: CHART.uri,
+                content: [{ type: "text", text: "chart: 3 points" }],
+                structuredContent: { points: [1, 2, 3] },
+              },
+            },
+          ],
+        },
+      })
+      expect(JSON.stringify(result.output)).not.toContain(CHART.uri)
     }),
   )
 

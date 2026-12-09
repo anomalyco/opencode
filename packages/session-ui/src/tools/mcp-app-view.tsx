@@ -15,6 +15,7 @@ import {
   mcpAppCall,
   mcpAppDocument,
   mcpAppErrorMessage,
+  mcpAppScriptCalls,
   mcpAppToolResult,
   type McpAppCall,
   type McpAppDocument,
@@ -24,31 +25,51 @@ import type { ToolProps } from "./tool-renderer"
 
 /**
  * The MCP App a finished call of an MCP tool shows under its row, when the server attached a view to the tool and the
- * host can show it (`mcp_apps`).
+ * host can show it (`mcp_apps`). A Code Mode script shows the views of the MCP tools it called.
  */
 export function ToolMcpApp(props: ToolProps) {
   const data = useData()
   const call = createMemo(() => (props.status === "completed" ? mcpAppCall(props.metadata) : undefined))
+  const scripted = createMemo(() => (props.tool === "execute" ? mcpAppScriptCalls(props.metadata) : new Map()))
+  // Keyed by row: a running script's metadata is replaced on every update, which must not reload the views it has.
+  const rows = createMemo(() => [...scripted().keys()])
   const sessionID = () => props.sessionID ?? data.sessionID
   const source = () => (data.flag("mcp_apps") ? data.mcpApp : undefined)
 
   return (
-    <Show when={call()} keyed>
-      {(call) => (
-        <Show when={source()} keyed>
-          {(source) => (
-            <Show when={sessionID()} keyed>
-              {(sessionID) => (
-                <McpApp
-                  call={call}
-                  source={source}
-                  sessionID={sessionID}
-                  input={props.input}
-                  output={props.output}
-                  onContentRendered={props.onContentRendered}
-                />
-              )}
-            </Show>
+    <Show when={source()} keyed>
+      {(source) => (
+        <Show when={sessionID()} keyed>
+          {(sessionID) => (
+            <>
+              <Show when={call()} keyed>
+                {(call) => (
+                  <McpApp
+                    call={call}
+                    source={source}
+                    sessionID={sessionID}
+                    input={props.input}
+                    output={props.output}
+                    onContentRendered={props.onContentRendered}
+                  />
+                )}
+              </Show>
+              <For each={rows()}>
+                {(row) => (
+                  <Show when={scripted().get(row)}>
+                    {(view) => (
+                      <McpApp
+                        call={view().call}
+                        source={source}
+                        sessionID={sessionID}
+                        input={view().input}
+                        onContentRendered={props.onContentRendered}
+                      />
+                    )}
+                  </Show>
+                )}
+              </For>
+            </>
           )}
         </Show>
       )}
@@ -61,7 +82,13 @@ export function ToolMcpApp(props: ToolProps) {
  * images do. Calls drawn inside the group leave their view to it (`grouped`).
  */
 export function GroupMcpApps(props: { tools: readonly SessionMessageAssistantTool[]; onContentRendered?: () => void }) {
-  const apps = createMemo(() => props.tools.filter((tool) => currentToolMetadata(tool).mcpApp !== undefined))
+  const apps = createMemo(() =>
+    props.tools.filter(
+      (tool) =>
+        currentToolMetadata(tool).mcpApp !== undefined ||
+        (tool.name === "execute" && mcpAppScriptCalls(currentToolMetadata(tool)).size > 0),
+    ),
+  )
 
   return (
     <For each={apps()}>

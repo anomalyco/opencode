@@ -59,6 +59,8 @@ const ExecuteCall = Schema.Struct({
   tool: Schema.String,
   status: Schema.Literals(["running", "completed", "error"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  // The MCP App view the call's tool attached (`mcpApp` in its metadata), so the app can show it under the call's row.
+  mcpApp: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
 
 type ExecuteCall = typeof ExecuteCall.Type
@@ -772,6 +774,12 @@ export const create = (options: {
                   }),
                 )
                 yield* collect(index, executed)
+                const view = executed.metadata?.mcpApp
+                if (view !== undefined)
+                  yield* record((items) => {
+                    const row = keys.get(key)
+                    if (row !== undefined && row < items.length) items[row] = { ...items[row], mcpApp: view }
+                  })
                 return resultValue(executed)
               }),
             durable:
@@ -838,7 +846,8 @@ export const create = (options: {
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
           output: formatResult(executed, toolCalls),
-          toolCalls,
+          // A view's copy of the result is for the app, which reads it from the metadata.
+          toolCalls: toolCalls.map(({ mcpApp: _, ...call }) => call),
           files: collected,
           ...(executed.ok ? {} : { error: true }),
         }
@@ -853,7 +862,7 @@ export const create = (options: {
         ]
         const changed = diffs.files()
         const metadata: Metadata = {
-          toolCalls: value.toolCalls,
+          toolCalls,
           ...(value.error ? { error: true } : {}),
           ...(changed.length > 0 ? { files: changed } : {}),
         }
