@@ -62,7 +62,6 @@ const SECTION: Section = {
   collapsible: false,
   collapsed: false,
   rows: [],
-  total: 0,
   more: 0,
   hiddenMark: undefined,
 }

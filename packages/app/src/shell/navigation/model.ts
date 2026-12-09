@@ -302,8 +302,6 @@ export type Section = {
   collapsed: boolean
   /** The rows to render. A collapsed section still renders its selected row. */
   rows: Row[]
-  /** Every row the section holds, before collapse and limit. */
-  total: number
   /** Rows held back by the limit; show "Show more" when above zero. */
   more: number
   /** What a collapsed section hides: a request outranks unread. */

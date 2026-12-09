@@ -465,7 +465,6 @@ function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Sec
     collapsible,
     collapsed,
     rows,
-    total: item.entries.length,
     more: collapsed ? 0 : hidden.length,
     hiddenMark: collapsed ? hiddenMark(hidden) : undefined,
   }

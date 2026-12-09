@@ -490,13 +490,6 @@ function SectionView(props: {
               id={headerId}
               label={text()}
               leading={leading()}
-              count={
-                ["status", "pinned", "group", "server", "project", "running"].includes(
-                  props.section.heading?.type ?? "",
-                )
-                  ? undefined
-                  : props.section.total
-              }
               collapsible={props.section.collapsible}
               collapsed={props.section.collapsed}
               mark={props.section.collapsed ? props.section.hiddenMark : undefined}
@@ -586,7 +579,6 @@ function SectionHeader(props: {
   id: string
   label: string
   leading: JSX.Element
-  count?: number
   collapsible: boolean
   collapsed: boolean
   mark: "attention" | "unread" | undefined
@@ -636,9 +628,6 @@ function SectionHeader(props: {
           <span class="min-w-0 truncate" classList={{ "ms-1": !!props.leading }}>
             {props.label}
           </span>
-          <Show when={props.count !== undefined}>
-            <span class="shrink-0 font-normal text-v2-text-text-faint tabular-nums">{props.count}</span>
-          </Show>
           <Icon
             name="fill-triangle-down"
             class="shrink-0 text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
