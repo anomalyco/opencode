@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { ConfigProvider, Effect } from "effect"
+import { Config, ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
 import { ai } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
@@ -63,9 +63,7 @@ describe("Auth", () => {
 
   it.effect("composes header auth in sequence", () =>
     Effect.gen(function* () {
-      const headers = yield* Auth.header("x-tenant-id", "tenant-1")
-        .andThen(Auth.bearer("gateway-token"))
-        .apply(input)
+      const headers = yield* Auth.header("x-tenant-id", "tenant-1").andThen(Auth.bearer("gateway-token")).apply(input)
 
       expect(headers["x-tenant-id"]).toBe("tenant-1")
       expect(headers.authorization).toBe("Bearer gateway-token")
@@ -92,6 +90,17 @@ describe("Auth", () => {
 
       expect(headers.authorization).toBe("Bearer supplied")
       expect(headers["x-existing"]).toBe("yes")
+    }),
+  )
+
+  it.effect("falls back from an unset Config secret", () =>
+    Effect.gen(function* () {
+      const headers = yield* Auth.bearer(Config.String("PRIMARY_KEY"))
+        .orElse(Auth.bearer("supplied"))
+        .apply(input)
+        .pipe(withEnv({}))
+
+      expect(headers.authorization).toBe("Bearer supplied")
     }),
   )
 
