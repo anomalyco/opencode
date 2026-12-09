@@ -35,12 +35,15 @@ const migration: DatabaseMigration.Imperative = {
           catch: (error) => error as NodeJS.ErrnoException,
         }).pipe(
           Effect.map((hash) => [{ id: row.id, hash }]),
-          // A row whose file is gone could never be read, so it isn't carried over. Any other read error may be
-          // temporary (a lock, a full file table), so it fails the migration, which rolls back and runs again next start.
+          // A lock or a full file table clears up on its own, so those fail the migration, which rolls back and runs again
+          // next start. Retrying can't fix any other error (a missing or permanently unreadable file), so that row isn't
+          // carried over rather than keeping the server from starting.
           Effect.catchIf(
-            (error) => error.code === "ENOENT" || error.code === "EISDIR",
+            (error) => !transient.has(error.code ?? ""),
             (error) =>
-              Effect.logWarning("dropped a blob whose file is missing", { id: row.id, error }).pipe(Effect.as([])),
+              Effect.logWarning("dropped a blob whose file could not be read", { id: row.id, error }).pipe(
+                Effect.as([]),
+              ),
           ),
         ),
       ).pipe(Effect.map((all) => all.flat()))
@@ -70,6 +73,8 @@ const migration: DatabaseMigration.Imperative = {
 }
 
 export default migration
+
+const transient = new Set(["EBUSY", "EAGAIN", "EMFILE", "ENFILE"])
 
 async function hashFile(file: string) {
   const hash = createHash("sha256")
