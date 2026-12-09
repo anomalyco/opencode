@@ -94,15 +94,21 @@ const fromRequest = Effect.fn("XAIImages.fromRequest")(function* (request: Reque
 
 const decodeDocument = route.decodeJson(XAIImageResponse)
 
+const list = (items: ReadonlyArray<number>) =>
+  items.length === 1 ? String(items[0]) : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
+
 const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
   const output = yield* decodeDocument(response)
   const decoded = output.value
-  // xAI marks an image it withheld for moderation with `respect_moderation: false`.
-  if (decoded.data.length > 0 && decoded.data.every((item) => item.respect_moderation === false))
+  // xAI marks an image it withheld for moderation with `respect_moderation: false`. The rest of the batch is returned,
+  // with a warning naming the withheld ones.
+  const withheld = decoded.data.flatMap((item, index) => (item.respect_moderation === false ? [index + 1] : []))
+  if (decoded.data.length > 0 && withheld.length === decoded.data.length)
     return yield* output.contentPolicy(`${route.name} withheld every image for content moderation`)
-  const images = yield* Effect.forEach(decoded.data, (item, index) =>
+  const delivered = decoded.data.flatMap((item, index) => (item.respect_moderation === false ? [] : [{ item, index }]))
+  const images = yield* Effect.forEach(delivered, ({ item, index }) =>
     MediaInput.imageOutput(output.invalid, `${route.name} result ${index}`, item, item.mime_type ?? undefined, {
       native:
         item.revised_prompt === undefined || item.revised_prompt === null
@@ -117,6 +123,12 @@ const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
     images,
     usage: ProviderShared.xaiUsage(decoded.usage),
     native: decoded.usage === undefined ? undefined : { xai: { usage: decoded.usage } },
+    warnings:
+      withheld.length === 0
+        ? undefined
+        : [
+            `${withheld.length === 1 ? "Image" : "Images"} ${list(withheld)} of ${decoded.data.length} ${withheld.length === 1 ? "was" : "were"} withheld by xAI moderation`,
+          ],
   })
 })
 

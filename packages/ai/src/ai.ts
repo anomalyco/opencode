@@ -33,7 +33,7 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Http> = Layer.ef
         collect: collectImageResponse,
         responseEvents: (response) => [
           ...response.images.map((image, index) => ({ type: "image" as const, index, image })),
-          { type: "finish" as const, usage: response.usage, native: response.native },
+          { type: "finish" as const, usage: response.usage, native: response.native, warnings: response.warnings },
         ],
       }),
       video: MediaClient.operations<VideoRequest, VideoEvent, VideoResponse>(executor.execute, {
