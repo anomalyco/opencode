@@ -5,7 +5,7 @@
   "upstream_head": "2d50bdddc21a9e106e06a875cad1ee729014276c",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "1952d2ff1e",
+  "rune_desktop_head": "25e4dd6e30",
   "post_1114_commit_count": 1744,
   "post_1114_in_ledger": 536,
   "post_1114_skipped": 1208,
@@ -15182,7 +15182,7 @@
       "size": "S",
       "status": "not applicable",
       "rune_files": [],
-      "status_evidence": "Server-side AI provider protocols, core media generation/tool output formatting, and regenerated OpenAPI/TypeScript/cli-rs GenerateImageResult.warnings types only; zero watched desktop or UI packages touched. Rune desktop has zero callers or references to GenerateImageResult or /api/generate media endpoints and renders server tool text output verbatim.",
+      "status_evidence": "[verified-hunks] Server-side AI provider protocols (packages/ai/src/{ai.ts:36,image.ts:86-87,107,132,protocols/google-images.ts:77-85,206-215,protocols/minimax-video.ts:80,protocols/xai-images.ts:41,97-99,105-111,126-131} + packages/ai/test/{image.test.ts:743,761-783,1099-1166,minimax-video.test.ts:183,198}), core media generation and tool text output formatting (packages/core/src/{generate.ts:225,plugin/skill/opencode/api/generate.md:84,tool/plugin/image-generate.ts:363-367,video-generation.ts:50-51,246-250} + packages/core/test/{tool-image-generate.test.ts:312-323,video-generation.test.ts:36-37,62-70,158-167}), and regenerated Generate.ImageResult.warnings types (packages/schema/src/generate.ts:86-87, packages/protocol/openapi.json:23845-23850, packages/client/src/promise/generated/types.ts:1436, packages/cli-rs/crates/{api-types/src/types.rs:5877-5878,plugin/src/script/opencode-plugin.d.ts:2138}) only; zero watched desktop or UI packages touched. Rune desktop has zero callers or references to /api/experimental/generate/image, /api/experimental/generate/video, GenerateImageResult, or Generate.ImageResult (the only /generate route referenced is /btw's POST /api/session/:id/generate in plugins/btw/init.js:62 and crates/opencode-kit/src/integration.rs:399-403); plugins/opencode.d.ts:1-3 is the separate GUI plugin contract generated from crates/opencode-plugin-spec/contract.json; background job tracking (crates/opencode-kit/src/model/job.rs:16-39,71-80) and <background-result> notice parsing (crates/opencode-kit/src/model/background_result.rs:14-60, crates/opencode-kit/src/model/notice.rs:267-284, rendered in crates/session-view/src/turn_errors.rs:395,444) tolerate image/video notices without inspecting provider-internal video states or image warnings; and non-specialized tool rows render via crates/session-view/src/tools/mod.rs:297 and crates/session-view/src/tools/lists.rs:363-374. Independently verified against dev 25e4dd6e30.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
