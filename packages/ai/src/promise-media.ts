@@ -10,6 +10,7 @@ export {
   AssetEncoded,
   AssetSchema,
   detectMediaType,
+  fromToolFile,
   ImageAssetSchema,
   image,
   Info,

@@ -46,7 +46,7 @@ export const byModel = <A extends object>(value: Api.ByModel<A> | undefined, mod
 export function internal(
   api: Api.LanguageApi<string, NativeOptions, Api.CompactionCapability | undefined>,
   // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the body type is internal to the codec
-): Api.Http<string, CompactionOperations | undefined, any, never>
+): Api.Http<string, CompactionOperations | undefined, any, never> | Api.Custom
 export function internal<K extends Api.Kind>(api: Api.KindMap[K]["view"] & { readonly kind: K }): Api.KindMap[K]["api"]
 export function internal<K extends Api.Kind>(api: Api.KindMap[K]["view"]): Api.KindMap[K]["api"]
 export function internal(api: Api.AnyApi): Api.Any {
@@ -55,7 +55,19 @@ export function internal(api: Api.AnyApi): Api.Any {
   throw new Error(`The ${api.name} API was not built by Api.http or Api.make`)
 }
 
+/** Whether a language API came from `Api.make`: it has no codec, endpoint or transport. */
+export const isCustom = (api: Api.Language): api is Api.Custom => "run" in api
+
+/** The built-in API behind a model, the one with a codec; none for an API from `Api.make`. */
+export const httpApi = (model: {
+  readonly api: Api.LanguageApi<string, NativeOptions, Api.CompactionCapability | undefined>
+}) => {
+  const api = internal(model.api)
+  return isCustom(api) ? undefined : api
+}
+
 const isShown = (api: object): api is Shown => API_INTERNAL in api
 
-// Every built API has a protocol; views from `@opencode/ai/apis` and providers are the records themselves.
-const isRecord = (api: object): api is Api.Any => "protocol" in api
+// Every built API has a protocol or, from `Api.make`, a `run`; views from `@opencode/ai/apis` and providers are the
+// records themselves.
+const isRecord = (api: object): api is Api.Any => "protocol" in api || "run" in api

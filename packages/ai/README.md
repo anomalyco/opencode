@@ -2106,7 +2106,24 @@ const local = Provider.make({
 const text = await ai.text({ model: local({ apiKey: false }).model("llama-3.3-70b"), prompt: "Hello" })
 ```
 
-`Api.make({ name, kind: "language", stream })` defines an API from one function. From `@opencode/ai`, `stream` is an async generator of `StreamEvent`s ending in a `finish`, given a `fetch` that sends through the request executor (timeout, TLS and middleware applied) and an abort `signal`; a thrown `AIError` fails the call as is. From `@opencode/ai/effect`, `stream` returns a `Stream` and gets an Effect `execute`.
+`Api.make({ name, kind: "language", stream })` defines a language API from one function, for a client or SDK the
+package doesn't speak natively. A provider serves it like a built-in API, `with` included. `stream` gets the request
+already normalized: tool namespaces flattened (definitions, past calls and results, a forced choice), chronological
+system messages turned into `<system-update>` user text in place, tool updates folded into `request.tools`, and tool
+schemas as given. The model is `request.model`, and the context carries the request's `apiKey`.
+
+From `@opencode/ai`, `stream` is an async generator of `StreamEvent`s ending in a `finish`. Its context also has a
+`fetch` that behaves like `fetch`, returning every response with failed statuses included, and a `signal` that aborts
+when the call is interrupted. The request's TLS, timeouts and `fetch` apply to it, and so do the caller's and the
+client's middleware. Hand that `fetch` to the SDK the API wraps. `stream` may throw anything, and the package
+classifies it:
+
+1. What the call's `fetch` threw, as is or in an error's `cause` chain, keeps its own failure.
+2. An `AIError` fails the call as is.
+3. A thrown failed `Response` is classified like a built-in API's failed response. An SDK that reports HTTP errors
+   its own way can rebuild one: `throw new Response(error.body, { status: error.status, headers: error.headers })`.
+4. A runtime network `Error` with a code such as `ECONNRESET` becomes a transport error.
+5. Anything else fails by its message (and a provider error body when it has one).
 
 ```ts
 import { ai, Api, Provider, StreamEvent } from "@opencode/ai"
@@ -2114,10 +2131,10 @@ import { ai, Api, Provider, StreamEvent } from "@opencode/ai"
 const echo = Api.make({
   name: "echo",
   kind: "language",
-  async *stream(request, model, { fetch }) {
+  async *stream(request, { fetch }) {
     const response = await fetch("https://echo.example/v1/answer", {
       method: "POST",
-      body: JSON.stringify({ model: model.id, messages: request.messages }),
+      body: JSON.stringify({ model: request.model.id, messages: request.messages.length }),
     })
     yield StreamEvent.textDelta({ id: "text-0", text: await response.text() })
     yield StreamEvent.finish({ reason: "stop" })
@@ -2128,6 +2145,36 @@ const custom = Provider.make({ id: "custom", apis: { language: echo } })
 await ai.text({ model: custom().model("v1"), prompt: "hi" })
 ```
 
+From `@opencode/ai/effect`, `stream` returns a `Stream` and sends with the `HttpClient` in its context, which goes
+through the same client path. A failed status fails with the classified `AIError` as the `HttpClientError`'s cause, an
+`HttpClientError` fails the call as that `AIError` or as a transport error, and interruption takes the place of
+`signal`.
+
+```ts
+import { Api, StreamEvent } from "@opencode/ai/effect"
+import { Effect, Stream } from "effect"
+import { HttpClient, HttpClientRequest } from "effect/http"
+
+const echo = Api.make({
+  name: "echo",
+  kind: "language",
+  stream: (request) =>
+    HttpClient.execute(
+      HttpClientRequest.post("https://echo.example/v1/answer").pipe(
+        HttpClientRequest.bodyJsonUnsafe({ model: request.model.id, messages: request.messages.length }),
+      ),
+    ).pipe(
+      Effect.flatMap((response) => response.text),
+      Effect.map((text) =>
+        Stream.make(StreamEvent.textDelta({ id: "text-0", text }), StreamEvent.finish({ reason: "stop" })),
+      ),
+      Stream.unwrap,
+    ),
+})
+```
+
+`StreamEvent.toolCallText` builds a tool call from JSON text, and `Media.fromToolFile` reads a tool-result file as an
+asset.
 ## Effect
 
 This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.fetchLayer` (or `AI.layerWith(http)`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.

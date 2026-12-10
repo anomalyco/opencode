@@ -111,13 +111,58 @@ const NativeTransportFailure = Schema.Struct({
 })
 const decodeNativeTransportFailure = Schema.decodeUnknownOption(NativeTransportFailure)
 
+// An error and the errors it wraps, outermost first: wrappers such as undici's "fetch failed" carry the code on their
+// cause.
+const failureChain = (error: unknown, depth = 0): ReadonlyArray<typeof NativeTransportFailure.Type> => {
+  const failure = depth > 4 ? undefined : Option.getOrUndefined(decodeNativeTransportFailure(error))
+  return failure ? [failure, ...failureChain(failure.cause, depth + 1)] : []
+}
+
+// The error's code, else its direct cause's, else the error itself.
 const nativeTransportFailure = (error: unknown) => {
-  const failure = Option.getOrUndefined(decodeNativeTransportFailure(error))
-  if (!failure) return undefined
-  if (failure.code !== undefined) return failure
-  const cause = Option.getOrUndefined(decodeNativeTransportFailure(failure.cause))
-  if (cause?.code !== undefined) return cause
-  return failure
+  const chain = failureChain(error)
+  return chain.slice(0, 2).find((failure) => failure.code !== undefined) ?? chain[0]
+}
+
+const transportDetail = (failure: { readonly message: string; readonly code?: string | undefined }) =>
+  failure.code && !failure.message.includes(failure.code) ? `${failure.code}: ${failure.message}` : failure.message
+
+// What runtimes give a network failure: the system error codes of Node, undici and Bun, and undici's messages for a
+// request that couldn't be sent or a connection that ended. A thrown error tells nothing else about where it came from.
+const NETWORK_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EPIPE",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ENETDOWN",
+  "ConnectionRefused",
+  "ConnectionClosed",
+  "FailedToOpenSocket",
+])
+const NETWORK_MESSAGES = new Set(["fetch failed", "failed to fetch", "terminated", "other side closed"])
+
+/** A thrown runtime network failure, such as `ECONNRESET`, as the executor reports one: a transport error. */
+export const networkError = (error: unknown, operation: HttpOperation) => {
+  // The deepest one in the chain names the failure most precisely.
+  const native = failureChain(error).findLast(
+    (failure) =>
+      (failure.code !== undefined && (NETWORK_CODES.has(failure.code) || failure.code.startsWith("UND_ERR"))) ||
+      NETWORK_MESSAGES.has(failure.message.trim().toLowerCase()),
+  )
+  if (native === undefined) return undefined
+  return new AIError({
+    reason: new TransportError({
+      message: operation === "read" ? `${CONNECTION_LOST}: ${transportDetail(native)}` : transportDetail(native),
+      cause: error,
+      transport: "http",
+      operation,
+      code: native.code,
+    }),
+  })
 }
 
 // HTTP hooks re-wrap response bodies, so a read failure can arrive as an HttpClientError caused by
@@ -164,8 +209,7 @@ export const httpError = (input: {
   const source = rootCause(input.error)
   const native = nativeTransportFailure(source)
   const code = native?.code
-  const detail =
-    code && native?.message && !native.message.includes(code) ? `${code}: ${native.message}` : native?.message
+  const detail = native && transportDetail(native)
   const message = detail ?? (input.error instanceof Error ? input.error.message : undefined)
 
   if (Cause.isTimeoutError(input.error) || Cause.isTimeoutError(source))

@@ -117,15 +117,19 @@ const providerMessage = (request: HttpClientRequest.HttpClientRequest, status: n
   const message = providerErrorMessage(text)
   if (message) return message
   // Gateway and proxy HTML error pages are markup, not an explanation.
-  if (!text || /^<(?:!doctype|html)/i.test(text)) return `${fallback} (${request.method} ${requestTarget(request.url)})`
+  if (!text || /^<(?:!doctype|html)/i.test(text))
+    return request.url ? `${fallback} (${request.method} ${requestTarget(request.url)})` : fallback
   return `${fallback}: ${text.length > MAX_BODY_CHARS ? `${text.slice(0, MAX_BODY_CHARS)}…` : text}`
 }
 
 const statusError = (response: HttpClientResponse.HttpClientResponse) =>
+  response.status < 400 ? Effect.succeed(response) : Effect.flatMap(failedResponse(response), Effect.fail)
+
+/** The failure a failed response reports, classified from its status, headers and body. */
+export const failedResponse = (response: HttpClientResponse.HttpClientResponse) =>
   Effect.gen(function* () {
-    if (response.status < 400) return response
     const result = yield* response.text.pipe(Effect.result)
-    return yield* httpFailure({
+    return httpFailure({
       message: providerMessage(
         response.request,
         response.status,
@@ -302,6 +306,50 @@ export const current = HttpClient.HttpClient.useSync(make)
 export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.effect(Service, current)
 
 export type Http = HttpClient.HttpClient
+
+/**
+ * The context a custom API's stream runs in: an `HttpClient` that sends through `execute` with `middleware`. A failed
+ * status fails as a `StatusCodeError` whose cause is the classified `AIError`, its response rebuilt from the body the
+ * executor read.
+ */
+export const clientContext = (execute: Interface["execute"], middleware: HttpMiddleware | undefined) =>
+  Context.make(
+    HttpClient.HttpClient,
+    // `makeWith` rather than `make`: the executor's own client traces requests, so this one adds no span or header.
+    HttpClient.makeWith(
+      (effect: Effect.Effect<HttpClientRequest.HttpClientRequest, HttpClientError.HttpClientError>) =>
+        Effect.flatMap(effect, (request) =>
+          execute(request, middleware).pipe(Effect.mapError((error) => clientError(request, error))),
+        ),
+      Effect.succeed,
+    ),
+  )
+
+const clientError = (request: HttpClientRequest.HttpClientRequest, error: AIError) => {
+  const http = error.reason._tag === "Transport" ? undefined : error.reason.http
+  return new HttpClientError.HttpClientError({
+    reason:
+      http === undefined
+        ? new HttpClientError.TransportError({ request, cause: error, description: error.message })
+        : new HttpClientError.StatusCodeError({
+            request,
+            response: HttpClientResponse.fromWeb(
+              request,
+              new Response(error.reason.body ?? null, { status: http.status, headers: http.headers }),
+            ),
+            cause: error,
+          }),
+  })
+}
+
+/** Sends `request` with the `HttpClient` in context as `fetch` would: a failed status is a response, and no trace headers. */
+export const fetchResponse = (request: HttpClientRequest.HttpClientRequest) =>
+  HttpClient.execute(request).pipe(
+    Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+    Effect.catch((error) =>
+      error.reason._tag === "StatusCodeError" ? Effect.succeed(error.reason.response) : Effect.fail(error),
+    ),
+  )
 
 /** The `HttpClient` in context, for a client to provide to the downloads it makes. */
 export const httpContext = HttpClient.HttpClient.useSync((http) => Context.make(HttpClient.HttpClient, http))
