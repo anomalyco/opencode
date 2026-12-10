@@ -26,6 +26,11 @@ const SETTLE_SECS: f64 = 0.25;
 const MIN_GAP_SECS: f64 = 1.0;
 /// Maximum number of per-directory slots kept per catalog per server.
 pub(crate) const MAX_LOCATIONS: usize = 32;
+/// Target cap on total non-default per-directory slots retained per catalog on a parked server
+/// during [`PickerReads::trim_parked`]. The server-default (`""`) fallback, explicitly pinned
+/// `keep_dirs`, and in-flight reads are never evicted, so more than `MAX_PARKED_LOCATIONS`
+/// non-default slots may remain when protected.
+pub const MAX_PARKED_LOCATIONS: usize = 2;
 
 /// One of the catalogs read per server/location.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +81,31 @@ pub(crate) fn canonical_dir(reply: Option<&Value>) -> Option<&str> {
 fn dir_opt(dir: &str) -> Option<String> { (!dir.is_empty()).then(|| dir.to_owned()) }
 
 fn dir_eq(a: &str, b: &str) -> bool { same_path(trim_path(a), trim_path(b)) }
+
+fn shrink_map<V>(map: &mut HashMap<String, V>) {
+    if map.is_empty() {
+        if map.capacity() > 0 {
+            map.shrink_to_fit();
+        }
+        return;
+    }
+    let target = map.len().saturating_mul(2).max(4);
+    if map.capacity() > target.saturating_add(4) {
+        map.shrink_to(target);
+    }
+}
+
+fn slot_rev(slot: &CatalogSlot) -> Option<u64> {
+    match slot {
+        CatalogSlot::Idle => Some(0),
+        CatalogSlot::Loaded { rev, .. } | CatalogSlot::Failed { rev, .. } => Some(*rev),
+        CatalogSlot::Loading { .. } | CatalogSlot::Debouncing { .. } => None,
+    }
+}
+
+fn is_kept_dir(key: &str, keep_dirs: &[&str]) -> bool {
+    !key.is_empty() && keep_dirs.iter().copied().any(|d| !d.is_empty() && (d == key || dir_eq(d, key)))
+}
 
 /// Syncs a landed `/api/provider` or `/api/integration` reply into `Catalogs` for `(server, dir)`
 /// (and optionally its canonical directory `canon`), parsing the JSON payload once.
@@ -197,17 +227,14 @@ impl LocationCatalog {
             kept
         });
         self.last_sent.retain(|k, _| keep(k.as_str()));
+        shrink_map(&mut self.slots);
+        shrink_map(&mut self.last_sent);
     }
 
     fn evict_if_full(&mut self, target: &str, keep_a: &str, keep_b: Option<&str>) {
         if self.slots.contains_key(target) {
             return;
         }
-        let slot_rev = |v: &CatalogSlot| match v {
-            CatalogSlot::Idle => Some(0),
-            CatalogSlot::Loaded { rev, .. } | CatalogSlot::Failed { rev, .. } => Some(*rev),
-            CatalogSlot::Loading { .. } | CatalogSlot::Debouncing { .. } => None,
-        };
         while self.slots.len() >= MAX_LOCATIONS {
             let min_rev = self.slots.iter()
                 .filter(|(k, _)| !k.is_empty() && k.as_str() != keep_a && keep_b != Some(k.as_str()))
@@ -221,6 +248,31 @@ impl LocationCatalog {
                 !drop_it
             });
         }
+    }
+
+    fn trim_parked(&mut self, keep_dirs: &[&str]) -> usize {
+        let before = self.slots.len();
+        let mut excess = self.slots.keys().filter(|k| !k.is_empty()).count().saturating_sub(MAX_PARKED_LOCATIONS);
+        while excess > 0 {
+            let min_rev = self.slots.iter()
+                .filter(|(k, _)| !k.is_empty() && !is_kept_dir(k.as_str(), keep_dirs))
+                .filter_map(|(_, v)| slot_rev(v))
+                .min();
+            let Some(min_rev) = min_rev else { break };
+            let last_sent = &mut self.last_sent;
+            self.slots.retain(|k, v| {
+                let drop_it = excess > 0 && !k.is_empty() && !is_kept_dir(k.as_str(), keep_dirs) && slot_rev(v) == Some(min_rev);
+                if drop_it {
+                    last_sent.remove(k);
+                    excess -= 1;
+                }
+                !drop_it
+            });
+        }
+        self.last_sent.retain(|k, _| self.slots.contains_key(k));
+        shrink_map(&mut self.slots);
+        shrink_map(&mut self.last_sent);
+        before.saturating_sub(self.slots.len())
     }
 
     fn set_canon_slot(&mut self, dir: &str, alias: Option<&str>, list: StoredList, rev: u64) {
@@ -411,6 +463,14 @@ impl PickerReads {
     fn catalog(&self, list: PickerList) -> &LocationCatalog { &self.catalogs[list.idx()] }
     fn catalog_mut(&mut self, list: PickerList) -> &mut LocationCatalog { &mut self.catalogs[list.idx()] }
     fn has_debouncing(&self) -> bool { self.catalogs.iter().any(|c| c.debouncing_count > 0) }
+
+    /// Trims non-default cached locations on a parked server down to [`MAX_PARKED_LOCATIONS`]
+    /// most-recent slots per catalog while preserving the server-default (`""`) fallback, any
+    /// directory in `keep_dirs`, and all in-flight (`Loading` / `Debouncing`) reads, then shrinks
+    /// over-allocated map capacity. Returns the number of evicted slot entries.
+    pub fn trim_parked(&mut self, keep_dirs: &[&str]) -> usize {
+        self.catalogs.iter_mut().fold(0usize, |acc, cat| acc.saturating_add(cat.trim_parked(keep_dirs)))
+    }
 }
 
 /// Retry schedule for one picker catalog read.

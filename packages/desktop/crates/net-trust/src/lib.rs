@@ -28,6 +28,8 @@ use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Write};
 #[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -225,6 +227,27 @@ fn shared_marker() -> Arc<Vec<ureq::tls::Certificate<'static>>> {
 #[cfg(not(target_arch = "wasm32"))]
 static SHARED_RUSTLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
 
+/// Approximate Rust-heap bytes retained by [`SHARED_RUSTLS`] (`ClientConfig`, `RootCertStore`
+/// trust-anchor table, and owned DER anchor buffers); `0` until initialized.
+#[cfg(not(target_arch = "wasm32"))]
+static SHARED_RUSTLS_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Approximate Rust-heap bytes retained by the process-wide shared TLS root store and
+/// `rustls::ClientConfig` (`0` if TLS has not been initialized yet).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn estimated_bytes() -> usize {
+    if SHARED_RUSTLS.get().is_none() {
+        return 0;
+    }
+    SHARED_RUSTLS_BYTES.load(Ordering::Acquire)
+}
+
+/// A page's requests use the browser's own TLS stack (`0` Rust-heap bytes).
+#[cfg(target_arch = "wasm32")]
+pub fn estimated_bytes() -> usize {
+    0
+}
+
 /// Loads the OS trust store and parses all roots once on a default-stack helper thread (falling
 /// back inline only if spawning the helper thread fails; panics inside initialization propagate
 /// instead of re-running inline) so smaller-stack worker threads never execute OS CryptoAPI /
@@ -273,6 +296,7 @@ fn build_rustls_client_config() -> Arc<rustls::ClientConfig> {
     drop(seen);
     drop(system);
     store.roots.shrink_to_fit();
+    let store_bytes = root_store_bytes(&store);
     eprintln!(
         "net-trust: read {count} roots from the system store in {} us ({} total unique roots)",
         started.elapsed().as_micros(),
@@ -281,13 +305,32 @@ fn build_rustls_client_config() -> Arc<rustls::ClientConfig> {
     let provider = rustls::crypto::CryptoProvider::get_default()
         .cloned()
         .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
-    Arc::new(
+    let config = Arc::new(
         rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .expect("default TLS protocol versions")
             .with_root_certificates(store)
             .with_no_client_auth(),
-    )
+    );
+    SHARED_RUSTLS_BYTES.store(store_bytes, Ordering::Release);
+    config
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn root_store_bytes(store: &rustls::RootCertStore) -> usize {
+    let anchors = store
+        .roots
+        .capacity()
+        .saturating_mul(std::mem::size_of::<rustls::pki_types::TrustAnchor<'static>>());
+    let der_bytes = store.roots.iter().fold(0usize, |acc, anchor| {
+        acc.saturating_add(anchor.subject.len())
+            .saturating_add(anchor.subject_public_key_info.len())
+            .saturating_add(anchor.name_constraints.as_deref().map_or(0, <[u8]>::len))
+    });
+    std::mem::size_of::<rustls::ClientConfig>()
+        .saturating_add(std::mem::size_of::<rustls::RootCertStore>())
+        .saturating_add(anchors)
+        .saturating_add(der_bytes)
 }
 
 // Enumerates all 6 `ureq::tls::TlsConfig` fields in `ureq 3.5.0` (`provider`, `client_cert`,

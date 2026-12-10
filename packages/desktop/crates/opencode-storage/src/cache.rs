@@ -100,6 +100,11 @@ pub(crate) enum DocsIndex {
     Loading,
 }
 
+/// Soft ceiling on retained `preview_sums` dedup hashes across `trim_cold` passes.
+const MAX_PREVIEW_SUMS: usize = 256;
+/// Soft ceiling on retained `cache_sums` dedup hashes across `trim_cold` passes.
+const MAX_CACHE_SUMS: usize = 256;
+
 fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
     let target = map.len().saturating_mul(2).max(16);
     if map.capacity() > target.saturating_add(16) {
@@ -200,9 +205,10 @@ impl Cache {
     }
 
     /// Evicts clean, delivered `Doc::Present` entries to `Doc::Stored` (preserving uncommitted
-    /// `dirty_docs`, active `LoadDocs` pins, and one grace pass for `JustLoaded` docs), prunes
-    /// empty forgotten `opencode.window.*` namespaces, and shrinks over-allocated maps.
-    /// Loaded `state` namespaces are never downgraded to `Unloaded`.
+    /// `dirty_docs`, active `LoadDocs` pins, and one grace pass for `JustLoaded` docs), caps
+    /// `preview_sums` and `cache_sums` to `256` entries when `evict_docs` is true, prunes empty
+    /// forgotten `opencode.window.*` namespaces, and shrinks over-allocated maps. Loaded `state`
+    /// namespaces are never downgraded to `Unloaded`.
     pub fn trim_cold(&mut self, evict_docs: bool) -> usize {
         let mut freed = 0usize;
         // Drop empty cleared window namespaces whose window frame was already forgotten.
@@ -237,6 +243,55 @@ impl Cache {
                 }
             }
             shrink_map(&mut self.docs);
+            // Bound monotonic dedup hash tables: on native SQLite, `WHERE ... != excluded.data`
+            // still skips redundant disk writes if an evicted key is later written unchanged; on
+            // `wasm32`, an evicted key falls back to an idempotent IndexedDB `put` on next write.
+            if self.preview_sums.len() > MAX_PREVIEW_SUMS {
+                let mut times: Vec<i64> = self.preview_sums.values().map(|(at, _)| *at).collect();
+                let nth = times.len() - MAX_PREVIEW_SUMS;
+                let (_, cutoff_ref, _) = times.select_nth_unstable(nth);
+                let cutoff = *cutoff_ref;
+                let mut excess = self.preview_sums.len() - MAX_PREVIEW_SUMS;
+                self.preview_sums.retain(|(server, session), (at, _)| {
+                    if *at < cutoff {
+                        freed = freed.saturating_add(server.capacity()).saturating_add(session.capacity());
+                        excess = excess.saturating_sub(1);
+                        return false;
+                    }
+                    true
+                });
+                if excess > 0 {
+                    self.preview_sums.retain(|(server, session), (at, _)| {
+                        if excess > 0 && *at == cutoff {
+                            freed = freed.saturating_add(server.capacity()).saturating_add(session.capacity());
+                            excess -= 1;
+                            return false;
+                        }
+                        true
+                    });
+                }
+            }
+            if self.cache_sums.len() > MAX_CACHE_SUMS {
+                let mut excess = self.cache_sums.len() - MAX_CACHE_SUMS;
+                self.cache_sums.retain(|key, _| {
+                    if excess > 0 && key.starts_with("rune.copy\n") {
+                        freed = freed.saturating_add(key.capacity());
+                        excess -= 1;
+                        return false;
+                    }
+                    true
+                });
+                if excess > 0 {
+                    self.cache_sums.retain(|key, _| {
+                        if excess > 0 {
+                            freed = freed.saturating_add(key.capacity());
+                            excess -= 1;
+                            return false;
+                        }
+                        true
+                    });
+                }
+            }
         }
         shrink_map(&mut self.dirty_docs);
         shrink_map(&mut self.doc_guards);
@@ -351,7 +406,17 @@ impl Cache {
         }
         total
             .saturating_add(self.preview_sums.capacity().saturating_mul(std::mem::size_of::<((String, String), (i64, u64))>()))
+            .saturating_add(
+                self.preview_sums
+                    .keys()
+                    .fold(0usize, |a, (s, id)| a.saturating_add(s.capacity()).saturating_add(id.capacity())),
+            )
             .saturating_add(self.cache_sums.capacity().saturating_mul(std::mem::size_of::<(String, (i64, u64))>()))
+            .saturating_add(self.cache_sums.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+            .saturating_add(self.dirty_docs.capacity().saturating_mul(std::mem::size_of::<(String, u64)>()))
+            .saturating_add(self.dirty_docs.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+            .saturating_add(self.doc_guards.capacity().saturating_mul(std::mem::size_of::<(String, DocGuard)>()))
+            .saturating_add(self.doc_guards.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
     }
 }
 

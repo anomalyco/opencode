@@ -266,7 +266,9 @@ impl PreviewStore<'_> {
         let sum = value.as_ref().map(|(at, data)| (*at, twox_hash::XxHash3_64::oneshot(data)));
         {
             let mut cache = self.storage.cache();
-            if cache.preview_sums.get(&key).map(|(_, hash)| *hash) == sum.map(|(_, hash)| hash) {
+            if let Some((_, hash)) = sum
+                && cache.preview_sums.get(&key).map(|(_, h)| *h) == Some(hash)
+            {
                 return;
             }
             match sum {

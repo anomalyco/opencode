@@ -353,6 +353,11 @@ fn read(conn: &Connection, report: &mut BootReport) -> rusqlite::Result<Cache> {
         }
     }
     {
+        // `document` holds only drafts, undo histories, prompt history, and kept closed-window
+        // drafts (previews, caches, and lazy state namespaces live in separate tables). Hydrating
+        // its key index into `cache.docs` keeps `DocsIndex::Ready` exact for synchronous
+        // `DocumentStore::keys`, absent-doc fast paths in `get`, delete elision in `set_rev`,
+        // and `load_docs`'s `Doc::Stored` guard against resurrecting deleted rows.
         let mut stmt = tx.prepare_cached("SELECT key FROM document")?;
         let mut q = stmt.query([])?;
         while let Some(r) = q.next()? {
@@ -397,6 +402,7 @@ fn read(conn: &Connection, report: &mut BootReport) -> rusqlite::Result<Cache> {
         }
     }
     tx.commit()?;
+    cache.state.reserve(rows.len());
     for (name, rows) in rows {
         cache.state.insert(name, Namespace::Loaded { rows, revision: 1 });
     }
