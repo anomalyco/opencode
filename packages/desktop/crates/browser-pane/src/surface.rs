@@ -285,7 +285,7 @@ impl BrowserHost {
         pressed: fn(&mut S, u64),
     ) -> El {
         let z = view_zoom.max(0.01);
-        let key_str = key.into();
+        let key_str: String = key.into();
         let Some(tab) = self.tab(tab_id) else {
             return el().key(key_str);
         };

@@ -119,6 +119,7 @@ pub fn place(k: &Knobs, surface: El, anchor: &str, side: Side, align: Align, gap
 /// (`close`), in the same frame unless the popover has an exit to play.
 pub fn scrim<S: 'static>(k: &Knobs, key: impl Into<String>, close: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     let closes = motion::closes(k);
+    let key: String = key.into();
     el().key(key)
         .absolute(0.0, 0.0)
         .w_full()
@@ -140,6 +141,7 @@ pub fn scrim_with<S: 'static>(
     knobs: impl Fn(&S) -> &Knobs + 'static,
     close: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
+    let key: String = key.into();
     el().key(key)
         .absolute(0.0, 0.0)
         .w_full()
@@ -361,6 +363,7 @@ pub const HEADER_H: f32 = 20.0;
 
 /// A group's title, faint, on the row labels' edge, `top` below what's above it.
 pub fn group_header(p: &Pal, look: Look, key: impl Into<String>, label: &str, top: f32) -> El {
+    let key: String = key.into();
     row().key(key).transition(Transition::none()).h(top + HEADER_H).w_full().pl(look.label_x()).pr(look.pad_r).pt(top).pb(2.0)
         .child(text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate_fade())
 }

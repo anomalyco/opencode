@@ -316,6 +316,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
 }
 
 fn strip_icon_btn(p: &Pal, key: impl Into<String>, label: &'static str, size: f32, radius: f32) -> El {
+    let key: String = key.into();
     el().key(key)
         .role("button")
         .label_static(label)

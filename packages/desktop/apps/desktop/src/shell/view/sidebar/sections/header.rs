@@ -128,8 +128,9 @@ fn pill_edge(p: &Pal) -> Color {
 /// block without reading `*s.sidebar_w` inside `"sidebar-list"`, and passes pointer hits through
 /// outside the pill.
 fn pill_wrap(key: impl Into<String>, pill: El) -> El {
+    let key: String = key.into();
     row()
-        .key(key.into())
+        .key(key)
         .pin(Some(8.0), Some(-PILL_HEAD_RISE), Some(8.0), None)
         .h(PILL_HEAD_H)
         .paint_order(1)
