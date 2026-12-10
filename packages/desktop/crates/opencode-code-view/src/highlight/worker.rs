@@ -7,9 +7,7 @@ use std::sync::OnceLock;
 
 use rune_kit::syntax::{StepBudget, SyntaxSession};
 
-use super::pool::{
-    ensure_thread_rest_hook, lock_pool_drained, release_sessions_off_ui, try_lock_pool_drained,
-};
+use super::pool::{ensure_thread_rest_hook, try_commit_off_ui, try_with_pool_off_ui, with_pool_lock};
 use super::queue::{
     ActiveGuard, StepRequest, begin_active, bump_settled_epoch, enqueue_raw, enqueue_recovery_raw,
     is_active_for, pop_next_job, requeue, wake_all,
@@ -44,6 +42,26 @@ fn enqueue_step(req: StepRequest) {
     if enqueue_raw(req) {
         dispatch_kick();
     }
+}
+
+fn step_viewport(session: &mut SyntaxSession, start: usize, target_end: usize, budget: StepBudget) {
+    let end = target_end.min(session.line_count());
+    let vp = start.min(end)..end;
+    if !session.is_viewport_ready(vp.clone()) && !session.is_faulted() {
+        let _ = session.step(vp, budget);
+    }
+}
+
+fn step_request(
+    key: SessionKey,
+    lang: &'static str,
+    content_id: u64,
+    base_line: u32,
+    source: Option<Arc<String>>,
+    last_line: u32,
+) -> StepRequest {
+    let target_end = last_line.saturating_sub(base_line).saturating_add(1) as usize;
+    StepRequest { key, lang, content_id, base_line, source, target_end, seq: 0 }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -81,9 +99,8 @@ fn step_one_job(mut job: StepRequest, guard: ActiveGuard, budget: StepBudget) ->
         Live(SyntaxSession),
         Missing,
     }
-    let (checkout, evicted) = {
-        let (mut state, dropped) = lock_pool_drained();
-        let out = if state.has_newer(job.key, job.content_id) {
+    let checkout = with_pool_lock(|state, _| {
+        if state.has_newer(job.key, job.content_id) {
             Checkout::Stale
         } else if state.matches(job.key, job.lang, job.content_id, job.base_line) {
             match state.take_session(job.key) {
@@ -92,10 +109,8 @@ fn step_one_job(mut job: StepRequest, guard: ActiveGuard, budget: StepBudget) ->
             }
         } else {
             Checkout::Missing
-        };
-        (out, dropped)
-    };
-    drop(evicted);
+        }
+    });
 
     let mut session = match checkout {
         Checkout::Stale => return false,
@@ -109,8 +124,7 @@ fn step_one_job(mut job: StepRequest, guard: ActiveGuard, budget: StepBudget) ->
             let Some(src) = job.source.take() else {
                 return !guard.is_cancelled();
             };
-            let clean = sanitize_bare_cr(&src);
-            SyntaxSession::new(Some(job.lang), &clean)
+            SyntaxSession::new(Some(job.lang), &sanitize_bare_cr(&src))
         }
     };
 
@@ -123,23 +137,13 @@ fn step_one_job(mut job: StepRequest, guard: ActiveGuard, budget: StepBudget) ->
     if guard.is_cancelled() {
         return false;
     }
-    let (committed, replaced) = {
-        let (mut state, mut dropped) = lock_pool_drained();
-        if state.has_newer(job.key, job.content_id) {
-            dropped.push(session);
-            (false, dropped)
-        } else {
-            state.put_session(job.key, job.lang, job.content_id, job.base_line, session, &mut dropped);
-            (true, dropped)
-        }
-    };
-    drop(replaced);
+    let committed = with_pool_lock(|state, dropped| {
+        state.commit_session(job.key, job.lang, job.content_id, job.base_line, session, dropped)
+    });
 
     if !committed || guard.is_cancelled() {
         if committed {
-            let (state, dropped) = lock_pool_drained();
-            drop(state);
-            drop(dropped);
+            with_pool_lock(|_, _| {});
         }
         return false;
     }
@@ -179,6 +183,24 @@ pub(crate) struct ChunkQuery<'a> {
     pub(crate) fallback: Option<&'a Arc<HighlightChunk>>,
 }
 
+impl ChunkQuery<'_> {
+    fn step(&self, source: Option<Arc<String>>) -> StepRequest {
+        step_request(self.key, self.lang, self.content_id, self.base_line, source, self.last)
+    }
+
+    fn extract(&self, session: &mut SyntaxSession) -> Arc<HighlightChunk> {
+        let target_end = self.last.saturating_sub(self.base_line).saturating_add(1) as usize;
+        step_viewport(session, self.first.saturating_sub(self.base_line) as usize, target_end, UI_STEP_BUDGET);
+        HighlightChunk::from_session_with_fallback(
+            session,
+            self.base_line,
+            self.first,
+            self.last,
+            self.fallback.map(Arc::as_ref),
+        )
+    }
+}
+
 /// Non-blocking UI-thread chunk acquisition backed by the shared `SyntaxSessionPool`.
 pub(crate) fn ui_chunk(query: ChunkQuery<'_>, build_source: impl FnOnce() -> Arc<String>) -> Arc<HighlightChunk> {
     ensure_thread_rest_hook();
@@ -186,124 +208,43 @@ pub(crate) fn ui_chunk(query: ChunkQuery<'_>, build_source: impl FnOnce() -> Arc
         return HighlightChunk::empty(0, false);
     }
     let count = (query.last - query.first) as usize + 1;
-    let target_end = query.last.saturating_sub(query.base_line).saturating_add(1) as usize;
-    let fallback_chunk = |fb: Option<&Arc<HighlightChunk>>| {
-        fb.cloned().unwrap_or_else(|| HighlightChunk::empty(count, true))
-    };
+    let fallback = || query.fallback.cloned().unwrap_or_else(|| HighlightChunk::empty(count, true));
 
     if is_active_for(query.key, query.content_id) {
-        enqueue_step(StepRequest {
-            key: query.key,
-            lang: query.lang,
-            content_id: query.content_id,
-            base_line: query.base_line,
-            source: None,
-            target_end,
-            seq: 0,
-        });
-        return fallback_chunk(query.fallback);
+        enqueue_step(query.step(None));
+        return fallback();
     }
 
-    let Some((mut state, mut dropped)) = try_lock_pool_drained() else {
-        enqueue_step(StepRequest {
-            key: query.key,
-            lang: query.lang,
-            content_id: query.content_id,
-            base_line: query.base_line,
-            source: Some(build_source()),
-            target_end,
-            seq: 0,
-        });
-        return fallback_chunk(query.fallback);
+    let Some(hit) = try_with_pool_off_ui(|state, dropped| {
+        let is_live = state.matches(query.key, query.lang, query.content_id, query.base_line)
+            && state.peek(query.key).is_some_and(|s| !s.is_evicted());
+        is_live.then(|| {
+            state
+                .with_session(query.key, dropped, |s| query.extract(s))
+                .unwrap_or_else(|| HighlightChunk::empty(count, false))
+        })
+    }) else {
+        enqueue_step(query.step(Some(build_source())));
+        return fallback();
     };
 
-    let is_live = state.matches(query.key, query.lang, query.content_id, query.base_line)
-        && state.peek(query.key).is_some_and(|s| !s.is_evicted());
-    if !is_live {
-        let src = build_source();
-        if query.source_bytes_hint > UI_SYNC_OPEN_MAX_BYTES || src.len() > UI_SYNC_OPEN_MAX_BYTES {
-            drop(state);
-            release_sessions_off_ui(dropped);
-            enqueue_step(StepRequest {
-                key: query.key,
-                lang: query.lang,
-                content_id: query.content_id,
-                base_line: query.base_line,
-                source: Some(src),
-                target_end,
-                seq: 0,
-            });
-            return fallback_chunk(query.fallback);
-        }
-        drop(state);
-        let clean = sanitize_bare_cr(&src);
-        let mut session = SyntaxSession::new(Some(query.lang), &clean);
-        let end = target_end.min(session.line_count());
-        let vp = query.first.saturating_sub(query.base_line) as usize..end;
-        if !session.is_viewport_ready(vp.clone()) && !session.is_faulted() {
-            let _ = session.step(vp, UI_STEP_BUDGET);
-        }
-        let chunk = HighlightChunk::from_session_with_fallback(
-            &mut session,
-            query.base_line,
-            query.first,
-            query.last,
-            query.fallback.map(Arc::as_ref),
-        );
-        if let Some((mut state2, mut dropped2)) = try_lock_pool_drained() {
-            if !state2.has_newer(query.key, query.content_id) {
-                state2.put_session(query.key, query.lang, query.content_id, query.base_line, session, &mut dropped2);
-            } else {
-                dropped2.push(session);
-            }
-            drop(state2);
-            dropped.append(&mut dropped2);
-        } else {
-            dropped.push(session);
-        }
-        release_sessions_off_ui(dropped);
+    if let Some(chunk) = hit {
         if chunk.is_pending() {
-            enqueue_step(StepRequest {
-                key: query.key,
-                lang: query.lang,
-                content_id: query.content_id,
-                base_line: query.base_line,
-                source: Some(src),
-                target_end,
-                seq: 0,
-            });
+            enqueue_step(query.step(None));
         }
         return chunk;
     }
 
-    let built = state.with_session(query.key, &mut dropped, |s| {
-        let end = target_end.min(s.line_count());
-        let vp = query.first.saturating_sub(query.base_line) as usize..end;
-        if !s.is_viewport_ready(vp.clone()) && !s.is_faulted() {
-            let _ = s.step(vp, UI_STEP_BUDGET);
-        }
-        HighlightChunk::from_session_with_fallback(
-            s,
-            query.base_line,
-            query.first,
-            query.last,
-            query.fallback.map(Arc::as_ref),
-        )
-    });
-    drop(state);
-    release_sessions_off_ui(dropped);
-
-    let chunk = built.unwrap_or_else(|| HighlightChunk::empty(count, false));
+    let src = build_source();
+    if query.source_bytes_hint > UI_SYNC_OPEN_MAX_BYTES || src.len() > UI_SYNC_OPEN_MAX_BYTES {
+        enqueue_step(query.step(Some(src)));
+        return fallback();
+    }
+    let mut session = SyntaxSession::new(Some(query.lang), &sanitize_bare_cr(&src));
+    let chunk = query.extract(&mut session);
+    try_commit_off_ui(query.key, query.lang, query.content_id, query.base_line, session);
     if chunk.is_pending() {
-        enqueue_step(StepRequest {
-            key: query.key,
-            lang: query.lang,
-            content_id: query.content_id,
-            base_line: query.base_line,
-            source: None,
-            target_end,
-            seq: 0,
-        });
+        enqueue_step(query.step(Some(src)));
     }
     chunk
 }
@@ -326,24 +267,20 @@ pub(crate) fn try_refresh_chunk(
     if is_active_for(key, content_id) {
         return RefreshOutcome::Busy;
     }
-    let Some((mut state, mut dropped)) = try_lock_pool_drained() else {
-        return RefreshOutcome::Busy;
-    };
-    let out = if !state.matches(key, lang, content_id, base_line) {
-        RefreshOutcome::Evicted
-    } else {
+    try_with_pool_off_ui(|state, dropped| {
+        if !state.matches(key, lang, content_id, base_line) {
+            return RefreshOutcome::Evicted;
+        }
         match state.peek_mut(key) {
             Some(s) if !s.is_evicted() => {
                 let chunk = HighlightChunk::from_session_with_fallback(s, base_line, first, last, fallback);
-                state.drain_evicted(&mut dropped);
+                state.drain_evicted(dropped);
                 RefreshOutcome::Chunk(chunk)
             }
             _ => RefreshOutcome::Evicted,
         }
-    };
-    drop(state);
-    release_sessions_off_ui(dropped);
-    out
+    })
+    .unwrap_or(RefreshOutcome::Busy)
 }
 
 pub(crate) fn request_settle(
@@ -354,8 +291,7 @@ pub(crate) fn request_settle(
     source: Option<Arc<String>>,
     last_line: u32,
 ) {
-    let target_end = last_line.saturating_sub(base_line).saturating_add(1) as usize;
-    enqueue_step(StepRequest { key, lang, content_id, base_line, source, target_end, seq: 0 });
+    enqueue_step(step_request(key, lang, content_id, base_line, source, last_line));
 }
 
 /// Non-evicting, lowest-priority (`seq = 0`) recovery enqueue for orphaned `Pending` chunks.
@@ -367,8 +303,7 @@ pub(crate) fn request_recovery(
     source: Option<Arc<String>>,
     last_line: u32,
 ) {
-    let target_end = last_line.saturating_sub(base_line).saturating_add(1) as usize;
-    if enqueue_recovery_raw(StepRequest { key, lang, content_id, base_line, source, target_end, seq: 0 }) {
+    if enqueue_recovery_raw(step_request(key, lang, content_id, base_line, source, last_line)) {
         dispatch_kick();
     }
 }
@@ -398,22 +333,19 @@ pub(crate) fn prewarm_file_chunks(req: FilePrewarm<'_>) -> (Vec<(u32, Arc<Highli
     let vp_end = ((max_c + 1) * CHUNK_LINES).min(req.total_lines) as usize;
     let guard = begin_active(key, req.new_content_id);
 
-    let (existing_newer, prior_session, evicted) = {
-        let (mut state, dropped) = lock_pool_drained();
+    let (existing_newer, prior_session) = with_pool_lock(|state, _| {
         if state.has_newer(key, req.new_content_id) {
-            (true, None, dropped)
+            (true, None)
         } else {
             let taken = req.prior_content_id.and_then(|prev_id| {
-                if state.matches(key, req.lang, prev_id, 1) {
-                    state.take_session(key).filter(|s| !s.is_evicted() && !s.is_faulted())
-                } else {
-                    None
-                }
+                state
+                    .matches(key, req.lang, prev_id, 1)
+                    .then(|| state.take_session(key).filter(|s| !s.is_evicted() && !s.is_faulted()))
+                    .flatten()
             });
-            (false, taken, dropped)
+            (false, taken)
         }
-    };
-    drop(evicted);
+    });
 
     let clean_new = sanitize_bare_cr(req.new_src);
     let mut session = match prior_session {
@@ -428,32 +360,20 @@ pub(crate) fn prewarm_file_chunks(req: FilePrewarm<'_>) -> (Vec<(u32, Arc<Highli
         None => SyntaxSession::new(Some(req.lang), &clean_new),
     };
 
-    let end = vp_end.min(session.line_count());
-    if !session.is_viewport_ready(vp_start.min(end)..end) && !session.is_faulted() {
-        let _ = session.step(vp_start.min(end)..end, PREWARM_STEP_BUDGET);
-    }
+    step_viewport(&mut session, vp_start, vp_end, PREWARM_STEP_BUDGET);
     let chunks = extract_chunks(&mut session, 1, req.chunk_indices, req.total_lines);
 
     if existing_newer || guard.is_cancelled() {
         return (chunks, None);
     }
 
-    let (held, replaced) = {
-        let (mut state, mut dropped) = lock_pool_drained();
-        if state.has_newer(key, req.new_content_id) {
-            dropped.push(session);
-            (false, dropped)
-        } else {
-            state.put_session(key, req.lang, req.new_content_id, 1, session, &mut dropped);
-            (state.matches(key, req.lang, req.new_content_id, 1), dropped)
-        }
-    };
-    drop(replaced);
+    let held = with_pool_lock(|state, dropped| {
+        state.commit_session(key, req.lang, req.new_content_id, 1, session, dropped)
+            && state.matches(key, req.lang, req.new_content_id, 1)
+    });
 
     if held && guard.is_cancelled() {
-        let (state, dropped) = lock_pool_drained();
-        drop(state);
-        drop(dropped);
+        with_pool_lock(|_, _| {});
         return (chunks, None);
     }
     (chunks, held.then(|| SessionLease::new(key, req.new_content_id)))
@@ -492,48 +412,28 @@ pub(crate) fn prewarm_diff_chunk(
     let target_end = last.saturating_sub(base_line).saturating_add(1) as usize;
     let guard = begin_active(key, content_id);
 
-    let (existing_newer, taken, evicted) = {
-        let (mut state, dropped) = lock_pool_drained();
+    let (existing_newer, taken) = with_pool_lock(|state, _| {
         if state.has_newer(key, content_id) {
-            (true, None, dropped)
+            (true, None)
         } else if state.matches(key, lang, content_id, base_line) {
-            (false, state.take_session(key).filter(|s| !s.is_evicted()), dropped)
+            (false, state.take_session(key).filter(|s| !s.is_evicted()))
         } else {
-            (false, None, dropped)
+            (false, None)
         }
-    };
-    drop(evicted);
+    });
 
-    let mut session = match taken {
-        Some(s) => s,
-        None => {
-            let src = build_source();
-            let clean = sanitize_bare_cr(&src);
-            SyntaxSession::new(Some(lang), &clean)
-        }
-    };
-    let end = target_end.min(session.line_count());
-    let vp = first.saturating_sub(base_line) as usize..end;
-    if !session.is_viewport_ready(vp.clone()) && !session.is_faulted() {
-        let _ = session.step(vp, PREWARM_STEP_BUDGET);
-    }
+    let mut session = taken.unwrap_or_else(|| {
+        SyntaxSession::new(Some(lang), &sanitize_bare_cr(&build_source()))
+    });
+    step_viewport(&mut session, first.saturating_sub(base_line) as usize, target_end, PREWARM_STEP_BUDGET);
     let chunk = HighlightChunk::from_session_offset(&mut session, base_line, first, last);
 
     if !existing_newer && !guard.is_cancelled() {
-        let replaced = {
-            let (mut state, mut dropped) = lock_pool_drained();
-            if !state.has_newer(key, content_id) {
-                state.put_session(key, lang, content_id, base_line, session, &mut dropped);
-            } else {
-                dropped.push(session);
-            }
-            dropped
-        };
-        drop(replaced);
+        with_pool_lock(|state, dropped| {
+            state.commit_session(key, lang, content_id, base_line, session, dropped);
+        });
         if guard.is_cancelled() {
-            let (state, dropped) = lock_pool_drained();
-            drop(state);
-            drop(dropped);
+            with_pool_lock(|_, _| {});
         }
     }
     chunk

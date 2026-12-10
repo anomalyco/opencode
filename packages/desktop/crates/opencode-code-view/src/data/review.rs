@@ -10,8 +10,10 @@ use rune_kit::diff::{DiffMode, FileDiff, FileStatus, parse, parse_folded};
 use rune_kit::{FileNode, FileTree, TreeModel};
 use serde_json::Value;
 
-/// A diff's file path as the folder's: the one `normalize_path`, owned by `opencode-search`.
-pub use opencode_search::file_rank::normalize_path;
+/// Path normalization and review file filtering, owned by `opencode-search`.
+pub use opencode_search::file_rank::{filter_review_files, normalize_path};
+/// Percent-encoding helpers (`encode_uri_component` / `encode_fs_path`), owned by `opencode-search`.
+pub use opencode_search::query::{encode_fs_path, percent_encode as encode_uri_component};
 
 use crate::{DiffDocState, ExpandMode, PreparedDiffDoc};
 
@@ -57,16 +59,6 @@ impl ChangeMode {
             _ => None,
         }
     }
-}
-
-/// Percent-encodes a query parameter value or path segment (RFC 3986 unreserved characters kept).
-pub fn encode_uri_component(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,74 +146,7 @@ impl ChangeList {
 
 /// Depth-first file order with directories before sibling files (`review/kinds.ts::sortReviewPaths`).
 pub fn sort_review_paths(paths: &[String]) -> Vec<String> {
-    #[derive(Clone)]
-    struct Node {
-        name: String,
-        path: String,
-        is_file: bool,
-        original: String,
-    }
-    let mut nodes: HashMap<String, Node> = HashMap::new();
-    for raw in paths {
-        let norm = normalize_path(raw);
-        if norm.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = norm.split('/').collect();
-        for (idx, name) in parts.iter().enumerate() {
-            let p = parts[..=idx].join("/");
-            if nodes.contains_key(&p) {
-                continue;
-            }
-            let leaf = idx + 1 == parts.len();
-            nodes.insert(
-                p.clone(),
-                Node {
-                    name: (*name).to_owned(),
-                    path: p.clone(),
-                    is_file: leaf,
-                    original: if leaf { raw.clone() } else { p },
-                },
-            );
-        }
-    }
-    let mut children: HashMap<String, Vec<Node>> = HashMap::new();
-    for node in nodes.into_values() {
-        let parent = match node.path.rfind('/') {
-            Some(i) => node.path[..i].to_owned(),
-            None => String::new(),
-        };
-        children.entry(parent).or_default().push(node);
-    }
-    for list in children.values_mut() {
-        list.sort_by(|a, b| match (a.is_file, b.is_file) {
-            (false, true) => std::cmp::Ordering::Less,
-            (true, false) => std::cmp::Ordering::Greater,
-            _ => rune::text::compare_names(&a.name, &b.name),
-        });
-    }
-    let mut out = Vec::with_capacity(paths.len());
-    let mut stack: Vec<Node> = children.remove("").unwrap_or_default().into_iter().rev().collect();
-    while let Some(node) = stack.pop() {
-        if node.is_file {
-            out.push(node.original);
-        } else if let Some(kids) = children.get(&node.path) {
-            stack.extend(kids.iter().rev().cloned());
-        }
-    }
-    out
-}
-
-pub fn filter_review_files(paths: &[String], query: &str) -> Vec<String> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return paths.to_vec();
-    }
-    paths
-        .iter()
-        .filter(|p| p.to_ascii_lowercase().contains(&q))
-        .cloned()
-        .collect()
+    opencode_search::file_rank::sort_review_paths_with(paths, rune::text::compare_names)
 }
 
 /// Parses one `FileDiff.Info` JSON entry from `/api/vcs/diff` or `/api/session/:id/diff`.
@@ -445,14 +370,13 @@ pub fn fetch_live_vcs(server: &Server, directory: &str) -> Option<FetchedVcs> {
     }
     let loc = format!("location%5Bdirectory%5D={}", encode_uri_component(directory));
     let vcs_val = server.get(&format!("/api/vcs?{loc}")).ok()?;
-    let branch_current = vcs_val["data"]["branch"]["current"]
-        .as_str()
-        .or_else(|| vcs_val["branch"]["current"].as_str())
-        .map(str::to_owned);
-    let branch_default = vcs_val["data"]["branch"]["default"]
-        .as_str()
-        .or_else(|| vcs_val["branch"]["default"].as_str())
-        .map(str::to_owned);
+    let branch = |k: &str| {
+        vcs_val["data"]["branch"][k]
+            .as_str()
+            .or_else(|| vcs_val["branch"][k].as_str())
+            .map(str::to_owned)
+    };
+    let (branch_current, branch_default) = (branch("current"), branch("default"));
     let provider = vcs_val["data"]["provider"]
         .as_str()
         .or_else(|| vcs_val["provider"].as_str());
@@ -544,43 +468,6 @@ pub fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDi
     }
 }
 
-/// Fetches `/api/vcs` and `/api/vcs/diff` concurrently on native targets (sequentially on wasm32)
-/// and combines them into one [`FetchedDiffs`].
-pub fn fetch_live_diffs(server: &Server, spec: ReviewFetchSpec) -> FetchedDiffs {
-    #[cfg(not(target_arch = "wasm32"))]
-    let (vcs, mut diff) = std::thread::scope(|scope| {
-        let dir = spec.directory.clone();
-        let srv = server.clone();
-        let vcs_handle = scope.spawn(move || fetch_live_vcs(&srv, &dir));
-        let diff = fetch_live_diff_only(server, spec);
-        let vcs = vcs_handle.join().ok().flatten();
-        (vcs, diff)
-    });
-    #[cfg(target_arch = "wasm32")]
-    let (vcs, mut diff) = {
-        let vcs = fetch_live_vcs(server, &spec.directory);
-        let diff = fetch_live_diff_only(server, spec);
-        (vcs, diff)
-    };
-
-    if let Some(vcs) = vcs {
-        // The location may acquire its VCS provider between these two reads. A working-tree
-        // listing with real changes must not be obscured by an earlier no-provider result.
-        diff.no_git = vcs.lacks_provider && diff.changes.as_ref().is_ok_and(|p| p.count == 0);
-        diff.branch_current = vcs.branch_current;
-        diff.branch_default = vcs.branch_default;
-    }
-    diff
-}
-
-pub fn encode_fs_path(path: &str) -> String {
-    path.split('/')
-        .filter(|seg| !seg.is_empty())
-        .map(encode_uri_component)
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 pub fn fetch_live_file_text(server: &Server, directory: &str, path: &str) -> Option<String> {
     let encoded = encode_fs_path(path);
     let url = format!(
@@ -611,11 +498,7 @@ pub fn load_fixture_diffs(
         .map(str::to_owned)
         .or_else(|| Some("main".to_owned()));
 
-    let key = match mode {
-        ChangeMode::Git => "git",
-        ChangeMode::Branch => "branch",
-        ChangeMode::Turn => "turn",
-    };
+    let key = mode.name();
     let diff_val = fixture["diffs"]
         .get(session_id)
         .and_then(|s| s.get(key).or_else(|| s.get("git")))

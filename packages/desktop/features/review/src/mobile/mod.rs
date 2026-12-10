@@ -19,7 +19,7 @@ use rune_kit::ScrollBar;
 use rune_kit::diff::{FileDiff, FileStatus};
 use rune_theme_opencode::icons as ic;
 
-use crate::data::{ReviewFileMeta, prepare_narrow_paths};
+use crate::data::ReviewFileMeta;
 use crate::{ReviewHost, SessionReview};
 
 /// Total retained diff bytes across a session's open narrow accordions (`8 MiB`). At least one
@@ -183,10 +183,6 @@ impl NarrowReview {
         out
     }
 
-    pub fn prepare_paths(paths: &[String], files: &[FileDiff]) -> Vec<(String, PreparedDiffDoc)> {
-        prepare_narrow_paths(paths, files)
-    }
-
     pub fn from_prepared(open: Vec<(String, PreparedDiffDoc)>) -> Self {
         let mut out = Self {
             open: open.into_iter().map(|(p, d)| (p, d.into_state())).collect(),
@@ -219,34 +215,26 @@ impl NarrowReview {
     }
 }
 
-/// Expands all changed files or collapses all open files in session `sid`'s narrow view.
-pub fn toggle_all(host: &mut dyn ReviewHost, sid: &str, _tx: &mut Tx) {
+fn update_narrow(host: &mut dyn ReviewHost, sid: &str, f: impl FnOnce(&mut SessionReview)) {
     let wrap = host.wrap_lines();
-    let changed = if let Some(sr) = host.review_mut().sessions.get_mut(sid) {
-        sr.narrow.toggle_all(sr.diffs.files(), &sr.meta);
+    let changed = host.review_mut().sessions.get_mut(sid).is_some_and(|sr| {
+        f(sr);
         sr.narrow.set_wrap(wrap);
         true
-    } else {
-        false
-    };
+    });
     if changed {
         host.on_review_changed(sid);
     }
 }
 
+/// Expands all changed files or collapses all open files in session `sid`'s narrow view.
+pub fn toggle_all(host: &mut dyn ReviewHost, sid: &str, _tx: &mut Tx) {
+    update_narrow(host, sid, |sr| sr.narrow.toggle_all(sr.diffs.files(), &sr.meta));
+}
+
 /// Expands or collapses file `path` in session `sid`'s narrow Changes accordion.
 pub fn toggle_file(host: &mut dyn ReviewHost, sid: &str, path: &str, _tx: &mut Tx) {
-    let wrap = host.wrap_lines();
-    let changed = if let Some(sr) = host.review_mut().sessions.get_mut(sid) {
-        sr.narrow.toggle(sr.diffs.files(), path);
-        sr.narrow.set_wrap(wrap);
-        true
-    } else {
-        false
-    };
-    if changed {
-        host.on_review_changed(sid);
-    }
+    update_narrow(host, sid, |sr| sr.narrow.toggle(sr.diffs.files(), path));
 }
 
 /// Opens `path` in the host's Files panel for the active session.

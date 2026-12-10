@@ -100,9 +100,10 @@ impl PoolState {
         Some(removed)
     }
 
-    /// Installs a `SyntaxSession` built or stepped outside `POOL`, transferring any replaced or
-    /// evicted sessions into `dropped` so heavy drops stay outside the mutex and off the UI thread.
-    pub(super) fn put_session(
+    /// Installs a `SyntaxSession` built or stepped outside `POOL` unless fenced by a newer
+    /// `content_id`, pushing fenced, replaced, or evicted sessions into `dropped` so heavy drops
+    /// stay outside the mutex and off the UI thread.
+    pub(super) fn commit_session(
         &mut self,
         key: SessionKey,
         lang: &'static str,
@@ -110,12 +111,17 @@ impl PoolState {
         base_line: u32,
         session: SyntaxSession,
         dropped: &mut Vec<SyntaxSession>,
-    ) {
+    ) -> bool {
+        if self.has_newer(key, content_id) {
+            dropped.push(session);
+            return false;
+        }
         let touch = self.bump_touch();
         let mut evicted = Vec::new();
         self.pool.put_session(key, session, &mut evicted);
         self.sync_evicted(evicted, dropped);
         self.meta.insert(key, SessionMeta { lang, content_id, base_line, last_touch: touch });
+        true
     }
 
     pub(super) fn with_session<R>(
@@ -214,7 +220,7 @@ fn pool() -> &'static Mutex<PoolState> {
     POOL.get_or_init(|| Mutex::new(PoolState::new()))
 }
 
-pub(super) fn lock_pool_drained() -> (MutexGuard<'static, PoolState>, Vec<SyntaxSession>) {
+fn lock_pool_drained() -> (MutexGuard<'static, PoolState>, Vec<SyntaxSession>) {
     let mut dropped = Vec::new();
     loop {
         let batch = take_pending_removals();
@@ -230,7 +236,7 @@ pub(super) fn lock_pool_drained() -> (MutexGuard<'static, PoolState>, Vec<Syntax
     }
 }
 
-pub(super) fn try_lock_pool_drained() -> Option<(MutexGuard<'static, PoolState>, Vec<SyntaxSession>)> {
+fn try_lock_pool_drained() -> Option<(MutexGuard<'static, PoolState>, Vec<SyntaxSession>)> {
     let batch = take_pending_removals();
     let Some(mut state) = try_lock_unpoison(pool()) else {
         restore_pending_removals(batch);
@@ -243,7 +249,7 @@ pub(super) fn try_lock_pool_drained() -> Option<(MutexGuard<'static, PoolState>,
     Some((state, dropped))
 }
 
-pub(super) fn release_sessions_off_ui(dropped: Vec<SyntaxSession>) {
+fn release_sessions_off_ui(dropped: Vec<SyntaxSession>) {
     if dropped.is_empty() {
         return;
     }
@@ -253,13 +259,51 @@ pub(super) fn release_sessions_off_ui(dropped: Vec<SyntaxSession>) {
     }
 }
 
-fn try_flush_removals() {
-    if !has_pending_removals() || POOL.get().is_none() {
-        return;
+/// Runs `f` with the drained pool lock held, dropping evicted sessions only after releasing the
+/// mutex (for background worker threads).
+pub(super) fn with_pool_lock<R>(f: impl FnOnce(&mut PoolState, &mut Vec<SyntaxSession>) -> R) -> R {
+    let (mut state, mut dropped) = lock_pool_drained();
+    let out = f(&mut state, &mut dropped);
+    drop(state);
+    drop(dropped);
+    out
+}
+
+/// Non-blocking UI-thread pool transaction: runs `f` with the drained pool lock held, drops the
+/// mutex, and offloads heavy evicted sessions via `release_sessions_off_ui`.
+pub(super) fn try_with_pool_off_ui<R>(
+    f: impl FnOnce(&mut PoolState, &mut Vec<SyntaxSession>) -> R,
+) -> Option<R> {
+    let (mut state, mut dropped) = try_lock_pool_drained()?;
+    let out = f(&mut state, &mut dropped);
+    drop(state);
+    release_sessions_off_ui(dropped);
+    Some(out)
+}
+
+/// Non-blocking UI-thread commit of a freshly stepped session, offloading its drop if contended.
+pub(super) fn try_commit_off_ui(
+    key: SessionKey,
+    lang: &'static str,
+    content_id: u64,
+    base_line: u32,
+    session: SyntaxSession,
+) {
+    let mut pending = Some(session);
+    let _ = try_with_pool_off_ui(|state, dropped| {
+        if let Some(s) = pending.take() {
+            state.commit_session(key, lang, content_id, base_line, s, dropped);
+        }
+    });
+    if let Some(s) = pending {
+        release_sessions_off_ui(vec![s]);
     }
-    if let Some((state, dropped)) = try_lock_pool_drained() {
-        drop(state);
-        release_sessions_off_ui(dropped);
+}
+
+fn cancel_and_flush(filter: CancelFilter) {
+    let _ = cancel_jobs(filter, POOL.get().is_some());
+    if has_pending_removals() && POOL.get().is_some() {
+        let _ = try_with_pool_off_ui(|_, _| {});
     }
 }
 
@@ -276,22 +320,13 @@ fn clear_pool_on_rest() {
 }
 
 /// Non-blocking removal of a file document's pooled syntax session (never blocks the UI thread).
-pub(crate) fn remove_file_doc(doc_id: u64) {
-    let _ = cancel_jobs(CancelFilter::File(doc_id), POOL.get().is_some());
-    try_flush_removals();
-}
+pub(crate) fn remove_file_doc(doc_id: u64) { cancel_and_flush(CancelFilter::File(doc_id)); }
 
 /// Non-blocking removal of all `(file, side)` pooled syntax sessions for `diff_doc_id`.
-pub(crate) fn remove_diff_doc(diff_doc_id: u64) {
-    let _ = cancel_jobs(CancelFilter::DiffDoc(diff_doc_id), POOL.get().is_some());
-    try_flush_removals();
-}
+pub(crate) fn remove_diff_doc(diff_doc_id: u64) { cancel_and_flush(CancelFilter::DiffDoc(diff_doc_id)); }
 
 /// Non-blocking removal of an unapplied `Prepared` session lease matching `(key, content_id)`.
-pub(crate) fn remove_if_content(key: SessionKey, content_id: u64) {
-    let _ = cancel_jobs(CancelFilter::Exact(key, content_id), POOL.get().is_some());
-    try_flush_removals();
-}
+pub(crate) fn remove_if_content(key: SessionKey, content_id: u64) { cancel_and_flush(CancelFilter::Exact(key, content_id)); }
 
 /// Active and rest memory sweep for the shared [`SyntaxSessionPool`].
 ///
@@ -300,28 +335,16 @@ pub(crate) fn remove_if_content(key: SessionKey, content_id: u64) {
 pub fn sweep_syntax_pool(full_rest: bool) {
     if full_rest {
         let cancelled = cancel_jobs(CancelFilter::All, POOL.get().is_some());
-        let mut had_sessions = false;
-        let mut contended = false;
-        if POOL.get().is_some() {
-            if let Some((mut state, mut dropped)) = try_lock_pool_drained() {
-                had_sessions = !dropped.is_empty() || state.clear_into(&mut dropped);
-                drop(state);
-                release_sessions_off_ui(dropped);
-            } else {
-                contended = true;
-            }
-        }
-        if cancelled || had_sessions || contended {
+        let cleared_or_contended = POOL.get().is_some()
+            && try_with_pool_off_ui(|state, dropped| !dropped.is_empty() || state.clear_into(dropped))
+                .unwrap_or(true);
+        if cancelled || cleared_or_contended {
             bump_settled_epoch();
         }
         return;
     }
-    if POOL.get().is_some()
-        && let Some((mut state, mut dropped)) = try_lock_pool_drained()
-    {
-        state.sweep_active(&mut dropped);
-        drop(state);
-        release_sessions_off_ui(dropped);
+    if POOL.get().is_some() {
+        let _ = try_with_pool_off_ui(|state, dropped| state.sweep_active(dropped));
     }
 }
 

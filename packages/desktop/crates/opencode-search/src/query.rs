@@ -22,7 +22,7 @@ pub fn percent_encode(s: &str) -> String {
 }
 
 /// Encodes each non-empty `/`-separated segment of a workspace-relative path for `/api/fs/read/...`.
-/// Matches `review::data::encode_fs_path` byte-for-byte.
+/// The one encoder of this name: `opencode-code-view` re-exports it.
 pub fn encode_fs_path(path: &str) -> String {
     path.split('/')
         .filter(|seg| !seg.is_empty())

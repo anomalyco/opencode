@@ -162,7 +162,7 @@ pub fn score_path(path: &str, needle_lower: &str) -> Option<i32> {
     Some(200 - path.len() as i32)
 }
 
-/// Case-insensitive ASCII substring filter over review file paths.
+/// Case-insensitive ASCII substring filter over review file paths (`opencode-code-view` re-exports it).
 pub fn filter_review_files(paths: &[String], query: &str) -> Vec<String> {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {

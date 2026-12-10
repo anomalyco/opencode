@@ -1,8 +1,10 @@
 //! State, line selection, and in-file search (`⌘F`) for [`CodeViewer`](super::CodeViewer).
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
@@ -22,15 +24,11 @@ pub struct FileLineSelection {
 }
 
 impl From<Lines<u32>> for FileLineSelection {
-    fn from(l: Lines<u32>) -> FileLineSelection {
-        FileLineSelection { start: l.start, end: l.end }
-    }
+    fn from(l: Lines<u32>) -> Self { Self { start: l.start, end: l.end } }
 }
 
 impl From<FileLineSelection> for Lines<u32> {
-    fn from(s: FileLineSelection) -> Lines<u32> {
-        Lines { start: s.start, end: s.end }
-    }
+    fn from(s: FileLineSelection) -> Self { Self { start: s.start, end: s.end } }
 }
 
 /// What the document holds: Desktop's `packages/app/src/workspaces/files/content-machine.ts`
@@ -111,8 +109,8 @@ pub struct CodeDocState {
     trailing: bool,
     digits: u32,
     /// Monotonic identity per logical line, preserved across unchanged prefixes and suffixes.
-    pub(super) line_ids: std::sync::Arc<[u32]>,
-    pub(super) row_keys: std::sync::Arc<[Box<str>]>,
+    pub(super) line_ids: Arc<[u32]>,
+    pub(super) row_keys: Arc<[Box<str>]>,
     mounted_cur: Cell<(u32, u32)>,
     mounted_prev: Cell<(u32, u32)>,
     /// The selected lines and the gesture on the line numbers making them (rune-kit's shared machine).
@@ -168,8 +166,8 @@ impl CodeDocState {
             wrap: false,
             trailing: false,
             digits: 3,
-            line_ids: std::sync::Arc::from([]),
-            row_keys: std::sync::Arc::from([]),
+            line_ids: Arc::from([]),
+            row_keys: Arc::from([]),
             mounted_cur: Cell::new((u32::MAX, 0)),
             mounted_prev: Cell::new((0, 0)),
             lines: LineSelection::default(),
@@ -201,25 +199,20 @@ impl CodeDocState {
 
     pub fn set_text(&mut self, content: &str) {
         let size = content.len();
-        let binary = content.contains('\0');
-        let event = if binary {
-            ContentEvent::LoadedBinary { size }
-        } else {
-            ContentEvent::LoadedText { size }
-        };
-        let _ = self.content.step(event);
-        self.source = if binary {
-            SourceLines::default()
-        } else {
-            SourceLines::new(content)
-        };
+        if content.contains('\0') {
+            self.digits = 3;
+            self.set_binary(size);
+            return;
+        }
+        let _ = self.content.step(ContentEvent::LoadedText { size });
+        self.source = SourceLines::new(content);
         // Pierre numbers the empty line after a file's last newline too.
-        self.trailing = !binary && content.ends_with('\n');
+        self.trailing = content.ends_with('\n');
         let count = self.line_count();
-        self.line_ids = if binary { std::sync::Arc::from([]) } else { fresh_line_ids(count) };
-        self.row_keys = if binary { std::sync::Arc::from([]) } else { band_keys(count) };
+        self.line_ids = fresh_line_ids(count);
+        self.row_keys = band_keys(count);
         crate::prepared::register_band_keys_rest(self.row_keys.len());
-        self.digits = (count.max(1).ilog10() + 1).max(3);
+        self.digits = digits_for(count);
         self.reset_syntax_state(16);
         self.heights.clear();
         self.slab = Slab::Absent;
@@ -276,7 +269,7 @@ impl CodeDocState {
         if large {
             crate::prepared::drop_off_ui((old_source, old_ids, old_slab, old_matches, stale_chunks));
         }
-        self.digits = (self.line_count().max(1).ilog10() + 1).max(3);
+        self.digits = digits_for(self.line_count());
         self.cursor = self.cursor.min(self.lines().max(1));
         self.find.restart();
         match prepared.find {
@@ -299,15 +292,10 @@ impl CodeDocState {
         self.bump_keys();
     }
 
-    pub fn line_id(&self, n: u32) -> u32 {
-        self.line_ids.get((n as usize).wrapping_sub(1)).copied().unwrap_or(0)
-    }
+    pub fn line_id(&self, n: u32) -> u32 { self.line_ids.get((n as usize).wrapping_sub(1)).copied().unwrap_or(0) }
 
-    pub(crate) fn band_key(&self, b: usize) -> std::borrow::Cow<'_, str> {
-        match self.row_keys.get(b) {
-            Some(k) => std::borrow::Cow::Borrowed(&**k),
-            None => std::borrow::Cow::Owned(format!("cb{b}")),
-        }
+    pub(crate) fn band_key(&self, b: usize) -> Cow<'_, str> {
+        self.row_keys.get(b).map_or_else(|| Cow::Owned(format!("cb{b}")), |k| Cow::Borrowed(&**k))
     }
 
     pub(crate) fn begin_build(&self) {
@@ -324,26 +312,19 @@ impl CodeDocState {
     }
 
     pub(crate) fn mounted_range(&self) -> (u32, u32) {
-        let cur = self.mounted_cur.get();
-        if cur.1 > 0 {
-            return cur;
-        }
-        let prev = self.mounted_prev.get();
-        if prev.1 > 0 {
-            return prev;
-        }
-        (1, CHUNK_LINES * 2)
+        [self.mounted_cur.get(), self.mounted_prev.get()]
+            .into_iter()
+            .find(|r| r.1 > 0)
+            .unwrap_or((1, CHUNK_LINES * 2))
     }
 
     /// What `refresh` needs for Find: the query its matches are for, when Find is open.
-    pub fn find_query(&self) -> Option<String> {
-        self.find_open().then(|| self.find.query().to_owned())
-    }
+    pub fn find_query(&self) -> Option<String> { self.find_open().then(|| self.find.query().to_owned()) }
 
     fn step_content(&mut self, event: ContentEvent) {
         if self.content.step(event) == ContentEffect::ClearText {
             (self.slab, self.source, self.trailing) = (Slab::Absent, SourceLines::default(), false);
-            (self.line_ids, self.row_keys) = (std::sync::Arc::from([]), std::sync::Arc::from([]));
+            (self.line_ids, self.row_keys) = (Arc::from([]), Arc::from([]));
             self.reset_syntax_state(0);
             self.heights.clear();
             (self.matches, self.by_line_matches) = (Vec::new(), HashMap::new());
@@ -365,14 +346,9 @@ impl CodeDocState {
         self.keys_rev = KEYS.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-
+    pub fn path(&self) -> &str { &self.path }
     /// The whole file.
-    pub fn text(&self) -> &str {
-        self.source.text()
-    }
+    pub fn text(&self) -> &str { self.source.text() }
 
     /// Up, Down, Home, End, Page Up and Page Down on a focused line: the cursor moves, takes
     /// focus and comes into view.
@@ -399,29 +375,12 @@ impl CodeDocState {
         true
     }
 
-    pub fn line_count(&self) -> usize {
-        self.lines() as usize
-    }
-
-    fn lines(&self) -> u32 {
-        self.source.len() + u32::from(self.trailing)
-    }
-
-    pub fn line(&self, n: u32) -> Option<&str> {
-        self.source.line(n).or((self.trailing && n == self.lines()).then_some(""))
-    }
-
-    pub fn digits(&self) -> u32 {
-        self.digits
-    }
-
-    pub fn columns(&self) -> u32 {
-        self.source.columns()
-    }
-
-    pub fn wrap(&self) -> bool {
-        self.wrap
-    }
+    pub fn line_count(&self) -> usize { self.lines() as usize }
+    fn lines(&self) -> u32 { self.source.len() + u32::from(self.trailing) }
+    pub fn line(&self, n: u32) -> Option<&str> { self.source.line(n).or((self.trailing && n == self.lines()).then_some("")) }
+    pub fn digits(&self) -> u32 { self.digits }
+    pub fn columns(&self) -> u32 { self.source.columns() }
+    pub fn wrap(&self) -> bool { self.wrap }
 
     pub fn set_wrap(&mut self, wrap: bool) {
         if self.wrap != wrap {
@@ -431,9 +390,7 @@ impl CodeDocState {
         }
     }
 
-    pub fn selection(&self) -> Option<FileLineSelection> {
-        self.lines.selected().map(FileLineSelection::from)
-    }
+    pub fn selection(&self) -> Option<FileLineSelection> { self.lines.selected().map(FileLineSelection::from) }
 
     /// Selects `sel`, ending any press on the line numbers.
     pub fn set_selection(&mut self, sel: Option<FileLineSelection>) {
@@ -452,19 +409,12 @@ impl CodeDocState {
     }
 
     pub fn selected_text(&self) -> Option<String> {
-        let sel = self.selection()?;
-        let (a, b) = sel.ordered();
-        let mut out = Vec::with_capacity((b - a + 1) as usize);
-        for n in a..=b {
-            out.push(self.source.line(n).unwrap_or(""));
-        }
-        Some(out.join("\n"))
+        let (a, b) = self.selection()?.ordered();
+        Some((a..=b).map(|n| self.source.line(n).unwrap_or("")).collect::<Vec<_>>().join("\n"))
     }
 
     /// A press on line `line`'s number (rune-kit's shared gesture, as Pierre's line numbers).
-    pub(crate) fn press_line(&mut self, line: u32, shift: bool) {
-        self.step_lines(LineEvent::Press { at: line, column: Column::Numbers, shift });
-    }
+    pub(crate) fn press_line(&mut self, line: u32, shift: bool) { self.step_lines(LineEvent::Press { at: line, column: Column::Numbers, shift }); }
 
     /// The held pointer is `dy` points below the top of line `start_line`'s row (the drag's own
     /// coordinates): the line under it, by the rows' laid-out heights (a wrapped line, or one
@@ -506,13 +456,8 @@ impl CodeDocState {
         self.step_lines(LineEvent::Release);
     }
 
-    pub(crate) fn release_line(&mut self) {
-        self.step_lines(LineEvent::Release);
-    }
-
-    pub(crate) fn cancel_line(&mut self) {
-        self.step_lines(LineEvent::Cancel);
-    }
+    pub(crate) fn release_line(&mut self) { self.step_lines(LineEvent::Release); }
+    pub(crate) fn cancel_line(&mut self) { self.step_lines(LineEvent::Cancel); }
 
     pub fn scroll_to_line(&mut self, scroll_key: &str, line: u32, select: bool, tx: &mut Tx) {
         if self.source.is_empty() {
@@ -536,9 +481,7 @@ impl CodeDocState {
         }
     }
 
-    pub fn find_open(&self) -> bool {
-        matches!(self.find, DocFind::Open { .. })
-    }
+    pub fn find_open(&self) -> bool { matches!(self.find, DocFind::Open { .. }) }
 
     /// The find bar opens (focused) or closes (its query gone with it): Pierre's `file-find`.
     pub fn set_find_open(&mut self, open: bool) {
@@ -586,13 +529,8 @@ impl CodeDocState {
         }
     }
 
-    pub fn match_count(&self) -> usize {
-        self.matches.len()
-    }
-
-    pub fn active_match_index(&self) -> usize {
-        self.find.active()
-    }
+    pub fn match_count(&self) -> usize { self.matches.len() }
+    pub fn active_match_index(&self) -> usize { self.find.active() }
 
     pub fn step_match(&mut self, scroll_key: &str, forward: bool, tx: &mut Tx) {
         if !self.find.step(DocFindEvent::Step { forward, count: self.matches.len() }) {
@@ -607,19 +545,13 @@ impl CodeDocState {
         self.by_line_matches.get(&line).map_or(&[], Vec::as_slice)
     }
 
-    fn chunk_of(&self, line: u32) -> Option<std::sync::Arc<HighlightChunk>> {
+    fn with_line_chunk<R>(&self, line: u32, default: R, f: impl FnOnce(&HighlightChunk, usize) -> R) -> R {
         self.chunk_of_pooled(line)
+            .map_or(default, |chunk| f(&chunk, (line.saturating_sub(1) % CHUNK_LINES) as usize))
     }
 
-    pub(crate) fn highlight_hash(&self, line: u32) -> u64 {
-        self.chunk_of(line)
-            .map_or(0, |chunk| chunk.line_hash((line.saturating_sub(1) % CHUNK_LINES) as usize))
-    }
-
-    pub(crate) fn highlights(&self, line: u32) -> Vec<(Range<usize>, Paint)> {
-        self.chunk_of(line)
-            .map_or_else(Vec::new, |chunk| chunk.line_highlights((line.saturating_sub(1) % CHUNK_LINES) as usize))
-    }
+    pub(crate) fn highlight_hash(&self, line: u32) -> u64 { self.with_line_chunk(line, 0, HighlightChunk::line_hash) }
+    pub(crate) fn highlights(&self, line: u32) -> Vec<(Range<usize>, Paint)> { self.with_line_chunk(line, Vec::new(), HighlightChunk::line_highlights) }
 
     pub fn handle_key(&mut self, scroll_key: &str, ev: &KeyEvent, tx: &mut Tx, keys: &dyn KeyMatch) -> bool {
         if keys.is_find(ev, tx) {
@@ -633,18 +565,13 @@ impl CodeDocState {
             if self.find_input.is_composing() {
                 return false;
             }
-            match &ev.key {
-                Key::Escape => {
-                    tx.instant();
-                    self.set_find_open(false);
-                    return true;
-                }
-                Key::Enter => {
-                    self.sync_find_query();
-                    self.step_match(scroll_key, !ev.mods.shift, tx);
-                    return true;
-                }
-                _ => return false,
+            if ev.key == Key::Enter {
+                self.sync_find_query();
+                self.step_match(scroll_key, !ev.mods.shift, tx);
+                return true;
+            }
+            if ev.key != Key::Escape {
+                return false;
             }
         }
         if ev.key == Key::Escape {
@@ -667,9 +594,9 @@ impl CodeDocState {
         }
         false
     }
-
-
 }
+
+fn digits_for(count: usize) -> u32 { (count.max(1).ilog10() + 1).max(3) }
 
 /// Find in a file: Pierre's `createFileFind` (`session-ui/src/pierre/file-find.ts`), closed or
 /// open on the query its matches are for and the lit match.
@@ -755,13 +682,10 @@ impl Slab {
     fn fold(source: &SourceLines) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let source = source.clone();
-        let spawned = std::thread::Builder::new().name("file-find-fold".into()).spawn(move || {
-            drop(tx.send(Slab::build(&source)));
-        });
-        match spawned {
-            Ok(_) => Slab::Folding(rx),
-            Err(_) => Slab::Absent,
-        }
+        std::thread::Builder::new()
+            .name("file-find-fold".into())
+            .spawn(move || drop(tx.send(Slab::build(&source))))
+            .map_or(Slab::Absent, |_| Slab::Folding(rx))
     }
 
     /// The browser has no worker for it: the first query folds.
