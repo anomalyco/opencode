@@ -1858,6 +1858,168 @@
         }
       }
     },
+    "/api/experimental/session/{sessionID}/side": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.side.create",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Fork the session's current context into a /btw side thread, titled and prompted with the question. The thread can read but not change files, can hand work to the session, and is listed only with its session's side threads. Returns once the question is queued. Experimental: may change without compatibility guarantees.",
+        "summary": "Ask a side question",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "question": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["question"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.side.list",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Session.Info"
+                      }
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "List the session's /btw side threads, newest first. Experimental: may change without compatibility guarantees.",
+        "summary": "List side threads"
+      }
+    },
     "/api/session/{sessionID}/agent": {
       "post": {
         "tags": ["session"],
@@ -21315,6 +21477,9 @@
               "sidebar_multi_select": {
                 "type": "boolean"
               },
+              "side_threads": {
+                "type": "boolean"
+              },
               "env_secrets": {
                 "type": "boolean"
               },
@@ -28705,6 +28870,9 @@
               },
               "boundary": {
                 "$ref": "#/components/schemas/Session.ForkBoundary"
+              },
+              "side": {
+                "type": "boolean"
               }
             },
             "required": ["sessionID", "boundary"],
@@ -34302,6 +34470,9 @@
               },
               "boundary": {
                 "$ref": "#/components/schemas/Session.ForkBoundary"
+              },
+              "side": {
+                "type": "boolean"
               },
               "instructions": {
                 "type": "object",
