@@ -5,9 +5,20 @@ The Rust client shows less around the prompt than TypeScript does and lets the s
 read and written unchanged, and either value has no effect. In a session only: the home screen keeps TypeScript's
 footer, with the directory and branch.
 
-The P-APP comparisons of a session leave out the footer's row, which differs by design (`crates/tui/tests/all/app.rs`,
-`footer_masked`). What that row no longer compares in a session: the footer's hints, usage, live items, goal and its
-slot plugins. The model picker and slash list differ too: E16-model-picker and X03-automations-dialog.
+The P-APP comparisons keep TypeScript's row under the footers blank under the route (below), so a route lays out as
+TypeScript's does at the recorded height, and in a session leave out the footer's row, which differs by design, and the
+row under it (`crates/tui/tests/all/app.rs`, `footer_masked`). What those rows no longer compare in a session: the
+footer's hints, usage, live items, goal and its slot plugins. The model picker and slash list differ too:
+E16-model-picker and X03-automations-dialog.
+
+## No row under the footer
+
+- TypeScript: a blank row stays below the session's prompt footer (`packages/tui/src/routes/session/index.tsx:1674`),
+  the sidebar (`packages/tui/src/routes/session/sidebar.tsx:27`), the docked diff viewer's footer, and the home
+  footer (`packages/tui/src/feature-plugins/home/footer.tsx:86`).
+- Rust: each footer is the screen's last row (`crates/tui/src/routes/session/mod.rs`, `routes/session/sidebar.rs`,
+  `plugins/diffs/view.rs`, `plugins/home_footer.rs`); the transcript, the sidebar and the diff take the row.
+- Reason: the row held nothing.
 
 ## No directory and branch in a session
 

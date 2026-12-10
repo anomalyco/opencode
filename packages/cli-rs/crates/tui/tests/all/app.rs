@@ -107,6 +107,10 @@ fn run(recording: &Recording) -> (bool, String) {
             ..Args::default()
         },
     );
+    // TypeScript keeps a blank row under the footers of a session, its sidebar and the home screen (Q01-quiet-chrome).
+    // Keeping it under the route lays every route out as TypeScript's does at the recorded height; dialogs, toasts
+    // and the rail still take the whole screen.
+    tui.frame.main().padding_edge(Edge::Bottom, 1);
     let still = std::time::Instant::now();
     tui.plugins.monitor().set_clock(move || still);
     match recording.env.get("OPENCODE_PARITY_PLUGIN").map(String::as_str) {
@@ -316,7 +320,7 @@ fn footer_masked(checkpoint: &app::Checkpoint, tui: &opencode_tui::Tui, capture:
             x: 0,
             y: capture.height.saturating_sub(2),
             width: capture.width,
-            height: 1,
+            height: 2,
             reason: "the footer differs by design (Q01-quiet-chrome)".to_owned(),
         });
     }
