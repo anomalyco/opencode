@@ -300,10 +300,16 @@ fn check_tree(target: &Path, base: &Path) -> Result<(), String> {
 }
 
 /// What follows `base` in `path`, compared without regard to case; none when it isn't inside.
+/// Walks both paths' components once, folding each pair in place: no lowered copy of either.
 fn inside(path: &Path, base: &Path) -> Option<PathBuf> {
-    let lower = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
-    let (p, b) = (lower(path), lower(base));
-    (p.len() >= b.len() && p[..b.len()] == b[..]).then(|| path.components().skip(b.len()).collect())
+    let mut rest = path.components();
+    for b in base.components() {
+        let p = rest.next()?;
+        if !fold_eq(&p.as_os_str().to_string_lossy(), &b.as_os_str().to_string_lossy()) {
+            return None;
+        }
+    }
+    Some(rest.collect())
 }
 
 /// Refuses while a copy of the app holds this build's profile (its lease, `opencode.sqlite-boot`,
@@ -437,8 +443,12 @@ fn wait_for_exit(pid: u32) {
 
 fn same(a: &Path, b: &Path) -> bool {
     let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
-    let (a, b) = (a.trim_end_matches('\\'), b.trim_end_matches('\\'));
-    // ASCII folds in place; anything else keeps `str::to_lowercase`'s Unicode comparison.
+    fold_eq(a.trim_end_matches('\\'), b.trim_end_matches('\\'))
+}
+
+/// `a` and `b` are the same text without regard to case. ASCII folds in place; anything else
+/// keeps `str::to_lowercase`'s Unicode comparison.
+fn fold_eq(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() { a.eq_ignore_ascii_case(b) } else { a.to_lowercase() == b.to_lowercase() }
 }
 

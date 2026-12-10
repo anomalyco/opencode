@@ -20,9 +20,8 @@
 //!
 //! Written when the first reads land and as a window hides, closes or quits: never per event.
 
-use std::collections::HashSet;
-
 use opencode_kit::model::{BrowserGrant, Project, SessionInfo};
+use rustc_hash::FxHashSet;
 use serde_json::{Value, json};
 
 use crate::App;
@@ -41,7 +40,7 @@ const ICON_MAX: usize = 4096;
 /// lands (`App::apply_first`), which keeps none of them it doesn't name.
 #[derive(Debug)]
 pub struct SavedList {
-    sessions: HashSet<String>,
+    sessions: FxHashSet<String>,
 }
 
 impl SavedList {
@@ -87,10 +86,15 @@ pub(crate) fn save(s: &App) {
     if !s.persists() || !own.is_sidecar() || s.launch.saved_list.is_some() || !matches!(s.launch.phase(own.as_str()), Some(super::super::Phase::Connected)) {
         return;
     }
-    let tabs: HashSet<&str> = s.tabs.iter().filter(|t| !t.is_draft()).map(|t| t.id.as_str()).collect();
+    let tabs: FxHashSet<&str> = s.tabs.iter().filter(|t| !t.is_draft()).map(|t| t.id.as_str()).collect();
     let mut roots: Vec<&SessionInfo> = s.sessions.iter().filter(|x| x.parent.is_none() && !x.is_archived()).collect();
-    roots.sort_by_key(|x| (std::cmp::Reverse(s.recent_page.time(x)), &x.id));
-    let newest: HashSet<&str> = roots.iter().take(SESSIONS).map(|x| x.id.as_str()).collect();
+    // Only which roots are the newest `SESSIONS` matters (the list keeps the server's order), so
+    // an O(N) partition replaces the sort. The id breaks ties, so the set is the one a sort picks.
+    if roots.len() > SESSIONS {
+        roots.select_nth_unstable_by_key(SESSIONS, |x| (std::cmp::Reverse(s.recent_page.time(x)), &x.id));
+        roots.truncate(SESSIONS);
+    }
+    let newest: FxHashSet<&str> = roots.iter().map(|x| x.id.as_str()).collect();
     // In the list's own order, so a launch sorts what the server sorted.
     let sessions: Vec<Value> = s.sessions.iter().filter(|x| newest.contains(x.id.as_str()) || tabs.contains(x.id.as_str())).map(session_json).collect();
     if sessions.is_empty() {

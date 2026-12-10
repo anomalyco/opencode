@@ -39,8 +39,12 @@ pub fn new_id() -> String {
 /// once the first frame is up.
 pub fn launch_ids() -> (Vec<String>, bool) {
     let saved = saved_ids();
-    let mut ids = saved.clone().unwrap_or_default();
-    if saved.is_some() && ids.is_empty() {
+    let fresh = saved.is_none();
+    // Taken, not cloned: `ids` only grows from the saved list, so a changed length is a changed
+    // list.
+    let mut ids = saved.unwrap_or_default();
+    let before = ids.len();
+    if !fresh && ids.is_empty() {
         let mut left = orphaned();
         if let Some(at) = left.iter().position(|(_, tabs)| *tabs > 0) {
             ids.push(left.remove(at).0);
@@ -53,10 +57,10 @@ pub fn launch_ids() -> (Vec<String>, bool) {
     if ids.is_empty() {
         ids.push(new_id());
     }
-    if saved.as_ref() != Some(&ids) {
+    if fresh || ids.len() != before {
         save_ids(&ids);
     }
-    (ids, saved.is_none())
+    (ids, fresh)
 }
 
 /// Every window the boot packet has rows for, with how many tabs each holds, the one made last

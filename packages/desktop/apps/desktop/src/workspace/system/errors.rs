@@ -27,7 +27,10 @@ const RETRY_LOGS: &str = "Try again. If it keeps failing, check the server's log
 const SIGN_IN_PAGE: &str = "If this network has a sign-in page, sign in, then try again.";
 
 impl UserError {
-    /// `e`, from a call to `server` (its name as the app shows it), headlined `what`.
+    /// `e`, from a call to `server` (its name as the app shows it), headlined `what`. Only a
+    /// failed call builds one, so its formatting stays out of the callers' hot paths.
+    #[cold]
+    #[inline(never)]
     pub fn from_wire(what: &str, server: &str, e: &WireError) -> UserError {
         let theirs = |m: &Option<String>| m.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned);
         let (why, quote, next): (String, Option<String>, Option<&str>) = match &e.kind {
@@ -113,6 +116,8 @@ fn sentence(m: &str) -> String {
 
 /// What a surface with one line of its own says about `e` (a row's status, a dialog's note):
 /// why, the server's words and what next, one after another, built from the typed error.
+#[cold]
+#[inline(never)]
 pub fn said(s: &crate::App, what: &str, e: &WireError) -> String {
     let server = crate::servers::runtime::label(crate::servers::runtime::active(s));
     UserError::from_wire(what, &server, e).description().replace('\n', " ")

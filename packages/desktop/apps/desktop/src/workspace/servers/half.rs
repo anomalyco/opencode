@@ -9,7 +9,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::mpsc::Receiver;
 
@@ -18,6 +17,7 @@ use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rune::machine::Attempt;
+use rustc_hash::FxHashMap;
 
 use super::snap::{self, Snap};
 use crate::windows::peer;
@@ -261,8 +261,9 @@ pub(super) struct CheckoutSlot {
 #[derive(Default)]
 pub struct CheckoutState {
     /// Each tab's mark and project on a server the window isn't checked out on, as of its last
-    /// checkout; of a draft's tab, its project alone.
-    pub(super) snaps: HashMap<(ServerKey, String), Snap>,
+    /// checkout; of a draft's tab, its project alone. Keyed by the app's own server keys and
+    /// session ids, so Fx.
+    pub(super) snaps: FxHashMap<(ServerKey, String), Snap>,
     pub(super) snap_stamps: snap::Stamps,
     pub boot: Boot,
     pub(super) synced: u64,

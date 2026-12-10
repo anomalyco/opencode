@@ -4,11 +4,12 @@
 //! Persisted globally in `opencode.global.dat` under `"navigation.recent-view"` in Desktop's shape.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use opencode_i18n::t;
 use opencode_kernel::Slot;
 use rune::Tx;
+use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
 
 use crate::App;
@@ -367,7 +368,8 @@ fn fixed_groups<T>(
     rows: Vec<ViewRow<T>>,
     group_of: impl Fn(&ViewRow<T>) -> String,
 ) -> Vec<ViewGroup<T>> {
-    let mut map: HashMap<String, Vec<ViewRow<T>>> = HashMap::new();
+    // Group ids are the app's own keys: Fx, sized for one bucket per spec.
+    let mut map: FxHashMap<String, Vec<ViewRow<T>>> = FxHashMap::with_capacity_and_hasher(specs.len(), Default::default());
     for row in rows {
         map.entry(group_of(&row)).or_default().push(row);
     }
@@ -401,7 +403,7 @@ pub(crate) type LocalDay = (i32, u32, u32);
 
 struct DayCache {
     now_min: i64,
-    days: HashMap<i64, LocalDay>,
+    days: FxHashMap<i64, LocalDay>,
 }
 
 const DAY_CACHE_CAP: usize = 1024;
@@ -415,7 +417,7 @@ pub(crate) fn local_day_cached(ms: i64, now_ms: i64) -> LocalDay {
     thread_local! {
         static DAY_CACHE: RefCell<DayCache> = RefCell::new(DayCache {
             now_min: i64::MIN,
-            days: HashMap::new(),
+            days: FxHashMap::default(),
         });
     }
     let at_min = ms.div_euclid(60_000);

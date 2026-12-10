@@ -6,7 +6,7 @@
 //! composer's text to `POST …/shell` and can't wait in the queue.
 
 use opencode_ui::focus::FocusExt;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use rune::{Color, El, Key, KeyEvent, Tx, col, el, icon, row, spacer, text};
 use rune_theme_opencode::icons as ic;
@@ -133,8 +133,9 @@ pub struct AddMenu {
     pub menu: Menu,
     /// The open draft's mode: prompts or shell commands (see [`mode`]).
     pub mode: Mode,
-    /// The other drafts' shell modes, by draft key: Desktop keeps the mode in each draft.
-    parked: HashMap<String, Mode>,
+    /// The other drafts' shell modes, by draft key: Desktop keeps the mode in each draft. Draft
+    /// keys are the app's own ids, so Fx.
+    parked: FxHashMap<String, Mode>,
     pub slash: Slash,
 }
 

@@ -183,19 +183,19 @@ fn probe_shell(shell: &str, mode: &str) -> Probe {
         Err(_) => return Probe::Unavailable,
     };
     let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        child.kill().ok();
+        child.wait().ok();
         return Probe::Unavailable;
     };
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::Builder::new().name("opencode-shell-env".into()).spawn(move || {
         let mut buf = Vec::new();
-        let _ = stdout.take(1 << 20).read_to_end(&mut buf);
+        stdout.take(1 << 20).read_to_end(&mut buf).ok();
         tx.send(buf).ok();
     });
     if reader.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+        child.kill().ok();
+        child.wait().ok();
         return Probe::Unavailable;
     }
 
@@ -204,14 +204,14 @@ fn probe_shell(shell: &str, mode: &str) -> Probe {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if rune::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
+                child.kill().ok();
+                child.wait().ok();
                 return Probe::Timeout;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                child.kill().ok();
+                child.wait().ok();
                 return Probe::Unavailable;
             }
         }

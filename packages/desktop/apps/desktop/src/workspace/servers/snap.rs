@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
+use rustc_hash::FxHashMap;
 
 use crate::layout_state::TabLayout;
 use crate::{App, TabStatus};
@@ -114,11 +115,12 @@ fn hash_asked(asked: &HashMap<String, i64>) -> u64 {
 }
 
 /// Memoized per-server snapshot input stamps stored in `RefCell`s so cache hits/updates never
-/// trigger `DerefMut` on `App::checkout` when no `Snap` entry changed.
+/// trigger `DerefMut` on `App::checkout` when no `Snap` entry changed. Keyed by the app's own
+/// server keys, so Fx: these are probed on every background snapshot poll.
 #[derive(Default)]
 pub(super) struct Stamps {
-    tabs: RefCell<HashMap<ServerKey, TabSnapStamp>>,
-    inbox: RefCell<HashMap<ServerKey, InboxSnapStamp>>,
+    tabs: RefCell<FxHashMap<ServerKey, TabSnapStamp>>,
+    inbox: RefCell<FxHashMap<ServerKey, InboxSnapStamp>>,
 }
 
 impl Stamps {

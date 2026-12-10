@@ -9,6 +9,7 @@ use std::borrow::Cow;
 
 use opencode_kit::model::SessionInfo;
 use rune::{PopupAnchor, Tx};
+use rustc_hash::FxHashSet;
 
 use crate::App;
 use crate::popup::{self, Item, Menu};
@@ -93,15 +94,19 @@ fn menu(s: &App, query: &str) -> Menu {
         })
         .collect();
     let need = LIMIT.saturating_sub(closed.len());
-    let active_hidden = crate::servers::registry::is_hidden(s, crate::servers::runtime::active(s));
+    let active = crate::servers::runtime::active(s);
+    let active_hidden = crate::servers::registry::is_hidden(s, active);
     let mut recent: Vec<&SessionInfo> = if active_hidden || need == 0 {
         Vec::new()
     } else {
+        // The ids already listed (open tabs and closed rows), probed once per session instead of
+        // scanning both lists for each one.
+        let listed: FxHashSet<&str> = s.tabs.iter().map(|t| t.id.as_str()).chain(entries.iter().map(|e| e.tab.id.as_str())).collect();
         s.sessions
             .iter()
-            .filter(|i| i.parent.is_none() && !s.tabs.iter().any(|t| t.id == i.id) && !entries.iter().any(|e| e.tab.id == i.id) && matches(&i.title))
+            .filter(|i| i.parent.is_none() && !listed.contains(i.id.as_str()) && matches(&i.title))
             // A snoozed session is listed once, under Snoozed.
-            .filter(|i| !crate::tabs::snooze::holds(s, crate::servers::runtime::active(s), &i.id))
+            .filter(|i| !crate::tabs::snooze::holds(s, active, &i.id))
             .collect()
     };
     // Newest first (`compareSessionTime`), using clamped recency (`recent_page.active_ms`).

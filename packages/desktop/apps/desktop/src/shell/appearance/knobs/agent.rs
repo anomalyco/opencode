@@ -131,9 +131,15 @@ fn selected_from(pool: &'static [Group], group: Option<&str>) -> Result<Vec<&'st
     let Some(want) = group else { return Ok(pool.iter().collect()) };
     let found: Vec<&'static Group> = pool.iter().filter(|group| group.name.eq_ignore_ascii_case(want)).collect();
     if found.is_empty() {
-        return Err(format!("No knob group {want:?}. Groups: {}.", listed(pool)));
+        return Err(no_group(want, pool));
     }
     Ok(found)
+}
+
+#[cold]
+#[inline(never)]
+fn no_group(want: &str, pool: &'static [Group]) -> String {
+    format!("No knob group {want:?}. Groups: {}.", listed(pool))
 }
 
 /// The panel's visible groups, or the one named by `group` (case-insensitive).
@@ -235,17 +241,28 @@ fn resolve(app: &App, group: Option<&str>, name: &str) -> Result<(&'static Group
     let found = if exact.is_empty() { candidates(&groups, name, false) } else { exact };
     match found.as_slice() {
         [pair] => Ok(*pair),
-        [] => {
-            let place = group.map_or_else(|| "in any group".to_owned(), |group| format!("in group {group:?}"));
-            let close = near(&groups, name);
-            let close = if close.is_empty() { String::new() } else { format!(" Close: {}.", join(close.iter().map(String::as_str), "")) };
-            Err(format!("No knob named {name:?} {place}.{close} Groups: {}.", listed(groups.iter().copied())))
-        }
-        many => {
-            let pairs: Vec<String> = many.iter().map(|(group, knob)| format!("{}/{}", group.name, knob.name)).collect();
-            Err(format!("Which {name:?}? {}; pass one as group.", join(pairs.iter().map(String::as_str), "")))
-        }
+        [] => Err(not_found(&groups, group, name)),
+        many => Err(ambiguous(name, many)),
     }
+}
+
+/// The error for a name no knob has: where it looked, near names and the groups. Outlined, as
+/// only a miss builds it.
+#[cold]
+#[inline(never)]
+fn not_found(groups: &[&'static Group], group: Option<&str>, name: &str) -> String {
+    let place = group.map_or_else(|| "in any group".to_owned(), |group| format!("in group {group:?}"));
+    let close = near(groups, name);
+    let close = if close.is_empty() { String::new() } else { format!(" Close: {}.", join(close.iter().map(String::as_str), "")) };
+    format!("No knob named {name:?} {place}.{close} Groups: {}.", listed(groups.iter().copied()))
+}
+
+/// The error for a name more than one knob has, listing each as `group/name`.
+#[cold]
+#[inline(never)]
+fn ambiguous(name: &str, many: &[(&'static Group, &'static Knob)]) -> String {
+    let pairs: Vec<String> = many.iter().map(|(group, knob)| format!("{}/{}", group.name, knob.name)).collect();
+    format!("Which {name:?}? {}; pass one as group.", join(pairs.iter().map(String::as_str), ""))
 }
 
 fn parse_bool(knob: &Knob, value: &Value) -> Result<f32, String> {
