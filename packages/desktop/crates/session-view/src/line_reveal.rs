@@ -4,9 +4,9 @@
 //! (`cursor <= arrived`), Markdown-safe (never flashes unclosed `*`, `` ` ``, `[label](url`, or
 //! dangling block markers), strictly monotonic, and draining over 90 ms when a turn ends.
 
-use std::{cell::{Cell, RefCell}, collections::VecDeque};
+use std::{cell::{Cell, RefCell}, collections::VecDeque, sync::atomic::{AtomicU64, Ordering}};
 
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 mod drip;
@@ -26,12 +26,112 @@ struct PartKey {
 type DripMap = FxHashMap<String, FxHashMap<String, FxHashMap<usize, Drip>>>;
 type SeenMap = FxHashMap<String, FxHashMap<String, FxHashSet<usize>>>;
 
-/// Explicit timer-arm state on the app clock (deduplicates sub-frame polls).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Domain-prefixed even `WakeKey` allocator (LSB `0`, disjoint from `cold_pack`'s odd keys and
+/// static ASCII keys) so multiple `Hold` instances in one runtime never collide.
+static NEXT_LINE_REVEAL_WAKE_KEY: AtomicU64 = AtomicU64::new(0xD100_0000_0000_0002);
+
+fn next_wake_key() -> WakeKey {
+    WakeKey::new(NEXT_LINE_REVEAL_WAKE_KEY.fetch_add(2, Ordering::Relaxed))
+}
+
+/// Explicit timer-arm state on the app clock (deduplicates sub-frame polls and avoids allocating
+/// `TxCold` on idle frames when already disarmed).
+#[derive(Clone, Copy, Debug, Default)]
 enum WakeState {
     #[default]
     Disarmed,
-    Armed { due: f64 },
+    Armed { key: WakeKey, due: f64 },
+}
+
+impl PartialEq for WakeState {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Disarmed, Self::Disarmed) => true,
+            (Self::Armed { due: a, .. }, Self::Armed { due: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Interior-mutable wrapper around `WakeState` whose `Clone` starts disarmed so cloned `Hold`
+/// values never alias a live runtime `WakeKey`.
+#[derive(Default)]
+struct WakeCell(Cell<WakeState>);
+
+impl WakeCell {
+    #[inline]
+    fn get(&self) -> WakeState {
+        self.0.get()
+    }
+
+    #[inline]
+    fn set(&self, state: WakeState) {
+        self.0.set(state);
+    }
+}
+
+impl Clone for WakeCell {
+    fn clone(&self) -> Self {
+        Self(Cell::new(WakeState::Disarmed))
+    }
+}
+
+impl PartialEq for WakeCell {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.get() == other.0.get()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WakeEvent {
+    Arm { now: f64, wait: f64 },
+    Disarm,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WakeEffect {
+    None,
+    WakeAt(WakeKey, f64),
+    Cancel(WakeKey),
+}
+
+impl WakeState {
+    fn step(&mut self, event: WakeEvent) -> WakeEffect {
+        match (*self, event) {
+            (Self::Disarmed, WakeEvent::Disarm) => WakeEffect::None,
+            (Self::Armed { key, .. }, WakeEvent::Disarm) => {
+                *self = Self::Disarmed;
+                WakeEffect::Cancel(key)
+            }
+            (Self::Armed { due: armed, .. }, WakeEvent::Arm { now, wait })
+                if armed > now + 1e-6 && armed <= now + wait + 1e-6 =>
+            {
+                WakeEffect::None
+            }
+            (Self::Armed { key, .. }, WakeEvent::Arm { now, wait }) => {
+                let due = now + wait;
+                *self = Self::Armed { key, due };
+                WakeEffect::WakeAt(key, due)
+            }
+            (Self::Disarmed, WakeEvent::Arm { now, wait }) => {
+                let key = next_wake_key();
+                let due = now + wait;
+                *self = Self::Armed { key, due };
+                WakeEffect::WakeAt(key, due)
+            }
+        }
+    }
+}
+
+fn apply_wake(cell: &WakeCell, event: WakeEvent, tx: &mut Tx) {
+    let mut state = cell.get();
+    let effect = state.step(event);
+    cell.set(state);
+    match effect {
+        WakeEffect::None => {}
+        WakeEffect::WakeAt(key, due) => tx.wake_at_key(key, due),
+        WakeEffect::Cancel(key) => tx.cancel_wake(key),
+    }
 }
 
 /// Fast-path skip decision when the watched session's transcript version is unchanged.
@@ -52,7 +152,7 @@ pub struct Hold {
     pending: RefCell<Vec<(usize, usize)>>,
     /// Reusable scratch buffer for full sync passes so sub-delta and sync frames avoid reallocs.
     live_keys_scratch: RefCell<Vec<(usize, usize)>>,
-    wake: Cell<WakeState>,
+    wake: WakeCell,
     /// Nested `session -> message -> part` set for zero-allocation `O(1)` `&str` lookups so
     /// switching tabs, closing Settings, or starting a follow-up turn never replays settled text.
     seen: RefCell<SeenMap>,
@@ -190,7 +290,7 @@ fn set_watching(slot: &mut Poll, sid: &str, version: Option<u64>, live: bool, in
     }
 }
 
-fn reset_unwatched<S: TimelineHost>(s: &mut S, clear_only: bool) -> PollOutcome {
+fn reset_unwatched<S: TimelineHost>(s: &mut S, tx: &mut Tx, clear_only: bool) -> PollOutcome {
     let retired = {
         let hold = s.line_hold();
         if hold.wake.get() == WakeState::Disarmed
@@ -199,7 +299,7 @@ fn reset_unwatched<S: TimelineHost>(s: &mut S, clear_only: bool) -> PollOutcome 
         {
             return PollOutcome::default();
         }
-        hold.wake.set(WakeState::Disarmed);
+        apply_wake(&hold.wake, WakeEvent::Disarm, tx);
         *hold.poll.borrow_mut() = Poll::Unwatched;
         hold.pending.borrow_mut().clear();
         let mut scratch = hold.live_keys_scratch.borrow_mut();
@@ -225,7 +325,7 @@ fn drip_mut<'a>(drip: &'a mut DripMap, sid: &str, msg: &str, part: usize) -> Opt
 /// Advances Adaptive Drip and reports whether unwatched drips retired or the watched tail stepped.
 pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOutcome {
     if !crate::experiments::drip(s.knobs()) {
-        return reset_unwatched(s, true);
+        return reset_unwatched(s, tx, true);
     }
     let outcome = {
         let watched_sid = (tx.window_visible() && s.is_timeline_visible())
@@ -241,7 +341,7 @@ pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOu
             }
             outcome
         }
-        None => reset_unwatched(s, false),
+        None => reset_unwatched(s, tx, false),
     }
 }
 
@@ -270,7 +370,7 @@ fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> Pol
             // An armed wake guarantees the next visible word boundary or hold release is at `due`,
             // while matching `(session, version, live, instant)` ensures no transcript or control
             // state changed since `due` was computed.
-            if matches!(hold.wake.get(), WakeState::Armed { due } if now + 1e-4 < due && due - now <= MAX_ARMED_SPAN) {
+            if matches!(hold.wake.get(), WakeState::Armed { due, .. } if now + 1e-4 < due && due - now <= MAX_ARMED_SPAN) {
                 PollSkip::Armed
             } else if hold.pending.borrow().is_empty() {
                 PollSkip::Steady
@@ -285,7 +385,7 @@ fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> Pol
     match skip {
         PollSkip::Armed => return PollOutcome::default(),
         PollSkip::Steady => {
-            hold.wake.set(WakeState::Disarmed);
+            apply_wake(&hold.wake, WakeEvent::Disarm, tx);
             return PollOutcome::default();
         }
         PollSkip::None => {}
@@ -300,7 +400,7 @@ fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> Pol
             || matches!(m, opencode_kit::model::Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle)
     };
     if !live && hold.is_empty() {
-        hold.wake.set(WakeState::Disarmed);
+        apply_wake(&hold.wake, WakeEvent::Disarm, tx);
         let same_poll = |len: usize, p: &Poll| {
             matches!(p, Poll::Watching { session, version: v, live: l, instant: i, len: n }
                 if session == sid && *v == version && *l == live && *i == instant && *n == len)
@@ -531,17 +631,11 @@ fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> Pol
             hold.pending.borrow_mut().clear();
         }
     }
-    if next.is_finite() {
-        let wait = next.max(0.0);
-        let due = now + wait;
-        let already = matches!(hold.wake.get(), WakeState::Armed { due: armed }
-            if armed > now + 1e-6 && armed <= due + 1e-6 && armed - now <= wait + 0.5);
-        if !already {
-            hold.wake.set(WakeState::Armed { due });
-            tx.wake_after(std::time::Duration::from_secs_f64(wait));
-        }
+    let wake_event = if next.is_finite() {
+        WakeEvent::Arm { now, wait: next.max(0.0) }
     } else {
-        hold.wake.set(WakeState::Disarmed);
-    }
+        WakeEvent::Disarm
+    };
+    apply_wake(&hold.wake, wake_event, tx);
     PollOutcome { retired, tail_stepped }
 }

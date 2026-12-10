@@ -99,10 +99,11 @@ fn micro_grid(p: &Pal, stagger: usize, reduced_motion: bool) -> El {
     static STOPS: OnceLock<&'static [(f32, f32)]> = OnceLock::new();
     let stops = *STOPS.get_or_init(|| hump_stops(40, 0.42, 0.20, 0.96));
     let base_phase = ((stagger % 4) as f32) * 0.22;
+    // Keep cycling dot leaves unkeyed under the keyed container so `CyclePaint::has_keyed_cycle`
+    // stays false and `loop_step` can patch GPU instances without rewinding.
     let mut g = el().key("micro-grid").size(GRID_BOX, GRID_BOX).pixel_snap(false);
-    for (k, (step, x, y, still)) in ORDER.into_iter().enumerate() {
+    for (step, x, y, still) in ORDER {
         let px = el()
-            .key(format!("g{k}"))
             .absolute(x, y)
             .size(GRID_DOT, GRID_DOT)
             .radius(0.6)
@@ -151,14 +152,16 @@ pub(super) fn corner_badge(p: &Pal, opts: TileOpts, kind: TileKind, state: TileS
                 Some(pip_wrap(inner))
             }
             TileRunning::SoftDot => {
-                let d = el()
-                    .key("soft-dot")
-                    .size(SOFT_DOT, SOFT_DOT)
-                    .radius(SOFT_DOT / 2.0)
-                    .fill(p.icon)
-                    .a11y_hidden();
-                let d = with_cycle(d, dot_cycle(opts.stagger), DOT_STILL, opts.reduced_motion);
-                Some(badge_wrap(p, top, PIP_CENTER, SOFT_DOT, SOFT_DOT / 2.0 + HALO, d))
+                // Hoist `.key("soft-dot")` onto a static wrapper so the cycling leaf stays unkeyed
+                // for `loop_step` while keeping distinct identity from `Waiting`/`Failed` dots.
+                let dot = with_cycle(
+                    el().size(SOFT_DOT, SOFT_DOT).radius(SOFT_DOT / 2.0).fill(p.icon).a11y_hidden(),
+                    dot_cycle(opts.stagger),
+                    DOT_STILL,
+                    opts.reduced_motion,
+                );
+                let wrap = el().key("soft-dot").size(SOFT_DOT, SOFT_DOT).child(dot);
+                Some(badge_wrap(p, top, PIP_CENTER, SOFT_DOT, SOFT_DOT / 2.0 + HALO, wrap))
             }
             TileRunning::MicroGrid => Some(badge_wrap(
                 p,
@@ -214,13 +217,12 @@ pub(super) fn sheen_layer(p: &Pal, opts: TileOpts) -> El {
 
 pub(super) fn breath_layer(p: &Pal, opts: TileOpts) -> El {
     let peak = p.text.alpha(if p.dark { 0.44 } else { 0.34 });
-    let ring = el()
-        .key("breath")
-        .absolute(0.0, 0.0)
-        .size(SIZE, SIZE)
-        .radius(RX)
-        .border(1.0, peak)
-        .inert()
-        .a11y_hidden();
-    with_cycle(ring, breath_cycle(opts.stagger), BREATH_STILL, opts.reduced_motion)
+    // Hoist `.key("breath")` onto a static wrapper so the cycling leaf stays unkeyed for `loop_step`.
+    let ring = with_cycle(
+        el().size(SIZE, SIZE).radius(RX).border(1.0, peak).inert().a11y_hidden(),
+        breath_cycle(opts.stagger),
+        BREATH_STILL,
+        opts.reduced_motion,
+    );
+    el().key("breath").absolute(0.0, 0.0).size(SIZE, SIZE).inert().a11y_hidden().child(ring)
 }

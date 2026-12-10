@@ -28,7 +28,7 @@ pub use heading::{
     live_thoughts, reasoning_heading,
 };
 
-use rune::{Color, Easing, El, LoopSpec, TextStyle, el, text};
+use rune::{Color, Easing, El, LoopSpec, TextStyle, WakeKey, el, text};
 
 use crate::TimelineHost;
 use crate::run_state::{LiveActivity, SessionRunState};
@@ -57,6 +57,59 @@ pub enum Handoff {
 /// Hard upper bound (seconds) waiting for `El::on_growth_settled` before releasing `Copy`.
 const SETTLE_CAP: f64 = 0.28;
 
+/// Domain-prefixed even `WakeKey` allocator (LSB `0`, disjoint from `cold_pack`'s odd keys and
+/// static ASCII keys) so multiple `Working` instances in one runtime never collide.
+static NEXT_WORKING_WAKE_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0xD200_0000_0000_0002);
+
+fn next_wake_key() -> WakeKey { WakeKey::new(NEXT_WORKING_WAKE_KEY.fetch_add(2, std::sync::atomic::Ordering::Relaxed)) }
+
+/// Explicit timer-arm state on the app clock (replaces stale timers and skips `TxCold`
+/// allocations on idle frames when already disarmed). `fade_check` preserves a speculative
+/// post-render fade-settlement deadline until `now >= fade_check` across pre-view polls.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum WakeState { #[default] Disarmed, Armed { key: WakeKey, due: f64, fade_check: Option<f64> } }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WakeEvent { Sync { now: f64, due: Option<f64>, fade_due: Option<f64> } }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WakeEffect { None, WakeAt(WakeKey, f64), Cancel(WakeKey) }
+
+impl WakeState {
+    fn step(&mut self, WakeEvent::Sync { now, due, fade_due }: WakeEvent) -> WakeEffect {
+        let prev_fade = match *self { Self::Armed { fade_check: Some(u), .. } if now + 1e-6 < u => Some(u), _ => None };
+        let fade_check = match (prev_fade, fade_due) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
+        let target = [due, fade_check].into_iter().flatten().reduce(f64::min);
+        match (*self, target) {
+            (Self::Disarmed, None) => WakeEffect::None,
+            (Self::Armed { key, .. }, None) => { *self = Self::Disarmed; WakeEffect::Cancel(key) }
+            (Self::Armed { key, due: armed, .. }, Some(next)) if armed > now + 1e-6 && (armed - next.max(now)).abs() <= 1e-6 => {
+                *self = Self::Armed { key, due: armed, fade_check };
+                WakeEffect::None
+            }
+            (Self::Armed { key, .. }, Some(next)) => {
+                let due = next.max(now);
+                *self = Self::Armed { key, due, fade_check };
+                WakeEffect::WakeAt(key, due)
+            }
+            (Self::Disarmed, Some(next)) => {
+                let (key, due) = (next_wake_key(), next.max(now));
+                *self = Self::Armed { key, due, fade_check };
+                WakeEffect::WakeAt(key, due)
+            }
+        }
+    }
+}
+
+fn apply_wake(cell: &std::cell::Cell<WakeState>, event: WakeEvent, tx: &mut rune::Tx) {
+    let mut state = cell.get();
+    let effect = state.step(event);
+    cell.set(state);
+    match effect {
+        WakeEffect::None => {}
+        WakeEffect::WakeAt(key, due) => tx.wake_at_key(key, due),
+        WakeEffect::Cancel(key) => tx.cancel_wake(key),
+    }
+}
+
 #[derive(Default)]
 pub struct Working {
     /// When each session's current run started, on the app clock: a session listed is live.
@@ -83,8 +136,8 @@ pub struct Working {
     /// remounted sweeps always start from the current frame time without reading `s.clock()`
     /// (`Tracked<f64>`) inside view memos.
     poll_clock: std::cell::Cell<f64>,
-    /// Last armed `tx.wake_after` deadline on the app clock (deduplicates repeated polls).
-    wake_due: std::cell::Cell<Option<f64>>,
+    /// Explicit armed timer state for this instance's keyed wake on the app clock.
+    wake: std::cell::Cell<WakeState>,
     /// Last retry `(attempt, at_ms, countdown_secs)` drawn on this window's open session (`turn_errors::poll`).
     pub(crate) retry_shown: Option<(u32, i64, i64)>,
     /// Monotonic counter incremented whenever the active session's `Working` state transitions
@@ -209,13 +262,20 @@ pub fn on_growth_settled<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) {
     if !should_release {
         return;
     }
-    let clock = s.clock();
-    let w = s.working_state_mut();
-    w.poll_clock.set(clock);
-    if let Handoff::Settling { session, run_key, .. } = std::mem::take(&mut w.handoff) {
-        w.handoff = Handoff::Settled { session, run_key };
-        w.transitions = w.transitions.wrapping_add(1);
-        tx.wake_after(std::time::Duration::from_secs_f64(f64::from(fade::FADE_OUT)));
+    let clock = s.clock().max(tx.clock());
+    let released = {
+        let w = s.working_state_mut();
+        w.poll_clock.set(clock);
+        if let Handoff::Settling { session, run_key, .. } = std::mem::take(&mut w.handoff) {
+            w.handoff = Handoff::Settled { session, run_key };
+            w.transitions = w.transitions.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    };
+    if released {
+        arm_with(s, clock, Some(clock + f64::from(fade::FADE_OUT)), tx);
     }
 }
 
@@ -412,7 +472,8 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     if let Some(handoff) = update.handoff { working.handoff = handoff; }
     if let Some(shown) = update.shown { working.shown = shown; }
     if let Some(next_activity) = update.next_activity { working.last_activity = next_activity; }
-    let mut active_changed = words_changed || steady_changed || handoff_changed || fades_settled || activity_changed;
+    let mut may_start_fade = words_changed || steady_changed || handoff_changed || activity_changed;
+    let mut active_changed = may_start_fade || fades_settled;
     let mut changed = active_changed;
     // Advance fades in background when a turn settles while scrolled offscreen so scrolling back
     // never replays a stale Working -> Copy transition.
@@ -432,11 +493,14 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     if check_tracked {
         let runs = working.since.len();
         working.since.retain(|id, _| session_live(s, active_sid.as_deref(), active_live, id));
-        changed |= working.since.len() != runs;
+        let runs_changed = working.since.len() != runs;
+        changed |= runs_changed;
+        may_start_fade |= runs_changed;
         s.for_each_tracked_session(|id| {
             if !working.since.contains_key(id) && session_live(s, active_sid.as_deref(), active_live, id) {
                 working.since.insert(id.to_owned(), clock);
                 changed = true;
+                may_start_fade = true;
             }
         });
     }
@@ -449,6 +513,7 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
         working.relabeled = Relabel::Steady;
         active_changed = true;
         changed = true;
+        may_start_fade = true;
     }
     active_changed |= active_sid.as_deref().and_then(|id| working.since.get(id).copied()) != prev_active_since;
     working.poll_clock.set(clock);
@@ -456,12 +521,9 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
         working.transitions = working.transitions.wrapping_add(1);
     }
     *s.working_state_mut() = working;
-    if changed {
-        // The lane this builds may start a fade out (`Fade::show`) or a change of words
-        // (`WordMorph::show`): the poll after the soonest could end asks for its end.
-        tx.wake_after(std::time::Duration::from_secs_f64(f64::from(fade::FADE)));
-    }
-    arm(s, clock, tx);
+    // The lane this builds may start a fade out (`Fade::show`): arm the soonest end on the keyed
+    // timer so it replaces/cancels cleanly once the fade settles.
+    arm_with(s, clock, may_start_fade.then(|| clock + f64::from(fade::FADE)), tx);
     changed
 }
 
@@ -518,25 +580,15 @@ fn pass_phase(t: f64, since: f64, period: f64) -> f32 {
 }
 
 /// Asks `tx` to wake when the next fade finishes leaving, the finishing pass ends, or the status
-/// line's waiting activity may show.
-fn arm<S: TimelineHost>(s: &S, clock: f64, tx: &mut rune::Tx) {
+/// line's waiting activity may show, cancelling its keyed wake once no deadline remains.
+fn arm<S: TimelineHost>(s: &S, clock: f64, tx: &mut rune::Tx) { arm_with(s, clock, None, tx); }
+
+fn arm_with<S: TimelineHost>(s: &S, clock: f64, fade_due: Option<f64>, tx: &mut rune::Tx) {
     let w = s.working_state();
     let steady = w.steady.borrow().due(Timing::of(s.knobs()));
-    let due = [w.fades.leaving_until(), pass_end(s, w), steady, w.settle_deadline()].into_iter().flatten().fold(f64::INFINITY, f64::min);
-    if due.is_finite() {
-        let wait = (due - clock).max(0.0);
-        if let Some(armed) = w.wake_due.get()
-            && armed > clock + 1e-6
-            && armed <= due + 1e-6
-            && armed - clock <= wait + 0.5
-        {
-            return;
-        }
-        w.wake_due.set(Some(clock + wait));
-        tx.wake_after(std::time::Duration::from_secs_f64(wait));
-    } else {
-        w.wake_due.set(None);
-    }
+    let due = [w.fades.leaving_until(), pass_end(s, w), steady, w.settle_deadline()]
+        .into_iter().flatten().filter(|d| !d.is_nan() && *d < f64::INFINITY).reduce(f64::min);
+    apply_wake(&w.wake, WakeEvent::Sync { now: clock, due, fade_due }, tx);
 }
 
 /// The label alone, as wide as its `words`, as Desktop's Working is. Hidden, it is drawn still:
