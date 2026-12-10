@@ -3,10 +3,18 @@ use std::rc::Rc;
 
 use crate::inbox_model::{Entry, InboxStatus, age};
 use crate::inbox_order::{Folds, Group, Order};
-use crate::popup::{self, Item, Menu};
 use crate::restore::{InboxUi, WorkingPlacement};
 use crate::tabs::pins::{self, PinRef};
 use opencode_i18n::t;
+
+mod archived_peek_scene;
+mod drafts;
+mod menu;
+
+pub(crate) use self::drafts::draft_ids;
+pub(super) use self::drafts::restore_stamp;
+use self::drafts::draft_card;
+use self::menu::{open_list_menu, open_menu};
 
 // ---------------------------------------------------------------------------------------------
 // Inbox: Desktop's Inbox layout in the sidebar (`shell/titlebar/inbox.tsx`): Drafts, Needs
@@ -87,26 +95,6 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
         .on_secondary_press(|s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_list_menu(s, press, tx))
         .child(scroller(p, "inbox-scroll", list).grow(1.0))
         .children((ui.working_placement == WorkingPlacement::Shelf && !order.group(Group::Working).is_empty()).then(|| working(s, p, &order, inset)))
-}
-
-/// The list's menu: where Working sessions go (`sidebar.inbox.working.placement`).
-fn open_list_menu(s: &mut App, at: rune::PointerPress, tx: &mut Tx) {
-    let placed = s.kernel.slots.get(&crate::restore::RESTORE).inbox.working_placement;
-    let option = |at: WorkingPlacement, label: &str| Item::new(at.name(), label).radio(placed == at);
-    let places = Menu::new(t!("sidebar.inbox.working.placement"))
-        .item(option(WorkingPlacement::Shelf, t!("sidebar.inbox.working.shelf")))
-        .item(option(WorkingPlacement::Inline, t!("sidebar.inbox.working.inline")));
-    let menu = Menu::new(t!("settings.general.row.interfaceMode.inbox")).submenu("working", t!("sidebar.inbox.working.placement"), places);
-    tx.instant();
-    popup::open(s, menu, at, tx, |s: &mut App, picked, tx| {
-        let at = match picked {
-            Some("shelf") => WorkingPlacement::Shelf,
-            Some("inline") => WorkingPlacement::Inline,
-            _ => return,
-        };
-        tx.instant();
-        s.place_inbox_working(at);
-    });
 }
 
 /// A card's height (`InboxSessionCard`, 54pt): the list's estimate for rows it hasn't laid out.
@@ -566,165 +554,6 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
     card
 }
 
-/// A card's right-click menu: Pin (or Unpin), Rename, Export…, the read mark, Archive (or
-/// Unarchive), then Delete…, each on the card's server.
-fn open_menu(s: &mut App, key: &str, archived: bool, at: rune::PointerPress, tx: &mut Tx) {
-    crate::session_menu::hydrate(s);
-    let (server, id) = s.inbox_target(key);
-    let pin = PinRef::new(server.clone(), id.clone());
-    let pinned = pins::state(s).doc.is_pinned(&pin);
-    let target = crate::session_menu::Target::on(&server, &id, crate::session_menu::Spot::Row);
-    let read = crate::servers::runtime::with_server(s, &server, |s| crate::session_menu::lines(s, &target).into_iter().find_map(|line| match line {
-        crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread") => Some(Item::new(i.id, i.title)),
-        _ => None,
-    })).flatten();
-    // `inbox.tsx:930-945` (opencode#66576, opencode#67748): Rename, Regenerate title, Pin/Unpin, Mark read/unread, ---, Copy >, Export..., ---, Archive/Unarchive, Delete...
-    let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(&server, &id);
-    let subagent = crate::servers::runtime::with_server(s, &server, |s| s.session(&id).is_some_and(|i| i.parent.is_some())).unwrap_or(false);
-    let copy_sub = crate::servers::runtime::with_server(s, &server, |s| crate::session_menu::copy::submenu(s, &server, &id)).flatten();
-    let mut menu = Menu::new(t!("command.category.session"))
-        .item(Item::new("rename", t!("common.rename")).enabled(!regenerating))
-        .item(Item::new("regenerate-title", t!("common.regenerateTitle")).enabled(!subagent && !regenerating))
-        .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }))
-        .items(read)
-        .separator();
-    if let Some(crate::session_menu::Line::Sub { id: sub_id, title, menu: sub }) = copy_sub {
-        menu = menu.submenu(sub_id, title, sub);
-    }
-    let menu = menu
-        .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(&server, &id)))
-        .separator()
-        .item(if archived { Item::new("unarchive", t!("sidebar.inbox.unarchive")) } else { Item::new("archive", t!("common.archive")) })
-        .item(Item::new("delete", format!("{}…", t!("common.delete"))));
-    let key = key.to_owned();
-    tx.instant();
-    popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
-        tx.instant();
-        match picked {
-            // Pins are shared with the other sidebar layouts (`usePins`).
-            Some("pin") => pins::update(s, |doc| if pinned { doc.unpin(&pin) } else { doc.pin(pin) }),
-            Some("rename") => s.open_rename_dialog(&target),
-            Some(action @ ("regenerate-title" | "export" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
-            Some(action) if action.starts_with("copy:") => crate::session_menu::run(s, &target, action, tx),
-            Some("archive") => s.on_inbox_row(&key, |s, id| s.archive_session(id, tx)),
-            Some("unarchive") => s.on_inbox_row(&key, |s, id| s.unarchive_session(id)),
-            Some("delete") => {
-                let (server, id) = s.inbox_target(&key);
-                s.ask_delete_on(&server, &id);
-            }
-            _ => {}
-        }
-    });
-}
-
-fn composer_holds_untracked(s: &App, r: &crate::restore::Restore, key: &str) -> bool {
-    r.shown.as_deref().map_or_else(
-        || matches!(rune::Tracked::untracked(&s.route), Route::Session { id, .. } | Route::Draft(id) if id == key),
-        |sh| sh == key,
-    )
-}
-
-fn draft_has_content_untracked(s: &App, key: &str) -> bool {
-    let r = s.kernel.slots.untracked(&crate::restore::RESTORE);
-    if composer_holds_untracked(s, r, key) {
-        let attach = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked());
-        return !rune::Tracked::untracked(&s.composer).text.trim().is_empty()
-            || !attach.files.is_empty() || !attach.paths.is_empty() || !attach.context.is_empty()
-            || s.kernel.slots.untracked(&crate::quote::QUOTE).any();
-    }
-    r.drafts.contains_key(key) || r.parked.get(key).is_some_and(|p| !p.is_empty())
-}
-
-fn draft_text_borrowed<'a>(s: &'a App, r: &'a crate::restore::Restore, id: &str) -> Option<&'a str> {
-    if composer_holds_untracked(s, r, id)
-        && let Some(edit) = s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).get(id).and_then(|q| q.edit())
-    {
-        return Some(edit.stash.entry.text.as_str()).filter(|t| !t.trim().is_empty());
-    }
-    let text = if r.shown.as_deref() == Some(id) { Some(rune::Tracked::untracked(&s.composer).text.as_str()) } else { r.drafts.get(id).map(String::as_str) };
-    text.filter(|t| !t.trim().is_empty())
-}
-
-fn hash_draft_title(raw: Option<&str>, h: &mut std::hash::DefaultHasher) {
-    use std::hash::Hash;
-    let first = raw.and_then(|text| text.split(opencode_ui::style::is_line_break).map(str::trim).find(|l| !l.is_empty()));
-    first.is_some().hash(h);
-    if let Some(line) = first {
-        for word in line.split_whitespace() { word.hash(h); }
-    }
-}
-
-/// Narrow untracked `RESTORE` stamp for `sidebar::region_inputs`, LRU-memoized on version counters
-/// with zero allocations: hashes Inbox disclosures/cutoffs plus draft-tab presence and first-line
-/// titles so unrelated `restore.persist` writes never invalidate sidebar regions.
-pub(super) fn restore_stamp(s: &App) -> u64 {
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    type Key = ((u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), u8);
-    thread_local! { static CACHE: RefCell<VecDeque<(Key, u64)>> = const { RefCell::new(VecDeque::new()) }; }
-    if !s.shows_sidebar() { return 0; }
-    let is_inbox = s.nav_surface() == crate::tabs::actions::NavSurface::Inbox;
-    let slots = &s.kernel.slots;
-    let key: Key = (
-        (slots.cell_id(&crate::restore::RESTORE), slots.version(&crate::restore::RESTORE)),
-        (rune::Tracked::id(&s.composer), rune::Tracked::version(&s.composer)),
-        (rune::Tracked::id(s.composer_ext.attach.queue_tracked()), rune::Tracked::version(s.composer_ext.attach.queue_tracked())),
-        (slots.cell_id(&crate::quote::QUOTE), slots.version(&crate::quote::QUOTE)),
-        (slots.cell_id(&crate::queue::QUEUE_OPS), slots.version(&crate::queue::QUEUE_OPS)),
-        (rune::Tracked::id(&s.tabs), rune::Tracked::version(&s.tabs)),
-        (rune::Tracked::id(&s.route), rune::Tracked::version(&s.route)),
-        u8::from(is_inbox),
-    );
-    if let Some(hit) = CACHE.with_borrow_mut(|e| { let i = e.iter().position(|(k, _)| *k == key)?; let v = e.remove(i)?; e.push_back(v); Some(v.1) }) {
-        return hit;
-    }
-    let (mut h, r) = (DefaultHasher::new(), slots.untracked(&crate::restore::RESTORE));
-    if is_inbox { (r.inbox, &r.inbox_server_cutoffs).hash(&mut h); }
-    for t in rune::Tracked::untracked(&s.tabs).iter().filter(|t| t.is_draft()) {
-        (t.id.as_str(), draft_has_content_untracked(s, &t.id)).hash(&mut h);
-        hash_draft_title(draft_text_borrowed(s, r, &t.id), &mut h);
-    }
-    let out = h.finish();
-    CACHE.with_borrow_mut(|e| { if e.len() >= 4 { e.pop_front(); } e.push_back((key, out)); });
-    out
-}
-
-/// The inbox lists sessions, not tabs, so drafts get their own group (`inbox.tsx` `drafts`,
-/// opencode#65525): the open draft and every other draft tab still holding words, newest first.
-/// Without it a draft left for a session can't be reached again from the inbox.
-pub(crate) fn draft_ids(s: &App) -> Vec<String> {
-    s.tabs
-        .iter()
-        .rev()
-        .filter(|t| t.is_draft() && s.tab_visible(t) && (matches!(&*s.route, Route::Draft(id) if *id == t.id) || draft_has_content_untracked(s, &t.id)))
-        .map(|t| t.id.clone())
-        .collect()
-}
-
-/// `InboxDraftCard`: the draft's first line (else "New session") with its project's avatar, and
-/// the project under it; opens the draft, and its right-click menu discards it.
-fn draft_card(s: &App, p: &Pal, tab: &crate::tabs::Tab) -> El {
-    let selected = matches!(&*s.route, Route::Draft(id) if *id == tab.id);
-    let project = (tab.server == crate::servers::runtime::current()).then(|| s.project_at(&tab.directory)).flatten();
-    let name = project_or_dir(project, &tab.directory);
-    let title = crate::tabs::draft_title(draft_text_borrowed(s, s.kernel.slots.untracked(&crate::restore::RESTORE), &tab.id));
-    let (open, menu) = (tab.uid(), tab.uid());
-    let sub = row().key("sub").w_full().h(16.0).pl(24.0).center_y().child(sub_label(p, name.clone()));
-    inbox_card_base(s, p, format!("ib-{}", tab.id), title, project, &name, selected, selected, None, sub)
-        .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&open, tx))
-        .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-            let uid = menu.clone();
-            tx.instant();
-            popup::open(s, Menu::new(t!("sidebar.inbox.section.drafts")).item(Item::new("discard", t!("sidebar.inbox.discardDraft"))), press, tx, move |s: &mut App, picked, tx| {
-                if picked == Some("discard") {
-                    tx.instant();
-                    s.close_tab(&uid, tx);
-                }
-            });
-        })
-}
-
 /// Desktop's `pin` glyph (`packages/ui/src/icons/catalog.ts`).
 static PIN: Icon = Icon {
     name: "pin",
@@ -738,44 +567,3 @@ static SERVER: Icon = Icon {
     view: 20.0,
     body: r#"<rect x="3.35547" y="1.92969" width="13.2857" height="16.1429" stroke="currentColor"/><rect x="3.35547" y="11.9297" width="13.2857" height="6.14286" stroke="currentColor"/><rect x="12.8555" y="14.2852" width="1.42857" height="1.42857" fill="currentColor"/><rect x="10" y="14.2852" width="1.42857" height="1.42857" fill="currentColor"/>"#,
 };
-
-mod archived_peek_scene {
-    use crate::App;
-    use crate::layout_state::TabLayout;
-    use opencode_kit::model::SessionInfo;
-
-    fn open_archived_peek(s: &mut App) {
-        crate::scenes::open_scene(s);
-        s.finish_stream();
-        s.settings.tab_layout = TabLayout::Inbox;
-        *s.layout = crate::layout_state::Shell::at_rest(TabLayout::Inbox);
-        let ui = &mut s.kernel.slots.get_mut(&crate::restore::RESTORE).inbox;
-        ui.working_expanded = true;
-        ui.archived_expanded = false;
-        let here = crate::servers::runtime::active(s).clone();
-        let t0 = *s.now_ms;
-        let dir = s.projects.first().map(|p| p.directory.clone()).unwrap_or_else(|| "/work/demo".into());
-        let make = |id: &str, title: &str, updated: i64, archived: Option<i64>| SessionInfo {
-            id: id.into(),
-            title: title.into(),
-            directory: opencode_kit::model::intern_directory(&dir),
-            updated,
-            idle: opencode_kit::model::OptTimestamp::some(updated),
-            viewed: opencode_kit::model::OptTimestamp::some(updated),
-            cold: opencode_kit::model::SessionCold::pack(None, None, opencode_kit::model::OptTimestamp::from_option(archived), opencode_kit::model::SessionMetadata::EMPTY),
-            ..SessionInfo::default()
-        };
-        *s.sessions = vec![make("ses_peek_active", "Active session", t0, None)];
-        s.sidebar_inbox.archives.entry(here.clone()).or_default().list = vec![
-            make("ses_peek_archived_other", "Other archived session", t0 - 150, Some(t0 + 20)),
-            make("ses_peek_archived_selected", "Selected archived session", t0 - 50, Some(t0 + 10)),
-        ];
-        *s.route = crate::Route::Session { id: "ses_peek_archived_selected".into(), server: here };
-        s.sidebar_inbox.heard_sessions();
-        crate::inbox_model::settle_now(s, &mut rune::Tx::default());
-    }
-
-    rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-        ("archived-peek", open_archived_peek),
-    ]);
-}

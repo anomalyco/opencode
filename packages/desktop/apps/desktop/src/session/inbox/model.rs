@@ -5,8 +5,8 @@
 //! work from `session_status`), the others as of their last checkout (`snap`, which the runtime
 //! runs as it leaves each). The inbox keeps only its own view state here.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_kit::model::{Project, SessionInfo};
@@ -14,7 +14,16 @@ use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use crate::layout_state::TabLayout;
-use crate::{App, Route, Source};
+use crate::{App, Route};
+
+mod archived;
+mod sections;
+mod settle;
+
+use self::archived::{load_archived, needs_archived};
+pub(crate) use self::archived::{ARCHIVED_LIMIT, Archive, parked_archived_readiness, reset_archived, retry_failed_archived};
+pub use self::sections::Sections;
+use self::settle::{Settle, SettleEffect, SettleEvent};
 
 /// Recent shows this many before Show more (`RECENT_LIMIT`).
 pub const RECENT_LIMIT: usize = 10;
@@ -84,45 +93,6 @@ impl Row {
             project: self.project.as_deref(),
             worktree: self.worktree,
             branch: self.branch.as_deref(),
-        }
-    }
-}
-
-/// The sidebar's groups, in their order (`inbox.tsx` `sections`).
-#[derive(Default)]
-pub struct Sections<'a> {
-    /// The open session when no group shows it (past Recent's cap): unheaded, first.
-    pub current: Vec<Entry<'a>>,
-    pub needs: Vec<Entry<'a>>,
-    /// Pinned sessions in pin order, then settled ones newest first.
-    pub recent: Vec<Entry<'a>>,
-    /// How many of `recent` are pinned: they lead it, and Show more doesn't count them.
-    pub pinned: usize,
-    /// Recent has more settled sessions than `RECENT_LIMIT`.
-    pub more: bool,
-    /// On the shelf below the list, or a group between Recent and Archived (`workingPlacement`).
-    pub working: Vec<Entry<'a>>,
-    /// Selected session index in `working`, kept visible while collapsed (`opencode#66500`).
-    pub selected_working: Option<usize>,
-    /// Selected session index in `archived`, kept visible while collapsed (`opencode#67280`).
-    pub selected_archived: Option<usize>,
-    /// Archived sessions, newest archived first: listed under a header that folds.
-    pub archived: Vec<Entry<'a>>,
-}
-
-fn peek_slice<'s, 'a>(items: &'s [Entry<'a>], expanded: bool, selected: Option<usize>) -> &'s [Entry<'a>] {
-    if expanded { items } else if let Some(at) = selected.filter(|&i| i < items.len()) { &items[at..=at] } else { &[] }
-}
-
-impl<'a> Sections<'a> {
-    /// Reachable rows under `ui`: collapsed Working (`#66500`) and Archived (`#67280`) peek their selected row.
-    pub fn rows(&self, ui: crate::restore::InboxUi) -> Vec<&Entry<'a>> {
-        let working = peek_slice(&self.working, ui.working_expanded, self.selected_working);
-        let archived = peek_slice(&self.archived, ui.archived_expanded, self.selected_archived);
-        let list = self.current.iter().chain(&self.needs).chain(&self.recent);
-        match ui.working_placement {
-            crate::restore::WorkingPlacement::Shelf => list.chain(archived).chain(working).collect(),
-            crate::restore::WorkingPlacement::Inline => list.chain(working).chain(archived).collect(),
         }
     }
 }
@@ -232,75 +202,6 @@ impl App {
         self.sidebar_inbox.archives.get(crate::servers::runtime::active(self)).map_or(&[], |a| a.list.as_slice())
     }
 
-    /// The groups the sidebar shows (`SidebarInbox`'s `sections`).
-    pub fn inbox_sections(&self) -> Sections<'_> {
-        let ui = self.kernel.slots.get(&crate::restore::RESTORE).inbox;
-        self.inbox_sections_with(ui.recent_expanded, ui.archived_expanded)
-    }
-
-    /// [`App::inbox_sections`] with Recent and Archived shut or open (`expanded`, `archived`)
-    /// whatever the window's toggles say.
-    pub fn inbox_sections_with(&self, expanded: bool, archived: bool) -> Sections<'_> {
-        let list = self.inbox_entries();
-        // Pins are shared with the other sidebar layouts. They lead Recent in their own order,
-        // whatever the session's state (`inbox.tsx` `sections`).
-        let pins = &crate::tabs::pins::state(self).doc;
-        let rank = |e: &Entry<'_>| pins.refs().position(|r| r.server == *e.server && r.session_id == e.session.id);
-        let mut top: Vec<(usize, Entry<'_>)> = list.iter().filter_map(|e| rank(e).map(|at| (at, *e))).collect();
-        top.sort_unstable_by_key(|(at, _)| *at);
-        // An automation's sessions (Flow's) stay out of it; the open one still shows, as `current`.
-        let rest: Vec<Entry<'_>> = list.iter().filter(|e| rank(e).is_none() && !crate::view::is_automation(&e.session.title)).copied().collect();
-        let active = || rest.iter().filter(|e| !e.session.is_archived()).copied();
-        // An archived session that asks for something joins Needs attention until it's answered,
-        // then goes back to Archived (`inbox.tsx` `sections`, opencode#66327).
-        let mut needs: Vec<_> = rest.iter().filter(|e| e.waiting()).copied().collect();
-        needs.sort_unstable_by(|a, b| {
-            a.since
-                .unwrap_or(i64::MAX)
-                .cmp(&b.since.unwrap_or(i64::MAX))
-                .then_with(|| b.active_ms.cmp(&a.active_ms))
-                .then_with(|| a.server.cmp(b.server))
-                .then_with(|| a.session.id.cmp(&b.session.id))
-        });
-        let mut settled: Vec<(usize, Entry<'_>)> = active()
-            .filter(|e| matches!(e.status, InboxStatus::Done | InboxStatus::Failed | InboxStatus::Ready) && super::cutoff::passes(e.session, e.since, super::cutoff::for_server(self, e.server)))
-            .enumerate()
-            .collect();
-        fn settled_cmp((ia, a): &(usize, Entry<'_>), (ib, b): &(usize, Entry<'_>)) -> std::cmp::Ordering {
-            b.since.unwrap_or(0).cmp(&a.since.unwrap_or(0)).then_with(|| ia.cmp(ib))
-        }
-        let more = settled.len() > RECENT_LIMIT;
-        if !expanded && more {
-            settled.select_nth_unstable_by(RECENT_LIMIT, settled_cmp);
-            settled.truncate(RECENT_LIMIT);
-        }
-        settled.sort_unstable_by(settled_cmp);
-        let pinned = top.len();
-        let recent: Vec<_> = top.into_iter().map(|(_, e)| e).chain(settled.into_iter().map(|(_, e)| e)).collect();
-        // `time.updated` moves with every message of a run, so Working keeps run-start order.
-        let mut working: Vec<_> = active().filter(|e| e.status == InboxStatus::Working).collect();
-        working.sort_unstable_by(|a, b| {
-            let start = |e: &Entry<'_>| working_since(e.session).unwrap_or(i64::MAX);
-            start(a).cmp(&start(b)).then_with(|| a.session.id.cmp(&b.session.id))
-        });
-        let mut filed: Vec<_> = rest.iter().filter(|e| e.session.is_archived() && !e.waiting() && (self.inbox_selected(e) || super::cutoff::archived_passes(e.session, super::cutoff::for_server(self, e.server)))).copied().collect();
-        filed.sort_unstable_by(|a, b| {
-            b.session
-                .archived()
-                .unwrap_or(0)
-                .cmp(&a.session.archived().unwrap_or(0))
-                .then_with(|| b.active_ms.cmp(&a.active_ms))
-                .then_with(|| a.server.cmp(b.server))
-                .then_with(|| a.session.id.cmp(&b.session.id))
-        });
-        let selected_archived = filed.iter().position(|e| self.inbox_selected(e));
-        let listed = peek_slice(&filed, archived, selected_archived);
-        let shown = |e: &Entry<'_>| [&needs[..], &recent[..], &working[..], listed].iter().any(|g| g.iter().any(|x| x.server == e.server && x.session.id == e.session.id));
-        let selected_working = working.iter().position(|e| self.inbox_selected(e));
-        let current = list.iter().find(|e| self.inbox_selected(e)).filter(|e| !shown(e)).copied().into_iter().collect();
-        Sections { current, needs, recent, pinned, more, working, selected_working, selected_archived, archived: filed }
-    }
-
     /// The Working shelf opens or shuts (`workingExpanded`).
     pub fn toggle_inbox_working(&mut self) { let w = &mut self.kernel.slots.get_mut(&crate::restore::RESTORE).inbox.working_expanded; *w = !*w; self.record_inbox_shown(); }
     /// Archived opens or shuts (`archivedExpanded`).
@@ -407,108 +308,8 @@ pub struct SidebarInboxState {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum TickWake { #[default] Idle, Armed { due_ms: i64, due_clock: f64 } }
 
-const SETTLE_TIMEOUT_MS: i64 = 10_000;
-
-/// Whether the reveal timer (`SETTLE_TIMEOUT_MS`) has started (`timerArmed` in `inbox-settle-machine.ts`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum RevealTimer { #[default] Unarmed, Armed { since: i64 } }
-
-/// The inbox's first load (`packages/app/src/shell/titlebar/inbox-settle-machine.ts`): settles
-/// once the session list is in and every working root's requests are read, or when the timeout
-/// passes; once settled it stays settled, so a session starting later never blanks it. Unlike
-/// Desktop, `session_status::RequestReads` owns pending-request fetches, so `heard` lives only
-/// in `Loading` and drops on settle (and there is no `Disposed` variant).
-#[derive(Clone, Debug)]
-enum Settle { Loading { timer: RevealTimer, heard: Heard }, Settled }
-impl Default for Settle {
-    fn default() -> Self { Self::Loading { timer: RevealTimer::Unarmed, heard: Heard::default() } }
-}
-
-enum SettleEvent<'a> { HeardSessions, HeardPending(&'a str), Sync { live: bool, working: &'a [String], now: i64 } }
-enum SettleEffect { None, PendingAdded, WakeAfter(Duration), Settled }
-
-impl Settle {
-    fn step(&mut self, event: SettleEvent<'_>) -> SettleEffect {
-        match (self, event) {
-            (Self::Loading { heard, .. }, SettleEvent::HeardSessions) => { heard.sessions = true; SettleEffect::None }
-            (Self::Loading { heard, .. }, SettleEvent::HeardPending(s)) => {
-                if heard.read.insert(s.to_owned()) { SettleEffect::PendingAdded } else { SettleEffect::None }
-            }
-            (state @ Self::Loading { .. }, SettleEvent::Sync { live, working, now }) => {
-                let Self::Loading { timer, heard } = state else { unreachable!() };
-                let since = match *timer {
-                    RevealTimer::Unarmed if !live => { *state = Self::Settled; return SettleEffect::Settled; }
-                    RevealTimer::Unarmed => { *timer = RevealTimer::Armed { since: now }; now }
-                    RevealTimer::Armed { since } => since,
-                };
-                if !(heard.sessions && working.iter().all(|id| heard.read.contains(id))) && now - since < SETTLE_TIMEOUT_MS {
-                    return SettleEffect::WakeAfter(Duration::from_millis((since + SETTLE_TIMEOUT_MS - now).max(1) as u64));
-                }
-                *state = Self::Settled;
-                SettleEffect::Settled
-            }
-            (Self::Settled, _) => SettleEffect::None,
-        }
-    }
-}
-
-/// What the first load waits on: the session list, and which sessions' pending requests are read.
-#[derive(Clone, Debug, Default)]
-struct Heard { sessions: bool, read: HashSet<String> }
-
-type ArchivedSlot = Arc<Mutex<Option<Result<Vec<SessionInfo>, ()>>>>;
-
-/// How many archived root sessions one server page fetches.
-pub(crate) const ARCHIVED_LIMIT: usize = 50;
-
-/// A server's archived root sessions as last read, and the read.
-#[derive(Default)]
-pub(crate) struct Archive {
-    pub(crate) list: Vec<SessionInfo>,
-    fetch: ArchivedFetch,
-}
-
-/// One-shot fetch of the newest archived root sessions (`ARCHIVED_LIMIT`): mirrors [`Branches`]'s
-/// bounded backoff retries (`BRANCH_RETRY_LIMIT`) on failure before resting as `Failed`.
-#[derive(Default)]
-enum ArchivedFetch { #[default] Idle, Loading { failures: u32, started_ms: i64, landed: ArchivedSlot }, Retrying { failures: u32, due: f64 }, Loaded, Failed }
-enum ArchivedEvent { Poll { now: f64, now_ms: i64 }, Landed { result: Result<Vec<SessionInfo>, ()>, now: f64 }, SpawnFailed, Reset }
-enum ArchivedEffect { Spawn(ArchivedSlot), WakeAfter(Duration), Loaded { list: Vec<SessionInfo>, started_ms: i64 } }
-
-impl ArchivedFetch {
-    fn begin(&mut self, failures: u32, started_ms: i64) -> Option<ArchivedEffect> {
-        let slot: ArchivedSlot = Arc::new(Mutex::new(None));
-        *self = Self::Loading { failures, started_ms, landed: Arc::clone(&slot) };
-        Some(ArchivedEffect::Spawn(slot))
-    }
-
-    fn step(&mut self, event: ArchivedEvent) -> Option<ArchivedEffect> {
-        match (std::mem::take(self), event) {
-            (Self::Idle, ArchivedEvent::Poll { now_ms, .. }) => self.begin(0, now_ms),
-            (Self::Retrying { failures, due }, ArchivedEvent::Poll { now, now_ms }) if due <= now + 1e-9 => self.begin(failures, now_ms),
-            (Self::Retrying { failures, due }, ArchivedEvent::Poll { now, .. }) => {
-                *self = Self::Retrying { failures, due };
-                Some(ArchivedEffect::WakeAfter(Duration::from_secs_f64((due - now).max(0.0))))
-            }
-            (Self::Loading { failures, started_ms, .. }, ArchivedEvent::Landed { result, now }) => match result {
-                Ok(list) => { *self = Self::Loaded; Some(ArchivedEffect::Loaded { list, started_ms }) }
-                Err(()) if failures >= BRANCH_RETRY_LIMIT => { *self = Self::Failed; None }
-                Err(()) => {
-                    let delay = (BRANCH_RETRY_DELAY * f64::from(1u32 << failures)).min(BRANCH_RETRY_MAX_DELAY);
-                    *self = Self::Retrying { failures: failures + 1, due: now + delay };
-                    Some(ArchivedEffect::WakeAfter(Duration::from_secs_f64(delay)))
-                }
-            },
-            (Self::Loading { failures: 0, .. }, ArchivedEvent::SpawnFailed) | (_, ArchivedEvent::Reset) => { *self = Self::Idle; None }
-            (Self::Loading { failures, .. }, ArchivedEvent::SpawnFailed) => { *self = Self::Retrying { failures, due: 0.0 }; None }
-            (state, _) => { *self = state; None }
-        }
-    }
-}
-
 /// Branch lookups each run git on the server, so a few at a time (`BRANCH_BATCH`).
 pub use super::branches::Branches;
-use super::branches::{BRANCH_RETRY_DELAY, BRANCH_RETRY_LIMIT, BRANCH_RETRY_MAX_DELAY};
 
 impl SidebarInboxState {
     /// What of the other servers' rows a row's place depends on (`inbox_order`).
@@ -668,84 +469,8 @@ fn sync_branches(
     s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)
 }
 
-/// Reads the newest archived root sessions once (`ARCHIVED_LIMIT`), retrying on failure with
-/// bounded backoff, and takes them in. True when they land.
-fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    let here = crate::servers::runtime::active(s);
-    // Read first: every poll comes here, and a write to the inbox draws the sidebar again.
-    let (landed, resting) = match s.sidebar_inbox.archives.get(here).map(|a| &a.fetch) {
-        Some(ArchivedFetch::Loading { landed, .. }) => (landed.lock().unwrap_or_else(|e| e.into_inner()).take(), true),
-        None | Some(ArchivedFetch::Idle) => (None, false),
-        Some(ArchivedFetch::Retrying { due, .. }) => (None, *due > now + 1e-9),
-        Some(ArchivedFetch::Loaded | ArchivedFetch::Failed) => (None, true),
-    };
-    if let Some(result) = landed {
-        let here = here.clone();
-        let archive = s.sidebar_inbox.archives.entry(here).or_default();
-        return match archive.fetch.step(ArchivedEvent::Landed { result, now }) {
-            Some(ArchivedEffect::Loaded { list, started_ms }) => {
-                // Keep sessions archived locally while the read ran ahead of the fresh server page.
-                let mut next: Vec<SessionInfo> = archive.list.drain(..).filter(|a| a.archived().is_some_and(|t| t >= started_ms) && !list.iter().any(|r| r.id == a.id)).collect();
-                next.extend(list);
-                archive.list = next;
-                true
-            }
-            Some(ArchivedEffect::WakeAfter(after)) => { tx.wake_after(after); false }
-            _ => false,
-        };
-    }
-    if resting { return false; }
-    let Source::Live { server, requests: Some(_), .. } = &*s.source else { return false };
-    let (here, server, wake, now_ms) = (here.clone(), server.clone(), (*s.waker).clone(), *s.now_ms);
-    let archive = s.sidebar_inbox.archives.entry(here).or_default();
-    match archive.fetch.step(ArchivedEvent::Poll { now, now_ms }) {
-        Some(ArchivedEffect::Spawn(slot)) => {
-            if rune::task::spawn("inbox-archived", move || {
-                let path = format!("/api/session?parentID=null&archived=true&order=desc&limit={ARCHIVED_LIMIT}");
-                let result = server.get(&path).map(|v| opencode_kit::model::parse_sessions(&v)).map_err(|_| ());
-                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
-                if let Some(w) = wake { w(); }
-            }).is_err() { archive.fetch.step(ArchivedEvent::SpawnFailed); }
-        }
-        Some(ArchivedEffect::WakeAfter(after)) => tx.wake_after(after),
-        _ => {}
-    }
-    false
-}
-
-fn needs_archived(s: &App) -> bool { s.tab_layout() == TabLayout::Inbox || (s.settings.new_navigation_enabled() && s.settings.new_navigation.archived) }
-
-pub(crate) fn reset_archived(s: &mut App) {
-    let here = crate::servers::runtime::active(s).clone();
-    if let Some(a) = s.sidebar_inbox.archives.get_mut(&here) { a.fetch.step(ArchivedEvent::Reset); }
-}
-
-/// Clears a permanently-failed archived fetch when the server stream opens (`Incoming::Opened`),
-/// so a slow sidecar boot doesn't leave archived sessions stuck empty.
-pub(crate) fn retry_failed_archived(s: &mut App) {
-    let here = crate::servers::runtime::active(s).clone();
-    if let Some(a) = s.sidebar_inbox.archives.get_mut(&here) && matches!(a.fetch, ArchivedFetch::Failed) {
-        a.fetch.step(ArchivedEvent::Reset);
-    }
-}
-
 pub(crate) use super::snap::project_heap_bytes;
 pub use super::snap::snap;
-
-/// Non-swapping tri-state readiness check for parked-server archived-root fetches (`load_archived`).
-pub(crate) fn parked_archived_readiness(
-    s: &App, key: &ServerKey, source: &Source, now: f64, now_inst: rune::time::Instant,
-) -> crate::tick::ParkedReadiness {
-    use crate::tick::ParkedReadiness as R;
-    if !needs_archived(s) { return R::Idle; }
-    let live = matches!(source, Source::Live { requests: Some(_), .. });
-    match s.sidebar_inbox.archives.get(key).map(|a| &a.fetch) {
-        Some(ArchivedFetch::Loading { landed, .. }) if landed.lock().unwrap_or_else(|e| e.into_inner()).is_some() => R::ReadyNow,
-        Some(ArchivedFetch::Retrying { due, .. }) if live => R::from_clock_due(*due, now, now_inst),
-        None | Some(ArchivedFetch::Idle) if live => R::ReadyNow,
-        _ => R::Idle,
-    }
-}
 
 /// `runtime::poll`, for a server the window isn't checked out on: branches and archived roots load.
 pub fn poll_branches(s: &mut App, now: f64, tx: &mut Tx) -> bool {
