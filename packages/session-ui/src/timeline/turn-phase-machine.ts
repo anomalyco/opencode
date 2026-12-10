@@ -8,6 +8,8 @@ export type TurnLimitKind =
   | "go-ended"
   | "go-lapsed"
   | "go-paused"
+  | "go-balance"
+  | "balance"
 
 export type TurnErrorInfo = {
   readonly text: string
@@ -20,7 +22,7 @@ export type TurnErrorInfo = {
   /** With a Go kind: the refusing plan is Go Teams, which the line names. */
   readonly goTeams?: boolean
   /** With a Go access kind: the step OpenCode Console offered, kept so the line links it after a reload. */
-  readonly goActionKind?: "renew" | "pay" | "update_payment" | "resume"
+  readonly goActionKind?: "renew" | "pay" | "update_payment" | "resume" | "add_balance"
   readonly goActionURL?: string
 }
 

@@ -1,14 +1,18 @@
 import type { SessionMessageAssistant } from "@opencode/client/promise"
+import { Option, Schema } from "effect"
 import { GoRefusal } from "@opencode/schema/go-refusal"
 import type { UiI18n } from "@opencode/ui/context/i18n"
 import type { TurnErrorInfo } from "./turn-phase-machine"
 
 /**
  * OpenCode Go refusing for its subscription's standing, when OpenCode Console offers a step: ended, waiting for its
- * renewal, or paused until `resetAt`. Anything else stays a plain error.
+ * renewal, or paused until `resetAt`. An empty balance reads as the composer's tray does. Anything else stays a plain
+ * error.
  */
 export function goAccess(message: Pick<SessionMessageAssistant, "error">) {
   if (message.error?.type === "provider.go-limit") return goLimit(message.error.response?.body)
+
+  if (message.error?.status === 402) return goBalance(message.error.response?.body)
 
   if (message.error?.type !== "provider.go-access") return {}
   const refusal = GoRefusal.decode(message.error.response?.body)
@@ -53,6 +57,37 @@ function goLimit(
   }
 }
 
+// OpenCode Console refusing for an empty balance, behind Go's Use balance or for OpenCode API billing, with the Add
+// balance step it offered. Without one the line says who can take it, unless Console sent a step this client doesn't
+// know, as the composer's tray does.
+function goBalance(body: string | undefined): Pick<TurnErrorInfo, "kind" | "goActionKind" | "goActionURL"> {
+  const refusal = GoRefusal.decode(body)
+
+  if (refusal?.source === undefined) return {}
+  const kind = refusal.source === "go_balance" ? ("go-balance" as const) : ("balance" as const)
+  const action = [refusal.action, refusal.secondary].find((item) => item?.kind === "add_balance")
+
+  if (action) return { kind, goActionKind: "add_balance", goActionURL: action.url }
+
+  if (refusal.workspace === undefined || rawAction(body)) return {}
+
+  return { kind }
+}
+
+const decodeRawActions = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      metadata: Schema.Struct({ action: Schema.optional(Schema.Unknown), secondary: Schema.optional(Schema.Unknown) }),
+    }),
+  ),
+)
+
+function rawAction(body: string | undefined) {
+  const metadata = Option.getOrUndefined(decodeRawActions(body))?.metadata
+
+  return metadata?.action !== undefined || metadata?.secondary !== undefined
+}
+
 /** The plan a Go row names: OpenCode Go Teams, or OpenCode Go for Go and Go Plus. */
 export function goProductName(row: Pick<TurnErrorInfo, "goTeams">) {
   return row.goTeams ? "OpenCode Go Teams" : "OpenCode Go"
@@ -81,12 +116,23 @@ export function goActionLabel(row: Pick<TurnErrorInfo, "goActionKind" | "goTeams
 
   if (row.goActionKind === "resume") return i18n.t("ui.sessionTurn.goAction.resume", { product })
 
+  if (row.goActionKind === "add_balance") return i18n.t("ui.sessionTurn.goAction.addBalance")
+
   return undefined
 }
 
 /** The status line an error row with a `goAccess` kind shows, or undefined for any other row. */
-export function goAccessLine(row: Pick<TurnErrorInfo, "kind" | "resetAt" | "goTeams">, i18n: UiI18n) {
+export function goAccessLine(row: Pick<TurnErrorInfo, "kind" | "resetAt" | "goTeams" | "goActionKind">, i18n: UiI18n) {
   const product = goProductName(row)
+
+  if (row.kind === "go-balance" || row.kind === "balance") {
+    const title =
+      row.kind === "go-balance"
+        ? `${i18n.t("ui.sessionTurn.goBalance.goTitle")} ${i18n.t("ui.sessionTurn.goBalance.empty")}`
+        : i18n.t("ui.sessionTurn.goBalance.title")
+
+    return row.goActionKind ? title : `${title} ${i18n.t("ui.sessionTurn.goBalance.ownerOrAdmin")}`
+  }
 
   if (row.kind === "go-ended") return i18n.t("ui.sessionTurn.goAccess.ended", { product })
 
