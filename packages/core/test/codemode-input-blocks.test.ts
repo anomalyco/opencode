@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { CodeMode } from "@opencode/codemode"
 import { CodeModeInputBlocks } from "@opencode/core/codemode/input-blocks"
+import { CodeModeTool } from "@opencode/core/codemode/tool"
 
 describe("CodeModeInputBlocks.explain", () => {
   const parsed = CodeModeInputBlocks.parse(["// @input: script <<'EOF'", "cat <<EOF", "EOF", "echo done", "EOF"].join("\n"))
@@ -23,5 +25,32 @@ describe("CodeModeInputBlocks.explain", () => {
     expect(CodeModeInputBlocks.explain(parsed, { kind: "ParseError", message: "SyntaxError: Unexpected token" }).message).toBe(
       `SyntaxError: Unexpected token. ${hint}`,
     )
+  })
+})
+
+describe("syntax error hints", () => {
+  const hint = (code: string) => {
+    const prepared = CodeModeTool.prepare(code)
+    if (prepared.ok) throw new Error("expected a syntax error")
+    return prepared.error.message.split("\n").at(-1)
+  }
+
+  test.each([
+    ["a backtick closing a template literal", "const note = `run `ls` first`\nreturn note", "Text inside a template literal"],
+    ["`${` inside a template literal", "const cmd = `echo ${x:-0}`", "Text inside a template literal"],
+    ["a quote mark closing a string", 'const cmd = "echo "done""', "Text inside a quoted string"],
+    ["a half-quoted JSON key", 'await tools.shell({ command": "ls" })', "Object keys are JavaScript, not JSON"],
+    ["a type annotation", "const out: string[] = []", "This is TypeScript syntax"],
+    ["an `as` cast", "const n = JSON.parse(text) as number", "This is TypeScript syntax"],
+  ])("%s", (_, code, expected) => {
+    expect(hint(code)).toStartWith(expected)
+  })
+
+  test("adds no hint to other syntax errors", () => {
+    const code = "const a = [1, 2\nreturn a"
+    const prepared = CodeModeTool.prepare(code)
+    const compiled = CodeMode.compile(code)
+    if (prepared.ok || compiled.ok) throw new Error("expected a syntax error")
+    expect(prepared.error).toEqual(compiled.error)
   })
 })
