@@ -1,12 +1,11 @@
 //! Resting-height seeds are opt-in per row. Prose and settled user prompts dominate remount
 //! cost; folding tool, footer and Working rows deliberately use Rune's estimate until laid out.
 //! Never key a historical row on the transcript revision or another tab's disclosures.
+mod summary;
 mod text_scan;
 mod text_scan_bytes;
 
-use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::num::NonZeroU64;
 use opencode_kit::model::{Message, Part, Transcript};
 use crate::{TimelineHost, palette::Pal};
 use super::{RowContent, RowSpec};
@@ -297,35 +296,12 @@ pub(super) fn settling_from<S: TimelineHost>(s: &S, t: &Transcript) -> Option<us
     None
 }
 
-/// Direct-mapped cache for settled `TurnText` cold estimates keyed by `(part_gen, col_w_tenths,
-/// effective_wrap)` — O(1) lookup/eviction with zero re-scans on append.
-const EST_CACHE_SLOTS: usize = 2048;
-#[derive(Clone, Copy, Default)]
-struct EstSlot { part_gen: u64, cfg: u32, height: f32 }
-thread_local! { static EST_CACHE: RefCell<Vec<EstSlot>> = const { RefCell::new(Vec::new()) }; }
-
-fn cached_markdown_estimate(part_gen: Option<NonZeroU64>, body: &str, col_w_tenths: usize, wrap_code: bool) -> Option<f32> {
-    let Some(g) = part_gen else { return estimate_markdown(body, col_w_tenths, wrap_code) };
-    let (raw_gen, cfg) = (g.get(), ((col_w_tenths.min(0x7fff_ffff) as u32) << 1) | u32::from(wrap_code));
-    let idx = (raw_gen as usize) & (EST_CACHE_SLOTS - 1);
-    if let Some(h) = EST_CACHE.with_borrow(|s| s.get(idx).filter(|e| e.part_gen == raw_gen && e.cfg == cfg).map(|e| e.height)) {
-        return (h >= MIN_ROW_ESTIMATE).then_some(h);
-    }
-    let est = estimate_markdown(body, col_w_tenths, wrap_code);
-    EST_CACHE.with_borrow_mut(|s| {
-        if s.is_empty() { super::lru::ensure_rest_hook(); s.resize(EST_CACHE_SLOTS, EstSlot::default()); }
-        s[idx] = EstSlot { part_gen: raw_gen, cfg, height: est.unwrap_or(0.0) };
-    });
-    est
-}
-
 pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
     text_scan::rest_trim(has_active, full_rest);
-    if full_rest || !has_active { EST_CACHE.with(|c| if let Ok(mut v) = c.try_borrow_mut() { v.clear(); v.shrink_to_fit(); }); }
+    summary::rest_trim(has_active, full_rest);
 }
 pub(super) fn cache_bytes() -> usize {
-    text_scan::cache_bytes()
-        .saturating_add(EST_CACHE.with(|c| c.try_borrow().map_or(0, |v| v.capacity().saturating_mul(std::mem::size_of::<EstSlot>()))))
+    text_scan::cache_bytes().saturating_add(summary::cache_bytes())
 }
 
 fn has_unwrap_override<S: TimelineHost>(s: &S, row_key: &str) -> bool {
@@ -355,7 +331,7 @@ pub(super) fn estimate<S: TimelineHost>(
             if !hold.is_empty() && hold.paced(&t.session, &a.id, *part).is_some() { return None; }
             let effective_wrap = wrap_code && !has_unwrap_override(s, &r.key);
             let col_w_tenths = (col_w * 10.0).ceil() as usize;
-            (col_w_tenths > 0).then(|| cached_markdown_estimate(a.part_gen(*part), body, col_w_tenths, effective_wrap)).flatten()
+            (col_w_tenths > 0).then(|| summary::cached_markdown_estimate(a.part_gen(*part), body, col_w_tenths, effective_wrap)).flatten()
         }
         _ => None,
     }
@@ -605,30 +581,50 @@ fn table_separator_cells(trimmed: &str) -> usize {
     count
 }
 
+#[inline]
+fn code_line_tenths(body: &str) -> usize {
+    body.trim_end().chars().fold(0usize, |a, c| a.saturating_add(glyph_min_tenths(c, true)))
+}
+
 #[derive(Default)]
 struct ProseAcc { prev_tenths: usize, last_tenths: usize, last_table_cells: usize, inline: InlineMode, in_list: bool, quote_depth: usize }
 impl ProseAcc {
     #[inline]
     fn join(a: usize, b: usize) -> usize { if a > 0 && b > 0 { a.saturating_add(25).saturating_add(b) } else { a.saturating_add(b) } }
-    fn flush(self, col_w_tenths: usize) -> usize {
-        let total = Self::join(self.prev_tenths, self.last_tenths);
-        if total > 0 { wrapped_lines(total, col_w_tenths) } else { 0 }
-    }
 }
 
-/// Explicit block-level state machine for [`estimate_markdown`].
+/// Explicit block-level state machine shared by [`estimate_markdown`] and [`summary`].
 enum ScanMode { Idle, Prose(ProseAcc), Fence { marker: u8, len: usize, wrappable: bool, quote_depth: usize }, Table, HtmlBlock, HtmlComment, MathBlock }
-#[derive(Default)]
-struct ScanTotals { prose_lines: usize, code_lines: usize, table_rows: usize }
 enum ScanEffect { Continue, Bail }
 
-fn flush_mode(mode: &mut ScanMode, totals: &mut ScanTotals, col_w_tenths: usize) {
+trait MarkdownSink {
+    fn push_prose(&mut self, tenths: usize);
+    fn push_code(&mut self, wrappable: bool, body: &str);
+    fn push_table_row(&mut self);
+}
+
+struct DirectTotals { col_w_tenths: usize, wrap_code: bool, prose_lines: usize, code_lines: usize, table_rows: usize }
+impl MarkdownSink for DirectTotals {
+    #[inline]
+    fn push_prose(&mut self, tenths: usize) {
+        if tenths > 0 { self.prose_lines = self.prose_lines.saturating_add(wrapped_lines(tenths, self.col_w_tenths)); }
+    }
+    #[inline]
+    fn push_code(&mut self, wrappable: bool, body: &str) {
+        let n = if self.wrap_code && wrappable { wrapped_lines(code_line_tenths(body), self.col_w_tenths) } else { 1 };
+        self.code_lines = self.code_lines.saturating_add(n);
+    }
+    #[inline]
+    fn push_table_row(&mut self) { self.table_rows = self.table_rows.saturating_add(1); }
+}
+
+fn flush_mode<K: MarkdownSink>(mode: &mut ScanMode, sink: &mut K) {
     if let ScanMode::Prose(acc) = std::mem::replace(mode, ScanMode::Idle) {
-        totals.prose_lines = totals.prose_lines.saturating_add(acc.flush(col_w_tenths));
+        sink.push_prose(ProseAcc::join(acc.prev_tenths, acc.last_tenths));
     }
 }
 
-fn step_markdown_line(mode: &mut ScanMode, totals: &mut ScanTotals, raw: &str, col_w_tenths: usize, wrap_code: bool) -> ScanEffect {
+fn step_markdown_line<K: MarkdownSink>(mode: &mut ScanMode, sink: &mut K, raw: &str) -> ScanEffect {
     let line = raw.strip_suffix('\r').unwrap_or(raw);
     // Inside a fence, strip AT MOST the fence's own `quote_depth` so literal `> ``` ` cannot close it.
     if let ScanMode::Fence { marker, len, wrappable, quote_depth: qd } = *mode {
@@ -636,8 +632,7 @@ fn step_markdown_line(mode: &mut ScanMode, totals: &mut ScanTotals, raw: &str, c
         if depth < qd { *mode = ScanMode::Idle; }
         else if is_fence_close(body, marker, len) { *mode = ScanMode::Idle; return ScanEffect::Continue; }
         else {
-            let n = if wrap_code && wrappable { wrapped_lines(body.trim_end().chars().fold(0usize, |a, c| a.saturating_add(glyph_min_tenths(c, true))), col_w_tenths) } else { 1 };
-            totals.code_lines = totals.code_lines.saturating_add(n);
+            sink.push_code(wrappable, body);
             return ScanEffect::Continue;
         }
     }
@@ -650,14 +645,14 @@ fn step_markdown_line(mode: &mut ScanMode, totals: &mut ScanTotals, raw: &str, c
         ScanMode::Idle | ScanMode::Prose(_) | ScanMode::Table | ScanMode::Fence { .. } => {}
     }
     let trimmed = rest.trim();
-    if trimmed.is_empty() { flush_mode(mode, totals, col_w_tenths); return ScanEffect::Continue; }
+    if trimmed.is_empty() { flush_mode(mode, sink); return ScanEffect::Continue; }
     let (_, indent) = leading_indent(rest);
     // Bail on 4-space/tab indented blocks when `Idle` (indented code vs loose-list continuation).
     if matches!(mode, ScanMode::Idle) && indent >= 4 { return ScanEffect::Bail; }
     match parse_fence_open(rest) {
         FenceOpen::Bail => return ScanEffect::Bail,
         FenceOpen::Code { marker, len, wrappable } => {
-            flush_mode(mode, totals, col_w_tenths);
+            flush_mode(mode, sink);
             *mode = ScanMode::Fence { marker, len, wrappable, quote_depth };
             return ScanEffect::Continue;
         }
@@ -668,36 +663,35 @@ fn step_markdown_line(mode: &mut ScanMode, totals: &mut ScanTotals, raw: &str, c
         return ScanEffect::Bail;
     }
     if let Some(pos) = trimmed.rfind("<!--") && !trimmed[pos + 4..].contains("-->") {
-        flush_mode(mode, totals, col_w_tenths); *mode = ScanMode::HtmlComment; return ScanEffect::Continue;
+        flush_mode(mode, sink); *mode = ScanMode::HtmlComment; return ScanEffect::Continue;
     }
     if is_unbounded_html_open(trimmed) { return ScanEffect::Bail; }
     if trimmed.starts_with('<') && trimmed.as_bytes().get(1).is_some_and(|&b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?')) {
-        flush_mode(mode, totals, col_w_tenths); *mode = ScanMode::HtmlBlock; return ScanEffect::Continue;
+        flush_mode(mode, sink); *mode = ScanMode::HtmlBlock; return ScanEffect::Continue;
     }
     if trimmed == "$" || trimmed.starts_with("\\[") { return ScanEffect::Bail; }
     if let Some(after) = trimmed.strip_prefix("$$") {
-        flush_mode(mode, totals, col_w_tenths); if !after.contains("$$") { *mode = ScanMode::MathBlock; } return ScanEffect::Continue;
+        flush_mode(mode, sink); if !after.contains("$$") { *mode = ScanMode::MathBlock; } return ScanEffect::Continue;
     }
     if quote_depth == 0 && indent <= 3 && let ScanMode::Prose(acc) = mode && acc.last_table_cells > 0 && table_separator_cells(trimmed) == acc.last_table_cells {
-        if acc.prev_tenths > 0 { totals.prose_lines = totals.prose_lines.saturating_add(wrapped_lines(acc.prev_tenths, col_w_tenths)); }
-        totals.table_rows = totals.table_rows.saturating_add(1);
+        sink.push_prose(acc.prev_tenths);
+        sink.push_table_row();
         *mode = ScanMode::Table;
         return ScanEffect::Continue;
     }
     if is_thematic_break(trimmed) || (matches!(mode, ScanMode::Prose(_)) && trimmed.bytes().all(|b| b == b'=')) {
-        flush_mode(mode, totals, col_w_tenths); return ScanEffect::Continue;
+        flush_mode(mode, sink); return ScanEffect::Continue;
     }
     if let Some(heading) = parse_atx_heading(trimmed) {
-        flush_mode(mode, totals, col_w_tenths);
-        let tenths = prose_visible_tenths(heading, &mut InlineMode::default());
-        if tenths > 0 { totals.prose_lines = totals.prose_lines.saturating_add(wrapped_lines(tenths, col_w_tenths)); }
+        flush_mode(mode, sink);
+        sink.push_prose(prose_visible_tenths(heading, &mut InlineMode::default()));
         return ScanEffect::Continue;
     }
     // Bail on link reference definitions (`[id]: url` can hide multi-line invisible titles).
     if trimmed.starts_with('[') && !trimmed.starts_with("![") && trimmed.contains("]:") { return ScanEffect::Bail; }
     if matches!(mode, ScanMode::Table) {
         if quote_depth == 0 && trimmed.contains('|') && parse_list_item(trimmed, true).is_none() {
-            if table_separator_cells(trimmed) == 0 { totals.table_rows = totals.table_rows.saturating_add(1); }
+            if table_separator_cells(trimmed) == 0 { sink.push_table_row(); }
             return ScanEffect::Continue;
         }
         *mode = ScanMode::Idle;
@@ -705,7 +699,7 @@ fn step_markdown_line(mode: &mut ScanMode, totals: &mut ScanTotals, raw: &str, c
     let can_interrupt_ordered = match mode { ScanMode::Prose(acc) => acc.in_list, _ => true };
     if let Some(item) = parse_list_item(trimmed, can_interrupt_ordered) {
         if !matches!(parse_fence_open(item), FenceOpen::None) { return ScanEffect::Bail; }
-        flush_mode(mode, totals, col_w_tenths);
+        flush_mode(mode, sink);
         let mut inline = InlineMode::default();
         let last_tenths = prose_visible_tenths(item, &mut inline);
         *mode = ScanMode::Prose(ProseAcc { last_tenths, inline, in_list: true, quote_depth, ..ProseAcc::default() });
@@ -719,7 +713,7 @@ fn step_markdown_line(mode: &mut ScanMode, totals: &mut ScanTotals, raw: &str, c
         acc.quote_depth = quote_depth;
         return ScanEffect::Continue;
     }
-    flush_mode(mode, totals, col_w_tenths);
+    flush_mode(mode, sink);
     let mut inline = InlineMode::default();
     let last_tenths = prose_visible_tenths(trimmed, &mut inline);
     let last_table_cells = if quote_depth == 0 && indent <= 3 && matches!(inline, InlineMode::Text { .. }) { table_cell_count(trimmed) } else { 0 };
@@ -727,11 +721,17 @@ fn step_markdown_line(mode: &mut ScanMode, totals: &mut ScanTotals, raw: &str, c
     ScanEffect::Continue
 }
 
-fn estimate_markdown(body: &str, col_w_tenths: usize, wrap_code: bool) -> Option<f32> {
-    let (mut mode, mut totals) = (ScanMode::Idle, ScanTotals::default());
+fn scan_markdown<K: MarkdownSink>(body: &str, sink: &mut K) -> bool {
+    let mut mode = ScanMode::Idle;
     for raw in cap_utf8(body, ESTIMATE_MAX_BYTES).split('\n') {
-        if matches!(step_markdown_line(&mut mode, &mut totals, raw, col_w_tenths, wrap_code), ScanEffect::Bail) { return None; }
+        if matches!(step_markdown_line(&mut mode, sink, raw), ScanEffect::Bail) { return false; }
     }
-    flush_mode(&mut mode, &mut totals, col_w_tenths);
+    flush_mode(&mut mode, sink);
+    true
+}
+
+fn estimate_markdown(body: &str, col_w_tenths: usize, wrap_code: bool) -> Option<f32> {
+    let mut totals = DirectTotals { col_w_tenths, wrap_code, prose_lines: 0, code_lines: 0, table_rows: 0 };
+    if !scan_markdown(body, &mut totals) { return None; }
     finalize_estimate((totals.prose_lines as f32) * PROSE_LINE_H + (totals.code_lines as f32) * CODE_LINE_H + (totals.table_rows as f32) * TABLE_ROW_H)
 }

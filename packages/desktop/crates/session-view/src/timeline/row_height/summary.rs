@@ -1,0 +1,328 @@
+//! Width- and wrap-independent settled Markdown height summary cache.
+//!
+//! Stores the exact structural facts scanned by [`super::estimate_markdown`] (prose block/heading
+//! widths in tenths of a point, wrappable fenced-code line widths, fixed code line count, table
+//! row count, and bailout) once per settled `Assistant::part_gen` inside a bounded, direct-mapped
+//! cache. Crossing 4 pt width buckets during divider drags or toggling code wrapping re-evaluates
+//! [`super::wrapped_lines`] directly from the cached summary without rescanning UTF-8 or Markdown
+//! syntax, producing bit-identical `Option<f32>` heights while preserving unversioned/streaming
+//! fallback and rest-trim reclamation.
+
+use std::cell::RefCell;
+use std::num::NonZeroU64;
+
+use super::super::lru::ensure_rest_hook;
+use super::{
+    CODE_LINE_H, ESTIMATE_MAX_BYTES, MIN_ROW_ESTIMATE, MarkdownSink, PROSE_LINE_H, TABLE_ROW_H,
+    code_line_tenths, estimate_markdown, finalize_estimate, scan_markdown, wrapped_lines,
+};
+
+/// Direct-mapped slot count for settled `TurnText` height estimates and summaries.
+const EST_CACHE_SLOTS: usize = 2048;
+/// Hard ceiling on total heap payload bytes retained across cached [`MarkdownSummary`] slices.
+const EST_SUMMARY_MAX_BYTES: usize = 128 * 1024;
+/// Retained summary payload ceiling after an active-session maintenance trim.
+const EST_SUMMARY_MAINT_BYTES: usize = 64 * 1024;
+
+const _: () = {
+    assert!(EST_CACHE_SLOTS.is_power_of_two());
+    assert!(ESTIMATE_MAX_BYTES + 1 <= u16::MAX as usize);
+};
+
+/// Width- and wrap-independent structural summary scanned once per settled Markdown part.
+struct MarkdownSummary {
+    /// Packed line tenths: `tenths[..prose_len]` are flushed prose blocks/headings (`> 0`),
+    /// `tenths[prose_len..]` are wrappable fenced code lines (`> 1`).
+    tenths: Box<[u32]>,
+    max_prose: u32,
+    max_code: u32,
+    prose_len: u16,
+    code_fixed: u16,
+    table_rows: u16,
+}
+
+impl MarkdownSummary {
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        self.tenths.len().saturating_mul(std::mem::size_of::<u32>())
+    }
+
+    fn eval(&self, col_w_tenths: usize, wrap_code: bool) -> Option<f32> {
+        let (prose, code) = self.tenths.split_at(self.prose_len as usize);
+        let prose_lines = if col_w_tenths == 0 || (self.max_prose as usize) <= col_w_tenths {
+            prose.len()
+        } else {
+            prose
+                .iter()
+                .fold(0usize, |a, &t| a.saturating_add(wrapped_lines(t as usize, col_w_tenths)))
+        };
+        let code_lines = (self.code_fixed as usize).saturating_add(
+            if !wrap_code || col_w_tenths == 0 || (self.max_code as usize) <= col_w_tenths {
+                code.len()
+            } else {
+                code.iter()
+                    .fold(0usize, |a, &t| a.saturating_add(wrapped_lines(t as usize, col_w_tenths)))
+            },
+        );
+        finalize_estimate(
+            (prose_lines as f32) * PROSE_LINE_H
+                + (code_lines as f32) * CODE_LINE_H
+                + (self.table_rows as f32) * TABLE_ROW_H,
+        )
+    }
+}
+
+#[derive(Default)]
+struct SummaryBuild {
+    prose: Vec<u32>,
+    code: Vec<u32>,
+    max_prose: u32,
+    max_code: u32,
+    code_fixed: u16,
+    table_rows: u16,
+}
+
+impl MarkdownSink for SummaryBuild {
+    #[inline]
+    fn push_prose(&mut self, tenths: usize) {
+        if tenths == 0 {
+            return;
+        }
+        let t = tenths.min(u32::MAX as usize) as u32;
+        self.prose.push(t);
+        self.max_prose = self.max_prose.max(t);
+    }
+
+    #[inline]
+    fn push_code(&mut self, wrappable: bool, body: &str) {
+        if wrappable {
+            let tenths = code_line_tenths(body);
+            if tenths <= 1 {
+                self.code_fixed = self.code_fixed.saturating_add(1);
+            } else {
+                let t = tenths.min(u32::MAX as usize) as u32;
+                self.code.push(t);
+                self.max_code = self.max_code.max(t);
+            }
+        } else {
+            self.code_fixed = self.code_fixed.saturating_add(1);
+        }
+    }
+
+    #[inline]
+    fn push_table_row(&mut self) {
+        self.table_rows = self.table_rows.saturating_add(1);
+    }
+}
+
+impl SummaryBuild {
+    fn finish(mut self) -> MarkdownSummary {
+        let prose_len = self.prose.len().min(u16::MAX as usize) as u16;
+        self.prose.extend_from_slice(&self.code);
+        MarkdownSummary {
+            tenths: self.prose.into_boxed_slice(),
+            max_prose: self.max_prose,
+            max_code: self.max_code,
+            prose_len,
+            code_fixed: self.code_fixed,
+            table_rows: self.table_rows,
+        }
+    }
+}
+
+fn scan_markdown_summary(body: &str) -> Option<MarkdownSummary> {
+    let mut build = SummaryBuild::default();
+    scan_markdown(body, &mut build).then(|| build.finish())
+}
+
+/// Retention state of a slot's width-independent [`MarkdownSummary`] payload.
+#[derive(Default)]
+enum SummaryState {
+    /// Width- and wrap-independent summary available for re-evaluation at any width/wrap.
+    Present(MarkdownSummary),
+    /// Scanner bailed out (`None` height at every width and code-wrap setting for this `part_gen`).
+    Bailout,
+    /// Summary payload was dropped (active trim or payload cap) while retaining `(part_gen, cfg,
+    /// height)` so same-width/wrap lookups still hit in O(1) without rescanning.
+    #[default]
+    Evicted,
+}
+
+#[derive(Default)]
+struct EstSlot {
+    part_gen: u64,
+    cfg: u32,
+    height: f32,
+    summary: SummaryState,
+}
+
+impl EstSlot {
+    #[inline]
+    fn payload_bytes(&self) -> usize {
+        match &self.summary {
+            SummaryState::Present(s) => s.heap_bytes(),
+            SummaryState::Bailout | SummaryState::Evicted => 0,
+        }
+    }
+}
+
+struct EstCache {
+    slots: Vec<EstSlot>,
+    payload_bytes: usize,
+    evict_cursor: usize,
+}
+
+impl EstCache {
+    const fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            payload_bytes: 0,
+            evict_cursor: 0,
+        }
+    }
+
+    fn lookup(
+        &mut self,
+        idx: usize,
+        raw_gen: u64,
+        cfg: u32,
+        col_w_tenths: usize,
+        wrap_code: bool,
+    ) -> Option<Option<f32>> {
+        let slot = self.slots.get_mut(idx)?;
+        if slot.part_gen != raw_gen {
+            return None;
+        }
+        if slot.cfg == cfg {
+            return Some((slot.height >= MIN_ROW_ESTIMATE).then_some(slot.height));
+        }
+        let est = match &slot.summary {
+            SummaryState::Present(s) => s.eval(col_w_tenths, wrap_code),
+            SummaryState::Bailout => None,
+            SummaryState::Evicted => return None,
+        };
+        slot.cfg = cfg;
+        slot.height = est.unwrap_or(0.0);
+        Some(est)
+    }
+
+    fn evict_payload_to(&mut self, target_bytes: usize, skip_idx: usize) {
+        if self.slots.is_empty() || self.payload_bytes <= target_bytes {
+            return;
+        }
+        for _ in 0..EST_CACHE_SLOTS {
+            if self.payload_bytes <= target_bytes {
+                break;
+            }
+            let i = self.evict_cursor;
+            self.evict_cursor = (i + 1) & (EST_CACHE_SLOTS - 1);
+            if i == skip_idx {
+                continue;
+            }
+            let freed = self.slots[i].payload_bytes();
+            if freed > 0 {
+                self.slots[i].summary = SummaryState::Evicted;
+                self.payload_bytes = self.payload_bytes.saturating_sub(freed);
+            }
+        }
+    }
+
+    fn insert(
+        &mut self,
+        idx: usize,
+        part_gen: u64,
+        cfg: u32,
+        height: f32,
+        summary: Option<MarkdownSummary>,
+    ) -> bool {
+        let need_hook = self.slots.is_empty();
+        if need_hook {
+            self.slots.resize_with(EST_CACHE_SLOTS, EstSlot::default);
+        }
+        let old_bytes = self.slots[idx].payload_bytes();
+        self.payload_bytes = self.payload_bytes.saturating_sub(old_bytes);
+        self.slots[idx] = EstSlot::default();
+        let (summary, new_bytes) = match summary {
+            Some(s) => {
+                let bytes = s.heap_bytes();
+                if bytes > EST_SUMMARY_MAX_BYTES {
+                    (SummaryState::Evicted, 0)
+                } else {
+                    (SummaryState::Present(s), bytes)
+                }
+            }
+            None => (SummaryState::Bailout, 0),
+        };
+        if new_bytes > 0 {
+            self.evict_payload_to(EST_SUMMARY_MAX_BYTES - new_bytes, idx);
+        }
+        self.slots[idx] = EstSlot {
+            part_gen,
+            cfg,
+            height,
+            summary,
+        };
+        self.payload_bytes = self.payload_bytes.saturating_add(new_bytes);
+        need_hook
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.slots.shrink_to_fit();
+        self.payload_bytes = 0;
+        self.evict_cursor = 0;
+    }
+
+    fn cache_bytes(&self) -> usize {
+        self.slots
+            .capacity()
+            .saturating_mul(std::mem::size_of::<EstSlot>())
+            .saturating_add(self.payload_bytes)
+    }
+}
+
+thread_local! {
+    static EST_CACHE: RefCell<EstCache> = const { RefCell::new(EstCache::new()) };
+}
+
+pub(super) fn cached_markdown_estimate(
+    part_gen: Option<NonZeroU64>,
+    body: &str,
+    col_w_tenths: usize,
+    wrap_code: bool,
+) -> Option<f32> {
+    let Some(g) = part_gen else {
+        return estimate_markdown(body, col_w_tenths, wrap_code);
+    };
+    let (raw_gen, cfg) = (
+        g.get(),
+        ((col_w_tenths.min(0x7fff_ffff) as u32) << 1) | u32::from(wrap_code),
+    );
+    let idx = (raw_gen as usize) & (EST_CACHE_SLOTS - 1);
+    if let Some(hit) = EST_CACHE.with_borrow_mut(|c| c.lookup(idx, raw_gen, cfg, col_w_tenths, wrap_code)) {
+        return hit;
+    }
+    let summary = scan_markdown_summary(body);
+    let est = summary.as_ref().and_then(|s| s.eval(col_w_tenths, wrap_code));
+    let need_hook = EST_CACHE.with_borrow_mut(|c| c.insert(idx, raw_gen, cfg, est.unwrap_or(0.0), summary));
+    if need_hook {
+        ensure_rest_hook();
+    }
+    est
+}
+
+pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
+    EST_CACHE.with(|c| {
+        if let Ok(mut cache) = c.try_borrow_mut() {
+            if full_rest || !has_active {
+                cache.clear();
+            } else {
+                cache.evict_payload_to(EST_SUMMARY_MAINT_BYTES, usize::MAX);
+            }
+        }
+    });
+}
+
+pub(super) fn cache_bytes() -> usize {
+    EST_CACHE.with(|c| c.try_borrow().map_or(0, |cache| cache.cache_bytes()))
+}
