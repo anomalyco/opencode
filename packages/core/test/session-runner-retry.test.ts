@@ -3,6 +3,7 @@ import { AIError, HttpContext, ProviderInternalError, TransportError } from "@op
 import { ModelRetry } from "@opencode/core/model-retry"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
@@ -61,6 +62,49 @@ describe("SessionRunnerRetry.policy", () => {
   it.effect("keeps the general allowance for other transient failures", () =>
     Effect.gen(function* () {
       expect(yield* decisions(internal, 11)).toEqual([...Array(10).fill(true), false])
+    }),
+  )
+
+  it.effect("lets a hook see and extend the exhausted schedule", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      const seen: { attempt: number; decision: unknown }[] = []
+      const hook = (event: PluginHooks.Domains["session"]["retry"]) =>
+        Effect.sync(() => {
+          seen.push({ attempt: event.attempt, decision: event.decision })
+          if (!event.decision.retry && event.attempt <= 13) event.decision = { retry: true, delay: 0 }
+        })
+      const results = []
+      for (let i = 0; i < 13; i++) results.push(yield* policy({ ...input(internal), hook }))
+      expect(results.slice(0, 10).every((decision) => decision.retry)).toBe(true)
+      expect(results.slice(10)).toEqual([
+        { retry: true, attempt: 12, delay: 0 },
+        { retry: true, attempt: 13, delay: 0 },
+        { retry: false },
+      ])
+      expect(seen.slice(10)).toEqual([
+        { attempt: 12, decision: { retry: false } },
+        { attempt: 13, decision: { retry: false } },
+        { attempt: 14, decision: { retry: false } },
+      ])
+    }),
+  )
+
+  it.effect("falls back to the last computed gap when a hook extends without a valid delay", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      const hook = (event: PluginHooks.Domains["session"]["retry"]) =>
+        Effect.sync(() => {
+          if (!event.decision.retry) event.decision = { retry: true, delay: Number.NaN }
+        })
+      const results = []
+      for (let i = 0; i < 11; i++) results.push(yield* policy({ ...input(internal), hook }))
+      const last = results[9]
+      const exhausted = results[10]
+      expect(last?.retry && exhausted?.retry).toBe(true)
+      if (!last?.retry || !exhausted?.retry) return
+      expect(last.delay).toBeGreaterThanOrEqual(8_000)
+      expect(exhausted).toEqual({ retry: true, attempt: 12, delay: last.delay })
     }),
   )
 

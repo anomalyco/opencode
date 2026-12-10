@@ -69,6 +69,7 @@ export const policy = Effect.gen(function* () {
   const unreachable = yield* Schedule.toStep(unreachableSchedule)
   let attempt = 1
   let timeouts = 0
+  let delay = 0
   return (input: Input) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
@@ -76,15 +77,14 @@ export const policy = Effect.gen(function* () {
       const next = yield* (input.retry && isUnreachable(input.cause) ? unreachable : step)(now, input).pipe(
         Pull.catchDone(() => Effect.succeed(undefined)),
       )
-      if (!next) return undefined
-      const [, duration] = next
       attempt++
+      // Exhausted: report the attempt a caller would run next, so session.retry hooks can still choose to extend,
+      // with the last gap (or a longer retry-after) as the delay a hook falls back to.
+      if (!next) return { attempt, delay: Math.max(delay, retryAfter(input) ?? 0), retry: false }
+      const [, duration] = next
       if (input.cause.reason._tag === "Transport" && input.cause.reason.code === "Timeout") timeouts++
-      return {
-        attempt,
-        delay: Math.ceil(Duration.toMillis(duration)),
-        retry: input.retry && timeouts <= MAX_TIMEOUT_RETRIES,
-      }
+      delay = Math.ceil(Duration.toMillis(duration))
+      return { attempt, delay, retry: input.retry && timeouts <= MAX_TIMEOUT_RETRIES }
     })
 })
 
