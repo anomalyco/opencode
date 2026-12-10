@@ -1,13 +1,13 @@
 {
-  "generated_at": "2026-12-10",
+  "generated_at": "2026-12-11",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
   "upstream_head": "9f3a85d5eea6517f4e634681b7b46988021c58d8",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "d2ee7ca049",
-  "post_1114_commit_count": 1764,
-  "post_1114_in_ledger": 544,
+  "rune_desktop_head": "4344c5eed1",
+  "post_1114_commit_count": 1766,
+  "post_1114_in_ledger": 546,
   "post_1114_skipped": 1220,
   "post_1114_skipped_breakdown": {
     "test-only": 113,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 702
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 565,
+  "total_ledger_rows": 567,
   "status_counts": {
-    "have it": 399,
+    "have it": 401,
     "not applicable": 159,
     "differs on purpose": 1,
     "partly": 2,
@@ -15486,6 +15486,85 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-545",
+      "window": "post-1120",
+      "pr": 69626,
+      "sha": "10a905a201",
+      "title": "fix(app): show Go's empty balance notice in the timeline",
+      "merged": "2026-12-10",
+      "packages": [
+        "app",
+        "session-ui",
+        "ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/timeline/go-access.ts",
+        "packages/session-ui/src/timeline/timeline-row.ts",
+        "packages/session-ui/src/timeline/turn-phase-machine.ts",
+        "packages/ui/src/i18n/en.ts"
+      ],
+      "summary": "Turns OpenCode Console HTTP 402 empty-balance refusals (metadata.source go_balance or balance) into inline timeline status lines linking the Add balance step (or noting who can add balance when no step is offered, while falling back to a plain error for unknown actions or non-Console metadata), and adds five Go balance i18n keys.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/en.json",
+        "crates/session-view/src/timeline/group_hash.rs",
+        "crates/session-view/src/turn_errors.rs"
+      ],
+      "status_evidence": "Ported in #3264 (cc5c1918d9): adds GoAccessKind::{GoBalance, Balance}, GoStepKind::AddBalance, and go_balance_meta in crates/session-view/src/turn_errors.rs for HTTP 402 refusals with GoFundingSource::{GoBalance, Balance} (picking add_balance from action or secondary, falling back to plain error when workspace is absent or has_raw_go_action is true), routes 402 responses through go_access_meta and error(), formats go_action_label and go_access_line with the five new ui.sessionTurn.goAction.addBalance / ui.sessionTurn.goBalance.* keys in crates/opencode-i18n/locales/official/en.json, and hashes failure.status in detail_assistant_hash in crates/session-view/src/timeline/group_hash.rs. SolidJS unit/e2e tests and non-English i18n hunks are N/A on Rune desktop.",
+      "depends_on": "UP-541",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3264"
+    },
+    {
+      "id": "UP-546",
+      "window": "post-1120",
+      "pr": 69666,
+      "sha": "6e0fef168b",
+      "title": "feat(app): links setting picks where links open, and Shift-click opens the other",
+      "merged": "2026-12-10",
+      "packages": [
+        "app",
+        "gui-plugins",
+        "plugin"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/plugin/render.tsx",
+        "packages/app/src/runtime/plugin/web-href.ts",
+        "packages/gui-plugins/src/browser/i18n/en.ts",
+        "packages/gui-plugins/src/browser/link.ts",
+        "packages/gui-plugins/src/browser/renderer.tsx",
+        "packages/gui-plugins/src/browser/settings.tsx",
+        "packages/plugin/src/gui/registries.ts"
+      ],
+      "summary": "Changes the Settings > Browser links toggle from a switch to an Open links in select (OpenCode or Default browser, persisted under the existing links boolean), makes Shift-click open web links in the opposite browser from the setting, and skips the artifact handler on Shift-click so it falls through to the system browser.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/surfaces/browser/links.rs",
+        "apps/desktop/src/surfaces/browser/mod.rs",
+        "apps/desktop/src/surfaces/files/mod.rs",
+        "apps/desktop/src/surfaces/files/pdf/mod.rs",
+        "apps/desktop/src/surfaces/files/reply.rs",
+        "apps/desktop/src/surfaces/terminal/mod.rs",
+        "crates/opencode-i18n/locales/fill/es.json",
+        "crates/opencode-i18n/locales/fill/zh.json",
+        "crates/opencode-i18n/locales/official/en.json",
+        "features/files/src/host.rs",
+        "features/files/src/links.rs",
+        "plugins/browser/locales/en.json",
+        "plugins/browser/locales/fill/es.json",
+        "plugins/browser/locales/fill/zh.json",
+        "plugins/browser/settings.js"
+      ],
+      "status_evidence": "Ported across #3316 (e152c63957) and #3321 (587bbf0798): replaces the Settings > Browser links switch with an inline Open links in select (OpenCode / Default browser backed by prefs.links) in plugins/browser/settings.js; introduces LinkOpen::{Click, Shift(bool), External} in apps/desktop/src/surfaces/browser/links.rs so Shift-click flips browser_links_enabled() != alternate while Ctrl/Cmd/Alt and middle-click stay external and artifact interception only runs on plain clicks (also guarded in features/files/src/links.rs); updates callers across surfaces/{browser,files,terminal} and syncs settings.links.{title,description,opencode,system} across plugins/browser/locales/{en,fill/es,fill/zh}.json and crates/opencode-i18n/locales/{official/en,fill/es,fill/zh}.json. SolidJS component/unit tests are N/A on Rune desktop.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3316, #3321"
     }
   ],
   "browser_security_review": {
