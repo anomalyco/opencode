@@ -1071,13 +1071,69 @@ describe("ShellTool", () => {
             expect(truncated.metadata?.truncated).toBe(true)
             const text = truncated.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
             const shell = JSON.parse(result.output.output)
+            expect(shell.truncated).toBe(true)
+            expect(shell.fullOutputPath).toEqual(expect.any(String))
             expect(text).toStartWith(
-              `{"exitCode":3,"fullOutputPath":${JSON.stringify(shell.fullOutputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
+              `{"exitCode":3,"truncated":true,"fullOutputPath":${JSON.stringify(shell.fullOutputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
             )
           }),
         )
       }),
     { timeout: 15_000 },
+  )
+
+  codeModeIt.live("reports truncated on Code Mode shell results for short and cut outputs", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(tmp.path, "opencode.json"),
+            JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
+          ),
+        )
+        return yield* withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const shortOk = yield* runScript(registry, "call-cm-short-ok", {
+              code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
+            })
+            expect(shortOk.status).toBe("completed")
+            expect(JSON.parse(shortOk.output.output)).toEqual({
+              exitCode: 0,
+              truncated: false,
+              wallTimeSeconds: expect.any(Number),
+              output: "hello",
+            })
+
+            const shortFail = yield* runScript(registry, "call-cm-short-fail", {
+              code: `return await tools.shell(${JSON.stringify({ command: bodyExitCommand })})`,
+            })
+            expect(shortFail.status).toBe("completed")
+            expect(JSON.parse(shortFail.output.output)).toEqual({
+              exitCode: 7,
+              truncated: false,
+              wallTimeSeconds: expect.any(Number),
+              output: "body",
+            })
+
+            const cut = yield* runScript(registry, "call-cm-truncated", {
+              code: `return await tools.shell(${JSON.stringify({ command: lineOverflowCommand })})`,
+            })
+            expect(cut.status).toBe("completed")
+            const parsed = JSON.parse(cut.output.output)
+            expect(parsed).toEqual({
+              exitCode: 0,
+              truncated: true,
+              fullOutputPath: expect.any(String),
+              wallTimeSeconds: expect.any(Number),
+              output: expect.stringContaining(`full output saved to ${parsed.fullOutputPath}]`),
+            })
+            const full = yield* Effect.promise(() => Bun.file(parsed.fullOutputPath).text())
+            expect(full.replace(/\r\n/g, "\n").trimEnd()).toBe("one\ntwo\nthree")
+          }),
+        )
+      })
+    }),
   )
 
   codeModeIt.live("gives Code Mode shells no timeout or background parameter", () =>
@@ -1093,12 +1149,17 @@ describe("ShellTool", () => {
           )
           expect(pinned.map((entry) => entry.path)).toEqual(["shell"])
           expect(pinned[0]!.line).toContain("Execute a shell command and return its output.")
+          expect(pinned[0]!.line).toContain("Check `truncated` before parsing `output`")
           expect(pinned[0]!.line).toContain("Commands run until they exit.")
           expect(pinned[0]!.line).not.toContain("timeout?:")
           expect(pinned[0]!.line).not.toContain("background?:")
           expect(pinned[0]!.line).not.toContain("after their timeout move to the background")
           expect(pinned[0]!.line).not.toContain("Background commands return immediately")
           expect(pinned[0]!.line).toContain("A result without shellID is final")
+          expect(pinned[0]!.line).toContain("truncated: boolean")
+          expect(pinned[0]!.line).toContain(
+            "True when output was truncated and saved to fullOutputPath; false otherwise.",
+          )
           expect(pinned[0]!.line).toContain("there are no separate stdout or stderr fields")
         }),
       )
@@ -1578,7 +1639,9 @@ describe("ShellTool", () => {
           // The shell finished inside the script, so the script's result holds its final output.
           const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload
           expect(payload).toMatchObject({
-            text: expect.stringMatching(/\{"exitCode":0,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}\]/),
+            text: expect.stringMatching(
+              /\{"exitCode":0,"truncated":false,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}\]/,
+            ),
             metadata: { source: "codemode", jobID, state: "completed" },
           })
           expect(timeouts).toEqual([0, 0])
@@ -1645,9 +1708,12 @@ describe("ShellTool", () => {
             const definitions = yield* toolDefinitions(registry)
             const definition = definitions.find((tool) => tool.name === "shell")
             expect(definition?.description).toStartWith("Execute a shell command and return its output.")
+            expect(definition?.description).not.toContain("Check `truncated`")
             expect(definition?.inputSchema).not.toHaveProperty("properties.timeout.maximum")
-            // Code Mode receives the declared output schema, including the command output text.
+            // Code Mode receives the declared output schema, including the command output text and truncation flag.
             expect(definition?.outputSchema).toHaveProperty("properties.output")
+            expect(definition?.outputSchema).toHaveProperty("properties.truncated.type", "boolean")
+            expect(definition?.outputSchema?.required).toContain("truncated")
             expect(
               (yield* toolDefinitions(registry, [{ action: "shell", resource: "*", effect: "deny" }])).map(
                 (tool) => tool.name,
@@ -2091,6 +2157,7 @@ describe("ShellTool", () => {
               })
               expect(settled.output).toEqual({
                 output: expect.stringContaining(`full output saved to ${settled.output.fullOutputPath}]`),
+                truncated: true,
                 fullOutputPath: expect.any(String),
                 exitCode: 3,
                 wallTimeSeconds: expect.any(Number),
@@ -2140,6 +2207,7 @@ describe("ShellTool", () => {
           expect(result.output).toEqual({
             shellID: id,
             pid: info.pid,
+            truncated: false,
             fullOutputPath: info.file,
             exitCode: null,
             output: expect.any(String),

@@ -55,7 +55,10 @@ const description = (shell?: string, codeMode = false) =>
     "Rely on automatic truncation unless filtering the output is more useful.",
     // Code Mode has no timeout or background parameter.
     ...(codeMode
-      ? ["Commands run until they exit."]
+      ? [
+          "Check `truncated` before parsing `output`; when true, read `fullOutputPath` or re-run with a narrower command.",
+          "Commands run until they exit.",
+        ]
       : [
           "Commands still running after their timeout move to the background.",
           "Background commands return immediately, and you will be notified when they complete.",
@@ -93,6 +96,10 @@ const StructuredOutput = Schema.Struct({
   killed: Schema.optionalKey(Schema.String).annotate({
     description:
       "Why the command ended without an exit code, when the reason is known: the machine's worker restarted or lost the process, or the local process daemon stopped",
+  }),
+  truncated: Schema.Boolean.annotate({
+    description:
+      "True when output was truncated and saved to fullOutputPath; false otherwise. Check before parsing output.",
   }),
   fullOutputPath: Schema.optionalKey(Schema.String).annotate({
     description: "File with the full output, when output was truncated or the command is running in the background",
@@ -134,7 +141,7 @@ const resultMessages = (output: Output, timeout?: number) => {
 const toolResult = (output: Output, timeout?: number) => {
   return {
     output: {
-      ...Struct.omit(output, ["exit", "status", "truncated", "timeout"]),
+      ...Struct.omit(output, ["exit", "status", "timeout"]),
       exitCode: output.exit ?? null,
     },
     content: resultMessages(output, timeout).map((text) => ({
