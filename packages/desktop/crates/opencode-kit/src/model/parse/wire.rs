@@ -25,8 +25,8 @@ use super::lenient::{
 };
 use crate::model::{
     Assistant, AssistantCold, Attachment, Message, ModelRef, OptTimestamp, PackedTokens, Part,
-    ProseText, ReasoningText, Retry, StepError, TextPhase, Tokens, ToolPayload, ToolStatus,
-    intern_agent, intern_model, parse_attachment,
+    ProseText, ReasoningText, Retry, SharedStr, StepError, TextPhase, Tokens, ToolPayload,
+    ToolStatus, intern_agent, intern_model, parse_attachment,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +39,7 @@ pub enum MessageStubKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageStub {
-    pub id: String,
+    pub id: SharedStr,
     pub kind: MessageStubKind,
     pub created: i64,
 }
@@ -467,7 +467,7 @@ map_visitor!('de, WireRetry, WireRetry(None), |map| {
 struct ParsedEnvelope {
     stub: MessageStub,
     sort_created: i64,
-    sort_id: Option<String>,
+    sort_id: Option<SharedStr>,
     message: Option<Message>,
 }
 
@@ -531,8 +531,12 @@ impl<'de> Visitor<'de> for EnvVisitor {
             Some("user" | "shell") => MessageStubKind::Prompt,
             _ => MessageStubKind::Other,
         };
-        let sort_id = id.clone();
-        let stub = MessageStub { id: id.clone().unwrap_or_default(), kind, created: time.created.unwrap_or(0) };
+        let sort_id = id.as_deref().map(SharedStr::new);
+        let stub = MessageStub {
+            id: sort_id.clone().unwrap_or_default(),
+            kind,
+            created: time.created.unwrap_or(0),
+        };
         let sort_created = time.created_i();
 
         let message = match ty.as_deref() {
@@ -663,13 +667,13 @@ impl<'de> Visitor<'de> for PageVisitor {
 
 fn decode_data_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(Vec<Message>, Vec<MessageStub>), A::Error> {
     let mut stubs = Vec::new();
-    let mut items: Vec<(i64, Option<String>, Message)> = Vec::new();
+    let mut items: Vec<(i64, Option<SharedStr>, Message)> = Vec::new();
     while let Some(OptEnvelope(env)) = seq.next_element()? {
         if let Some(env) = env {
             stubs.push(env.stub);
             if let Some(m) = env.message { items.push((env.sort_created, env.sort_id, m)); }
         } else {
-            stubs.push(MessageStub { id: String::new(), kind: MessageStubKind::Other, created: 0 });
+            stubs.push(MessageStub { id: SharedStr::default(), kind: MessageStubKind::Other, created: 0 });
         }
     }
     stubs.shrink_to_fit();

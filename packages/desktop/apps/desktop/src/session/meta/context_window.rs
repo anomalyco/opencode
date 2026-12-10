@@ -18,12 +18,13 @@
 //! messages Rune has read (their ids, kinds and times, off each page), and finds the oldest message
 //! Desktop holds. The header's step and the Context tab both read from there.
 
+use std::collections::HashSet;
 use std::time::Duration;
 use rune::time::Instant;
 use rustc_hash::FxHashMap;
 
 pub use opencode_kit::model::MessageStub as Stub;
-use opencode_kit::model::MessageStubKind as Kind;
+use opencode_kit::model::{MessageStubKind as Kind, SharedStr};
 
 use crate::App;
 
@@ -34,7 +35,7 @@ pub(crate) fn oldest_position(stubs: &[Stub]) -> Option<(i64, String)> {
         .iter()
         .filter(|s| !s.id.is_empty())
         .min_by(|a, b| (a.created, a.id.as_str()).cmp(&(b.created, b.id.as_str())))
-        .map(|s| (s.created, s.id.clone()))
+        .map(|s| (s.created, s.id.as_str().to_owned()))
 }
 
 /// Desktop's window of one session.
@@ -48,7 +49,7 @@ pub struct Window {
     older: u32,
     /// The server's messages Rune has read, oldest first, and each one's place.
     stubs: Vec<Stub>,
-    places: FxHashMap<String, usize>,
+    places: FxHashMap<SharedStr, usize>,
     start: Start,
     /// Rune has read back to the session's first message.
     first_read: bool,
@@ -107,15 +108,22 @@ impl Window {
 
     /// Takes a page's messages (newest first): an older page's go before, a newer one's after.
     fn read(&mut self, page: &[Stub], older: bool) {
-        let fresh: Vec<Stub> = page.iter().rev().filter(|s| !s.id.is_empty() && !self.places.contains_key(&s.id)).cloned().collect();
+        let fresh: Vec<Stub> = page
+            .iter()
+            .rev()
+            .filter(|s| !s.id.is_empty() && !self.places.contains_key(&s.id))
+            .cloned()
+            .collect();
         if fresh.is_empty() {
             return;
         }
         // Keep `places` (id -> index in `stubs`) in step incrementally instead of rebuilding the
-        // whole map (one `String` clone per held message) on every page: an older page shifts
-        // every held index by its length, and only the fresh ids are inserted. `fresh` holds no
-        // id already in `places`, so later duplicates within it still win as in a rebuild.
+        // whole map on every page: an older page shifts every held index by its length, and only
+        // the fresh ids are inserted (cloning `SharedStr` bumps the `Arc` refcount with zero
+        // duplicate string allocation). `fresh` holds no id already in `places`, so later
+        // duplicates within it still win as in a rebuild.
         let added = fresh.len();
+        self.stubs.reserve_exact(added);
         let base = if older {
             self.stubs.splice(0..0, fresh);
             for at in self.places.values_mut() {
@@ -166,6 +174,14 @@ impl Windows {
     pub fn retain(&mut self, server: &str, keep: &dyn Fn(&str) -> bool) {
         if let Some(by_id) = self.map.get_mut(server) {
             by_id.retain(|id, _| keep(id));
+            if by_id.is_empty() {
+                self.map.remove(server);
+            } else if by_id.capacity() > by_id.len().saturating_mul(2).max(16) {
+                by_id.shrink_to(by_id.len());
+            }
+        }
+        if self.map.capacity() > self.map.len().saturating_mul(2).max(8) {
+            self.map.shrink_to(self.map.len());
         }
     }
 
@@ -176,11 +192,20 @@ impl Windows {
     pub fn forget(&mut self, server: &str, id: &str) {
         if let Some(by_id) = self.map.get_mut(server) {
             by_id.remove(id);
+            if by_id.is_empty() {
+                self.map.remove(server);
+            } else if by_id.capacity() > by_id.len().saturating_mul(2).max(16) {
+                by_id.shrink_to(by_id.len());
+            }
+        }
+        if self.map.capacity() > self.map.len().saturating_mul(2).max(8) {
+            self.map.shrink_to(self.map.len());
         }
     }
 
     /// Approximate owned heap bytes retained across per-session Desktop context windows.
     pub fn estimated_bytes(&self) -> usize {
+        let mut seen = HashSet::new();
         let mut total = self
             .map
             .capacity()
@@ -192,13 +217,13 @@ impl Windows {
             for (sid, w) in by_id {
                 let stubs = w.stubs.iter().fold(
                     w.stubs.capacity().saturating_mul(std::mem::size_of::<Stub>()),
-                    |a, st| a.saturating_add(st.id.capacity()),
+                    |a, st| a.saturating_add(st.id.heap_bytes(&mut seen)),
                 );
                 let places = w
                     .places
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<usize>() + 1)
-                    .saturating_add(w.places.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
+                    .saturating_mul(std::mem::size_of::<(SharedStr, usize)>() + 1)
+                    .saturating_add(w.places.keys().fold(0usize, |a, k| a.saturating_add(k.heap_bytes(&mut seen))));
                 total = total.saturating_add(sid.capacity()).saturating_add(stubs).saturating_add(places);
             }
         }
@@ -322,7 +347,7 @@ impl App {
         let w = self.context_windows.map.get(server_str(self)).and_then(|m| m.get(id))?;
         Some(match w.start {
             Start::Unknown => Held::Unknown,
-            Start::At(from) => Held::From(&w.stubs[from].id),
+            Start::At(from) => Held::From(w.stubs[from].id.as_str()),
         })
     }
 
