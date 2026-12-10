@@ -68,7 +68,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
     // `.settings-panel` (`padding-inline: 4px`) is the rows' container.
     let narrow = width > 0.0 && width < 800.0;
     crate::note_panel_width(if narrow { width - 8.0 } else { 0.0 }, s.narrow_sm());
-    let content = pages::view(s, p);
+    let content = content_region(s, p);
     // The whole screen scrolls with no bar, as Desktop hides it.
     let screen = |inner: El| {
         opencode_ui::scroller::scroller("settings").hidden(
@@ -138,6 +138,89 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
         .on_key_preview(|s: &mut H, ev, tx| pages::shortcuts::preview_key(s, ev, tx))
         // `padding-inline: max(24px, calc((100% - 1056px) / 2 + 24px))`.
         .child(screen(row().w_full().px(24.0).justify_center().child(row().w_full().max_w(1056.0 - 48.0).items_start().child(rail).child(page))))
+}
+
+/// Isolates non-plugin Settings pages inside `rune::region_with("settings-content-body", ...)`
+/// so background plugin ticks (such as `plugin:updater` advancing `settings_surfaces_version`)
+/// reuse the built page without rebuilding heavy native pages like Models or Shortcuts.
+fn content_region<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    let page = pages::resolved_page(s);
+    if pages::page_uses_plugin_surfaces(&page) {
+        return col().key("settings-content-body").w_full().child(pages::view(s, p));
+    }
+    let inputs = content_region_inputs(s, p, &page);
+    // Omit inner `.key(...)`: `rune::region_with` keys the returned wrapper with `"settings-content-body"`.
+    rune::region_with("settings-content-body", inputs, || col().w_full().child(pages::view(s, p)))
+}
+
+/// Untracked inputs for `"settings-content-body"`: palette/readability, wrap/compact layout,
+/// locale, scale, pointer mode, per-server inventory/availability, keymap overrides, plugin
+/// command catalog epoch, font epoch, theme registry generation, worktree sandboxes, minute
+/// timestamps, scroller gutters, and About metadata.
+fn content_region_inputs(s: &dyn SettingsHost, p: &Pal, page: &Page) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    use opencode_servers::settings::Availability;
+
+    let mut h = DefaultHasher::new();
+    (
+        pages::pal_key(p),
+        (crate::rows_wrap(), crate::compact()),
+        opencode_i18n::locale().id(),
+        opencode_ui::scroller::device_scale().to_bits(),
+        (opencode_ui::style::touch_controls(), opencode_ui::style::hover_none()),
+        page,
+    )
+        .hash(&mut h);
+    if page.per_server() {
+        (s.local_server_disabled(), s.local_server_forced_disabled(), s.can_toggle_local_server()).hash(&mut h);
+        let servers = s.servers_inventory();
+        servers.len().hash(&mut h);
+        for srv in &servers {
+            let avail = match &srv.availability {
+                Availability::Ready { health, .. } => (0u8, None, health.as_ref()),
+                Availability::Starting => (1u8, None, None),
+                Availability::Unauthorized { .. } => (2u8, None, None),
+                Availability::Unreachable { reason, .. } => (3u8, Some(*reason), None),
+            };
+            (&srv.key, &srv.name, srv.connection.as_ref().map(|c| c.is_local_builtin()), avail).hash(&mut h);
+        }
+    }
+    match page {
+        Page::Providers => s.now_minute_ms().hash(&mut h),
+        Page::Worktrees => (opencode_kit::model::project_sandboxes_version(), s.now_minute_ms()).hash(&mut h),
+        Page::Project(_, tab) => {
+            opencode_kit::model::project_sandboxes_version().hash(&mut h);
+            match tab {
+                pages::project::Tab::General => rune::text::font_epoch().hash(&mut h),
+                pages::project::Tab::Worktrees => s.now_minute_ms().hash(&mut h),
+                pages::project::Tab::Extensions => {}
+            }
+        }
+        Page::Appearance => (
+            opencode_ui::themes::generation(),
+            opencode_ui::scroller::gutter("settings-theme-picker-scroll") > 0.0,
+        )
+            .hash(&mut h),
+        Page::Shortcuts => (
+            opencode_ui::keymap::overrides::version(),
+            s.commands_catalog_version(),
+            rune::text::font_epoch(),
+        )
+            .hash(&mut h),
+        Page::Experimental => opencode_ui::keymap::overrides::version().hash(&mut h),
+        Page::About => {
+            let info = s.about_info();
+            (
+                &info.version,
+                info.other_contributors,
+                opencode_ui::scroller::gutter("settings-about-notices") > 0.0,
+            )
+                .hash(&mut h);
+        }
+        _ => {}
+    }
+    h.finish()
 }
 
 /// Narrow untracked + structural inputs for `"settings-nav"` so plugin body ticks (such as

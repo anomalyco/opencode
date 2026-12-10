@@ -663,22 +663,36 @@ pub fn no_results_words(p: &Pal, query: &str) -> Vec<El> {
         .collect()
 }
 
+/// Compact hash key for palette and readability state shared across Settings memos.
+pub(crate) fn pal_key(p: &Pal) -> (usize, u64, bool, bool, bool, u16) {
+    (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp())
+}
+
+/// Resolves the effective page rendered by [`view`], folding disabled gated pages to their
+/// fallbacks (`Roles -> Models`, `Secrets -> General`).
+pub(crate) fn resolved_page(s: &dyn SettingsHost) -> Page {
+    let st = s.settings_pages();
+    if st.page == Page::Roles && !s.settings().model_roles() {
+        Page::Models
+    } else if st.page == Page::Secrets && s.env_secrets_flag(&st.server.key) == Some(false) {
+        Page::General
+    } else {
+        st.page.clone()
+    }
+}
+
+/// Whether `page` embeds plugin-contributed surfaces whose internal revisions live outside
+/// `SettingsHost`'s tracked cells (`General`, `Servers`, `Extensions`, `Plugin`).
+pub(crate) fn page_uses_plugin_surfaces(page: &Page) -> bool {
+    matches!(page, Page::General | Page::Servers | Page::Extensions | Page::Plugin(_))
+}
+
 /// The content of the open page: a per-server page of a server that can't be reached shows
 /// `SettingsServerUnavailable` under its own header.
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let fallback_models = Page::Models;
-    let fallback_general = Page::General;
-    let page = if s.settings_pages().page == Page::Roles && !s.settings().model_roles() {
-        &fallback_models
-    } else if s.settings_pages().page == Page::Secrets
-        && s.env_secrets_flag(&s.settings_pages().server.key) == Some(false)
-    {
-        &fallback_general
-    } else {
-        &s.settings_pages().page
-    };
+    let page = resolved_page(s);
     if page.per_server() && servers::inventory::selected(s).availability.pages_connection().is_none() {
-        let (key, title, description) = match page {
+        let (key, title, description) = match &page {
             Page::Providers => ("settings-providers-page", t!("settings.providers.title"), t!("settings.providers.description")),
             Page::Models => ("settings-models-page", t!("settings.models.title"), t!("settings.models.description")),
             Page::Roles => ("settings-roles-page", t!("settings.roles.title"), t!("settings.roles.description")),
@@ -689,7 +703,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         };
         return servers::unavailable::view(s, p, key, title, description);
     }
-    match page {
+    match &page {
         Page::Providers => providers::view(s, p),
         Page::Models => models::view(s, p),
         Page::Roles => roles::view(s, p),

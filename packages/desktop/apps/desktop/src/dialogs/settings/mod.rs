@@ -328,6 +328,10 @@ impl SettingsHost for App {
             .collect()
     }
 
+    fn commands_catalog_version(&self) -> u64 {
+        crate::plugin_host::contrib::epoch()
+    }
+
     fn has_command(&self, id: &str) -> bool {
         self.commands().iter().any(|c| c.id == id)
     }
