@@ -3,8 +3,10 @@ import { Effect, Layer } from "effect"
 import { Provider } from "../src/provider.js"
 import { Model } from "@opencode/schema/model"
 import { AcpBackend } from "../src/session/acp/backend.js"
-import { antigravityBackend } from "../src/plugin/provider/antigravity/backend.js"
+import { generateTitle } from "../src/session/acp/title.js"
+import { antigravityBackend, antigravityOutputError } from "../src/plugin/provider/antigravity/backend.js"
 import { antigravityRoute } from "../src/plugin/provider/antigravity/models.js"
+import { it } from "./lib/effect.js"
 
 function providerLayer(pkg: string | undefined) {
   return Layer.succeed(
@@ -72,4 +74,60 @@ describe("AcpBackend provider ownership", () => {
     )
     expect(routed).toEqual({ modelID: "explicit-wire-id", catalogModelID: Model.ID.make("explicit-model") })
   })
+
+  test("identifies Antigravity quota banners without rejecting normal text", () => {
+    const quota =
+      "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h21m49s.\n"
+    expect(antigravityOutputError(quota)).toBe(quota.trim())
+    expect(antigravityOutputError("⚠️ Quota exceeded. Resets in 5m.")).toBe("⚠️ Quota exceeded. Resets in 5m.")
+    expect(antigravityOutputError("⚠ Rate limit handling in ACP")).toBeUndefined()
+    expect(antigravityOutputError("⚠ Fix quota reached handling in ACP")).toBeUndefined()
+    expect(antigravityOutputError("⚠ Login required for the new onboarding flow")).toBeUndefined()
+    expect(antigravityOutputError("Fix quota reached handling in ACP")).toBeUndefined()
+    expect(antigravityOutputError("⚠ Individual quota reached.\nAdditional summary details.")).toBeUndefined()
+  })
+
+  it.effect("ignores Antigravity quota banners during ACP title generation", () =>
+    Effect.gen(function* () {
+      const fakeBackend = (reply: string): AcpBackend.Descriptor => ({
+        ...antigravityBackend,
+        connect: async (_command, _cwd, handlers) => ({
+          sessionId: "acp-session-1",
+          image: false,
+          closed: Promise.resolve(),
+          prompt: async () => {
+            await handlers.sessionUpdate({
+              sessionId: "acp-session-1",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: reply },
+              },
+            })
+            return { stopReason: "end_turn" }
+          },
+          cancel: async () => {},
+          close: async () => {},
+        }),
+      })
+
+      const cases: ReadonlyArray<{ readonly reply: string; readonly expected: string | undefined }> = [
+        {
+          reply:
+            "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6h.\n",
+          expected: undefined,
+        },
+        { reply: "⚠ Rate limit handling in ACP\n", expected: "⚠ Rate limit handling in ACP" },
+        { reply: "Tighten sidebar spacing\n", expected: "Tighten sidebar spacing" },
+      ]
+
+      for (const entry of cases) {
+        const title = yield* generateTitle({
+          backend: fakeBackend(entry.reply),
+          cwd: "/tmp",
+          text: "Tighten sidebar spacing",
+        })
+        expect(title).toBe(entry.expected)
+      }
+    }),
+  )
 })

@@ -59,6 +59,7 @@ export const generateTitle = Effect.fn("SessionAcpTurn.generateTitle")(function*
       const response = await peer.prompt([{ type: "text", text: `${prompt}\n\nDo not invoke any tools.` }])
       signal.throwIfAborted()
       if (response.stopReason !== "end_turn") return
+      if (input.backend.detectOutputError?.(outputText)) return
       return outputText
         .split("\n")
         .map((line) => line.trim())

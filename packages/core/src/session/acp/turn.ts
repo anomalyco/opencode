@@ -667,6 +667,8 @@ export const make = Effect.gen(function* () {
                   await writes.drain()
                   signal.throwIfAborted()
                   if (!summary.trim()) throw new Error("ACP compaction returned an empty summary")
+                  const error = input.backend.detectOutputError?.(summary)
+                  if (error) throw new Error(error)
                   return { text: summary.trim(), response }
                 } finally {
                   stopListening()

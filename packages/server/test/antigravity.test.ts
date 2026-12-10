@@ -777,6 +777,23 @@ test("switches providers through the session API and preserves ACP context", () 
         content: [expect.objectContaining({ text: expect.stringContaining("prompt after disconnected compaction") })],
       })
 
+      yield* Effect.promise(() => Bun.write(compactionBehavior, "quota"))
+      yield* call(`${compactRoot}/compact`, {})
+      yield* compactWait()
+      expect((yield* compactMessages()).findLast((message) => message.type === "compaction")).toMatchObject({
+        status: "failed",
+        error: { type: "compaction.failed", message: expect.stringContaining("Individual quota reached") },
+      })
+      yield* Effect.promise(() => Bun.write(compactionBehavior, ""))
+      yield* call(`${compactRoot}/prompt`, { text: "after quota compact" })
+      yield* compactWait()
+      const afterQuotaCompactReply = (yield* compactMessages())
+        .findLast((message) => message.type === "assistant")
+        ?.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("")!
+      expect(afterQuotaCompactReply).toContain(`ACP_COMPACTION_SUMMARY:gemini-one:${beforeAuto}`)
+      expect(afterQuotaCompactReply).not.toContain("Individual quota reached")
+
       const titled = yield* call<{ title: string }>(`/api/session/${compactSession.id}`).pipe(
         Effect.flatMap((data) =>
           data.title === "ACP Generated Title" ? Effect.succeed(data) : Effect.fail("waiting for ACP title"),
@@ -786,6 +803,39 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(titled.title).toBe("ACP Generated Title")
       yield* call(`/api/session/${compactSession.id}`, { title: "" }, "PATCH")
       expect(yield* call(`/api/session/${compactSession.id}`)).toMatchObject({ title: "ACP Regenerated Title" })
+
+      const titleBehavior = path.join(tmp.path, ".acp-fixture-title")
+      yield* Effect.promise(() => Bun.write(titleBehavior, "quota"))
+      yield* call(`/api/session/${compactSession.id}`, { title: "" }, "PATCH")
+      expect(yield* call(`/api/session/${compactSession.id}`)).toMatchObject({ title: "ACP Regenerated Title" })
+
+      const quotaTitleSession = yield* call<{ id: string; title?: string }>("/api/session", {
+        location: { directory: tmp.path },
+      })
+      yield* call(`/api/session/${quotaTitleSession.id}/model`, {
+        model: { providerID: "antigravity", id: "gemini-one" },
+      })
+      yield* call(`/api/session/${quotaTitleSession.id}/prompt`, { text: "first prompt under quota" })
+      yield* call(`/api/experimental/session/${quotaTitleSession.id}/wait`, {})
+      yield* Effect.tryPromise(() => Bun.file(path.join(tmp.path, ".acp-fixture-title-quota")).text()).pipe(
+        Effect.filterOrFail(
+          (value) => value === "seen",
+          () => "waiting for quota title attempt",
+        ),
+        Effect.retry({ schedule: Schedule.spaced("25 millis"), times: 100 }),
+      )
+      expect((yield* call<{ title?: string }>(`/api/session/${quotaTitleSession.id}`)).title).toBeUndefined()
+
+      yield* Effect.promise(() => Bun.write(titleBehavior, ""))
+      yield* call(`/api/session/${quotaTitleSession.id}/prompt`, { text: "second prompt after quota reset" })
+      yield* call(`/api/experimental/session/${quotaTitleSession.id}/wait`, {})
+      const recoveredTitle = yield* call<{ title: string }>(`/api/session/${quotaTitleSession.id}`).pipe(
+        Effect.flatMap((data) =>
+          data.title === "ACP Generated Title" ? Effect.succeed(data) : Effect.fail("waiting for recovered ACP title"),
+        ),
+        Effect.retry({ schedule: Schedule.spaced("25 millis"), times: 100 }),
+      )
+      expect(recoveredTitle.title).toBe("ACP Generated Title")
       expect(
         yield* generateTitle({
           backend: { ...antigravityBackend, command: [executable, "acp"] },

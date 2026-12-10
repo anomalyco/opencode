@@ -4,6 +4,16 @@ import { antigravityCommand } from "./command.js"
 import { connectAntigravity } from "./connection.js"
 import { antigravityRoute, recordContextLimit } from "./models.js"
 
+const quotaBanner =
+  /^⚠\uFE0F?\s+(?:(?:Individual|Team|Enterprise|Workspace|Daily|Weekly|Monthly|Model)\s+)?quota\s+(?:reached|exceeded)\.(?:\s+Please\s+upgrade\s+your\s+subscription[^.]*\.)?(?:\s+Resets\s+in\s+[^.]+\.?)?$/i
+
+export function antigravityOutputError(text: string) {
+  const trimmed = text.trim()
+  if (!trimmed || trimmed.includes("\n")) return
+  if (!quotaBanner.test(trimmed)) return
+  return trimmed
+}
+
 export const antigravityBackend: AcpBackend.Descriptor = {
   id: Provider.ID.antigravity,
   name: "Antigravity",
@@ -25,4 +35,5 @@ export const antigravityBackend: AcpBackend.Descriptor = {
   },
   unavailable: (model) =>
     `Model ${model.id}${model.variant ? `#${model.variant}` : ""} is unavailable; check agy and its available models`,
+  detectOutputError: antigravityOutputError,
 }

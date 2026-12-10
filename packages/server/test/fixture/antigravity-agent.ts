@@ -169,16 +169,38 @@ for await (const line of createInterface({ input: process.stdin })) {
           reply(request.id, { stopReason: "max_tokens" })
           break
         }
+        if (behavior === "quota") {
+          text("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6h.\n")
+          reply(request.id, { stopReason: "end_turn" })
+          break
+        }
         text(`ACP_COMPACTION_SUMMARY:${model}:${state.sessionId}`)
         reply(request.id, { stopReason: "end_turn" })
         break
       }
       if (input.includes("Reply with only a different title.")) {
+        const titleBehavior = await Bun.file(".acp-fixture-title")
+          .text()
+          .catch(() => "")
+        if (titleBehavior === "quota") {
+          text("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6h.\n")
+          reply(request.id, { stopReason: "end_turn" })
+          break
+        }
         text("ACP Regenerated Title")
         reply(request.id, { stopReason: "end_turn" })
         break
       }
       if (input.includes("Reply with only a short title.")) {
+        const titleBehavior = await Bun.file(".acp-fixture-title")
+          .text()
+          .catch(() => "")
+        if (titleBehavior === "quota") {
+          await Bun.write(".acp-fixture-title-quota", "seen")
+          text("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6h.\n")
+          reply(request.id, { stopReason: "end_turn" })
+          break
+        }
         if (input.includes("refuse-title")) {
           text("I cannot title this session")
           reply(request.id, { stopReason: "refusal" })

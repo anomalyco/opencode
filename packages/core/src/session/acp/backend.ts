@@ -29,6 +29,8 @@ export interface Descriptor {
   readonly loadTools: () => Promise<ToolAdapter>
   readonly resolve: (available: readonly Model.Info[], model: Model.Ref, directory: string) => Target | undefined
   readonly unavailable?: (model: Model.Ref) => string
+  /** Recognizes a backend failure banner emitted as plain output with stopReason "end_turn". */
+  readonly detectOutputError?: (text: string) => string | undefined
 }
 
 export interface Interface {
