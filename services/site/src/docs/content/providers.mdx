@@ -824,6 +824,19 @@ model name has several deployments, OpenCode uses the smallest limits among them
 falls back to `/v1/models`, which gives limits but no capabilities. Without a cache price, cached tokens are priced as
 input. The list refreshes every 10 minutes and when the key or config changes, and the last list stays during an outage.
 
+Reasoning efforts come from the model's metadata. OpenCode offers exactly the `reasoning_effort_levels` the model's
+deployments declare, in that order, so a proxy advertising `off`, `low`, `high`, `xhigh` gets those four rather than a
+generic `low`, `medium` and `high`.
+
+- When the deployments of one model name disagree, only the levels all of them declare are offered. Metadata that only
+  some deployments carry is ignored.
+- An empty list offers no effort variants. No metadata at all keeps the generic low, medium and high.
+- The model takes `default_reasoning_effort` as its default effort only when every deployment names the same effort
+  among the offered ones. The per-deployment `reasoning_effort` in `litellm_params` is not part of this endpoint's
+  answer.
+- A selected variant, or `settings.reasoningEffort` under the model in config, overrides that default.
+- The separate `reasoning_modes` metadata is a different dimension and never becomes an effort choice.
+
 Override a discovered model under `models`; your values win and the rest comes from LiteLLM. LiteLLM reports no type
 for some image models, so disable one that shows up as a chat model:
 
