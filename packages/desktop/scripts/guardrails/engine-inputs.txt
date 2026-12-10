@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-pane/src/device.rs
-# same-revision: zero-behavior-change split and deduplication of engine, handlers, and context
+# same-revision: zero-behavior-change refactor splitting cdp_ledger and extensions/{mod,cdp} into submodules
 revision 43
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
@@ -13,7 +13,11 @@ fd9a0a95d5d7b327f9bda08cbbab4a0bb2366264 apps/browser-engine/scripts/package-win
 8aece42a321c1111250fd4792fe938853f8cca63 apps/browser-engine/scripts/serve.ts
 ca1eb1771d3fa17ab0fdf8c400ea1ac0abd3c81a apps/browser-engine/src/agent.rs
 dd3064014c9a9eddda7f7f3faaa7ced684ace92e apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
-b8087c8a4d68aa9e087e176e18878818f803ff9a apps/browser-engine/src/cdp_ledger.rs
+cfb54134fcbe22ccd4ac4d8e90e256f30f59d43a apps/browser-engine/src/cdp_ledger/dispatch.rs
+06a36abbf99b8936c03840bb1a4d2a7168d84443 apps/browser-engine/src/cdp_ledger/mod.rs
+dd3b67ae558018e2b3c7f607555090829afb5e84 apps/browser-engine/src/cdp_ledger/observer/events.rs
+74624e28e74c65da8447a4e7dd507921bf8bead6 apps/browser-engine/src/cdp_ledger/observer/mod.rs
+3edbb20690580df1f147aebb90f7da586b7ed8de apps/browser-engine/src/cdp_ledger/scanner.rs
 4ed333cb2a76c058e1818d15a116f7b796d68c06 apps/browser-engine/src/cef_runtime.rs
 b58a42fb56a761fc9fc7b64343c3be78f7831b8f apps/browser-engine/src/clear_storage.rs
 b4a30a817461460e55ff5840257ed2c83266a7f7 apps/browser-engine/src/clipboard_gate.rs
@@ -43,17 +47,21 @@ a7d83769728e9873f0cffe63c31663e5634f5f93 apps/browser-engine/src/engine/open_tab
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
 1604a21152716638b4244818eb53a88593f2025d apps/browser-engine/src/engine/profile_cookies.rs
 22fc50b715114f1debd374d59e68b26925e94401 apps/browser-engine/src/engine/sign_in_gate.rs
-7925ef276fdbc09c312d2e6c641a0c21d11ff574 apps/browser-engine/src/extensions/cdp.rs
+91edc6cd52c49cb0647a88efa9b55deb2f837b56 apps/browser-engine/src/extensions/cdp/bindings.rs
+ba8bdcf8d6739b4e9104fe63629cdbe3dca37361 apps/browser-engine/src/extensions/cdp/mod.rs
+d8c78b0c0c839dd9434103632771a65b42edc58e apps/browser-engine/src/extensions/cdp/replies.rs
 bdef5b628abce239143f17c1cc7e5c8cdf5cb61b apps/browser-engine/src/extensions/context_menus.rs
 ebfb88e99491c006aacfb39989a26e843e98b91e apps/browser-engine/src/extensions/integrity.rs
+d55066b70c4368df327c79281f8eb0be67c29795 apps/browser-engine/src/extensions/lifecycle.rs
 d88f00d7440156bd620b62046767db8b91738094 apps/browser-engine/src/extensions/manifest.rs
-93e2c49cee86bcedb79267f02edf465b58c568a3 apps/browser-engine/src/extensions/mod.rs
+fd9ccb111cdc7a09aa46b1a9b3ec7619d0593648 apps/browser-engine/src/extensions/mod.rs
 c5f98834329a49745039b6b50e4ab5c2a4380751 apps/browser-engine/src/extensions/pipe.rs
 35acd01ab321839f4ffd501d90696ab3bbb16e8e apps/browser-engine/src/extensions/png.rs
 3f0a51c9f81af106a3c2225c769c231385c6bfcc apps/browser-engine/src/extensions/rpc.rs
 5335ff50466e5d28cc3b7a831ca37c32fdf789f6 apps/browser-engine/src/extensions/shim.js
 adc20d1720abda0fac35905dccdc1510c2691a93 apps/browser-engine/src/extensions/sw_wake.rs
 69f0ff0896829cf33b33044e4fdd19fb7d1e3697 apps/browser-engine/src/extensions/tab_lifecycle.rs
+657688c5eab4e3526b19fad64c981134a0fa9e55 apps/browser-engine/src/extensions/tabs.rs
 b6baf0115f183568b0e5ed0d3b8daaaf94dbce47 apps/browser-engine/src/extensions/web_nav.rs
 d43ab49400f86ef0ba36cf62f2a156c50b179a4a apps/browser-engine/src/favicon.rs
 d771373a8d6f5f11c6450842287976e9c8455256 apps/browser-engine/src/find.rs
