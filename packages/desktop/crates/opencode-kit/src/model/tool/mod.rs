@@ -3,12 +3,14 @@
 //! OpenCode metadata conventions (`opencode-kit.error`, `opencode-kit.ran`, `opencode-kit.output`,
 //! `opencode-kit.shellMessage`).
 
+mod bytes;
 pub(crate) mod calls_scan;
 pub mod codemode;
 mod cold_str;
 mod input;
 mod output_scan;
 pub mod summary;
+mod tail;
 pub(crate) mod wire_scan;
 
 use std::borrow::Cow;
@@ -17,6 +19,7 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{Map, Value, json};
 
 use super::ToolStatus;
+pub use bytes::ToolPayloadBytes;
 pub use codemode::{
     CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary,
     ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,
@@ -28,6 +31,7 @@ pub use summary::{
     CustomInputSummary, FileChangeStatus, InputScanResult, JobIdField, ToolDiagnosticSummary,
     ToolFileSummary, ToolSummary, is_chainable_patch, one_line_prefix,
 };
+pub(crate) use tail::PayloadTail;
 
 /// Where a failed tool call's error message is kept in its `metadata`.
 pub(super) const TOOL_ERROR: &str = "opencode-kit.error";
@@ -40,106 +44,6 @@ pub(super) const TOOL_OUTPUT: &str = "opencode-kit.output";
 
 /// Where a composer shell command's call is marked in its `metadata`.
 pub(super) const SHELL_MESSAGE: &str = "opencode-kit.shellMessage";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PayloadTailFull {
-    pub(crate) content_output: Option<ColdStr>,
-    pub(crate) meta_output: Option<ColdStr>,
-    pub(crate) wire_error: Option<Box<str>>,
-}
-
-/// Compact inline storage for `(content_output, meta_output, wire_error)` (`32 B` on 64-bit).
-/// Single-field common cases stay inline without extra heap allocation; multi-field combinations
-/// spill canonically into [`PayloadTailFull`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PayloadTail {
-    Empty,
-    Content(ColdStr),
-    Meta(ColdStr),
-    Error(Box<str>),
-    Full(Box<PayloadTailFull>),
-}
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<PayloadTail>() <= 32);
-
-impl PayloadTail {
-    pub(crate) fn pack(
-        content_output: Option<ColdStr>,
-        meta_output: Option<ColdStr>,
-        wire_error: Option<Box<str>>,
-    ) -> Self {
-        match (content_output, meta_output, wire_error) {
-            (None, None, None) => Self::Empty,
-            (Some(c), None, None) => Self::Content(c),
-            (None, Some(m), None) => Self::Meta(m),
-            (None, None, Some(e)) => Self::Error(e),
-            (content_output, meta_output, wire_error) => Self::Full(Box::new(PayloadTailFull {
-                content_output,
-                meta_output,
-                wire_error,
-            })),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn content_output(&self) -> Option<&ColdStr> {
-        match self {
-            Self::Content(c) => Some(c),
-            Self::Full(f) => f.content_output.as_ref(),
-            Self::Empty | Self::Meta(_) | Self::Error(_) => None,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn meta_output(&self) -> Option<&ColdStr> {
-        match self {
-            Self::Meta(m) => Some(m),
-            Self::Full(f) => f.meta_output.as_ref(),
-            Self::Empty | Self::Content(_) | Self::Error(_) => None,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn wire_error(&self) -> Option<&str> {
-        match self {
-            Self::Error(e) => Some(e),
-            Self::Full(f) => f.wire_error.as_deref(),
-            Self::Empty | Self::Content(_) | Self::Meta(_) => None,
-        }
-    }
-
-    fn has_compressible(&self) -> bool {
-        match self {
-            Self::Content(c) | Self::Meta(c) => c.can_compress(),
-            Self::Full(f) => {
-                f.content_output.as_ref().is_some_and(ColdStr::can_compress)
-                    || f.meta_output.as_ref().is_some_and(ColdStr::can_compress)
-            }
-            Self::Empty | Self::Error(_) => false,
-        }
-    }
-
-    fn compress_in_place(&mut self) -> bool {
-        match self {
-            Self::Content(c) | Self::Meta(c) => c.compress_in_place(),
-            Self::Full(f) => {
-                let a = f.content_output.as_mut().is_some_and(ColdStr::compress_in_place);
-                let b = f.meta_output.as_mut().is_some_and(ColdStr::compress_in_place);
-                a || b
-            }
-            Self::Empty | Self::Error(_) => false,
-        }
-    }
-
-    #[inline]
-    fn boxed_overhead(&self) -> usize {
-        match self {
-            Self::Full(_) => std::mem::size_of::<PayloadTailFull>(),
-            Self::Empty | Self::Content(_) | Self::Meta(_) | Self::Error(_) => 0,
-        }
-    }
-}
 
 pub(crate) struct ToolPayloadInner {
     pub(crate) summary: ToolSummary,
@@ -183,35 +87,6 @@ impl ToolPayloadInner {
         }
         m
     }
-}
-
-/// Read-only export-time byte attribution for one [`ToolPayload`] visit.
-///
-/// Separates unique resident tool-result output bytes (`content_output` + `meta_output`) from
-/// structural/summary/input/metadata/error overhead, deduplicating shared `Arc<ToolPayloadInner>`,
-/// `Arc<str>`, and `Arc<[u8]>` allocations without hashing or decompressing payload text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ToolPayloadBytes {
-    /// `true` when this `Arc<ToolPayloadInner>` was already visited in `seen`.
-    pub shared: bool,
-    /// Unique resident heap bytes of `content_output` + `meta_output` (`data.len()` for
-    /// `Compressed`, `s.len()` for `Plain`, deduplicated via `Arc::as_ptr`; `0` when `shared`).
-    pub output_bytes: usize,
-    /// Unique resident heap bytes of `ToolPayloadInner` + `ToolSummary` + `input` + `metadata` +
-    /// tail box + `wire_error` (`0` when `shared`).
-    pub other_bytes: usize,
-    /// Resident byte length of `content_output` + `meta_output` on this visit (even when `shared`,
-    /// for unique-vs-total reference diagnostics — never added into heap byte totals).
-    pub total_output_bytes: usize,
-    /// Uncompressed logical byte length of `content_output` + `meta_output` on unique payloads
-    /// (`0` when `shared`, reported in diagnostics only).
-    pub raw_output_bytes: usize,
-    /// Number of compressed `ColdStr` fields on this unique payload (`0` when `shared`).
-    pub compressed_fields: u8,
-    /// Whether non-empty `content_output` is present on this payload.
-    pub has_content_output: bool,
-    /// Whether non-empty `meta_output` is present on this payload.
-    pub has_meta_output: bool,
 }
 
 /// Shareable (`Arc`-backed) tool payload holding a pre-extracted [`ToolSummary`] alongside compact
@@ -480,92 +355,6 @@ impl ToolPayload {
             if changed {
                 self.0 = Arc::new(ToolPayloadInner { summary, input, metadata, tail });
             }
-        }
-    }
-
-    /// Approximate resident heap bytes retained by this payload's inline summary, boxed cold
-    /// summary variants, raw JSON slices, and output/error strings.
-    #[inline]
-    pub fn retained_bytes(&self) -> usize {
-        let i = &self.0;
-        std::mem::size_of::<ToolPayloadInner>()
-            .saturating_add(i.summary.boxed_bytes())
-            .saturating_add(i.input.resident_bytes())
-            .saturating_add(i.metadata.resident_bytes())
-            .saturating_add(i.tail.boxed_overhead())
-            .saturating_add(i.tail.content_output().map_or(0, ColdStr::resident_bytes))
-            .saturating_add(i.tail.meta_output().map_or(0, ColdStr::resident_bytes))
-            .saturating_add(i.tail.wire_error().map_or(0, str::len))
-    }
-
-    /// Full export-time resident heap bytes owned by this payload (including every owned `Box<str>`,
-    /// `Vec`, `ExecuteSummary`, and `CollapsedCallSummary` slice inside `ToolSummary`), skipping
-    /// shared global `"{}"` / `"null"` input and metadata singletons so breakdown export never
-    /// over-counts.
-    pub fn heap_bytes(&self) -> usize {
-        let i = &self.0;
-        std::mem::size_of::<ToolPayloadInner>()
-            .saturating_add(i.summary.heap_bytes())
-            .saturating_add(i.input.resident_bytes())
-            .saturating_add(i.metadata.resident_bytes())
-            .saturating_add(i.tail.boxed_overhead())
-            .saturating_add(i.tail.content_output().map_or(0, ColdStr::resident_bytes))
-            .saturating_add(i.tail.meta_output().map_or(0, ColdStr::resident_bytes))
-            .saturating_add(i.tail.wire_error().map_or(0, str::len))
-    }
-
-    /// Export-time read-only attribution of this payload's resident heap bytes, deduplicating shared
-    /// `Arc<ToolPayloadInner>`, `Arc<str>`, and `Arc<[u8]>` allocations through `seen` without
-    /// hashing or decompressing payload contents.
-    pub fn attributed_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> ToolPayloadBytes {
-        let i = &self.0;
-        let content = i.tail.content_output();
-        let meta_out = i.tail.meta_output();
-        let content_raw = content.map_or(0, ColdStr::raw_len);
-        let meta_raw = meta_out.map_or(0, ColdStr::raw_len);
-        let total_output_bytes = content
-            .map_or(0, ColdStr::resident_bytes)
-            .saturating_add(meta_out.map_or(0, ColdStr::resident_bytes));
-        let has_content_output = content_raw > 0;
-        let has_meta_output = meta_raw > 0;
-        if !seen.insert(Arc::as_ptr(&self.0) as usize) {
-            return ToolPayloadBytes {
-                shared: true,
-                output_bytes: 0,
-                other_bytes: 0,
-                total_output_bytes,
-                raw_output_bytes: 0,
-                compressed_fields: 0,
-                has_content_output,
-                has_meta_output,
-            };
-        }
-        let (c_res, c_raw) = content.map_or((0, 0), |c| c.resident_and_raw_bytes_dedup(seen));
-        let (m_res, m_raw) = meta_out.map_or((0, 0), |m| m.resident_and_raw_bytes_dedup(seen));
-        let output_bytes = c_res.saturating_add(m_res);
-        let raw_output_bytes = c_raw.saturating_add(m_raw);
-        let input_len = i.input.resident_bytes_dedup(seen);
-        let meta_len_raw = i.metadata.resident_bytes_dedup(seen);
-        let other_bytes = std::mem::size_of::<ToolPayloadInner>()
-            .saturating_add(i.summary.heap_bytes_dedup(Some(seen)))
-            .saturating_add(input_len)
-            .saturating_add(meta_len_raw)
-            .saturating_add(i.tail.boxed_overhead())
-            .saturating_add(i.tail.wire_error().map_or(0, str::len));
-        let compressed_fields = (u8::from(i.input.is_compressed())
-            + u8::from(i.metadata.is_compressed())
-            + u8::from(content.is_some_and(ColdStr::is_compressed))
-            + u8::from(meta_out.is_some_and(ColdStr::is_compressed)))
-        .saturating_add(i.summary.compressed_meta_count());
-        ToolPayloadBytes {
-            shared: false,
-            output_bytes,
-            other_bytes,
-            total_output_bytes,
-            raw_output_bytes,
-            compressed_fields,
-            has_content_output,
-            has_meta_output,
         }
     }
 
