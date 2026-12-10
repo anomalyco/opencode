@@ -104,7 +104,7 @@ pub fn step(state: &mut State, event: Event) -> bool {
             *state = next;
             true
         }
-        Event::StepStarted { session_id } => match state {
+        Event::StepStarted { session_id } | Event::SessionDeleted { session_id } => match state {
             State::Shown(shown) if shown.session_id == session_id => {
                 *state = State::Hidden;
                 true
@@ -113,13 +113,6 @@ pub fn step(state: &mut State, event: Event) -> bool {
         },
         Event::ModelChanged { session_id, model_key } => match state {
             State::Shown(shown) if shown.session_id == session_id && shown.model_key != model_key => {
-                *state = State::Hidden;
-                true
-            }
-            _ => false,
-        },
-        Event::SessionDeleted { session_id } => match state {
-            State::Shown(shown) if shown.session_id == session_id => {
                 *state = State::Hidden;
                 true
             }
@@ -197,21 +190,11 @@ fn decode_next(ty: &str, status: Option<u16>, body: Option<&str>) -> Option<GoNe
 
     if ty == "provider.go-limit" {
         let window = refusal.limit_name.as_deref().and_then(GoWindow::from_limit_name);
-        if !actions.is_empty() {
-            return Some(GoNext {
-                kind: GoNextKind::Limit { window, admin_only: false },
-                product_teams,
-                actions,
-            });
+        let admin_only = actions.is_empty();
+        if admin_only && (refusal.workspace.is_none() || raw_action) {
+            return None;
         }
-        if refusal.workspace.is_some() && !raw_action {
-            return Some(GoNext {
-                kind: GoNextKind::Limit { window, admin_only: true },
-                product_teams,
-                actions,
-            });
-        }
-        return None;
+        return Some(GoNext { kind: GoNextKind::Limit { window, admin_only }, product_teams, actions });
     }
 
     if actions.is_empty() {
@@ -445,16 +428,12 @@ fn small_button(p: &Pal, key: String, label: String, contrast: bool) -> El {
         .px(if contrast { 8.0 } else { 6.0 })
         .center()
         .radius(4.0);
-    if contrast {
-        submit_surface(base, p, true)
-            .focus_inset(p)
-            .child(text(label).font(UI_MED.features("\"tnum\"")).color(p.q.submit_text))
+    let (styled, color) = if contrast {
+        (submit_surface(base, p, true), p.q.submit_text)
     } else {
-        base.hover(p.hover)
-            .press(p.pressed)
-            .focus_inset(p)
-            .child(text(label).font(UI_MED.features("\"tnum\"")).color(p.faint))
-    }
+        (base.hover(p.hover).press(p.pressed), p.faint)
+    };
+    styled.focus_inset(p).child(text(label).font(UI_MED.features("\"tnum\"")).color(color))
 }
 
 /// Renders `SessionGoLimitTray` (`go-limit-tray.tsx:211-278`) when active for `session_id`.
@@ -467,27 +446,21 @@ pub(crate) fn tray(s: &App, p: &Pal, session_id: &str) -> Option<El> {
     let has_free = has_free_model(s);
     let reset = format_reset(current.reset_at, s.now_minute_ms());
 
+    let link_btn = |key: String, label: String, url: String, contrast: bool| {
+        small_button(p, key, label, contrast).on_press(move |_: &mut App, tx: &mut Tx| {
+            crate::open_in::open_external(tx, &url);
+        })
+    };
     let mut action_els: Vec<El> = Vec::new();
     match &current.next {
         Some(next) => {
             for (index, action) in next.actions.iter().enumerate() {
                 let label = action_label(action.kind, next.product_teams);
-                let url = action.url.clone();
-                let btn = small_button(p, format!("session-go-next-{index}"), label, index == 0 && !has_free)
-                    .on_press(move |_: &mut App, tx: &mut Tx| {
-                        crate::open_in::open_external(tx, &url);
-                    });
-                action_els.push(btn);
+                action_els.push(link_btn(format!("session-go-next-{index}"), label, action.url.clone(), index == 0 && !has_free));
             }
         }
         None => {
-            let label = t!("session.goLimit.extraUsage").to_owned();
-            let url = current.link.clone();
-            let btn = small_button(p, "session-go-limit-extra-usage".to_owned(), label, !has_free)
-                .on_press(move |_: &mut App, tx: &mut Tx| {
-                    crate::open_in::open_external(tx, &url);
-                });
-            action_els.push(btn);
+            action_els.push(link_btn("session-go-limit-extra-usage".to_owned(), t!("session.goLimit.extraUsage").to_owned(), current.link.clone(), !has_free));
         }
     }
     if has_free {
@@ -602,124 +575,81 @@ impl Feature<App> for GoLimitFeature {
     }
 }
 
+const GO_ACCESS_MSG: &str = "An active OpenCode Go subscription is required.";
+const GO_CONSOLE_URL: &str = "https://opencode.ai/console/wrk_go";
+
+fn go_action(kind: &str, path: &str) -> Value {
+    json!({ "kind": kind, "url": format!("{GO_CONSOLE_URL}{path}") })
+}
+
+/// Fixture `provider.go-access` (`403`) step error payload with structured `go_notices` metadata.
+pub(crate) fn go_access_error(
+    reason: &str,
+    product: Option<&str>,
+    resumes_at: Option<&str>,
+    action: (&str, &str),
+) -> Value {
+    let mut meta = json!({ "workspace": "wrk_go", "reason": reason, "action": go_action(action.0, action.1) });
+    if let Some(p) = product {
+        meta["product"] = json!(p);
+    }
+    if let Some(at) = resumes_at {
+        meta["resumesAt"] = json!(at);
+    }
+    let body = json!({ "error": { "type": "permission_error", "message": GO_ACCESS_MSG }, "metadata": meta }).to_string();
+    json!({ "type": "provider.go-access", "message": GO_ACCESS_MSG, "status": 403, "response": { "body": body } })
+}
+
+/// Fixture `provider.go-limit` (`429`) step error payload with structured `go_notices` metadata.
+pub(crate) fn go_limit_error(
+    limit_name: &str,
+    message: &str,
+    action: Option<(&str, &str)>,
+    secondary: Option<(&str, &str)>,
+) -> Value {
+    let mut meta = json!({ "workspace": "wrk_go", "limitName": limit_name, "product": "go" });
+    if let Some((kind, path)) = action {
+        meta["action"] = go_action(kind, path);
+    }
+    if let Some((kind, path)) = secondary {
+        meta["secondary"] = go_action(kind, path);
+    }
+    let body = json!({
+        "type": "error",
+        "error": { "type": "GoUsageLimitError", "message": "OpenCode Go usage limit reached" },
+        "metadata": meta,
+    })
+    .to_string();
+    json!({ "type": "provider.go-limit", "message": message, "status": 429, "retryAfterMs": 3_600_000, "response": { "body": body } })
+}
+
 fn seed_scene(s: &mut App, go_notices: bool, error: Value) {
-    crate::scenes::open_scene(s);
-    s.finish_stream();
+    crate::scenes::open_settled(s);
     let Route::Session { id, .. } = (*s.route).clone() else { return };
     let dir = s.session(&id).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
     crate::session::meta::flags::set_fixture(s, dir, "go_notices", go_notices);
     let now = *s.now_ms;
-    s.apply_event(
-        "session.prompted",
-        &json!({ "sessionID": id, "messageID": "msg_go_scene_user", "text": "Refactor the parser", "eventCreated": now }),
-    );
-    s.apply_event(
-        "session.step.started",
-        &json!({ "sessionID": id, "assistantMessageID": "msg_go_scene", "eventCreated": now + 1 }),
-    );
-    s.apply_event(
-        "session.step.failed",
-        &json!({
-            "sessionID": id,
-            "assistantMessageID": "msg_go_scene",
-            "eventCreated": now + 2,
-            "error": error,
-        }),
-    );
+    s.apply_event("session.prompted", &json!({ "sessionID": id, "messageID": "msg_go_scene_user", "text": "Refactor the parser", "eventCreated": now }));
+    s.apply_event("session.step.started", &json!({ "sessionID": id, "assistantMessageID": "msg_go_scene", "eventCreated": now + 1 }));
+    s.apply_event("session.step.failed", &json!({ "sessionID": id, "assistantMessageID": "msg_go_scene", "eventCreated": now + 2, "error": error }));
 }
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("go-limit", |s| {
         let body = json!({ "metadata": { "workspace": "wrk_go", "limitName": "5 hour" } }).to_string();
-        seed_scene(s, false, json!({
-            "type": "provider.go-limit",
-            "message": "OpenCode Go 5 hour usage limit reached.",
-            "status": 429,
-            "retryAfterMs": 3_600_000,
-            "response": { "body": body },
-        }));
+        seed_scene(s, false, json!({ "type": "provider.go-limit", "message": "OpenCode Go 5 hour usage limit reached.", "status": 429, "retryAfterMs": 3_600_000, "response": { "body": body } }));
     }),
-    ("go-notices-ended", |s| {
-        let body = json!({
-            "error": { "type": "permission_error", "message": "An active OpenCode Go subscription is required." },
-            "metadata": {
-                "workspace": "wrk_go",
-                "reason": "ended",
-                "action": { "kind": "renew", "url": "https://opencode.ai/console/wrk_go/go?comeback=1" },
-            },
-        }).to_string();
-        seed_scene(s, true, json!({
-            "type": "provider.go-access",
-            "message": "An active OpenCode Go subscription is required.",
-            "status": 403,
-            "response": { "body": body },
-        }));
-    }),
-    ("go-notices-limit", |s| {
-        let body = json!({
-            "type": "error",
-            "error": { "type": "GoUsageLimitError", "message": "OpenCode Go usage limit reached" },
-            "metadata": {
-                "workspace": "wrk_go",
-                "limitName": "5 hour",
-                "product": "go",
-                "action": { "kind": "extra_usage", "url": "https://opencode.ai/console/wrk_go/go?use_balance=1" },
-                "secondary": { "kind": "upgrade", "url": "https://opencode.ai/console/wrk_go/go?upgrade=1" },
-            },
-        }).to_string();
-        seed_scene(s, true, json!({
-            "type": "provider.go-limit",
-            "message": "OpenCode Go 5 hour usage limit reached.",
-            "status": 429,
-            "retryAfterMs": 3_600_000,
-            "response": { "body": body },
-        }));
-    }),
-    ("go-notices-lapsed", |s| {
-        let body = json!({
-            "error": { "type": "permission_error", "message": "An active OpenCode Go subscription is required." },
-            "metadata": {
-                "workspace": "wrk_go",
-                "reason": "lapsed",
-                "action": { "kind": "pay", "url": "https://opencode.ai/console/wrk_go/go?pay=next-month" },
-            },
-        }).to_string();
-        seed_scene(s, true, json!({
-            "type": "provider.go-access",
-            "message": "An active OpenCode Go subscription is required.",
-            "status": 403,
-            "response": { "body": body },
-        }));
-    }),
-    ("go-notices-member", |s| {
-        let body = json!({
-            "type": "error",
-            "error": { "type": "GoUsageLimitError", "message": "OpenCode Go usage limit reached" },
-            "metadata": { "workspace": "wrk_go", "limitName": "monthly", "product": "go" },
-        }).to_string();
-        seed_scene(s, true, json!({
-            "type": "provider.go-limit",
-            "message": "OpenCode Go monthly usage limit reached.",
-            "status": 429,
-            "retryAfterMs": 3_600_000,
-            "response": { "body": body },
-        }));
-    }),
+    ("go-notices-ended", |s| seed_scene(s, true, go_access_error("ended", None, None, ("renew", "/go?comeback=1")))),
+    ("go-notices-limit", |s| seed_scene(s, true, go_limit_error("5 hour", "OpenCode Go 5 hour usage limit reached.", Some(("extra_usage", "/go?use_balance=1")), Some(("upgrade", "/go?upgrade=1"))))),
+    ("go-notices-lapsed", |s| seed_scene(s, true, go_access_error("lapsed", None, None, ("pay", "/go?pay=next-month")))),
+    ("go-notices-member", |s| seed_scene(s, true, go_limit_error("monthly", "OpenCode Go monthly usage limit reached.", None, None))),
     ("go-notices-balance", |s| {
         let body = json!({
             "type": "error",
             "error": { "type": "CreditsError", "message": "Your OpenCode Go limit is used up." },
-            "metadata": {
-                "workspace": "wrk_go",
-                "source": "go_balance",
-                "action": { "kind": "add_balance", "url": "https://opencode.ai/console/wrk_go/billing?credits=1" },
-            },
-        }).to_string();
-        seed_scene(s, true, json!({
-            "type": "provider.quota",
-            "message": "Your OpenCode Go limit is used up.",
-            "status": 402,
-            "response": { "body": body },
-        }));
+            "metadata": { "workspace": "wrk_go", "source": "go_balance", "action": go_action("add_balance", "/billing?credits=1") },
+        })
+        .to_string();
+        seed_scene(s, true, json!({ "type": "provider.quota", "message": "Your OpenCode Go limit is used up.", "status": 402, "response": { "body": body } }));
     }),
 ]);

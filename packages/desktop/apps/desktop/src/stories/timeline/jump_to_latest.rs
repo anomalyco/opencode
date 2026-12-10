@@ -27,10 +27,10 @@ const VARIANTS: &[(&str, usize)] = &[
 
 const KEYS: &[Trigger] = &[
     replay(open),
-    Trigger { key: 'u', label: "Scroll up", run: scroll_up },
-    Trigger { key: 'b', label: "Back to latest", run: scroll_bottom },
-    Trigger { key: 'c', label: "Cycle style", run: cycle_style },
-    Trigger { key: 'a', label: "Toggle subagents", run: toggle_activity },
+    Trigger::key('u', "Scroll up", scroll_up),
+    Trigger::key('b', "Back to latest", scroll_bottom),
+    Trigger::key('c', "Cycle style", cycle_style),
+    Trigger::key('a', "Toggle subagents", toggle_activity),
 ];
 
 const CODE_PROMPT: &str =
@@ -83,64 +83,46 @@ fn set_subagents(s: &mut App, active: bool) {
     let id = sid(s);
     s.sessions.retain(|info| !info.id.starts_with("ses_jump_sub_"));
     s.running.retain(|rid| !rid.starts_with("ses_jump_sub_"));
+    let now = *s.now_ms;
+    if let Some(opencode_kit::model::Message::Assistant(a)) =
+        s.transcripts.get_mut(&id).and_then(|t| t.messages.last_mut())
+    {
+        a.completed = (!active).then_some(now).into();
+    }
     if active {
-        if let Some(opencode_kit::model::Message::Assistant(a)) =
-            s.transcripts.get_mut(&id).and_then(|t| t.messages.last_mut())
-        {
-            a.completed = None.into();
-        }
         s.running.insert(id.clone());
-        let (project, directory) = s
-            .session(&id)
-            .map(|from| (from.project.clone(), from.directory.share()))
-            .unwrap_or_else(|| (Default::default(), opencode_kit::model::intern_directory(&s.default_dir)));
-        for (k, title) in [(1, "Audit surface tokens"), (2, "Verify narrow clearance")] {
-            let sub_id = format!("ses_jump_sub_{k}");
-            let ago = (k as i64) * 12_000;
-            s.sessions.push(opencode_kit::model::SessionInfo {
-                id: sub_id.as_str().into(),
-                parent: Some(Box::from(id.as_str())),
-                project: project.clone(),
-                directory: directory.share(),
-                title: title.into(),
-                agent: opencode_kit::model::intern_agent_opt("explore"),
-                created: *s.now_ms - ago,
-                updated: *s.now_ms,
-                ..Default::default()
-            });
-            s.running.insert(sub_id);
-        }
+        crate::stories::scenes::seed_subagents(
+            s,
+            &id,
+            "explore",
+            &[("ses_jump_sub_1", "Audit surface tokens", now - 12_000, now), ("ses_jump_sub_2", "Verify narrow clearance", now - 24_000, now)],
+            true,
+        );
     } else {
         s.running.remove(&id);
-        if let Some(opencode_kit::model::Message::Assistant(a)) =
-            s.transcripts.get_mut(&id).and_then(|t| t.messages.last_mut())
-        {
-            a.completed = Some(*s.now_ms).into();
-        }
     }
 }
 
 fn seed_code_turn(s: &mut App) {
     let id = sid(s);
-    if s.transcripts
-        .get(&id)
-        .is_some_and(|t| t.messages.iter().any(|m| m.id() == "msg_zzzzjump_a1"))
-    {
+    let reply = "msg_zzzzjump_a1";
+    if s.transcripts.get(&id).is_some_and(|t| t.messages.iter().any(|m| m.id() == reply)) {
         return;
     }
-    let user = "msg_zzzzjump_u1";
-    let reply = "msg_zzzzjump_a1";
-    s.apply_event("session.user.created", &json!({ "sessionID": id, "userMessageID": user, "text": CODE_PROMPT }));
-    s.apply_event("session.execution.started", &json!({ "sessionID": id, "assistantMessageID": reply }));
-    s.apply_event(
-        "session.step.started",
-        &json!({ "sessionID": id, "assistantMessageID": reply, "agent": "build", "model": { "id": "claude-sonnet-4-5", "providerID": "anthropic" } }),
-    );
-    s.apply_event("session.text.started", &json!({ "sessionID": id, "assistantMessageID": reply, "ordinal": 0 }));
-    s.apply_event("session.text.delta", &json!({ "sessionID": id, "assistantMessageID": reply, "ordinal": 0, "delta": CODE_REPLY }));
-    s.apply_event("session.text.ended", &json!({ "sessionID": id, "assistantMessageID": reply, "ordinal": 0 }));
-    s.apply_event("session.step.succeeded", &json!({ "sessionID": id, "assistantMessageID": reply }));
-    s.apply_event("session.execution.succeeded", &json!({ "sessionID": id, "assistantMessageID": reply }));
+    s.apply_event("session.user.created", &json!({ "sessionID": id, "userMessageID": "msg_zzzzjump_u1", "text": CODE_PROMPT }));
+    for (ty, mut data) in [
+        ("session.execution.started", json!({})),
+        ("session.step.started", json!({ "agent": "build", "model": { "id": "claude-sonnet-4-5", "providerID": "anthropic" } })),
+        ("session.text.started", json!({ "ordinal": 0 })),
+        ("session.text.delta", json!({ "ordinal": 0, "delta": CODE_REPLY })),
+        ("session.text.ended", json!({ "ordinal": 0 })),
+        ("session.step.succeeded", json!({})),
+        ("session.execution.succeeded", json!({})),
+    ] {
+        data["sessionID"] = id.clone().into();
+        data["assistantMessageID"] = reply.into();
+        s.apply_event(ty, &data);
+    }
 }
 
 fn open(s: &mut App, tx: &mut Play<App>) {
@@ -148,14 +130,9 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     *s.composer = TextEdit::new("");
     s.composer.focused = false;
     match *s.fixture_run.variant {
-        1 => {
+        v @ (1 | 2) => {
             seed_code_turn(s);
-            set_subagents(s, false);
-            tx.after(0.1, |s, tx| tx.scroll_to(scroll_key(s), 0.0, 420.0));
-        }
-        2 => {
-            seed_code_turn(s);
-            set_subagents(s, true);
+            set_subagents(s, v == 2);
             tx.after(0.1, |s, tx| tx.scroll_to(scroll_key(s), 0.0, 420.0));
         }
         _ => {

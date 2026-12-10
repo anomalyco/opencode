@@ -59,10 +59,16 @@ pub struct Trigger {
     pub run: Step<App>,
 }
 
+impl Trigger {
+    pub const fn key(key: char, label: &'static str, run: Step<App>) -> Self {
+        Self { key, label, run }
+    }
+}
+
 /// The R trigger: sets the story up in its fresh world and starts its motion; it runs when the
 /// story is chosen and on each replay.
 pub const fn replay(run: Step<App>) -> Trigger {
-    Trigger { key: 'r', label: "Replay", run }
+    Trigger::key('r', "Replay", run)
 }
 
 #[derive(Clone, Copy)]
@@ -98,69 +104,43 @@ impl Story {
     }
 }
 
-/// What the Composer story shows.
-const COMPOSER_VARIANTS: &[(&str, usize)] = &[("Empty", 0), ("Draft", 1), ("Queued", 2), ("Subagent running", 3), ("Long paste", 4)];
-
-const COMPOSER_KNOBS: &[Group] = &[Group::new("Composer", "stage", &[CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING])];
 pub(crate) const ROW_KNOBS: &[Group] = &[Group::new("Rows", "stage", &[ROW_GROWTH])];
-const WORKING_KNOBS: &[Group] = &[WORKING];
-const ACTIONS_KNOBS: &[Group] = &[Group::new("Turn actions", "stage", &[ACTIONS_TAIL])];
-const SUBAGENT_KNOBS: &[Group] = &[Group::new("Subagent", "stage", &[CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING])];
-const IMAGE_KNOBS: &[Group] = &[Group::new("Images", "stage", &[IMAGE_FLIGHT, ROW_GROWTH])];
-
-const COMPOSER_KEYS: &[Trigger] = &[replay(composer_open)];
-const HEADER_KEYS: &[Trigger] = &[replay(|s, _| s.finish_stream())];
-const ARRIVAL_KEYS: &[Trigger] = &[replay(arrival_open), Trigger { key: 'a', label: "Another arrives", run: arrive }];
-const SEND_KEYS: &[Trigger] = &[replay(send_open), Trigger { key: 's', label: "Send", run: send }];
-const STREAM_KEYS: &[Trigger] = &[replay(stream_open), Trigger { key: 'f', label: "Finish the stream", run: finish_stream }];
-const TOOL_KEYS: &[Trigger] = &[replay(tools_open), Trigger { key: 't', label: "Fold or unfold the tools", run: fold_tools }];
-const WORKING_KEYS: &[Trigger] = &[
-    Trigger { key: 'r', label: "Restart the run", run: working_open },
-    Trigger { key: 'l', label: "Change the label", run: relabel },
-    Trigger { key: 'd', label: "End the run", run: finish },
-];
-const TURN_KEYS: &[Trigger] = &[replay(actions_open), Trigger { key: 'w', label: "Start working", run: start }, Trigger { key: 'f', label: "Finish", run: finish }];
-const STEER_KEYS: &[Trigger] = &[
-    replay(steer_open),
-    Trigger { key: 's', label: "Steer", run: steer },
-    Trigger { key: 'd', label: "Deliver", run: deliver },
-    Trigger { key: 'q', label: "Queue one", run: |s, tx| prompt(s, QUEUED_TEXT, true, tx) },
-    Trigger { key: 'f', label: "Finish the turn", run: finish },
-];
-const QUEUE_KEYS: &[Trigger] = &[
-    replay(queue_open),
-    Trigger { key: 'q', label: "Queue one", run: queue },
-    Trigger { key: 'd', label: "Deliver the oldest", run: deliver_queued },
-];
-const SUBAGENT_KEYS: &[Trigger] = &[replay(subagent_open), Trigger { key: 's', label: "Start the subagent", run: start_child }, Trigger { key: 'f', label: "Finish it", run: finish_child }];
-const IMAGE_KEYS: &[Trigger] = &[
-    replay(images_open),
-    Trigger { key: 'o', label: "Open the first image", run: view_image },
-    Trigger { key: 'z', label: "Zoom in", run: |s, tx| s.composer_ext.attach.store.zoom.zoom_in(tx) },
-    Trigger { key: 'e', label: "Escape", run: |_, tx| tx.press(rune::Key::Escape) },
-];
 
 /// Shared descriptor for the interactive Composer story (also included in the opt-in wasm preview).
 pub(crate) const COMPOSER_STORY_PATH: &str = "Composer/Composer";
-const COMPOSER_STORY: Story =
-    Story::composer(COMPOSER_STORY_PATH, COMPOSER_KEYS).knobs(COMPOSER_KNOBS).variants(COMPOSER_VARIANTS);
+const COMPOSER_STORY: Story = Story::composer(COMPOSER_STORY_PATH, &[replay(composer_open)])
+    .knobs(&[Group::new("Composer", "stage", &[CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING])])
+    .variants(&[("Empty", 0), ("Draft", 1), ("Queued", 2), ("Subagent running", 3), ("Long paste", 4)]);
 
 slice!(pub STORY_LIST: Story);
 
 register!(STORY_LIST: Story = [
     Story { path: "Composer/Composer", ..COMPOSER_STORY },
-    Story::session("Composer/Queue dock", QUEUE_KEYS).knobs(ROW_KNOBS),
-    Story { path: "Header/Session header", scene: |s| stage(s, header_view), knobs: &[], keys: HEADER_KEYS, variants: &[] },
-    Story::session("Timeline/Remote prompt", ARRIVAL_KEYS),
-    Story::session("Timeline/Send", SEND_KEYS).knobs(ROW_KNOBS),
-    Story::session("Timeline/Streaming text", STREAM_KEYS).knobs(ROW_KNOBS),
-    Story::session("Timeline/Tool rows", TOOL_KEYS).knobs(ROW_KNOBS),
-    Story::session("Timeline/Working", WORKING_KEYS).knobs(WORKING_KNOBS),
-    Story::session("Timeline/Steer and Pending", STEER_KEYS).knobs(ROW_KNOBS),
-    Story::session("Timeline/Subagent", SUBAGENT_KEYS).knobs(SUBAGENT_KNOBS),
-    Story::session("Timeline/Images", IMAGE_KEYS).knobs(IMAGE_KNOBS),
-    Story::session("Timeline/Turn actions", TURN_KEYS).knobs(ACTIONS_KNOBS),
-    Story::session("Timeline/Copy tick", COPY_KEYS).knobs(&[crate::copied::GROUP]),
+    Story::session("Composer/Queue dock", &[replay(queue_open), Trigger::key('q', "Queue one", queue), Trigger::key('d', "Deliver the oldest", deliver_queued)]).knobs(ROW_KNOBS),
+    Story { path: "Header/Session header", scene: |s| stage(s, header_view), knobs: &[], keys: &[replay(|s, _| s.finish_stream())], variants: &[] },
+    Story::session("Timeline/Remote prompt", &[replay(|s, tx| { s.finish_stream(); tx.after(0.4, arrive); }), Trigger::key('a', "Another arrives", arrive)]),
+    Story::session("Timeline/Send", &[replay(|s, tx| { s.finish_stream(); *s.composer = TextEdit::new(SEND_TEXT); tx.after(0.6, send); }), Trigger::key('s', "Send", send)]).knobs(ROW_KNOBS),
+    Story::session("Timeline/Streaming text", &[replay(stream_open), Trigger::key('f', "Finish the stream", |s, _| while let Some((_, ty, d)) = s.fixture_run.playback.pop_front() { s.apply_event(&ty, &d); })]).knobs(ROW_KNOBS),
+    Story::session("Timeline/Tool rows", &[replay(|s, tx| { s.finish_stream(); tx.after(0.4, send); tx.after(4.6, fold_tools); tx.after(6.2, fold_tools); }), Trigger::key('t', "Fold or unfold the tools", fold_tools)]).knobs(ROW_KNOBS),
+    Story::session("Timeline/Working", &[Trigger::key('r', "Restart the run", |s, tx| { s.finish_stream(); tx.after(0.4, start); }), Trigger::key('l', "Change the label", relabel), Trigger::key('d', "End the run", finish)]).knobs(&[WORKING]),
+    Story::session("Timeline/Steer and Pending", &[
+        replay(steer_open),
+        Trigger::key('s', "Steer", steer),
+        Trigger::key('d', "Deliver", |s, tx| deliver_next(s, false, tx)),
+        Trigger::key('q', "Queue one", |s, tx| prompt(s, QUEUED_TEXT, true, tx)),
+        Trigger::key('f', "Finish the turn", finish),
+    ]).knobs(ROW_KNOBS),
+    Story::session("Timeline/Subagent", &[replay(subagent_open), Trigger::key('s', "Start the subagent", |s, tx| child_exec(s, false, tx)), Trigger::key('f', "Finish it", |s, tx| child_exec(s, true, tx))])
+        .knobs(&[Group::new("Subagent", "stage", &[CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING])]),
+    Story::session("Timeline/Images", &[
+        replay(images_open),
+        Trigger::key('o', "Open the first image", view_image),
+        Trigger::key('z', "Zoom in", |s, tx| s.composer_ext.attach.store.zoom.zoom_in(tx)),
+        Trigger::key('e', "Escape", |_, tx| tx.press(rune::Key::Escape)),
+    ]).knobs(&[Group::new("Images", "stage", &[IMAGE_FLIGHT, ROW_GROWTH])]),
+    Story::session("Timeline/Turn actions", &[replay(|s, tx| { finish_running(s); tx.after(1.0, finish); }), Trigger::key('w', "Start working", start), Trigger::key('f', "Finish", finish)])
+        .knobs(&[Group::new("Turn actions", "stage", &[ACTIONS_TAIL])]),
+    Story::session("Timeline/Copy tick", &[replay(copy_last)]).knobs(&[crate::copied::GROUP]),
 ]);
 
 /// Every story, in the storybook's order.
@@ -185,16 +165,13 @@ pub(crate) fn ordered<T>(mut items: Vec<T>, order: &[&str], name: impl Fn(&T) ->
     items
 }
 
-const COPY_KEYS: &[Trigger] = &[replay(copy_last)];
-
 /// Copies the session's last reply, as pressing its Copy does.
 fn copy_last(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     *s.timeline_fx.copied = crate::copied::Copied::default();
-    let id = sid(s);
     let last = s
         .transcripts
-        .get(&id)
+        .get(&sid(s))
         .and_then(|t| t.messages.iter().rev().find(|m| matches!(m, Message::Assistant(_))))
         .map(|m| m.id().to_owned());
     if let Some(m) = last {
@@ -260,8 +237,18 @@ pub fn playground() -> Playground<App> {
                     || s.kernel.slots.get(&crate::fork::FORK).search.focused
                     || s.find_focused())
         })
-        .folds(load_folds, save_folds)
-        .widths(load_widths, save_widths);
+        .folds(
+            || dev_json("storybook").and_then(|mut v| serde_json::from_value(v["folded"].take()).ok()).unwrap_or_default(),
+            |folded: &[String]| set_dev_json("storybook", json!({ "folded": folded })),
+        )
+        .widths(
+            || {
+                let v = dev_json("storybook.widths");
+                let w = |k: &str| v.as_ref().and_then(|v| v[k].as_f64()).map_or(0.0, |w| w as f32);
+                (w("list"), w("side"))
+            },
+            |list: f32, side: f32| set_dev_json("storybook.widths", json!({ "list": list, "side": side })),
+        );
     for st in stories() {
         for t in st.keys {
             pg = pg.trigger(st.path, t.key, t.label, t.run);
@@ -277,38 +264,19 @@ pub fn playground() -> Playground<App> {
     pg
 }
 
-/// Whether storybook folds and column widths read/write persistent storage.
+/// Whether storybook folds and column widths read/write persistent storage (`rune.dev`).
 /// Disabled in headless runs and in the opt-in static browser playground (`web-preview`).
 fn persist_storybook() -> bool {
     !crate::headless() && !cfg!(all(target_arch = "wasm32", feature = "web-preview"))
 }
 
-/// The groups folded in the list, kept in the app's database (`rune.dev` `storybook`, in the
-/// boot packet). Headless runs and browser previews neither read nor write them.
-fn load_folds() -> Vec<String> {
-    if !persist_storybook() {
-        return Vec::new();
-    }
-    crate::storage::json(crate::storage::DEV, "storybook").and_then(|mut v| serde_json::from_value(v["folded"].take()).ok()).unwrap_or_default()
+fn dev_json(key: &str) -> Option<Value> {
+    persist_storybook().then(|| crate::storage::json(crate::storage::DEV, key)).flatten()
 }
 
-/// The story list's and side column's widths, beside the folds (Rune keeps them in a file of its
-/// own unless the app does). Zero leaves Rune's defaults.
-fn load_widths() -> (f32, f32) {
-    let v = if persist_storybook() { crate::storage::json(crate::storage::DEV, "storybook.widths") } else { None };
-    let w = |k: &str| v.as_ref().and_then(|v| v[k].as_f64()).map_or(0.0, |w| w as f32);
-    (w("list"), w("side"))
-}
-
-fn save_widths(list: f32, side: f32) {
+fn set_dev_json(key: &str, value: Value) {
     if persist_storybook() {
-        crate::storage::set_json(crate::storage::DEV, "storybook.widths", &json!({ "list": list, "side": side }));
-    }
-}
-
-fn save_folds(folded: &[String]) {
-    if persist_storybook() {
-        crate::storage::set_json(crate::storage::DEV, "storybook", &json!({ "folded": folded }));
+        crate::storage::set_json(crate::storage::DEV, key, &value);
     }
 }
 
@@ -503,25 +471,12 @@ fn pending(s: &mut App) {
     inbox.upsert(item("msg_story_queue", QUEUED_TEXT, Delivery::Queue));
 }
 
-/// A prompt from another client lands without an entrance.
-fn arrival_open(s: &mut App, tx: &mut Play<App>) {
-    s.finish_stream();
-    tx.after(0.4, arrive);
-}
-
 fn arrive(s: &mut App, tx: &mut Play<App>) {
     let sends = s.kernel.slots.get_mut(&crate::app::FIXTURE_SENDS);
     *sends += 1;
     let n = *sends as usize;
     let text = ["Sent from my phone: does this cover the laptop waking on battery too?", "And on a flaky hotel network?", "One more: what about a VPN dropping?"];
     emit(s, "session.prompted", json!({ "messageID": format!("{ARRIVED}{n}"), "text": text[(n - 1) % text.len()] }), tx);
-}
-
-/// A draft in the composer, sent; the fixture's reply plays under it.
-fn send_open(s: &mut App, tx: &mut Play<App>) {
-    s.finish_stream();
-    *s.composer = TextEdit::new(SEND_TEXT);
-    tx.after(0.6, send);
 }
 
 fn send(s: &mut App, tx: &mut Play<App>) {
@@ -541,23 +496,11 @@ pub(crate) fn stream_open(s: &mut App, _: &mut Play<App>) {
     s.start_stream_if_due(&id);
 }
 
-fn finish_stream(s: &mut App, _: &mut Play<App>) {
-    while let Some((_, ty, data)) = s.fixture_run.playback.pop_front() {
-        s.apply_event(&ty, &data);
-    }
-}
 
-/// A send whose reply calls two tools; the group they fold into opens and closes after.
-fn tools_open(s: &mut App, tx: &mut Play<App>) {
-    s.finish_stream();
-    tx.after(0.4, send);
-    tx.after(4.6, fold_tools);
-    tx.after(6.2, fold_tools);
-}
 
-/// Opens or closes the last group of tools in the timeline.
-fn fold_tools(s: &mut App, _: &mut Play<App>) {
-    let Some(t) = s.transcripts.get(&sid(s)) else { return };
+/// Key of the last folded tool group in the open session's latest turn.
+pub(crate) fn last_tool_group_key(s: &App) -> Option<String> {
+    let t = s.transcripts.get(&sid(s))?;
     let mut steps = Vec::new();
     for m in &t.messages {
         match m {
@@ -565,19 +508,23 @@ fn fold_tools(s: &mut App, _: &mut Play<App>) {
             _ => steps.clear(),
         }
     }
-    let key = turns::fold(&steps, false).into_iter().rev().find_map(|b| match b {
+    turns::fold(&steps, false).into_iter().rev().find_map(|b| match b {
         Block::Group { key, .. } => Some(key),
         _ => None,
-    });
-    if let Some(k) = key {
+    })
+}
+
+/// Opens or closes the last group of tools in the timeline.
+fn fold_tools(s: &mut App, _: &mut Play<App>) {
+    if let Some(k) = last_tool_group_key(s) {
         s.toggle_expanded(&k);
     }
 }
 
-/// The finished session starts working: Working joins the end with its shimmer.
-fn working_open(s: &mut App, tx: &mut Play<App>) {
+fn finish_running(s: &mut App) {
     s.finish_stream();
-    tx.after(0.4, start);
+    let id = sid(s);
+    s.running.insert(id);
 }
 
 fn start(s: &mut App, tx: &mut Play<App>) {
@@ -597,22 +544,12 @@ fn relabel(s: &mut App, _: &mut Play<App>) {
     s.timeline_fx.working.relabel(LABELS[(at + 1) % LABELS.len()], now);
 }
 
-/// Working, until the turn finishes and its actions take its place.
-fn actions_open(s: &mut App, tx: &mut Play<App>) {
-    s.finish_stream();
-    let id = sid(s);
-    s.running.insert(id);
-    tx.after(1.0, finish);
-}
-
 /// A steer sent while the session works shows in place as Pending, and lands when it's delivered.
 fn steer_open(s: &mut App, tx: &mut Play<App>) {
-    s.finish_stream();
-    let id = sid(s);
-    s.running.insert(id);
+    finish_running(s);
     *s.composer = TextEdit::new(STEER_TEXT);
     tx.after(0.5, |s, tx| prompt(s, STEER_TEXT, false, tx));
-    tx.after(2.3, deliver);
+    tx.after(2.3, |s, tx| deliver_next(s, false, tx));
 }
 
 fn steer(s: &mut App, tx: &mut Play<App>) {
@@ -620,18 +557,16 @@ fn steer(s: &mut App, tx: &mut Play<App>) {
     prompt(s, if steering == 0 { STEER_TEXT } else { STEER_AGAIN }, false, tx);
 }
 
-/// The server delivers the oldest steer.
-fn deliver(s: &mut App, tx: &mut Play<App>) {
-    let Some(id) = s.inbox_for(&sid(s)).and_then(|i| i.steering().next()).map(|i| i.id.clone()) else { return };
-    emit(s, "session.inbox.delivered", json!({ "inboxID": id }), tx);
+fn deliver_next(s: &mut App, queued: bool, tx: &mut Tx) {
+    if let Some(id) = s.inbox_for(&sid(s)).and_then(|i| if queued { i.queued().next() } else { i.steering().next() }).map(|i| i.id.clone()) {
+        emit(s, "session.inbox.delivered", json!({ "inboxID": id }), tx);
+    }
 }
 
 /// Two prompts queued while the session works open the dock out of the composer's top edge;
 /// delivered one by one, they leave it and it closes back behind the composer.
 fn queue_open(s: &mut App, tx: &mut Play<App>) {
-    s.finish_stream();
-    let id = sid(s);
-    s.running.insert(id);
+    finish_running(s);
     tx.after(0.4, queue);
     tx.after(1.2, queue);
     tx.after(2.4, deliver_queued);
@@ -645,24 +580,20 @@ pub(crate) fn queue(s: &mut App, tx: &mut Play<App>) {
 
 /// The server delivers the oldest queued prompt.
 pub(crate) fn deliver_queued(s: &mut App, tx: &mut Play<App>) {
-    let Some(id) = s.inbox_for(&sid(s)).and_then(|i| i.queued().next()).map(|i| i.id.clone()) else { return };
-    emit(s, "session.inbox.delivered", json!({ "inboxID": id }), tx);
+    deliver_next(s, true, tx);
 }
 
 /// The review subagent runs, with the capsule over the composer, and finishes.
 fn subagent_open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     s.running.remove(CHILD);
-    tx.after(0.4, start_child);
-    tx.after(2.8, finish_child);
+    tx.after(0.4, |s, tx| child_exec(s, false, tx));
+    tx.after(2.8, |s, tx| child_exec(s, true, tx));
 }
 
-fn start_child(s: &mut App, tx: &mut Play<App>) {
-    emit(s, "session.execution.started", json!({ "sessionID": CHILD }), tx);
-}
-
-fn finish_child(s: &mut App, tx: &mut Play<App>) {
-    emit(s, "session.execution.succeeded", json!({ "sessionID": CHILD }), tx);
+fn child_exec(s: &mut App, succeeded: bool, tx: &mut Tx) {
+    let ty = if succeeded { "session.execution.succeeded" } else { "session.execution.started" };
+    emit(s, ty, json!({ "sessionID": CHILD }), tx);
 }
 
 /// Two screenshots, made once so their thumbnails keep their identity across replays.

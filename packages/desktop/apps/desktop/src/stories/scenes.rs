@@ -10,9 +10,13 @@ pub(crate) fn open_scene(s: &mut App) {
     }
 }
 
-pub(crate) fn busy_scene(s: &mut App) {
+pub(crate) fn open_settled(s: &mut App) {
     open_scene(s);
     s.finish_stream();
+}
+
+pub(crate) fn busy_scene(s: &mut App) {
+    open_settled(s);
     if let Route::Session { id, .. } = (*s.route).clone() {
         if let Some(Message::Assistant(a)) = s.transcripts.get_mut(&id).and_then(|t| t.messages.last_mut()) {
             a.completed = None.into();
@@ -25,6 +29,52 @@ pub(crate) fn busy_scene(s: &mut App) {
 pub(crate) fn side_tabs(s: &mut App) {
     s.settings.tab_layout = crate::layout_state::TabLayout::Vertical;
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.tab_layout);
+}
+
+fn open_side_tabs(s: &mut App) {
+    open_settled(s);
+    side_tabs(s);
+}
+
+fn open_consolidated_list(s: &mut App) {
+    open_settled(s);
+    s.settings.sidebar_organize = crate::settings::Organize::Consolidated;
+    s.settings.navigation = crate::settings::Navigation::List;
+    *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
+}
+
+/// Ensures each `(id, title, created, updated)` child session exists under `parent` (inheriting
+/// its project and directory, falling back to `default_dir`) and marks it running when `running`.
+pub(crate) fn seed_subagents(
+    s: &mut App,
+    parent: &str,
+    agent: &str,
+    specs: &[(&str, &str, i64, i64)],
+    running: bool,
+) {
+    let (project, directory) = s
+        .session(parent)
+        .map(|from| (from.project.clone(), from.directory.share()))
+        .unwrap_or_else(|| (Default::default(), opencode_kit::model::intern_directory(&s.default_dir)));
+    let agent = opencode_kit::model::intern_agent_opt(agent);
+    for &(id, title, created, updated) in specs {
+        if !s.sessions.iter().any(|info| info.id == id) {
+            s.sessions.push(opencode_kit::model::SessionInfo {
+                id: id.into(),
+                parent: Some(Box::from(parent)),
+                project: project.clone(),
+                directory: directory.share(),
+                title: title.into(),
+                agent: agent.clone(),
+                created,
+                updated,
+                ..Default::default()
+            });
+        }
+        if running {
+            s.running.insert(id.into());
+        }
+    }
 }
 
 /// A named scene: `--snap SCENE` and `--list-scenes`.
@@ -87,10 +137,7 @@ rune_register::slice!(pub(crate) SCENE_LIST: Scene);
 
 rune_register::register!(SCENE_LIST: Scene = [
     ("home", |_| {}),
-    ("session", |s| {
-        open_scene(s);
-        s.finish_stream();
-    }),
+    ("session", open_settled),
     ("streaming", streaming_scene),
     // The open session's turn still running, so Enter steers and ⌘⏎ queues.
     ("busy", busy_scene),
@@ -105,33 +152,15 @@ rune_register::register!(SCENE_LIST: Scene = [
     // Running turn with two active subagents so Working sits above the floating subagents pill.
     ("busy-subagents", |s| {
         busy_scene(s);
-        let parent = crate::stories::sid(s);
-        let dir = (*s.default_dir).clone();
-        for (k, title) in [(1, "Audit timeline motion"), (2, "Check scroll anchoring")] {
-            let id = format!("ses_busy_sub_{k}");
-            s.sessions.push(opencode_kit::model::SessionInfo {
-                id: id.as_str().into(),
-                title: title.into(),
-                directory: opencode_kit::model::intern_directory(&dir),
-                parent: Some(Box::from(parent.as_str())),
-                updated: *s.now_ms - (k as i64) * 1000,
-                ..Default::default()
-            });
-            s.running.insert(id);
-        }
+        let (parent, now) = (crate::stories::sid(s), *s.now_ms);
+        seed_subagents(s, &parent, "", &[("ses_busy_sub_1", "Audit timeline motion", 0, now - 1000), ("ses_busy_sub_2", "Check scroll anchoring", 0, now - 2000)], true);
     }),
     // The open session's own turn over and two subagents still running under it: its status
     // line says it waits for them, over their capsule.
     ("waiting-subagents", |s| {
-        open_scene(s);
-        s.finish_stream();
-        let parent = crate::stories::sid(s);
-        let dir = (*s.default_dir).clone();
-        for (k, title) in [(1, "Audit timeline motion"), (2, "Check scroll anchoring")] {
-            let id = format!("ses_waiting_sub_{k}");
-            s.sessions.push(opencode_kit::model::SessionInfo { id: id.as_str().into(), title: title.into(), directory: opencode_kit::model::intern_directory(&dir), parent: Some(Box::from(parent.as_str())), updated: *s.now_ms - (k as i64) * 1000, ..Default::default() });
-            s.running.insert(id);
-        }
+        open_settled(s);
+        let (parent, now) = (crate::stories::sid(s), *s.now_ms);
+        seed_subagents(s, &parent, "", &[("ses_waiting_sub_1", "Audit timeline motion", 0, now - 1000), ("ses_waiting_sub_2", "Check scroll anchoring", 0, now - 2000)], true);
     }),
     // Busy, then the server takes the steer at 5.6 s and the queued prompts at 6.6 and
     // 7.6 s: with `apps/desktop/scripts/steer-dock.json`, a steer and two queued prompts delivered.
@@ -141,43 +170,18 @@ rune_register::register!(SCENE_LIST: Scene = [
         let next = |kind: &str| serde_json::json!({ "sessionID": id, "next": kind });
         *s.fixture_run.playback = [(5.6, "session.inbox.delivered".into(), next("steer")), (6.6, "session.inbox.delivered".into(), next("queue")), (7.6, "session.inbox.delivered".into(), next("queue"))].into();
     }),
-    ("draft", |s| {
-        s.open_draft_tab();
-    }),
-    ("settings", |s| {
-        open_scene(s);
-        s.finish_stream();
-        s.open_settings();
-    }),
+    ("draft", |s| { s.open_draft_tab(); }),
+    ("settings", |s| { open_settled(s); s.open_settings(); }),
     // The storybook (⌘⇧D)'s stories are scenes too, under their paths ("Timeline/Send"):
     // `--playground PATH [--variant NAME]` opens one with its motion playing (`stories/mod.rs`).
-    ("sidebar-closed", |s| {
-        open_scene(s);
-        s.finish_stream();
-        side_tabs(s);
-        *s.sidebar_open = false;
-    }),
+    ("sidebar-closed", |s| { open_side_tabs(s); *s.sidebar_open = false; }),
     // Settings › Interface layout: Side tabs, with the session open.
-    ("layout-side-tabs", |s| {
-        open_scene(s);
-        s.finish_stream();
-        side_tabs(s);
-    }),
+    ("layout-side-tabs", open_side_tabs),
     // Consolidated List: pinned area + grouped/sorted Recent in the sidebar (forces vertical).
-    ("sidebar-consolidated-list", |s| {
-        open_scene(s);
-        s.finish_stream();
-        s.settings.sidebar_organize = crate::settings::Organize::Consolidated;
-        s.settings.navigation = crate::settings::Navigation::List;
-        *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
-    }),
+    ("sidebar-consolidated-list", open_consolidated_list),
     // Consolidated List grouped by status with metadata on.
     ("sidebar-consolidated-list-grouped", |s| {
-        open_scene(s);
-        s.finish_stream();
-        s.settings.sidebar_organize = crate::settings::Organize::Consolidated;
-        s.settings.navigation = crate::settings::Navigation::List;
-        *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
+        open_consolidated_list(s);
         crate::view::sidebar::recent_view::update(s, |v| {
             v.group_by = crate::view::sidebar::recent_view::GroupBy::Status;
             v.metadata = true;
@@ -192,24 +196,12 @@ rune_register::register!(SCENE_LIST: Scene = [
         *s.route = crate::Route::Home;
     }),
     // Settings > Experimental > Organize vertical sidebar: One list.
-    ("sidebar-list", |s| {
-        open_scene(s);
-        s.finish_stream();
-        side_tabs(s);
-        s.settings.sidebar_organize = crate::settings::Organize::List;
-    }),
+    ("sidebar-list", |s| { open_side_tabs(s); s.settings.sidebar_organize = crate::settings::Organize::List; }),
     // Settings > Experimental > Organize vertical sidebar: Customize, grouped by project.
-    ("sidebar-customized", |s| {
-        open_scene(s);
-        s.finish_stream();
-        side_tabs(s);
-        s.settings.sidebar_organize = crate::settings::Organize::Customize;
-    }),
+    ("sidebar-customized", |s| { open_side_tabs(s); s.settings.sidebar_organize = crate::settings::Organize::Customize; }),
     // Customize in one list, by last update, subagents shown.
     ("sidebar-customized-list", |s| {
-        open_scene(s);
-        s.finish_stream();
-        side_tabs(s);
+        open_side_tabs(s);
         s.settings.sidebar_organize = crate::settings::Organize::Customize;
         let c = &mut s.project_state.customize;
         c.grouping = crate::view::sidebar::grouping::Grouping::None;
@@ -218,9 +210,7 @@ rune_register::register!(SCENE_LIST: Scene = [
     }),
     // Settings > Experimental > Organize vertical sidebar: Recent, two sessions pinned.
     ("sidebar-recent", |s| {
-        open_scene(s);
-        s.finish_stream();
-        side_tabs(s);
+        open_side_tabs(s);
         s.settings.sidebar_organize = crate::settings::Organize::Recent;
         let server = crate::servers::runtime::active(s).as_str().to_owned();
         let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).skip(2).take(2).map(|i| i.id.to_string()).collect();
@@ -230,16 +220,14 @@ rune_register::register!(SCENE_LIST: Scene = [
     }),
     // Top tabs past what the titlebar holds: they shrink to icons, then scroll.
     ("tab-overflow", |s| {
-        open_scene(s);
-        s.finish_stream();
+        open_settled(s);
         let dir = (*s.default_dir).clone();
         for n in 1..=24 {
             s.tabs.push(crate::tabs::Tab::session(format!("ses_overflow_{n:02}"), format!("Overflow tab {n}"), dir.clone()));
         }
     }),
     ("status", |s| {
-        open_scene(s);
-        s.finish_stream();
+        open_settled(s);
         for e in s.fixture_run.fixture["status_events"].as_array().cloned().unwrap_or_default() {
             s.fixture_run.playback.push_back((e["t"].as_f64().unwrap_or(0.0), e["type"].as_str().unwrap_or("").into(), e["data"].clone()));
         }

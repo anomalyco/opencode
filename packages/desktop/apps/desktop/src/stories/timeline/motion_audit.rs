@@ -107,29 +107,38 @@ fn think(v: &mut Vec<Ev>, m: &str, text: &str, at: f64, dur: f64) {
     v.push((at + dur, "session.reasoning.ended", on(m, json!({ "ordinal": 0 }))));
 }
 
-/// Words streamed into step `m`'s text part `ordinal` from `at`, one every `every`; returns
-/// when they end, leaving the part open for more (a code block, say).
-fn para(v: &mut Vec<Ev>, m: &str, ordinal: usize, text: &'static str, at: f64, every: f64) -> f64 {
-    v.push((at, "session.text.started", on(m, json!({ "ordinal": ordinal }))));
-    let mut t = at + 0.05;
+/// Words streamed into step `m`'s text or reasoning part `ordinal` from `timing.0`, every `timing.1`.
+fn stream_words(v: &mut Vec<Ev>, m: &str, ordinal: usize, text: &'static str, timing: (f64, f64), reasoning: bool) -> f64 {
+    let (started, delta, lead) = if reasoning { ("session.reasoning.started", "session.reasoning.delta", 0.04) } else { ("session.text.started", "session.text.delta", 0.05) };
+    v.push((timing.0, started, on(m, json!({ "ordinal": ordinal }))));
+    let mut t = timing.0 + lead;
     for w in text.split_inclusive(' ') {
-        v.push((t, "session.text.delta", on(m, json!({ "ordinal": ordinal, "delta": w }))));
-        t += every;
+        v.push((t, delta, on(m, json!({ "ordinal": ordinal, "delta": w }))));
+        t += timing.1;
+    }
+    if reasoning {
+        v.push((t, "session.reasoning.ended", on(m, json!({ "ordinal": ordinal }))));
     }
     t
 }
 
-/// A thought streamed into step `m` from `at`, one word every `every` seconds; returns when
-/// it ends.
+fn para(v: &mut Vec<Ev>, m: &str, ordinal: usize, text: &'static str, at: f64, every: f64) -> f64 {
+    stream_words(v, m, ordinal, text, (at, every), false)
+}
+
 fn think_words(v: &mut Vec<Ev>, m: &str, ordinal: usize, text: &'static str, at: f64, every: f64) -> f64 {
-    v.push((at, "session.reasoning.started", on(m, json!({ "ordinal": ordinal }))));
-    let mut t = at + 0.04;
-    for w in text.split_inclusive(' ') {
-        v.push((t, "session.reasoning.delta", on(m, json!({ "ordinal": ordinal, "delta": w }))));
-        t += every;
-    }
-    v.push((t, "session.reasoning.ended", on(m, json!({ "ordinal": ordinal }))));
-    t
+    stream_words(v, m, ordinal, text, (at, every), true)
+}
+
+fn start_turn(v: &mut Vec<Ev>, user_id: &str, text: &str, asst: &str, at: f64) {
+    v.push((at, "session.prompted", json!({ "messageID": user_id, "text": text })));
+    v.push((at, "session.execution.started", json!({ "assistantMessageID": asst })));
+    begin(v, asst, at + 0.1);
+}
+
+fn retry_at(v: &mut Vec<Ev>, m: &str, base_ms: f64, at: f64) {
+    let error = json!({ "type": "provider", "message": "Rate limit exceeded: Too many requests, please slow down." });
+    v.push((at, "session.retry.scheduled", on(m, json!({ "attempt": 1, "at": (base_ms + at * 1000.0 + 6000.0).round() as i64, "error": error }))));
 }
 
 /// Lines of `code` streamed into step `m`'s text part `ordinal` from `at`; returns when the
@@ -171,9 +180,9 @@ fn subagent_completion() -> Vec<Ev> {
     spawn(&mut v, M[0], "call_zzzzaudit_s2", "API-Design Lens 2 (Functional Core)", 0.9);
     end(&mut v, M[0], 1.1, "tool-calls");
     begin(&mut v, M[1], 1.2);
-    shell(&mut v, M[1], "call_zzzzaudit_c1", "gh pr list --json", 1.25, 0.25);
-    shell(&mut v, M[1], "call_zzzzaudit_c2", "gh run list", 1.55, 0.25);
-    shell(&mut v, M[1], "call_zzzzaudit_c3", "ps axo pid,command", 1.85, 0.25);
+    for (k, cmd) in ["gh pr list --json", "gh run list", "ps axo pid,command"].into_iter().enumerate() {
+        shell(&mut v, M[1], &format!("call_zzzzaudit_c{}", k + 1), cmd, 1.25 + k as f64 * 0.30, 0.25);
+    }
     report(&mut v, "msg_zzzzaudit_n1", "API-Design Lens 5 (Orthogonality)", 2.0);
     end(&mut v, M[1], 2.2, "tool-calls");
     deliver(&mut v, "msg_zzzzaudit_n1", 2.21);
@@ -208,11 +217,9 @@ fn updates_and_tools() -> Vec<Ev> {
     let mut v = Vec::new();
     begin(&mut v, M[0], 0.1);
     words(&mut v, M[0], "Checking the workers first.", 0.2, 0.03);
-    let calls = ["call_zzzzaudit_c1", "call_zzzzaudit_c2", "call_zzzzaudit_c3", "call_zzzzaudit_c4", "call_zzzzaudit_c5"];
-    let cmds = ["gh pr list", "gh run list", "git status -sb", "cargo metadata --no-deps", "ls target"];
     let mut t = 0.6;
-    for k in 0..5 {
-        shell(&mut v, M[0], calls[k], cmds[k], t, 0.3);
+    for (k, cmd) in ["gh pr list", "gh run list", "git status -sb", "cargo metadata --no-deps", "ls target"].into_iter().enumerate() {
+        shell(&mut v, M[0], &format!("call_zzzzaudit_c{}", k + 1), cmd, t, 0.3);
         t += 0.45;
     }
     report(&mut v, "msg_zzzzaudit_n1", "Subagent health sweep", 1.5);
@@ -278,21 +285,22 @@ fn stop_run() -> Vec<Ev> {
 /// 7. The parent streams and runs a shell call while three subagents come back back to back.
 fn burst() -> Vec<Ev> {
     let mut v = Vec::new();
+    let lenses = ["Audit lens A", "Audit lens B", "Audit lens C"];
     begin(&mut v, M[0], 0.1);
-    spawn(&mut v, M[0], "call_zzzzaudit_s1", "Audit lens A", 0.2);
-    spawn(&mut v, M[0], "call_zzzzaudit_s2", "Audit lens B", 0.3);
-    spawn(&mut v, M[0], "call_zzzzaudit_s3", "Audit lens C", 0.4);
+    for (k, what) in lenses.into_iter().enumerate() {
+        spawn(&mut v, M[0], &format!("call_zzzzaudit_s{}", k + 1), what, 0.2 + k as f64 * 0.1);
+    }
     end(&mut v, M[0], 0.6, "tool-calls");
     begin(&mut v, M[1], 0.7);
     let t = words(&mut v, M[1], "While the lenses run I'll read the projection code: spans start at prompts the turn before them can't run past, so a long transcript only re-projects what changed.", 0.8, 0.05);
-    report(&mut v, "msg_zzzzaudit_n1", "Audit lens A", 1.6);
-    report(&mut v, "msg_zzzzaudit_n2", "Audit lens B", 1.9);
-    report(&mut v, "msg_zzzzaudit_n3", "Audit lens C", 2.2);
+    for (k, what) in lenses.into_iter().enumerate() {
+        report(&mut v, &format!("msg_zzzzaudit_n{}", k + 1), what, 1.6 + k as f64 * 0.3);
+    }
     shell(&mut v, M[1], "call_zzzzaudit_c1", "rg -n space_at crates/", t + 0.1, 1.2);
     end(&mut v, M[1], t + 1.4, "tool-calls");
-    deliver(&mut v, "msg_zzzzaudit_n1", t + 1.41);
-    deliver(&mut v, "msg_zzzzaudit_n2", t + 1.42);
-    deliver(&mut v, "msg_zzzzaudit_n3", t + 1.43);
+    for k in 0..3 {
+        deliver(&mut v, &format!("msg_zzzzaudit_n{}", k + 1), t + 1.41 + k as f64 * 0.01);
+    }
     begin(&mut v, M[2], t + 1.5);
     let t2 = words(&mut v, M[2], "All three lenses are back.", t + 1.6, 0.05);
     done(&mut v, M[2], t2 + 0.1);
@@ -338,9 +346,7 @@ fn turn_actions_and_end() -> Vec<Ev> {
     done(&mut v, M[1], t3 + 0.15);
     // A follow-up prompt starts the next turn: the finished reply takes its prose footer.
     let p = t3 + 1.2;
-    v.push((p, "session.prompted", json!({ "messageID": "msg_zzzzaudit_u2", "text": "Now cap the wait at ten seconds" })));
-    v.push((p, "session.execution.started", json!({ "assistantMessageID": M[2] })));
-    begin(&mut v, M[2], p + 0.1);
+    start_turn(&mut v, "msg_zzzzaudit_u2", "Now cap the wait at ten seconds", M[2], p);
     let t4 = words(&mut v, M[2], "Capped: the wait stops at ten seconds and retries at that pace.", p + 0.2, 0.04);
     done(&mut v, M[2], t4 + 0.1);
     v
@@ -350,15 +356,13 @@ fn turn_actions_and_end() -> Vec<Ev> {
 fn empty_text() -> Vec<Ev> {
     let mut v = Vec::new();
     let ts = ["```ts\n", "const wait = Math.min(10_000, 250 * 2 ** attempt);\n", "```\n"];
-    v.push((0.1, "session.prompted", json!({ "messageID": "msg_zzzzaudit_u1", "text": "Check the build before the tests" })));
-    v.push((0.1, "session.execution.started", json!({ "assistantMessageID": M[0] })));
-    begin(&mut v, M[0], 0.2);
+    start_turn(&mut v, "msg_zzzzaudit_u1", "Check the build before the tests", M[0], 0.1);
     v.push((0.25, "session.text.started", on(M[0], json!({ "ordinal": 0 }))));
     v.push((0.5, "session.text.ended", on(M[0], json!({ "ordinal": 0, "text": "" }))));
     shell(&mut v, M[0], "call_zzzzaudit_c1", "cargo check -p opencode-kit", 0.6, 0.5);
     v.push((1.25, "session.text.started", on(M[0], json!({ "ordinal": 1 }))));
     let t = stream_code(&mut v, M[0], 1, &ts, 1.45, 0.1);
-    v.push((t, "session.text.ended", on(M[0], json!({ "ordinal": 1, "text": "```ts\nconst wait = Math.min(10_000, 250 * 2 ** attempt);\n```\n" }))));
+    v.push((t, "session.text.ended", on(M[0], json!({ "ordinal": 1, "text": ts.concat() }))));
     done(&mut v, M[0], t + 0.15);
     v
 }
@@ -369,7 +373,7 @@ fn retry_and_interrupted(base_ms: f64) -> Vec<Ev> {
     let mut v = Vec::new();
     begin(&mut v, M[0], 0.1);
     let t = words(&mut v, M[0], "Reading the reconnect loop and the backoff it sleeps on.", 0.2, 0.03);
-    v.push((t + 0.2, "session.retry.scheduled", on(M[0], json!({ "attempt": 1, "at": (base_ms + (t + 0.2) * 1000.0 + 6000.0).round() as i64, "error": { "type": "provider", "message": "Rate limit exceeded: Too many requests, please slow down." } }))));
+    retry_at(&mut v, M[0], base_ms, t + 0.2);
     // The next attempt starts: the countdown clears.
     begin(&mut v, M[0], t + 1.4);
     // It is interrupted, and the step after it sits under the Interrupted divider.
@@ -397,12 +401,16 @@ fn continuous(base_ms: f64) -> Vec<Ev> {
     let mut v = Vec::new();
     // Turn 1: Thinking, a shell, Thinking, a shell, Thinking, a shell.
     begin(&mut v, C[0], 0.1);
-    let t = think_words(&mut v, C[0], 0, "Check the tree before touching the backoff.", 0.2, 0.05);
-    shell(&mut v, C[0], "call_zzzzcont_c1", "git status -sb", t + 0.15, 0.6);
-    let t = think_words(&mut v, C[0], 1, "Two files changed; read the diff.", t + 1.0, 0.05);
-    shell(&mut v, C[0], "call_zzzzcont_c2", "git diff --stat", t + 0.15, 0.6);
-    let t = think_words(&mut v, C[0], 2, "Run the reconnect suite.", t + 1.0, 0.05);
-    shell(&mut v, C[0], "call_zzzzcont_c3", "cargo test -p opencode-kit reconnect", t + 0.15, 0.7);
+    let mut t = 0.2;
+    for (i, (thought, cmd, dur)) in [
+        ("Check the tree before touching the backoff.", "git status -sb", 0.6),
+        ("Two files changed; read the diff.", "git diff --stat", 0.6),
+        ("Run the reconnect suite.", "cargo test -p opencode-kit reconnect", 0.7),
+    ].into_iter().enumerate() {
+        let end_t = think_words(&mut v, C[0], i, thought, t, 0.05);
+        shell(&mut v, C[0], &format!("call_zzzzcont_c{}", i + 1), cmd, end_t + 0.15, dur);
+        t = end_t + 1.0;
+    }
     // A background subagent, words over a shell, and its report landing above that shell.
     spawn(&mut v, C[0], "call_zzzzcont_s1", "Audit the reconnect path", 4.5);
     end(&mut v, C[0], 4.7, "tool-calls");
@@ -422,9 +430,7 @@ fn continuous(base_ms: f64) -> Vec<Ev> {
     v.push((t, "session.text.ended", on(C[2], json!({ "ordinal": 0, "text": body }))));
     done(&mut v, C[2], t + 0.15);
     // Turn 2: a follow-up prompt, and a long shell with Move to background.
-    v.push((14.0, "session.prompted", json!({ "messageID": C[3], "text": "Now add a test for a flapping server" })));
-    v.push((14.0, "session.execution.started", json!({ "assistantMessageID": C[4] })));
-    begin(&mut v, C[4], 14.1);
+    start_turn(&mut v, C[3], "Now add a test for a flapping server", C[4], 14.0);
     let t = words(&mut v, C[4], "Writing the test against the fake clock.", 14.2, 0.05);
     shell(&mut v, C[4], "call_zzzzcont_c5", "cargo test -p opencode-kit flapping", t + 0.2, 21.0 - t - 0.2);
     // A steer waits under turn 2's tail, and lands once its shell returns, opening turn 3.
@@ -434,12 +440,20 @@ fn continuous(base_ms: f64) -> Vec<Ev> {
     begin(&mut v, C[6], 21.5);
     let t = words(&mut v, C[6], "Switching to the fake clock from the test utils.", 21.6, 0.05);
     let retry = t + 0.3;
-    v.push((retry, "session.retry.scheduled", on(C[6], json!({ "attempt": 1, "at": (base_ms + retry * 1000.0 + 6000.0).round() as i64, "error": { "type": "provider", "message": "Rate limit exceeded: Too many requests, please slow down." } }))));
+    retry_at(&mut v, C[6], base_ms, retry);
     begin(&mut v, C[6], retry + 2.6);
     let tool = json!({ "id": "call_zzzzcont_c6", "name": "shell", "input": { "command": "cargo test -p opencode-kit" } });
     v.push((26.5, "session.tool.input.started", on(C[6], tool.clone())));
     v.push((26.52, "session.tool.called", on(C[6], tool)));
     v
+}
+
+fn schedule_evs(s: &mut App, id: &str, at: f64, evs: Vec<Ev>) {
+    for (dt, ty, mut d) in evs {
+        d["sessionID"] = id.into();
+        s.schedule(at + dt, ty, d);
+    }
+    s.wake_at_playback();
 }
 
 /// The story's world before its first frame: the fixture's stream already played, so the
@@ -476,8 +490,7 @@ fn open(s: &mut App, tx: &mut Play<App>) {
         5 => queued_handoff(),
         6 => stop_run(),
         7 => burst(),
-        8 => thinking_to_tool_group(),
-        14 => thinking_to_tool_group(),
+        8 | 14 => thinking_to_tool_group(),
         9 => turn_actions_and_end(),
         10 => empty_text(),
         11 => retry_and_interrupted(base_ms),
@@ -486,17 +499,13 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     let first = if v / 2 == 0 { C[0] } else { M[0] };
     let at = *s.clock + 0.3;
     s.schedule(at, "session.execution.started", json!({ "sessionID": id, "assistantMessageID": first }));
-    for (t, ty, mut d) in events {
-        d["sessionID"] = id.clone().into();
-        s.schedule(at + t, ty, d);
-    }
     // Stop is pressed mid-shell: 2.9 s into Stop, 29.2 s into the continuous session.
     match v / 2 {
         0 => tx.after(0.3 + STOP, |s, _| { s.stop(); }),
         6 => tx.after(3.2, |s, _| { s.stop(); }),
         _ => {}
     }
-    s.wake_at_playback();
+    schedule_evs(s, &id, at, events);
 }
 
 /// Many separate groups in one turn: rebuilding a visible group must not re-fold all 1,500
@@ -523,171 +532,100 @@ fn large_history(s: &mut App, id: &str) {
     }
 }
 
+fn type_and_send(tx: &mut Play<App>, t_type: f64, t_send: f64, msg: &'static str, mode: crate::session::inbox::send::SubmitMode) {
+    tx.after(t_type, move |s, tx| { tx.animated(); tx.follow_edge(); *s.composer = TextEdit::new(msg); });
+    tx.after(t_send, move |s, tx| { tx.animated(); s.submit_mode(mode, tx); });
+}
+
+fn push_reply(evs: &mut Vec<Ev>, m: &str, text: &'static str, every: f64) -> f64 {
+    begin(evs, m, 0.0);
+    let t = words(evs, m, text, 0.1, every);
+    evs.push((t + 0.15, "session.step.ended", on(m, json!({ "reason": "stop" }))));
+    t
+}
+
+fn inbox_ids(s: &App, id: &str, include_queued: bool) -> Vec<String> {
+    s.inboxes.get(id).map(|i| i.steering().chain(i.queued().filter(|_| include_queued)).map(|x| x.id.clone()).collect()).unwrap_or_default()
+}
+
 /// Drives real composer sends, stacked steers (joined bubble edges), queued prompts, promote-to-steer,
 /// queue-to-timeline delivery handoff, and multi-line prompts so every composer-to-timeline flight
 /// and joined-edge transition can be inspected at 60 fps.
 fn open_sends_gauntlet(s: &mut App, tx: &mut Play<App>, id: String) {
-    use crate::session::inbox::send::SubmitMode;
+    use crate::session::inbox::send::SubmitMode::{Alternate, Default};
     // Clear the fixture's auto-reply script so we control exact turn/delivery timings deterministically.
     s.fixture_run.fixture["reply"] = json!([]);
     s.running.remove(&id);
 
-    let type_and_send = |tx: &mut Play<App>, t_type: f64, t_send: f64, msg: &'static str, mode: SubmitMode| {
-        tx.after(t_type, move |s, tx| { tx.animated(); tx.follow_edge(); *s.composer = TextEdit::new(msg); });
-        tx.after(t_send, move |s, tx| { tx.animated(); s.submit_mode(mode, tx); });
-    };
+    for (t_type, t_send, msg, mode) in [
+        (0.2, 0.6, "Can we add a quick retry test?", Default),
+        (1.3, 1.8, "Make sure it uses the fake clock", Default),
+        (2.5, 3.0, "And cap backoff at 30s", Default),
+        (3.9, 4.4, "Then update the changelog", Alternate),
+        (5.3, 5.8, "Also run the full suite before PR", Alternate),
+        (14.6, 15.2, "Now let's also check multi-line prompts:\n1. Does the bubble fly cleanly from a taller composer?\n2. Do joined corners morph smoothly on the next send?", Default),
+        (16.5, 17.0, "One more quick note right underneath it", Default),
+    ] {
+        type_and_send(tx, t_type, t_send, msg, mode);
+    }
 
-    // 1. Idle short send (t=0.6s) -> flies from composer into timeline; run starts at 0.7s.
-    type_and_send(tx, 0.2, 0.6, "Can we add a quick retry test?", SubmitMode::Default);
-    let id1 = id.clone();
+    let (id1, id2, id3, id4) = (id.clone(), id.clone(), id.clone(), id);
     tx.after(0.75, move |s, _| {
-        let at = *s.clock;
         s.running.insert(id1.clone());
-        s.schedule(at, "session.execution.started", json!({ "sessionID": id1, "assistantMessageID": M[0] }));
-        s.wake_at_playback();
+        let at = *s.clock;
+        schedule_evs(s, &id1, at, vec![(0.0, "session.execution.started", json!({ "assistantMessageID": M[0] }))]);
     });
-
-    // 2. Steer #1 while busy (t=1.8s) -> flies from composer, stacks under User #1 (joined edges!)
-    type_and_send(tx, 1.3, 1.8, "Make sure it uses the fake clock", SubmitMode::Default);
-
-    // 3. Steer #2 while busy (t=3.0s) -> triple-stacked joined user bubbles!
-    type_and_send(tx, 2.5, 3.0, "And cap backoff at 30s", SubmitMode::Default);
-
-    // 4. Queue #1 while busy (t=4.4s) -> launches from composer into Queue tray above composer!
-    type_and_send(tx, 3.9, 4.4, "Then update the changelog", SubmitMode::Alternate);
-
-    // 5. Queue #2 while busy (t=5.8s) -> Queue tray grows for 2nd queued row!
-    type_and_send(tx, 5.3, 5.8, "Also run the full suite before PR", SubmitMode::Alternate);
-
-    // 6. Assistant replies to Turn 1 & delivers the waiting steers (t=6.8s..9.4s)
-    let id2 = id.clone();
     tx.after(6.8, move |s, _| {
-        let at = *s.clock;
         let mut evs = Vec::new();
-        begin(&mut evs, M[0], 0.0);
-        let t = words(&mut evs, M[0], "Adding the fake-clock backoff test with a 30s cap.", 0.1, 0.06);
-        evs.push((t + 0.15, "session.step.ended", on(M[0], json!({ "reason": "stop" }))));
-        // Deliver both steers simultaneously at the turn boundary (joined pair crossing into the transcript!)
-        let steers: Vec<String> = s.inboxes.get(&id2).map(|i| i.steering().map(|x| x.id.clone()).collect()).unwrap_or_default();
-        for sid_item in steers {
-            evs.push((t + 0.45, "session.inbox.delivered", json!({ "inboxID": sid_item })));
-        }
-        for (dt, ty, mut d) in evs {
-            d["sessionID"] = id2.clone().into();
-            s.schedule(at + dt, ty, d);
-        }
-        s.wake_at_playback();
+        let t = push_reply(&mut evs, M[0], "Adding the fake-clock backoff test with a 30s cap.", 0.06);
+        evs.extend(inbox_ids(s, &id2, false).into_iter().map(|i| (t + 0.45, "session.inbox.delivered", json!({ "inboxID": i }))));
+        let at = *s.clock;
+        schedule_evs(s, &id2, at, evs);
     });
-
-    // 7. Promote Queue #1 to Steer while empty composer (t=10.2s) -> leaves Queue tray, lands in timeline!
-    tx.after(10.2, |s, tx| { tx.animated(); s.submit_mode(SubmitMode::Alternate, tx); });
-
-    // 8. Assistant finishes Turn 1 & Queue #2 hands off from Queue tray -> Timeline (t=11.4s..13.8s)
-    let id3 = id.clone();
+    tx.after(10.2, |s, tx| { tx.animated(); s.submit_mode(Alternate, tx); });
     tx.after(11.4, move |s, _| {
-        let at = *s.clock;
         let mut evs = Vec::new();
-        begin(&mut evs, M[1], 0.0);
-        let t = words(&mut evs, M[1], "Done. Changelog updated and tests pass.", 0.1, 0.05);
-        evs.push((t + 0.15, "session.step.ended", on(M[1], json!({ "reason": "stop" }))));
-        // Deliver promoted steer + remaining queued item!
-        let remaining: Vec<String> = s.inboxes.get(&id3).map(|i| i.steering().chain(i.queued()).map(|x| x.id.clone()).collect()).unwrap_or_default();
-        for (k, item_id) in remaining.into_iter().enumerate() {
-            evs.push((t + 0.4 + k as f64 * 0.55, "session.inbox.delivered", json!({ "inboxID": item_id })));
-        }
+        let t = push_reply(&mut evs, M[1], "Done. Changelog updated and tests pass.", 0.05);
+        evs.extend(inbox_ids(s, &id3, true).into_iter().enumerate().map(|(k, i)| (t + 0.4 + k as f64 * 0.55, "session.inbox.delivered", json!({ "inboxID": i }))));
         evs.push((t + 1.5, "session.execution.succeeded", json!({})));
-        for (dt, ty, mut d) in evs {
-            d["sessionID"] = id3.clone().into();
-            s.schedule(at + dt, ty, d);
-        }
-        s.wake_at_playback();
-    });
-
-    // 9. Idle multi-line 3-line send (t=14.6s -> 15.2s) -> composer grows taller, then launches bubble!
-    type_and_send(
-        tx,
-        14.6,
-        15.2,
-        "Now let's also check multi-line prompts:\n1. Does the bubble fly cleanly from a taller composer?\n2. Do joined corners morph smoothly on the next send?",
-        SubmitMode::Default,
-    );
-
-    // 10. Immediate back-to-back follow-up user send (t=16.5s -> 17.0s) -> joins bottom edge of multi-line bubble!
-    type_and_send(tx, 16.5, 17.0, "One more quick note right underneath it", SubmitMode::Default);
-
-    // 11. Final assistant reply streams under the joined pair (t=17.8s..19.4s)
-    let id4 = id.clone();
-    tx.after(17.8, move |s, _| {
         let at = *s.clock;
+        schedule_evs(s, &id3, at, evs);
+    });
+    tx.after(17.8, move |s, _| {
         let mut evs = Vec::new();
-        begin(&mut evs, M[2], 0.0);
-        let t = words(&mut evs, M[2], "All checked and verified.", 0.1, 0.05);
-        evs.push((t + 0.15, "session.step.ended", on(M[2], json!({ "reason": "stop" }))));
+        let t = push_reply(&mut evs, M[2], "All checked and verified.", 0.05);
         evs.push((t + 0.25, "session.execution.succeeded", json!({})));
-        for (dt, ty, mut d) in evs {
-            d["sessionID"] = id4.clone().into();
-            s.schedule(at + dt, ty, d);
-        }
-        s.wake_at_playback();
+        let at = *s.clock;
+        schedule_evs(s, &id4, at, evs);
     });
 }
 
 /// Exercises short-session stacked steers (Pending moving DOWN), a 5-line wrapped paragraph
 /// (composer width vs bubble 82% width), and a 14-line scrolled prompt (past COMPOSER_MAX_H).
 fn open_big_prompts_gauntlet(s: &mut App, tx: &mut Play<App>, id: String) {
-    use crate::session::inbox::send::SubmitMode;
+    use crate::session::inbox::send::SubmitMode::Default;
     s.fixture_run.fixture["reply"] = json!([]);
     if let Some(t) = s.transcripts.get_mut(&id) {
         t.messages.truncate(2);
     }
     s.running.insert(id.clone());
 
-    let type_and_send = |tx: &mut Play<App>, t_type: f64, t_send: f64, msg: &'static str| {
-        tx.after(t_type, move |s, tx| { tx.animated(); tx.follow_edge(); *s.composer = TextEdit::new(msg); });
-        tx.after(t_send, move |s, tx| { tx.animated(); s.submit_mode(SubmitMode::Default, tx); });
-    };
+    for (t_type, t_send, msg) in [
+        (0.2, 0.5, "oh"),
+        (1.1, 1.4, "oh"),
+        (2.0, 2.3, "nice"),
+        (3.8, 4.4, "I want every single transition in the composer and timeline to feel completely continuous and physical without any crossfade, snap, pop, or awkward text re-wrapping when I hit enter on a longer thought. Even when the paragraph spans four or five lines across the full width of the editor and narrows down into the right-aligned user bubble, the takeoff should feel calm, anchored, and cohesive from start to finish."),
+        (5.5, 6.2, "Here is a really big multi-paragraph prompt that overflows the composer height cap:\n\n1. First, inspect how the scroll container clips the top of the editor when more than eight lines are typed.\n2. Second, notice how the slot-clipped launch lifts the visible text out of editor-scroll without painting over the toolbar.\n3. Third, check what happens on the exact frame Enter is pressed:\n   - Does the composer collapse smoothly?\n   - Does the new user bubble fly out of the composer, or does it awkwardly crossfade in?\n   - How does fold.rs clamp the bubble to 8 visible lines with Read more?\n4. Fourth, check whether Pending ever collides with a flying bubble.\n5. Fifth, check whether Pending moves smoothly downward on a short timeline.\n6. Sixth, verify the subagent capsule rolls digits, fades plural suffixes, and glides smoothly.\n7. Seventh, inspect every frame at 60 fps with full trace telemetry.\n8. Eighth, make sure zero regressions land anywhere.\n9. Ninth, polish until it is genuinely 100% bulletproof."),
+    ] {
+        type_and_send(tx, t_type, t_send, msg, Default);
+    }
 
-    type_and_send(tx, 0.2, 0.5, "oh");
-    type_and_send(tx, 1.1, 1.4, "oh");
-    type_and_send(tx, 2.0, 2.3, "nice");
-
-    let id1 = id.clone();
     tx.after(3.0, move |s, _| {
+        let mut evs: Vec<Ev> = inbox_ids(s, &id, false).into_iter().enumerate().map(|(k, i)| (k as f64 * 0.05, "session.inbox.delivered", json!({ "inboxID": i }))).collect();
+        evs.push((0.3, "session.execution.succeeded", json!({})));
         let at = *s.clock;
-        let steers: Vec<String> = s.inboxes.get(&id1).map(|i| i.steering().map(|x| x.id.clone()).collect()).unwrap_or_default();
-        for (k, item_id) in steers.into_iter().enumerate() {
-            s.schedule(at + k as f64 * 0.05, "session.inbox.delivered", json!({ "sessionID": id1, "inboxID": item_id }));
-        }
-        s.schedule(at + 0.3, "session.execution.succeeded", json!({ "sessionID": id1 }));
-        s.wake_at_playback();
+        schedule_evs(s, &id, at, evs);
     });
-
-    type_and_send(
-        tx,
-        3.8,
-        4.4,
-        "I want every single transition in the composer and timeline to feel completely continuous and physical without any crossfade, snap, pop, or awkward text re-wrapping when I hit enter on a longer thought. Even when the paragraph spans four or five lines across the full width of the editor and narrows down into the right-aligned user bubble, the takeoff should feel calm, anchored, and cohesive from start to finish.",
-    );
-
-    type_and_send(
-        tx,
-        5.5,
-        6.2,
-        "Here is a really big multi-paragraph prompt that overflows the composer height cap:
-
-1. First, inspect how the scroll container clips the top of the editor when more than eight lines are typed.
-2. Second, notice how the slot-clipped launch lifts the visible text out of editor-scroll without painting over the toolbar.
-3. Third, check what happens on the exact frame Enter is pressed:
-   - Does the composer collapse smoothly?
-   - Does the new user bubble fly out of the composer, or does it awkwardly crossfade in?
-   - How does fold.rs clamp the bubble to 8 visible lines with Read more?
-4. Fourth, check whether Pending ever collides with a flying bubble.
-5. Fifth, check whether Pending moves smoothly downward on a short timeline.
-6. Sixth, verify the subagent capsule rolls digits, fades plural suffixes, and glides smoothly.
-7. Seventh, inspect every frame at 60 fps with full trace telemetry.
-8. Eighth, make sure zero regressions land anywhere.
-9. Ninth, polish until it is genuinely 100% bulletproof.",
-    );
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [

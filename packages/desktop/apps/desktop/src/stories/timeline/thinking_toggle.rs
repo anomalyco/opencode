@@ -5,13 +5,14 @@
 //! opening and closing at the timeline's pinned end. Recorded headless with
 //! `--playground 'Timeline/Thinking toggle' --stage-only --video out.mp4`.
 
-use opencode_kit::model::{Assistant, Message, Notice, NoticeKind, Part, SessionInfo, ToolStatus};
+use opencode_kit::model::{Assistant, Message, Notice, NoticeKind, Part, ToolPayload, ToolStatus};
 use rune::{Play, Tx};
 use serde_json::json;
 use session_view::TimelineHost;
 
 use crate::App;
-use crate::stories::{Story, Trigger, replay, sid};
+use crate::stories::scenes::seed_subagents;
+use crate::stories::{Story, Trigger, replay, scroll_key, sid};
 
 const USER_ID: &str = "msg_zzthink_u";
 const ASST_ID: &str = "msg_zzthink_a";
@@ -69,75 +70,62 @@ I've determined the bottom sticky gutter renders only when docked at the bottom 
 
 const KEYS: &[Trigger] = &[
     replay(open),
-    Trigger { key: 'o', label: "Toggle trailing Thought", run: |s, tx| toggle(s, tx) },
+    Trigger::key('o', "Toggle trailing Thought", |s, tx| toggle(s, tx)),
 ];
 
+fn user_msg(id: &str, text: &str) -> Message {
+    Message::User { id: id.into(), text: text.into() }
+}
+
+fn idle_msg(id: &str) -> Message {
+    Message::Notice(Notice { id: id.into(), kind: NoticeKind::Idle })
+}
+
+fn reasoning_part(text: &str, started: i64, completed: Option<i64>) -> Part {
+    Part::Reasoning { text: text.into(), started, completed: completed.into() }
+}
+
+fn assistant_msg(id: &str, completed: Option<i64>, parts: Vec<Part>) -> Message {
+    Message::Assistant(Assistant { id: id.into(), completed: completed.into(), parts: parts.into(), ..Default::default() })
+}
+
+fn push_reasoning_assistant(
+    msgs: &mut Vec<Message>,
+    id: &str,
+    times: (Option<i64>, i64, Option<i64>),
+    text: &str,
+    extra: Option<Part>,
+) {
+    let mut parts = vec![reasoning_part(text, times.1, times.2)];
+    parts.extend(extra);
+    msgs.push(assistant_msg(id, times.0, parts));
+}
+
+fn subagent_part(call_id: &str, child_id: &str, title: &str) -> Part {
+    Part::tool(
+        call_id,
+        "subagent",
+        ToolStatus::Completed,
+        vec![],
+        ToolPayload::new(
+            "subagent",
+            json!({ "agent": "general", "description": title, "background": true }),
+            json!({ "sessionID": child_id, "status": "running" }),
+        ),
+    )
+}
+
 fn setup_silent(s: &mut App, id: &str) {
-    let from = s.session(id).cloned().unwrap_or_default();
-    if !s.sessions.iter().any(|info| info.id == CHILD_ID) {
-        s.sessions.push(SessionInfo {
-            id: CHILD_ID.into(),
-            parent: Some(id.into()),
-            project: from.project,
-            directory: from.directory,
-            title: "Release health watch".into(),
-            agent: opencode_kit::model::intern_agent_opt("general"),
-            created: *s.now_ms,
-            updated: *s.now_ms,
-            ..Default::default()
-        });
-    }
+    let now = *s.now_ms;
+    seed_subagents(s, id, "general", &[(CHILD_ID, "Release health watch", now, now)], true);
     if let Some(t) = s.transcripts.get_mut(id) {
-        t.messages.push(Message::User {
-            id: USER_ID.into(),
-            text: "Spawn one background subagent (agent general, description \"Release health watch\") to check the metrics, then end your turn silently.".into(),
-        });
-        t.messages.push(Message::Assistant(Assistant {
-            id: ASST_ID.into(),
-            completed: Some(1_800).into(),
-            parts: vec![
-                Part::Reasoning {
-                    text: SILENT_TASK_TEXT.into(),
-                    started: 1_000,
-                    completed: Some(1_500).into(),
-                },
-                Part::tool(
-                    "call_think_sub",
-                    "subagent",
-                    ToolStatus::Completed,
-                    vec![],
-                    opencode_kit::model::ToolPayload::new(
-                        "subagent",
-                        json!({ "agent": "general", "description": "Release health watch", "background": true }),
-                        json!({ "sessionID": CHILD_ID, "status": "running" }),
-                    ),
-                ),
-            ]
-            .into(),
-            ..Default::default()
-        }));
-        t.messages.push(Message::Notice(Notice {
-            id: "msg_zzthink_notice".into(),
-            kind: NoticeKind::Text("Background job registered for release health watch.".into()),
-        }));
-        t.messages.push(Message::Assistant(Assistant {
-            id: ASST2_ID.into(),
-            completed: Some(2_500).into(),
-            parts: vec![Part::Reasoning {
-                text: SILENT_OBSERVATION_TEXT.into(),
-                started: 2_000,
-                completed: Some(2_400).into(),
-            }]
-            .into(),
-            ..Default::default()
-        }));
-        t.messages.push(Message::Notice(Notice {
-            id: "msg_zzthink_idle".into(),
-            kind: NoticeKind::Idle,
-        }));
+        t.messages.push(user_msg(USER_ID, "Spawn one background subagent (agent general, description \"Release health watch\") to check the metrics, then end your turn silently."));
+        push_reasoning_assistant(&mut t.messages, ASST_ID, (Some(1_800), 1_000, Some(1_500)), SILENT_TASK_TEXT, Some(subagent_part("call_think_sub", CHILD_ID, "Release health watch")));
+        t.messages.push(Message::Notice(Notice { id: "msg_zzthink_notice".into(), kind: NoticeKind::Text("Background job registered for release health watch.".into()) }));
+        push_reasoning_assistant(&mut t.messages, ASST2_ID, (Some(2_500), 2_000, Some(2_400)), SILENT_OBSERVATION_TEXT, None);
+        t.messages.push(idle_msg("msg_zzthink_idle"));
     }
     s.running.remove(id);
-    s.running.insert(CHILD_ID.into());
 }
 
 const GUARDRAIL_THOUGHT_TEXT: &str = "\
@@ -155,37 +143,6 @@ const FLEET_THOUGHT_TEXT: &str = "\
 
 Splitting crate boundary checks and latency telemetry across three parallel subagents so neither waits on the other.";
 
-fn ensure_child_session(s: &mut App, parent: &str, child_id: &str, title: &str) {
-    let from = s.session(parent).cloned().unwrap_or_default();
-    if !s.sessions.iter().any(|info| info.id == child_id) {
-        s.sessions.push(SessionInfo {
-            id: child_id.into(),
-            parent: Some(parent.into()),
-            project: from.project,
-            directory: from.directory,
-            title: title.into(),
-            agent: opencode_kit::model::intern_agent_opt("general"),
-            created: *s.now_ms,
-            updated: *s.now_ms,
-            ..Default::default()
-        });
-    }
-}
-
-fn subagent_part(call_id: &str, child_id: &str, title: &str) -> Part {
-    Part::tool(
-        call_id,
-        "subagent",
-        ToolStatus::Completed,
-        vec![],
-        opencode_kit::model::ToolPayload::new(
-            "subagent",
-            json!({ "agent": "general", "description": title, "background": true }),
-            json!({ "sessionID": child_id, "status": "running" }),
-        ),
-    )
-}
-
 fn setup_above_prompt(s: &mut App, id: &str) {
     s.running.remove(id);
     s.running.remove(CHILD_ID);
@@ -193,90 +150,36 @@ fn setup_above_prompt(s: &mut App, id: &str) {
     s.timeline_fx.expanded.insert(GROUP_ROW_KEY.into());
     if let Some(t) = s.transcripts.get_mut(id) {
         t.messages.clear();
-        t.messages.push(Message::User {
-            id: "msg_zzthink_u1".into(),
-            text: "Run the guardrail checks before drafting the summary.".into(),
-        });
-        t.messages.push(Message::Assistant(Assistant {
-            id: "msg_zzthink_g1".into(),
-            completed: Some(4_500).into(),
-            parts: vec![
-                Part::Reasoning {
-                    text: GUARDRAIL_THOUGHT_TEXT.into(),
-                    started: 1_000,
-                    completed: Some(4_000).into(),
-                },
-                Part::tool(
-                    "call_think_guard",
-                    "shell",
-                    ToolStatus::Completed,
-                    vec![],
-                    opencode_kit::model::ToolPayload::new(
-                        "shell",
-                        json!({ "command": "bash scripts/guardrails.sh" }),
-                        serde_json::Value::Null,
-                    ),
-                ),
-            ]
-            .into(),
-            ..Default::default()
-        }));
-        t.messages.push(Message::Notice(Notice {
-            id: "msg_zzthink_idle1".into(),
-            kind: NoticeKind::Idle,
-        }));
-        t.messages.push(Message::User {
-            id: "msg_zzthink_u2".into(),
-            text: "Check the release watch metrics next.".into(),
-        });
-        t.messages.push(Message::Assistant(Assistant {
-            id: "msg_zzthink_t11".into(),
-            completed: Some(16_200).into(),
-            parts: vec![Part::Reasoning {
-                text: RELEASE_THOUGHT_TEXT.into(),
-                started: 5_000,
-                completed: Some(16_000).into(),
-            }]
-            .into(),
-            ..Default::default()
-        }));
-        t.messages.push(Message::Notice(Notice {
-            id: "msg_zzthink_idle2".into(),
-            kind: NoticeKind::Idle,
-        }));
-        t.messages.push(Message::User {
-            id: "msg_zzthink_u3".into(),
-            text: "Launch the background watch subagents.".into(),
-        });
+        t.messages.push(user_msg("msg_zzthink_u1", "Run the guardrail checks before drafting the summary."));
+        let guard = Part::tool("call_think_guard", "shell", ToolStatus::Completed, vec![], ToolPayload::new("shell", json!({ "command": "bash scripts/guardrails.sh" }), serde_json::Value::Null));
+        push_reasoning_assistant(&mut t.messages, "msg_zzthink_g1", (Some(4_500), 1_000, Some(4_000)), GUARDRAIL_THOUGHT_TEXT, Some(guard));
+        t.messages.push(idle_msg("msg_zzthink_idle1"));
+        t.messages.push(user_msg("msg_zzthink_u2", "Check the release watch metrics next."));
+        push_reasoning_assistant(&mut t.messages, "msg_zzthink_t11", (Some(16_200), 5_000, Some(16_000)), RELEASE_THOUGHT_TEXT, None);
+        t.messages.push(idle_msg("msg_zzthink_idle2"));
+        t.messages.push(user_msg("msg_zzthink_u3", "Launch the background watch subagents."));
     }
 }
 
 fn setup_live_subagents(s: &mut App, id: &str) {
-    ensure_child_session(s, id, "ses_zzthink_sub1", "Audit crate boundaries");
-    ensure_child_session(s, id, "ses_zzthink_sub2", "Check wasm32 clock target");
-    ensure_child_session(s, id, "ses_zzthink_sub3", "Verify release health metrics");
+    let now = *s.now_ms;
+    seed_subagents(
+        s,
+        id,
+        "general",
+        &[
+            ("ses_zzthink_sub1", "Audit crate boundaries", now, now),
+            ("ses_zzthink_sub2", "Check wasm32 clock target", now, now),
+            ("ses_zzthink_sub3", "Verify release health metrics", now, now),
+        ],
+        false,
+    );
     s.timeline_fx.expanded.clear();
     s.timeline_fx.expanded.insert(THOUGHT_KEY.into());
     if let Some(t) = s.transcripts.get_mut(id) {
         t.messages.clear();
-        t.messages.push(Message::User {
-            id: USER_ID.into(),
-            text: "Audit the workspace crates and release metrics in parallel.".into(),
-        });
-        t.messages.push(Message::Assistant(Assistant {
-            id: ASST_ID.into(),
-            completed: None.into(),
-            parts: vec![
-                Part::Reasoning {
-                    text: FLEET_THOUGHT_TEXT.into(),
-                    started: 1_000,
-                    completed: Some(12_000).into(),
-                },
-                subagent_part("call_think_sub1", "ses_zzthink_sub1", "Audit crate boundaries"),
-            ]
-            .into(),
-            ..Default::default()
-        }));
+        t.messages.push(user_msg(USER_ID, "Audit the workspace crates and release metrics in parallel."));
+        push_reasoning_assistant(&mut t.messages, ASST_ID, (None, 1_000, Some(12_000)), FLEET_THOUGHT_TEXT, Some(subagent_part("call_think_sub1", "ses_zzthink_sub1", "Audit crate boundaries")));
     }
     s.running.insert(id.to_owned());
     s.running.insert("ses_zzthink_sub1".into());
@@ -314,39 +217,16 @@ fn setup_stuck_above_prompt(s: &mut App, id: &str) {
     s.timeline_fx.expanded.insert(PROMPT_THOUGHT_KEY.into());
     if let Some(t) = s.transcripts.get_mut(id) {
         t.messages.clear();
-        t.messages.push(Message::User {
-            id: "msg_zzthink_u1".into(),
-            text: "Audit the fold and scroll-hold geometry from first principles.".into(),
-        });
-        t.messages.push(Message::Assistant(Assistant {
-            id: "msg_zzthink_t11".into(),
-            completed: Some(16_200).into(),
-            parts: vec![Part::Reasoning {
-                text: TALL_STUCK_THOUGHT.into(),
-                started: 5_000,
-                completed: Some(16_000).into(),
-            }]
-            .into(),
-            ..Default::default()
-        }));
-        t.messages.push(Message::Notice(Notice {
-            id: "msg_zzthink_idle2".into(),
-            kind: NoticeKind::Idle,
-        }));
-        t.messages.push(Message::User {
-            id: "msg_zzthink_u2".into(),
-            text: "Summarize the findings and open the pull request.".into(),
-        });
+        t.messages.push(user_msg("msg_zzthink_u1", "Audit the fold and scroll-hold geometry from first principles."));
+        push_reasoning_assistant(&mut t.messages, "msg_zzthink_t11", (Some(16_200), 5_000, Some(16_000)), TALL_STUCK_THOUGHT, None);
+        t.messages.push(idle_msg("msg_zzthink_idle2"));
+        t.messages.push(user_msg("msg_zzthink_u2", "Summarize the findings and open the pull request."));
         for k in 0..8 {
-            t.messages.push(Message::Assistant(Assistant {
-                id: format!("msg_zzthink_fill_{k}"),
-                completed: Some(20_000 + k * 1_000).into(),
-                parts: vec![Part::Text {
-                    text: format!("Verification step {}: confirmed frame-accurate alignment across dark, light, and reduced-motion captures.", k + 1),
-                }]
-                .into(),
-                ..Default::default()
-            }));
+            t.messages.push(assistant_msg(
+                &format!("msg_zzthink_fill_{k}"),
+                Some(20_000 + k * 1_000),
+                vec![Part::Text { text: format!("Verification step {}: confirmed frame-accurate alignment across dark, light, and reduced-motion captures.", k + 1) }],
+            ));
         }
     }
 }
@@ -358,37 +238,20 @@ fn setup_disclosure_reverse(s: &mut App, id: &str) {
     s.timeline_fx.expanded.clear();
     if let Some(t) = s.transcripts.get_mut(id) {
         t.messages.clear();
-        t.messages.push(Message::User {
-            id: USER_ID.into(),
-            text: "Audit every disclosure spring reversal across a tall tool group and trailing thought.".into(),
-        });
+        t.messages.push(user_msg(USER_ID, "Audit every disclosure spring reversal across a tall tool group and trailing thought."));
         let mut parts: Vec<Part> = (0..18)
             .map(|i| {
-                let id_str = format!("call_rev_{i:02}");
                 Part::tool(
-                    id_str,
+                    format!("call_rev_{i:02}"),
                     "read",
                     ToolStatus::Completed,
                     vec![],
-                    opencode_kit::model::ToolPayload::new(
-                        "read",
-                        json!({ "path": format!("crates/session-view/src/part_{i:02}.rs") }),
-                        serde_json::Value::Null,
-                    ),
+                    ToolPayload::new("read", json!({ "path": format!("crates/session-view/src/part_{i:02}.rs") }), serde_json::Value::Null),
                 )
             })
             .collect();
-        parts.push(Part::Reasoning {
-            text: REASONING_TEXT.into(),
-            started: 1_000,
-            completed: None.into(),
-        });
-        t.messages.push(Message::Assistant(Assistant {
-            id: "msg_zzthink_rev".into(),
-            completed: None.into(),
-            parts: parts.into(),
-            ..Default::default()
-        }));
+        parts.push(reasoning_part(REASONING_TEXT, 1_000, None));
+        t.messages.push(assistant_msg("msg_zzthink_rev", None, parts));
     }
     s.running.insert(id.to_owned());
 }
@@ -397,78 +260,45 @@ fn setup(s: &mut App) {
     s.finish_stream();
     let id = sid(s);
     match *s.fixture_run.variant {
-        2 => {
-            setup_silent(s, &id);
-            return;
-        }
-        3 => {
-            setup_above_prompt(s, &id);
-            return;
-        }
-        4 => {
-            setup_live_subagents(s, &id);
-            return;
-        }
-        5 => {
-            setup_stuck_above_prompt(s, &id);
-            return;
-        }
-        6 => {
-            setup_disclosure_reverse(s, &id);
-            return;
-        }
+        2 => return setup_silent(s, &id),
+        3 => return setup_above_prompt(s, &id),
+        4 => return setup_live_subagents(s, &id),
+        5 => return setup_stuck_above_prompt(s, &id),
+        6 => return setup_disclosure_reverse(s, &id),
         _ => {}
     }
     s.running.remove(CHILD_ID);
     if let Some(t) = s.transcripts.get_mut(&id) {
-        t.messages.push(Message::User {
-            id: USER_ID.into(),
-            text: "Split the chart module cleanly and verify every guardrail passes.".into(),
-        });
-        let parts = vec![
-            Part::tool("call_think_r1", "read", ToolStatus::Completed, vec![], opencode_kit::model::ToolPayload::new("read", serde_json::Value::Null, serde_json::Value::Null)),
-            Part::tool("call_think_s1", "shell", ToolStatus::Completed, vec![], opencode_kit::model::ToolPayload::new("shell", serde_json::Value::Null, serde_json::Value::Null)),
-            Part::tool("call_think_e1", "edit", ToolStatus::Completed, vec![], opencode_kit::model::ToolPayload::new("edit", serde_json::Value::Null, serde_json::Value::Null)),
-            Part::Reasoning {
-                text: if *s.fixture_run.variant == 1 { SHORT_REASONING_TEXT } else { REASONING_TEXT }.into(),
-                started: 1_000,
-                completed: None.into(),
-            },
-        ];
-        t.messages.push(Message::Assistant(Assistant {
-            id: ASST_ID.into(),
-            completed: None.into(),
-            parts: parts.into(),
-            ..Default::default()
-        }));
+        t.messages.push(user_msg(USER_ID, "Split the chart module cleanly and verify every guardrail passes."));
+        let mut parts: Vec<Part> = [("call_think_r1", "read"), ("call_think_s1", "shell"), ("call_think_e1", "edit")]
+            .into_iter()
+            .map(|(call, name)| Part::tool(call, name, ToolStatus::Completed, vec![], ToolPayload::new(name, serde_json::Value::Null, serde_json::Value::Null)))
+            .collect();
+        let text = if *s.fixture_run.variant == 1 { SHORT_REASONING_TEXT } else { REASONING_TEXT };
+        parts.push(reasoning_part(text, 1_000, None));
+        t.messages.push(assistant_msg(ASST_ID, None, parts));
     }
     s.running.insert(id);
 }
 
-fn toggle(s: &mut App, tx: &mut Tx) {
+fn toggle_thought(s: &mut App, tx: &mut Tx, key: &str, row: &str, hold: &str, hint: f32) {
     let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
+    crate::disclosure::set_in_row::<App>(key.into(), default_open, row.into(), hold.into(), hint)(s, tx);
+}
+
+fn collapse_thought(s: &mut App, tx: &mut Tx, key: &str, row: &str, hold: &str, hint: f32) {
+    let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
+    crate::disclosure::collapse_in_row::<App>(key.into(), default_open, row.into(), hold.into(), hint)(s, tx);
+}
+
+fn toggle(s: &mut App, tx: &mut Tx) {
     match *s.fixture_run.variant {
         2 => crate::disclosure::toggle_group_rows(SILENT_GROUP_KEY.into(), 120.0, 2)(s, tx),
         3 => crate::disclosure::toggle_group_rows(GROUP_ROW_KEY.into(), 64.0, 2)(s, tx),
         6 => crate::disclosure::toggle_group_rows(REVERSE_GROUP_KEY.into(), 504.0, 18)(s, tx),
-        5 => crate::disclosure::set_in_row::<App>(
-            PROMPT_THOUGHT_KEY.into(),
-            default_open,
-            PROMPT_THOUGHT_ROW_KEY.into(),
-            PROMPT_THOUGHT_HOLD_KEY.into(),
-            360.0,
-        )(s, tx),
-        4 => crate::disclosure::set_in_row::<App>(
-            THOUGHT_KEY.into(),
-            default_open,
-            SUB_THOUGHT_ROW_KEY.into(),
-            SUB_THOUGHT_HOLD_KEY.into(),
-            120.0,
-        )(s, tx),
-        _ => {
-            let hint = if *s.fixture_run.variant == 1 { 120.0 } else { 420.0 };
-            crate::disclosure::set_in_row::<App>(THOUGHT_KEY.into(), default_open, ROW_KEY.into(), HOLD_KEY.into(), hint)(s, tx);
-        }
+        5 => toggle_thought(s, tx, PROMPT_THOUGHT_KEY, PROMPT_THOUGHT_ROW_KEY, PROMPT_THOUGHT_HOLD_KEY, 360.0),
+        4 => toggle_thought(s, tx, THOUGHT_KEY, SUB_THOUGHT_ROW_KEY, SUB_THOUGHT_HOLD_KEY, 120.0),
+        v => toggle_thought(s, tx, THOUGHT_KEY, ROW_KEY, HOLD_KEY, if v == 1 { 120.0 } else { 420.0 }),
     }
 }
 
@@ -476,54 +306,21 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     setup(s);
     match *s.fixture_run.variant {
         3 => {
-            tx.after(0.35, |s, tx| {
-                crate::disclosure::toggle_group_rows(GROUP_ROW_KEY.into(), 64.0, 2)(s, tx);
-            });
-            tx.after(0.95, |s, tx| {
-                let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
-                crate::disclosure::set_in_row::<App>(
-                    PROMPT_THOUGHT_KEY.into(),
-                    default_open,
-                    PROMPT_THOUGHT_ROW_KEY.into(),
-                    PROMPT_THOUGHT_HOLD_KEY.into(),
-                    100.0,
-                )(s, tx);
-            });
-            tx.after(1.55, |s, tx| {
-                let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
-                crate::disclosure::collapse_in_row::<App>(
-                    PROMPT_THOUGHT_KEY.into(),
-                    default_open,
-                    PROMPT_THOUGHT_ROW_KEY.into(),
-                    PROMPT_THOUGHT_HOLD_KEY.into(),
-                    100.0,
-                )(s, tx);
-            });
+            tx.after(0.35, |s, tx| toggle(s, tx));
+            tx.after(0.95, |s, tx| toggle_thought(s, tx, PROMPT_THOUGHT_KEY, PROMPT_THOUGHT_ROW_KEY, PROMPT_THOUGHT_HOLD_KEY, 100.0));
+            tx.after(1.55, |s, tx| collapse_thought(s, tx, PROMPT_THOUGHT_KEY, PROMPT_THOUGHT_ROW_KEY, PROMPT_THOUGHT_HOLD_KEY, 100.0));
         }
         4 => {
             let id1 = sid(s);
             let id2 = id1.clone();
             tx.after(0.35, |s, tx| toggle(s, tx));
-            tx.after(0.43, move |s, _| {
-                push_live_subagent(s, &id1, "call_think_sub2", "ses_zzthink_sub2", "Check wasm32 clock target");
-            });
-            tx.after(0.53, move |s, _| {
-                push_live_subagent(s, &id2, "call_think_sub3", "ses_zzthink_sub3", "Verify release health metrics");
-            });
+            tx.after(0.43, move |s, _| push_live_subagent(s, &id1, "call_think_sub2", "ses_zzthink_sub2", "Check wasm32 clock target"));
+            tx.after(0.53, move |s, _| push_live_subagent(s, &id2, "call_think_sub3", "ses_zzthink_sub3", "Verify release health metrics"));
             tx.after(1.15, |s, tx| toggle(s, tx));
-            tx.after(1.70, |s, tx| {
-                let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
-                crate::disclosure::collapse_in_row::<App>(
-                    THOUGHT_KEY.into(),
-                    default_open,
-                    SUB_THOUGHT_ROW_KEY.into(),
-                    SUB_THOUGHT_HOLD_KEY.into(),
-                    120.0,
-                )(s, tx);
-            });
+            tx.after(1.70, |s, tx| collapse_thought(s, tx, THOUGHT_KEY, SUB_THOUGHT_ROW_KEY, SUB_THOUGHT_HOLD_KEY, 120.0));
         }
         5 => {
-            let scroll_id = format!("scroll-{}", sid(s));
+            let scroll_id = scroll_key(s);
             tx.after(0.12, move |s, tx| {
                 let sid = sid(s);
                 s.timeline_fx.ends.set_at_end(&sid, false);
@@ -533,25 +330,12 @@ fn open(s: &mut App, tx: &mut Play<App>) {
             tx.after(0.45, |s, tx| toggle(s, tx));
         }
         6 => {
-            let toggle_group = |s: &mut App, tx: &mut Tx| {
-                crate::disclosure::toggle_group_rows(REVERSE_GROUP_KEY.into(), 504.0, 18)(s, tx);
-            };
-            let toggle_thought = |s: &mut App, tx: &mut Tx| {
-                let default_open = s.timeline_detail().expanded(session_view::detail::Category::Thinking);
-                crate::disclosure::set_in_row::<App>(
-                    "r-msg_zzthink_rev-0".into(),
-                    default_open,
-                    ROW_KEY.into(),
-                    HOLD_KEY.into(),
-                    420.0,
-                )(s, tx);
-            };
-            tx.after(0.35, move |s, tx| toggle_group(s, tx));
-            tx.after(0.44, move |s, tx| toggle_group(s, tx));
-            tx.after(0.56, move |s, tx| toggle_group(s, tx));
-            tx.after(1.30, move |s, tx| toggle_thought(s, tx));
-            tx.after(1.39, move |s, tx| toggle_thought(s, tx));
-            tx.after(1.51, move |s, tx| toggle_thought(s, tx));
+            for t in [0.35, 0.44, 0.56] {
+                tx.after(t, |s, tx| toggle(s, tx));
+            }
+            for t in [1.30, 1.39, 1.51] {
+                tx.after(t, |s, tx| toggle_thought(s, tx, "r-msg_zzthink_rev-0", ROW_KEY, HOLD_KEY, 420.0));
+            }
         }
         _ => {
             tx.after(1.0, |s, tx| toggle(s, tx));

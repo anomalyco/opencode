@@ -4,17 +4,15 @@
 //! Markdown renderer, C^2 `GrowTrack`, smooth horizontal streaming table resize, and still-frame
 //! `Working -> Copy` handoff choreography.
 
-use opencode_kit::model::Message;
 use rune::Play;
 use rune_knobs::{Group, Knob};
 use serde_json::{Value, json};
 use session_view::disclosure::{FOLD_FEATHER, FOLD_MOTION};
 use session_view::experiments::{FEATHER, PACER, WORD_FADE_S};
 use session_view::knobs::ROW_GROWTH;
-use session_view::turns::{self, Block};
 
 use crate::App;
-use crate::stories::{Story, Trigger, replay, sid};
+use crate::stories::{Story, Trigger, last_tool_group_key, replay, sid};
 
 /// Simulated server batch flush interval in ms (0 = unbatched per-word, 32 = fast flush, 100 = legacy).
 pub const SIM_BATCH_MS: Knob = Knob::new("Server batch ms", 0.0, 160.0, 100.0)
@@ -28,13 +26,13 @@ pub const SIM_TOK_S: Knob = Knob::new("Model tok/s", 10.0, 240.0, 65.0)
 
 const KEYS: &[Trigger] = &[
     replay(open),
-    Trigger { key: 'g', label: "Replay keeping current knobs", run: open_with_knobs },
-    Trigger { key: 'p', label: "Toggle Drip / Off pacer", run: cycle_pacer },
-    Trigger { key: 'b', label: "Toggle 100ms / 32ms batch", run: toggle_batch },
-    Trigger { key: 't', label: "Toggle tool disclosure (0.20s)", run: toggle_last_tool_group },
-    Trigger { key: 's', label: "Toggle sidebar (0.20s)", run: |s, tx| { s.toggle_sidebar(tx); } },
-    Trigger { key: 'f', label: "Toggle right panel (0.20s)", run: |s, tx| { s.toggle_side_region(tx); } },
-    Trigger { key: 'd', label: "Toggle bottom dock (0.20s)", run: toggle_bottom_demo },
+    Trigger::key('g', "Replay keeping current knobs", open_with_knobs),
+    Trigger::key('p', "Toggle Drip / Off pacer", cycle_pacer),
+    Trigger::key('b', "Toggle 100ms / 32ms batch", toggle_batch),
+    Trigger::key('t', "Toggle tool disclosure (0.20s)", toggle_last_tool_group),
+    Trigger::key('s', "Toggle sidebar (0.20s)", |s, tx| { s.toggle_sidebar(tx); }),
+    Trigger::key('f', "Toggle right panel (0.20s)", |s, tx| { s.toggle_side_region(tx); }),
+    Trigger::key('d', "Toggle bottom dock (0.20s)", toggle_bottom_demo),
 ];
 
 pub const VARIANTS: &[(&str, usize)] = &[
@@ -177,193 +175,169 @@ fn stream_batched(
     t + 0.02
 }
 
-fn script(tok_per_sec: f64, batch_ms: f64, bursty: bool, two_turns: bool) -> Vec<(f64, &'static str, Value)> {
-    let mut v: Vec<(f64, &'static str, Value)> = Vec::new();
-    let m1 = "msg_zzzzsim_1";
-    let m2 = "msg_zzzzsim_2";
-    let m3 = "msg_zzzzsim_3";
-    let on = |msg: &'static str, mut val: Value| {
-        val["assistantMessageID"] = msg.into();
-        val
-    };
+type Ev = (f64, &'static str, Value);
 
-    v.push((0.05, "session.prompted", json!({ "messageID": "msg_zzzzsim_u1", "text": "Diagnose the streaming stutter and show the smooth leaky-bucket fix" })));
-    v.push((0.10, "session.execution.started", on(m1, json!({}))));
-    v.push((0.12, "session.step.started", on(m1, json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }))));
-    v.push((0.35, "session.reasoning.started", on(m1, json!({ "ordinal": 0 }))));
-    v.push((0.40, "session.reasoning.delta", on(m1, json!({ "ordinal": 0, "delta": "**Inspecting streaming pipeline**\n\nChecking server batch coalescing and growth stack physics." }))));
-    v.push((0.95, "session.reasoning.delta", on(m1, json!({ "ordinal": 0, "delta": "\n\n**Verifying table column springs**\n\nChecking horizontal resize springs and bottom borders." }))));
-    v.push((1.40, "session.reasoning.ended", on(m1, json!({ "ordinal": 0 }))));
+fn on(msg: &'static str, mut val: Value) -> Value {
+    val["assistantMessageID"] = msg.into();
+    val
+}
 
+fn push_step_started(v: &mut Vec<Ev>, msg: &'static str, t: f64) {
+    v.push((t, "session.step.started", on(msg, json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }))));
+}
+
+fn push_turn_start(v: &mut Vec<Ev>, user_id: &str, text: &str, msg: &'static str, timing: (f64, f64, f64)) {
+    v.push((timing.0, "session.prompted", json!({ "messageID": user_id, "text": text })));
+    v.push((timing.0 + timing.1, "session.execution.started", on(msg, json!({}))));
+    push_step_started(v, msg, timing.0 + timing.2);
+}
+
+fn push_turn_done(v: &mut Vec<Ev>, msg: &'static str, t: f64) {
+    v.push((t, "session.step.ended", on(msg, json!({ "finish": "stop" }))));
+    v.push((t, "session.execution.succeeded", on(msg, json!({}))));
+}
+
+fn push_tool(v: &mut Vec<Ev>, msg: &'static str, t0: f64, call_dt: f64, done_dt: f64, tool: Value) {
+    v.push((t0, "session.tool.input.started", on(msg, tool.clone())));
+    v.push((t0 + call_dt, "session.tool.called", on(msg, tool.clone())));
+    v.push((t0 + done_dt, "session.tool.success", on(msg, tool)));
+}
+
+fn push_reasoning(v: &mut Vec<Ev>, msg: &'static str, d1: &str, d2: &str) {
+    v.push((0.35, "session.reasoning.started", on(msg, json!({ "ordinal": 0 }))));
+    v.push((0.40, "session.reasoning.delta", on(msg, json!({ "ordinal": 0, "delta": d1 }))));
+    v.push((0.95, "session.reasoning.delta", on(msg, json!({ "ordinal": 0, "delta": d2 }))));
+    v.push((1.40, "session.reasoning.ended", on(msg, json!({ "ordinal": 0 }))));
+}
+
+fn script(tok_per_sec: f64, batch_ms: f64, bursty: bool, two_turns: bool) -> Vec<Ev> {
+    let mut v = Vec::new();
+    let (m1, m2, m3) = ("msg_zzzzsim_1", "msg_zzzzsim_2", "msg_zzzzsim_3");
+
+    push_turn_start(&mut v, "msg_zzzzsim_u1", "Diagnose the streaming stutter and show the smooth leaky-bucket fix", m1, (0.05, 0.05, 0.07));
+    push_reasoning(
+        &mut v,
+        m1,
+        "**Inspecting streaming pipeline**\n\nChecking server batch coalescing and growth stack physics.",
+        "\n\n**Verifying table column springs**\n\nChecking horizontal resize springs and bottom borders.",
+    );
     for (i, tool) in [
         json!({ "id": "call_sim_1", "name": "read", "input": { "filePath": "crates/session-view/src/line_reveal.rs" }, "output": "ok", "title": "line_reveal.rs" }),
         json!({ "id": "call_sim_2", "name": "read", "input": { "filePath": "crates/rune-core/src/growth.rs" }, "output": "ok", "title": "growth.rs" }),
         json!({ "id": "call_sim_3", "name": "read", "input": { "filePath": "crates/rune-kit/src/markdown/table.rs" }, "output": "ok", "title": "table.rs" }),
         json!({ "id": "call_sim_4", "name": "grep", "input": { "pattern": "wrap_greedy" }, "output": "4 matches", "title": "wrap_greedy" }),
         json!({ "id": "call_sim_5", "name": "grep", "input": { "pattern": "growth_card" }, "output": "6 matches", "title": "growth_card" }),
-    ].into_iter().enumerate() {
-        let t0 = 1.48 + i as f64 * 0.28;
-        v.push((t0, "session.tool.input.started", on(m1, tool.clone())));
-        v.push((t0 + 0.02, "session.tool.called", on(m1, tool.clone())));
-        v.push((t0 + 0.20, "session.tool.success", on(m1, tool)));
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        push_tool(&mut v, m1, 1.48 + i as f64 * 0.28, 0.02, 0.20, tool);
     }
     v.push((2.92, "session.step.ended", on(m1, json!({ "finish": "tool-calls" }))));
 
-    v.push((3.00, "session.step.started", on(m2, json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }))));
+    push_step_started(&mut v, m2, 3.00);
     let t1 = stream_batched(&mut v, m2, PROSE_TURN_1, 3.04, tok_per_sec, batch_ms, bursty);
-    v.push((t1 + 0.08, "session.step.ended", on(m2, json!({ "finish": "stop" }))));
-    v.push((t1 + 0.08, "session.execution.succeeded", on(m2, json!({}))));
+    push_turn_done(&mut v, m2, t1 + 0.08);
 
     if two_turns {
         let p2 = t1 + 0.90;
-        v.push((p2, "session.prompted", json!({ "messageID": "msg_zzzzsim_u2", "text": "Verify bottom-pinned overflow scrolling and the 0.20 s disclosures" })));
-        v.push((p2 + 0.04, "session.execution.started", on(m3, json!({}))));
-        v.push((p2 + 0.08, "session.step.started", on(m3, json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }))));
+        push_turn_start(&mut v, "msg_zzzzsim_u2", "Verify bottom-pinned overflow scrolling and the 0.20 s disclosures", m3, (p2, 0.04, 0.08));
         let t2 = stream_batched(&mut v, m3, PROSE_TURN_2, p2 + 0.14, tok_per_sec, batch_ms, bursty);
-        v.push((t2 + 0.08, "session.step.ended", on(m3, json!({ "finish": "stop" }))));
-        v.push((t2 + 0.08, "session.execution.succeeded", on(m3, json!({}))));
+        push_turn_done(&mut v, m3, t2 + 0.08);
     }
     v
 }
 
 /// Variant 4: dedicated streaming table where columns progressively widen across rows.
-fn table_resize_script(tok_per_sec: f64, batch_ms: f64) -> Vec<(f64, &'static str, Value)> {
+fn table_resize_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
     let mut v = Vec::new();
     let m1 = "msg_zzzzsim_tbl1";
-    let on = |msg: &'static str, mut val: Value| {
-        val["assistantMessageID"] = msg.into();
-        val
-    };
-    v.push((0.05, "session.prompted", json!({ "messageID": "msg_zzzzsim_utbl", "text": "Stream a table whose columns progressively widen as rows arrive" })));
-    v.push((0.12, "session.execution.started", on(m1, json!({}))));
-    v.push((0.15, "session.step.started", on(m1, json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }))));
+    push_turn_start(&mut v, "msg_zzzzsim_utbl", "Stream a table whose columns progressively widen as rows arrive", m1, (0.05, 0.07, 0.10));
     let t1 = stream_batched(&mut v, m1, TABLE_RESIZE_PROSE, 0.22, tok_per_sec, batch_ms, false);
-    v.push((t1 + 0.08, "session.step.ended", on(m1, json!({ "finish": "stop" }))));
-    v.push((t1 + 0.08, "session.execution.succeeded", on(m1, json!({}))));
+    push_turn_done(&mut v, m1, t1 + 0.08);
     v
 }
 
 /// Variant 5: complete end-to-end showcase of every timeline transition in one choreographed run.
-fn all_transitions_script(tok_per_sec: f64, batch_ms: f64) -> Vec<(f64, &'static str, Value)> {
+fn all_transitions_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
     let mut v = Vec::new();
-    let on = |msg: &'static str, mut val: Value| {
-        val["assistantMessageID"] = msg.into();
-        val
-    };
     // Turn 1: Working fade-in -> Thinking + heading -> bash (WordMorph "Waiting for shell") ->
     // prose + live table column glide + closed code-block ending -> still-frame Working -> Copy
-    let m1 = "msg_zzzztr_1";
-    let m2 = "msg_zzzztr_2";
-    v.push((0.05, "session.prompted", json!({ "messageID": "msg_zzzztr_u1", "text": "Walk through every timeline transition: Thinking, shell morph, table glide, code landing" })));
-    v.push((0.10, "session.execution.started", on(m1, json!({}))));
-    v.push((0.12, "session.step.started", on(m1, json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }))));
-    v.push((0.35, "session.reasoning.started", on(m1, json!({ "ordinal": 0 }))));
-    v.push((0.40, "session.reasoning.delta", on(m1, json!({ "ordinal": 0, "delta": "**Auditing every transition**\n\nChecking unified Working <-> Thinking rollover." }))));
-    v.push((0.95, "session.reasoning.delta", on(m1, json!({ "ordinal": 0, "delta": "\n\n**Checking odometer & table borders**\n\nVerifying rolling counts and rounded card frames." }))));
-    v.push((1.40, "session.reasoning.ended", on(m1, json!({ "ordinal": 0 }))));
+    let (m1, m2, m3, m4) = ("msg_zzzztr_1", "msg_zzzztr_2", "msg_zzzztr_3", "msg_zzzztr_4");
+    push_turn_start(&mut v, "msg_zzzztr_u1", "Walk through every timeline transition: Thinking, shell morph, table glide, code landing", m1, (0.05, 0.05, 0.07));
+    push_reasoning(
+        &mut v,
+        m1,
+        "**Auditing every transition**\n\nChecking unified Working <-> Thinking rollover.",
+        "\n\n**Checking odometer & table borders**\n\nVerifying rolling counts and rounded card frames.",
+    );
     for (i, tool) in [
         json!({ "id": "call_tr_r1", "name": "read", "input": { "filePath": "crates/session-view/src/working.rs" }, "output": "ok", "title": "working.rs" }),
         json!({ "id": "call_tr_r2", "name": "read", "input": { "filePath": "crates/session-view/src/turns/view.rs" }, "output": "ok", "title": "view.rs" }),
         json!({ "id": "call_tr_g1", "name": "grep", "input": { "pattern": "odometer" }, "output": "3 matches", "title": "odometer" }),
-    ].into_iter().enumerate() {
-        let t0 = 1.46 + i as f64 * 0.28;
-        v.push((t0, "session.tool.input.started", on(m1, tool.clone())));
-        v.push((t0 + 0.02, "session.tool.called", on(m1, tool.clone())));
-        v.push((t0 + 0.20, "session.tool.success", on(m1, tool)));
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        push_tool(&mut v, m1, 1.46 + i as f64 * 0.28, 0.02, 0.20, tool);
     }
-    let bash = json!({ "id": "call_tr_bash", "name": "bash", "input": { "command": "cargo test -p rune-core growth" }, "output": "20 passed; 0 failed", "title": "cargo test" });
-    v.push((2.32, "session.tool.input.started", on(m1, bash.clone())));
-    v.push((2.34, "session.tool.called", on(m1, bash.clone())));
-    v.push((2.95, "session.tool.success", on(m1, bash)));
+    push_tool(&mut v, m1, 2.32, 0.02, 0.63, json!({ "id": "call_tr_bash", "name": "bash", "input": { "command": "cargo test -p rune-core growth" }, "output": "20 passed; 0 failed", "title": "cargo test" }));
     v.push((3.02, "session.step.ended", on(m1, json!({ "finish": "tool-calls" }))));
 
-    v.push((3.10, "session.step.started", on(m2, json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }))));
+    push_step_started(&mut v, m2, 3.10);
     let t1 = stream_batched(&mut v, m2, CODE_ENDING_PROSE, 3.16, tok_per_sec, batch_ms, false);
-    v.push((t1 + 0.06, "session.step.ended", on(m2, json!({ "finish": "stop" }))));
-    v.push((t1 + 0.06, "session.execution.succeeded", on(m2, json!({}))));
+    push_turn_done(&mut v, m2, t1 + 0.06);
 
     // Turn 2: Stopped (Esc / Interrupted) turn -> Working exits 90 ms, Copy + Interrupted enter 60..160 ms
     let p2 = t1 + 0.90;
-    let m3 = "msg_zzzztr_3";
-    v.push((p2, "session.prompted", json!({ "messageID": "msg_zzzztr_u2", "text": "Show an interrupted turn (Esc)" })));
-    v.push((p2 + 0.05, "session.execution.started", on(m3, json!({}))));
-    v.push((p2 + 0.08, "session.step.started", on(m3, json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }))));
+    push_turn_start(&mut v, "msg_zzzztr_u2", "Show an interrupted turn (Esc)", m3, (p2, 0.05, 0.08));
     let t2 = stream_batched(&mut v, m3, INTERRUPTED_PROSE, p2 + 0.14, tok_per_sec, batch_ms, false);
     v.push((t2 + 0.04, "session.step.ended", on(m3, json!({ "finish": "aborted" }))));
     v.push((t2 + 0.04, "session.execution.aborted", on(m3, json!({}))));
 
     // Turn 3: Tool-only turn (no prose reply) -> Working exits and empty 36 pt lane collapses cleanly
     let p3 = t2 + 0.85;
-    let m4 = "msg_zzzztr_4";
-    let read_only = json!({ "id": "call_tr_read", "name": "read", "input": { "filePath": "crates/session-view/src/working.rs" }, "output": "ok", "title": "working.rs" });
-    v.push((p3, "session.prompted", json!({ "messageID": "msg_zzzztr_u3", "text": "Run a tool-only turn so the empty status lane collapses cleanly" })));
-    v.push((p3 + 0.05, "session.execution.started", on(m4, json!({}))));
-    v.push((p3 + 0.08, "session.step.started", on(m4, json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } }))));
-    v.push((p3 + 0.14, "session.tool.input.started", on(m4, read_only.clone())));
-    v.push((p3 + 0.16, "session.tool.called", on(m4, read_only.clone())));
-    v.push((p3 + 0.55, "session.tool.success", on(m4, read_only)));
-    v.push((p3 + 0.62, "session.step.ended", on(m4, json!({ "finish": "stop" }))));
-    v.push((p3 + 0.62, "session.execution.succeeded", on(m4, json!({}))));
+    push_turn_start(&mut v, "msg_zzzztr_u3", "Run a tool-only turn so the empty status lane collapses cleanly", m4, (p3, 0.05, 0.08));
+    push_tool(&mut v, m4, p3 + 0.14, 0.02, 0.41, json!({ "id": "call_tr_read", "name": "read", "input": { "filePath": "crates/session-view/src/working.rs" }, "output": "ok", "title": "working.rs" }));
+    push_turn_done(&mut v, m4, p3 + 0.62);
     v
 }
 
 /// Variant 6: ultra-fast 5 s multi-tool turn (1-line commentary -> grouped reads/shells -> inline-code fix).
-fn flash_multi_tool_script(tok_per_sec: f64, batch_ms: f64) -> Vec<(f64, &'static str, Value)> {
+fn flash_multi_tool_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
     let mut v = Vec::new();
-    let on = |msg: &'static str, mut val: Value| {
-        val["assistantMessageID"] = msg.into();
-        val
-    };
     let (m1, m2, m3, m4) = ("msg_zzzzfl_1", "msg_zzzzfl_2", "msg_zzzzfl_3", "msg_zzzzfl_4");
-    let model = json!({ "agent": "build", "model": { "id": "claude-opus-5-5", "providerID": "anthropic" } });
-    v.push((0.05, "session.prompted", json!({ "messageID": "msg_zzzzfl_u1", "text": "here's a failing test in src/demo-bug - can you find and fix it?" })));
-    v.push((0.10, "session.execution.started", on(m1, json!({}))));
-    v.push((0.12, "session.step.started", on(m1, model.clone())));
+    push_turn_start(&mut v, "msg_zzzzfl_u1", "here's a failing test in src/demo-bug - can you find and fix it?", m1, (0.05, 0.05, 0.07));
     let mut t = stream_batched(&mut v, m1, FLASH_STEP_1, 0.22, tok_per_sec, batch_ms, false);
     for (i, file) in ["package.json", "src/duration.ts", "src/index.ts", "test/duration.test.ts", "tsconfig.json", "README.md"].into_iter().enumerate() {
-        let id = format!("call_fl_r{i}");
-        let tool = json!({ "id": id, "name": "read", "input": { "filePath": file }, "output": "ok", "title": file });
-        let t0 = t + 0.02 + i as f64 * 0.07;
-        v.push((t0, "session.tool.input.started", on(m1, tool.clone())));
-        v.push((t0 + 0.01, "session.tool.called", on(m1, tool.clone())));
-        v.push((t0 + 0.05, "session.tool.success", on(m1, tool)));
+        let tool = json!({ "id": format!("call_fl_r{i}"), "name": "read", "input": { "filePath": file }, "output": "ok", "title": file });
+        push_tool(&mut v, m1, t + 0.02 + i as f64 * 0.07, 0.01, 0.05, tool);
     }
     t += 0.50;
-    let sh1 = json!({ "id": "call_fl_sh1", "name": "bash", "input": { "command": "bun test" }, "output": "1 fail", "title": "bun test" });
-    v.push((t, "session.tool.input.started", on(m1, sh1.clone())));
-    v.push((t + 0.01, "session.tool.called", on(m1, sh1.clone())));
-    v.push((t + 0.16, "session.tool.success", on(m1, sh1)));
+    push_tool(&mut v, m1, t, 0.01, 0.16, json!({ "id": "call_fl_sh1", "name": "bash", "input": { "command": "bun test" }, "output": "1 fail", "title": "bun test" }));
     v.push((t + 0.18, "session.step.ended", on(m1, json!({ "finish": "tool-calls" }))));
 
     t += 0.22;
-    v.push((t, "session.step.started", on(m2, model.clone())));
+    push_step_started(&mut v, m2, t);
     t = stream_batched(&mut v, m2, FLASH_STEP_2, t + 0.02, tok_per_sec, batch_ms, false);
-    let ed = json!({ "id": "call_fl_ed1", "name": "edit", "input": { "filePath": "src/duration.ts" }, "output": "edited", "title": "duration.ts" });
-    v.push((t + 0.02, "session.tool.input.started", on(m2, ed.clone())));
-    v.push((t + 0.03, "session.tool.called", on(m2, ed.clone())));
-    v.push((t + 0.10, "session.tool.success", on(m2, ed)));
-    let sh2 = json!({ "id": "call_fl_sh2", "name": "bash", "input": { "command": "bun test" }, "output": "2 pass", "title": "bun test" });
-    v.push((t + 0.12, "session.tool.input.started", on(m2, sh2.clone())));
-    v.push((t + 0.13, "session.tool.called", on(m2, sh2.clone())));
-    v.push((t + 0.26, "session.tool.success", on(m2, sh2)));
+    push_tool(&mut v, m2, t + 0.02, 0.01, 0.08, json!({ "id": "call_fl_ed1", "name": "edit", "input": { "filePath": "src/duration.ts" }, "output": "edited", "title": "duration.ts" }));
+    push_tool(&mut v, m2, t + 0.12, 0.01, 0.14, json!({ "id": "call_fl_sh2", "name": "bash", "input": { "command": "bun test" }, "output": "2 pass", "title": "bun test" }));
     v.push((t + 0.28, "session.step.ended", on(m2, json!({ "finish": "tool-calls" }))));
 
     t += 0.32;
-    v.push((t, "session.step.started", on(m3, model.clone())));
+    push_step_started(&mut v, m3, t);
     t = stream_batched(&mut v, m3, FLASH_STEP_3, t + 0.02, tok_per_sec, batch_ms, false);
     v.push((t + 0.04, "session.step.ended", on(m3, json!({ "finish": "tool-calls" }))));
 
     t += 0.08;
-    v.push((t, "session.step.started", on(m4, model)));
+    push_step_started(&mut v, m4, t);
     t = stream_batched(&mut v, m4, FLASH_FINAL, t + 0.02, tok_per_sec, batch_ms, false);
-    v.push((t + 0.06, "session.step.ended", on(m4, json!({ "finish": "stop" }))));
-    v.push((t + 0.06, "session.execution.succeeded", on(m4, json!({}))));
+    push_turn_done(&mut v, m4, t + 0.06);
     v
 }
 
 fn settle(s: &mut App) {
-    crate::stories::scenes::open_scene(s);
-    s.finish_stream();
+    crate::stories::scenes::open_settled(s);
 }
 
 fn open_with_knobs(s: &mut App, tx: &mut Play<App>) {
@@ -423,19 +397,7 @@ fn open_inner(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
 }
 
 fn toggle_last_tool_group(s: &mut App, tx: &mut Play<App>) {
-    let Some(t) = s.transcripts.get(&sid(s)) else { return };
-    let mut steps = Vec::new();
-    for m in &t.messages {
-        match m {
-            Message::Assistant(a) => steps.push(a),
-            _ => steps.clear(),
-        }
-    }
-    let key = turns::fold(&steps, false).into_iter().rev().find_map(|b| match b {
-        Block::Group { key, .. } => Some(key),
-        _ => None,
-    });
-    if let Some(k) = key {
+    if let Some(k) = last_tool_group_key(s) {
         let trigger = format!("{k}/trigger");
         session_view::disclosure::press_fold(s, tx, &k, &k, &trigger, 0.0);
     }
