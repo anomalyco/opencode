@@ -1,8 +1,6 @@
 //! Session open lifecycle (`begin_open`, `poll_open`, `cancel_open`), windows showing a session
 //! nothing is reading yet, Retry, and obsolete-epoch requeueing (`session_pages.poll`).
 
-use std::sync::PoisonError;
-
 use crate::pickers::PickerHost as _;
 
 use super::{HOLD, Key, OpenEvent, Opening, Pages, QueueState, State, ready};
@@ -12,7 +10,7 @@ impl Pages {
     /// tracking for `id` when its pagination cursors are invalidated (revert, compaction, or
     /// `400 InvalidCursorError`).
     pub(super) fn invalidate_session(&self, id: &str) {
-        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.shared.lock_mut();
         let QueueState::Running(q) = &mut *guard else { return };
         q.ready.retain(|e| e.page().key.id != id);
         q.jobs.retain(|j| !(j.key.id == id && j.cursor.is_some() && !j.one));
@@ -26,7 +24,7 @@ impl Pages {
         if key.updated == 0 {
             return false;
         }
-        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = self.shared.lock();
         let QueueState::Running(q) = &*guard else { return false };
         ready::has_key(&q.ready, key, q.epoch)
             || (synced
@@ -243,9 +241,7 @@ impl crate::App {
                 crate::Route::Session { id, server } if server == crate::servers::runtime::active(self) => Some(id.as_str()),
                 _ => None,
             };
-            if let Some(pool) = &self.pages.pool {
-                pool.set_active(active);
-            }
+            rune::Tracked::untracked(&self.pages).set_active(active);
             crate::session::meta::open::on_cancel_open(self, tx);
             let _ = self.show_draft();
             session_view::jump::settle(self, tx);

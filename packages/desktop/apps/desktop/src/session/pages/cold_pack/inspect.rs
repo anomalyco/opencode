@@ -65,6 +65,7 @@ pub(crate) struct ColdPackTiming {
 pub(crate) struct ColdPackInspector<'a> {
     app: &'a App,
     active_id: Option<&'a str>,
+    active_root: Option<&'a str>,
     other_shown: Vec<String>,
     near_top: Option<std::cell::Ref<'a, String>>,
 }
@@ -72,12 +73,13 @@ pub(crate) struct ColdPackInspector<'a> {
 impl<'a> ColdPackInspector<'a> {
     pub(super) fn capture_with_active(app: &'a App, active_id: Option<&'a str>) -> Self {
         let active_server = app.checkout.active_untracked();
+        let active_root = active_id.map(|aid| root_session_id(Tracked::untracked(&app.sessions), aid));
         let other_shown = crate::windows::other_windows_shown(
             &Tracked::untracked(&app.window).id,
             active_server,
         );
         let near_top = Tracked::untracked(&app.pages).near_top.try_borrow().ok();
-        Self { app, active_id, other_shown, near_top }
+        Self { app, active_id, active_root, other_shown, near_top }
     }
 
     pub(crate) fn capture(app: &'a App) -> Self {
@@ -97,10 +99,31 @@ impl<'a> ColdPackInspector<'a> {
         self.evaluate(sid, t, now).0
     }
 
-    fn blocked_live(&self, sid: &str, t: &Transcript) -> bool {
+    fn modal_open(&self) -> bool {
+        let slots = &self.app.kernel.slots;
+        slots.try_untracked(&crate::find::FIND).is_some_and(|f| f.is_open())
+            || slots.try_untracked(&crate::fork::FORK).is_some_and(|f| f.is_open())
+            || slots.try_untracked(&crate::message_nav::JUMP).is_some_and(|j| j.open())
+            || slots.try_untracked(&crate::rewind::REWIND).is_some_and(|r| r.menu.is_some())
+    }
+
+    pub(super) fn is_live_running(&self, sid: &str, t: &Transcript) -> bool {
+        Tracked::untracked(&self.app.running).contains(sid) || t.busy()
+    }
+
+    /// True when `sid` belongs to the active session's parent/child family tree. Busy child
+    /// subagents must stay hot because `agent_rows` (`calls.rs:53-85`) reads child `&t.messages`
+    /// directly without unpacking cold chunks to compute `Done`/`Steered`, answer, and duration.
+    fn in_active_family(&self, sid: &str) -> bool {
+        let Some(active_root) = self.active_root else {
+            return false;
+        };
+        root_session_id(Tracked::untracked(&self.app.sessions), sid) == active_root
+    }
+
+    fn blocked_structural(&self, sid: &str) -> bool {
         let app = self.app;
         let pages = Tracked::untracked(&app.pages);
-        let running = Tracked::untracked(&app.running);
         let starts = Tracked::untracked(&app.queue.starts);
         let active_server = app.checkout.active_untracked();
         let server = pages.server();
@@ -114,9 +137,7 @@ impl<'a> ColdPackInspector<'a> {
         let job_tracker = shells.and_then(|sh| sh.jobs.get(active_server.as_str()));
 
         self.near_top.as_ref().is_some_and(|n| n.as_str() == sid)
-            || running.contains(sid)
             || starts.has(sid)
-            || t.busy()
             || pages.gap(sid)
             || pages.bridges.contains_key(sid)
             || matches!(
@@ -129,6 +150,10 @@ impl<'a> ColdPackInspector<'a> {
             || forking == Some(sid)
             || shells.is_some_and(|sh| sh.running().iter().any(|r| r.session.as_str() == sid))
             || job_tracker.is_some_and(|tr| tr.running().into_iter().any(|j| j.owner() == sid))
+    }
+
+    fn blocked_live(&self, sid: &str, t: &Transcript) -> bool {
+        self.blocked_structural(sid) || self.is_live_running(sid, t)
     }
 
     pub(super) fn evaluate(
@@ -147,13 +172,28 @@ impl<'a> ColdPackInspector<'a> {
         if self.other_shown.iter().any(|o| o.as_str() == sid) {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::OtherWindow), 0, None);
         }
-        if self.blocked_live(sid, t) {
+        if self.blocked_structural(sid) {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::BlockedLive), 0, None);
         }
+        let live_running = self.is_live_running(sid, t);
+        if live_running && (self.modal_open() || self.in_active_family(sid)) {
+            return (TranscriptPackClass::BgIneligible(IneligibleReason::BlockedLive), 0, None);
+        }
+        // For busy background sessions, strictly protect the active final turn (`last_user..`)
+        // so only older completed turns strictly before `last_user` may pack.
+        let live_min_keep = if live_running {
+            match t.messages.iter().rposition(|m| matches!(m, Message::User { .. })) {
+                Some(last_user) if last_user > 0 => t.messages.len().saturating_sub(last_user),
+                _ => return (TranscriptPackClass::BgIneligible(IneligibleReason::BlockedLive), 0, None),
+            }
+        } else {
+            0
+        };
         let app = self.app;
         let pages = Tracked::untracked(&app.pages);
         let ends = Tracked::untracked(&app.timeline_fx.ends);
-        let Some(mut normal_keep) = background_keep_tail(ends, sid, &t.messages, BG_KEEP_TAIL) else {
+        let normal_floor = BG_KEEP_TAIL.max(live_min_keep);
+        let Some(mut normal_keep) = background_keep_tail(ends, sid, &t.messages, normal_floor) else {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::NoAnchor), 0, None);
         };
         if let Some(todo_keep) = t.unfinished_todo_keep_tail(normal_keep) {
@@ -163,7 +203,8 @@ impl<'a> ColdPackInspector<'a> {
             .then(|| t.packable_turn_prefix(normal_keep).map(|avail| (avail, normal_keep)))
             .flatten();
         let chosen = normal_pick.or_else(|| {
-            let mut heavy_keep = background_keep_tail(ends, sid, &t.messages, BG_HEAVY_KEEP_TAIL)?;
+            let heavy_floor = BG_HEAVY_KEEP_TAIL.max(live_min_keep);
+            let mut heavy_keep = background_keep_tail(ends, sid, &t.messages, heavy_floor)?;
             if let Some(todo_keep) = t.unfinished_todo_keep_tail(heavy_keep) {
                 heavy_keep = heavy_keep.max(todo_keep);
             }
@@ -173,6 +214,8 @@ impl<'a> ColdPackInspector<'a> {
         let Some((avail, keep_tail)) = chosen else {
             let reason = if t.messages.len() <= BG_KEEP_TAIL + BG_MIN_PACK_EXTRA {
                 IneligibleReason::BelowMinMessages
+            } else if live_running && t.messages.len() <= live_min_keep.saturating_add(BG_MIN_PACK_EXTRA) {
+                IneligibleReason::BlockedLive
             } else if t.messages.len() <= normal_keep.saturating_add(BG_MIN_PACK_EXTRA) {
                 IneligibleReason::ProtectedTail
             } else {
@@ -180,7 +223,8 @@ impl<'a> ColdPackInspector<'a> {
             };
             return (TranscriptPackClass::BgIneligible(reason), normal_keep, None);
         };
-        if t.has_unsettled_work(0..t.messages.len()) {
+        let check_end = if live_running { avail } else { t.messages.len() };
+        if t.has_unsettled_work(0..check_end) {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::UnsettledWork), keep_tail, None);
         }
         let tab_idle = pages.cold_pack.borrow().idle.get(sid).copied();
@@ -225,12 +269,7 @@ impl<'a> ColdPackInspector<'a> {
         if has_running_descendant(sessions, running, sid) {
             return None;
         }
-        let slots = &app.kernel.slots;
-        if slots.try_untracked(&crate::find::FIND).is_some_and(|f| f.is_open())
-            || slots.try_untracked(&crate::fork::FORK).is_some_and(|f| f.is_open())
-            || slots.try_untracked(&crate::message_nav::JUMP).is_some_and(|j| j.open())
-            || slots.try_untracked(&crate::rewind::REWIND).is_some_and(|r| r.menu.is_some())
-        {
+        if self.modal_open() {
             return None;
         }
         let ends = Tracked::untracked(&app.timeline_fx.ends);
@@ -309,6 +348,22 @@ pub(super) fn is_line_draining(
         Message::Assistant(a) => line_hold.is_draining(sid, &a.id),
         _ => false,
     })
+}
+
+/// Walks `SessionInfo::parent` links (capped at 8 hops) to the root ancestor of `sid`.
+fn root_session_id<'a>(sessions: &'a [SessionInfo], sid: &'a str) -> &'a str {
+    let mut cur = sid;
+    for _ in 0..8 {
+        let Some(parent) = sessions
+            .iter()
+            .find(|s| s.id == cur)
+            .and_then(|s| s.parent.as_deref())
+        else {
+            break;
+        };
+        cur = parent;
+    }
+    cur
 }
 
 pub(super) fn has_running_descendant(

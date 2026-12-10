@@ -3,7 +3,7 @@
 //! back to zero OS threads) across all connected servers, frees the raw JSON tree before decoding
 //! scaled thumbnails, and collects the worker's mimalloc heap before parking.
 
-use std::sync::{Arc, PoisonError, mpsc::Sender};
+use std::sync::{Arc, mpsc::Sender};
 use std::time::Duration;
 
 use opencode_kit::model::WireMessagePage;
@@ -13,7 +13,7 @@ use rune::time::Instant;
 use super::{ENTRIES, Fetch, FetchOpts, Job, Lane, LaneHealthEvent, MEMORY_BYTES, Page, PageResult, QueueEvent, QueueState, Shared, bridge, now};
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::WorkerIo;
+use super::{SharedQueue, WorkerIo};
 
 /// Explicit scheduling state for a queued page-fetch job.
 /// On native targets, transient foreground failures requeue with `Backoff` instead of sleeping on
@@ -77,7 +77,7 @@ mod pool {
 
     use rune::time::Instant;
 
-    use super::{Job, Lane, QueueState, Shared, WorkerIo, now, pick_job_tier, read};
+    use super::{Job, Lane, QueueState, Shared, SharedQueue, WorkerIo, now, pick_job_tier, read};
 
     /// Stack reservation for each shared `session-pages` worker thread.
     /// `1 MiB` in release halves per-thread virtual address space while keeping headroom for
@@ -127,7 +127,7 @@ mod pool {
         }
     }
 
-    struct PoolEntry { id: u64, shared: Weak<Mutex<QueueState>>, io: WorkerIo, in_flight_fg: usize }
+    struct PoolEntry { id: u64, shared: Weak<SharedQueue>, io: WorkerIo, in_flight_fg: usize }
 
     #[derive(Default)]
     struct PoolState { next_id: u64, entries: Vec<PoolEntry>, cursor_fg: usize, cursor_bg: usize, fg_pool: WorkerPoolState, bg_pool: WorkerPoolState, next_worker_id: u64 }
@@ -159,7 +159,7 @@ mod pool {
         for entry in entries {
             if multi && entry.in_flight_fg > 0 { continue; }
             let Some(shared) = entry.shared.upgrade() else { continue };
-            let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let guard = shared.lock();
             let QueueState::Running(inner) = &*guard else { continue };
             let count = inner.jobs.iter().filter(|j| (j.lane == Lane::Foreground) == foreground).count();
             total = total.saturating_add(if multi { count.min(1) } else { count });
@@ -212,7 +212,7 @@ mod pool {
     }
 
     /// Registers a `Pages` instance with the process-wide shared elastic worker pool (0 idle threads).
-    pub(super) fn register(shared: Weak<Mutex<QueueState>>, io: WorkerIo) -> u64 {
+    pub(super) fn register(shared: Weak<SharedQueue>, io: WorkerIo) -> u64 {
         let pool = global();
         let mut state = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.next_id = state.next_id.wrapping_add(1).max(1);
@@ -307,7 +307,7 @@ mod pool {
 
     fn take_from_entry(entry: &PoolEntry, foreground: bool, tier: u8, at: Instant) -> Result<Option<(Shared, Job)>, ()> {
         let Some(shared) = entry.shared.upgrade() else { return Err(()) };
-        let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = shared.lock_mut();
         let QueueState::Running(inner) = &mut *guard else { return Err(()) };
         let Some(i) = pick_job_tier(inner, foreground, tier, at) else { return Ok(None) };
         let Some(job) = inner.jobs.remove(i) else { return Ok(None) };
@@ -318,7 +318,7 @@ mod pool {
 
     fn earliest_delay(entry: &PoolEntry, foreground: bool, at: Instant) -> Result<Option<Instant>, ()> {
         let Some(shared) = entry.shared.upgrade() else { return Err(()) };
-        let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = shared.lock();
         let QueueState::Running(inner) = &*guard else { return Err(()) };
         Ok(inner.jobs.iter().filter(|j| (j.lane == Lane::Foreground) == foreground).filter_map(|j| j.retry.next_delay(at)).min())
     }
@@ -329,7 +329,7 @@ mod pool {
         while i < entries.len() {
             let alive = if check_stopped {
                 entries[i].shared.upgrade().is_some_and(|s| {
-                    let g = s.lock().unwrap_or_else(PoisonError::into_inner);
+                    let g = s.lock();
                     matches!(&*g, QueueState::Running(_))
                 })
             } else {
@@ -459,7 +459,7 @@ mod pool {
             }));
             if run.is_err() {
                 eprintln!("opencode-rune: session-pages worker caught panic in page fetch");
-                let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut guard = shared.lock_mut();
                 if let QueueState::Running(inner) = &mut *guard { inner.active.remove(&active_key); }
             }
             drop(picked._fg_guard);
@@ -497,7 +497,7 @@ impl Drop for PoolHandle {
 /// The next job for the lane, if one waits: the web's lanes take what's queued and stop.
 #[cfg(target_arch = "wasm32")]
 pub(super) fn take_now(q: &Shared, foreground: bool) -> Option<Job> {
-    let mut state = q.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut state = q.lock_mut();
     let QueueState::Running(inner) = &mut *state else { return None };
     let at = now();
     let tiers: u8 = if foreground { 2 } else { 5 };
@@ -508,12 +508,12 @@ pub(super) fn take_now(q: &Shared, foreground: bool) -> Option<Job> {
 }
 
 fn stopped(q: &Shared) -> bool {
-    let g = q.lock().unwrap_or_else(PoisonError::into_inner);
+    let g = q.lock();
     matches!(&*g, QueueState::Stopped)
 }
 
 fn mark_answered(q: &Shared, epoch: u64) {
-    let mut state = q.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut state = q.lock_mut();
     if matches!(&*state, QueueState::Running(inner) if inner.epoch == epoch) {
         state.step(QueueEvent::Health(LaneHealthEvent::Answered));
     }
@@ -535,7 +535,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
         // Decode thumbnails eagerly only while this foreground job is still the active routed
         // session, never for speculative prefetches (`WARM` / hover) or tabs already left behind.
         let still_active = foreground && job.cursor.is_none() && {
-            let guard = q.lock().unwrap_or_else(PoisonError::into_inner);
+            let guard = q.lock();
             match &*guard {
                 QueueState::Running(inner) => inner.active_session.as_deref() == Some(job.key.id.as_str()),
                 QueueState::Stopped => return,
@@ -558,7 +558,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
             read,
         });
         {
-            let mut state = q.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = q.lock_mut();
             if let QueueState::Running(inner) = &mut *state {
                 if job.epoch == inner.epoch && !page.history && super::ready::should_store(&inner.ready, &page) {
                     super::ready::insert_loaded(&mut inner.ready, page.clone(), ENTRIES, MEMORY_BYTES);
@@ -605,7 +605,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                 {
                     enum Requeue { Requeued, Dropped, Obsolete(Job), Stopped }
                     let requeued = {
-                        let mut state = q.lock().unwrap_or_else(PoisonError::into_inner);
+                        let mut state = q.lock_mut();
                         let at = now();
                         match &mut *state {
                             QueueState::Running(inner) if inner.epoch == job.epoch => {
@@ -638,7 +638,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                 #[cfg(target_arch = "wasm32")]
                 {
                     let dropped = {
-                        let mut state = q.lock().unwrap_or_else(PoisonError::into_inner);
+                        let mut state = q.lock_mut();
                         match &mut *state {
                             QueueState::Running(inner)
                                 if inner.epoch == job.epoch
@@ -660,7 +660,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                     match pause(q, backoff(attempt), job.epoch, job.cursor.is_none().then_some(job.key.id.as_str())) {
                         Pause::Waited => {}
                         Pause::Abandoned => {
-                            let mut state = q.lock().unwrap_or_else(PoisonError::into_inner);
+                            let mut state = q.lock_mut();
                             if let QueueState::Running(inner) = &mut *state {
                                 inner.active.remove(&job.active_key());
                                 forgive_if_no_fg(inner);
@@ -689,7 +689,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
         }
         Err(error) => {
             {
-                let mut state = q.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut state = q.lock_mut();
                 if let QueueState::Running(inner) = &mut *state {
                     if job.epoch == inner.epoch && job.cursor.is_none() {
                         inner.failed.insert(job.key.clone(), Instant::now() + Duration::from_secs(30));
@@ -718,7 +718,7 @@ fn shrink_limit(current: usize, cap: u64, length: Option<u64>) -> usize {
 fn backoff(attempt: u32) -> Duration { Duration::from_millis(250u64 << attempt.min(4)) }
 
 fn epoch_changed(q: &Shared, epoch: u64) -> bool {
-    let g = q.lock().unwrap_or_else(PoisonError::into_inner);
+    let g = q.lock();
     !matches!(&*g, QueueState::Running(inner) if inner.epoch == epoch)
 }
 
@@ -751,7 +751,7 @@ enum Pause { Waited, Abandoned, Obsolete, Stopped }
 #[cfg(target_arch = "wasm32")]
 fn pause(q: &Shared, total: Duration, epoch: u64, active_id: Option<&str>) -> Pause {
     let check = || {
-        let g = q.lock().unwrap_or_else(PoisonError::into_inner);
+        let g = q.lock();
         match &*g {
             QueueState::Stopped => Pause::Stopped,
             QueueState::Running(inner) if inner.epoch != epoch => Pause::Obsolete,

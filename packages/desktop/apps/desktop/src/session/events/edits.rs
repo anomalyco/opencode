@@ -138,7 +138,12 @@ pub(crate) struct TranscriptEdits {
     pub(super) stamp_cache: RefCell<ChildStampCache>,
     /// Monotonic counter bumped whenever any accounted write unpacks cold transcript chunks.
     unpack_seq: u64,
-    /// Pending per-session unpack timestamps drained by `cold_pack::Driver` into unpack grace.
+    /// Coarse counter bumped ONLY on turn-boundary appends (`Message::User`), tool/step/compaction
+    /// settlements, or non-unpack message-count growth (never on streaming text/reasoning deltas)
+    /// so `cold_pack::Driver` wakes when a busy background session crosses eligibility mid-run.
+    turn_or_tool_settled_seq: u64,
+    /// Shared per-server unpack timestamps (retained for `UNPACK_GRACE` so sibling windows sharing
+    /// `ServerData` all observe the full post-unpack grace period).
     unpacked_at: FxHashMap<String, Instant>,
 }
 
@@ -170,6 +175,7 @@ impl TranscriptEdits {
             if self.cell != cell {
                 self.unpacked_at.clear();
             }
+            self.turn_or_tool_settled_seq = self.turn_or_tool_settled_seq.wrapping_add(1);
             self.cell = cell;
             self.map_covered_from = before;
             self.sessions.clear();
@@ -204,9 +210,14 @@ impl TranscriptEdits {
         let rows = &mut **map;
         self.sync_before_write(cell, before);
         let t = rows.get_mut(id)?;
-        let cold_before = t.cold_chunks().len();
+        let (len_before, cold_before) = (t.messages.len(), t.cold_chunks().len());
         let (dirty, out) = f(t);
-        if t.cold_chunks().len() < cold_before { self.note_unpacked(id); }
+        let cold_after = t.cold_chunks().len();
+        if cold_after < cold_before {
+            self.note_unpacked(id);
+        } else if t.messages.len() > len_before {
+            self.turn_or_tool_settled_seq = self.turn_or_tool_settled_seq.wrapping_add(1);
+        }
         if let Some(at) = dirty { self.touched_with(id, at, SummaryImpact::From(at)); }
         Some(out)
     }
@@ -235,6 +246,9 @@ impl TranscriptEdits {
             self.note_unpacked(id);
         }
         let summary_changed = if let Some(at) = dirty {
+            if is_pack_boundary_event(ty) {
+                self.turn_or_tool_settled_seq = self.turn_or_tool_settled_seq.wrapping_add(1);
+            }
             let impact = pre.after(ty, data, dirty, t);
             self.touched_with(id, at, impact);
             match impact {
@@ -272,10 +286,13 @@ impl TranscriptEdits {
                 )
             }
         };
-        let cold_before = t.cold_chunks().len();
+        let (len_before, cold_before) = (t.messages.len(), t.cold_chunks().len());
         let (dirty, out) = f(t, first);
-        if t.cold_chunks().len() < cold_before {
+        let cold_after = t.cold_chunks().len();
+        if cold_after < cold_before {
             self.note_unpacked(id);
+        } else if t.messages.len() > len_before {
+            self.turn_or_tool_settled_seq = self.turn_or_tool_settled_seq.wrapping_add(1);
         }
         if first {
             self.touched_with(id, 0, SummaryImpact::From(0));
@@ -446,15 +463,80 @@ impl TranscriptEdits {
         self.unpack_seq
     }
 
-    /// Pending unpack timestamp for `id`, if unpacked since the last `cold_pack` poll drained it.
+    /// Coarse monotonic counter advanced on turn-boundary appends and tool/step/compaction
+    /// settlements (never on streaming text/reasoning deltas).
+    pub(crate) fn turn_or_tool_settled_seq(&self) -> u64 {
+        self.turn_or_tool_settled_seq
+    }
+
+    /// Recent unpack timestamp for `id` while still within `UNPACK_GRACE`.
     pub(crate) fn unpacked_at(&self, id: &str) -> Option<Instant> {
         self.unpacked_at.get(id).copied()
     }
 
-    /// Drains pending per-session unpack timestamps into `cold_pack::Driver`.
-    pub(crate) fn take_unpacked(&mut self) -> FxHashMap<String, Instant> {
-        std::mem::take(&mut self.unpacked_at)
+    /// Prunes unpack timestamps that are older than `max_age` or absent from `transcripts`,
+    /// returning the remaining active `(session_id, unpacked_at)` entries without removing them so
+    /// sibling windows sharing `ServerData` all observe the full post-unpack grace window.
+    pub(crate) fn sync_unpacked(
+        &mut self,
+        transcripts: &HashMap<String, Transcript>,
+        now: Instant,
+        max_age: std::time::Duration,
+    ) -> Vec<(String, Instant)> {
+        if self.unpacked_at.is_empty() {
+            return Vec::new();
+        }
+        let mut active = Vec::new();
+        self.unpacked_at.retain(|id, &mut at| {
+            let keep = transcripts.contains_key(id) && now.saturating_duration_since(at) < max_age;
+            if keep {
+                active.push((id.clone(), at));
+            }
+            keep
+        });
+        if self.unpacked_at.capacity() > self.unpacked_at.len().saturating_mul(4).saturating_add(16) {
+            self.unpacked_at.shrink_to(self.unpacked_at.len().saturating_add(4));
+        }
+        active
     }
+
+    /// Drops expired or absent unpack timestamps when a server has zero resident transcripts.
+    pub(crate) fn prune_unpacked(
+        &mut self,
+        transcripts: &HashMap<String, Transcript>,
+        now: Instant,
+        max_age: std::time::Duration,
+    ) {
+        if self.unpacked_at.is_empty() {
+            return;
+        }
+        self.unpacked_at.retain(|id, &mut at| {
+            transcripts.contains_key(id) && now.saturating_duration_since(at) < max_age
+        });
+        if self.unpacked_at.is_empty() && self.unpacked_at.capacity() > 16 {
+            self.unpacked_at.shrink_to_fit();
+        }
+    }
+}
+
+/// True for SSE event types that add a `Message::User` turn boundary or settle an open tool,
+/// step, shell, compaction, or execution (excludes hot text/reasoning streaming deltas).
+fn is_pack_boundary_event(ty: &str) -> bool {
+    matches!(
+        ty,
+        "session.prompted"
+            | "session.user.message"
+            | "session.tool.success"
+            | "session.tool.failed"
+            | "session.step.ended"
+            | "session.step.failed"
+            | "session.compaction.ended"
+            | "session.compaction.failed"
+            | "session.execution.succeeded"
+            | "session.execution.failed"
+            | "session.execution.interrupted"
+            | "session.shell.ended"
+    )
 }
 
 impl App {

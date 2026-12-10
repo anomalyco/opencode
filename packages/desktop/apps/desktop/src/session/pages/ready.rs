@@ -4,7 +4,7 @@
 //! metadata stub needed for `open_page` freshness checks and `schedule_history`.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use opencode_kit::model::Message;
@@ -250,7 +250,7 @@ impl super::State {
             return;
         }
         if let Some(pool) = &self.pool {
-            let mut guard = pool.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut guard = pool.shared.lock_mut();
             if let super::QueueState::Running(q) = &mut *guard {
                 trim_meta(&mut q.ready, PARKED_META_ENTRIES);
             }
@@ -265,7 +265,7 @@ impl super::State {
         let Some(pool) = &self.pool else { return };
         let mut dropped = Vec::new();
         {
-            let mut guard = pool.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut guard = pool.shared.lock_mut();
             if let super::QueueState::Running(q) = &mut *guard {
                 let now = Instant::now();
                 let mut i = 0;
@@ -300,7 +300,7 @@ impl super::State {
         let Some(pool) = &self.pool else {
             return 0;
         };
-        let Ok(guard) = pool.shared.try_lock() else {
+        let Some(guard) = pool.shared.try_lock() else {
             return 0;
         };
         match &*guard {

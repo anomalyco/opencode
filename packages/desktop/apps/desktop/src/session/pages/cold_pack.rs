@@ -10,7 +10,10 @@
 //!
 //! **Background and idle active-tab packing:**
 //! - **Inactive background tabs** pack after cooling `>= 15 s` (`BG_IDLE`) AND clearing any `30 s`
-//!   post-unpack grace (`UNPACK_GRACE`), when settled and not shown in another window.
+//!   post-unpack grace (`UNPACK_GRACE`), when not shown in another window. Busy background sessions
+//!   pack only older settled turns strictly before `last_user_turn_start` (never touching the live
+//!   final turn or busy child subagents in the active session's family tree) when `!near_top` and
+//!   free of revert/bridge/history-load/modal/shell/job guards.
 //! - **The active tab** packs **only when completely idle** (`!tx.input_waiting()`, `!running`, no
 //!   running descendant, `!starts`, `!t.busy()`, `!has_unsettled_work`, `!line_reveal` draining,
 //!   cooled `>= 15 s` and past `UNPACK_GRACE`), bottom-pinned (`ends.at_end && !ends.due`),
@@ -22,7 +25,7 @@
 //! Disjoint from `shell/tab_hibernate.rs` (which evicts entire untouched background tabs outside
 //! the 2-tab MRU buffer after 90 s). Here we shrink cooling tabs into `~64 KiB` `zstd -1` (native)
 //! / `flate2` (wasm32) chunks, **at most one chunk per calm poll** (`~200 µs`), using a single
-//! keyed wake (`COLD_PACK_WAKE_KEY`) with zero perpetual idle polling.
+//! per-server keyed wake (`cold_pack_wake_key`) with zero perpetual idle polling.
 
 #![forbid(unsafe_code)]
 
@@ -70,7 +73,8 @@ const ACTIVE_HEAVY_MIN_BYTES: usize = 256 * 1024;
 const ACTIVE_VIEWPORT_MARGIN: usize = 12;
 /// Minimum idle duration on the active tab before far-above off-viewport turns begin packing.
 const ACTIVE_IDLE: Duration = Duration::from_secs(15);
-/// Spare `Vec<Message>` slots kept after packing on the active tab to avoid next-push realloc.
+/// Spare `Vec<Message>` slots kept after packing on active or live-running background tabs to
+/// avoid an immediate reallocation on the next append.
 const ACTIVE_VEC_CUSHION: usize = 8;
 
 /// Grace period after any unpack (scroll-up, Ctrl+F, Rewind, Fork, Jump, bridge, history page).
@@ -78,8 +82,17 @@ const UNPACK_GRACE: Duration = Duration::from_secs(30);
 /// Pacing between consecutive 1-chunk pack ticks when more chunks remain eligible.
 const CHUNK_PACE: Duration = Duration::from_millis(250);
 
-/// Keyed wake identifier (`"coldpack"`) so arms deduplicate and `Idle` / `Rest` cancels cleanly.
-const COLD_PACK_WAKE_KEY: WakeKey = WakeKey::new(0x636f_6c64_7061_636b);
+/// Domain-separation salt mixed with `ServerKey` so active and parked servers keep independent
+/// cold-pack wake timers (one server entering `Idle` / `Rest` never cancels another's cooldown).
+const COLD_PACK_WAKE_SALT: u64 = 0x636f_6c64_7061_636b;
+
+fn cold_pack_wake_key(server: &opencode_kit::servers::ServerKey) -> WakeKey {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let mut h = DefaultHasher::new();
+    COLD_PACK_WAKE_SALT.hash(&mut h);
+    server.hash(&mut h);
+    WakeKey::new(h.finish() | 1)
+}
 
 /// Per-session idle and post-unpack grace state tracked by [`Driver`].
 #[derive(Clone, Copy, Debug)]
@@ -175,13 +188,15 @@ struct Fingerprint {
     rewind_ver: u64,
     transcripts_len: usize,
     unpack_seq: u64,
+    turn_or_tool_settled_seq: u64,
     active_server_ver: u64,
 }
 
 impl Fingerprint {
     fn capture(s: &App) -> Self {
         let slots = &s.kernel.slots;
-        // Omit `transcripts` and `line_hold` versions so streaming deltas never trigger scans.
+        // Omit `transcripts` and `line_hold` versions so streaming deltas never trigger scans;
+        // `turn_or_tool_settled_seq` advances only on turn appends and tool/step settlements.
         Self {
             route_ver: Tracked::version(&s.route),
             ends_ver: Tracked::version(&s.timeline_fx.ends),
@@ -194,6 +209,7 @@ impl Fingerprint {
             rewind_ver: slots.try_tracked(&crate::rewind::REWIND).map_or(0, Tracked::version),
             transcripts_len: Tracked::untracked(&s.transcripts).len(),
             unpack_seq: s.transcript_edits.unpack_seq(),
+            turn_or_tool_settled_seq: s.transcript_edits.turn_or_tool_settled_seq(),
             active_server_ver: s.checkout.version(),
         }
     }
@@ -210,7 +226,7 @@ pub(super) struct Driver {
 
 impl Driver {
     /// Called from `pages::State::rest` (no `tx` available): prunes evicted sessions and defers
-    /// cancelling `COLD_PACK_WAKE_KEY` to the next poll if currently armed.
+    /// cancelling this server's `cold_pack_wake_key` to the next poll if currently armed.
     pub(super) fn retain(&mut self, keep: &dyn Fn(&str) -> bool) {
         self.idle.retain(|id, _| keep(id));
         if matches!(self.phase, DriverPhase::Armed { .. }) {
@@ -272,18 +288,26 @@ impl Driver {
         }
     }
 
-    /// Read-only check so steady-state polls return without mutating `Tracked<pages>`.
-    fn needs_poll(&self, fp: Fingerprint, now: Instant) -> bool {
+    /// Read-only check returning `Some(now)` only when the driver needs to run, avoiding both
+    /// `borrow_mut()` and `Instant::now()` on steady-state `Idle` frames.
+    fn poll_now(&self, fp: Fingerprint) -> Option<Instant> {
         if self.wake_slot == WakeSlot::CancelPending {
-            return true;
+            return Some(Instant::now());
         }
         if fp.transcripts_len == 0 {
-            return !self.idle.is_empty() || matches!(self.phase, DriverPhase::Armed { .. });
+            return (!self.idle.is_empty() || matches!(self.phase, DriverPhase::Armed { .. }))
+                .then(Instant::now);
         }
         if self.last_fp != Some(fp) {
-            return true;
+            return Some(Instant::now());
         }
-        matches!(self.phase, DriverPhase::Armed { due } if now >= due)
+        match self.phase {
+            DriverPhase::Armed { due } => {
+                let now = Instant::now();
+                (now >= due).then_some(now)
+            }
+            DriverPhase::Idle => None,
+        }
     }
 
     fn timing(&self, now: Instant) -> ColdPackTiming {
@@ -333,6 +357,7 @@ struct Candidate {
     keep_tail: usize,
     excess: usize,
     is_active: bool,
+    is_live: bool,
 }
 
 impl App {
@@ -440,27 +465,32 @@ impl App {
             return false;
         }
         let fp = Fingerprint::capture(self);
-        let now = Instant::now();
-        // Read-only fast path: skip borrowing `cold_pack` mutably when nothing changed and no timer fired.
-        if !Tracked::untracked(&self.pages).cold_pack.borrow().needs_poll(fp, now) {
+        // Read-only fast path: skip `borrow_mut()` and `Instant::now()` when `Idle` and unchanged.
+        let Some(now) = Tracked::untracked(&self.pages).cold_pack.borrow().poll_now(fp) else {
             return false;
-        }
+        };
+        let wake_key = cold_pack_wake_key(crate::servers::runtime::active(self));
         {
             let mut driver = Tracked::untracked(&self.pages).cold_pack.borrow_mut();
             if driver.wake_slot == WakeSlot::CancelPending {
                 driver.wake_slot = WakeSlot::Synced;
-                tx.cancel_wake(COLD_PACK_WAKE_KEY);
+                tx.cancel_wake(wake_key);
             }
             if fp.transcripts_len == 0 {
                 driver.idle.clear();
-                let _ = self.transcript_edits.take_unpacked();
                 driver.last_fp = Some(fp);
                 if matches!(
                     step_phase(&mut driver.phase, PhaseEvent::Completed { next_due: None }, now),
                     PhaseEffect::CancelWake
                 ) {
-                    tx.cancel_wake(COLD_PACK_WAKE_KEY);
+                    tx.cancel_wake(wake_key);
                 }
+                drop(driver);
+                self.transcript_edits.prune_unpacked(
+                    Tracked::untracked(&self.transcripts),
+                    now,
+                    UNPACK_GRACE,
+                );
                 return false;
             }
             let event = if driver.last_fp != Some(fp) {
@@ -479,7 +509,11 @@ impl App {
             Route::Session { server, id } if server == active_server => Some(id.clone()),
             _ => None,
         };
-        let unpacked = self.transcript_edits.take_unpacked();
+        let unpacked = self.transcript_edits.sync_unpacked(
+            Tracked::untracked(&self.transcripts),
+            now,
+            UNPACK_GRACE,
+        );
         let active_busy = active_id.as_deref().is_some_and(|aid| {
             let running = Tracked::untracked(&self.running);
             let sessions = Tracked::untracked(&self.sessions);
@@ -510,7 +544,7 @@ impl App {
         let (chosen, mut next_due) = self.pick_cold_candidate(active_id.as_deref(), now);
         let mut active_packed = false;
         if let Some(cand) = chosen {
-            let cushion = if cand.is_active { ACTIVE_VEC_CUSHION } else { 0 };
+            let cushion = if cand.is_active || cand.is_live { ACTIVE_VEC_CUSHION } else { 0 };
             let packed = self
                 .transcript_edits
                 .edit(&mut self.transcripts, &cand.id, |t| {
@@ -529,8 +563,8 @@ impl App {
             step_phase(&mut driver.phase, PhaseEvent::Completed { next_due }, now)
         };
         match effect {
-            PhaseEffect::WakeAfter(wait) => tx.wake_after_key(COLD_PACK_WAKE_KEY, wait),
-            PhaseEffect::CancelWake => tx.cancel_wake(COLD_PACK_WAKE_KEY),
+            PhaseEffect::WakeAfter(wait) => tx.wake_after_key(wake_key, wait),
+            PhaseEffect::CancelWake => tx.cancel_wake(wake_key),
             PhaseEffect::None | PhaseEffect::Run => {}
         }
         if active_packed {
@@ -566,6 +600,7 @@ impl App {
                             keep_tail,
                             excess: avail,
                             is_active: true,
+                            is_live: false,
                         });
                     }
                 }
@@ -585,6 +620,7 @@ impl App {
                             keep_tail,
                             excess,
                             is_active: false,
+                            is_live: inspector.is_live_running(sid, t),
                         });
                     }
                 }

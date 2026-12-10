@@ -2,7 +2,7 @@
 //! tab's first screen comes from the storage's session preview). Foreground and background read
 //! lanes keep active clicks independent of speculative reads. Neither lane writes to disk.
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError, mpsc::{Receiver, Sender, channel}};
+use std::sync::{Arc, mpsc::{Receiver, Sender, channel}};
 use std::time::Duration;
 use rune::time::Instant;
 
@@ -21,6 +21,7 @@ pub(crate) mod cold_pack;
 mod early;
 mod machines;
 mod ready;
+mod shared;
 mod shown;
 mod sync;
 mod worker;
@@ -57,6 +58,9 @@ pub struct State {
     /// Pre-revert message IDs to drop when the next `ReadOf::Newest` lands after an unloaded
     /// `session.revert.committed` boundary (`opencode#68219`).
     revert_replace: HashMap<String, HashSet<Box<str>>>,
+    /// Cached active routed session ID mirrored into `Pages::set_active` so unchanged frames skip
+    /// locking `Pages::shared` without mutating `Tracked<State>`.
+    last_active_session: std::cell::RefCell<Option<String>>,
     /// Incremental 1-chunk-per-poll cooldown driver for cold transcript compression.
     /// Interior-mutable so bookkeeping-only `poll_cold_pack` ticks never call `DerefMut` on
     /// `Tracked<State>` (which `timeline-fade` subscribes to via `more_above`).
@@ -78,6 +82,7 @@ impl State {
         self.histories.clear();
         self.cursor_recovered.clear();
         self.revert_replace.clear();
+        *self.last_active_session.get_mut() = None;
         for (id, h) in &self.bridges { pages.set_bridge_users(id.clone(), h.user_ids()); }
         self.pool = Some(pages);
     }
@@ -130,7 +135,18 @@ impl State {
     pub fn has_loaded(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.has_loaded(id)) }
     pub(crate) fn has_pending_or_ready(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.has_pending_or_ready(id)) }
     pub(crate) fn is_fetching_newest(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.is_fetching_newest(id)) }
-    pub(crate) fn set_active(&self, id: Option<&str>) { if let Some(pool) = &self.pool { pool.set_active(id); } }
+    pub(crate) fn set_active(&self, id: Option<&str>) {
+        let Some(pool) = &self.pool else { return };
+        let mut last = self.last_active_session.borrow_mut();
+        if last.as_deref() == id { return; }
+        match (&mut *last, id) {
+            (Some(buf), Some(next)) => { buf.clear(); buf.push_str(next); }
+            (slot, Some(next)) => *slot = Some(next.to_owned()),
+            (slot, None) => *slot = None,
+        }
+        drop(last);
+        pool.set_active(id);
+    }
     /// The server the pool reads (its base URL; empty for a fixture's).
     pub(crate) fn server(&self) -> &str { self.pool.as_ref().map_or("", |p| p.server.as_str()) }
 
@@ -294,7 +310,8 @@ pub struct FetchOpts {
     pub single_message: bool,
 }
 
-type Shared = Arc<Mutex<QueueState>>;
+use shared::SharedQueue;
+type Shared = Arc<SharedQueue>;
 pub(super) type WorkerIo = (Fetch, Sender<PageResult>, Waker, Arc<rune::ImageCache>);
 pub type Fetch = Arc<dyn Fn(&str, FetchOpts) -> Result<WireMessagePage, opencode_kit::wire_error::WireError> + Send + Sync>;
 pub type PageOutcome = Result<Arc<Page>, (Key, bridge::ReadOf, bool, opencode_kit::wire_error::WireError)>;
@@ -313,19 +330,19 @@ pub struct Pages {
 
 impl Drop for Pages {
     fn drop(&mut self) {
-        let old = self.shared.lock().unwrap_or_else(PoisonError::into_inner).step(QueueEvent::Stop);
+        let old = self.shared.lock_mut().step(QueueEvent::Stop);
         drop(old);
     }
 }
 
 impl Pages {
     fn with_queue<R>(&self, default: R, f: impl FnOnce(&Queue) -> R) -> R {
-        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = self.shared.lock();
         match &*guard { QueueState::Running(q) => f(q), QueueState::Stopped => default }
     }
 
     fn with_queue_mut<R>(&self, default: R, f: impl FnOnce(&mut Queue) -> R) -> R {
-        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.shared.lock_mut();
         match &mut *guard { QueueState::Running(q) => f(q), QueueState::Stopped => default }
     }
 
@@ -334,7 +351,7 @@ impl Pages {
         let (send, results) = channel();
         let mut q = Queue::default();
         q.ready.extend(ready.into_iter().map(|page| ready::ReadyEntry::Loaded { page, loaded_at: Instant::now() }));
-        (Self { shared: Arc::new(Mutex::new(QueueState::Running(Box::new(q)))), pool: worker::PoolHandle::none(), results, wake: None, server: String::new(), early: None, io: None }, send)
+        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, wake: None, server: String::new(), early: None, io: None }, send)
     }
 
     pub fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
@@ -346,7 +363,7 @@ impl Pages {
     }
 
     pub fn new(fetch: Fetch, wake: Waker, images: Arc<rune::ImageCache>) -> Self {
-        let shared = Arc::new(Mutex::new(QueueState::default()));
+        let shared = SharedQueue::new(QueueState::default());
         let (out, results) = channel();
         let io = (fetch, out, wake.clone(), images);
         let pool = worker::PoolHandle::register(&shared, &io);
@@ -375,12 +392,15 @@ impl Pages {
         })
     }
     /// How long the open lane has gone without an answer from the server, if it has.
-    pub fn stalled_for(&self) -> Option<Duration> { self.with_queue(None, |q| q.health.stalled_for(now())) }
+    pub fn stalled_for(&self) -> Option<Duration> {
+        if !self.shared.is_stalled() { return None; }
+        self.with_queue(None, |q| q.health.stalled_for(now()))
+    }
 
     /// Starts the silence over, as when the event stream comes back.
     pub fn forgive(&self) {
         {
-            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut guard = self.shared.lock_mut();
             guard.step(QueueEvent::Health(LaneHealthEvent::Forgiven));
             if let QueueState::Running(q) = &mut *guard { q.bump_epoch(); }
         }
@@ -388,7 +408,8 @@ impl Pages {
     }
 
     pub(crate) fn clear_ready(&self) { self.with_queue_mut((), Queue::bump_epoch); }
-    pub(crate) fn epoch(&self) -> u64 { self.with_queue(0, |q| q.epoch) }
+    #[inline] pub(crate) fn epoch(&self) -> u64 { self.shared.epoch() }
+    #[inline] pub(crate) fn is_stalled(&self) -> bool { self.shared.is_stalled() }
     /// Memory is ready before the worker wakes the app, so a click racing that wake can paint.
     pub fn peek(&self, id: &str) -> Option<Arc<Page>> { self.with_queue_mut(None, |q| ready::peek(&mut q.ready, id)) }
     pub(super) fn adopt(&self, page: &Arc<Page>) { self.with_queue_mut((), |q| ready::adopt_arc(&mut q.ready, page)); }
@@ -407,7 +428,7 @@ impl Pages {
     pub fn history(&self, key: Key, cursor: String, limit: usize) { self.enqueue(Job::new(key, Lane::Speculative, false, Some(cursor), limit)); }
 
     fn enqueue(&self, mut job: Job) {
-        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.shared.lock_mut();
         let QueueState::Running(q) = &mut *guard else { return };
         job.epoch = q.epoch;
         let explicit = job.explicit_open();
@@ -627,14 +648,19 @@ impl crate::App {
             crate::Route::Session { id, server } if server == crate::servers::runtime::active(self) => Some(id.as_str()),
             _ => None,
         };
-        if let Some(pool) = &self.pages.pool { pool.set_active(active_route); }
-        let current_epoch = self.pages.pool.as_ref().map_or(0, Pages::epoch);
+        rune::Tracked::untracked(&self.pages).set_active(active_route);
         let mut changed = false;
-        let (bounded, started, mut shown, mut seen) = (!crate::headless() || crate::harness_writes(), Instant::now(), 0usize, 0usize);
+        let bounded = !crate::headless() || crate::harness_writes();
+        let (mut started, mut cached_epoch, mut shown, mut seen) = (None, None, 0usize, 0usize);
         loop {
             // Cap adoption to 1 page per frame and wake immediately so multi-page landings slice cleanly.
-            if bounded && (shown >= 1 || seen >= 32 || (seen > 0 && started.elapsed() >= Duration::from_millis(3))) { tx.wake_after(Duration::ZERO); break; }
+            if bounded && (shown >= 1 || seen >= 32 || (seen > 0 && started.is_some_and(|s: Instant| s.elapsed() >= Duration::from_millis(3)))) {
+                tx.wake_after(Duration::ZERO);
+                break;
+            }
             let Some((epoch, result)) = self.pages.pool.as_ref().and_then(|p| p.results.try_recv().ok()) else { break };
+            let current_epoch = *cached_epoch.get_or_insert_with(|| self.pages.pool.as_ref().map_or(0, Pages::epoch));
+            if bounded && started.is_none() { started = Some(Instant::now()); }
             seen += 1;
             let taken = result.as_ref().ok().is_some_and(|p| self.pages.pool.as_ref().is_some_and(|pool| pool.consume_taken(p)));
             if epoch != current_epoch { changed |= self.discard_obsolete_page(result, tx); continue; }
@@ -698,6 +724,9 @@ impl crate::App {
 
     /// Says once, calmly, that the server has stayed silent, and takes it back when it answers.
     fn tell_stall(&mut self) -> bool {
+        if self.pages.stall == Stall::Quiet && self.pages.pool.as_ref().is_none_or(|p| !p.is_stalled()) {
+            return false;
+        }
         // A connection drop or an unsent prompt already has an inline status. A slow page
         // read from the same outage must not also cover the composer with a waiting toast.
         let silent = if self.unsent.waiting_for_link() || crate::reconnect::down(self) { None } else { self.pages.pool.as_ref().and_then(Pages::stalled_for) };
