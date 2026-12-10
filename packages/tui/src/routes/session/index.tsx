@@ -218,9 +218,18 @@ export function Session(props: {
     epilogue.session({ title, sessionID: session()?.id })
   })
   onCleanup(() => epilogue.session())
+  // A /btw side thread's main session, which the thread returns to.
+  const mainSessionID = createMemo(() => {
+    const fork = session()?.fork
+    return fork?.side ? fork.sessionID : undefined
+  })
   const descendantSessionIDs = createMemo(() => {
     if (session()?.parentID) return []
-    return data.session.family(route.sessionID).filter((id) => id !== route.sessionID)
+    const own = data.session.family(route.sessionID).filter((id) => id !== route.sessionID)
+    const main = mainSessionID()
+    if (!main) return own
+    // The main session's prompts show in its side threads too, so they can be answered without leaving.
+    return [...own, main, ...data.session.family(main).filter((id) => id !== main)]
   })
   const permissions = createMemo(() => {
     return [route.sessionID, ...descendantSessionIDs()].flatMap(
@@ -295,6 +304,16 @@ export function Session(props: {
   const groupedKind = (kind: GroupKind) =>
     kind === "reasoning" ? thinkingMode() === "hide" : kind === "exploration" ? groupExploration() : true
 
+  const backShortcut = Keymap.useShortcut("session.side.back")
+  const backToMain = () => {
+    const main = mainSessionID()
+    if (main) navigate({ type: "session", sessionID: main })
+  }
+  // Esc interrupts a running thread, so it only goes back once the thread is idle.
+  Keymap.createLayer(() => ({
+    enabled: () => !!mainSessionID() && data.session.status(route.sessionID) !== "running" && !disabled(),
+    commands: [{ id: "session.side.back", title: "Back to main session", group: "Session", run: backToMain }],
+  }))
   Keymap.createLayer(() => ({
     priority: 10,
     enabled: () => props.sidebarVisible && dimensions().width - props.verticalTabsWidth <= 120 && !disabled(),
@@ -366,6 +385,13 @@ export function Session(props: {
         if (scroll && !scroll.isDestroyed) updateAwayFromBottom()
       },
     ),
+  )
+
+  createEffect(
+    on([mainSessionID, () => client.connection.status()], ([main, status]) => {
+      if (status !== "connected" || !main || data.session.get(main)) return
+      void data.session.sync(main).catch(() => undefined)
+    }),
   )
 
   createEffect(
@@ -1750,6 +1776,25 @@ export function Session(props: {
           paddingRight={dimensions().width < 44 ? 1 : 2}
         >
           <Show when={session()}>
+            <Show when={mainSessionID()}>
+              {(main) => (
+                <box flexShrink={0} flexDirection="row" gap={1} paddingBottom={1}>
+                  <text fg={theme.text.base} attributes={TextAttributes.BOLD} flexShrink={0}>
+                    /btw
+                  </text>
+                  <text fg={theme.text.muted} wrapMode="none" flexGrow={1} truncate>
+                    {`from ${data.session.get(main())?.title ?? "the main session"}`}
+                  </text>
+                  <Show when={backShortcut()}>
+                    {(shortcut) => (
+                      <text fg={theme.text.muted} flexShrink={0}>
+                        {`${shortcut()} back`}
+                      </text>
+                    )}
+                  </Show>
+                </box>
+              )}
+            </Show>
             <box flexGrow={1} minHeight={0} position="relative">
               <scrollbox
                 ref={(r) => {

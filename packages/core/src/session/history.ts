@@ -116,6 +116,35 @@ const latestCompaction = Effect.fnUntraced(function* (
 })
 
 /**
+ * The first row a history read up to `through` can need: the latest completed summary compaction, or the first message
+ * it keeps by reference when that comes earlier. Native windows start later, so a read for any model fits inside it.
+ * Undefined when no summary bounds the history, so every row is needed.
+ */
+export const readStart = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  through: number,
+) {
+  const compaction = yield* latestCompaction(db, sessionID, "local", through + 1)
+  if (!compaction) return undefined
+  const row = yield* db
+    .select({ keepID: sql<unknown>`json_extract(${SessionMessageTable.data}, '$.metadata.keepID')` })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.seq, compaction.seq)))
+    .get()
+    .pipe(Effect.orDie)
+  const keepID = row?.keepID
+  if (!Schema.is(SessionMessage.ID)(keepID)) return compaction.seq
+  const kept = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
+    .get()
+    .pipe(Effect.orDie)
+  return Math.min(compaction.seq, kept?.seq ?? compaction.seq)
+})
+
+/**
  * Puts each assistant row's `session_part` rows into its `data.content`, in ordinal order. Rows without parts keep
  * their inline content, so legacy rows read unchanged. A row an older build wrote inline content to after its parts
  * were split reads as the parts followed by that content, the order the projector moves them in. Runs before blob

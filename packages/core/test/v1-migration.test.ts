@@ -43,6 +43,7 @@ const session = (
   parent_id: null,
   fork_session_id: null,
   fork_boundary: null,
+  fork_side: null,
   slug: "test",
   directory: "/tmp/test",
   path: null,

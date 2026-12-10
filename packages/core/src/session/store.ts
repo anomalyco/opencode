@@ -24,6 +24,8 @@ const ListInputBase = {
   limit: PositiveInt.pipe(Schema.optional),
   order: Schema.Literals(["asc", "desc"]).pipe(Schema.optional),
   parentID: Schema.NullOr(Session.ID).pipe(Schema.optional),
+  /** Only this session's /btw side threads. Without it, side threads are left out. */
+  side: Session.ID.pipe(Schema.optional),
   archived: Schema.Boolean.pipe(Schema.optional),
   anchor: Session.ListAnchor.pipe(Schema.optional),
 }
@@ -174,6 +176,11 @@ const layer = Layer.effect(
           )
         if (input.archived !== undefined)
           conditions.push(input.archived ? isNotNull(SessionTable.time_archived) : isNull(SessionTable.time_archived))
+        conditions.push(
+          input.side === undefined
+            ? isNull(SessionTable.fork_side)
+            : and(eq(SessionTable.fork_session_id, input.side), eq(SessionTable.fork_side, true))!,
+        )
         if (input.anchor) {
           conditions.push(
             order === "asc"

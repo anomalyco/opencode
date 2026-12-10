@@ -347,6 +347,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`parent_id\` text,
           \`fork_session_id\` text,
           \`fork_boundary\` text,
+          \`fork_side\` integer,
           \`slug\` text NOT NULL,
           \`directory\` text NOT NULL,
           \`path\` text,

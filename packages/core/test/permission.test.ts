@@ -21,6 +21,7 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionMessage } from "@opencode/core/session/message"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { ShellParse } from "@opencode/core/shell/parse"
@@ -360,6 +361,33 @@ describe("Permission", () => {
       expect(yield* service.list()).toEqual([])
       yield* setRules([{ action: "read", resource: "*", effect: "deny" }])
       expect(yield* service.assertNotDenied(assertion()).pipe(Effect.flip)).toBeInstanceOf(Permission.BlockedError)
+    }),
+  )
+
+  it.effect("refuses edits and agents other than explore in a side thread, whatever the rules allow", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const { db } = yield* Database.Service
+      yield* db
+        .update(SessionTable)
+        .set({
+          fork_session_id: Session.ID.make("ses_main"),
+          fork_boundary: { type: "through", messageID: SessionMessage.ID.make("msg_main") },
+          fork_side: true,
+        })
+        .where(eq(SessionTable.id, Session.ID.make("ses_test")))
+        .run()
+        .pipe(Effect.orDie)
+      const service = yield* Permission.Service
+      const blocked = yield* service.assert(assertion({ action: "edit" })).pipe(Effect.flip)
+      expect(blocked).toBeInstanceOf(Permission.BlockedError)
+      expect(blocked).toMatchObject({ reason: expect.stringContaining("/btw side thread") })
+      expect(
+        yield* service.assert(assertion({ action: "subagent", resources: ["general"] })).pipe(Effect.flip),
+      ).toBeInstanceOf(Permission.BlockedError)
+      yield* service.assert(assertion({ action: "subagent", resources: ["explore"] }))
+      yield* service.assert(assertion({ action: "shell", resources: ["git status"] }))
+      yield* service.assert(assertion())
     }),
   )
 

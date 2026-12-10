@@ -398,7 +398,7 @@ export function mergeRecentSessions(
   }
 
   const sessions = apply(
-    [...rows.values()].filter((info) => !info.parentID && info.time.archived === undefined),
+    [...rows.values()].filter((info) => !info.parentID && !info.fork?.side && info.time.archived === undefined),
   ).filter((info) => info.time.archived === undefined)
 
   return sortRecentSessions(sessions.map((session) => ({ key: recentSessionKey(server, session.id), server, session })))

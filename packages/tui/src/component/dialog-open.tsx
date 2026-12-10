@@ -159,7 +159,7 @@ export function DialogOpen(props: { sessions: SessionInfo[]; onLoad: (sessions: 
     const seen = new Set<string>()
     const match = matched()
     const list = [...data.session.list(), ...props.sessions, ...(match ? [match] : [])].filter((session) => {
-      if ((session.parentID && session.id !== match?.id) || seen.has(session.id)) return false
+      if (((session.parentID || session.fork?.side) && session.id !== match?.id) || seen.has(session.id)) return false
       if (session.time.archived !== undefined && session.id !== match?.id) return false
       seen.add(session.id)
       return true

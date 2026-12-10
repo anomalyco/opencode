@@ -21,6 +21,7 @@ export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.In
         ? {
             sessionID: row.fork_session_id,
             boundary: row.fork_boundary,
+            ...(row.fork_side ? { side: true } : {}),
           }
         : undefined,
     agent: row.agent ?? undefined,

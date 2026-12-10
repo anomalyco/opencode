@@ -188,6 +188,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       parent_id: null,
       fork_session_id: event.data.parentID,
       fork_boundary: event.data.boundary,
+      fork_side: event.data.side ? true : null,
       project_id: parent.project_id,
       workspace_id: parent.workspace_id,
       slug: Slug.create(),
@@ -220,7 +221,12 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   const forkedID = (seq: number) => SessionMessage.ID.make(`${SessionMessage.ID.fromEvent(event.id)}_${seq}`)
   // The child stores the parent's inline media as blobs; the parent's rows are never rewritten.
   const media = yield* SessionBlob.ForkMedia
-  let cursor = -1
+  // A side thread copies only what the model reads now; older rows stay on the parent.
+  const start =
+    event.data.side && copiedSeq !== undefined
+      ? yield* SessionHistory.readStart(db, event.data.parentID, copiedSeq)
+      : undefined
+  let cursor = start === undefined ? -1 : start - 1
   while (copiedSeq !== undefined) {
     const rows = yield* db
       .select()
