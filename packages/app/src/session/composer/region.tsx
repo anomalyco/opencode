@@ -38,7 +38,7 @@ import { useSessionFork } from "../fork"
 import { SessionComposerRegion } from "./session-composer-region"
 import { createSessionComposerController, type SessionComposerController } from "./controller"
 import { SessionQueuePanel } from "./queue-panel"
-import { recentFailure, SessionGoLimitTray } from "./go-limit-tray"
+import { claimFailure, recentFailure, SessionGoLimitTray } from "./go-limit-tray"
 import { SessionFreeLimitPanel, useFreeLimit } from "./free-limit-panel"
 import {
   reuseActivityItems,
@@ -253,11 +253,9 @@ export function createActiveSessionRegion(input: {
   const fork = useSessionFork()
   const forkMessage: NonNullable<SessionUserActions["fork"]> = (target) => fork(target).then(() => undefined)
 
-  const recalled = new Set<string>()
-
   // The free allowance, a Go usage limit or Go's standing stops a prompt after it was sent. Hand its text back so
   // switching models and resending is one step, unless the user has already started typing something else.
-  const recall = (event: { data: { sessionID: string; assistantMessageID: string; error: { type: string } } }) => {
+  const recall = (event: Parameters<typeof claimFailure>[1]) => {
     const sessionID = input.session.identity.params.id
     const type = event.data.error.type
 
@@ -269,8 +267,7 @@ export function createActiveSessionRegion(input: {
     const end = messages.findIndex((item) => item.id === event.data.assistantMessageID)
 
     // The history may not hold the refused step yet; the effect below tries again once it does.
-    if (end < 0 || recalled.has(event.data.assistantMessageID)) return
-    recalled.add(event.data.assistantMessageID)
+    if (end < 0 || !claimFailure("recall", event)) return
 
     if (
       !prompt.ready() ||

@@ -65,6 +65,21 @@ const actionKeys = {
 
 type StepFailure = Pick<SessionStepFailed, "created" | "data">
 
+// Which refusals the tray and the prompt restore already handled, for the whole app rather than one session view, so
+// leaving a session and coming back while its refusal is still fresh doesn't offer it again.
+const handled = { tray: new Set<string>(), recall: new Set<string>() }
+
+/** Claims `failure` for `use`, once per session and failed step: false when it was already handled. */
+export function claimFailure(use: keyof typeof handled, failure: StepFailure) {
+  // A retry can fail the same step again, so when it failed is part of the step's failure.
+  const key = `${failure.data.sessionID}:${failure.data.assistantMessageID}:${failure.created}`
+
+  if (handled[use].has(key)) return false
+  handled[use].add(key)
+
+  return true
+}
+
 /**
  * The failure that ended the session's last step, read from its history while it is fresh. A new session's first
  * prompt can be refused before the session view listens for it, while the draft is still becoming the session.
@@ -218,18 +233,19 @@ export function SessionGoLimitTray(props: {
     return current && `${current.provider.id}:${current.id}`
   })
 
-  createEffect(on(model, () => setLimit(undefined), { defer: true }))
-
-  const shown = new Set<string>()
+  // Switching models dismisses the tray; the session's model loading after a refusal it shows from history does not.
+  createEffect(
+    on(
+      model,
+      (next, previous) => {
+        if (previous !== undefined && next !== previous) setLimit(undefined)
+      },
+      { defer: true },
+    ),
+  )
 
   const show = (event: StepFailure) => {
-    if (!props.sessionID || event.data.sessionID !== props.sessionID) return
-
-    // A failure is one step's, which a retry can fail again: the step and when it failed name it.
-    const key = `${event.data.assistantMessageID}:${event.created}`
-
-    if (shown.has(key)) return
-    shown.add(key)
+    if (!props.sessionID || event.data.sessionID !== props.sessionID || !claimFailure("tray", event)) return
 
     const type = event.data.error.type
 
