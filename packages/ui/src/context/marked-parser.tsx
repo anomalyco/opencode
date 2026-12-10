@@ -1,14 +1,15 @@
 import { codeToHtml, isSupportedLanguage } from "@pierre/highlights"
 import katex from "katex"
 import { Renderer, type MarkedExtension, type Tokens } from "marked"
-import { createMarkdownBase } from "./marked-base"
+import { createMarkdownBase, type MarkdownDialect } from "./marked-base"
 import { OpenCodeTheme } from "./highlight-theme"
 
 /** `render` places renderer output: `block` for a code block, `display` for a display formula inside a line. */
 export function createMarkdownParser(
   render: (html: string, block: boolean, display?: boolean) => string = (html) => html,
+  dialect?: MarkdownDialect,
 ) {
-  return createMarkdownBase().use(
+  return createMarkdownBase(dialect).use(
     mathExtension((token) => render(renderMath(token), false, token.displayMode === true)),
     codeExtension(render),
   )

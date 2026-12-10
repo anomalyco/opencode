@@ -31,6 +31,15 @@ test("renders inline and block math", async () => {
   expect(await parser.parse("$$\nx^2\n$$\n")).toContain('<span class="katex-display">')
 })
 
+test("honors CJK strong delimiters on the worker path", async () => {
+  const text = "公式 $x^2$，**这是重点。**后面接文字"
+  expect(parseSmallMarkdown(text, "cjk-strong")).toBeUndefined()
+  expect(await createMarkdownParser(undefined, "cjk-strong").parse(text)).toContain(
+    "<strong>这是重点。</strong>后面接文字",
+  )
+  expect(await parser.parse(text)).toContain("**这是重点。**后面接文字")
+})
+
 test.each([
   "Energy is $E = mc^2$.",
   "因此 $x^2$ 是正数",
