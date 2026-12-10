@@ -87,9 +87,9 @@ The install script installs OpenCode to `$HOME/.opencode/bin`.
 OpenCode includes two built-in agents you can switch between with the `Tab` key.
 
 - **build** - Default, full-access agent for development work
-- **plan** - Read-only agent for analysis and code exploration
-  - Denies file edits by default
-  - Asks permission before running bash commands
+- **plan** - Agent for analysis and planning without editing project files
+  - Can write OpenCode plan files under `~/.opencode/plan` when asked
+  - Shell commands follow the configured permissions
   - Ideal for exploring unfamiliar codebases or planning changes
 
 Also included is a **general** subagent for complex searches and multistep tasks.
