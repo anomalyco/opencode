@@ -89,7 +89,7 @@ const connector = (value: Connector): WebSocketPool.Connector => ({
         receive: Stream.fromAsyncIterable(channel.receive, failure("read", "receive")).pipe(
           Stream.concat(Stream.fail(failure("read", "close")("WebSocket closed"))),
         ),
-        close: Effect.promise(async () => channel.close()).pipe(Effect.ignore),
+        close: Effect.tryPromise(async () => channel.close()).pipe(Effect.ignore),
       })),
     )
   },
