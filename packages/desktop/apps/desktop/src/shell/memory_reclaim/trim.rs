@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use rune::Tracked;
 
 use super::maintenance::SweepMode;
-use crate::review::ReviewSweepMode;
+use crate::review::{ReviewSweepContext, ReviewSweepMode};
 use crate::{App, Route, Source};
 
 /// Cooling window (`30 s`, matching one active sweep interval) before `SweepMode::Active` releases
@@ -83,7 +83,7 @@ pub(super) struct ReviewSweepPlan {
     pub(super) mode: ReviewSweepMode,
 }
 
-fn active_session_and_dir(s: &App) -> (Option<String>, Option<String>) {
+fn active_session_dir_server(s: &App) -> (Option<String>, Option<String>, Option<String>) {
     let active_session = match Tracked::untracked(&s.route) {
         Route::Session { id, .. } => Some(id.clone()),
         _ => None,
@@ -100,7 +100,11 @@ fn active_session_and_dir(s: &App) -> (Option<String>, Option<String>) {
                     .map(|t| t.directory.clone())
             })
     });
-    (active_session, active_dir)
+    let active_server = match Tracked::untracked(&s.source) {
+        Source::Live { server, .. } => Some(server.base.clone()),
+        Source::Fixture => None,
+    };
+    (active_session, active_dir, active_server)
 }
 
 /// Fast untracked gate and closed-panel cooling step before `collect_all_kept` / `prune_review`:
@@ -142,9 +146,15 @@ pub(super) fn review_sweep_plan(s: &mut App, mode: SweepMode) -> ReviewSweepPlan
     let check = match mode {
         SweepMode::Maintenance | SweepMode::FullRest => true,
         SweepMode::Active if !review_mode.is_shown() => {
-            let (sid, dir) = active_session_and_dir(s);
+            let (sid, dir, srv) = active_session_dir_server(s);
+            let ctx = ReviewSweepContext {
+                active_session: sid.as_deref(),
+                active_dir: dir.as_deref(),
+                active_server: srv.as_deref(),
+                visible_sessions: &[],
+            };
             s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(|r| {
-                r.has_active_closed_prunable(sid.as_deref(), dir.as_deref(), review_mode)
+                r.has_active_closed_prunable(ctx, review_mode)
             })
         }
         SweepMode::Active => false,
@@ -178,19 +188,25 @@ pub(super) fn prune_review(
     if !force && mode != SweepMode::Maintenance && !active_closed {
         return;
     }
-    let (active_session, active_dir) = active_session_and_dir(s);
+    let (active_session, active_dir, active_server) = active_session_dir_server(s);
+    let visible_diff_sids: Vec<String> = if review_mode.is_shown() {
+        crate::plugin_host::native::diff::visible_diff_session_ids(s)
+    } else {
+        Vec::new()
+    };
+    let visible_refs: Vec<&str> = visible_diff_sids.iter().map(String::as_str).collect();
+    let ctx = ReviewSweepContext {
+        active_session: active_session.as_deref(),
+        active_dir: active_dir.as_deref(),
+        active_server: active_server.as_deref(),
+        visible_sessions: &visible_refs,
+    };
     let trim_inactive = matches!(mode, SweepMode::Maintenance | SweepMode::FullRest) || active_closed;
     let shown_refs: HashSet<&str> = kept_ids.iter().map(String::as_str).collect();
     if !force
         && !s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(|r| {
             r.has_prunable_cache(&shown_refs, keep_dirs)
-                || (trim_inactive
-                    && r.has_prunable_maintenance(
-                        &shown_refs,
-                        active_session.as_deref(),
-                        active_dir.as_deref(),
-                        review_mode,
-                    ))
+                || (trim_inactive && r.has_prunable_maintenance(&shown_refs, ctx, review_mode))
         })
     {
         return;
@@ -201,12 +217,7 @@ pub(super) fn prune_review(
     }
     review.prune_cache(&shown_refs, keep_dirs);
     if trim_inactive {
-        review.trim_maintenance(
-            &shown_refs,
-            active_session.as_deref(),
-            active_dir.as_deref(),
-            review_mode,
-        );
+        review.trim_maintenance(&shown_refs, ctx, review_mode);
     }
 }
 

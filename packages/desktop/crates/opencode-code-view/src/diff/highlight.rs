@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, hash_map::Entry};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -18,7 +19,19 @@ use crate::highlight::{
 use crate::{CHUNK_LINES, ChunkMap, HighlightChunk, lang_for_path};
 
 pub const MAX_FULL_TEXT_BYTES: usize = 8 * 1024 * 1024;
+/// Default cap on unindexed non-active `Side::New` texts kept in `deferred` for live working-tree
+/// single-file diffs (`ChangeMode::Git` with `only.is_some()`). `PreparedDiff::strip_sources()`
+/// strips `FileDiff` source bodies, so switching to an uncached live Git file falls back to an
+/// on-demand `/api/fs/read` fetch (`request_missing_file_texts`); historical `Turn`/`Branch`
+/// diffs pass `MAX_FULL_TEXT_BYTES` to preserve revision-exact snapshots.
+pub const MAX_DEFERRED_FULL_TEXT_BYTES: usize = 256 * 1024;
 const MAX_SPARSE_DIFF_LINES: u32 = 16_384;
+
+fn source_fingerprint(text: &str) -> (u64, usize) {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    (h.finish(), text.len())
+}
 
 pub(crate) fn empty_shared_files() -> SharedFileDiffs {
     thread_local! { static E: SharedFileDiffs = Rc::new(Vec::new()); }
@@ -58,13 +71,17 @@ pub(crate) struct DiffSyntaxData {
     chunks: ChunkMap<(u32, Side, u32)>,
     pub(crate) attached: Vec<(usize, SharedLines)>,
     /// Unindexed `Side::New` texts kept for non-active files in single-file `only == Some(_)`
-    /// diffs so switching files attaches revision-exact text lazily without eager dual line tables.
+    /// diffs so switching files attaches text lazily without eager dual line tables.
     pub(crate) deferred: Vec<(usize, Arc<str>)>,
+    /// Sorted per-file `(file_idx, hash, len)` fingerprints of every `Side::New` full text seen at
+    /// preparation or attach time so `attached_matches` never skips a refresh when an uncached
+    /// non-active file's out-of-hunk context changed.
+    source_fingerprints: Vec<(usize, u64, usize)>,
 }
 
 impl DiffSyntaxData {
     pub(crate) fn empty() -> Self {
-        Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, chunks: HashMap::new(), attached: Vec::new(), deferred: Vec::new() }
+        Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, chunks: HashMap::new(), attached: Vec::new(), deferred: Vec::new(), source_fingerprints: Vec::new() }
     }
 
     pub(crate) fn attached_src(&self, f: usize) -> Option<&SharedLines> { self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s) }
@@ -73,33 +90,46 @@ impl DiffSyntaxData {
             .map(|s| &s.text)
             .or_else(|| self.deferred.iter().find(|(i, _)| *i == f).map(|(_, t)| t))
     }
+    pub(crate) fn deferred_bytes(&self) -> usize {
+        self.deferred.iter().fold(0usize, |a, (_, t)| a.saturating_add(t.len()))
+    }
+
     pub(crate) fn attached_bytes(&self) -> usize {
         let attached = self.attached.iter().fold(0usize, |a, (_, s)| a.saturating_add(s.bytes()));
-        let deferred = self.deferred.iter().fold(0usize, |a, (_, t)| a.saturating_add(t.len()));
-        attached.saturating_add(deferred)
+        attached.saturating_add(self.deferred_bytes())
     }
 
     /// Extracts shared `Side::New` texts: when `only == Some(idx)` (single-file Review preview),
     /// builds `SharedLines` (and dual `u32` line-start tables) only for `idx` and retains remaining
-    /// files as unindexed raw `Arc<str>`s in `deferred` within `MAX_FULL_TEXT_BYTES`.
-    pub(crate) fn extract_sources(&mut self, files: &[FileDiff], only: Option<usize>) {
+    /// files as unindexed raw `Arc<str>`s in `deferred` within `deferred_cap` (keeping
+    /// `MAX_FULL_TEXT_BYTES` intact when `only.is_none()`).
+    pub(crate) fn extract_sources(&mut self, files: &[FileDiff], only: Option<usize>, deferred_cap: usize) {
         let mut total = self.attached_bytes();
+        let mut deferred_total = self.deferred_bytes();
+        self.source_fingerprints.clear();
         for f in only.into_iter().chain((0..files.len()).filter(|&f| Some(f) != only)) {
             let Some(text) = files[f].text(Side::New) else { continue };
-            let shared: Arc<str> = Arc::from(text);
+            let (hash, len) = source_fingerprint(text);
+            self.source_fingerprints.push((f, hash, len));
             if only.is_none() || only == Some(f) {
-                let src = SharedLines::new(shared);
+                let src = SharedLines::new(Arc::from(text));
                 let bytes = src.bytes();
                 if !self.attached.is_empty() && total.saturating_add(bytes) > MAX_FULL_TEXT_BYTES { continue; }
                 total = total.saturating_add(bytes);
                 self.attached.push((f, src));
             } else {
-                let bytes = shared.len();
-                if total.saturating_add(bytes) > MAX_FULL_TEXT_BYTES { continue; }
-                total = total.saturating_add(bytes);
-                self.deferred.push((f, shared));
+                if deferred_total.saturating_add(len) > deferred_cap
+                    || total.saturating_add(len) > MAX_FULL_TEXT_BYTES
+                {
+                    continue;
+                }
+                deferred_total = deferred_total.saturating_add(len);
+                total = total.saturating_add(len);
+                self.deferred.push((f, Arc::from(text)));
             }
         }
+        self.source_fingerprints.sort_unstable_by_key(|&(f, _, _)| f);
+        self.source_fingerprints.shrink_to_fit();
     }
 
     pub(crate) fn prewarm(&mut self, files: &[FileDiff], only: Option<usize>) {
@@ -209,6 +239,10 @@ impl DiffSyntax {
         if let Some(pos) = d.deferred.iter().position(|(f, _)| *f == file) {
             evicted_deferred.push(d.deferred.remove(pos).1);
         }
+        if let Ok(pos) = d.source_fingerprints.binary_search_by_key(&file, |&(f, _, _)| f) {
+            let (hash, len) = source_fingerprint(&src.text);
+            d.source_fingerprints[pos] = (file, hash, len);
+        }
         if let Some(pos) = d.attached.iter().position(|(f, _)| *f == file) { evicted.push(d.attached.remove(pos)); }
         d.attached.push((file, src));
         while d.attached_bytes() > MAX_FULL_TEXT_BYTES {
@@ -230,28 +264,33 @@ impl DiffSyntax {
         d.attached.shrink_to_fit();
         let def = d.deferred.drain(..).map(|(_, t)| t).collect();
         d.deferred.shrink_to_fit();
+        d.source_fingerprints.clear();
+        d.source_fingerprints.shrink_to_fit();
         (out, def)
     }
 
     pub(crate) fn attached_matches(&self, other: &DiffSyntaxData, only: Option<usize>) -> bool {
         let d = &self.0.borrow().1;
+        if !other.source_fingerprints.is_empty() && d.source_fingerprints != other.source_fingerprints {
+            return false;
+        }
         let other_any = !other.attached.is_empty() || !other.deferred.is_empty();
         let cur_any = !d.attached.is_empty() || !d.deferred.is_empty();
         if other_any && !cur_any {
             return false;
         }
         let cur_bytes = d.attached_bytes();
-        let check = |f: usize, want: &Arc<str>, want_bytes: usize| -> bool {
+        let check = |f: usize, want: &Arc<str>, want_bytes: usize, deferred: bool| -> bool {
             if only == Some(f) {
                 return d.attached_src(f).is_some_and(|c| c.text == *want);
             }
             match d.source_text(f) {
                 Some(cur) => *cur == *want,
-                None => cur_bytes.saturating_add(want_bytes) > MAX_FULL_TEXT_BYTES,
+                None => deferred || cur_bytes.saturating_add(want_bytes) > MAX_FULL_TEXT_BYTES,
             }
         };
-        other.attached.iter().all(|(f, s)| check(*f, &s.text, s.bytes()))
-            && other.deferred.iter().all(|(f, t)| check(*f, t, t.len()))
+        other.attached.iter().all(|(f, s)| check(*f, &s.text, s.bytes(), false))
+            && other.deferred.iter().all(|(f, t)| check(*f, t, t.len(), true))
     }
 
     pub(crate) fn chunk_of(&self, f: usize, side: Side, n: u32) -> Option<Arc<HighlightChunk>> {

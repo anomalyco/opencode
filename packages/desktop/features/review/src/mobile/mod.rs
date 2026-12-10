@@ -7,6 +7,7 @@ mod flat;
 
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use opencode_code_view::notes::LineNotes;
 use opencode_code_view::prepared::drop_off_ui;
@@ -144,7 +145,7 @@ impl NarrowReview {
 
     /// Expand all opens changed files (in display order, within `NARROW_OPEN_MAX_BYTES`);
     /// Collapse all, shown while any is open, shuts them all (`handleExpandOrCollapseAll`).
-    pub fn toggle_all(&mut self, files: &[FileDiff], meta: &[ReviewFileMeta]) {
+    pub fn toggle_all(&mut self, files: &[FileDiff], meta: &[Arc<ReviewFileMeta>]) {
         if !self.open.is_empty() {
             let prev = std::mem::take(&mut self.open);
             drop_off_ui(prev.into_iter().map(|(_, d)| d.into_send_drop()).collect::<Vec<_>>());

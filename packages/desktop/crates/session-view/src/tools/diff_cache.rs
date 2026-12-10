@@ -31,9 +31,9 @@ const BUILTIN_HIGHLIGHTER_ID: u64 = 0;
 const DIFF_PREP_CAP: usize = 32;
 const DIFF_PREP_MAX_BYTES: usize = 4 << 20;
 
-/// Periodic maintenance trim limits (30 s active sweep); full rest clears completely.
-const DIFF_PREP_MAINT_CAP: usize = 8;
-const DIFF_PREP_MAINT_BYTES: usize = 1 << 20;
+/// Periodic maintenance trim limits; full rest clears completely.
+const DIFF_PREP_MAINT_CAP: usize = 4;
+const DIFF_PREP_MAINT_BYTES: usize = 256 << 10;
 
 /// One row of a diff: a hunk's line, or the quiet separator row between two hunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_kit::client::Server;
@@ -88,9 +89,9 @@ pub struct ReviewFetchSpec {
 
 pub struct PreparedReview {
     pub diffs: PreparedDiffDoc,
-    pub meta: Vec<ReviewFileMeta>,
+    pub meta: Vec<Arc<ReviewFileMeta>>,
     pub listed: Vec<String>,
-    pub tree: TreeModel<FileNode<ReviewFileMeta>>,
+    pub tree: TreeModel<FileNode<Arc<ReviewFileMeta>>>,
     pub folders: Vec<String>,
     pub count: usize,
     pub active_path: Option<String>,
@@ -245,12 +246,12 @@ pub fn listed_paths(v: &Value) -> Vec<String> {
 /// Builds the change tree with every folder open except those in `collapsed`, so a refetch keeps
 /// the folders the user closed (`collapsed_folders` of the old tree).
 pub fn build_change_tree(
-    metas: &[ReviewFileMeta],
+    metas: &[Arc<ReviewFileMeta>],
     collapsed: &HashSet<String>,
-) -> TreeModel<FileNode<ReviewFileMeta>> {
+) -> TreeModel<FileNode<Arc<ReviewFileMeta>>> {
     let mut tree = FileTree::new()
         .compact_folders(false)
-        .build(metas.iter().map(|m| (m.path.as_str(), m.clone())));
+        .build(metas.iter().map(|m| (m.path.as_str(), Arc::clone(m))));
     tree.expand_all();
     for id in collapsed {
         tree.set_expanded(id, false);
@@ -378,10 +379,11 @@ pub fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDi
     let raw_diff = server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes);
 
     let changes = raw_diff.map(|parsed| {
-        let mut by_server: Vec<_> = parsed.meta.iter().collect();
+        let meta: Vec<Arc<ReviewFileMeta>> = parsed.meta.into_iter().map(Arc::new).collect();
+        let mut by_server: Vec<_> = meta.iter().collect();
         by_server.sort_unstable_by_key(|m| m.listed);
         let listed: Vec<String> = by_server.into_iter().map(|m| m.path.clone()).collect();
-        let mut tree = build_change_tree(&parsed.meta, &spec.collapsed);
+        let mut tree = build_change_tree(&meta, &spec.collapsed);
         insert_folder_nodes(&mut tree, parsed.folders.iter().map(String::as_str));
         let active_path = spec
             .active_path
@@ -391,16 +393,21 @@ pub fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDi
             tree.select(p);
         }
         let narrow = prepare_narrow_paths(&spec.narrow_open, &parsed.files);
-        let diffs = DiffDocState::prepared(
+        let deferred_cap = match spec.mode {
+            ChangeMode::Git => crate::diff::highlight::MAX_DEFERRED_FULL_TEXT_BYTES,
+            ChangeMode::Branch | ChangeMode::Turn => crate::diff::highlight::MAX_FULL_TEXT_BYTES,
+        };
+        let diffs = DiffDocState::prepared_with_deferred_cap(
             parsed.files,
             spec.diff_mode,
             spec.expand_mode,
             active_path.as_deref(),
             spec.find_query,
+            deferred_cap,
         );
         PreparedReview {
             diffs,
-            meta: parsed.meta,
+            meta,
             listed,
             tree,
             folders: parsed.folders,

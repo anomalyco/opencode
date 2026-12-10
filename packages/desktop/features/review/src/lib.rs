@@ -16,6 +16,7 @@ mod reclaim;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_code_view::data::review::{FetchedDiffs, FetchedVcs, PreparedReview, ReviewFileMeta, build_change_tree, collapsed_folders};
@@ -40,7 +41,7 @@ pub use focus::{Anchor, Located, focus_change, locate};
 pub use folders::expand_folder;
 pub use opencode_code_view::data::review as data;
 pub use opencode_code_view::data::review::ChangeMode;
-pub use reclaim::{ReviewSweepMode, SharedSlice};
+pub use reclaim::{ReviewSweepContext, ReviewSweepMode, SharedSlice};
 
 /// The review panel's one tab (Desktop's `review:changes`).
 pub const REVIEW_KEY: &str = "review:changes";
@@ -97,13 +98,13 @@ impl Load {
 pub struct SessionReview {
     pub mode: ChangeMode,
     pub diffs: DiffDocState,
-    pub meta: SharedSlice<ReviewFileMeta>,
+    pub meta: SharedSlice<Arc<ReviewFileMeta>>,
     pub root_count: usize,
     pub(crate) generation: u64,
     pub(crate) folders: HashMap<String, folders::Listing>,
     /// The changed files as the server listed them, newest change first.
     pub listed: SharedSlice<String>,
-    pub tree: TreeModel<FileNode<ReviewFileMeta>>,
+    pub tree: TreeModel<FileNode<Arc<ReviewFileMeta>>>,
     /// The file the preview shows: the one picked, else the server's first.
     pub active_path: Option<String>,
     /// The file highlighted by arrow keys inside the Review sidebar filter list (`review/panel.tsx:410-422`).
@@ -136,9 +137,9 @@ impl Default for SessionReview {
 
 fn drop_review_parts_off_ui(
     diffs: DiffDocState,
-    meta: SharedSlice<ReviewFileMeta>,
+    meta: SharedSlice<Arc<ReviewFileMeta>>,
     listed: SharedSlice<String>,
-    tree: TreeModel<FileNode<ReviewFileMeta>>,
+    tree: TreeModel<FileNode<Arc<ReviewFileMeta>>>,
     folders: HashMap<String, folders::Listing>,
     narrow: mobile::NarrowReview,
 ) {
@@ -324,13 +325,13 @@ impl SessionReview {
 
     /// Takes a new list of changes: the tree keeps the folders the user closed, the preview keeps
     /// its file while it still changed, else shows the server's first (Desktop's `activeFile`).
-    pub(crate) fn land(&mut self, mut files: Vec<FileDiff>, meta: impl Into<SharedSlice<ReviewFileMeta>>, listed: Vec<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
+    pub(crate) fn land(&mut self, mut files: Vec<FileDiff>, meta: impl Into<SharedSlice<Arc<ReviewFileMeta>>>, listed: Vec<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
         files.shrink_to_fit();
         self.land_shared(Rc::new(files), meta.into(), SharedSlice::from(listed), diff_mode, expand_mode, wrap);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn land_shared(&mut self, files: SharedFileDiffs, meta: SharedSlice<ReviewFileMeta>, listed: SharedSlice<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
+    fn land_shared(&mut self, files: SharedFileDiffs, meta: SharedSlice<Arc<ReviewFileMeta>>, listed: SharedSlice<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
         let prev = self.active_path.take();
         let old_meta = std::mem::replace(&mut self.meta, meta);
         let next_tree = build_change_tree(&self.meta, &collapsed_folders(&self.tree));
@@ -477,7 +478,7 @@ pub(crate) struct AppliedPrepared {
 #[derive(Clone)]
 pub struct CachedReview {
     pub files: SharedFileDiffs,
-    pub meta: SharedSlice<ReviewFileMeta>,
+    pub meta: SharedSlice<Arc<ReviewFileMeta>>,
     pub listed: SharedSlice<String>,
     pub folders: Vec<String>,
     pub count: usize,
@@ -507,7 +508,7 @@ pub(crate) const REVIEW_SESSIONS_CAP: usize = 4;
 /// Total retained bytes allowed across inactive background `SessionReview` entries (`16 MiB`).
 const REVIEW_SESSIONS_MAX_INACTIVE_BYTES: usize = 16 * 1024 * 1024;
 
-fn meta_lines(meta: &[ReviewFileMeta]) -> usize {
+fn meta_lines(meta: &[Arc<ReviewFileMeta>]) -> usize {
     meta.iter().fold(0usize, |acc, m| acc.saturating_add(m.additions as usize).saturating_add(m.deletions as usize))
 }
 

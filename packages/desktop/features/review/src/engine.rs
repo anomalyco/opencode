@@ -2,6 +2,7 @@
 //! diff/file fetches, debounced event invalidation, mode/style/expand switches, and job execution.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use opencode_code_view::data::review::{
     FetchedDiffs, FetchedVcs, ReviewFetchSpec, collapsed_folders, fetch_live_diff_only, fetch_live_file_text,
@@ -319,6 +320,7 @@ pub fn ensure_session(host: &mut dyn ReviewHost, session_id: &str) {
             sr.branch_current = cur_b;
             sr.branch_default = def_b;
             sr.root_count = meta.len();
+            let meta: Vec<Arc<_>> = meta.into_iter().map(Arc::new).collect();
             sr.land(files, meta, listed, diff_mode, expand_mode, wrap);
             for (path, text) in texts {
                 sr.diffs.attach_file_text(&path, &text);

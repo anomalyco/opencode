@@ -24,28 +24,98 @@ pub struct Info {
     tokens: Tokens,
 }
 
+type TokenMaps = [Map<String, Value>; 2];
+
 /// A theme's tokens for light and dark, laid over `assets/theme.json`'s.
 enum Tokens {
-    /// One of Desktop's: its object in `themes.json`, read when the theme is first painted or
-    /// compared. Reading every theme at start kept 1 MB that only the theme in use needs.
-    Asset { json: &'static str, read: OnceLock<[Map<String, Value>; 2]> },
+    /// One of Desktop's: its object in `themes.json`, parsed lazily when painted or compared and
+    /// releasable via [`prune_except`] so previewing themes never pins ~48 KiB maps permanently.
+    Asset { json: &'static str, read: RwLock<Option<Arc<TokenMaps>>> },
     /// A registered theme's own.
-    Given([Map<String, Value>; 2]),
+    Given(TokenMaps),
+}
+
+fn scan_plain_json_str(s: &str) -> Option<(&str, &str)> {
+    let after_open = s.strip_prefix('"')?;
+    for (i, &b) in after_open.as_bytes().iter().enumerate() {
+        if b == b'\\' {
+            return None;
+        }
+        if b == b'"' {
+            return Some((&after_open[..i], &after_open[i + 1..]));
+        }
+    }
+    None
+}
+
+fn asset_token_str(json: &'static str, dark: bool, key: &str) -> Option<&'static str> {
+    let mode = if dark { "\"dark\"" } else { "\"light\"" };
+    let mut search = json;
+    let mut rest = loop {
+        let (_, after) = search.split_once(mode)?;
+        if let Some(after_colon) = after.trim_start().strip_prefix(':')
+            && let Some(after_brace) = after_colon.trim_start().strip_prefix('{')
+        {
+            break after_brace;
+        }
+        search = after;
+    };
+    loop {
+        rest = rest.trim_start();
+        if rest.starts_with('}') {
+            return None;
+        }
+        let (k, after_k) = scan_plain_json_str(rest)?;
+        let after_colon = after_k.trim_start().strip_prefix(':')?.trim_start();
+        // Bail cleanly on nested `{`/`[`, non-string values, or `\` escapes instead of misparsing.
+        let (v, after_v) = scan_plain_json_str(after_colon)?;
+        if k == key {
+            return Some(v);
+        }
+        let Some(next) = after_v.trim_start().strip_prefix(',') else {
+            return None;
+        };
+        rest = next;
+    }
 }
 
 impl Info {
     /// Looks up raw hex token `key` for `dark` mode (used for plugin theme swatches).
     pub fn token(&self, dark: bool, key: &str) -> Option<&str> {
-        self.tokens()[usize::from(dark)].get(key).and_then(Value::as_str)
+        match &self.tokens {
+            Tokens::Given(tokens) => tokens[usize::from(dark)].get(key).and_then(Value::as_str),
+            Tokens::Asset { json, .. } => asset_token_str(json, dark, key),
+        }
     }
 
-    fn tokens(&self) -> &[Map<String, Value>; 2] {
+    fn with_tokens<R>(&self, f: impl FnOnce(&TokenMaps) -> R) -> R {
         match &self.tokens {
-            Tokens::Given(tokens) => tokens,
-            Tokens::Asset { json, read } => read.get_or_init(|| {
+            Tokens::Given(tokens) => f(tokens),
+            Tokens::Asset { json, read } => {
+                ensure_rest_hook();
+                let cached = {
+                    let guard = read.read().unwrap_or_else(|e| e.into_inner());
+                    guard.as_ref().map(Arc::clone)
+                };
+                if let Some(tokens) = cached {
+                    return f(&tokens);
+                }
                 let t: Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("themes.json: {}: {e}", self.id));
-                ["light", "dark"].map(|m| t[m].as_object().cloned().unwrap_or_default())
-            }),
+                let parsed = Arc::new(["light", "dark"].map(|m| t[m].as_object().cloned().unwrap_or_default()));
+                let (tokens, loser) = {
+                    let mut guard = read.write().unwrap_or_else(|e| e.into_inner());
+                    match guard.as_ref() {
+                        Some(existing) => (Arc::clone(existing), Some(parsed)),
+                        None => {
+                            let out = Arc::clone(&parsed);
+                            *guard = Some(parsed);
+                            (out, None)
+                        }
+                    }
+                };
+                drop(loser);
+                f(&tokens)
+            }
         }
     }
 }
@@ -79,7 +149,7 @@ fn desktop() -> &'static [Arc<Info>] {
             list.push((head, json));
             rest = after;
         }
-        let asset = |json| Tokens::Asset { json, read: OnceLock::new() };
+        let asset = |json| Tokens::Asset { json, read: RwLock::new(None) };
         let default = list.iter().find(|(h, _)| h.id == DEFAULT).map_or_else(|| Tokens::Given(Default::default()), |(_, json)| asset(*json));
         std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: "OpenCode".into(), plugin_owned: false, tokens: default }))
             .chain(list.into_iter().filter(|(h, _)| h.id != DEFAULT).map(|(h, json)| Arc::new(Info { id: h.id, name: h.name, plugin_owned: false, tokens: asset(json) })))
@@ -105,7 +175,7 @@ pub fn all() -> Arc<[Arc<Info>]> {
 fn overlay_tokens(tokens: [Map<String, Value>; 2]) -> [Map<String, Value>; 2] {
     let [light, dark] = tokens;
     let over = |m: usize, own: Map<String, Value>| {
-        let mut full = desktop()[0].tokens()[m].clone();
+        let mut full = desktop()[0].with_tokens(|base| base[m].clone());
         full.extend(own.into_iter().filter(|(_, v)| v.as_str().and_then(rune::color::hex).is_some()));
         full
     };
@@ -124,7 +194,7 @@ pub fn register(id: &str, name: &str, tokens: [Map<String, Value>; 2]) {
         .map(|s| s.to_vec())
         .unwrap_or_else(|| desktop().to_vec());
     let at = list.iter().position(|t| t.id == id);
-    if at.is_some_and(|i| list[i].name == name && *list[i].tokens() == tokens) {
+    if at.is_some_and(|i| list[i].name == name && list[i].with_tokens(|t| *t == tokens)) {
         return;
     }
     let info = Arc::new(Info { id: id.to_owned(), name: name.to_owned(), plugin_owned: false, tokens: Tokens::Given(tokens) });
@@ -163,7 +233,7 @@ pub fn sync_plugin_themes(mut entries: Vec<PluginThemeEntry>) {
     let unchanged = entries.iter().all(|(id, name, toks)| {
         existing
             .next()
-            .is_some_and(|old| old.id == *id && old.name == *name && *old.tokens() == *toks)
+            .is_some_and(|old| old.id == *id && old.name == *name && old.with_tokens(|t| *t == *toks))
     }) && existing.next().is_none();
     if unchanged {
         return;
@@ -219,6 +289,77 @@ pub fn index(id: &str) -> usize {
 
 thread_local! {
     static ACTIVE: Cell<usize> = const { Cell::new(0) };
+    static REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn ensure_rest_hook() {
+    REST_HOOK.with(|flag| {
+        if !flag.get() {
+            flag.set(true);
+            rune::register_thread_rest_hook(rest_prune_inactive);
+        }
+    });
+}
+
+fn rest_prune_inactive() {
+    prune_except_active();
+    crate::palette::prune_inactive_on_rest();
+}
+
+/// Releases cached parsed JSON token maps for every bundled theme except `active_theme_id`
+/// (re-parsed lazily if that theme is previewed or selected again).
+pub fn prune_except(active_theme_id: &str) {
+    let mut dropped: Vec<Arc<TokenMaps>> = Vec::new();
+    let mut release = |info: &Arc<Info>| {
+        if info.id == active_theme_id {
+            return;
+        }
+        if let Tokens::Asset { read, .. } = &info.tokens {
+            let has_cached = {
+                let guard = read.read().unwrap_or_else(|e| e.into_inner());
+                guard.is_some()
+            };
+            if has_cached {
+                let taken = {
+                    let mut guard = read.write().unwrap_or_else(|e| e.into_inner());
+                    guard.take()
+                };
+                if let Some(maps) = taken {
+                    dropped.push(maps);
+                }
+            }
+        }
+    };
+    if let Some(all) = DESKTOP.get() {
+        for info in all {
+            release(info);
+        }
+    }
+    let list = {
+        let guard = LIST.read().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(Arc::clone)
+    };
+    if let Some(list) = list {
+        for info in list.iter() {
+            release(info);
+        }
+    }
+    drop(dropped);
+}
+
+/// Releases cached parsed JSON token maps for all bundled themes except this thread's active theme.
+pub(crate) fn prune_except_active() {
+    let Some(desktop_list) = DESKTOP.get() else { return };
+    let idx = ACTIVE.with(Cell::get);
+    let list = {
+        let guard = LIST.read().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(Arc::clone)
+    };
+    let active_id = match list.as_deref() {
+        Some(s) => s.get(idx).map_or(DEFAULT, |t| t.id.as_str()),
+        None => desktop_list.get(idx).map_or(DEFAULT, |t| t.id.as_str()),
+    };
+    prune_except(active_id);
 }
 
 /// The theme `palette::pal` paints with on this thread, as an index into [`all`].
@@ -253,10 +394,13 @@ pub fn json(i: usize, base: &str) -> Option<String> {
     let t = list.get(i)?;
     let mut v: Value = serde_json::from_str(base).ok()?;
     v["name"] = Value::String(t.name.clone());
-    for (m, tokens) in ["light", "dark"].into_iter().zip(t.tokens()) {
-        let map = v[m].as_object_mut()?;
-        map.extend(tokens.iter().map(|(k, val)| (k.clone(), val.clone())));
-    }
+    t.with_tokens(|toks| {
+        for (m, tokens) in ["light", "dark"].into_iter().zip(toks) {
+            let map = v[m].as_object_mut()?;
+            map.extend(tokens.iter().map(|(k, val)| (k.clone(), val.clone())));
+        }
+        Some(())
+    })?;
     Some(v.to_string())
 }
 
@@ -327,8 +471,12 @@ fn info_bytes(info: &Arc<Info>, seen: &mut std::collections::HashSet<usize>) -> 
     }
     let tokens = match &info.tokens {
         Tokens::Asset { read, .. } => read
-            .get()
-            .map_or(0, |maps| token_map_bytes(&maps[0]).saturating_add(token_map_bytes(&maps[1]))),
+            .try_read()
+            .ok()
+            .and_then(|g| {
+                g.as_ref().map(|maps| token_map_bytes(&maps[0]).saturating_add(token_map_bytes(&maps[1])))
+            })
+            .unwrap_or(0),
         Tokens::Given(maps) => token_map_bytes(&maps[0]).saturating_add(token_map_bytes(&maps[1])),
     };
     size_of::<Info>()

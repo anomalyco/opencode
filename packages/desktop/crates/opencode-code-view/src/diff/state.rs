@@ -12,7 +12,7 @@ use rune_kit::diff::{
     DiffHighlightProvider, DiffMode, DiffRowKind, DiffState, FileDiff, LineRef, PreparedDiff, Side,
 };
 
-use super::highlight::{DiffSyntax, DiffSyntaxData, empty_shared_files};
+use super::highlight::{DiffSyntax, DiffSyntaxData, MAX_FULL_TEXT_BYTES, empty_shared_files};
 pub use crate::prepared::PreparedDiffDoc;
 use crate::{GAP_H, HEADER_H, KeyMatch, LINE_H, NOTE_H, RowHeights, drop_off_ui};
 
@@ -63,14 +63,15 @@ impl DiffDocState {
     }
 
     pub fn inline(file: FileDiff) -> Self { let mut doc = Self::new(vec![file]); doc.hide_file_headers = true; doc }
-    pub fn inline_prepared(file: FileDiff) -> PreparedDiffDoc { Self::prepared_inner(vec![file], DiffMode::Unified, ExpandMode::Collapse, None, None, true) }
-    pub fn prepared(files: Vec<FileDiff>, mode: DiffMode, expand_mode: ExpandMode, active_path: Option<&str>, find_query: Option<String>) -> PreparedDiffDoc { Self::prepared_inner(files, mode, expand_mode, active_path, find_query, false) }
+    pub fn inline_prepared(file: FileDiff) -> PreparedDiffDoc { Self::prepared_inner(vec![file], DiffMode::Unified, ExpandMode::Collapse, None, None, true, MAX_FULL_TEXT_BYTES) }
+    pub fn prepared(files: Vec<FileDiff>, mode: DiffMode, expand_mode: ExpandMode, active_path: Option<&str>, find_query: Option<String>) -> PreparedDiffDoc { Self::prepared_inner(files, mode, expand_mode, active_path, find_query, false, MAX_FULL_TEXT_BYTES) }
+    pub fn prepared_with_deferred_cap(files: Vec<FileDiff>, mode: DiffMode, expand_mode: ExpandMode, active_path: Option<&str>, find_query: Option<String>, deferred_cap: usize) -> PreparedDiffDoc { Self::prepared_inner(files, mode, expand_mode, active_path, find_query, false, deferred_cap) }
 
-    fn prepared_inner(mut files: Vec<FileDiff>, mode: DiffMode, expand_mode: ExpandMode, active_path: Option<&str>, find_query: Option<String>, hide_file_headers: bool) -> PreparedDiffDoc {
+    fn prepared_inner(mut files: Vec<FileDiff>, mode: DiffMode, expand_mode: ExpandMode, active_path: Option<&str>, find_query: Option<String>, hide_file_headers: bool, deferred_cap: usize) -> PreparedDiffDoc {
         files.shrink_to_fit();
         let only = active_path.and_then(|p| files.iter().position(|f| f.path() == p || f.old_path.as_deref() == Some(p)));
         let mut syntax = DiffSyntaxData::empty();
-        syntax.extract_sources(&files, only);
+        syntax.extract_sources(&files, only, deferred_cap);
         let mut prepared = PreparedDiff::with_options(files, mode, true, only)
             .with_attached_texts(syntax.attached.iter().map(|(f, s)| (*f, Arc::clone(&s.text))));
         prepared.strip_sources();
@@ -165,7 +166,7 @@ impl DiffDocState {
     pub fn set_files(&mut self, mut files: Vec<FileDiff>) {
         files.shrink_to_fit();
         let mut extracted = DiffSyntaxData::empty();
-        extracted.extract_sources(&files, None);
+        extracted.extract_sources(&files, None, MAX_FULL_TEXT_BYTES);
         files.iter_mut().for_each(FileDiff::strip_sources);
         self.set_shared_files(if files.is_empty() { empty_shared_files() } else { Rc::new(files) });
         if !extracted.attached.is_empty() {

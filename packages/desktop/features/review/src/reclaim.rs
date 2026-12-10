@@ -20,6 +20,16 @@ use crate::{
     ReviewCacheKey, ReviewPane, SessionReview, dir_key, folders::Listing,
 };
 
+/// Active routing and visible-surface context for one [`ReviewPane`] maintenance sweep.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReviewSweepContext<'a> {
+    pub active_session: Option<&'a str>,
+    pub active_dir: Option<&'a str>,
+    pub active_server: Option<&'a str>,
+    /// Distinct session IDs rendered by currently visible plugin `ui.diffView` surfaces.
+    pub visible_sessions: &'a [&'a str],
+}
+
 /// Explicit trim policy for one [`ReviewPane`] sweep pass, eliminating illegal boolean pairings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewSweepMode {
@@ -90,14 +100,14 @@ impl<T> SharedSlice<T> {
 }
 
 /// Maximum resident heavy `SessionReview` diff trees kept across quiet maintenance when Review is
-/// visible (active session + 1 most recently used inactive session).
-const MAINTENANCE_SESSIONS_SHOWN_CAP: usize = 2;
+/// visible (active session only, keeping its diff hot without pinning a second inactive session).
+const MAINTENANCE_SESSIONS_SHOWN_CAP: usize = 1;
 /// Maximum resident heavy `SessionReview` diff trees kept across quiet maintenance when Review is
 /// closed (0 heavy sessions once cooled; `CachedReview` keeps at most 1 compact snapshot warm for
 /// instant reopen).
 const MAINTENANCE_SESSIONS_CLOSED_CAP: usize = 0;
 /// Maximum `CachedReview` snapshots kept across quiet maintenance when Review is visible.
-const MAINTENANCE_CACHE_SHOWN_CAP: usize = 2;
+const MAINTENANCE_CACHE_SHOWN_CAP: usize = 1;
 /// Maximum `CachedReview` snapshots kept across quiet maintenance when Review is closed.
 const MAINTENANCE_CACHE_CLOSED_CAP: usize = 1;
 /// Maximum total entry size (`512 KiB`, including `files`, `meta`, `listed`, and `folders`) of the
@@ -159,16 +169,15 @@ impl ReviewPane {
     /// cross-server `collect_all_kept` and never re-walk every 30 s.
     pub fn has_active_closed_prunable(
         &self,
-        active_session: Option<&str>,
-        active_dir: Option<&str>,
+        ctx: ReviewSweepContext<'_>,
         mode: ReviewSweepMode,
     ) -> bool {
         let heavy_or_full = self.sessions.iter().any(|(id, sr)| {
-            !self.is_heavy_pinned(id, active_session, mode)
+            !self.is_heavy_pinned(id, ctx, mode)
                 && (sr.has_heavy_diffs() || sr.has_full_texts())
         });
         let orphaned_waiting = self.waiting.iter().any(|sid| !self.sessions.contains_key(sid));
-        let extra_cache = self.has_extra_cache(active_session, active_dir, mode);
+        let extra_cache = self.has_extra_cache(ctx, mode);
         heavy_or_full || orphaned_waiting || extra_cache
     }
 
@@ -202,17 +211,20 @@ impl ReviewPane {
             || folder_loading
     }
 
-    /// Whether session `id` is pinned against full session removal (active routing or in-flight work).
-    fn is_session_pinned(&self, id: &str, active_session: Option<&str>) -> bool {
-        active_session == Some(id) || self.is_session_in_flight(id)
+    /// Whether session `id` is pinned against full session removal (active routing, visible
+    /// plugin `ui.diffView`, or in-flight work).
+    fn is_session_pinned(&self, id: &str, ctx: ReviewSweepContext<'_>) -> bool {
+        ctx.active_session == Some(id)
+            || ctx.visible_sessions.contains(&id)
+            || self.is_session_in_flight(id)
     }
 
     /// Whether session `id` is pinned against heavy-diff / `full_texts` release.
-    fn is_heavy_pinned(&self, id: &str, active_session: Option<&str>, mode: ReviewSweepMode) -> bool {
+    fn is_heavy_pinned(&self, id: &str, ctx: ReviewSweepContext<'_>, mode: ReviewSweepMode) -> bool {
         if mode.releases_active() {
             self.is_session_in_flight(id)
         } else {
-            self.is_session_pinned(id, active_session)
+            self.is_session_pinned(id, ctx)
         }
     }
 
@@ -223,62 +235,84 @@ impl ReviewPane {
             .map(|sr| sr.diffs.files_ptr())
     }
 
-    fn is_active_cache_entry(
-        key: &ReviewCacheKey,
-        entry: &CachedReview,
-        active_session: Option<&str>,
-        active_dir_key: Option<&str>,
-        active_files_ptr: Option<usize>,
-    ) -> bool {
-        let shared_with_active = !entry.files.is_empty()
-            && active_files_ptr == Some(Rc::as_ptr(&entry.files).addr());
-        shared_with_active
-            || match key {
-                ReviewCacheKey::Turn { session_id, .. } => active_session == Some(session_id.as_str()),
-                ReviewCacheKey::Vcs { directory, .. } => active_dir_key == Some(directory.as_str()),
-            }
+    fn active_mode(&self, active_session: Option<&str>) -> Option<ChangeMode> {
+        active_session
+            .and_then(|sid| self.sessions.get(sid))
+            .map(|sr| sr.mode)
     }
 
-    fn has_extra_cache(
+    /// Selects at most one active cache snapshot to retain while Review is shown or closed-pinned:
+    /// prefers the entry sharing the active session's live `Rc<Vec<FileDiff>>`, then an exact match
+    /// on `(active_server, active_session / active_dir, active_mode)`, breaking ties by recency.
+    fn pick_shown_cache_keeper(
         &self,
-        active_session: Option<&str>,
-        active_dir: Option<&str>,
-        mode: ReviewSweepMode,
-    ) -> bool {
+        ctx: ReviewSweepContext<'_>,
+        active_dir_key: Option<&str>,
+        active_mode: Option<ChangeMode>,
+        active_files_ptr: Option<usize>,
+    ) -> Option<ReviewCacheKey> {
+        let server_matches = |sb: &str| ctx.active_server.is_none_or(|act| act == sb);
+        let tier = |k: &ReviewCacheKey, entry: &CachedReview| -> u8 {
+            if !entry.files.is_empty() && active_files_ptr == Some(Rc::as_ptr(&entry.files).addr()) {
+                return 3;
+            }
+            match (active_mode, k) {
+                (Some(ChangeMode::Turn), ReviewCacheKey::Turn { server_base, session_id })
+                    if server_matches(server_base) && ctx.active_session == Some(session_id.as_str()) => 2,
+                (Some(mode), ReviewCacheKey::Vcs { server_base, directory, mode: cm })
+                    if server_matches(server_base) && mode == *cm && active_dir_key == Some(directory.as_str()) => 2,
+                (None, ReviewCacheKey::Turn { server_base, session_id })
+                    if server_matches(server_base) && ctx.active_session == Some(session_id.as_str()) => 1,
+                (None, ReviewCacheKey::Vcs { server_base, directory, .. })
+                    if server_matches(server_base) && active_dir_key == Some(directory.as_str()) => 1,
+                _ => 0,
+            }
+        };
+        self.cache
+            .iter()
+            .filter_map(|(k, v)| {
+                let t = tier(k, v);
+                (t > 0).then_some((t, v.seq, k))
+            })
+            .max_by_key(|&(t, seq, _)| (t, seq))
+            .map(|(_, _, k)| k.clone())
+    }
+
+    fn has_extra_cache(&self, ctx: ReviewSweepContext<'_>, mode: ReviewSweepMode) -> bool {
         if mode.releases_active() {
             return self.cache.len() > MAINTENANCE_CACHE_CLOSED_CAP
                 || self.cache.values().any(|v| cache_entry_total_bytes(v) > CLOSED_CACHE_MAX_BYTES);
         }
         let (_, cache_cap) = Self::maintenance_caps(mode);
-        self.cache.len() > cache_cap && {
-            let active_dir_key = active_dir.filter(|d| !d.is_empty()).map(dir_key);
-            let active_ptr = self.active_files_ptr(active_session);
-            self.cache.iter().any(|(k, v)| {
-                !Self::is_active_cache_entry(k, v, active_session, active_dir_key.as_deref(), active_ptr)
-            })
+        if self.cache.len() <= cache_cap {
+            return false;
         }
+        let active_dir_key = ctx.active_dir.filter(|d| !d.is_empty()).map(dir_key);
+        let active_mode = self.active_mode(ctx.active_session);
+        let active_ptr = self.active_files_ptr(ctx.active_session);
+        let keeper = self.pick_shown_cache_keeper(ctx, active_dir_key.as_deref(), active_mode, active_ptr);
+        self.cache.keys().any(|k| keeper.as_ref() != Some(k))
     }
 
     /// Selects the single best compact cache snapshot to retain while Review is closed, preferring
-    /// the active session's current change mode, then any active-session/directory entry, then LRU.
+    /// the active server and current change mode, then any active-session/directory entry, then LRU.
     fn pick_closed_cache_keeper(
         &self,
-        active_session: Option<&str>,
+        ctx: ReviewSweepContext<'_>,
         active_dir_key: Option<&str>,
     ) -> Option<ReviewCacheKey> {
-        let active_mode = active_session
-            .and_then(|sid| self.sessions.get(sid))
-            .map(|sr| sr.mode);
+        let active_mode = self.active_mode(ctx.active_session);
+        let server_matches = |sb: &str| ctx.active_server.is_none_or(|act| act == sb);
         let tier = |k: &ReviewCacheKey| -> u8 {
             match (active_mode, k) {
-                (Some(ChangeMode::Turn), ReviewCacheKey::Turn { session_id, .. })
-                    if active_session == Some(session_id.as_str()) => 2,
-                (Some(mode), ReviewCacheKey::Vcs { directory, mode: cm, .. })
-                    if mode == *cm && active_dir_key == Some(directory.as_str()) => 2,
-                (_, ReviewCacheKey::Turn { session_id, .. })
-                    if active_session == Some(session_id.as_str()) => 1,
-                (_, ReviewCacheKey::Vcs { directory, .. })
-                    if active_dir_key == Some(directory.as_str()) => 1,
+                (Some(ChangeMode::Turn), ReviewCacheKey::Turn { server_base, session_id })
+                    if server_matches(server_base) && ctx.active_session == Some(session_id.as_str()) => 2,
+                (Some(mode), ReviewCacheKey::Vcs { server_base, directory, mode: cm })
+                    if server_matches(server_base) && mode == *cm && active_dir_key == Some(directory.as_str()) => 2,
+                (_, ReviewCacheKey::Turn { server_base, session_id })
+                    if server_matches(server_base) && ctx.active_session == Some(session_id.as_str()) => 1,
+                (_, ReviewCacheKey::Vcs { server_base, directory, .. })
+                    if server_matches(server_base) && active_dir_key == Some(directory.as_str()) => 1,
                 _ => 0,
             }
         };
@@ -293,24 +327,23 @@ impl ReviewPane {
     pub fn has_prunable_maintenance(
         &self,
         kept_ids: &HashSet<&str>,
-        active_session: Option<&str>,
-        active_dir: Option<&str>,
+        ctx: ReviewSweepContext<'_>,
         mode: ReviewSweepMode,
     ) -> bool {
         let (session_cap, _) = Self::maintenance_caps(mode);
         let closed_removable = self
             .sessions
             .keys()
-            .any(|id| !kept_ids.contains(id.as_str()) && !self.is_session_pinned(id, active_session));
+            .any(|id| !kept_ids.contains(id.as_str()) && !self.is_session_pinned(id, ctx));
         let heavy_count = self.sessions.values().filter(|sr| sr.has_heavy_diffs()).count();
         let extra_heavy = heavy_count > session_cap
             && self.sessions.iter().any(|(id, sr)| {
-                sr.has_heavy_diffs() && !self.is_heavy_pinned(id, active_session, mode)
+                sr.has_heavy_diffs() && !self.is_heavy_pinned(id, ctx, mode)
             });
         let cold_full_texts = self.sessions.iter().any(|(id, sr)| {
-            !self.is_heavy_pinned(id, active_session, mode) && sr.has_full_texts()
+            !self.is_heavy_pinned(id, ctx, mode) && sr.has_full_texts()
         });
-        let extra_cache = self.has_extra_cache(active_session, active_dir, mode);
+        let extra_cache = self.has_extra_cache(ctx, mode);
         closed_removable || extra_heavy || cold_full_texts || extra_cache
     }
 
@@ -321,20 +354,20 @@ impl ReviewPane {
     ///   `mode`, collapsed `tree` folders, narrow open paths, and `find_query`, and clearing
     ///   `self.asked` for released sessions so reopening never skips its refetch.
     /// - Under [`ReviewSweepMode::ClosedRelease`], caps `cache` to at most `1` compact snapshot
-    ///   (`<= 512 KiB` total) for instant reopen; otherwise pins `active_session` and its snapshots.
-    /// - Always pins any session with in-flight diff, file-text, listing, or folder requests.
+    ///   (`<= 512 KiB` total) for instant reopen; otherwise pins at most one active snapshot.
+    /// - Always pins any session with in-flight diff, file-text, listing, or folder requests, and
+    ///   protects visible plugin `ui.diffView` sessions while Review is shown.
     pub fn trim_maintenance(
         &mut self,
         kept_ids: &HashSet<&str>,
-        active_session: Option<&str>,
-        active_dir: Option<&str>,
+        ctx: ReviewSweepContext<'_>,
         mode: ReviewSweepMode,
     ) {
         let (session_cap, cache_cap) = Self::maintenance_caps(mode);
         let closed: Vec<String> = self
             .sessions
             .keys()
-            .filter(|id| !kept_ids.contains(id.as_str()) && !self.is_session_pinned(id, active_session))
+            .filter(|id| !kept_ids.contains(id.as_str()) && !self.is_session_pinned(id, ctx))
             .cloned()
             .collect();
         for id in closed {
@@ -353,14 +386,14 @@ impl ReviewPane {
             let oldest = self
                 .sessions
                 .iter()
-                .filter(|(k, sr)| sr.has_heavy_diffs() && !self.is_heavy_pinned(k.as_str(), active_session, mode))
+                .filter(|(k, sr)| sr.has_heavy_diffs() && !self.is_heavy_pinned(k.as_str(), ctx, mode))
                 .min_by_key(|(_, sr)| sr.last_used)
                 .map(|(k, _)| k.clone());
             let Some(id) = oldest else { break };
             if self.asked.as_ref().is_some_and(|(sid, ..)| sid == &id) {
                 self.asked = None;
             }
-            if !kept_ids.contains(id.as_str()) && active_session != Some(id.as_str()) {
+            if !kept_ids.contains(id.as_str()) && ctx.active_session != Some(id.as_str()) {
                 if let Some(evicted) = self.sessions.remove(&id) {
                     evicted.drop_heavy_off_ui();
                 }
@@ -371,7 +404,7 @@ impl ReviewPane {
         let clear_ids: Vec<String> = self
             .sessions
             .iter()
-            .filter(|(id, sr)| !self.is_heavy_pinned(id, active_session, mode) && sr.has_full_texts())
+            .filter(|(id, sr)| !self.is_heavy_pinned(id, ctx, mode) && sr.has_full_texts())
             .map(|(id, _)| id.clone())
             .collect();
         for id in clear_ids {
@@ -379,7 +412,7 @@ impl ReviewPane {
                 sr.clear_full_texts();
             }
         }
-        let active_dir_key = active_dir.filter(|d| !d.is_empty()).map(dir_key);
+        let active_dir_key = ctx.active_dir.filter(|d| !d.is_empty()).map(dir_key);
         if mode.releases_active() {
             let mut drop_keys: Vec<ReviewCacheKey> = self
                 .cache
@@ -388,7 +421,7 @@ impl ReviewPane {
                 .map(|(k, _)| k.clone())
                 .collect();
             if self.cache.len().saturating_sub(drop_keys.len()) > cache_cap {
-                let keep_key = self.pick_closed_cache_keeper(active_session, active_dir_key.as_deref());
+                let keep_key = self.pick_closed_cache_keeper(ctx, active_dir_key.as_deref());
                 drop_keys.extend(
                     self.cache
                         .iter()
@@ -407,14 +440,14 @@ impl ReviewPane {
                 drop_off_ui(evicted);
             }
         } else {
-            let active_ptr = self.active_files_ptr(active_session);
+            let active_ptr = self.active_files_ptr(ctx.active_session);
+            let active_mode = self.active_mode(ctx.active_session);
+            let keeper = self.pick_shown_cache_keeper(ctx, active_dir_key.as_deref(), active_mode, active_ptr);
             while self.cache.len() > cache_cap {
                 let oldest = self
                     .cache
                     .iter()
-                    .filter(|(k, v)| {
-                        !Self::is_active_cache_entry(k, v, active_session, active_dir_key.as_deref(), active_ptr)
-                    })
+                    .filter(|(k, _)| keeper.as_ref() != Some(*k))
                     .min_by_key(|(_, v)| v.seq)
                     .map(|(k, _)| k.clone());
                 let Some(key) = oldest else { break };
@@ -432,10 +465,24 @@ impl ReviewPane {
     }
 }
 
+fn arc_meta_bytes(m: &Arc<ReviewFileMeta>, seen: &mut HashSet<usize>) -> usize {
+    if seen.insert(Arc::as_ptr(m).addr()) {
+        std::mem::size_of::<[usize; 2]>()
+            .saturating_add(std::mem::size_of::<ReviewFileMeta>())
+            .saturating_add(m.path.capacity())
+    } else {
+        0
+    }
+}
+
 fn cache_entry_total_bytes(entry: &CachedReview) -> usize {
     let meta = entry.meta.iter().fold(
-        entry.meta.len().saturating_mul(std::mem::size_of::<ReviewFileMeta>()),
-        |b, m| b.saturating_add(m.path.capacity()),
+        entry.meta.len().saturating_mul(std::mem::size_of::<Arc<ReviewFileMeta>>()),
+        |b, m| {
+            b.saturating_add(std::mem::size_of::<[usize; 2]>())
+                .saturating_add(std::mem::size_of::<ReviewFileMeta>())
+                .saturating_add(m.path.capacity())
+        },
     );
     let listed = entry.listed.iter().fold(
         entry.listed.len().saturating_mul(std::mem::size_of::<String>()),
@@ -454,11 +501,11 @@ fn cache_entry_total_bytes(entry: &CachedReview) -> usize {
         .saturating_add(entry.branch_default.as_ref().map_or(0, String::capacity))
 }
 
-pub(crate) fn meta_slice_bytes(meta: &SharedSlice<ReviewFileMeta>, seen: &mut HashSet<usize>) -> usize {
+pub(crate) fn meta_slice_bytes(meta: &SharedSlice<Arc<ReviewFileMeta>>, seen: &mut HashSet<usize>) -> usize {
     if !meta.is_empty() && seen.insert(meta.as_ptr().addr()) {
         meta.iter().fold(
-            meta.len().saturating_mul(std::mem::size_of::<ReviewFileMeta>()),
-            |b, m| b.saturating_add(m.path.capacity()),
+            meta.len().saturating_mul(std::mem::size_of::<Arc<ReviewFileMeta>>()),
+            |b, m| b.saturating_add(arc_meta_bytes(m, seen)),
         )
     } else {
         0
@@ -476,21 +523,24 @@ pub(crate) fn string_slice_bytes(list: &SharedSlice<String>, seen: &mut HashSet<
     }
 }
 
-pub(crate) fn tree_bytes(tree: &TreeModel<FileNode<ReviewFileMeta>>) -> usize {
+pub(crate) fn tree_bytes(
+    tree: &TreeModel<FileNode<Arc<ReviewFileMeta>>>,
+    seen: &mut HashSet<usize>,
+) -> usize {
     if tree.is_empty() {
         return 0;
     }
-    // Per-node `FileNode<ReviewFileMeta>` + `TreeState` internal node/id/index overhead.
+    // Per-node `FileNode<Arc<ReviewFileMeta>>` + `TreeState` internal node/id/index overhead.
     let mut total = tree
         .len()
-        .saturating_mul(std::mem::size_of::<FileNode<ReviewFileMeta>>() + 64);
+        .saturating_mul(std::mem::size_of::<FileNode<Arc<ReviewFileMeta>>>() + 64);
     for root in tree.children(None) {
         for node in tree.subtree(root) {
             total = total
                 .saturating_add(node.name.capacity())
                 .saturating_add(node.path.capacity())
                 .saturating_add(node.path.len())
-                .saturating_add(node.data.as_ref().map_or(0, |m| m.path.capacity()));
+                .saturating_add(node.data.as_ref().map_or(0, |m| arc_meta_bytes(m, seen)));
         }
     }
     total
@@ -507,7 +557,7 @@ pub(crate) fn session_extra_bytes(sid_cap: usize, sr: &SessionReview, seen: &mut
         .saturating_add(sr.narrow.estimated_bytes_dedup(seen))
         .saturating_add(meta_slice_bytes(&sr.meta, seen))
         .saturating_add(string_slice_bytes(&sr.listed, seen))
-        .saturating_add(tree_bytes(&sr.tree))
+        .saturating_add(tree_bytes(&sr.tree, seen))
         .saturating_add(folders)
         .saturating_add(sr.active_path.as_ref().map_or(0, String::capacity))
         .saturating_add(sr.highlighted_filter_path.as_ref().map_or(0, String::capacity))

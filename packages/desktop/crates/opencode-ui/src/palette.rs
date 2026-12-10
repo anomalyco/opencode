@@ -314,7 +314,7 @@ fn hex_or(h: &str, fallback: Color) -> Color {
 }
 
 /// Drops cached non-default [`Pal`], [`Kit`], and current-thread [`Theme`] entries from
-/// superseded theme generations so plugin theme reloads and unloads reclaim memory immediately.
+/// superseded theme generations and releases inactive bundled theme JSON maps.
 pub(crate) fn prune_stale() {
     let current = crate::themes::generation();
     if let Some(lock) = THEMED.get() { lock_map(lock).retain(|k, _| k.1 == current); }
@@ -323,6 +323,44 @@ pub(crate) fn prune_stale() {
         if let Ok(mut cache) = cell.try_borrow_mut() && cache.0 != current {
             cache.0 = current;
             cache.1.clear();
+        }
+    });
+    crate::themes::prune_except_active();
+}
+
+fn shrink_map_slack<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+    if map.is_empty() {
+        map.shrink_to_fit();
+    } else if map.capacity() > map.len().max(4) * 2 {
+        let len = map.len();
+        map.shrink_to(len);
+    }
+}
+
+/// Drops cached non-active [`Pal`], [`Kit`], and current-thread [`Theme`] entries at rest so
+/// previewing themes in Settings does not pin stale palette/theme tables indefinitely.
+pub(crate) fn prune_inactive_on_rest() {
+    let active = crate::themes::active();
+    let current = crate::themes::generation();
+    if let Some(lock) = THEMED.get() {
+        let mut map = lock_map(lock);
+        map.retain(|k, _| k.0 == active && k.1 == current);
+        shrink_map_slack(&mut map);
+    }
+    if let Some(lock) = KITS.get() {
+        let mut map = lock_map(lock);
+        map.retain(|k, _| k.0 == active && k.1 == current);
+        shrink_map_slack(&mut map);
+    }
+    THEMES.with(|cell| {
+        if let Ok(mut cache) = cell.try_borrow_mut() {
+            if cache.0 != current {
+                cache.0 = current;
+                cache.1.clear();
+            } else {
+                cache.1.retain(|k, _| k.0 == active);
+            }
+            shrink_map_slack(&mut cache.1);
         }
     });
 }
@@ -347,6 +385,7 @@ pub fn token(dark: bool, name: &str) -> Option<Color> {
         let parsed = Theme::from_json(src.as_deref().unwrap_or(THEME), dark).ok()?;
         let color = parsed.try_color(name);
         if crate::themes::generation() == generation {
+            crate::themes::ensure_rest_hook();
             if cache.1.len() >= MAX_THEME_CACHE {
                 cache.1.clear();
             }
@@ -610,6 +649,7 @@ where
     let built = Arc::new(build());
     let latest = crate::themes::generation();
     if latest == generation {
+        crate::themes::ensure_rest_hook();
         let mut map = lock_map(cache);
         map.retain(|k, _| key_gen(k) == latest);
         if let Some(existing) = map.get(&key) {

@@ -2,6 +2,7 @@
 //! remembers a loaded listing across collapse (`gui-plugins/src/review/folder-machine.ts`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use rune::Tx;
 use serde_json::Value;
@@ -124,7 +125,7 @@ pub(crate) fn apply_loaded(
                 let mut meta = std::mem::take(&mut sr.meta);
                 meta.extend(rows.meta.into_iter().map(|mut m| {
                     m.listed += offset;
-                    m
+                    Arc::new(m)
                 }));
                 let mut listed = (0..meta.len()).collect::<Vec<_>>();
                 listed.sort_unstable_by_key(|i| meta[*i].listed);
