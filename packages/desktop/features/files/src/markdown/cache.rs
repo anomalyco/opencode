@@ -64,24 +64,18 @@ pub(super) enum AnchorEffect {
 
 impl AnchorState {
     pub(super) fn step(&mut self, event: AnchorEvent) -> AnchorEffect {
-        match (*self, event) {
+        let (next, effect) = match (*self, event) {
             (Self::Parked(saved), AnchorEvent::Mount) => {
-                *self = Self::Mounted;
-                AnchorEffect::Restore(saved)
+                (Self::Mounted, AnchorEffect::Restore(saved))
             }
             (_, AnchorEvent::Mount | AnchorEvent::ExplicitSeek) => {
-                *self = Self::Mounted;
-                AnchorEffect::None
+                (Self::Mounted, AnchorEffect::None)
             }
-            (_, AnchorEvent::Unmounted(Some(saved))) => {
-                *self = Self::Parked(saved);
-                AnchorEffect::None
-            }
-            (_, AnchorEvent::Unmounted(None)) => {
-                *self = Self::Top;
-                AnchorEffect::None
-            }
-        }
+            (_, AnchorEvent::Unmounted(Some(saved))) => (Self::Parked(saved), AnchorEffect::None),
+            (_, AnchorEvent::Unmounted(None)) => (Self::Top, AnchorEffect::None),
+        };
+        *self = next;
+        effect
     }
 }
 
@@ -121,7 +115,8 @@ impl DocRecall {
     }
 
     pub(super) fn acquire_mount(self: &Rc<Self>) -> Rc<MountGuard> {
-        if let Some(existing) = self.mount.borrow().upgrade() {
+        let existing = self.mount.borrow().upgrade();
+        if let Some(existing) = existing {
             return existing;
         }
         let guard = Rc::new(MountGuard {
@@ -131,22 +126,29 @@ impl DocRecall {
         guard
     }
 
-    pub(super) fn on_mount(&self) -> AnchorEffect {
+    fn step_anchor(&self, event: AnchorEvent) -> AnchorEffect {
         let mut st = self.anchor.get();
-        let eff = st.step(AnchorEvent::Mount);
+        let eff = st.step(event);
         self.anchor.set(st);
         eff
     }
 
+    pub(super) fn on_mount(&self) -> AnchorEffect {
+        self.step_anchor(AnchorEvent::Mount)
+    }
+
     pub(super) fn note_explicit_seek(&self) {
-        let mut st = self.anchor.get();
-        st.step(AnchorEvent::ExplicitSeek);
-        self.anchor.set(st);
+        self.step_anchor(AnchorEvent::ExplicitSeek);
+    }
+
+    fn next_tick(&self) -> u64 {
+        let next = self.tick.get().wrapping_add(1);
+        self.tick.set(next);
+        next
     }
 
     pub(super) fn row_live(&self, row_idx: u32) -> Live<[f32; 4]> {
-        let next_tick = self.tick.get().wrapping_add(1);
-        self.tick.set(next_tick);
+        let next_tick = self.next_tick();
         let mut rows = self.rows.borrow_mut();
         if let Some(m) = rows.get_mut(&row_idx) {
             m.touched = next_tick;
@@ -163,23 +165,20 @@ impl DocRecall {
                 rows.remove(&victim);
             }
         }
-        let live = Live::new([0.0; 4]);
-        rows.insert(
-            row_idx,
-            RowMark {
-                drawn: live.clone(),
-                touched: next_tick,
-            },
-        );
-        live
+        let drawn = Live::new([0.0; 4]);
+        let mark = RowMark {
+            drawn: drawn.clone(),
+            touched: next_tick,
+        };
+        rows.insert(row_idx, mark);
+        drawn
     }
 
     pub(super) fn note_visible(&self, range: Range<usize>) {
         let start = u32::try_from(range.start).unwrap_or(u32::MAX);
         let end = u32::try_from(range.end).unwrap_or(u32::MAX);
         self.visible.set((start, end));
-        let next_tick = self.tick.get().wrapping_add(1);
-        self.tick.set(next_tick);
+        let next_tick = self.next_tick();
         let mut rows = self.rows.borrow_mut();
         for r in start..end {
             if let Some(m) = rows.get_mut(&r) {
@@ -188,10 +187,8 @@ impl DocRecall {
         }
         if rows.len() > MAX_ROW_MARKS {
             let mut ticks: Vec<u64> = rows.values().map(|m| m.touched).collect();
-            let keep = MAX_ROW_MARKS / 2;
-            let pivot = ticks.len().saturating_sub(keep);
-            let (_, cutoff, _) = ticks.select_nth_unstable(pivot);
-            let cutoff = *cutoff;
+            let pivot = ticks.len().saturating_sub(MAX_ROW_MARKS / 2);
+            let cutoff = *ticks.select_nth_unstable(pivot).1;
             rows.retain(|&r, m| (r >= start && r < end) || m.touched >= cutoff);
         }
     }
@@ -214,18 +211,14 @@ impl DocRecall {
             }
         }
         let (vis_a, vis_b) = self.visible.get();
-        for r in vis_a..vis_b {
-            if let Some(m) = rows.get(&r) {
-                let [_, ry, _, rh] = m.drawn.get();
-                if rh > 0.0 && ry + rh > vy + 0.5 {
-                    return Some(SavedScroll::RowAnchor {
-                        row: r,
-                        rel_top: ry - vy,
-                    });
-                }
-            }
-        }
-        Some(SavedScroll::OffsetY(scrolled_y))
+        let anchor = (vis_a..vis_b).find_map(|row| {
+            let [_, ry, _, rh] = rows.get(&row)?.drawn.get();
+            (rh > 0.0 && ry + rh > vy + 0.5).then_some(SavedScroll::RowAnchor {
+                row,
+                rel_top: ry - vy,
+            })
+        });
+        Some(anchor.unwrap_or(SavedScroll::OffsetY(scrolled_y)))
     }
 
     fn has_off_viewport_rows(&self) -> bool {
@@ -239,12 +232,7 @@ impl DocRecall {
         let (vis_a, vis_b) = self.visible.get();
         let mut rows = self.rows.borrow_mut();
         rows.retain(|&r, _| r >= vis_a && r < vis_b);
-        if rows.is_empty() {
-            rows.shrink_to_fit();
-        } else {
-            let len = rows.len();
-            rows.shrink_to(len);
-        }
+        rows.shrink_to_fit();
     }
 
     fn estimated_bytes(&self) -> usize {
@@ -262,9 +250,7 @@ pub(super) struct MountGuard {
 impl Drop for MountGuard {
     fn drop(&mut self) {
         let saved = self.recall.capture_saved_scroll();
-        let mut st = self.recall.anchor.get();
-        st.step(AnchorEvent::Unmounted(saved));
-        self.recall.anchor.set(st);
+        self.recall.step_anchor(AnchorEvent::Unmounted(saved));
     }
 }
 
@@ -332,42 +318,40 @@ impl HeightTable {
 
 pub(super) type FoundCache = RefCell<Option<(u64, Rc<HashSet<String>>)>>;
 
+/// Saturating sum of byte counts.
+fn sat_sum(bytes: impl Iterator<Item = usize>) -> usize {
+    bytes.fold(0, usize::saturating_add)
+}
+
 fn found_cache_bytes(cache: &FoundCache) -> usize {
-    cache.try_borrow().map_or(0, |opt| {
-        opt.as_ref().map_or(0, |(_, set)| {
-            set.capacity()
-                .saturating_mul(size_of::<String>() + 1)
-                .saturating_add(
-                    set.iter()
-                        .fold(0usize, |a, s| a.saturating_add(s.capacity())),
-                )
-        })
+    let Ok(opt) = cache.try_borrow() else {
+        return 0;
+    };
+    opt.as_ref().map_or(0, |(_, set)| {
+        let table = set.capacity().saturating_mul(size_of::<String>() + 1);
+        table.saturating_add(sat_sum(set.iter().map(String::capacity)))
     })
 }
 
 fn properties_bytes(props: Option<&Rc<[Property]>>) -> usize {
     props.map_or(0, |list| {
+        let heap = sat_sum(list.iter().map(|p| p.key.capacity() + p.value.capacity()));
         list.len()
             .saturating_mul(size_of::<Property>())
-            .saturating_add(list.iter().fold(0usize, |a, p| {
-                a.saturating_add(p.key.capacity())
-                    .saturating_add(p.value.capacity())
-            }))
+            .saturating_add(heap)
     })
 }
 
 fn headings_bytes(headings: &[HeadingEntry]) -> usize {
+    let slugs = sat_sum(headings.iter().map(|h| h.slug.len()));
     headings
         .len()
         .saturating_mul(size_of::<HeadingEntry>())
-        .saturating_add(
-            headings
-                .iter()
-                .fold(0usize, |a, h| a.saturating_add(h.slug.len())),
-        )
+        .saturating_add(slugs)
 }
 
 /// Handle returned to `rendered(...)` for an eager (`< MIN_VIRTUAL_BLOCKS` or fallback) document.
+#[derive(Clone)]
 pub(super) struct EagerSlot {
     pub slot_id: NonZeroU64,
     pub properties: Option<Rc<[Property]>>,
@@ -375,6 +359,7 @@ pub(super) struct EagerSlot {
 }
 
 /// Handle returned to `rendered(...)` for an active virtualized Markdown document.
+#[derive(Clone)]
 pub(super) struct VirtualSlot {
     pub slot_id: NonZeroU64,
     pub properties: Option<Rc<[Property]>>,
@@ -392,10 +377,13 @@ impl VirtualSlot {
         let Some(cp) = paths else {
             return Rc::new(HashSet::new());
         };
-        if let Some((rev, existing)) = self.found.borrow().as_ref()
-            && *rev == cp.rev
-        {
-            return Rc::clone(existing);
+        let cached = self
+            .found
+            .borrow()
+            .as_ref()
+            .and_then(|(rev, set)| (*rev == cp.rev).then(|| Rc::clone(set)));
+        if let Some(existing) = cached {
+            return existing;
         }
         let built: Rc<HashSet<String>> = Rc::new(cp.found().map(str::to_owned).collect());
         *self.found.borrow_mut() = Some((cp.rev, Rc::clone(&built)));
@@ -403,25 +391,12 @@ impl VirtualSlot {
     }
 }
 
-enum CachedKind {
-    Eager {
-        headings: Rc<[HeadingEntry]>,
-    },
-    Virtual {
-        doc: Rc<VirtualDoc>,
-        heights: Rc<RefCell<HeightTable>>,
-        recall: Rc<DocRecall>,
-        found: Rc<FoundCache>,
-    },
-}
-
+/// One cached plan; `slot` is the shared handle template cloned out on every cache hit.
 struct CachedDoc {
-    slot_id: NonZeroU64,
     keys_rev: u64,
     doc_rev: u64,
     raw_len: usize,
-    properties: Option<Rc<[Property]>>,
-    kind: CachedKind,
+    slot: PreparedDoc,
     last_used: u64,
     bytes: usize,
 }
@@ -436,27 +411,26 @@ impl CachedDoc {
     ) -> Self {
         let raw_id = NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed);
         let slot_id = NonZeroU64::new(raw_id).unwrap_or(NonZeroU64::MIN);
-        let kind = match plan {
-            DocPlan::Eager(headings) => CachedKind::Eager { headings },
-            DocPlan::Virtual(doc) => {
-                let heights = Rc::new(RefCell::new(HeightTable::new(doc.rows.len())));
-                let recall = Rc::new(DocRecall::default());
-                let found = Rc::new(RefCell::new(None));
-                CachedKind::Virtual {
-                    doc,
-                    heights,
-                    recall,
-                    found,
-                }
-            }
+        let slot = match plan {
+            DocPlan::Eager(headings) => PreparedDoc::Eager(EagerSlot {
+                slot_id,
+                properties,
+                headings,
+            }),
+            DocPlan::Virtual(doc) => PreparedDoc::Virtual(VirtualSlot {
+                slot_id,
+                properties,
+                heights: Rc::new(RefCell::new(HeightTable::new(doc.rows.len()))),
+                recall: Rc::default(),
+                found: Rc::default(),
+                doc,
+            }),
         };
         let mut out = Self {
-            slot_id,
             keys_rev,
             doc_rev,
             raw_len,
-            properties,
-            kind,
+            slot,
             last_used: 0,
             bytes: 0,
         };
@@ -464,54 +438,36 @@ impl CachedDoc {
         out
     }
 
-    fn is_mounted(&self) -> bool {
-        match &self.kind {
-            CachedKind::Eager { .. } => false,
-            CachedKind::Virtual { recall, .. } => recall.is_mounted(),
+    fn slot_id(&self) -> NonZeroU64 {
+        match &self.slot {
+            PreparedDoc::Eager(slot) => slot.slot_id,
+            PreparedDoc::Virtual(slot) => slot.slot_id,
         }
     }
 
+    fn is_mounted(&self) -> bool {
+        matches!(&self.slot, PreparedDoc::Virtual(slot) if slot.recall.is_mounted())
+    }
+
     fn refresh_bytes(&mut self) -> usize {
-        let prop_b = properties_bytes(self.properties.as_ref());
-        let kind_b = match &self.kind {
-            CachedKind::Eager { headings } => headings_bytes(headings),
-            CachedKind::Virtual {
-                doc,
-                heights,
-                recall,
-                found,
-            } => {
-                let h_bytes = heights.try_borrow().map_or(0, |h| h.estimated_bytes());
-                doc.estimated_bytes()
-                    .saturating_add(h_bytes)
-                    .saturating_add(recall.estimated_bytes())
-                    .saturating_add(found_cache_bytes(found))
-            }
-        };
-        self.bytes = prop_b.saturating_add(kind_b);
+        self.bytes = self.content_bytes();
         self.bytes
     }
 
-    fn prepared(&self) -> PreparedDoc {
-        match &self.kind {
-            CachedKind::Eager { headings } => PreparedDoc::Eager(EagerSlot {
-                slot_id: self.slot_id,
-                properties: self.properties.clone(),
-                headings: Rc::clone(headings),
-            }),
-            CachedKind::Virtual {
-                doc,
-                heights,
-                recall,
-                found,
-            } => PreparedDoc::Virtual(VirtualSlot {
-                slot_id: self.slot_id,
-                properties: self.properties.clone(),
-                doc: Rc::clone(doc),
-                heights: Rc::clone(heights),
-                recall: Rc::clone(recall),
-                found: Rc::clone(found),
-            }),
+    fn content_bytes(&self) -> usize {
+        match &self.slot {
+            PreparedDoc::Eager(slot) => properties_bytes(slot.properties.as_ref())
+                .saturating_add(headings_bytes(&slot.headings)),
+            PreparedDoc::Virtual(slot) => {
+                let h_bytes = slot.heights.try_borrow().map_or(0, |h| h.estimated_bytes());
+                let kind_b = slot
+                    .doc
+                    .estimated_bytes()
+                    .saturating_add(h_bytes)
+                    .saturating_add(slot.recall.estimated_bytes())
+                    .saturating_add(found_cache_bytes(&slot.found));
+                properties_bytes(slot.properties.as_ref()).saturating_add(kind_b)
+            }
         }
     }
 }
@@ -530,21 +486,22 @@ impl MdVirtualCache {
     }
 
     fn recompute_total(&mut self) {
-        self.total_bytes = self
-            .map
-            .values_mut()
-            .fold(0usize, |a, e| a.saturating_add(e.refresh_bytes()));
+        self.total_bytes = sat_sum(self.map.values_mut().map(CachedDoc::refresh_bytes));
     }
 
     fn shrink_slack(&mut self) {
+        let target = self.map.len().max(4);
         if self.map.is_empty() {
-            if self.map.capacity() > 0 {
-                self.map.shrink_to_fit();
-            }
-        } else if self.map.capacity() > self.map.len().max(4).saturating_mul(2) {
-            let target = self.map.len().max(4);
+            self.map.shrink_to_fit();
+        } else if self.map.capacity() > target.saturating_mul(2) {
             self.map.shrink_to(target);
         }
+    }
+
+    /// Re-tallies byte totals and releases table slack after entries were removed.
+    fn settle_after_removal(&mut self) {
+        self.recompute_total();
+        self.shrink_slack();
     }
 
     fn enforce_active_budget(&mut self, pin: Option<(&str, &str)>) {
@@ -568,63 +525,36 @@ impl MdVirtualCache {
 
     fn has_trimmable(&self) -> bool {
         (self.map.is_empty() && self.map.capacity() > 0)
-            || self.map.values().any(|entry| match &entry.kind {
-                CachedKind::Eager { .. } => true,
-                CachedKind::Virtual { recall, .. } => {
-                    !recall.is_mounted() || recall.has_off_viewport_rows()
+            || self.map.values().any(|entry| match &entry.slot {
+                PreparedDoc::Eager(_) => true,
+                PreparedDoc::Virtual(slot) => {
+                    !slot.recall.is_mounted() || slot.recall.has_off_viewport_rows()
                 }
             })
     }
 
     fn rest_trim(&mut self) {
-        self.map.retain(|_, entry| match &entry.kind {
-            CachedKind::Eager { .. } => false,
-            CachedKind::Virtual { recall, .. } => {
-                let mounted = recall.is_mounted();
+        self.map.retain(|_, entry| match &entry.slot {
+            PreparedDoc::Eager(_) => false,
+            PreparedDoc::Virtual(slot) => {
+                let mounted = slot.recall.is_mounted();
                 if mounted {
-                    recall.trim_on_rest();
+                    slot.recall.trim_on_rest();
                 }
                 mounted
             }
         });
         self.recompute_total();
-        if self.map.is_empty() {
-            self.map.shrink_to_fit();
-        } else {
-            let len = self.map.len();
-            self.map.shrink_to(len);
-        }
+        self.map.shrink_to_fit();
     }
 
     fn estimated_bytes(&self) -> usize {
-        if self.map.is_empty() && self.map.capacity() == 0 {
-            return 0;
-        }
-        let table = self
-            .map
-            .capacity()
-            .saturating_mul(size_of::<((String, String), CachedDoc)>() + 1);
+        let bucket = size_of::<((String, String), CachedDoc)>() + 1;
+        let table = self.map.capacity().saturating_mul(bucket);
         self.map.iter().fold(table, |acc, ((s, p), entry)| {
-            let prop_b = properties_bytes(entry.properties.as_ref());
-            let kind_b = match &entry.kind {
-                CachedKind::Eager { headings } => headings_bytes(headings),
-                CachedKind::Virtual {
-                    doc,
-                    heights,
-                    recall,
-                    found,
-                } => {
-                    let h_bytes = heights.try_borrow().map_or(0, |h| h.estimated_bytes());
-                    doc.estimated_bytes()
-                        .saturating_add(h_bytes)
-                        .saturating_add(recall.estimated_bytes())
-                        .saturating_add(found_cache_bytes(found))
-                }
-            };
             acc.saturating_add(s.capacity())
                 .saturating_add(p.capacity())
-                .saturating_add(prop_b)
-                .saturating_add(kind_b)
+                .saturating_add(entry.content_bytes())
         })
     }
 }
@@ -638,21 +568,23 @@ fn ensure_rest_hook() {
     REST_HOOK_REGISTERED.with(|done| {
         if !done.get() {
             done.set(true);
-            rune::register_thread_rest_hook(rest_markdown_cache);
+            rune::register_thread_rest_hook(rest_trim_cache);
         }
     });
 }
 
-fn rest_markdown_cache() {
+/// Runs `f` on this thread's cache unless it is already borrowed or being torn down.
+fn with_cache_mut(f: impl FnOnce(&mut MdVirtualCache)) {
     MD_VIRTUAL_CACHE
         .try_with(|cell| {
             if let Ok(mut cache) = cell.try_borrow_mut() {
-                cache.rest_trim();
+                f(&mut cache);
             }
         })
         .ok();
 }
 
+#[derive(Clone)]
 pub(super) enum PreparedDoc {
     Eager(EagerSlot),
     Virtual(VirtualSlot),
@@ -678,11 +610,10 @@ pub(super) fn prepare_doc(
                 && entry.raw_len == raw_text.len()
             {
                 entry.last_used = tick;
-                return Some(entry.prepared());
+                return Some(entry.slot.clone());
             }
             cache.map.remove(&key);
-            cache.recompute_total();
-            cache.shrink_slack();
+            cache.settle_after_removal();
         }
         None
     });
@@ -699,7 +630,7 @@ pub(super) fn prepare_doc(
         let tick = cache.touch_tick();
         let mut entry = CachedDoc::new(keys_rev, doc_rev, raw_text.len(), properties, plan);
         entry.last_used = tick;
-        let prepared = entry.prepared();
+        let prepared = entry.slot.clone();
         cache.map.insert(key, entry);
         cache.enforce_active_budget(Some((sid, path)));
         prepared
@@ -707,45 +638,27 @@ pub(super) fn prepare_doc(
 }
 
 /// Resolves the cached [`PreparedDoc`] for rendered Find or heading navigation.
-pub(super) fn resolve_plan_for_nav(
-    sid: &str,
-    path: &str,
-    keys_rev: u64,
-    doc_rev: u64,
-    raw_text: &str,
-) -> PreparedDoc {
-    prepare_doc(sid, path, keys_rev, doc_rev, raw_text)
-}
+pub(super) use self::prepare_doc as resolve_plan_for_nav;
 
 /// Evicts a specific cached slot by `slot_id` (invoked on `MdView::clear_find` and `Drop`).
 pub(super) fn evict_slot_id(slot_id: NonZeroU64) {
-    MD_VIRTUAL_CACHE
-        .try_with(|cell| {
-            if let Ok(mut cache) = cell.try_borrow_mut() {
-                let before = cache.map.len();
-                cache.map.retain(|_, entry| entry.slot_id != slot_id);
-                if cache.map.len() < before {
-                    cache.recompute_total();
-                    cache.shrink_slack();
-                }
-            }
-        })
-        .ok();
+    with_cache_mut(|cache| {
+        let before = cache.map.len();
+        cache.map.retain(|_, entry| entry.slot_id() != slot_id);
+        if cache.map.len() < before {
+            cache.settle_after_removal();
+        }
+    });
 }
 
 /// Evicts any cached slot for `(sid, path)` (for example when toggling Preview -> Source).
 pub(super) fn evict_doc(sid: &str, path: &str) {
-    MD_VIRTUAL_CACHE
-        .try_with(|cell| {
-            if let Ok(mut cache) = cell.try_borrow_mut() {
-                let key = (sid.to_owned(), path.to_owned());
-                if cache.map.remove(&key).is_some() {
-                    cache.recompute_total();
-                    cache.shrink_slack();
-                }
-            }
-        })
-        .ok();
+    with_cache_mut(|cache| {
+        let key = (sid.to_owned(), path.to_owned());
+        if cache.map.remove(&key).is_some() {
+            cache.settle_after_removal();
+        }
+    });
 }
 
 /// Whether `MD_VIRTUAL_CACHE` on this thread holds unmounted plans or off-viewport row marks.
@@ -758,7 +671,7 @@ pub fn has_trimmable_cache() -> bool {
 /// Runs `MD_VIRTUAL_CACHE::rest_trim` on this thread, dropping unmounted plans while keeping
 /// any mounted virtual Markdown document warm.
 pub fn rest_trim_cache() {
-    rest_markdown_cache();
+    with_cache_mut(MdVirtualCache::rest_trim);
 }
 
 /// Approximate heap bytes currently held in `MD_VIRTUAL_CACHE` on this thread.
