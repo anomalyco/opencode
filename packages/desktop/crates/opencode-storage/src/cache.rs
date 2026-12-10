@@ -7,6 +7,9 @@ use std::sync::Arc;
 
 use crate::model::{OutboxRow, WindowFrame};
 
+mod bytes;
+mod trim;
+
 /// Whether `(name, key)` is a large boot-only row evictable to [`StateVal::Stored`] during
 /// `trim_cold` once clean (keeping `opencode.window.*.dat` resident so window-close snapshots
 /// never block the UI thread).
@@ -154,51 +157,6 @@ pub(crate) enum DocsIndex {
     #[default]
     Ready,
     Loading,
-}
-
-/// Soft ceiling on retained `preview_sums` dedup hashes across `trim_cold` passes.
-const MAX_PREVIEW_SUMS: usize = 256;
-/// Soft ceiling on retained `cache_sums` dedup hashes across `trim_cold` passes.
-const MAX_CACHE_SUMS: usize = 256;
-
-fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
-    let target = map.len().saturating_mul(2).max(16);
-    if map.capacity() > target.saturating_add(16) {
-        map.shrink_to(target);
-    }
-}
-
-fn shrink_set<K: Eq + std::hash::Hash>(set: &mut HashSet<K>) {
-    let target = set.len().saturating_mul(2).max(16);
-    if set.capacity() > target.saturating_add(16) {
-        set.shrink_to(target);
-    }
-}
-
-fn rows_bytes(rows: &BTreeMap<String, StateVal>) -> usize {
-    rows.iter()
-        .map(|(k, v)| {
-            std::mem::size_of::<(String, StateVal)>()
-                .saturating_add(k.capacity())
-                .saturating_add(match v { StateVal::Present(s) => s.len(), StateVal::Stored => 0 })
-        })
-        .fold(0usize, usize::saturating_add)
-}
-
-fn str_map_bytes<V>(map: &HashMap<String, V>) -> usize {
-    map.capacity()
-        .saturating_mul(std::mem::size_of::<(String, V)>())
-        .saturating_add(map.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-}
-
-fn nested_str_map_bytes<V>(map: &HashMap<String, HashMap<String, V>>) -> usize {
-    str_map_bytes(map).saturating_add(map.values().fold(0usize, |a, m| a.saturating_add(str_map_bytes(m))))
-}
-
-fn str_set_bytes(set: &HashSet<String>) -> usize {
-    set.capacity()
-        .saturating_mul(std::mem::size_of::<String>())
-        .saturating_add(set.iter().fold(0usize, |a, k| a.saturating_add(k.capacity())))
 }
 
 impl Cache {
@@ -359,148 +317,6 @@ impl Cache {
         }
     }
 
-    /// Evicts clean, delivered `Doc::Present` entries to `Doc::Stored` (when `evict_docs`), clean
-    /// lazy plugin `StateVal::Present` entries (e.g. `plugin.terminal`), and clean boot-only
-    /// `rune.dev`/`plugins.contributions` rows to `StateVal::Stored` (when `evict_state`), keeping
-    /// keys resident and preserving uncommitted dirty pins, active load pins, `AwaitingItems` until
-    /// first `items()` read, and one `JustLoaded` grace pass. Caps `preview_sums` and `cache_sums`
-    /// to `256` entries when `evict_docs` is true, prunes empty forgotten `opencode.window.*`
-    /// namespaces, and shrinks over-allocated maps. Loaded `state` namespaces are never downgraded
-    /// to `Unloaded`.
-    pub fn trim_cold(&mut self, evict_docs: bool, evict_state: bool) -> usize {
-        let mut freed = 0usize;
-        // Drop empty cleared window namespaces whose window frame was already forgotten.
-        let windows = &self.windows;
-        self.state.retain(|name, ns| {
-            if let Some(wid) = name.strip_prefix("opencode.window.").and_then(|s| s.strip_suffix(".dat"))
-                && !windows.contains_key(wid)
-                && matches!(ns, Namespace::Loaded { rows, .. } if rows.is_empty())
-            {
-                freed = freed.saturating_add(name.capacity());
-                return false;
-            }
-            true
-        });
-        shrink_map(&mut self.state);
-        if evict_state {
-            for (name, ns) in &mut self.state {
-                let Namespace::Loaded { rows, .. } = ns else { continue };
-                let lazy = crate::is_lazy_plugin_namespace(name);
-                if lazy {
-                    match self.state_guards.get(name).copied() {
-                        Some(StateGuard::Pinned { .. } | StateGuard::AwaitingItems) => continue,
-                        Some(StateGuard::JustLoaded) => { self.state_guards.remove(name); continue; }
-                        None => {}
-                    }
-                } else if name != "rune.dev" {
-                    continue;
-                }
-                let dirty = self.dirty_state.get(name);
-                for (key, val) in rows {
-                    if (!lazy && !is_cold_boot_row(name, key)) || dirty.is_some_and(|m| m.contains_key(key)) {
-                        continue;
-                    }
-                    if let StateVal::Present(text) = val {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if !lazy {
-                            let sum = (text.len(), twox_hash::XxHash3_64::oneshot(text.as_bytes()));
-                            self.state_sums.entry(name.clone()).or_default().insert(key.clone(), sum);
-                        }
-                        freed = freed.saturating_add(text.len());
-                        *val = StateVal::Stored;
-                    }
-                }
-            }
-        }
-        if evict_docs {
-            for (key, doc) in &mut self.docs {
-                if self.dirty_docs.contains_key(key) {
-                    continue;
-                }
-                match self.doc_guards.get(key).copied() {
-                    Some(DocGuard::Pinned { .. }) => continue,
-                    Some(DocGuard::JustLoaded) => {
-                        self.doc_guards.remove(key);
-                        continue;
-                    }
-                    None => {}
-                }
-                if let Doc::Present(text) = doc {
-                    freed = freed.saturating_add(text.len());
-                    *doc = Doc::Stored;
-                }
-            }
-            shrink_map(&mut self.docs);
-            // Bound monotonic dedup hash tables: on native SQLite, `WHERE ... != excluded.data`
-            // still skips redundant disk writes if an evicted key is later written unchanged; on
-            // `wasm32`, an evicted key falls back to an idempotent IndexedDB `put` on next write.
-            if self.preview_sums.len() > MAX_PREVIEW_SUMS {
-                let mut times: Vec<i64> = self.preview_sums.values().map(|(at, _)| *at).collect();
-                let nth = times.len() - MAX_PREVIEW_SUMS;
-                let (_, cutoff_ref, _) = times.select_nth_unstable(nth);
-                let cutoff = *cutoff_ref;
-                let mut excess = self.preview_sums.len() - MAX_PREVIEW_SUMS;
-                self.preview_sums.retain(|(server, session), (at, _)| {
-                    if *at < cutoff {
-                        freed = freed.saturating_add(server.capacity()).saturating_add(session.capacity());
-                        excess = excess.saturating_sub(1);
-                        return false;
-                    }
-                    true
-                });
-                if excess > 0 {
-                    self.preview_sums.retain(|(server, session), (at, _)| {
-                        if excess > 0 && *at == cutoff {
-                            freed = freed.saturating_add(server.capacity()).saturating_add(session.capacity());
-                            excess -= 1;
-                            return false;
-                        }
-                        true
-                    });
-                }
-            }
-            if self.cache_sums.len() > MAX_CACHE_SUMS {
-                let mut excess = self.cache_sums.len() - MAX_CACHE_SUMS;
-                self.cache_sums.retain(|key, _| {
-                    if excess > 0 && key.starts_with("rune.copy\n") {
-                        freed = freed.saturating_add(key.capacity());
-                        excess -= 1;
-                        return false;
-                    }
-                    true
-                });
-                if excess > 0 {
-                    self.cache_sums.retain(|key, _| {
-                        if excess > 0 {
-                            freed = freed.saturating_add(key.capacity());
-                            excess -= 1;
-                            return false;
-                        }
-                        true
-                    });
-                }
-            }
-        }
-        shrink_map(&mut self.dirty_docs);
-        shrink_map(&mut self.doc_guards);
-        for keys in self.dirty_state.values_mut() {
-            shrink_map(keys);
-        }
-        shrink_map(&mut self.dirty_state);
-        shrink_map(&mut self.state_guards);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            for keys in self.state_sums.values_mut() {
-                shrink_map(keys);
-            }
-            shrink_map(&mut self.state_sums);
-        }
-        shrink_set(&mut self.loading_state);
-        shrink_map(&mut self.preview_sums);
-        shrink_map(&mut self.cache_sums);
-        freed
-    }
-
     /// Authoritative snapshot read from SQLite for `name`: returns `true` on initial hydration
     /// (from `Unloaded`/absent) and `false` when rehydrating an already-`Loaded` namespace.
     /// What was written since open wins; when rehydrating an already-loaded lazy plugin namespace,
@@ -645,80 +461,6 @@ impl Cache {
         1
     }
 
-    /// Approximate heap bytes retained by cached namespaces, decoded documents, and metadata tables.
-    pub fn estimated_bytes(&self) -> usize {
-        let mut total = self.state.capacity().saturating_mul(std::mem::size_of::<(String, Namespace)>());
-        for (name, ns) in &self.state {
-            total = total.saturating_add(name.capacity());
-            match ns {
-                Namespace::Loaded { rows, .. } => {
-                    total = total.saturating_add(rows_bytes(rows));
-                }
-                Namespace::Unloaded { written, .. } => {
-                    for (k, v) in written {
-                        total = total
-                            .saturating_add(std::mem::size_of::<(String, Option<Arc<str>>)>())
-                            .saturating_add(k.capacity())
-                            .saturating_add(v.as_ref().map_or(0, |s| s.len()));
-                    }
-                }
-            }
-        }
-        total = total.saturating_add(self.docs.capacity().saturating_mul(std::mem::size_of::<(String, Doc)>()));
-        for (k, doc) in &self.docs {
-            total = total.saturating_add(k.capacity());
-            if let Doc::Present(s) = doc {
-                total = total.saturating_add(s.len());
-            }
-        }
-        for k in self.windows.keys() {
-            total = total.saturating_add(std::mem::size_of::<(String, WindowFrame)>()).saturating_add(k.capacity());
-        }
-        for k in self.plugins.keys() {
-            total = total.saturating_add(std::mem::size_of::<(String, bool)>()).saturating_add(k.capacity());
-        }
-        for (k, v) in &self.trust {
-            total = total
-                .saturating_add(std::mem::size_of::<(String, String)>())
-                .saturating_add(k.capacity())
-                .saturating_add(v.capacity());
-        }
-        if let OutboxCache::Loaded(map) = &self.outbox {
-            for (k, rows) in map {
-                total = total
-                    .saturating_add(k.capacity())
-                    .saturating_add(rows.capacity().saturating_mul(std::mem::size_of::<OutboxRow>()));
-                for r in rows {
-                    total = total
-                        .saturating_add(r.server.capacity())
-                        .saturating_add(r.id.capacity())
-                        .saturating_add(r.session.capacity())
-                        .saturating_add(r.state.capacity())
-                        .saturating_add(r.operation_json.capacity())
-                        .saturating_add(r.draft_json.capacity())
-                        .saturating_add(r.prompt_json.as_ref().map_or(0, String::capacity))
-                        .saturating_add(r.paths_json.capacity())
-                        .saturating_add(r.why.capacity())
-                        .saturating_add(r.legacy_json.as_ref().map_or(0, String::capacity));
-                }
-            }
-        }
-        total
-            .saturating_add(self.preview_sums.capacity().saturating_mul(std::mem::size_of::<((String, String), (i64, u64))>()))
-            .saturating_add(self.preview_sums.keys().fold(0usize, |a, (s, id)| a.saturating_add(s.capacity()).saturating_add(id.capacity())))
-            .saturating_add(str_map_bytes(&self.cache_sums))
-            .saturating_add(str_map_bytes(&self.dirty_docs))
-            .saturating_add(str_map_bytes(&self.doc_guards))
-            .saturating_add(nested_str_map_bytes(&self.dirty_state))
-            .saturating_add(str_map_bytes(&self.state_guards))
-            .saturating_add({
-                #[cfg(not(target_arch = "wasm32"))]
-                { nested_str_map_bytes(&self.state_sums) }
-                #[cfg(target_arch = "wasm32")]
-                { 0 }
-            })
-            .saturating_add(str_set_bytes(&self.loading_state))
-    }
 }
 
 /// A read from memory.
