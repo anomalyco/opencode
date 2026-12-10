@@ -11,6 +11,20 @@ use super::truncate_chars;
 const MAX_NAME: usize = 2_048;
 const MAX_TEXT: usize = 100_000;
 
+/// `name.to_lowercase().contains(needle_lower)` for an already-lowercased `needle_lower`, without
+/// the per-node `String` when `name` is ASCII (nearly every V8 heap-snapshot class name). An ASCII
+/// name lowercases to ASCII, so it can only hold an ASCII needle.
+fn contains_lower(name: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if name.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        return needle_lower.is_ascii() && name.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    name.to_lowercase().contains(needle_lower)
+}
+
 /// Retains the top `keep` elements according to `cmp` in sorted order without allocating a
 /// merge-sort scratch buffer (`O(N + K log K)` when `v.len() > keep`, `O(N log N)` otherwise).
 fn top_k_unstable_by<T>(v: &mut Vec<T>, keep: usize, mut cmp: impl FnMut(&T, &T) -> Ordering) {
@@ -334,7 +348,7 @@ impl HeapSnapshot {
         for offset in (0..self.nodes.len()).step_by(self.width) {
             let name_i = self.nodes[offset + self.idx_name].max(0) as usize;
             let name = self.strings.get(name_i).map(String::as_str).unwrap_or("");
-            if needle.is_empty() || name.to_lowercase().contains(&needle) {
+            if contains_lower(name, &needle) {
                 found.push((self.nodes[offset + self.idx_size], offset));
             }
         }

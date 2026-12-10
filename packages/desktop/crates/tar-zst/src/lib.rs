@@ -431,7 +431,7 @@ fn parse_raw_header(h: &[u8; 512], allow_extended: bool) -> Result<RawHeader, Er
     // stores atime/ctime/offset/sparse fields there.
     let path = if h[262] == 0 {
         let prefix = decode_nul_trimmed(&h[345..500], "path")?;
-        if prefix.is_empty() { name } else { format!("{prefix}/{name}") }
+        if prefix.is_empty() { name } else { [prefix.as_str(), "/", name.as_str()].concat() }
     } else {
         name
     };
@@ -561,6 +561,8 @@ fn make_dir(path: &Path, made_dirs: &mut HashSet<PathBuf>) -> Result<(), Error> 
     Ok(())
 }
 
+#[cold]
+#[inline(never)]
 fn create_error(path: &Path, kind: &str, source: io::Error) -> Error {
     if source.kind() == io::ErrorKind::AlreadyExists {
         Error::format(format!("archive contains duplicate entry {}", path.display()))
@@ -569,6 +571,8 @@ fn create_error(path: &Path, kind: &str, source: io::Error) -> Error {
     }
 }
 
+#[cold]
+#[inline(never)]
 fn classify_zstd_err(context: &str, err: io::Error) -> Error {
     let msg = format!("{context}: {err}");
     // libzstd surfaces ZSTD_error_memory_allocation with "Allocation" in the error message.

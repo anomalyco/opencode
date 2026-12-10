@@ -416,6 +416,14 @@ fn replace_entry(
     Ok(())
 }
 
+/// `"{path}: {op} failed: {e}"`, outlined so the per-chunk copy loop in [`stream_hash_write`]
+/// keeps only a call on its error edges.
+#[cold]
+#[inline(never)]
+fn io_failed(path: &str, op: &str, e: io::Error) -> String {
+    format!("{path}: {op} failed: {e}")
+}
+
 fn stream_hash_write(
     reader: &mut impl Read,
     writer: &mut BufWriter<File>,
@@ -426,7 +434,7 @@ fn stream_hash_write(
     let mut hasher = Sha256::new();
     let mut written = 0u64;
     loop {
-        let n = reader.read(buf).map_err(|e| format!("{path}: read failed: {e}"))?;
+        let n = reader.read(buf).map_err(|e| io_failed(path, "read", e))?;
         if n == 0 {
             break;
         }
@@ -437,9 +445,9 @@ fn stream_hash_write(
             return Err(format!("{path}: output exceeded expected {max_bytes} bytes"));
         }
         hasher.update(&buf[..n]);
-        writer.write_all(&buf[..n]).map_err(|e| format!("{path}: write failed: {e}"))?;
+        writer.write_all(&buf[..n]).map_err(|e| io_failed(path, "write", e))?;
     }
-    writer.flush().map_err(|e| format!("{path}: flush failed: {e}"))?;
+    writer.flush().map_err(|e| io_failed(path, "flush", e))?;
     Ok((written, format::hex_encode(&hasher.finalize())))
 }
 

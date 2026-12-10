@@ -17,22 +17,20 @@ const SKIP: &[&str] = &[
 
 /// Icon files at fixed places: Tauri, Electron and extension builds, then web icons.
 fn fixed() -> Vec<(String, Kind)> {
-    let mut v: Vec<(String, Kind)> = [
+    const APP: [&str; 12] = [
         "src-tauri/icons/icon.png", "src-tauri/icons/128x128@2x.png", "src-tauri/icons/icon.icns", "build/icon.png",
         "build/icon.icns", "resources/icon.png", "resources/icon.icns", "icons/icon.png", "extension/icons/icon.png",
         "assets/app-icon.png", "assets/icon.png", "icon.png",
-    ]
-    .iter()
-    .map(|f| (f.to_string(), Kind::App))
-    .collect();
-    for d in ["", "public/", "static/", "site/", "site/public/", "site/static/", "assets/", "app/", "src/app/", "web/public/"] {
-        v.push((format!("{d}apple-touch-icon.png"), Kind::Touch));
-        for f in ["favicon.png", "icon.png", "icon.jpg"] {
-            v.push((format!("{d}{f}"), Kind::Web));
-        }
-        for f in ["logo.png", "logo.jpg", "logo.jpeg"] {
-            v.push((format!("{d}{f}"), Kind::Logo));
-        }
+    ];
+    const DIRS: [&str; 10] = ["", "public/", "static/", "site/", "site/public/", "site/static/", "assets/", "app/", "src/app/", "web/public/"];
+    const WEB: [&str; 3] = ["favicon.png", "icon.png", "icon.jpg"];
+    const LOGO: [&str; 3] = ["logo.png", "logo.jpg", "logo.jpeg"];
+    let mut v = Vec::with_capacity(APP.len() + DIRS.len() * (1 + WEB.len() + LOGO.len()));
+    v.extend(APP.iter().map(|f| ((*f).to_owned(), Kind::App)));
+    for d in DIRS {
+        v.push(([d, "apple-touch-icon.png"].concat(), Kind::Touch));
+        v.extend(WEB.iter().map(|f| ([d, *f].concat(), Kind::Web)));
+        v.extend(LOGO.iter().map(|f| ([d, *f].concat(), Kind::Logo)));
     }
     v
 }
@@ -85,7 +83,7 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 
 pub(crate) fn candidates(root: &Path, name: &str) -> Vec<Cand> {
     let mut out = Vec::new();
-    let lname = name.to_lowercase();
+    let lname = if name.is_ascii() { name.to_ascii_lowercase() } else { name.to_lowercase() };
     let depth_of = |p: &Path| p.strip_prefix(root).map_or(0, |r| r.components().count());
     for (rel, kind) in fixed() {
         let path = root.join(&rel);

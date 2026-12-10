@@ -154,7 +154,7 @@ impl Backend {
         let Some(web) = self.web.as_ref() else { return crate::ColdRead::Unavailable };
         let w = web.borrow();
         let Some(ls) = w.ls.as_ref() else { return crate::ColdRead::Unavailable };
-        match ls.get_item(&format!("{name}:{key}")) {
+        match ls.get_item(&[name, ":", key].concat()) {
             Ok(Some(v)) => crate::ColdRead::Present(Arc::from(v)),
             Ok(None) => crate::ColdRead::Absent,
             Err(_) => crate::ColdRead::Unavailable,
@@ -192,7 +192,7 @@ fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
         Cmd::ClearState { name } => {
             let n = name.clone();
             state_event(web, WriteBehindEvent::Drop(Box::new(move |k: &StateKey, _: &StateValue| k.0 == n)));
-            let prefix = format!("{name}:");
+            let prefix = [name.as_str(), ":"].concat();
             let keys: Vec<String> = {
                 let w = web.borrow();
                 let Some(ls) = &w.ls else { return };
@@ -229,7 +229,7 @@ fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
                         let mut found = BTreeMap::new();
                         let mut absent = Vec::new();
                         for key in keys {
-                            match ls.get_item(&format!("{name}:{key}")) {
+                            match ls.get_item(&[name.as_str(), ":", key.as_str()].concat()) {
                                 Ok(Some(v)) => { found.insert(key, Arc::<str>::from(v)); }
                                 Ok(None) => absent.push(key),
                                 Err(_) => {}
@@ -290,7 +290,7 @@ fn state_event(web: &Rc<RefCell<Web>>, event: WriteBehindEvent<StateKey, StateVa
 
 fn write_state(web: &Rc<RefCell<Web>>, batch: &IndexMap<StateKey, StateValue>) -> Result<(), String> {
     for ((name, key), (value, _)) in batch {
-        ls_set(web, &format!("{name}:{key}"), value.as_deref())?;
+        ls_set(web, &[name.as_str(), ":", key.as_str()].concat(), value.as_deref())?;
     }
     Ok(())
 }
@@ -453,7 +453,7 @@ fn idb(web: &Rc<RefCell<Web>>, cmd: Cmd) {
         Cmd::Outbox { op, done } => crate::outbox::web::handle(web, op, done),
         Cmd::Preview { server, session, value } => {
             let v = value.map(|(at, data)| pack_tagged(at, &data));
-            put(web, "previews", &format!("{server}\n{session}"), v.as_ref(), None);
+            put(web, "previews", &[server.as_str(), "\n", session.as_str()].concat(), v.as_ref(), None);
         }
         Cmd::Cache { key, value } => {
             let v = value.map(|(version, data)| pack_tagged(version, &data));
@@ -516,7 +516,7 @@ fn idb(web: &Rc<RefCell<Web>>, cmd: Cmd) {
             }
         }
         Cmd::GetBlob { id, done } => get(web, "blobs", &id, move |v| done(bytes(&v))),
-        Cmd::GetPreview { server, session, done } => get(web, "previews", &format!("{server}\n{session}"), move |v| done(unpack_tagged(&v))),
+        Cmd::GetPreview { server, session, done } => get(web, "previews", &[server.as_str(), "\n", session.as_str()].concat(), move |v| done(unpack_tagged(&v))),
         Cmd::GetCache { key, min_version, max_version, done } => get(web, "caches", &key, move |v| {
             done(unpack_tagged(&v).filter(|(ver, _)| (min_version..=max_version).contains(ver)).map(|(_, data)| data))
         }),

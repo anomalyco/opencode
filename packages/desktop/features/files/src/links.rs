@@ -103,13 +103,13 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
     let dir = directory.trim_end_matches('/');
     let joined = if let Some(rest) = path.strip_prefix("~/").or((path == "~").then_some("")) {
         let base = home.trim_end_matches('/');
-        if rest.is_empty() { base.to_owned() } else { format!("{base}/{rest}") }
+        if rest.is_empty() { base.to_owned() } else { [base, "/", rest].concat() }
     } else if is_absolute(&path) {
         path
     } else {
         let base = base.trim_matches('/');
-        let rel = if base.is_empty() { path } else { format!("{base}/{path}") };
-        if dir.is_empty() { rel } else { format!("{dir}/{rel}") }
+        let rel = if base.is_empty() { path } else { [base, "/", path.as_str()].concat() };
+        if dir.is_empty() { rel } else { [dir, "/", rel.as_str()].concat() }
     };
     let abs = is_absolute(&joined);
     let norm = collapse(&joined);

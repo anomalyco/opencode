@@ -686,7 +686,7 @@ pub fn theme_from_pal(p: &Pal) -> TerminalTheme {
 
 /// A session's terminals, keyed by server and session (`TerminalModel.load(session)`).
 pub fn workspace_key(server_base: &str, session_id: &str) -> String {
-    format!("{server_base}\0{session_id}")
+    [server_base, "\0", session_id].concat()
 }
 
 /// Canonical panel tab key for terminal `id` (`"terminal:{id}"`).

@@ -1,14 +1,19 @@
 //! Session exports saved to the Downloads folder.
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 /// `sessionExportFilename`: the title (or slug, or id) lowercased, runs of anything but
 /// letters, digits, `_` and `-` as one `-`, trimmed of `-`, plus `.json`.
 pub fn export_filename(info: &Value, id: &str) -> String {
     let name = ["title", "slug"].iter().filter_map(|k| info[*k].as_str()).find(|s| !s.is_empty()).unwrap_or(id);
-    let mut clean = String::new();
+    // ASCII titles skip the Unicode lowercase copy: `to_ascii_lowercase` per char is identical for
+    // them, and a no-op on `to_lowercase`'s output otherwise.
+    let lower = if name.is_ascii() { Cow::Borrowed(name) } else { Cow::Owned(name.to_lowercase()) };
+    let mut clean = String::with_capacity(lower.len().min(250));
     let mut replacing = false;
-    for c in name.to_lowercase().chars() {
+    for c in lower.chars().map(|c| c.to_ascii_lowercase()) {
         if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
             clean.push(c);
             replacing = false;
@@ -19,7 +24,7 @@ pub fn export_filename(info: &Value, id: &str) -> String {
         if clean.len() == 250 { break; }
     }
     let clean = clean.trim_matches('-');
-    format!("{}.json", if clean.is_empty() { id } else { clean })
+    [if clean.is_empty() { id } else { clean }, ".json"].concat()
 }
 
 static DOWNLOADS: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();

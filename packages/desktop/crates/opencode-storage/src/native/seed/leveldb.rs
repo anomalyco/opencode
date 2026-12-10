@@ -299,7 +299,7 @@ fn validate_manifest_files(files: &[(String, Vec<u8>)]) -> Result<(), String> {
                     break;
                 }
                 if pos + HEADER_SIZE + len > block_end {
-                    return Err(format!("{name}: truncated log record"));
+                    return Err(corrupt(name, "truncated log record"));
                 }
                 let payload = &data[pos + HEADER_SIZE..pos + HEADER_SIZE + len];
                 match kind {
@@ -317,7 +317,7 @@ fn validate_manifest_files(files: &[(String, Vec<u8>)]) -> Result<(), String> {
                     _ => return Err(format!("{name}: unknown log record type {kind}")),
                 }
                 if assembled.len() > MAX_LDB_FILE_BYTES as usize {
-                    return Err(format!("{name}: reassembled record exceeds cap"));
+                    return Err(corrupt(name, "reassembled record exceeds cap"));
                 }
                 pos += HEADER_SIZE + len;
             }
@@ -351,10 +351,18 @@ fn skip_len_prefixed(slice: &[u8], pos: &mut usize) -> Option<()> {
     Some(())
 }
 
+/// `"{name}: {what}"` for a corrupt-file reason with no runtime detail: a cold, out-of-line
+/// exact-size join so the validators' happy paths stay small.
+#[cold]
+#[inline(never)]
+fn corrupt(name: &str, what: &str) -> String {
+    [name, ": ", what].concat()
+}
+
 fn validate_version_edit_lengths(name: &str, rec: &[u8]) -> Result<(), String> {
     let mut pos = 0usize;
     while pos < rec.len() {
-        let tag = read_u64_varint(rec, &mut pos).ok_or_else(|| format!("{name}: truncated edit tag"))?;
+        let tag = read_u64_varint(rec, &mut pos).ok_or_else(|| corrupt(name, "truncated edit tag"))?;
         let ok = match tag {
             1 => skip_len_prefixed(rec, &mut pos),
             2 | 3 | 4 | 9 => read_u64_varint(rec, &mut pos).map(|_| ()),
@@ -385,19 +393,19 @@ fn validate_sstable_files(files: &[(String, Vec<u8>)]) -> Result<(), String> {
     const MAX_BLOCK_UNCOMPRESSED: usize = 4 * 1024 * 1024;
 
     let check_handle = |name: &str, data: &[u8], off: u64, sz: u64| -> Result<(usize, usize), String> {
-        let off = usize::try_from(off).map_err(|_| format!("{name}: block offset overflow"))?;
-        let sz = usize::try_from(sz).map_err(|_| format!("{name}: block size overflow"))?;
+        let off = usize::try_from(off).map_err(|_| corrupt(name, "block offset overflow"))?;
+        let sz = usize::try_from(sz).map_err(|_| corrupt(name, "block size overflow"))?;
         let end = off
             .checked_add(sz)
             .and_then(|x| x.checked_add(TRAILER_LEN))
-            .ok_or_else(|| format!("{name}: block range overflow"))?;
+            .ok_or_else(|| corrupt(name, "block range overflow"))?;
         if end > data.len() {
             return Err(format!("{name}: block handle ({off}+{sz}) past EOF ({})", data.len()));
         }
         let compress = data[off + sz];
         if compress == 1 {
             let dec_len = snap::raw::decompress_len(&data[off..off + sz])
-                .map_err(|_| format!("{name}: invalid snappy block header"))?;
+                .map_err(|_| corrupt(name, "invalid snappy block header"))?;
             if dec_len > MAX_BLOCK_UNCOMPRESSED {
                 return Err(format!("{name}: snappy block exceeds {MAX_BLOCK_UNCOMPRESSED} B cap"));
             }
@@ -412,20 +420,20 @@ fn validate_sstable_files(files: &[(String, Vec<u8>)]) -> Result<(), String> {
             continue;
         }
         if data.len() < FOOTER_LEN {
-            return Err(format!("{name}: truncated sstable (< 48 B)"));
+            return Err(corrupt(name, "truncated sstable (< 48 B)"));
         }
         let footer = &data[data.len() - FOOTER_LEN..];
         let magic = u64::from_le_bytes([
             footer[40], footer[41], footer[42], footer[43], footer[44], footer[45], footer[46], footer[47],
         ]);
         if magic != MAGIC {
-            return Err(format!("{name}: bad sstable magic"));
+            return Err(corrupt(name, "bad sstable magic"));
         }
         let mut fpos = 0usize;
-        let meta_off = read_u64_varint(&footer[..40], &mut fpos).ok_or_else(|| format!("{name}: bad metaindex offset"))?;
-        let meta_sz = read_u64_varint(&footer[..40], &mut fpos).ok_or_else(|| format!("{name}: bad metaindex size"))?;
-        let idx_off = read_u64_varint(&footer[..40], &mut fpos).ok_or_else(|| format!("{name}: bad index offset"))?;
-        let idx_sz = read_u64_varint(&footer[..40], &mut fpos).ok_or_else(|| format!("{name}: bad index size"))?;
+        let meta_off = read_u64_varint(&footer[..40], &mut fpos).ok_or_else(|| corrupt(name, "bad metaindex offset"))?;
+        let meta_sz = read_u64_varint(&footer[..40], &mut fpos).ok_or_else(|| corrupt(name, "bad metaindex size"))?;
+        let idx_off = read_u64_varint(&footer[..40], &mut fpos).ok_or_else(|| corrupt(name, "bad index offset"))?;
+        let idx_sz = read_u64_varint(&footer[..40], &mut fpos).ok_or_else(|| corrupt(name, "bad index size"))?;
         let (moff, msz) = check_handle(name, data, meta_off, meta_sz)?;
         let (ioff, isz) = check_handle(name, data, idx_off, idx_sz)?;
 
@@ -435,13 +443,13 @@ fn validate_sstable_files(files: &[(String, Vec<u8>)]) -> Result<(), String> {
             let block: &[u8] = if data[boff + bsz] == 1 {
                 owned = snap::raw::Decoder::new()
                     .decompress_vec(raw_block)
-                    .map_err(|_| format!("{name}: corrupt snappy index block"))?;
+                    .map_err(|_| corrupt(name, "corrupt snappy index block"))?;
                 &owned
             } else {
                 raw_block
             };
             if block.len() < 4 {
-                return Err(format!("{name}: truncated index block"));
+                return Err(corrupt(name, "truncated index block"));
             }
             let n_restarts = u32::from_le_bytes([
                 block[block.len() - 4],
@@ -452,30 +460,30 @@ fn validate_sstable_files(files: &[(String, Vec<u8>)]) -> Result<(), String> {
             let restarts_bytes = n_restarts
                 .checked_mul(4)
                 .and_then(|x| x.checked_add(4))
-                .ok_or_else(|| format!("{name}: index restart overflow"))?;
+                .ok_or_else(|| corrupt(name, "index restart overflow"))?;
             if restarts_bytes > block.len() {
-                return Err(format!("{name}: index restarts exceed block len"));
+                return Err(corrupt(name, "index restarts exceed block len"));
             }
             let entries_end = block.len() - restarts_bytes;
             let mut p = 0usize;
             while p < entries_end {
-                let _shared = read_u64_varint(&block[..entries_end], &mut p).ok_or_else(|| format!("{name}: bad entry shared"))?;
+                let _shared = read_u64_varint(&block[..entries_end], &mut p).ok_or_else(|| corrupt(name, "bad entry shared"))?;
                 let non_shared = usize::try_from(
-                    read_u64_varint(&block[..entries_end], &mut p).ok_or_else(|| format!("{name}: bad entry non_shared"))?,
+                    read_u64_varint(&block[..entries_end], &mut p).ok_or_else(|| corrupt(name, "bad entry non_shared"))?,
                 )
-                .map_err(|_| format!("{name}: entry non_shared overflow"))?;
+                .map_err(|_| corrupt(name, "entry non_shared overflow"))?;
                 let val_len = usize::try_from(
-                    read_u64_varint(&block[..entries_end], &mut p).ok_or_else(|| format!("{name}: bad entry val_len"))?,
+                    read_u64_varint(&block[..entries_end], &mut p).ok_or_else(|| corrupt(name, "bad entry val_len"))?,
                 )
-                .map_err(|_| format!("{name}: entry val_len overflow"))?;
-                let key_end = p.checked_add(non_shared).ok_or_else(|| format!("{name}: entry key overflow"))?;
-                let val_end = key_end.checked_add(val_len).ok_or_else(|| format!("{name}: entry val overflow"))?;
+                .map_err(|_| corrupt(name, "entry val_len overflow"))?;
+                let key_end = p.checked_add(non_shared).ok_or_else(|| corrupt(name, "entry key overflow"))?;
+                let val_end = key_end.checked_add(val_len).ok_or_else(|| corrupt(name, "entry val overflow"))?;
                 if val_end > entries_end {
-                    return Err(format!("{name}: index entry past end"));
+                    return Err(corrupt(name, "index entry past end"));
                 }
                 let mut vp = key_end;
-                let doff = read_u64_varint(&block[..val_end], &mut vp).ok_or_else(|| format!("{name}: bad data offset"))?;
-                let dsz = read_u64_varint(&block[..val_end], &mut vp).ok_or_else(|| format!("{name}: bad data size"))?;
+                let doff = read_u64_varint(&block[..val_end], &mut vp).ok_or_else(|| corrupt(name, "bad data offset"))?;
+                let dsz = read_u64_varint(&block[..val_end], &mut vp).ok_or_else(|| corrupt(name, "bad data size"))?;
                 check_handle(name, data, doff, dsz)?;
                 p = val_end;
             }

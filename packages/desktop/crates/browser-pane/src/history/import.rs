@@ -80,10 +80,11 @@ fn random_scratch_suffix() -> String {
         use ring::rand::{SecureRandom, SystemRandom};
         let mut buf = [0u8; 16];
         if SystemRandom::new().fill(&mut buf).is_ok() {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
             let mut hex = String::with_capacity(32);
             for b in buf {
-                use std::fmt::Write as _;
-                let _ = write!(hex, "{b:02x}");
+                hex.push(char::from(HEX[usize::from(b >> 4)]));
+                hex.push(char::from(HEX[usize::from(b & 0x0f)]));
             }
             return hex;
         }

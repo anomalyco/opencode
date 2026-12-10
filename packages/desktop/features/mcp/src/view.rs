@@ -3,6 +3,8 @@
 //! and switch (or Sign in), and a failed server's error view with Copy details, Disable and Try
 //! again.
 
+use std::borrow::Cow;
+
 use opencode_kit::integration::{McpServer, McpStatus};
 use opencode_ui::dialog::{self as dlg, DialogSize};
 use opencode_ui::palette::{Pal, kit};
@@ -22,11 +24,23 @@ const ACTION: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).tracking(0.05);
 /// The dialog's servers as listed: by name, a search narrowing them by name or status.
 pub fn rows(host: &dyn McpHost) -> Vec<McpServer> {
     let Some(open) = &host.mcp().open else { return Vec::new() };
-    let query = open.search.text.trim().to_lowercase();
+    let query = lower(open.search.text.trim());
     let mut list: Vec<McpServer> = crate::servers(host, &open.dir).unwrap_or_default().to_vec();
     list.sort_by(|a, b| rune::text::compare_names(&a.name, &b.name));
-    list.retain(|m| query.is_empty() || subsequence(&query, &m.name.to_lowercase()) || subsequence(&query, m.status.name()));
+    list.retain(|m| query.is_empty() || subsequence(&query, &lower(&m.name)) || subsequence(&query, m.status.name()));
     list
+}
+
+/// `s.to_lowercase()`, borrowed when `s` is already lowercase ASCII (most server names) and
+/// ASCII-folded without the Unicode tables when it is ASCII.
+fn lower(s: &str) -> Cow<'_, str> {
+    if !s.is_ascii() {
+        Cow::Owned(s.to_lowercase())
+    } else if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(s)
+    }
 }
 
 /// fuzzysort's loosest match: every character of the query, in order.

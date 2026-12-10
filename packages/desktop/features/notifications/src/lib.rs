@@ -148,7 +148,7 @@ thread_local! {
 impl Coordinator {
     /// Claims request `id` of `server` for one notification; false when some window already did.
     fn claim(&mut self, server: &str, id: &str) -> bool {
-        let key = format!("{server}\0{id}");
+        let key = [server, "\0", id].concat();
         if self.asked.contains(&key) {
             return false;
         }
