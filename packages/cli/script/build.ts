@@ -257,6 +257,17 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
   }
   verifySimulationGraph(simulationInputs)
   await NativeArch.verify(path.join(outdir, name, "bin", item.os === "win32" ? `${binary}.exe` : binary), item.arch)
+  // On the build host, give a locally built macOS binary the same entitlements the
+  // release signer applies (.github/release/entitlements/cli.plist). Without them an
+  // ad-hoc hardened-runtime signature blocks the JIT and `bun:ffi` fails at runtime
+  // (`bun:ffi requires the JIT`), which breaks server routes such as /api/model.
+  // Cross-built targets are signed later by the release workflow, so they are left alone.
+  if (item.os === "darwin" && process.platform === "darwin" && process.arch === item.arch) {
+    const built = path.join(outdir, name, "bin", binary)
+    const entitlements = path.resolve(dir, "../../.github/release/entitlements/cli.plist")
+    await $`codesign --force --options runtime --timestamp=none --entitlements ${entitlements} --sign - ${built}`
+    await $`codesign --verify --strict ${built}`
+  }
 
   await Bun.write(
     path.join(outdir, name, "package.json"),
