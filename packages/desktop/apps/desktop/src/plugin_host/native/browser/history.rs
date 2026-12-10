@@ -13,11 +13,11 @@ use browser_pane::history::{
     HistoryStore, ImportEngine, PageVisit, read_profile_history_in, sweep_stale_import_dirs,
 };
 use opencode_plugin_runtime::js::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_bool, arg_opt_str,
-    arg_opt_u64, arg_str, arg_u64, arg_val, data_to_val, make_bytes, map, method,
+    Completer, Data, DirectArgs, HostCtx, JsResult, Val, arg_opt_bool, arg_opt_str, arg_opt_u64,
+    arg_str, arg_u64, arg_val, data_to_val, make_bytes, map, method,
 };
 
-use super::{App, Dep, cx, scope, with_app};
+use super::{App, Dep, builtin_method, cx, require_builtin_browser, with_app};
 
 const HISTORY_IMPORT_ASYNC_WRAPPER: &str = r#"
 return (function(raw, svc) {
@@ -32,14 +32,6 @@ return (function(raw, svc) {
 });
 "#;
 
-fn require_builtin_browser(ctx: &HostCtx<'_>, what: &str) -> JsResult<()> {
-    let cap = scope::TabScope::capture(ctx);
-    if cap.is_builtin_browser && cap.tool_sid.is_none() && cap.in_flight.is_empty() {
-        return Ok(());
-    }
-    Err(JsError::runtime(format!("{what} is restricted to the built-in browser.")))
-}
-
 fn import_scratch_dir() -> Option<PathBuf> {
     crate::dirs::data().map(|d| d.join("browser").join("import-tmp"))
 }
@@ -52,6 +44,10 @@ fn staged_imports() -> &'static Mutex<HashMap<u64, Vec<PageVisit>>> {
 fn next_import_token() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn err_data(msg: impl Into<String>) -> Data {
+    map([("error", Data::String(msg.into()))])
 }
 
 fn with_store<R>(app: &App, f: impl FnOnce(&mut HistoryStore) -> R) -> Option<R> {
@@ -71,7 +67,10 @@ fn with_store<R>(app: &App, f: impl FnOnce(&mut HistoryStore) -> R) -> Option<R>
     cell.as_mut().map(f)
 }
 
-fn is_recordable_tab(app: &App, tab_id: Option<&str>) -> bool {
+fn is_recordable_tab_url(app: &App, url: &str, tab_id: Option<&str>) -> bool {
+    if browser_pane::policy::destination_origin(url).is_none() {
+        return false;
+    }
     let Some(id) = tab_id.and_then(|s| s.parse::<u64>().ok()) else {
         return false;
     };
@@ -80,23 +79,50 @@ fn is_recordable_tab(app: &App, tab_id: Option<&str>) -> bool {
     })
 }
 
+fn read_profile_pages(
+    browser_id: &str,
+    profile_id: &str,
+    scratch: Option<&Path>,
+) -> Result<Vec<PageVisit>, String> {
+    // Resolved only through `list_sources()` ids, so a plugin never names a filesystem path.
+    let Some((engine, db_path)) = source_history_database(browser_id, profile_id) else {
+        return Err("Browser profile not found".into());
+    };
+    let engine = match engine {
+        BrowserEngineKind::Chromium => ImportEngine::Chromium,
+        BrowserEngineKind::Firefox => ImportEngine::Firefox,
+        BrowserEngineKind::Safari => ImportEngine::Safari,
+    };
+    read_profile_history_in(engine, Path::new(&db_path), scratch)
+}
+
+fn apply_imported_pages(ctx: &mut HostCtx<'_>, what: &str, pages: &[PageVisit]) -> JsResult<Val> {
+    let res = with_app(what, |app| {
+        Ok(with_store(app, |store| store.add(pages))
+            .unwrap_or_else(|| Err("History store unavailable".into())))
+    })?;
+    let out = match res {
+        Ok(count) => map([("imported", Data::Number(count as f64))]),
+        Err(err) => err_data(err),
+    };
+    Ok(data_to_val(ctx, &out))
+}
+
 pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
-    method(ctx, obj, "HistoryPrepare", |ctx, _| {
-        require_builtin_browser(ctx, "Browser.HistoryPrepare")?;
+    builtin_method(ctx, obj, "HistoryPrepare", |_, _, what| {
         if let Some(dir) = import_scratch_dir() {
             sweep_stale_import_dirs(&dir);
         }
-        with_app("Browser.HistoryPrepare", |app| {
+        with_app(what, |app| {
             with_store(app, |store| store.prepare());
             Ok(())
         })?;
         Ok(Val::UNDEFINED)
     });
-    method(ctx, obj, "HistorySearch", |ctx, args| {
-        require_builtin_browser(ctx, "Browser.HistorySearch")?;
+    builtin_method(ctx, obj, "HistorySearch", |ctx, args, what| {
         let query = arg_str(ctx, args, 0)?;
         let cap = arg_opt_u64(args, 1)?.map_or(8, |n| (n as usize).min(32));
-        let found = with_app("Browser.HistorySearch", |app| {
+        let found = with_app(what, |app| {
             Ok(with_store(app, |store| store.search(&query, cap)).unwrap_or_default())
         })?;
         let list: Vec<Data> = found
@@ -111,106 +137,77 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
             .collect();
         Ok(data_to_val(ctx, &Data::List(list)))
     });
-    method(ctx, obj, "HistoryVisit", |ctx, args| {
-        require_builtin_browser(ctx, "Browser.HistoryVisit")?;
+    builtin_method(ctx, obj, "HistoryVisit", |ctx, args, what| {
         let url = arg_str(ctx, args, 0)?;
         let title = arg_str(ctx, args, 1)?;
         let typed = arg_opt_bool(args, 2)?;
         let tab_id = arg_opt_str(ctx, args, 3)?;
-        with_app("Browser.HistoryVisit", |app| {
+        with_app(what, |app| {
             // Only record top-level HTTP(S) visits from a live default-context non-agent,
             // non-preview tab (never isolated/private/remote/preview/agent navigations).
-            if browser_pane::policy::destination_origin(&url).is_none()
-                || !is_recordable_tab(app, tab_id.as_deref())
-            {
-                return Ok(());
+            if is_recordable_tab_url(app, &url, tab_id.as_deref()) {
+                with_store(app, |store| store.visit(&url, &title, typed.unwrap_or(false)));
             }
-            with_store(app, |store| store.visit(&url, &title, typed.unwrap_or(false)));
             Ok(())
         })?;
         Ok(Val::UNDEFINED)
     });
-    method(ctx, obj, "HistoryRetitle", |ctx, args| {
-        require_builtin_browser(ctx, "Browser.HistoryRetitle")?;
+    builtin_method(ctx, obj, "HistoryRetitle", |ctx, args, what| {
         let url = arg_str(ctx, args, 0)?;
         let title = arg_str(ctx, args, 1)?;
         let tab_id = arg_opt_str(ctx, args, 2)?;
-        with_app("Browser.HistoryRetitle", |app| {
-            if browser_pane::policy::destination_origin(&url).is_none()
-                || !is_recordable_tab(app, tab_id.as_deref())
-            {
-                return Ok(());
+        with_app(what, |app| {
+            if is_recordable_tab_url(app, &url, tab_id.as_deref()) {
+                with_store(app, |store| store.retitle(&url, &title));
             }
-            with_store(app, |store| store.retitle(&url, &title));
             Ok(())
         })?;
         Ok(Val::UNDEFINED)
     });
-    method(ctx, obj, "HistoryAdopt", |ctx, args| {
-        require_builtin_browser(ctx, "Browser.HistoryAdopt")?;
+    builtin_method(ctx, obj, "HistoryAdopt", |ctx, args, what| {
         let visits = arg_val(args, 0);
         let mut pairs: Vec<(String, String)> = Vec::new();
         if let Some(len) = ctx.array_len(visits) {
-            let k_url = ctx.key("url");
-            let k_title = ctx.key("title");
+            let (k_url, k_title) = (ctx.key("url"), ctx.key("title"));
             for i in 0..len {
                 let item = ctx.array_get(visits, i).unwrap_or(Val::UNDEFINED);
                 if !ctx.is_object(item) {
                     continue;
                 }
-                let url = ctx
-                    .obj_get(item, k_url)
-                    .and_then(|v| ctx.as_str(v))
-                    .unwrap_or_default();
-                let title = ctx
-                    .obj_get(item, k_title)
-                    .and_then(|v| ctx.as_str(v))
-                    .unwrap_or_default();
+                let url = ctx.obj_get(item, k_url).and_then(|v| ctx.as_str(v)).unwrap_or_default();
+                let title = ctx.obj_get(item, k_title).and_then(|v| ctx.as_str(v)).unwrap_or_default();
                 if browser_pane::policy::destination_origin(&url).is_some() {
                     pairs.push((url, title));
                 }
             }
         }
-        with_app("Browser.HistoryAdopt", |app| {
+        with_app(what, |app| {
             with_store(app, |store| store.adopt(&pairs));
             Ok(())
         })?;
         Ok(Val::UNDEFINED)
     });
-    method(ctx, obj, "HistoryForget", |ctx, args| {
-        require_builtin_browser(ctx, "Browser.HistoryForget")?;
+    builtin_method(ctx, obj, "HistoryForget", |ctx, args, what| {
         let url = arg_str(ctx, args, 0)?;
-        let ok = with_app("Browser.HistoryForget", |app| {
-            Ok(with_store(app, |store| store.remove(&url)).unwrap_or(false))
-        })?;
-        Ok(Val::bool(ok))
+        Ok(Val::bool(with_app(what, |app| Ok(with_store(app, |s| s.remove(&url)).unwrap_or(false)))?))
     });
-    method(ctx, obj, "HistoryClear", |ctx, _| {
-        require_builtin_browser(ctx, "Browser.HistoryClear")?;
-        let ok = with_app("Browser.HistoryClear", |app| {
-            Ok(with_store(app, |store| store.clear().is_ok()).unwrap_or(false))
-        })?;
-        Ok(Val::bool(ok))
+    builtin_method(ctx, obj, "HistoryClear", |_, _, what| {
+        Ok(Val::bool(with_app(what, |app| Ok(with_store(app, |s| s.clear().is_ok()).unwrap_or(false)))?))
     });
-    method(ctx, obj, "HistoryCount", |ctx, _| {
-        require_builtin_browser(ctx, "Browser.HistoryCount")?;
-        let count = with_app("Browser.HistoryCount", |app| {
-            Ok(with_store(app, |store| store.count() as i64).unwrap_or(0))
-        })?;
-        Ok(Val::from(count))
+    builtin_method(ctx, obj, "HistoryCount", |_, _, what| {
+        Ok(Val::from(with_app(what, |app| Ok(with_store(app, |s| s.count() as i64).unwrap_or(0)))?))
     });
     // Official's list of browsers and their profiles (`profile/sources.ts:60-143,349-423`): a
     // profile counts when it has a cookie database, named from `Local State` or `profiles.ini`.
     // Nothing until the first listing is in, so the page can tell "not listed yet" from "none"
     // (`jobs.ts:313` `sourcesLoaded`).
-    method(ctx, obj, "HistoryImportSources", |ctx, _| {
-        require_builtin_browser(ctx, "Browser.HistoryImportSources")?;
+    builtin_method(ctx, obj, "HistoryImportSources", |ctx, _, what| {
         // Listed off the UI thread; the page draws again when a listing lands.
         cx::read(Dep::Browser);
-        let sources = with_app("Browser.HistoryImportSources", |app| {
+        let Some(sources) = with_app(what, |app| {
             Ok(app.workspace_panes.browser.app_icons.sources.get((*app.waker).clone()))
-        })?;
-        let Some(sources) = sources else {
+        })?
+        else {
             return Ok(Val::NULL);
         };
         let list: Vec<Data> = sources
@@ -234,21 +231,20 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     // The browser's own icon (`settings.tsx:108-111` `Identity image`): `["rgba", pixels, w, h]`,
     // `["png", bytes]`, `["none"]` when the browser has no application this knows or the OS no icon,
     // or `undefined` while it is still being read off the UI thread (`surfaces::browser::app_icons`).
-    method(ctx, obj, "HistoryImportIcon", |ctx, args| {
-        require_builtin_browser(ctx, "Browser.HistoryImportIcon")?;
+    builtin_method(ctx, obj, "HistoryImportIcon", |ctx, args, what| {
         let source_id = arg_str(ctx, args, 0)?;
         cx::read(Dep::Browser);
-        let known = with_app("Browser.HistoryImportIcon", |app| {
+        let Some(known) = with_app(what, |app| {
             Ok(app.workspace_panes.browser.app_icons.get(&source_id, (*app.waker).clone()))
-        })?;
-        let Some(known) = known else {
+        })?
+        else {
             return Ok(Val::UNDEFINED);
         };
         let Some(icon) = known else {
             let none = ctx.new_str("none");
             return Ok(ctx.new_array_from(&[none]));
         };
-        let arr = match &*icon {
+        Ok(match &*icon {
             AppIcon::Rgba { width, height, pixels } => {
                 let kind = ctx.new_str("rgba");
                 let bytes = make_bytes(ctx, pixels.as_slice());
@@ -259,58 +255,31 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                 let buf = make_bytes(ctx, bytes.as_slice());
                 ctx.new_array_from(&[kind, buf])
             }
-        };
-        Ok(arr)
+        })
     });
-    method(ctx, obj, "HistoryImportProfile", |ctx, args| {
-        require_builtin_browser(ctx, "Browser.HistoryImportProfile")?;
+    builtin_method(ctx, obj, "HistoryImportProfile", |ctx, args, what| {
         let browser_id = arg_str(ctx, args, 0)?;
         let profile_id = arg_str(ctx, args, 1)?;
-        // Resolved only through `list_sources()` ids, so a plugin never names a filesystem path.
-        let Some((engine, db_path)) = source_history_database(&browser_id, &profile_id) else {
-            return Ok(data_to_val(ctx, &map([("error", Data::String("Browser profile not found".into()))])));
-        };
-        let engine = match engine {
-            BrowserEngineKind::Chromium => ImportEngine::Chromium,
-            BrowserEngineKind::Firefox => ImportEngine::Firefox,
-            BrowserEngineKind::Safari => ImportEngine::Safari,
-        };
         let scratch = import_scratch_dir();
-        let pages = match read_profile_history_in(engine, Path::new(&db_path), scratch.as_deref()) {
-            Ok(p) => p,
-            Err(err) => return Ok(data_to_val(ctx, &map([("error", Data::String(err))]))),
-        };
-        let res = with_app("Browser.HistoryImportProfile", |app| {
-            Ok(with_store(app, |store| store.add(&pages))
-                .unwrap_or_else(|| Err("History store unavailable".into())))
-        })?;
-        let out = match res {
-            Ok(count) => map([("imported", Data::Number(count as f64))]),
-            Err(err) => map([("error", Data::String(err))]),
-        };
-        Ok(data_to_val(ctx, &out))
+        match read_profile_pages(&browser_id, &profile_id, scratch.as_deref()) {
+            Ok(pages) => apply_imported_pages(ctx, what, &pages),
+            Err(err) => Ok(data_to_val(ctx, &err_data(err))),
+        }
     });
     method(ctx, obj, "_HistoryApplyImport", |ctx, args| {
         require_builtin_browser(ctx, "Browser.HistoryImportProfileAsync")?;
         let token = arg_u64(args, 0)?;
         let Some(pages) = staged_imports().lock().unwrap_or_else(|e| e.into_inner()).remove(&token) else {
-            return Ok(data_to_val(
-                ctx,
-                &map([("error", Data::String("Staged history import expired".into()))]),
-            ));
+            return Ok(data_to_val(ctx, &err_data("Staged history import expired")));
         };
-        let res = with_app("Browser.HistoryImportProfileAsync", |app| {
-            Ok(with_store(app, |store| store.add(&pages))
-                .unwrap_or_else(|| Err("History store unavailable".into())))
-        })?;
-        let out = match res {
-            Ok(count) => map([("imported", Data::Number(count as f64))]),
-            Err(err) => map([("error", Data::String(err))]),
-        };
-        Ok(data_to_val(ctx, &out))
+        apply_imported_pages(ctx, "Browser.HistoryImportProfileAsync", &pages)
     });
 
-    let raw_import = opencode_plugin_runtime::js::tracked_async_fn(ctx, "Browser.HistoryImportProfileAsync", import_profile_async)?;
+    let raw_import = opencode_plugin_runtime::js::tracked_async_fn(
+        ctx,
+        "Browser.HistoryImportProfileAsync",
+        import_profile_async,
+    )?;
     let wrapped = opencode_plugin_runtime::chunk::eval_call(
         ctx,
         "=Browser.HistoryImportProfileAsync",
@@ -335,18 +304,7 @@ fn import_profile_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Compl
         }
     };
     let spawned = std::thread::Builder::new().name("opencode-hist-import".into()).spawn(move || {
-        let Some((engine, db_path)) = source_history_database(&browser_id, &profile_id) else {
-            return finish(
-                &thread_done,
-                map([("error", Data::String("Browser profile not found".into()))]),
-            );
-        };
-        let engine = match engine {
-            BrowserEngineKind::Chromium => ImportEngine::Chromium,
-            BrowserEngineKind::Firefox => ImportEngine::Firefox,
-            BrowserEngineKind::Safari => ImportEngine::Safari,
-        };
-        match read_profile_history_in(engine, Path::new(&db_path), scratch.as_deref()) {
+        match read_profile_pages(&browser_id, &profile_id, scratch.as_deref()) {
             Ok(pages) => {
                 let token = next_import_token();
                 let mut map_guard = staged_imports().lock().unwrap_or_else(|e| e.into_inner());
@@ -357,14 +315,11 @@ fn import_profile_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Compl
                 drop(map_guard);
                 finish(&thread_done, map([("token", Data::Integer(token as i64))]));
             }
-            Err(err) => finish(&thread_done, map([("error", Data::String(err))])),
+            Err(err) => finish(&thread_done, err_data(err)),
         }
     });
     if spawned.is_err() {
-        finish(
-            &done_slot,
-            map([("error", Data::String("Could not start history import thread".into()))]),
-        );
+        finish(&done_slot, err_data("Could not start history import thread"));
     }
     Ok(())
 }

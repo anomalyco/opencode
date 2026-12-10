@@ -2,14 +2,30 @@
 //! `ReloadIgnoreCache`, `ClearCacheAsync`, `Favicon`) and conversation app-link review draining.
 
 use opencode_plugin_runtime::js::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, JsVal, Val, arg_bool, arg_opt_bool, arg_str,
-    arg_u64, call_fn_val, data_to_val, map, method, record,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_bool, arg_opt_bool, arg_str,
+    arg_u64, data_to_val, map, method, record,
 };
 use rune::Tx;
-use rune::time::Instant;
 
 use super::super::opt_str_val;
-use super::{App, DEVTOOLS_TIMEOUT, later, not_running, read_tab, scope, with_app};
+use super::tab::{reload_tab, tab_getter, tab_of};
+use super::{App, app_later, devtools, is_builtin_chrome, later, read_tab, scope, with_app};
+
+fn chrome_tab_later(
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
+    id: u64,
+    name: &'static str,
+    f: fn(&mut App, u64, &mut Tx),
+) {
+    let what = format!("BrowserTab:{name}");
+    method(ctx, obj, name, move |ctx, _| {
+        if is_builtin_chrome(ctx) {
+            later(ctx, id, &what, f)?;
+        }
+        Ok(Val::UNDEFINED)
+    });
+}
 
 pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     // App-scheme link reviews are rendered natively by the host (`surfaces/browser/prompts/app_link.rs`)
@@ -17,34 +33,26 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "TakeAppLinkReview", |_, _| Ok(Val::NULL));
     method(ctx, obj, "SetSiteDetailed", |ctx, args| {
         let detailed = arg_bool(args, 0)?;
-        let sc = scope::TabScope::capture(ctx);
-        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
-            return Ok(Val::UNDEFINED);
-        }
-        with_app("Browser.SetSiteDetailed", |app| {
-            app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+        if is_builtin_chrome(ctx) {
+            app_later("Browser.SetSiteDetailed", move |s, _| {
                 s.workspace_panes.browser.site_detailed = detailed;
-            }));
-            Ok(())
-        })?;
+            })?;
+        }
         Ok(Val::UNDEFINED)
     });
     // Selects the address-bar inline-completion range (`panel.tsx:255`, backward so caret sits at `focus`).
     method(ctx, obj, "SetAddressSelection", |ctx, args| {
         let anchor = arg_u64(args, 0)? as usize;
         let focus = arg_u64(args, 1)? as usize;
-        let sc = scope::TabScope::capture(ctx);
-        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
-            return Ok(Val::UNDEFINED);
+        if is_builtin_chrome(ctx) {
+            crate::plugin_host::editors::set_selection("browser", 0, anchor, focus);
+            let plugin: std::rc::Rc<str> = std::rc::Rc::from("browser");
+            crate::plugin_host::cx::ask(&plugin, crate::plugin_host::cx::Request::Redraw);
         }
-        crate::plugin_host::editors::set_selection("browser", 0, anchor, focus);
-        let plugin: std::rc::Rc<str> = std::rc::Rc::from("browser");
-        crate::plugin_host::cx::ask(&plugin, crate::plugin_host::cx::Request::Redraw);
         Ok(Val::UNDEFINED)
     });
     method(ctx, obj, "AddressSelection", |ctx, _| {
-        let sc = scope::TabScope::capture(ctx);
-        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
+        if !is_builtin_chrome(ctx) {
             return Ok(Val::NULL);
         }
         let (start, end, len, composing, focused, pasted) =
@@ -83,200 +91,122 @@ pub(super) fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Compl
     let id = arg_str(ctx, args, 0)?;
     let file_id = arg_str(ctx, args, 1)?;
     let scope = scope::TabScope::capture(ctx);
-    with_app("BrowserTab.ReadFileAsync", |app| {
-        app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-            let Some(tab_id) = id
-                .parse::<u64>()
-                .ok()
-                .filter(|&id| s.workspace_panes.browser.host.tab(id).is_some())
-            else {
-                return done.reject(format!("No browser tab with tabID {id}"));
-            };
-            if let Err(err) = scope.check_tab(s, tab_id, true) {
-                return done.reject(err);
+    app_later("BrowserTab.ReadFileAsync", move |s, _| {
+        let Some(tab_id) = id.parse::<u64>().ok().filter(|&id| tab_of(s, id).is_some()) else {
+            return done.reject(format!("No browser tab with tabID {id}"));
+        };
+        if let Err(err) = scope.check_tab(s, tab_id, true) {
+            return done.reject(err);
+        }
+        let Some(file) = tab_of(s, tab_id).and_then(|t| t.files.iter().find(|f| f.id == file_id)).cloned() else {
+            return done.reject(format!(
+                "No downloaded file {file_id} in browser tab {id}: list them with browser_files"
+            ));
+        };
+        match file.state {
+            browser_pane::DownloadState::Pending => {
+                return done.reject(format!("{} is still downloading: check browser_files again", file.name));
             }
-            let tab = s.workspace_panes.browser.host.tab(tab_id);
-            let Some(file) = tab.and_then(|t| t.files.iter().find(|f| f.id == file_id)).cloned() else {
+            browser_pane::DownloadState::Failed => {
                 return done.reject(format!(
-                    "No downloaded file {file_id} in browser tab {id}: list them with browser_files"
+                    "{} didn't download ({})",
+                    file.name,
+                    file.error.as_deref().unwrap_or("failed")
                 ));
-            };
-            match file.state {
-                browser_pane::DownloadState::Pending => {
-                    return done.reject(format!(
-                        "{} is still downloading: check browser_files again",
-                        file.name
-                    ));
-                }
-                browser_pane::DownloadState::Failed => {
-                    return done.reject(format!(
-                        "{} didn't download ({})",
-                        file.name,
-                        file.error.as_deref().unwrap_or("failed")
-                    ));
-                }
-                browser_pane::DownloadState::Completed => {}
             }
-            // Opened only where the engine keeps downloads, never at a path the engine merely named.
-            let Some(path) = s.workspace_panes.browser.host.download_path(tab_id, &file) else {
-                return done.reject(format!(
-                    "Couldn't read {}: it isn't in the browser's downloads folder",
-                    file.name
-                ));
+            browser_pane::DownloadState::Completed => {}
+        }
+        // Opened only where the engine keeps downloads, never at a path the engine merely named.
+        let Some(path) = s.workspace_panes.browser.host.download_path(tab_id, &file) else {
+            return done.reject(format!(
+                "Couldn't read {}: it isn't in the browser's downloads folder",
+                file.name
+            ));
+        };
+        rune_psychoscript::spawn_blocking(move || {
+            use base64::Engine as _;
+            use std::io::Read as _;
+            let mut bytes = Vec::new();
+            let read = std::fs::File::open(&path)
+                .and_then(|f| f.take(MAX + 1).read_to_end(&mut bytes));
+            if let Err(e) = read {
+                return done.reject(format!("Couldn't read {}: {e}", file.name));
+            }
+            if bytes.len() as u64 > MAX {
+                return done.reject(format!("{} is over the 5 MiB limit", file.name));
+            }
+            let size = Data::Integer(bytes.len() as i64);
+            let body = match String::from_utf8(bytes) {
+                Ok(text) => ("text", Data::String(text)),
+                Err(e) => (
+                    "base64",
+                    Data::String(base64::engine::general_purpose::STANDARD.encode(e.into_bytes())),
+                ),
             };
-            rune_psychoscript::spawn_blocking(move || {
-                use base64::Engine as _;
-                use std::io::Read as _;
-                let mut bytes = Vec::new();
-                let read = std::fs::File::open(&path)
-                    .and_then(|f| f.take(MAX + 1).read_to_end(&mut bytes));
-                if let Err(e) = read {
-                    return done.reject(format!("Couldn't read {}: {e}", file.name));
-                }
-                if bytes.len() as u64 > MAX {
-                    return done.reject(format!("{} is over the 5 MiB limit", file.name));
-                }
-                let size = Data::Integer(bytes.len() as i64);
-                let body = match String::from_utf8(bytes) {
-                    Ok(text) => ("text", Data::String(text)),
-                    Err(e) => (
-                        "base64",
-                        Data::String(base64::engine::general_purpose::STANDARD.encode(e.into_bytes())),
-                    ),
-                };
-                done.complete(map([
-                    ("name", Data::String(file.name)),
-                    ("mime", Data::String(file.mime)),
-                    ("bytes", size),
-                    body,
-                ]));
-            });
-        }));
-        Ok(())
+            done.complete(map([
+                ("name", Data::String(file.name)),
+                ("mime", Data::String(file.mime)),
+                ("bytes", size),
+                body,
+            ]));
+        });
     })
 }
 
-pub(super) fn tab_methods(
-    ctx: &mut HostCtx<'_>,
-    obj: Val,
-    id: u64,
-    clear_cache_fn: JsVal,
-) -> JsResult<()> {
-    // The strip's amber `prompt.tab` dot: the page waits on the user while the pane doesn't show it
-    // (official `asking`, `packages/gui-plugins/src/browser/model.ts:900-904` at `b9a60d9d`).
-    method(ctx, obj, "Asking", move |ctx, _| {
-        let v = read_tab(ctx, id, "BrowserTab.Asking", |app, id| Ok(app.browser_tab_asking(id)))?;
-        Ok(Val::bool(v))
-    });
-    // The strip's blue `tab.activity` dot: an agent opened or drove this tab while hidden
-    // (official `unseen`, `packages/gui-plugins/src/browser/machine.ts:690-715` at `b9a60d9d`).
-    method(ctx, obj, "Unseen", move |ctx, _| {
-        let v = read_tab(ctx, id, "BrowserTab.Unseen", |app, id| Ok(app.browser_tab_unseen(id)))?;
-        Ok(Val::bool(v))
-    });
-    // True while a link-opened tab's first page has not named itself yet (`UP-118`, `pane-machine.ts`).
-    method(ctx, obj, "Unnamed", move |ctx, _| {
-        let v = read_tab(ctx, id, "BrowserTab.Unnamed", |app, id| Ok(app.browser_tab_unnamed(id)))?;
-        Ok(Val::bool(v))
-    });
+pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<()> {
+    // Strip dots (`Asking`, `Unseen`, `Unnamed`), overlay spotlight (`OverlayAccent`), privacy,
+    // and external-open capability (`packages/gui-plugins/src/browser/{model,machine,panel}.ts*`).
+    let bool_getters: [(&str, fn(&App, u64) -> bool); 6] = [
+        ("Asking", App::browser_tab_asking),
+        ("Unseen", App::browser_tab_unseen),
+        ("Unnamed", App::browser_tab_unnamed),
+        ("OverlayAccent", App::browser_overlay_accent),
+        ("IsPrivate", |a, id| tab_of(a, id).is_some_and(|t| t.context.is_isolated() || t.preview.is_some())),
+        ("CanOpenExternally", |a, id| a.browser_tab_external_url(id).is_some()),
+    ];
+    for (name, f) in bool_getters {
+        tab_getter(ctx, obj, id, name, f, |_, v| Val::bool(v));
+    }
+    tab_getter(ctx, obj, id, "Favicon", |a, id| tab_of(a, id).and_then(|t| t.favicon.clone()), |c, v| opt_str_val(c, v.as_deref()));
+
     // Shift+Click on the toolbar Reload button triggers hard reload (`panel.tsx:973`).
     method(ctx, obj, "ReloadFromClick", move |ctx, _| {
-        let sc = scope::TabScope::capture(ctx);
-        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
-            return Ok(Val::UNDEFINED);
+        if is_builtin_chrome(ctx) {
+            let shift = with_app("BrowserTab.ReloadFromClick", |app| Ok(app.workspace_panes.browser.shift_held))?;
+            later(ctx, id, "BrowserTab:ReloadFromClick", move |s, id, tx| {
+                reload_tab(s, id, shift || tx.mods().shift);
+            })?;
         }
-        let shift = with_app("BrowserTab.ReloadFromClick", |app| {
-            Ok(app.workspace_panes.browser.shift_held)
-        })?;
-        later(ctx, id, "BrowserTab:ReloadFromClick", move |s, id, tx| {
-            s.workspace_panes.browser.host.clear_refusal(id);
-            s.workspace_panes.browser.proxy_wake_tried.remove(&id);
-            if s.workspace_panes.browser.host.tab(id).is_some_and(|t| t.residency().is_hibernated()) {
-                s.wake_browser_tab(id, s.active_browser_tab_id() == Some(id));
-                return;
-            }
-            s.ensure_preview_binding(id);
-            if shift || tx.mods().shift {
-                s.workspace_panes.browser.host.reload_ignore_cache(id);
-            } else {
-                s.workspace_panes.browser.host.reload(id);
-            }
-        })?;
         Ok(Val::UNDEFINED)
     });
     // Opens the floating "Add page to session" note editor (`panel.tsx:1615-1665`).
-    method(ctx, obj, "OpenNote", move |ctx, _| {
-        let sc = scope::TabScope::capture(ctx);
-        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
-            return Ok(Val::UNDEFINED);
-        }
-        later(ctx, id, "BrowserTab:OpenNote", move |s, id, _| {
-            s.open_browser_page_note(id);
-        })?;
-        Ok(Val::UNDEFINED)
-    });
-    // True while element picker or element-comment spotlight is active (`panel.tsx:1244`).
-    method(ctx, obj, "OverlayAccent", move |ctx, _| {
-        let v = read_tab(ctx, id, "BrowserTab.OverlayAccent", |app, id| {
-            Ok(app.browser_overlay_accent(id))
-        })?;
-        Ok(Val::bool(v))
-    });
-    method(ctx, obj, "IsPrivate", move |ctx, _| {
-        let v = read_tab(ctx, id, "BrowserTab.IsPrivate", |app, id| {
-            Ok(app
-                .workspace_panes
-                .browser
-                .host
-                .tab(id)
-                .is_some_and(|t| t.context.is_isolated() || t.preview.is_some()))
-        })?;
-        Ok(Val::bool(v))
-    });
-    method(ctx, obj, "CanOpenExternally", move |ctx, _| {
-        let v = read_tab(ctx, id, "BrowserTab.CanOpenExternally", |app, id| {
-            Ok(app.browser_tab_external_url(id).is_some())
-        })?;
-        Ok(Val::bool(v))
-    });
-    method(ctx, obj, "OpenExternally", move |ctx, _| {
-        let sc = scope::TabScope::capture(ctx);
-        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
-            return Ok(Val::UNDEFINED);
-        }
-        later(ctx, id, "BrowserTab:OpenExternally", move |s, id, tx| {
-            if s.live() {
-                if s.browser_tab_external_url(id).is_some() {
-                    s.open_browser_tab_externally(id, tx);
-                } else {
-                    crate::status_toast::fail(
-                        s,
-                        opencode_i18n::t!("rune.browser.menu.pageUnavailable").to_owned(),
-                        String::new(),
-                    );
-                }
+    chrome_tab_later(ctx, obj, id, "OpenNote", |s, id, _| s.open_browser_page_note(id));
+    chrome_tab_later(ctx, obj, id, "OpenExternally", |s, id, tx| {
+        if s.live() {
+            if s.browser_tab_external_url(id).is_some() {
+                s.open_browser_tab_externally(id, tx);
+            } else {
+                crate::status_toast::fail(
+                    s,
+                    opencode_i18n::t!("rune.browser.menu.pageUnavailable").to_owned(),
+                    String::new(),
+                );
             }
-        })?;
-        Ok(Val::UNDEFINED)
+        }
     });
-    method(ctx, obj, "Favicon", move |ctx, _| {
-        let v = read_tab(ctx, id, "BrowserTab.Favicon", |app, id| {
-            Ok(app.workspace_panes.browser.host.tab(id).and_then(|t| t.favicon.clone()))
-        })?;
-        Ok(opt_str_val(ctx, v.as_deref()))
+    chrome_tab_later(ctx, obj, id, "Focus", |s, id, tx| {
+        if s.active_browser_tab_id() == Some(id) {
+            tx.focus("browser-surface", false);
+            s.focus_browser_page(id);
+            s.workspace_panes.browser.host.focus_tab(id);
+        }
     });
     method(ctx, obj, "FindResult", move |ctx, _| {
-        let sc = scope::TabScope::capture(ctx);
-        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
+        if !is_builtin_chrome(ctx) {
             return Ok(Val::NULL);
         }
         let found = read_tab(ctx, id, "BrowserTab.FindResult", |app, id| {
-            Ok(app
-                .workspace_panes
-                .browser
-                .host
-                .tab(id)
-                .and_then(|t| t.find.matches().map(|(a, total)| (t.find.query().to_owned(), a, total))))
+            Ok(tab_of(app, id).and_then(|t| t.find.matches().map(|(a, total)| (t.find.query().to_owned(), a, total))))
         })?;
         Ok(match found {
             Some((query, active, total)) => data_to_val(
@@ -291,21 +221,15 @@ pub(super) fn tab_methods(
         })
     });
     method(ctx, obj, "Find", move |ctx, args| {
-        let sc = scope::TabScope::capture(ctx);
-        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
-            return Err(JsError::runtime(
-                "BrowserTab.Find is restricted to the built-in browser find bar.",
-            ));
+        if !is_builtin_chrome(ctx) {
+            return Err(JsError::runtime("BrowserTab.Find is restricted to the built-in browser find bar."));
         }
         let query = arg_str(ctx, args, 0)?;
         let forward = arg_opt_bool(args, 1)?.unwrap_or(true);
         let find_next = arg_opt_bool(args, 2)?.unwrap_or(false);
         later(ctx, id, "BrowserTab:Find", move |s, id, _| {
-            if let Some(res) = s.workspace_panes.browser.host.tab(id).map(|t| t.residency())
-                && matches!(
-                    res,
-                    browser_pane::TabResidency::Hibernated { .. } | browser_pane::TabResidency::Waking
-                )
+            if let Some(res) = tab_of(s, id).map(|t| t.residency())
+                && matches!(res, browser_pane::TabResidency::Hibernated { .. } | browser_pane::TabResidency::Waking)
             {
                 if res.is_hibernated() {
                     s.wake_browser_tab(id, s.active_browser_tab_id() == Some(id));
@@ -317,11 +241,8 @@ pub(super) fn tab_methods(
         Ok(Val::UNDEFINED)
     });
     method(ctx, obj, "StopFinding", move |ctx, args| {
-        let sc = scope::TabScope::capture(ctx);
-        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
-            return Err(JsError::runtime(
-                "BrowserTab.StopFinding is restricted to the built-in browser find bar.",
-            ));
+        if !is_builtin_chrome(ctx) {
+            return Err(JsError::runtime("BrowserTab.StopFinding is restricted to the built-in browser find bar."));
         }
         let clear = arg_opt_bool(args, 0)?.unwrap_or(true);
         later(ctx, id, "BrowserTab:StopFinding", move |s, id, _| {
@@ -329,89 +250,18 @@ pub(super) fn tab_methods(
         })?;
         Ok(Val::UNDEFINED)
     });
-    method(ctx, obj, "Focus", move |ctx, _| {
-        let sc = scope::TabScope::capture(ctx);
-        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
-            return Ok(Val::UNDEFINED);
-        }
-        later(ctx, id, "BrowserTab:Focus", move |s, id, tx| {
-            if s.active_browser_tab_id() == Some(id) {
-                tx.focus("browser-surface", false);
-                s.focus_browser_page(id);
-                s.workspace_panes.browser.host.focus_tab(id);
-            }
-        })?;
-        Ok(Val::UNDEFINED)
-    });
     method(ctx, obj, "ReloadIgnoreCache", move |ctx, _| {
-        later(ctx, id, "BrowserTab:ReloadIgnoreCache", move |s, id, _| {
-            s.workspace_panes.browser.host.clear_refusal(id);
-            s.workspace_panes.browser.proxy_wake_tried.remove(&id);
-            if s.workspace_panes.browser.host.tab(id).is_some_and(|t| t.residency().is_hibernated()) {
-                s.wake_browser_tab(id, s.active_browser_tab_id() == Some(id));
-                return;
-            }
-            s.ensure_preview_binding(id);
-            s.workspace_panes.browser.host.reload_ignore_cache(id);
-        })?;
+        later(ctx, id, "BrowserTab:ReloadIgnoreCache", |s, id, _| reload_tab(s, id, true))?;
         Ok(Val::UNDEFINED)
-    });
-    let id_str = id.to_string();
-    method(ctx, obj, "ClearCacheAsync", move |ctx, _| {
-        let target = clear_cache_fn.val(ctx);
-        let arg0 = ctx.new_str(&id_str);
-        call_fn_val(ctx, target, Val::UNDEFINED, &[arg0])
     });
     Ok(())
 }
 
 pub(super) fn clear_cache(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let id = arg_str(ctx, args, 0)?;
-    let scope = scope::TabScope::capture(ctx);
-    with_app("BrowserTab.ClearCacheAsync", |app| {
-        app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-            let failed = |message: String| map([("error", Data::String(message))]);
-            let Some(id) = id
-                .parse::<u64>()
-                .ok()
-                .filter(|&id| s.workspace_panes.browser.host.tab(id).is_some())
-            else {
-                return done.complete(failed(format!("No browser tab with tabID {id}")));
-            };
-            if let Err(err) = scope.check_tab(s, id, true) {
-                return done.complete(failed(err));
-            }
-            if let Some(res) = s.workspace_panes.browser.host.tab(id).map(|t| t.residency())
-                && matches!(
-                    res,
-                    browser_pane::TabResidency::Hibernated { .. } | browser_pane::TabResidency::Waking
-                )
-            {
-                if res.is_hibernated() && !s.wake_browser_tab(id, s.active_browser_tab_id() == Some(id)) {
-                    return done.complete(failed("Browser tab could not be woken.".to_owned()));
-                }
-                return done.complete(failed("Tab is waking; retry once loaded.".to_owned()));
-            }
-            if !s.workspace_panes.browser.host.has_live_sidecar() {
-                return done.complete(failed(not_running(&s.workspace_panes.browser.host.status())));
-            }
-            scope.mark_tab_driven(s, id);
-            s.workspace_panes.browser.host.freeze_tab(id, false);
-            match s.workspace_panes.browser.host.clear_site_cache(id) {
-                Ok(request) => {
-                    s.workspace_panes.browser.devtools.insert(
-                        request,
-                        crate::surfaces::browser::PendingDevtools {
-                            done,
-                            deadline: Instant::now() + DEVTOOLS_TIMEOUT,
-                            tab_id: id,
-                            is_dialog: false,
-                        },
-                    );
-                }
-                Err(err) => done.complete(failed(err)),
-            }
-        }));
-        Ok(())
+    devtools::run_devtools_tab_op(ctx, "BrowserTab.ClearCacheAsync", id, done, false, |s, id, scope| {
+        scope.mark_tab_driven(s, id);
+        s.workspace_panes.browser.host.freeze_tab(id, false);
+        s.workspace_panes.browser.host.clear_site_cache(id)
     })
 }

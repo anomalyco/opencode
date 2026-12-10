@@ -1,5 +1,6 @@
 //! `BrowserTab` JS handle builder and per-VM cached async wrappers.
 
+use browser_pane::BrowserTab;
 use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsResult, JsVal, Val, arg_opt_bool, arg_opt_decode, arg_opt_f64,
     arg_str, call_fn_val, data_to_val, json_to_data, method,
@@ -11,30 +12,21 @@ use super::{App, Dep, chrome, cx, devtools, scope, viewport, with_app};
 
 const TAB_ASYNCS_WRAPPER: &str = r#"
 return (function(rawDevtools, rawSiteCookies, rawClearSite, rawClearCache) {
+  function unwrap(p) {
+    return p.then(function(r) {
+      if (r && r.error) throw new Error(r.error);
+      return r ? r.result : null;
+    });
+  }
   return {
-    devtools(id, method, params, target) {
-      return rawDevtools(id, method, params, target).then(function(r) {
-        if (r && r.error) throw new Error(r.error);
-        return r ? r.result : null;
-      });
-    },
+    devtools(id, method, params, target) { return unwrap(rawDevtools(id, method, params, target)); },
     siteCookies(id) {
-      return rawSiteCookies(id).then(function(r) {
-        if (r && r.error) throw new Error(r.error);
-        const res = r ? r.result : null;
+      return unwrap(rawSiteCookies(id)).then(function(res) {
         return (res && typeof res === "object" && typeof res.cookies === "number") ? res.cookies : 0;
       });
     },
-    clearSite(id) {
-      return rawClearSite(id).then(function(r) {
-        if (r && r.error) throw new Error(r.error);
-      });
-    },
-    clearCache(id) {
-      return rawClearCache(id).then(function(r) {
-        if (r && r.error) throw new Error(r.error);
-      });
-    },
+    clearSite(id) { return unwrap(rawClearSite(id)).then(function() {}); },
+    clearCache(id) { return unwrap(rawClearCache(id)).then(function() {}); },
   };
 });
 "#;
@@ -66,21 +58,26 @@ fn tab_asyncs(ctx: &mut HostCtx<'_>) -> JsResult<BrowserTabAsyncs> {
         TAB_ASYNCS_WRAPPER,
         &[raw_devtools, raw_site_cookies, raw_clear_site, raw_clear_cache],
     )?;
-    let pin = |ctx: &mut HostCtx<'_>, obj: Val, name: &str| -> JsResult<JsVal> {
-        let v = ctx.obj_get_str(obj, name).unwrap_or(Val::UNDEFINED);
+    let pin = |ctx: &mut HostCtx<'_>, v: Val, name: &str| -> JsResult<JsVal> {
         JsVal::pin(ctx, v)
             .ok_or_else(|| JsError::runtime(format!("BrowserTab: failed to pin {name}")))
     };
+    let pin_prop = |ctx: &mut HostCtx<'_>, name: &str| -> JsResult<JsVal> {
+        pin(ctx, ctx.obj_get_str(wrapped, name).unwrap_or(Val::UNDEFINED), name)
+    };
     let built = BrowserTabAsyncs {
-        devtools: pin(ctx, wrapped, "devtools")?,
-        site_cookies: pin(ctx, wrapped, "siteCookies")?,
-        clear_site: pin(ctx, wrapped, "clearSite")?,
-        clear_cache: pin(ctx, wrapped, "clearCache")?,
-        read_file: JsVal::pin(ctx, raw_read_file)
-            .ok_or_else(|| JsError::runtime("BrowserTab: failed to pin readFile"))?,
+        devtools: pin_prop(ctx, "devtools")?,
+        site_cookies: pin_prop(ctx, "siteCookies")?,
+        clear_site: pin_prop(ctx, "clearSite")?,
+        clear_cache: pin_prop(ctx, "clearCache")?,
+        read_file: pin(ctx, raw_read_file, "readFile")?,
     };
     ctx.set_user_data(built.clone());
     Ok(built)
+}
+
+pub(super) fn tab_of(app: &App, id: u64) -> Option<&BrowserTab> {
+    app.workspace_panes.browser.host.tab(id)
 }
 
 /// Queues `f` for page `id` on the next poll, if it's still open and owned by the caller's session.
@@ -96,7 +93,7 @@ pub(super) fn later(
     with_app(what, |app| {
         scope.check_tab(app, id, true).map_err(JsError::runtime)?;
         app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-            if s.workspace_panes.browser.host.tab(id).is_some() && scope.check_tab(s, id, true).is_ok() {
+            if tab_of(s, id).is_some() && scope.check_tab(s, id, true).is_ok() {
                 tx.instant();
                 if mark_driven {
                     scope.mark_tab_driven(s, id);
@@ -122,6 +119,36 @@ pub(super) fn read_tab<R>(
     })
 }
 
+pub(super) fn tab_getter<R>(
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
+    id: u64,
+    name: &'static str,
+    read: impl Fn(&App, u64) -> R + 'static,
+    encode: impl Fn(&mut HostCtx<'_>, R) -> Val + 'static,
+) {
+    let what = format!("BrowserTab.{name}");
+    method(ctx, obj, name, move |ctx, _| {
+        let val = read_tab(ctx, id, &what, |app, id| Ok(read(app, id)))?;
+        Ok(encode(ctx, val))
+    });
+}
+
+pub(super) fn reload_tab(s: &mut App, id: u64, ignore_cache: bool) {
+    s.workspace_panes.browser.host.clear_refusal(id);
+    s.workspace_panes.browser.proxy_wake_tried.remove(&id);
+    if tab_of(s, id).is_some_and(|t| t.residency().is_hibernated()) {
+        s.wake_browser_tab(id, s.active_browser_tab_id() == Some(id));
+        return;
+    }
+    s.ensure_preview_binding(id);
+    if ignore_cache {
+        s.workspace_panes.browser.host.reload_ignore_cache(id);
+    } else {
+        s.workspace_panes.browser.host.reload(id);
+    }
+}
+
 /// Builds a `BrowserTab` JS handle for page `id`.
 pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
     let asyncs = tab_asyncs(ctx)?;
@@ -133,57 +160,56 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         cx::read(Dep::Browser);
         let scope = scope::TabScope::capture(ctx);
         let open = with_app("BrowserTab.IsOpen", |app| {
-            Ok(app.workspace_panes.browser.host.tab(id).is_some()
-                && scope.check_tab(app, id, false).is_ok())
+            Ok(tab_of(app, id).is_some() && scope.check_tab(app, id, false).is_ok())
         })?;
         Ok(Val::bool(open))
     });
-    method(ctx, obj, "Url", move |ctx, _| {
-        let u = read_tab(ctx, id, "BrowserTab.Url", |app, id| {
-            Ok(app.workspace_panes.browser.host.tab(id).map(|t| t.url.clone()).unwrap_or_default())
-        })?;
-        Ok(ctx.new_str(&u))
-    });
-    method(ctx, obj, "Title", move |ctx, _| {
-        let t = read_tab(ctx, id, "BrowserTab.Title", |app, id| {
-            Ok(app.workspace_panes.browser.host.tab(id).map(|t| t.title.clone()).unwrap_or_default())
-        })?;
-        Ok(ctx.new_str(&t))
-    });
-    for (name, field) in [("Loading", 0), ("CanGoBack", 1), ("CanGoForward", 2), ("Inspecting", 3)] {
+    let str_fields: [(&str, fn(&BrowserTab) -> &str); 2] = [
+        ("Url", |t| &t.url),
+        ("Title", |t| &t.title),
+    ];
+    for (name, get) in str_fields {
+        let what = format!("BrowserTab.{name}");
         method(ctx, obj, name, move |ctx, _| {
-            let v = read_tab(ctx, id, "BrowserTab", |app, id| {
-                Ok(app
-                    .workspace_panes
-                    .browser
-                    .host
-                    .tab(id)
-                    .is_some_and(|t| [t.loading, t.can_go_back, t.can_go_forward, t.inspecting][field]))
-            })?;
-            Ok(Val::bool(v))
+            let s = read_tab(ctx, id, &what, |app, id| Ok(tab_of(app, id).map(get).unwrap_or_default().to_owned()))?;
+            Ok(ctx.new_str(&s))
         });
     }
-    method(ctx, obj, "LoadError", move |ctx, _| {
-        let err = read_tab(ctx, id, "BrowserTab.LoadError", |app, id| {
-            Ok(app.workspace_panes.browser.host.tab(id).and_then(|t| t.load_error.clone()))
-        })?;
-        Ok(opt_str_val(ctx, err.as_deref()))
-    });
-    method(ctx, obj, "PreviewKind", move |ctx, _| {
-        let kind = read_tab(ctx, id, "BrowserTab.PreviewKind", |app, id| {
-            Ok(app.workspace_panes.browser.host.tab(id).and_then(|t| t.preview).map(|k| match k {
+    let bool_fields: [(&str, fn(&BrowserTab) -> bool); 4] = [
+        ("Loading", |t| t.loading),
+        ("CanGoBack", |t| t.can_go_back),
+        ("CanGoForward", |t| t.can_go_forward),
+        ("Inspecting", |t| t.inspecting),
+    ];
+    for (name, get) in bool_fields {
+        method(ctx, obj, name, move |ctx, _| {
+            Ok(Val::bool(read_tab(ctx, id, "BrowserTab", |app, id| Ok(tab_of(app, id).is_some_and(get)))?))
+        });
+    }
+    tab_getter(ctx, obj, id, "LoadError", |a, id| tab_of(a, id).and_then(|t| t.load_error.clone()), |c, v| opt_str_val(c, v.as_deref()));
+    tab_getter(
+        ctx,
+        obj,
+        id,
+        "PreviewKind",
+        |a, id| {
+            tab_of(a, id).and_then(|t| t.preview).map(|k| match k {
                 browser_pane::PreviewKindTag::Local => "local",
                 browser_pane::PreviewKindTag::Remote => "remote",
                 browser_pane::PreviewKindTag::Artifact => "artifact",
-            }))
-        })?;
-        Ok(opt_str_val(ctx, kind))
-    });
-    method(ctx, obj, "Refusal", move |ctx, _| {
-        let code = read_tab(ctx, id, "BrowserTab.Refusal", |app, id| {
+            })
+        },
+        opt_str_val,
+    );
+    tab_getter(
+        ctx,
+        obj,
+        id,
+        "Refusal",
+        |app, id| {
             // The engine and the address check know no workspace roots (files open as previews),
             // so translate refusal codes to match what this session's folder actually allows.
-            Ok(app.workspace_panes.browser.host.tab(id).and_then(|t| t.refusal.clone()).map(|code| {
+            tab_of(app, id).and_then(|t| t.refusal.clone()).map(|code| {
                 let sid = app.browser_tab_session(id);
                 let offers = app.browser_offers_workspace(sid);
                 if code == "browser.address.web" && offers {
@@ -195,36 +221,26 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
                 } else {
                     code
                 }
-            }))
-        })?;
-        Ok(opt_str_val(ctx, code.as_deref()))
-    });
-    method(ctx, obj, "Rejected", move |ctx, _| {
-        let n = read_tab(ctx, id, "BrowserTab.Rejected", |app, id| {
-            Ok(app.workspace_panes.browser.host.tab(id).map_or(0i64, |t| t.rejected as i64))
-        })?;
-        Ok(Val::from(n))
-    });
-    method(ctx, obj, "Files", move |ctx, _| {
-        let files = read_tab(ctx, id, "BrowserTab.Files", |app, id| {
-            Ok(app
-                .workspace_panes
-                .browser
-                .host
-                .tab(id)
+            })
+        },
+        |c, v| opt_str_val(c, v.as_deref()),
+    );
+    tab_getter(ctx, obj, id, "Rejected", |a, id| tab_of(a, id).map_or(0i64, |t| t.rejected as i64), |_, n| Val::from(n));
+    tab_getter(
+        ctx,
+        obj,
+        id,
+        "Files",
+        |a, id| {
+            tab_of(a, id)
                 .map(|t| t.files.iter().map(|f| json_to_data(&chrome::file_json(f))).collect())
-                .unwrap_or_default())
-        })?;
-        Ok(data_to_val(ctx, &Data::List(files)))
-    });
-    method(ctx, obj, "Zoom", move |ctx, _| {
-        let z = read_tab(ctx, id, "BrowserTab.Zoom", |app, id| {
-            Ok(app.workspace_panes.browser.host.tab(id).map_or(1.0, |t| t.zoom))
-        })?;
-        Ok(Val::num(z))
-    });
+                .unwrap_or_default()
+        },
+        |c, files| data_to_val(c, &Data::List(files)),
+    );
+    tab_getter(ctx, obj, id, "Zoom", |a, id| tab_of(a, id).map_or(1.0, |t| t.zoom), |_, z| Val::num(z));
     viewport::methods(ctx, obj, id)?;
-    chrome::tab_methods(ctx, obj, id, asyncs.clear_cache)?;
+    chrome::tab_methods(ctx, obj, id)?;
 
     method(ctx, obj, "Navigate", move |ctx, args| {
         let url = arg_str(ctx, args, 0)?;
@@ -250,22 +266,16 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
     for name in ["Back", "Forward", "Reload", "Stop"] {
         method(ctx, obj, name, move |ctx, _| {
             later(ctx, id, "BrowserTab", move |s, id, _| {
-                if name != "Stop" {
-                    s.workspace_panes.browser.host.clear_refusal(id);
-                }
                 if name == "Reload" {
-                    s.workspace_panes.browser.proxy_wake_tried.remove(&id);
-                    if s.workspace_panes.browser.host.tab(id).is_some_and(|t| t.residency().is_hibernated()) {
-                        s.wake_browser_tab(id, s.active_browser_tab_id() == Some(id));
-                        return;
-                    }
-                    s.ensure_preview_binding(id);
+                    return reload_tab(s, id, false);
                 }
                 let host = &mut s.workspace_panes.browser.host;
+                if name != "Stop" {
+                    host.clear_refusal(id);
+                }
                 match name {
                     "Back" => host.back(id),
                     "Forward" => host.forward(id),
-                    "Reload" => host.reload(id),
                     _ => host.stop(id),
                 }
             })?;
@@ -273,26 +283,19 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         });
     }
     method(ctx, obj, "SetZoom", move |ctx, args| {
-        let direction = arg_str(ctx, args, 0)?;
-        let step = match direction.as_str() {
+        let step = match arg_str(ctx, args, 0)?.as_str() {
             "in" => 1,
             "out" => -1,
             "reset" => 0,
-            other => {
-                return Err(JsError::runtime(format!(
-                    "BrowserTab.SetZoom: unknown direction {other:?}"
-                )));
-            }
+            other => return Err(JsError::runtime(format!("BrowserTab.SetZoom: unknown direction {other:?}"))),
         };
-        later(ctx, id, "BrowserTab:SetZoom", move |s, id, _| {
-            s.workspace_panes.browser.host.step_zoom(id, step)
-        })?;
+        later(ctx, id, "BrowserTab:SetZoom", move |s, id, _| s.workspace_panes.browser.host.step_zoom(id, step))?;
         Ok(Val::UNDEFINED)
     });
     method(ctx, obj, "Inspect", move |ctx, args| {
         let enabled = arg_opt_bool(args, 0)?;
         later(ctx, id, "BrowserTab:Inspect", move |s, id, _| {
-            let on = s.workspace_panes.browser.host.tab(id).is_some_and(|t| t.inspecting);
+            let on = tab_of(s, id).is_some_and(|t| t.inspecting);
             if enabled.is_none_or(|want| want != on) {
                 s.workspace_panes.browser.host.toggle_inspect(id);
             }
@@ -307,8 +310,7 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         Ok(Val::UNDEFINED)
     });
     method(ctx, obj, "Show", move |ctx, args| {
-        let o: opencode_plugin_spec::BrowserShowOptions =
-            arg_opt_decode(ctx, args, 0, "BrowserShowOptions")?;
+        let o: opencode_plugin_spec::BrowserShowOptions = arg_opt_decode(ctx, args, 0, "BrowserShowOptions")?;
         let scope = scope::TabScope::capture(ctx);
         later(ctx, id, "BrowserTab:Show", move |s, id, tx| {
             let Some(sid) = scope.target_session(s, o.session_id.as_deref()) else { return };
@@ -333,38 +335,23 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         Ok(Val::UNDEFINED)
     });
 
-    let id_dt = id_str.clone();
-    let fn_dt = asyncs.devtools;
-    method(ctx, obj, "DevtoolsAsync", move |ctx, args| {
-        let target = fn_dt.val(ctx);
-        let id_v = ctx.new_str(&id_dt);
-        call_fn_val(
-            ctx,
-            target,
-            Val::UNDEFINED,
-            &[id_v, args.get(0), args.get(1), args.get(2)],
-        )
-    });
-    let id_sc = id_str.clone();
-    let fn_sc = asyncs.site_cookies;
-    method(ctx, obj, "SiteCookiesAsync", move |ctx, _| {
-        let target = fn_sc.val(ctx);
-        let id_v = ctx.new_str(&id_sc);
-        call_fn_val(ctx, target, Val::UNDEFINED, &[id_v])
-    });
-    let id_cs = id_str.clone();
-    let fn_cs = asyncs.clear_site;
-    method(ctx, obj, "ClearSiteAsync", move |ctx, _| {
-        let target = fn_cs.val(ctx);
-        let id_v = ctx.new_str(&id_cs);
-        call_fn_val(ctx, target, Val::UNDEFINED, &[id_v])
-    });
-    let id_rf = id_str;
-    let fn_rf = asyncs.read_file;
-    method(ctx, obj, "ReadFileAsync", move |ctx, args| {
-        let target = fn_rf.val(ctx);
-        let id_v = ctx.new_str(&id_rf);
-        call_fn_val(ctx, target, Val::UNDEFINED, &[id_v, args.get(0)])
-    });
+    for (name, func, argc) in [
+        ("ClearCacheAsync", asyncs.clear_cache, 0),
+        ("DevtoolsAsync", asyncs.devtools, 3),
+        ("SiteCookiesAsync", asyncs.site_cookies, 0),
+        ("ClearSiteAsync", asyncs.clear_site, 0),
+        ("ReadFileAsync", asyncs.read_file, 1),
+    ] {
+        let id_s = id_str.clone();
+        method(ctx, obj, name, move |ctx, args| {
+            let target = func.val(ctx);
+            let mut argv = [Val::UNDEFINED; 4];
+            argv[0] = ctx.new_str(&id_s);
+            for (i, slot) in argv[1..=argc].iter_mut().enumerate() {
+                *slot = args.get(i);
+            }
+            call_fn_val(ctx, target, Val::UNDEFINED, &argv[..=argc])
+        });
+    }
     Ok(obj)
 }
