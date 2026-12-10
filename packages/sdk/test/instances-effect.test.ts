@@ -41,7 +41,7 @@ it.live(
       const secondScope = yield* Scope.fork(scope)
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
-      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer()))
       const configured: string[] = []
       const closed: number[] = []
       const executed: number[] = []
@@ -158,9 +158,7 @@ it.live(
   () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
-      const llm = yield* TestLLM.Test.pipe(
-        Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("Ready", "answer") })),
-      )
+      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer({ fallback: TestLLM.text("Ready", "answer") })))
       const configured: string[] = []
       const placements: Location.Ref[] = []
       const driver = WorkspaceDriver.make({

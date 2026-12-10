@@ -25,7 +25,7 @@ import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Working on it", "work") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Working on it", "work") })
 const it = testEffect(
   Layer.merge(
     llmLayer,

@@ -470,7 +470,7 @@ it.effect("regenerates a failed partial answer without mutating Session history"
     expect(yield* durableState(db, sessionID)).toEqual(before)
     // The retried attempt counts once.
     expect(recordedUsage(usageBefore, yield* usageState(db, sessionID))).toHaveLength(1)
-  }).pipe(Effect.provide(TestLLM.testLayer())),
+  }).pipe(Effect.provide(TestLLM.layer())),
 )
 
 it.effect(

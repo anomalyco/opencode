@@ -17,7 +17,7 @@ import { TestLLM } from "../src/testing.js"
 import { testEffect } from "./lib/effect.js"
 
 const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
-const it = testEffect(TestLLM.testLayer())
+const it = testEffect(TestLLM.layer())
 
 const read_file = tool({
   name: "read_file",

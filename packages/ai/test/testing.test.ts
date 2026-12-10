@@ -23,7 +23,7 @@ const request = ai.request({
   model: LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api }),
   prompt: "Say hello",
 })
-const it = testEffect(TestLLM.testLayer())
+const it = testEffect(TestLLM.layer())
 
 describe("TestLLM first-class client", () => {
   it.effect("returns scripted checkpoints only for trigger compaction", () =>
@@ -152,7 +152,7 @@ describe("TestLLM first-class client", () => {
   )
 
   testEffect(
-    TestLLM.testLayer({
+    TestLLM.layer({
       transformRequest: (request) => ({ ...request, affinity: "observation" }),
     }),
   ).effect("transforms observations without changing the request passed to the responder", () =>
@@ -216,7 +216,7 @@ describe("TestLLM first-class client", () => {
   )
 
   it.effect("builds independent state even when the same layer is provided concurrently", () => {
-    const layer = TestLLM.testLayer()
+    const layer = TestLLM.layer()
     const run = Effect.gen(function* () {
       const llm = yield* TestLLM.Test
       expect(yield* llm.requests()).toEqual([])

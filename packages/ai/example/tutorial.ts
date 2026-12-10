@@ -210,10 +210,10 @@ const FakeEcho = {
   }),
 }
 
-// 7. Run the fake provider offline. `AI.middleware` sees every HTTP
+// 7. Run the fake provider offline. `AI.layerMiddleware` sees every HTTP
 // request before it is sent; here it answers with two SSE frames instead of
 // calling the network.
-const fakeClients = AI.middleware((request) =>
+const fakeClients = AI.layerMiddleware((request) =>
   Effect.succeed(
     HttpClientResponse.fromWeb(
       request,
@@ -248,7 +248,7 @@ const generateImage = Effect.gen(function* () {
 })
 
 // Provide every modality client and its HTTP client once with
-// `AI.fetchLayer`; `AI.middleware` hooks every request, as the
+// `AI.layerFetch`; `AI.layerMiddleware` hooks every request, as the
 // fake example does. One example runs at a time so the tutorial does not spend
 // tokens on every path.
 const examples: Record<string, Effect.Effect<void, unknown, AI.Services>> = {
@@ -267,4 +267,4 @@ const name = process.argv[2] ?? "tools"
 if (!Object.hasOwn(examples, name))
   throw new Error(`Unknown example ${name}; pick one of ${Object.keys(examples).join(", ")}`)
 
-Effect.runPromise(examples[name].pipe(Effect.provide(name === "fake" ? fakeClients : AI.fetchLayer)))
+Effect.runPromise(examples[name].pipe(Effect.provide(name === "fake" ? fakeClients : AI.layerFetch)))

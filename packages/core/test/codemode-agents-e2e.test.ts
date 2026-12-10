@@ -137,7 +137,7 @@ const harness = Effect.fnUntraced(function* () {
   const scope = yield* Effect.scope
   const global = yield* Layer.buildWithScope(tempGlobalLayer, scope)
   const llmContext = yield* Layer.buildWithScope(
-    TestLLM.testLayer({ fallback: TestLLM.text("fallback", "fallback") }),
+    TestLLM.layer({ fallback: TestLLM.text("fallback", "fallback") }),
     scope,
   )
   const context = yield* Layer.buildWithScope(

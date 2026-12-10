@@ -256,7 +256,7 @@ for (const timing of ["start", "end"] as const)
       ]
       titleStream = (request) =>
         ai.stream({ ...request, model: openai({ apiKey: "test" }).model("title-model") }).pipe(
-          Stream.provide(AI.fetchLayer),
+          Stream.provide(AI.layerFetch),
           Stream.provideService(
             FetchHttpClient.Fetch,
             Object.assign(

@@ -23,7 +23,7 @@ import { testEffect } from "./lib/effect"
 
 // CORE-13: a move wakes the fork to apply the Location handoff, and that drain also promotes the
 // pending <fork-notice> steer, so a fresh fork burns a model turn with no user prompt.
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Unexpected turn", "unexpected") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Unexpected turn", "unexpected") })
 const it = testEffect(
   Layer.merge(
     llmLayer,

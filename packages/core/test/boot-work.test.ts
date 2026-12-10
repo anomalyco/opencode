@@ -110,7 +110,7 @@ const countingGitLookups = Effect.acquireRelease(
   (sync) => Effect.sync(() => void (whichPkg.sync = sync)),
 )
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Done", "done") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Done", "done") })
 const it = testEffect(
   Layer.merge(
     llmLayer,

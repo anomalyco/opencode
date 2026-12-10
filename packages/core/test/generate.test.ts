@@ -73,7 +73,7 @@ const aisdk = Layer.mock(AISDK.Service, {
   },
   model: () => Effect.succeed(runtime),
 })
-const client = TestLLM.testLayer({ fallback: TestLLM.text("OK", "generate") })
+const client = TestLLM.layer({ fallback: TestLLM.text("OK", "generate") })
 
 const resolver = ModelResolver.layer.pipe(
   Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
@@ -84,7 +84,7 @@ const generateDeps = Layer.mergeAll(App.layer(), models, aiHttp(FetchHttpClient.
 const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, client, generateDeps))))
 const resolverIt = testEffect(resolver)
 const retryIt = testEffect(
-  Generate.layer.pipe(Layer.provideMerge(Layer.mergeAll(resolver, TestLLM.testLayer(), generateDeps))),
+  Generate.layer.pipe(Layer.provideMerge(Layer.mergeAll(resolver, TestLLM.layer(), generateDeps))),
 )
 
 it.effect("loads dynamic AI SDK models", () =>

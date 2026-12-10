@@ -276,7 +276,7 @@ describe("ai.generate with a Standard Schema", () => {
 
 describe("schema on ai.stream and ai.loop", () => {
   const City = Schema.Struct({ city: Schema.String })
-  const scripted = testEffect(TestLLM.testLayer())
+  const scripted = testEffect(TestLLM.layer())
   const echo = tool({
     name: "echo",
     description: "Echo a value.",

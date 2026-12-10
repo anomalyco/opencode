@@ -67,7 +67,7 @@ const program = Effect.gen(function* () {
 })
 
 // Every client over `fetch`; `AI.layerWith(http)` runs them on another `HttpClient`.
-await Effect.runPromise(program.pipe(Effect.provide(AI.fetchLayer)))
+await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch)))
 ```
 
 Credentials belong to the provider: `openai({ apiKey })` makes one credential that every model from that provider
@@ -379,7 +379,7 @@ const image = Effect.gen(function* () {
 })
 
 // `ai.file` / `ai.write` use the Effect `FileSystem` service; provide your platform's layer.
-await Effect.runPromise(image.pipe(Effect.provide(AI.fetchLayer), Effect.provide(NodeFileSystem.layer)))
+await Effect.runPromise(image.pipe(Effect.provide(AI.layerFetch), Effect.provide(NodeFileSystem.layer)))
 ```
 
 Advanced: `AI.layer` requires Effect's standard `HttpClient.HttpClient`; `AI.layerWith(http)` provides `AI` over
@@ -388,18 +388,18 @@ Advanced: `AI.layer` requires Effect's standard `HttpClient.HttpClient`; `AI.lay
 type-checking with `HttpClient` left in the requirements. A client that presents client certificates reads the
 request's `http.tls` from `AI.CurrentTls`.
 
-To share a policy such as logging across every client, wrap the clients once with `AI.middleware`:
+To share a policy such as logging across every client, wrap the clients once with `AI.layerMiddleware`:
 
 ```ts
-const logged = AI.middleware((request, next) =>
+const logged = AI.layerMiddleware((request, next) =>
   Effect.log(`${request.method} ${request.url}`).pipe(Effect.andThen(next(request))),
-) // over AI.fetchLayer, or pass another layer such as AI.layerWith(http)
+) // over AI.layerFetch, or pass another layer such as AI.layerWith(http)
 
 // or, from `@opencode/ai`, AI.make({ middleware }) with a FetchMiddleware
 ```
 
 To hook only some calls, such as adding a per-user header, scope middleware to them. It runs on every provider request
-they make, whatever the modality: submits, polls, results and cancels. `AI.middleware` wraps it.
+they make, whatever the modality: submits, polls, results and cancels. `AI.layerMiddleware` wraps it.
 
 ```ts
 // Effect: an Effect or a Stream
@@ -550,7 +550,7 @@ const program = ai.decision.generate({
   ],
 })
 
-const response = await Effect.runPromise(program.pipe(Effect.provide(AI.fetchLayer)))
+const response = await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch)))
 const [refund, department] = response.answers
 ```
 
@@ -905,7 +905,7 @@ const request = ai.request({
   maxTokens: 1536,
 })
 
-const response = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(AI.fetchLayer)))
+const response = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(AI.layerFetch)))
 console.log(Message.text(response.message))
 ```
 
@@ -1583,7 +1583,7 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`Media`** — the shared asset type (`Media.Asset`, `Media.Source`) and constructors used by messages, tool results, and media requests.
 - **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input.
 - **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`.
-- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires Effect's `HttpClient.HttpClient`; `AI.layerWith(http)` and `AI.fetchLayer` provide `AI` and the client in one layer. `AI.middleware` and `AI.withMiddleware` hook HTTP for every call or for one Effect or Stream, and `AI.CurrentTls` carries a request's client certificate to the `HttpClient`.
+- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires Effect's `HttpClient.HttpClient`; `AI.layerWith(http)` and `AI.layerFetch` provide `AI` and the client in one layer. `AI.layerMiddleware` and `AI.withMiddleware` hook HTTP for every call or for one Effect or Stream, and `AI.CurrentTls` carries a request's client certificate to the `HttpClient`.
 - **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `stream`, `loop`, `compact`, `canCompact`) at the top level plus `image`, `video`, `speech`, `transcription`, `decision` and `embedding` as Promise / `AsyncIterable` APIs, plus `file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize` for assets. `AI.make({ fetch?, middleware? })` builds a client with its own `fetch` and client-wide `middleware`. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
 - **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Extraction` and `Realtime`. See [Experimental](#experimental).
 
@@ -1618,14 +1618,14 @@ const response = await Effect.runPromise(
       total: { type: "number", decimals: 2, unit: "USD" },
       contacts: { type: "list", items: "text" },
     },
-  }).pipe(Effect.provide(AI.fetchLayer)),
+  }).pipe(Effect.provide(AI.layerFetch)),
 )
 response.answers.total.value // 1080, or null when the input does not say
 ```
 
 Value answers carry `guess`, `nullProbability` and `confidence`; text answers carry a `span` into `input`. Estimates and
 forecasts return `median`, `p10` and `p90`. Field options other than `type`, `instructions` and `nullThreshold` go to
-Clairic as written. Extraction is Effect-only: provide `AI.fetchLayer` (or any `HttpClient`). Images are
+Clairic as written. Extraction is Effect-only: provide `AI.layerFetch` (or any `HttpClient`). Images are
 not supported yet.
 
 ## Testing
@@ -1643,10 +1643,10 @@ const programWithTestClient = Effect.gen(function* () {
   const result = yield* program
   console.log(yield* test.requests())
   return result
-}).pipe(Effect.provide(TestLLM.testLayer()))
+}).pipe(Effect.provide(TestLLM.layer()))
 ```
 
-`testLayer()` provides its text operations under `AI.Service` and the full object under `TestLLM.Test`. Production
+`TestLLM.layer()` provides its text operations under `AI.Service` and the full object under `TestLLM.Test`. Production
 consumes the normal service; tests use the additional controls. Each layer build has fresh state. The `AI` it provides
 implements text only; media calls fail as not implemented.
 
@@ -1752,13 +1752,13 @@ In Effect, a pool is a scoped resource that calls read from context as `WebSocke
 ```ts
 import { AI, ai, WebSocket } from "@opencode/ai/effect"
 
-const layer = Layer.mergeAll(AI.fetchLayer, WebSocket.layer({ fallback: "sticky" }))
+const layer = Layer.mergeAll(AI.layerFetch, WebSocket.layer({ fallback: "sticky" }))
 const program = ai.generate({ model, messages }, { webSocket: { session: "chat-123" } }).pipe(Effect.provide(layer))
 
 // Or hold the pool yourself, closed when its scope closes
 const scoped = Effect.gen(function* () {
   const pool = yield* WebSocket.pool({ onEvent: (event) => Effect.log(event.type) })
-  yield* program.pipe(Effect.provide(Layer.mergeAll(AI.fetchLayer, Layer.succeed(WebSocket.Service, pool))))
+  yield* program.pipe(Effect.provide(Layer.mergeAll(AI.layerFetch, Layer.succeed(WebSocket.Service, pool))))
 })
 ```
 
@@ -2196,7 +2196,7 @@ const echo = Api.make({
 asset.
 ## Effect
 
-This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.fetchLayer` (or `AI.layerWith(http)`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.
+This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.layerFetch` (or `AI.layerWith(http)`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.
 
 ## See also
 
