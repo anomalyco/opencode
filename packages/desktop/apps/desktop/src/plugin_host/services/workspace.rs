@@ -256,12 +256,10 @@ fn write_confined_atomic(
             if !create_dirs {
                 return Err("parent directory does not exist".into());
             }
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create directories: {e}"))?;
-            std::fs::canonicalize(parent)
-                .map_err(|e| format!("cannot resolve parent directory: {e}"))?
+            std::fs::create_dir_all(parent).map_err(|e| io_fail("failed to create directories", &e))?;
+            std::fs::canonicalize(parent).map_err(|e| io_fail("cannot resolve parent directory", &e))?
         }
-        Err(e) => return Err(format!("cannot resolve parent directory: {e}")),
+        Err(e) => return Err(io_fail("cannot resolve parent directory", &e)),
     };
     if !canon_parent.starts_with(&canon_root) {
         return Err("parent directory escapes the active workspace".into());
@@ -271,7 +269,7 @@ fn write_confined_atomic(
     let existing_perms = match std::fs::symlink_metadata(&final_target) {
         Ok(meta) if meta.file_type().is_symlink() => {
             let canon_link = std::fs::canonicalize(&final_target)
-                .map_err(|e| format!("cannot resolve symlink target: {e}"))?;
+                .map_err(|e| io_fail("cannot resolve symlink target", &e))?;
             if !canon_link.starts_with(&canon_root) {
                 return Err("target symlink escapes the active workspace".into());
             }
@@ -295,7 +293,7 @@ fn write_confined_atomic(
         .write(true)
         .create_new(true)
         .open(&tmp_path)
-        .map_err(|e| format!("failed to create temp file: {e}"))?;
+        .map_err(|e| io_fail("failed to create temp file", &e))?;
     let write_res = (|| -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -314,6 +312,14 @@ fn write_confined_atomic(
         return Err(format!("atomic rename failed: {e}"));
     }
     Ok(())
+}
+
+/// `<what>: <error>` for a failed step of [`write_confined_atomic`], kept off its happy path.
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+fn io_fail(what: &str, e: &std::io::Error) -> String {
+    format!("{what}: {e}")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -597,7 +603,7 @@ fn search_local_workspace(root: &str, query: &str, limit: usize) -> Vec<String> 
             files.select_nth_unstable(limit);
             files.truncate(limit);
         }
-        files.sort();
+        files.sort_unstable();
         return files;
     }
     let mut ranked =

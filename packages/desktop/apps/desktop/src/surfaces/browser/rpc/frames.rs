@@ -494,7 +494,7 @@ impl TabFrameState {
                 urls.push(url.clone());
             }
         }
-        urls.sort();
+        urls.sort_unstable();
         urls.dedup();
         Ok(urls)
     }

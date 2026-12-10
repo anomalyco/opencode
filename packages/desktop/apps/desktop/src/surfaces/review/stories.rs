@@ -82,31 +82,33 @@ fn setup_review(s: &mut App, _play: &mut Play<'_, App>) {
 }
 
 fn long_overview_diff() -> FileDiff {
-    let mut old = String::new();
-    let mut new = String::new();
+    use std::fmt::Write as _;
+    // ~220 lines of ~70 bytes each: one allocation per side, no per-line `format!` strings.
+    let mut old = String::with_capacity(16 * 1024);
+    let mut new = String::with_capacity(16 * 1024);
     for i in 1..=220u32 {
         match i {
             14..=18 => {
-                new.push_str(&format!("const RETRY_STEP_{i} = {} // added backoff tier\n", i * 50));
+                writeln!(new, "const RETRY_STEP_{i} = {} // added backoff tier", i * 50).ok();
             }
             52..=56 => {
-                old.push_str(&format!("  legacyFlush({i}) // removed blocking flush\n"));
+                writeln!(old, "  legacyFlush({i}) // removed blocking flush").ok();
             }
             98..=104 => {
-                old.push_str(&format!("  if (queue.length > {i}) dropOldest()\n"));
-                new.push_str(&format!("  if (queue.length > {i}) compactQueue({i})\n"));
+                writeln!(old, "  if (queue.length > {i}) dropOldest()").ok();
+                writeln!(new, "  if (queue.length > {i}) compactQueue({i})").ok();
             }
             148..=154 => {
-                new.push_str(&format!("  metrics.recordSpan(\"sync-{i}\", elapsedMs)\n"));
+                writeln!(new, "  metrics.recordSpan(\"sync-{i}\", elapsedMs)").ok();
             }
             195..=202 => {
-                old.push_str(&format!("  console.warn(\"stale frame {i}\")\n"));
-                new.push_str(&format!("  scheduler.scheduleRecovery({i})\n"));
+                writeln!(old, "  console.warn(\"stale frame {i}\")").ok();
+                writeln!(new, "  scheduler.scheduleRecovery({i})").ok();
             }
             _ => {
-                let line = format!("export function step{i}(state: State): number {{ return state.tick + {i} }}\n");
-                old.push_str(&line);
-                new.push_str(&line);
+                let at = new.len();
+                writeln!(new, "export function step{i}(state: State): number {{ return state.tick + {i} }}").ok();
+                old.push_str(&new[at..]);
             }
         }
     }

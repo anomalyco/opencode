@@ -292,13 +292,19 @@ struct Contender {
     exited: Option<(ExitStatus, Instant)>,
 }
 
+/// The error shown when the service command can't even start, kept off the spawn path.
+#[cold]
+#[inline(never)]
+fn start_failed(e: std::io::Error) -> String {
+    format!("Failed to start server: {e}")
+}
+
 impl Contender {
     fn spawn(command: &[String], env: &BTreeMap<String, String>) -> Result<Self, String> {
         let Some((program, args)) = command.split_first() else {
             return Err("Missing service command".into());
         };
-        let mut child = process::spawn_detached(program, args, env)
-            .map_err(|e| format!("Failed to start server: {e}"))?;
+        let mut child = process::spawn_detached(program, args, env).map_err(start_failed)?;
         let pid = child.id();
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let stderr_eof = Arc::new(AtomicBool::new(child.stderr.is_none()));

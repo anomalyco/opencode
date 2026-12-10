@@ -74,13 +74,15 @@ pub fn list(s: &App) -> Vec<Entry> {
 /// The servers Home, tabs, inbox, and sidebars show: those not hidden, falling back to the
 /// app's own when every server is hidden (`resolveVisibleServers`).
 pub fn visible(s: &App) -> Vec<Entry> {
-    let all = list(s);
+    let mut all = list(s);
     let hidden = crate::projects::home::hidden();
-    let shown: Vec<Entry> = all.iter().filter(|e| !hidden.contains(&e.key())).cloned().collect();
-    if !shown.is_empty() || all.is_empty() {
-        return shown;
+    // Every server hidden (or none listed): keep the first, without cloning the rest.
+    if all.iter().all(|e| hidden.contains(&e.key())) {
+        all.truncate(1);
+        return all;
     }
-    all.into_iter().take(1).collect()
+    all.retain(|e| !hidden.contains(&e.key()));
+    all
 }
 
 /// Whether server `key` is currently hidden (`servers.isHidden`, `opencode#67520`).

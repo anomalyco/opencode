@@ -438,7 +438,7 @@ mod review {
         let mut out = String::with_capacity(32);
         for b in bytes {
             use std::fmt::Write as _;
-            let _ = write!(out, "{b:02x}");
+            write!(out, "{b:02x}").ok();
         }
         Some(out)
     }

@@ -396,6 +396,7 @@ fn mimalloc_pages() -> String {
         }
         true
     }
+    use std::fmt::Write as _;
     let mut out = String::new();
     for (name, abandoned) in [("live", false), ("abandoned", true)] {
         let mut by = std::collections::BTreeMap::<usize, [usize; 4]>::new();
@@ -405,9 +406,9 @@ fn mimalloc_pages() -> String {
         let mut rows: Vec<_> = by.into_iter().collect();
         rows.sort_unstable_by_key(|(size, [_, _, u, os])| (std::cmp::Reverse(os.saturating_sub(*u)), *size));
         let total = rows.iter().fold([0usize; 4], |t, (_, r)| [t[0] + r[0], t[1] + r[1], t[2] + r[2], t[3] + r[3]]);
-        out.push_str(&format!("{name} total {} {} {} {}\n", total[0], total[1], total[2], total[3]));
+        writeln!(out, "{name} total {} {} {} {}", total[0], total[1], total[2], total[3]).ok();
         for (size, [pages, committed, used, os]) in rows.iter().take(30) {
-            out.push_str(&format!("{name} size {size} {pages} {committed} {used} {os}\n"));
+            writeln!(out, "{name} size {size} {pages} {committed} {used} {os}").ok();
         }
     }
     unsafe extern "C" {

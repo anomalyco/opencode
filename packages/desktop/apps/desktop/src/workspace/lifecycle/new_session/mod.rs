@@ -317,16 +317,16 @@ impl App {
                         info.idle = old.idle;
                     }
                     if info.title.is_empty() && !old.title.is_empty() {
-                        info.title = old.title.clone();
+                        info.title.clone_from(&old.title);
                     }
                     if info.project.is_empty() && !old.project.is_empty() {
-                        info.project = old.project.clone();
+                        info.project.clone_from(&old.project);
                     }
                     if info.agent.is_empty() && !old.agent.is_empty() {
-                        info.agent = old.agent.clone();
+                        info.agent.clone_from(&old.agent);
                     }
                     if info.model.is_none() && old.model.is_some() {
-                        info.model = old.model.clone();
+                        info.model.clone_from(&old.model);
                     }
                 }
                 Some(crate::incoming::reply(self, Incoming::Info(info), tx))

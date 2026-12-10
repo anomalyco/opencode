@@ -229,7 +229,7 @@ fn step_dialog(s: &mut App, tx: &mut Tx, step: impl FnOnce(&mut Dialog) -> Optio
         // The machine moved an address from the link field to the address field.
         if let Some(state) = d.session.state() {
             let (method, url, link) = (state.method, state.draft.url.clone(), state.draft.link.clone());
-            if before != (method, url.clone(), link.clone()) {
+            if before.0 != method || before.1 != url || before.2 != link {
                 if d.url.text != url {
                     d.url = TextEdit::new(&url);
                 }
@@ -369,7 +369,7 @@ fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(Stri
         None => match pairing::redeem(&link) {
             pairing::Redeemed::Paired(p) => p,
             pairing::Redeemed::Expired => return failed(Error::Redeem(t!("server.connect.link.expired").to_owned())),
-            pairing::Redeemed::Unreachable => return failed(Error::Redeem(opencode_i18n::t!("server.connect.link.unreachable", url = link.urls.join(", ")).to_owned())),
+            pairing::Redeemed::Unreachable => return failed(Error::Redeem(opencode_i18n::t!("server.connect.link.unreachable", url = link.urls.join(", ")))),
         },
     };
     if let Some(url) = preferred.filter(|u| *u != paired.url)

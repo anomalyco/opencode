@@ -325,9 +325,9 @@ impl binding::Service for ComposerServiceHost {
                 }
                 tx.instant();
                 let key = sel.model.key();
-                sel.model.variant = normalized.clone();
-                sel.effort = Effort::Chosen;
                 s.composer_ext.pickers.prefs.set_variant(&key, &normalized);
+                sel.model.variant = normalized;
+                sel.effort = Effort::Chosen;
                 commit_picker(s, scope, sel);
             }));
             Ok(true)
