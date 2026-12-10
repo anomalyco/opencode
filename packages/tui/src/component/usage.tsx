@@ -17,7 +17,6 @@ import {
   formatDay,
   formatReset,
   goActionLabel,
-  goPlan,
   goWindowName,
   limitScope,
   modelUsage,
@@ -336,7 +335,7 @@ function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: 
   if (!funding && error.type !== "provider.go-limit" && error.type !== "provider.go-access") return
   const refusal = GoRefusal.decode(error.response?.body)
   if (!refusal) return
-  const plan = goPlan(refusal.product)
+  const plan = GoRefusal.planName(refusal.product)
   const links = [refusal.action, refusal.secondary].flatMap((action) =>
     action ? [{ label: `${goActionLabel(action.kind, plan)}:`, href: action.url }] : [],
   )

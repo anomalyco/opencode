@@ -103,15 +103,6 @@ const windowKeys = {
   monthly: "session.goLimit.window.monthly",
 } as const
 
-// The plan OpenCode Console names in a Go refusal's metadata, as its steps and titles name it.
-function goPlan(product: string | undefined) {
-  if (product === "go-teams") return "Go Teams"
-
-  if (product === "go-plus") return "Go Plus"
-
-  return "Go"
-}
-
 function goLimit(locale: string, event: StepFailure): GoLimit {
   const metadata = Option.getOrUndefined(decodeGoLimitBody(event.data.error.response?.body))?.metadata
   const workspace = metadata?.workspace
@@ -148,7 +139,7 @@ export function SessionGoLimitTray(props: {
     if (!refusal) return
 
     // Go Plus and Go Teams name themselves. Titles name OpenCode, as the TUI's notices do.
-    const product = goPlan(refusal.product)
+    const product = GoRefusal.planName(refusal.product)
     const plan = `OpenCode ${product}`
 
     const actions = [refusal.action, refusal.secondary].flatMap((action) =>

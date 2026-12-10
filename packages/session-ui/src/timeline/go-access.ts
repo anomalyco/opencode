@@ -94,16 +94,7 @@ function goPlan(product: string | undefined): TurnErrorInfo["goProduct"] {
 
 /** The plan a Go row names: OpenCode Go, Go Plus or Go Teams. */
 export function goProductName(row: Pick<TurnErrorInfo, "goProduct">) {
-  return `OpenCode ${goShortName(row)}`
-}
-
-// The plan as a step names it, such as "Renew Go Plus".
-function goShortName(row: Pick<TurnErrorInfo, "goProduct">) {
-  if (row.goProduct === "go-teams") return "Go Teams"
-
-  if (row.goProduct === "go-plus") return "Go Plus"
-
-  return "Go"
+  return `OpenCode ${GoRefusal.planName(row.goProduct)}`
 }
 
 /** The name of the Go window a usage limit row names, such as "5-hour", or undefined. */
@@ -119,7 +110,7 @@ export function goWindowLabel(row: Pick<TurnErrorInfo, "goWindow">, i18n: UiI18n
 
 /** The label of the step a Go access row links, naming Go Plus or Go Teams like the composer's tray. */
 export function goActionLabel(row: Pick<TurnErrorInfo, "goActionKind" | "goProduct">, i18n: UiI18n) {
-  const product = goShortName(row)
+  const product = GoRefusal.planName(row.goProduct)
 
   if (row.goActionKind === "renew") return i18n.t("ui.sessionTurn.goAction.renew", { product })
 
