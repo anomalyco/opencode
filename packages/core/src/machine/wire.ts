@@ -39,6 +39,10 @@ export type Signal = typeof Signal.Type
 
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
+/** Lowest wire protocol version this home speaks (wire-v3 framed JSON). */
+export const PROTOCOL_MIN = 3
+/** Highest wire protocol version this home speaks (wire-v4 mux-v1). */
+export const PROTOCOL_MAX = 4
 /** The worker version this home recommends to a worker it refuses, and updates a machine to when none is named. */
 export const WORKER_VERSION = "0.2.0"
 
@@ -52,6 +56,12 @@ export const StatResult = FileInfo
 export const ListResult = Schema.Array(Schema.Struct({ name: Schema.String, type: FileType }))
 /** What `read` answers. */
 export const ReadResult = Schema.Struct({ info: FileInfo, bytes: Bytes })
+/** A file-operation error returned over `fs` RPCs or `bulk` channels. */
+export const FsError = Schema.Union([
+  Schema.Struct({ kind: Schema.Literals(["not_found", "failed"]), message: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("wrong_kind"), message: Schema.String, actual: FileType }),
+])
+export type FsError = typeof FsError.Type
 
 const exit = { type: Schema.Literal("exit"), id: ProcessID, bytes: NonNegativeInt }
 const exitOutput = {
@@ -75,7 +85,7 @@ const listed = { id: ProcessID, pid: NonNegativeInt, bytes: NonNegativeInt }
 export const Hello = Schema.Struct({
   type: Schema.Literal("hello"),
   /** The version of the messages after the handshake: a home that does not know a worker's version ends the connection. */
-  protocol: Schema.Literal(3),
+  protocol: Schema.Literals([3, 4]),
   /** Node's name for the worker's OS: `win32` gives the machine Windows path rules. */
   os: Schema.String,
   arch: Schema.String,
@@ -145,10 +155,7 @@ export const FromWorker = Schema.Union([
   Schema.Struct({
     ...fs,
     ok: Schema.Literal(false),
-    error: Schema.Union([
-      Schema.Struct({ kind: Schema.Literals(["not_found", "failed"]), message: Schema.String }),
-      Schema.Struct({ kind: Schema.Literal("wrong_kind"), message: Schema.String, actual: FileType }),
-    ]),
+    error: FsError,
   }),
   /** The one answer to each peer request, with its `req`. */
   Schema.Struct({ type: Schema.Literal("peer"), ...peer, ok: Schema.Literal(true) }),
