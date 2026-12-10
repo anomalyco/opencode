@@ -15,8 +15,10 @@ import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
 import { Location } from "../../location.js"
 import { Model } from "../../model.js"
+import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
+import { Worktree } from "../../worktree.js"
 import { toolFailure } from "../runtime.js"
 
 /** Message metadata key naming the session a prompt was sent from. */
@@ -63,13 +65,29 @@ export const Plugin = {
   id: "opencode.tool.cross-session",
   effect: Effect.fn("CrossSessionTools.Plugin")(function* (ctx: Context) {
     const sessions = yield* Session.Service
+    const agents = yield* Agent.Service
+    const permission = yield* Permission.Service
     const config = yield* Config.Service
     const flags = yield* Flag.Service
     const models = yield* Model.Service
     const access = yield* FileAccess.Service
     const fs = yield* FSUtil.Service
     const environment = yield* Environment.Service
+    const worktree = yield* Worktree.Service
     const enabled = () => flags.current().session_tools.enabled
+
+    // Another session acts with its own permissions in its own directory, so reaching one outside this project needs
+    // the same approval as reaching outside it directly. The project's own worktrees don't.
+    const authorizeDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, context: FileAccess.Invocation) {
+      const target = yield* access.resolve({ path: directory, kind: "directory" })
+      if (!target.externalDirectory) return
+      // A directory outside any repository has no project, and so no worktrees.
+      const worktrees = yield* worktree
+        .list({ projectID: ctx.location.project.id })
+        .pipe(Effect.catchTag("Project.NotFoundError", () => Effect.succeed([])))
+      if (worktrees.some((worktree) => FSUtil.contains(worktree.directory, directory))) return
+      yield* access.authorizeExternal([target], context)
+    })
 
     // A prompt from another session reads like one from the user, so say where it came from and that it needs no reply.
     const notice = (event: SessionHooks["context"]) =>
@@ -115,14 +133,22 @@ export const Plugin = {
               )
               if (!(yield* fs.isDir(directory)))
                 return yield* new ToolFailure({ message: `Directory does not exist: ${directory}` })
-              // The new session works in that directory, so leaving the project needs the same approval as reaching
-              // outside it. The project's own worktrees don't.
-              const target = yield* access.resolve({ path: directory, kind: "directory" })
-              const worktrees = target.externalDirectory
-                ? yield* ctx.worktree.list({ projectID: ctx.location.project.id })
-                : []
-              if (!worktrees.some((worktree) => FSUtil.contains(worktree.directory, directory)))
-                yield* access.authorizeExternal([target], context)
+              yield* authorizeDirectory(directory, context)
+              // Like a subagent, the new session runs as an agent the user may not have allowed this session to start.
+              const agent = yield* agents.resolve(input.agent)
+              if (agent === undefined || agent.hidden || agent.mode === "subagent")
+                return yield* new ToolFailure({
+                  message:
+                    input.agent === undefined
+                      ? "There is no default agent to run the session."
+                      : `Agent ${input.agent} can't run a top-level session.`,
+                })
+              yield* permission.assert({
+                action: createName,
+                resources: [agent.id],
+                save: [agent.id],
+                ...Permission.invocation(context),
+              })
               const model =
                 input.model === undefined
                   ? caller.model
@@ -132,8 +158,11 @@ export const Plugin = {
               const session = yield* sessions.create({
                 location: Location.Ref.make({ directory }),
                 ...(input.title === undefined ? {} : { title: input.title }),
-                ...(input.agent === undefined ? {} : { agent: Agent.ID.make(input.agent) }),
+                agent: agent.id,
                 ...(model === undefined ? {} : { model }),
+                // Carry the caller's session restrictions and host metadata, as a subagent would.
+                ...(caller.permissions === undefined ? {} : { permissions: caller.permissions }),
+                ...(caller.metadata === undefined ? {} : { metadata: caller.metadata }),
               })
               if (input.prompt !== undefined)
                 yield* sessions.prompt({
@@ -172,6 +201,7 @@ export const Plugin = {
                   })
                 id = (yield* sessions.get(id)).parentID
               }
+              yield* authorizeDirectory(target.location.directory, context)
               const delivery = input.queue ? ("queue" as const) : ("steer" as const)
               const item = yield* sessions.prompt({
                 sessionID: target.id,

@@ -11,6 +11,8 @@ import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Instructions } from "@opencode/core/instructions/index"
 import { Location } from "@opencode/core/location"
 import { Mcp } from "@opencode/core/mcp/index"
+import { Plugin } from "@opencode/core/plugin"
+import { PluginHost } from "@opencode/core/plugin/host"
 import { ReferenceInstructions } from "@opencode/core/reference/instructions"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
@@ -25,7 +27,7 @@ import fs from "fs"
 import os from "os"
 import path from "path"
 import { testEffect } from "./lib/effect"
-import { codeModeListings, registerToolPlugin, toolIdentity } from "./lib/tool"
+import { codeModeListings, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer } from "./plugin/fixture"
 
 const emptyInstructions = () => Effect.succeed(Instructions.empty)
@@ -66,7 +68,7 @@ const setup = Effect.gen(function* () {
   const agents = yield* Agent.Service
   const sessions = yield* Session.Service
   const context = yield* SessionContext.Service
-  yield* registerToolPlugin(CrossSessionTools.Plugin)
+  yield* CrossSessionTools.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
   yield* agents.transform((editor) => editor.update(Agent.defaultID, (agent) => void (agent.mode = "primary")))
   const root = () => sessions.create({ location: ref })
   const child = (parentID: Session.ID) => sessions.create({ parentID })
@@ -94,13 +96,16 @@ const setup = Effect.gen(function* () {
 })
 
 describe("cross-session tools", () => {
-  it.effect("only offer session.create to sessions that may start subagents", () =>
+  it.effect("only offer session.create to sessions that may start subagents, for agents that run top-level", () =>
     Effect.gen(function* () {
-      const { root, child, paths } = yield* setup
+      const { root, child, paths, run } = yield* setup
       const parent = yield* root()
       const subagent = yield* child(parent.id)
       expect(yield* paths(parent.id)).toContain("opencode.session.create")
       expect(yield* paths(subagent.id)).not.toContain("opencode.session.create")
+      expect(yield* run(parent.id, `tools.opencode.session.create({ agent: "compaction" })`)).toContain(
+        "Agent compaction can't run a top-level session.",
+      )
     }),
   )
 
