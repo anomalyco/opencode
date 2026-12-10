@@ -6,7 +6,7 @@
 mod stream;
 mod worker;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
 use std::net::TcpStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -379,36 +379,34 @@ impl ClientMux {
                     g.cfg.max_streams
                 ));
             }
+            let initial_window = g.cfg.stream_window_bytes;
+            let state = ClientStreamState {
+                status: StreamStatus::Opening,
+                send_window: 0,
+                recv_window: initial_window,
+                consumed_since_credit: 0,
+                inbound_chunks: VecDeque::new(),
+                inbound_offset: 0,
+                inbound_bytes: 0,
+                inbound_fin_received: false,
+                outbound_chunks: VecDeque::new(),
+                outbound_offset: 0,
+                outbound_bytes: 0,
+                outbound_fin: OutboundFin::None,
+                in_round_robin: false,
+                error: None,
+            };
             let mut candidate = g.next_stream_id;
             g.next_stream_id = if candidate >= 0xffff_fffe { 1 } else { candidate + 1 };
-            if g.streams.contains_key(&candidate) {
-                if let Some(id_free) = (1..=0xffff_fffe).find(|k| !g.streams.contains_key(k)) {
-                    candidate = id_free;
-                } else {
-                    return Err("Browser stream ID space exhausted.".into());
-                }
+            if let Entry::Vacant(v) = g.streams.entry(candidate) {
+                v.insert(state);
+            } else if let Some(id_free) = (1..=0xffff_fffe).find(|k| !g.streams.contains_key(k)) {
+                candidate = id_free;
+                g.streams.insert(candidate, state);
+            } else {
+                return Err("Browser stream ID space exhausted.".into());
             }
-            let initial_window = g.cfg.stream_window_bytes;
             g.pending_connects += 1;
-            g.streams.insert(
-                candidate,
-                ClientStreamState {
-                    status: StreamStatus::Opening,
-                    send_window: 0,
-                    recv_window: initial_window,
-                    consumed_since_credit: 0,
-                    inbound_chunks: VecDeque::new(),
-                    inbound_offset: 0,
-                    inbound_bytes: 0,
-                    inbound_fin_received: false,
-                    outbound_chunks: VecDeque::new(),
-                    outbound_offset: 0,
-                    outbound_bytes: 0,
-                    outbound_fin: OutboundFin::None,
-                    in_round_robin: false,
-                    error: None,
-                },
-            );
             g.enqueue_control(&Frame::Open {
                 stream_id: candidate,
                 host: target.host.clone(),

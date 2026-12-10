@@ -5,7 +5,7 @@
 //! page's event loop that waits on the socket and never on the main thread.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
@@ -80,7 +80,7 @@ fn dispatch(events: &Rc<RefCell<Events>>, event: SocketEvent) {
 thread_local! {
     /// Each open socket's events, by its outbox's bell: a reply, a changed tool list or a close
     /// from the app wakes the task, which otherwise sleeps until the socket hands it something.
-    static BELLS: RefCell<HashMap<u64, Weak<RefCell<Events>>>> = RefCell::default();
+    static BELLS: RefCell<rune_core::HashMap<u64, Weak<RefCell<Events>>>> = RefCell::default();
     static NEXT_BELL: Cell<u64> = const { Cell::new(0) };
 }
 

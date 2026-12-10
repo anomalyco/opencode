@@ -8,7 +8,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use rune_core::time::Instant;
 
@@ -30,7 +30,7 @@ pub(crate) struct Marks {
     scan: Scan,
     prompt: Option<u128>,
     started: Option<Instant>,
-    by_row: HashMap<u128, (CommandMark, Option<u64>)>,
+    by_row: rune_core::HashMap<u128, (CommandMark, Option<u64>)>,
     order: VecDeque<u128>,
 }
 

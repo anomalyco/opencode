@@ -2,13 +2,12 @@
 //! separators and ASCII case, then `path::same` checks candidates: Unix case sensitivity,
 //! Windows/UNC spelling, whitespace and root/trailing-separator rules stay unchanged.
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};
 
 #[derive(Default)]
 pub struct Directories {
     paths: Vec<String>,
-    buckets: HashMap<u64, Vec<usize>>,
+    buckets: rune_core::HashMap<u64, Vec<usize>>,
 }
 
 fn trimmed(path: &str) -> &str { super::trim(path.trim()) }
@@ -23,7 +22,7 @@ fn bucket(path: &str) -> u64 {
 
 impl From<Vec<String>> for Directories {
     fn from(paths: Vec<String>) -> Self {
-        let mut list = Self { paths, buckets: HashMap::new() };
+        let mut list = Self { paths, buckets: rune_core::HashMap::default() };
         for (i, path) in list.paths.iter().enumerate() {
             list.buckets.entry(bucket(trimmed(path))).or_default().push(i);
         }

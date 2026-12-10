@@ -6,9 +6,10 @@
 //! row showing under the viewport's top and how far above that top it starts, so what lands
 //! below it while you're away doesn't move what you were reading.
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustc_hash::FxHashMap;
 
 static NEXT_MARK_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_MARKS_ID: AtomicU64 = AtomicU64::new(1);
@@ -18,7 +19,7 @@ use rune::{El, Live};
 /// Each session's last drawn timeline.
 #[derive(Default)]
 pub struct Recall {
-    marks: RefCell<HashMap<String, Rc<Marks>>>,
+    marks: RefCell<FxHashMap<String, Rc<Marks>>>,
 }
 
 /// How many row handles a timeline keeps once it grows past [`ROWS_MAX`]: the newest it drew.
@@ -27,7 +28,7 @@ const ROWS_KEPT: usize = 256;
 const ROWS_MAX: usize = 2 * ROWS_KEPT;
 
 /// Each row's drawn rect, and when it was last built or shown (`touched`).
-type RowMarks = HashMap<String, RowMark>;
+type RowMarks = FxHashMap<String, RowMark>;
 
 struct RowMark {
     id: u64,
@@ -47,7 +48,7 @@ pub struct Marks {
     at_top: Cell<bool>,
     /// First rendered step key of an `OpeningTail` group, used as a `keep_on_screen` fallback
     /// if the reader detaches from the bottom before the staged rise settles.
-    tail_anchors: RefCell<HashMap<String, String>>,
+    tail_anchors: RefCell<FxHashMap<String, String>>,
     /// Each row's drawn rect, and when it was last built or shown (`touched`), so the rows a
     /// virtual list still mounts above and below the viewport keep theirs.
     rows: RefCell<RowMarks>,
@@ -171,7 +172,12 @@ impl Marks {
     /// Records the first mounted step key for staged tall-group `group_key`.
     pub fn set_tail_anchor(&self, group_key: &str, step_key: &str) {
         let mut anchors = self.tail_anchors.borrow_mut();
-        if anchors.get(group_key).map(String::as_str) != Some(step_key) {
+        if let Some(cur) = anchors.get_mut(group_key) {
+            if cur != step_key {
+                cur.clear();
+                cur.push_str(step_key);
+            }
+        } else {
             anchors.insert(group_key.to_owned(), step_key.to_owned());
         }
     }
@@ -213,23 +219,27 @@ impl Marks {
     pub fn prepare_row(&self, key: &str, shape: Option<u64>) -> u64 {
         let at = self.touch();
         let mut rows = self.rows.borrow_mut();
-        if !rows.contains_key(key) {
-            rows.insert(key.to_owned(), RowMark {
-                id: NEXT_MARK_ID.fetch_add(1, Ordering::Relaxed),
-                drawn: Live::new([0.0; 4]),
-                target: Live::new([0.0; 4]),
-                touched: at,
-                shape: None,
-            });
+        if let Some(mark) = rows.get_mut(key) {
+            mark.touched = at;
+            if mark.shape != shape {
+                mark.target.set([0.0; 4]);
+                mark.shape = shape;
+                self.bump_resting();
+            }
+            return mark.id;
         }
-        let mark = rows.get_mut(key).unwrap();
-        mark.touched = at;
-        if mark.shape != shape {
-            mark.target.set([0.0; 4]);
-            mark.shape = shape;
+        let id = NEXT_MARK_ID.fetch_add(1, Ordering::Relaxed);
+        if shape.is_some() {
             self.bump_resting();
         }
-        mark.id
+        rows.insert(key.to_owned(), RowMark {
+            id,
+            drawn: Live::new([0.0; 4]),
+            target: Live::new([0.0; 4]),
+            touched: at,
+            shape,
+        });
+        id
     }
 
     /// Unique identity and monotonic resting-height mark generation for this session's `Marks`.

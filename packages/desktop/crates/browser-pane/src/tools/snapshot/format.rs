@@ -25,12 +25,7 @@ impl PreparedSnapshot {
             if let Some(p) = previous.get(&id) {
                 return p.clone();
             }
-            if let Some(p) = issued.get(&id) {
-                return p.clone();
-            }
-            let r = next_ref();
-            issued.insert(id, r.clone());
-            r
+            issued.entry(id).or_insert_with(&mut *next_ref).clone()
         };
 
         let mut ordered: Vec<Line> = Vec::new();

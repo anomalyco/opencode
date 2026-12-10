@@ -10,7 +10,7 @@ pub mod menu;
 pub mod viewer;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -339,8 +339,15 @@ impl MediaStore {
                 p.max_px = old.prepared.max_px;
             }
             let key = (p.bytes.as_ptr() as usize, p.bytes.len());
-            let last_frame = images.get(&key).map_or(0, |e| e.last_frame);
-            images.insert(key, InlineEntry { prepared: p, last_used: now, last_frame });
+            match images.entry(key) {
+                Entry::Occupied(mut e) => {
+                    let last_frame = e.get().last_frame;
+                    e.insert(InlineEntry { prepared: p, last_used: now, last_frame });
+                }
+                Entry::Vacant(v) => {
+                    v.insert(InlineEntry { prepared: p, last_used: now, last_frame: 0 });
+                }
+            }
         }
         drop(images);
         self.evict_pixels(if parked { PARKED_PIXEL_BUDGET } else { PIXEL_BUDGET }, Pin::None);

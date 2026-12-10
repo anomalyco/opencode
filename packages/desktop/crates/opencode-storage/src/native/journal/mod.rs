@@ -16,7 +16,6 @@
 
 mod layout;
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -85,7 +84,7 @@ struct Inner {
     header: Header,
     gen_counter: u64,
     head: Pos,
-    index: HashMap<String, Entry>,
+    index: rune_core::HashMap<String, Entry>,
 }
 
 pub(crate) struct Journal {
@@ -97,7 +96,7 @@ pub(crate) struct Journal {
     /// back safely to SQLite rather than inspecting partially mutated state.
     inner: Mutex<Inner>,
     /// What the writer has committed: key → the newest seq in the database.
-    settled: Mutex<HashMap<String, u64>>,
+    settled: Mutex<rune_core::HashMap<String, u64>>,
     /// Its place's instance (`Location::instance`).
     instance: u64,
 }
@@ -159,8 +158,11 @@ pub(crate) fn settle<'a>(done: impl IntoIterator<Item = (&'a str, u64)>) {
     let Some(j) = JOURNAL.get() else { return };
     let mut s = j.settled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for (key, rev) in done {
-        let e = s.entry(key.to_owned()).or_insert(0);
-        *e = (*e).max(rev);
+        if let Some(e) = s.get_mut(key) {
+            *e = (*e).max(rev);
+        } else {
+            s.insert(key.to_owned(), rev);
+        }
     }
 }
 
@@ -212,7 +214,7 @@ pub(crate) fn is_clean() -> bool {
 }
 
 impl Inner {
-    fn write(&mut self, seq_counter: &AtomicU64, settled: &Mutex<HashMap<String, u64>>, key: &str, seq: u64, text: Option<&str>) -> bool {
+    fn write(&mut self, seq_counter: &AtomicU64, settled: &Mutex<rune_core::HashMap<String, u64>>, key: &str, seq: u64, text: Option<&str>) -> bool {
         let at = text.and_then(|t| self.append(seq_counter, settled, key, seq, t));
         let written = at.is_some();
         match self.index.get_mut(key) {
@@ -225,7 +227,7 @@ impl Inner {
     }
 
     /// Appends a record in the active half, moving to the other half when it's full.
-    fn append(&mut self, seq_counter: &AtomicU64, settled: &Mutex<HashMap<String, u64>>, key: &str, seq: u64, text: &str) -> Option<(usize, Pos, usize)> {
+    fn append(&mut self, seq_counter: &AtomicU64, settled: &Mutex<rune_core::HashMap<String, u64>>, key: &str, seq: u64, text: &str) -> Option<(usize, Pos, usize)> {
         let len = layout::record_len(key.len(), text.len());
         if self.header.clean {
             self.header.clean = false;
@@ -253,7 +255,7 @@ impl Inner {
 
     /// The other half becomes active under a new generation; the newest record of every draft
     /// the database may not hold yet is copied into it (`except`: the one being written now).
-    fn switch(&mut self, seq_counter: &AtomicU64, settled: &Mutex<HashMap<String, u64>>, except: &str) {
+    fn switch(&mut self, seq_counter: &AtomicU64, settled: &Mutex<rune_core::HashMap<String, u64>>, except: &str) {
         let to = 1 - self.header.active as usize;
         self.gen_counter += 1;
         self.header.gens[to] = self.gen_counter;
@@ -358,21 +360,28 @@ pub(crate) fn attach(db: &Path, loc: &Location, fresh: bool, now_us: u64) -> Res
         _ => return Err("the journal at the recorded place isn't this database's".into()),
     };
     let top = found.iter().map(|f| f.seq).max().unwrap_or(0).max(header.seq_hint).max(now_us);
-    let mut newest: HashMap<String, Found> = HashMap::new();
+    let mut newest: rune_core::HashMap<String, Found> = rune_core::HashMap::default();
     for f in found {
-        if newest.get(&f.key).is_none_or(|n| n.seq < f.seq) {
-            newest.insert(f.key.clone(), f);
+        match newest.get_mut(&f.key) {
+            Some(n) => {
+                if n.seq < f.seq {
+                    *n = f;
+                }
+            }
+            None => {
+                newest.insert(f.key.clone(), f);
+            }
         }
     }
     let gen_counter = header.gens[0].max(header.gens[1]);
     let head = region.start(header.active as usize);
-    let mut inner = Inner { region, header, gen_counter, head, index: HashMap::new() };
+    let mut inner = Inner { region, header, gen_counter, head, index: rune_core::HashMap::default() };
     let recovered: Vec<Recovered> = newest.values().filter_map(|f| Some(Recovered { key: f.key.clone(), seq: f.seq, text: f.text.clone()? })).collect();
     for f in newest.into_values() {
         inner.index.insert(f.key, Entry { seq: f.seq, at: Some((f.half, f.at, f.len)) });
     }
     let seq = AtomicU64::new(top);
-    let settled = Mutex::new(HashMap::new());
+    let settled = Mutex::new(rune_core::HashMap::default());
     // A journal that held records starts this run on a fresh half: they're copied forward.
     if !recovered.is_empty() {
         inner.switch(&seq, &settled, "");
@@ -421,7 +430,7 @@ enum Early {
     /// No open was started (a run in memory): nothing is held.
     Idle,
     /// The open is deciding: each draft's newest change since it started.
-    Holding(HashMap<String, Option<String>>),
+    Holding(rune_core::HashMap<String, Option<String>>),
     /// Mapped (what was held is in it) or this run has none.
     Decided,
 }
@@ -436,7 +445,7 @@ fn early() -> std::sync::MutexGuard<'static, Early> {
 
 /// An open started: keys until it decides are held for the journal.
 pub(crate) fn pending() {
-    *early() = Early::Holding(HashMap::new());
+    *early() = Early::Holding(rune_core::HashMap::default());
     HOLDING.store(true, Ordering::Release);
 }
 
@@ -455,7 +464,12 @@ fn hold(key: &str, text: Option<&str>) -> bool {
         return true;
     }
     if let Early::Holding(held) = &mut *e {
-        held.insert(key.to_owned(), text.map(str::to_owned));
+        let val = text.map(str::to_owned);
+        if let Some(slot) = held.get_mut(key) {
+            *slot = val;
+        } else {
+            held.insert(key.to_owned(), val);
+        }
     }
     false
 }

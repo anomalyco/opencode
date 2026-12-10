@@ -9,7 +9,7 @@
 //!   a page that adds nothing stopping the paging instead of looping. Each session has its own,
 //!   keyed by (server, session).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -378,13 +378,27 @@ impl Histories {
     }
 
     pub fn step(&mut self, server: &str, id: &str, event: HistoryEvent<'_>) -> Effects<HistoryEffect> {
-        let key = (server.to_owned(), id.to_owned());
-        let (next, effects) = History::step(self.map.get(&key), &mut self.seq, event);
-        match next {
-            Some(next) => self.map.insert(key, next),
-            None => self.map.remove(&key),
-        };
-        effects
+        match self.map.entry((server.to_owned(), id.to_owned())) {
+            Entry::Occupied(mut e) => {
+                let (next, effects) = History::step(Some(e.get()), &mut self.seq, event);
+                match next {
+                    Some(next) => {
+                        e.insert(next);
+                    }
+                    None => {
+                        e.remove();
+                    }
+                }
+                effects
+            }
+            Entry::Vacant(v) => {
+                let (next, effects) = History::step(None, &mut self.seq, event);
+                if let Some(next) = next {
+                    v.insert(next);
+                }
+                effects
+            }
+        }
     }
 
     /// The sessions whose history waits on a timer, on `server`.

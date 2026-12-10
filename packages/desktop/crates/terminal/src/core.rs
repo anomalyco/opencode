@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::compress::StepOutcome;
@@ -61,7 +61,7 @@ pub struct VtCore {
     pub(crate) pwd: String,
     pub(crate) has_selection: bool,
     pub(crate) snapshot_dirty: SnapshotDirty,
-    pub(crate) row_cache: HashMap<u128, Arc<TerminalRow>>,
+    pub(crate) row_cache: rune_core::HashMap<u128, Arc<TerminalRow>>,
     pub(crate) row_lru: VecDeque<u128>,
     pub(crate) last_viewport_rows: Vec<Arc<TerminalRow>>,
     /// Reusable UTF-8 spill buffer for multi-codepoint grapheme clusters (> 15 B).
@@ -108,7 +108,7 @@ impl VtCore {
             pwd: String::new(),
             has_selection: false,
             snapshot_dirty: SnapshotDirty::Dirty,
-            row_cache: HashMap::new(),
+            row_cache: rune_core::HashMap::default(),
             row_lru: VecDeque::new(),
             last_viewport_rows: Vec::new(),
             grapheme_overflow: Vec::new(),

@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, VecDeque, hash_map::Entry};
+use std::collections::{VecDeque, hash_map::Entry};
 use std::sync::Arc;
 
 use crate::core::{SnapshotDirty, VtCore};
@@ -180,7 +180,7 @@ impl VtCore {
 }
 
 fn cache_row(
-    row_cache: &mut HashMap<u128, Arc<TerminalRow>>,
+    row_cache: &mut rune_core::HashMap<u128, Arc<TerminalRow>>,
     row_lru: &mut VecDeque<u128>,
     id: u128,
     row: Arc<TerminalRow>,

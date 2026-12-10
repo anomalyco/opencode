@@ -3,7 +3,8 @@
 //! scrolling and tab switches while preserving layout dimensions and encoded bytes for instant
 //! re-decode.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
+use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
@@ -12,6 +13,7 @@ use std::sync::Condvar;
 use std::time::Duration;
 
 use rune::{Image, ImageCache, ImageLimits, Waker};
+use rustc_hash::FxHashMap;
 
 use super::{Fetch, Fetched};
 
@@ -373,12 +375,12 @@ fn step_fetcher(state: FetcherState, event: FetcherEvent) -> FetcherState {
 #[derive(Default)]
 pub struct Media {
     fetcher: std::cell::RefCell<FetcherState>,
-    pub(super) state: Arc<Mutex<HashMap<String, Fetched>>>,
+    pub(super) state: Arc<Mutex<FxHashMap<String, Fetched>>>,
     pub(super) landed: Arc<AtomicBool>,
 }
 
 impl Media {
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, HashMap<String, Fetched>> {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, FxHashMap<String, Fetched>> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -440,7 +442,7 @@ impl Media {
     /// Drops fetched-but-unconsumed `Fetched::Ready` bytes that never entered `refs` (for example
     /// when a row scrolled away or a tab switched before the HTTP fetch completed), bounds stale
     /// `Fetched::Failed` entries to `MAX_META_ENTRIES`, and shrinks excess bucket capacity.
-    pub(super) fn prune_orphaned_ready(&self, refs: &HashMap<String, RefSlot>, pin: super::budget::Pin<'_>, garbage: &mut MediaGarbage) {
+    pub(super) fn prune_orphaned_ready(&self, refs: &FxHashMap<String, RefSlot>, pin: super::budget::Pin<'_>, garbage: &mut MediaGarbage) {
         let mut state = self.lock_state();
         garbage.fetched.extend(state.extract_if(|hash, v| matches!(v, Fetched::Ready(_)) && !pin.matches_ref(hash) && !refs.contains_key(hash)).map(|(_, v)| v));
         let _ = cap_matching(&mut state, MAX_META_ENTRIES, |v| matches!(v, Fetched::Failed(_)));
@@ -451,7 +453,7 @@ impl Media {
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn_fetcher(
     queue: Arc<FetchQueue>,
-    state: Arc<Mutex<HashMap<String, Fetched>>>,
+    state: Arc<Mutex<FxHashMap<String, Fetched>>>,
     landed: Arc<AtomicBool>,
     fetch: Fetch,
     wake: Waker,
@@ -505,7 +507,7 @@ fn spawn_fetcher(
     }
 }
 
-fn fetch_into_state(fetch: &Fetch, hash: String, state: &Mutex<HashMap<String, Fetched>>, landed: &AtomicBool, wake: &Waker) {
+fn fetch_into_state(fetch: &Fetch, hash: String, state: &Mutex<FxHashMap<String, Fetched>>, landed: &AtomicBool, wake: &Waker) {
     let result = match fetch(&hash) { Ok(bytes) => Fetched::Ready(bytes.into()), Err(e) => Fetched::Failed(e) };
     state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash, result);
     landed.store(true, Ordering::Release);
@@ -513,21 +515,21 @@ fn fetch_into_state(fetch: &Fetch, hash: String, state: &Mutex<HashMap<String, F
 }
 
 /// Clears `map` once it exceeds `MAX_META_ENTRIES` and releases its bucket table.
-pub(crate) fn cap_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+pub(crate) fn cap_map<K: Eq + std::hash::Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>) {
     if map.len() > MAX_META_ENTRIES { map.clear(); map.shrink_to_fit(); }
 }
 
 /// Removes every entry matching `is_match` once their count exceeds `max`.
-pub(crate) fn cap_matching<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, max: usize, mut is_match: impl FnMut(&V) -> bool) -> bool {
+pub(crate) fn cap_matching<K: Eq + std::hash::Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>, max: usize, mut is_match: impl FnMut(&V) -> bool) -> bool {
     if map.values().filter(|v| is_match(v)).count() > max { map.retain(|_, v| !is_match(v)); true } else { false }
 }
 
 /// Evicts entries from `map` in ascending `key_of` order until `*total <= budget` or no
 /// eligible entry remains, cloning only the selected victim key per iteration.
-pub(crate) fn evict_lru_while<K: Eq + std::hash::Hash + Clone, V, O: Ord + Copy>(
-    map: &mut HashMap<K, V>, total: &mut usize, budget: usize,
+pub(crate) fn evict_lru_while<K: Eq + std::hash::Hash + Clone, V, S: BuildHasher, O: Ord + Copy>(
+    map: &mut HashMap<K, V, S>, total: &mut usize, budget: usize,
     mut key_of: impl FnMut(&K, &V) -> Option<O>,
-    mut evict: impl FnMut(&mut HashMap<K, V>, K) -> usize,
+    mut evict: impl FnMut(&mut HashMap<K, V, S>, K) -> usize,
 ) {
     while *total > budget {
         let Some(victim) = map.iter().filter_map(|(k, v)| key_of(k, v).map(|o| (k, o))).min_by_key(|(_, o)| *o).map(|(k, _)| k.clone()) else { break };
@@ -536,7 +538,7 @@ pub(crate) fn evict_lru_while<K: Eq + std::hash::Hash + Clone, V, O: Ord + Copy>
 }
 
 /// Releases excess hash-table bucket capacity once a map shrinks well below its allocation.
-pub(crate) fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, floor: usize) {
+pub(crate) fn shrink_map<K: Eq + std::hash::Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>, floor: usize) {
     if map.capacity() > map.len().saturating_mul(2).saturating_add(floor) { map.shrink_to(map.len().max(floor)); }
 }
 
@@ -544,9 +546,9 @@ pub(crate) fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, fl
 /// internal clones shared with `refs` or demoted `Fetched::Ready` slots (which otherwise pinned
 /// promoted composer pastes in `images` forever).
 pub(crate) fn prune_orphan_inline(
-    images: &mut HashMap<(usize, usize), super::InlineEntry>,
-    refs: &HashMap<String, RefSlot>,
-    media_state: &Mutex<HashMap<String, Fetched>>,
+    images: &mut FxHashMap<(usize, usize), super::InlineEntry>,
+    refs: &FxHashMap<String, RefSlot>,
+    media_state: &Mutex<FxHashMap<String, Fetched>>,
     garbage: &mut MediaGarbage,
 ) {
     if images.is_empty() {
@@ -590,8 +592,8 @@ pub(crate) fn prune_orphan_inline(
 /// Looks up an inline entry whose SHA-256 matches `hash`, removing it on transfer when no
 /// external `Attachment` still owns its bytes so `images` and `refs` do not pin each other.
 pub(crate) fn take_inline_copy(
-    images: &mut HashMap<(usize, usize), super::InlineEntry>,
-    shas: &mut HashMap<rune::ImageId, String>,
+    images: &mut FxHashMap<(usize, usize), super::InlineEntry>,
+    shas: &mut FxHashMap<rune::ImageId, String>,
     hash: &str,
 ) -> Option<super::PreparedImage> {
     use sha2::{Digest, Sha256};
@@ -602,21 +604,26 @@ pub(crate) fn take_inline_copy(
             .or_insert_with(|| format!("{:x}", Sha256::digest(&e.prepared.bytes)));
         (digest == hash).then_some(k)
     })?;
-    if Arc::strong_count(&images[&key].prepared.bytes) <= self_byte_refs(&images[&key].prepared.image) {
-        return images.remove(&key).map(|e| {
-            shas.remove(&e.prepared.image.id());
-            e.prepared
-        });
+    match images.entry(key) {
+        Entry::Occupied(occ) => {
+            if Arc::strong_count(&occ.get().prepared.bytes) <= self_byte_refs(&occ.get().prepared.image) {
+                let e = occ.remove();
+                shas.remove(&e.prepared.image.id());
+                Some(e.prepared)
+            } else {
+                Some(occ.get().prepared.clone())
+            }
+        }
+        Entry::Vacant(_) => None,
     }
-    Some(images[&key].prepared.clone())
 }
 
 /// Shrinks `MediaStore`'s auxiliary hash tables back toward `floor`.
 pub(crate) fn shrink_store_tables(
-    images: &mut HashMap<(usize, usize), super::InlineEntry>,
-    refs: &mut HashMap<String, RefSlot>,
-    ref_sizes: &mut HashMap<String, [u32; 2]>,
-    shas: &mut HashMap<rune::ImageId, String>,
+    images: &mut FxHashMap<(usize, usize), super::InlineEntry>,
+    refs: &mut FxHashMap<String, RefSlot>,
+    ref_sizes: &mut FxHashMap<String, [u32; 2]>,
+    shas: &mut FxHashMap<rune::ImageId, String>,
     floor: usize,
 ) {
     shrink_map(images, floor);
@@ -649,18 +656,18 @@ pub(crate) fn is_recent_frame(last_frame: u64, cur_frame: Option<u64>) -> bool {
 }
 
 /// Total decoded CPU pixel weight across inline attachments and `media:` refs.
-pub(crate) fn pixel_bytes(images: &HashMap<(usize, usize), super::InlineEntry>, refs: &HashMap<String, RefSlot>) -> usize {
+pub(crate) fn pixel_bytes(images: &FxHashMap<(usize, usize), super::InlineEntry>, refs: &FxHashMap<String, RefSlot>) -> usize {
     images.values().map(super::InlineEntry::weight).fold(0usize, usize::saturating_add)
         .saturating_add(refs.values().map(RefSlot::pixel_weight).fold(0usize, usize::saturating_add))
 }
 
 /// Total retained encoded bytes across `media:` ref slots.
-pub(crate) fn ref_bytes(refs: &HashMap<String, RefSlot>) -> usize { refs.values().map(|s| s.bytes().len()).sum() }
+pub(crate) fn ref_bytes(refs: &FxHashMap<String, RefSlot>) -> usize { refs.values().map(|s| s.bytes().len()).sum() }
 
 /// Evicts least-recently-used decoded thumbnails across `images` and `refs` until total decoded
 /// pixel weight fits `budget`, never evicting `pin` or any image touched on `cur_frame`.
 pub(crate) fn evict_pixels(
-    images: &mut HashMap<(usize, usize), super::InlineEntry>, refs: &mut HashMap<String, RefSlot>,
+    images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &mut FxHashMap<String, RefSlot>,
     budget: usize, pin: super::budget::Pin<'_>, cur_frame: Option<u64>, garbage: &mut MediaGarbage,
 ) -> Vec<(String, Arc<[u8]>)> {
     let mut total = pixel_bytes(images, refs);
@@ -697,7 +704,7 @@ pub(crate) fn evict_pixels(
 /// Evicts oldest encoded `media:` ref entries once total cached ref bytes exceed `budget`,
 /// preferring `Held` entries and never evicting `pin` or any entry touched on `cur_frame`.
 pub(crate) fn evict_ref_bytes(
-    refs: &mut HashMap<String, RefSlot>, budget: usize, pin: super::budget::Pin<'_>,
+    refs: &mut FxHashMap<String, RefSlot>, budget: usize, pin: super::budget::Pin<'_>,
     cur_frame: Option<u64>, garbage: &mut MediaGarbage,
 ) -> Vec<String> {
     let mut total = ref_bytes(refs);

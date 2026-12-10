@@ -2,7 +2,7 @@
 //! [`DiffHighlightProvider`] and byte-budgeted `Arc<str>` attached full-text LRU for [`DiffDocState`].
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -189,8 +189,10 @@ impl DiffSyntax {
         let (files, d) = &mut *g;
         let (file, c, epoch) = (files.get(f)?, n.saturating_sub(1) / CHUNK_LINES, settled_epoch());
         let (lang, key) = (lang_for_path(file.path())?, (f as u32, side, c));
-        if let Some(ch) = d.chunks.get(&key) && (!ch.is_pending() || d.last_hl_epoch == epoch) { return Some(Arc::clone(ch)); }
-        let prev = d.chunks.get(&key).cloned();
+        let prev = match d.chunks.get(&key) {
+            Some(ch) if !ch.is_pending() || d.last_hl_epoch == epoch => return Some(Arc::clone(ch)),
+            other => other.cloned(),
+        };
         let (built, _) = fetch_chunk(d.doc.id(), d.content_id, f, file, d.attached_src(f), lang, side, c, prev.as_ref(), false);
         if built.is_pending() { d.last_hl_epoch = epoch; d.has_pending.set(true); }
         crate::insert_chunk(&mut d.chunks, key, Arc::clone(&built), |&(kf, _, kc)| kf == f as u32 && kc.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS);
@@ -275,9 +277,20 @@ fn fetch_chunk(
 }
 
 fn replace_chunk(chunks: &mut ChunkMap<(u32, Side, u32)>, key: (u32, Side, u32), fresh: Arc<HighlightChunk>) -> bool {
-    let diff = chunks.get(&key).is_none_or(|o| !o.same_hashes(&fresh) || o.is_pending() != fresh.is_pending());
-    if diff { chunks.insert(key, fresh); }
-    diff
+    match chunks.entry(key) {
+        Entry::Occupied(mut e) => {
+            let o = e.get();
+            let diff = !o.same_hashes(&fresh) || o.is_pending() != fresh.is_pending();
+            if diff {
+                e.insert(fresh);
+            }
+            diff
+        }
+        Entry::Vacant(v) => {
+            v.insert(fresh);
+            true
+        }
+    }
 }
 
 fn push_recover(list: &mut Vec<(usize, Side, &'static str, u32, u32, u32)>, item: (usize, Side, &'static str, u32, u32, u32)) {

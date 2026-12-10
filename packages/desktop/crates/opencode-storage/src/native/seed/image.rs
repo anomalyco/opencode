@@ -16,7 +16,6 @@
 //! first, so a checkpoint that runs meanwhile only moves pages the image already takes from the
 //! WAL, and a commit or a WAL restart meanwhile changes the stamp.
 
-use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek as _, SeekFrom};
 use std::path::Path;
@@ -57,7 +56,7 @@ struct Wal {
     bytes: Vec<u8>,
     page_size: usize,
     /// Page number to where its newest committed frame's page starts in `bytes`.
-    at: HashMap<u32, usize>,
+    at: rune_core::HashMap<u32, usize>,
     /// The database's size in pages after the last commit.
     pages: u32,
 }
@@ -82,7 +81,7 @@ fn committed(bytes: Vec<u8>) -> Option<Wal> {
     if sum != expected {
         return None;
     }
-    let (mut at, mut pending, mut pages) = (HashMap::new(), Vec::new(), 0u32);
+    let (mut at, mut pending, mut pages) = (rune_core::HashMap::default(), Vec::new(), 0u32);
     let frame_size = FRAME_HEADER + page_size;
     let mut data_offset = WAL_HEADER + FRAME_HEADER;
     for chunk in rest.chunks_exact(frame_size) {

@@ -9,12 +9,12 @@
 pub mod lightbox;
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{El, Icon, Key, KeyEvent, Tx, el, icon};
 use rune_kit::{DiagramFrame, MarkdownStyle};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -76,7 +76,7 @@ enum Gesture {
 /// The diagrams the timeline shows and the one open full size.
 #[derive(Default)]
 pub struct Diagrams {
-    seen: HashMap<u64, Seen>,
+    seen: FxHashMap<u64, Seen>,
     hovered: Option<u64>,
     open: Option<Open>,
     /// What the last view fitted the open diagram to: its scale at zoom 1, the window and the
@@ -101,7 +101,7 @@ pub fn shown_id() -> Option<u64> {
 }
 
 fn id_of(source: &str) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
+    let mut h = FxHasher::default();
     source.hash(&mut h);
     h.finish()
 }
@@ -139,7 +139,7 @@ impl Diagrams {
 
     /// Approximate heap bytes retained by cached diagram snapshots (`seen`) and any open lightbox.
     pub fn estimated_bytes(&self) -> usize {
-        let mut seen_rc: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        let mut seen_rc: FxHashSet<usize> = FxHashSet::default();
         let mut total = self
             .seen
             .capacity()

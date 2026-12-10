@@ -1,8 +1,9 @@
 //! The model picker's order: newest models first, and collapsing duplicate alias rows.
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use opencode_kit::model::Model;
+use rustc_hash::FxHashMap;
 
 use super::ModelPrefs;
 
@@ -28,16 +29,20 @@ pub(super) fn collapse_aliases<'a>(
     prefs: &ModelPrefs,
 ) -> Vec<(i64, &'a Model)> {
     let mut kept: Vec<(i64, &'a Model)> = Vec::new();
-    let mut at: HashMap<(&'a str, &'a str), usize> = HashMap::new();
+    let mut at: FxHashMap<(&'a str, &'a str), usize> = FxHashMap::default();
     for (score, m) in hits {
         let name = (m.provider.as_str(), m.name.as_str());
-        if let Some(&i) = at.get(&name) {
-            if row_pref(m, score, current, prefs) > row_pref(kept[i].1, kept[i].0, current, prefs) {
-                kept[i] = (score, m);
+        match at.entry(name) {
+            Entry::Occupied(e) => {
+                let i = *e.get();
+                if row_pref(m, score, current, prefs) > row_pref(kept[i].1, kept[i].0, current, prefs) {
+                    kept[i] = (score, m);
+                }
             }
-        } else {
-            at.insert(name, kept.len());
-            kept.push((score, m));
+            Entry::Vacant(v) => {
+                v.insert(kept.len());
+                kept.push((score, m));
+            }
         }
     }
     kept

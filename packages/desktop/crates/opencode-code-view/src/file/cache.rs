@@ -5,6 +5,7 @@
 //! 128-line chunk re-highlights, in `< 1 ms`). Large evicted or closed buffers drop on the
 //! shared off-UI background worker ([`crate::drop_off_ui`]).
 
+use std::collections::hash_map::Entry;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -266,9 +267,17 @@ impl CodeDocState {
                     let next_pending = fresh.is_pending();
                     if next_pending && !job_live {
                         if (vis_c0..=vis_c1).contains(&c) && worker_available() {
-                            if cache.get(&c).is_none_or(|old| !old.same_hashes(&fresh)) {
-                                cache.insert(c, fresh);
-                                changed = true;
+                            match cache.entry(c) {
+                                Entry::Occupied(mut e) => {
+                                    if !e.get().same_hashes(&fresh) {
+                                        e.insert(fresh);
+                                        changed = true;
+                                    }
+                                }
+                                Entry::Vacant(v) => {
+                                    v.insert(fresh);
+                                    changed = true;
+                                }
                             }
                             if can_recover {
                                 re_enqueue_last = Some(re_enqueue_last.map_or(last_n, |m| m.max(last_n)));
@@ -278,12 +287,18 @@ impl CodeDocState {
                             cache.remove(&c);
                         }
                     } else {
-                        let differs = cache.get(&c).is_none_or(|old| {
-                            !old.same_hashes(&fresh) || old.is_pending() != next_pending
-                        });
-                        if differs {
-                            cache.insert(c, fresh);
-                            changed = true;
+                        match cache.entry(c) {
+                            Entry::Occupied(mut e) => {
+                                let old = e.get();
+                                if !old.same_hashes(&fresh) || old.is_pending() != next_pending {
+                                    e.insert(fresh);
+                                    changed = true;
+                                }
+                            }
+                            Entry::Vacant(v) => {
+                                v.insert(fresh);
+                                changed = true;
+                            }
                         }
                         still_pending |= next_pending;
                     }

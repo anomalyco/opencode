@@ -4,9 +4,10 @@
 //! (`cursor <= arrived`), Markdown-safe (never flashes unclosed `*`, `` ` ``, `[label](url`, or
 //! dangling block markers), strictly monotonic, and draining over 90 ms when a turn ends.
 
-use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}};
+use std::{cell::{Cell, RefCell}, collections::VecDeque};
 
 use rune::Tx;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::TimelineHost;
 
@@ -18,8 +19,8 @@ struct PartKey {
     part: usize,
 }
 
-type DripMap = HashMap<String, HashMap<String, HashMap<usize, Drip>>>;
-type SeenMap = HashMap<String, HashMap<String, HashSet<usize>>>;
+type DripMap = FxHashMap<String, FxHashMap<String, FxHashMap<usize, Drip>>>;
+type SeenMap = FxHashMap<String, FxHashMap<String, FxHashSet<usize>>>;
 
 /// Explicit timer-arm state on the app clock (deduplicates sub-frame polls).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

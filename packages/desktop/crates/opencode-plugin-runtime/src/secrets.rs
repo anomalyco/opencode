@@ -22,7 +22,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -103,38 +103,33 @@ fn valid_ident(s: &str, max_len: usize) -> bool {
 /// removed as soon as the last in-flight caller for a service exits (including on unwind).
 static SERVICE_LOCKS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
 
-struct ServiceLockCleanup<'a> {
-    service: &'a str,
+struct ServiceLockCleanup {
+    service: String,
 }
 
-impl Drop for ServiceLockCleanup<'_> {
+impl Drop for ServiceLockCleanup {
     fn drop(&mut self) {
         let mut map = SERVICE_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-        if map.get(self.service).is_some_and(|lock| Arc::strong_count(lock) == 1) {
-            map.remove(self.service);
+        if let Entry::Occupied(e) = map.entry(std::mem::take(&mut self.service))
+            && Arc::strong_count(e.get()) == 1
+        {
+            e.remove();
         }
     }
 }
 
 /// Runs `op` while holding the exclusive per-service lock for `service`.
-fn with_service_lock<R>(service: &str, op: impl FnOnce() -> R) -> R {
+fn with_service_lock<R>(service: String, op: impl FnOnce(&str) -> R) -> R {
     // Declaration order guarantees reverse drop order on both normal return and unwind:
     // `_guard` releases the per-service mutex, `entry` decrements the `Arc` count, and
-    // `_cleanup` prunes the map entry once only the map's own reference remains.
-    let _cleanup = ServiceLockCleanup { service };
+    // `cleanup` prunes the map entry once only the map's own reference remains.
+    let cleanup = ServiceLockCleanup { service };
     let entry = {
         let mut map = SERVICE_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-        match map.get(service) {
-            Some(existing) => Arc::clone(existing),
-            None => {
-                let lock = Arc::new(Mutex::new(()));
-                map.insert(service.to_owned(), Arc::clone(&lock));
-                lock
-            }
-        }
+        Arc::clone(map.entry(cleanup.service.clone()).or_insert_with(|| Arc::new(Mutex::new(()))))
     };
     let _guard = entry.lock().unwrap_or_else(PoisonError::into_inner);
-    op()
+    op(&cleanup.service)
 }
 
 /// Validates `plugin_id` and `key` and builds the isolated keyring service name
@@ -212,7 +207,7 @@ pub fn set_in(store: &Credentials, plugin_id: &str, key: &str, value: &str) -> b
     if !available_in(store) {
         return false;
     }
-    with_service_lock(&service, || store.write(&service, key, value.as_bytes()).is_ok())
+    with_service_lock(service, |service| store.write(service, key, value.as_bytes()).is_ok())
 }
 
 /// Stores a secret in `plugin_id`'s isolated namespace. Fail-closed on invalid input or backend
@@ -233,7 +228,7 @@ pub fn delete_in(store: &Credentials, plugin_id: &str, key: &str) -> bool {
     if !available_in(store) {
         return false;
     }
-    with_service_lock(&service, || store.delete(&service).unwrap_or(false))
+    with_service_lock(service, |service| store.delete(service).unwrap_or(false))
 }
 
 /// Deletes a secret in `plugin_id`'s isolated namespace. Returns `false` if absent, invalid, or

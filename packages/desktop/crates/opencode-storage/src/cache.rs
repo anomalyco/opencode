@@ -141,13 +141,15 @@ impl Cache {
     }
 
     pub fn set(&mut self, name: &str, key: String, value: Option<Arc<str>>) -> u64 {
-        if !self.state.contains_key(name) {
-            let fresh = self.absent(name);
-            self.state.insert(name.to_owned(), fresh);
+        if let Some(ns) = self.state.get_mut(name) {
+            ns.set(key, value);
+            return ns.revision();
         }
-        let Some(ns) = self.state.get_mut(name) else { return 0 };
-        ns.set(key, value);
-        ns.revision()
+        let mut fresh = self.absent(name);
+        fresh.set(key, value);
+        let rev = fresh.revision();
+        self.state.insert(name.to_owned(), fresh);
+        rev
     }
 
     /// Marks document `key` as having an uncommitted write at a fresh monotonic generation.
@@ -172,7 +174,10 @@ impl Cache {
     pub fn pin_doc_load(&mut self, key: &str) {
         match self.doc_guards.get_mut(key) {
             Some(DocGuard::Pinned { count, .. }) => *count = count.saturating_add(1),
-            _ => {
+            Some(slot @ DocGuard::JustLoaded) => {
+                *slot = DocGuard::Pinned { count: 1, read: false };
+            }
+            None => {
                 self.doc_guards.insert(key.to_owned(), DocGuard::Pinned { count: 1, read: false });
             }
         }
@@ -186,8 +191,8 @@ impl Cache {
             Some(DocGuard::Pinned { read: true, .. }) => {
                 self.doc_guards.remove(key);
             }
-            Some(DocGuard::Pinned { read: false, .. }) => {
-                self.doc_guards.insert(key.to_owned(), DocGuard::JustLoaded);
+            Some(slot @ DocGuard::Pinned { read: false, .. }) => {
+                *slot = DocGuard::JustLoaded;
             }
             _ => {}
         }
@@ -341,9 +346,13 @@ impl Cache {
     }
 
     pub fn clear(&mut self, name: &str) -> u64 {
-        let revision = self.state.get(name).map_or(0, Namespace::revision) + 1;
-        self.state.insert(name.to_owned(), Namespace::Loaded { rows: BTreeMap::new(), revision });
-        revision
+        if let Some(ns) = self.state.get_mut(name) {
+            let revision = ns.revision() + 1;
+            *ns = Namespace::Loaded { rows: BTreeMap::new(), revision };
+            return revision;
+        }
+        self.state.insert(name.to_owned(), Namespace::Loaded { rows: BTreeMap::new(), revision: 1 });
+        1
     }
 
     /// Approximate heap bytes retained by cached namespaces, decoded documents, and metadata tables.

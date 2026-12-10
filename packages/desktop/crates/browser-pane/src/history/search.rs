@@ -1,7 +1,7 @@
 //! In-memory omnibox search index & frecency ranking matching upstream
 //! `packages/gui-plugins/src/browser/history/{match.ts,search.ts}`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry as MapEntry};
 
 use super::page::{FoundPage, PageVisit, bare, origin_of};
 
@@ -240,12 +240,13 @@ impl PageIndex {
 
     pub fn set(&mut self, id: i64, page: &PageVisit) {
         let entry = make_entry(id, page);
-        if let Some(&slot) = self.slots.get(&id) {
-            self.entries[slot] = entry;
-        } else {
-            let slot = self.entries.len();
-            self.slots.insert(id, slot);
-            self.entries.push(entry);
+        match self.slots.entry(id) {
+            MapEntry::Occupied(e) => self.entries[*e.get()] = entry,
+            MapEntry::Vacant(v) => {
+                let slot = self.entries.len();
+                v.insert(slot);
+                self.entries.push(entry);
+            }
         }
     }
 

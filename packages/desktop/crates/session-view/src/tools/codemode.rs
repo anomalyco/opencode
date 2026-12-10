@@ -54,12 +54,12 @@ fn badge_optical_offset(label: &str, style: TextStyle) -> (f32, f32) {
     (snap(snap(w) / 2.0 - cx), snap(snap(h) / 2.0 - cy))
 }
 
-type BadgeOffsetCache = (u64, std::collections::HashMap<(u64, u32, &'static str), (f32, f32)>);
+type BadgeOffsetCache = (u64, rustc_hash::FxHashMap<(u64, u32, &'static str), (f32, f32)>);
 
 fn cached_badge_offset(n: u64, label: &str) -> (f32, f32) {
     thread_local! {
         static OFFSETS: std::cell::RefCell<BadgeOffsetCache> =
-            std::cell::RefCell::new((0, std::collections::HashMap::new()));
+            std::cell::RefCell::new((0, rustc_hash::FxHashMap::default()));
     }
     let epoch = rune::text::font_epoch();
     let key = (n, crate::scroller::device_scale().max(1.0).to_bits(), opencode_i18n::locale().id());

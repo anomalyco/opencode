@@ -27,11 +27,12 @@
 //!   (`protect_frame = true`), then their own local residual off-screen entries.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::model::Attachment;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::cache::{self, RefSlot, shrink_store_tables};
 use super::markdown::MdStore;
@@ -277,24 +278,24 @@ pub(super) struct StoreSlot {
     /// Whether this store's `Media` fetcher is wired so evicted `media:` refs can be refetched.
     /// Offline fixtures (`fixture_media`) stay `false` and are never evicted locally or as peers.
     pub(super) can_refetch: Cell<bool>,
-    pub(super) images: RefCell<HashMap<(usize, usize), InlineEntry>>,
-    pub(super) refs: RefCell<HashMap<String, RefSlot>>,
-    pub(super) ref_sizes: RefCell<HashMap<String, [u32; 2]>>,
-    pub(super) shas: RefCell<HashMap<rune::ImageId, String>>,
-    pub(super) media_state: Arc<Mutex<HashMap<String, Fetched>>>,
+    pub(super) images: RefCell<FxHashMap<(usize, usize), InlineEntry>>,
+    pub(super) refs: RefCell<FxHashMap<String, RefSlot>>,
+    pub(super) ref_sizes: RefCell<FxHashMap<String, [u32; 2]>>,
+    pub(super) shas: RefCell<FxHashMap<rune::ImageId, String>>,
+    pub(super) media_state: Arc<Mutex<FxHashMap<String, Fetched>>>,
     pub(super) markdown: Rc<MdStore>,
 }
 
 impl StoreSlot {
-    pub(super) fn new(media_state: Arc<Mutex<HashMap<String, Fetched>>>, markdown: Rc<MdStore>) -> Rc<Self> {
+    pub(super) fn new(media_state: Arc<Mutex<FxHashMap<String, Fetched>>>, markdown: Rc<MdStore>) -> Rc<Self> {
         let slot = Rc::new(Self {
             id: next_store_id(),
             clock: ResidencyClock::default(),
             can_refetch: Cell::new(false),
-            images: RefCell::new(HashMap::new()),
-            refs: RefCell::new(HashMap::new()),
-            ref_sizes: RefCell::new(HashMap::new()),
-            shas: RefCell::new(HashMap::new()),
+            images: RefCell::default(),
+            refs: RefCell::default(),
+            ref_sizes: RefCell::default(),
+            shas: RefCell::default(),
             media_state,
             markdown,
         });
@@ -675,7 +676,7 @@ pub struct MediaBytes {
 /// for in caller-owned `Attachment::bytes` are never counted twice.
 pub fn total_bytes(seen_bytes: &mut std::collections::HashSet<usize>) -> MediaBytes {
     let mut out = MediaBytes::default();
-    let mut seen_images: std::collections::HashSet<rune::ImageId> = std::collections::HashSet::new();
+    let mut seen_images: FxHashSet<rune::ImageId> = FxHashSet::default();
     REGISTRY.with(|reg| {
         let Ok(list) = reg.try_borrow() else {
             return;

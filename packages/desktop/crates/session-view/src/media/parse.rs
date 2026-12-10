@@ -137,9 +137,8 @@ pub fn media_folders(codes: &[(&str, Option<&str>)]) -> HashMap<String, String> 
             Some(path) => {
                 if let Some(folder) = &current
                     && !is_rooted_or_home(path)
-                    && !folders.contains_key(path)
                 {
-                    folders.insert(path.to_owned(), format!("{folder}{path}"));
+                    folders.entry(path.to_owned()).or_insert_with(|| format!("{folder}{path}"));
                 }
             }
         }

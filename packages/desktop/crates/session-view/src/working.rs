@@ -15,7 +15,7 @@
 //! words change in one slot ([`WordMorph`]), and only once the run has read steady a moment
 //! ([`Steady`]), so calls and thoughts back to back don't flap the line.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 mod fade;
 mod heading;
@@ -60,7 +60,7 @@ const SETTLE_CAP: f64 = 0.28;
 #[derive(Default)]
 pub struct Working {
     /// When each session's current run started, on the app clock: a session listed is live.
-    since: HashMap<String, f64>,
+    since: FxHashMap<String, f64>,
     /// A label in place of "Working" (the storybook's L).
     label: Option<&'static str>,
     /// The sweep across a change of label.

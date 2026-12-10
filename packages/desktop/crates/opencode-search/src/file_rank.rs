@@ -202,19 +202,13 @@ pub fn sort_review_paths_with(
         let parts: Vec<&str> = norm.split('/').collect();
         for (idx, name) in parts.iter().enumerate() {
             let p = parts[..=idx].join("/");
-            if nodes.contains_key(&p) {
-                continue;
-            }
             let leaf = idx + 1 == parts.len();
-            nodes.insert(
-                p.clone(),
-                Node {
-                    name: (*name).to_owned(),
-                    path: p.clone(),
-                    is_file: leaf,
-                    original: if leaf { raw.clone() } else { p },
-                },
-            );
+            nodes.entry(p).or_insert_with_key(|k| Node {
+                name: (*name).to_owned(),
+                path: k.clone(),
+                is_file: leaf,
+                original: if leaf { raw.clone() } else { k.clone() },
+            });
         }
     }
     let mut children: HashMap<String, Vec<Node>> = HashMap::new();

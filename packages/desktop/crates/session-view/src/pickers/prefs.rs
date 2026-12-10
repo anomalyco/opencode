@@ -101,10 +101,15 @@ impl ModelPrefs {
     /// Remembers the model `key`'s effort; "" is its default (`models.tsx` `setVariant`).
     pub fn set_variant(&mut self, key: &str, variant: &str) {
         let variant = if variant.is_empty() { "default" } else { variant };
-        if self.variants.get(key).is_some_and(|v| v == variant) {
-            return;
+        if let Some(cur) = self.variants.get_mut(key) {
+            if cur == variant {
+                return;
+            }
+            cur.clear();
+            cur.push_str(variant);
+        } else {
+            self.variants.insert(key.to_owned(), variant.to_owned());
         }
-        self.variants.insert(key.to_owned(), variant.to_owned());
         self.save();
     }
 
@@ -117,10 +122,15 @@ impl ModelPrefs {
     pub fn set_speed(&mut self, key: &str, speed: Option<&str>) {
         match speed {
             Some(s) if !s.is_empty() => {
-                if self.speeds.get(key).is_some_and(|cur| cur == s) {
-                    return;
+                if let Some(cur) = self.speeds.get_mut(key) {
+                    if cur == s {
+                        return;
+                    }
+                    cur.clear();
+                    cur.push_str(s);
+                } else {
+                    self.speeds.insert(key.to_owned(), s.to_owned());
                 }
-                self.speeds.insert(key.to_owned(), s.to_owned());
             }
             _ => {
                 if self.speeds.remove(key).is_none() {
