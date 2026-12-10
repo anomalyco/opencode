@@ -3,7 +3,12 @@
 
 use crate::pickers::PickerHost as _;
 
-use super::{HOLD, Key, OpenEvent, Opening, Pages, QueueState, State, ready};
+use rune::time::Instant;
+
+use super::{
+    HOLD, HistoryEffect, HistoryEvent, Key, OpenEvent, Opening, Page, Pages, QueueState, STALL_AFTER, STILL_TRYING,
+    Stall, State, is_timed_history, ready,
+};
 
 impl Pages {
     /// Drops cached ready entries, queued cursor-paginated jobs, failed cooldowns, and bridge user
@@ -265,13 +270,18 @@ impl crate::App {
     }
 
     pub(crate) fn poll_open(&mut self, tx: &mut rune::Tx) -> bool {
-        let Some(opening) = &*self.opening else { return false };
-        if self.route != opening.from && self.route != crate::Route::here(opening.id.clone()) {
+        let Some(opening) = rune::Tracked::untracked(&self.opening) else { return false };
+        if *rune::Tracked::untracked(&self.route) != opening.from
+            && *rune::Tracked::untracked(&self.route) != crate::Route::here(opening.id.clone())
+        {
             *self.opening = None;
             return false;
         }
         let id = opening.id.clone();
-        let ready = opening.received() && self.transcripts.get(&id).is_some_and(|t| self.composer_ext.attach.transcript_ready(t));
+        let ready = opening.received()
+            && rune::Tracked::untracked(&self.transcripts)
+                .get(&id)
+                .is_some_and(|t| self.composer_ext.attach.transcript_ready(t));
         if ready {
             *self.opening = None;
             // Mount the finished transcript at its end, or where it was read, without
@@ -316,41 +326,131 @@ impl crate::App {
     /// its pages being evicted, reads it again instead of leaving the page without messages.
     pub(super) fn read_shown_session(&mut self, tx: &mut rune::Tx) -> bool {
         crate::launch::saved::page_tab::left(self);
-        let shown = match &*self.route {
-            crate::Route::Session { id, .. } => Some(id.as_str()),
-            _ => None,
-        };
-        if self.launch.shown_read.as_deref().is_some_and(|read| shown != Some(read) || self.transcripts.contains_key(read)) {
-            self.launch.shown_read = None;
-        }
-        let crate::Route::Session { id, server } = &*self.route else { return false };
-        if *server != *crate::servers::runtime::active(self) {
-            return false;
-        }
-        if !self.transcripts.contains_key(id) {
-            let id = id.clone();
-            if self.pages.has_loaded(&id) {
-                let active_srv = crate::servers::runtime::active(self).clone();
-                crate::restore::clear_boot_preview(self, &active_srv, &id);
-            } else if crate::restore::hydrate_boot_preview(self, &id) {
-                if self.live() && self.pages.has_pool() {
-                    self.open_page(&id, tx);
-                }
-                session_view::jump::settle(self, tx);
-                return true;
+        if rune::Tracked::untracked(&self.launch).shown_read.is_some() {
+            let shown = match rune::Tracked::untracked(&self.route) {
+                crate::Route::Session { id, .. } => Some(id.as_str()),
+                _ => None,
+            };
+            let clear = rune::Tracked::untracked(&self.launch)
+                .shown_read
+                .as_deref()
+                .is_some_and(|read| shown != Some(read) || rune::Tracked::untracked(&self.transcripts).contains_key(read));
+            if clear {
+                self.launch.shown_read = None;
             }
         }
-        let crate::Route::Session { id, .. } = &*self.route else { return false };
-        if !self.live() || self.pages.pool.is_none() || self.opening.is_some() || self.transcripts.contains_key(id) || self.queue.starts.has(id) {
-            return false;
-        }
-        if self.launch.shown_read.as_deref() == Some(id.as_str()) {
+        let crate::Route::Session { id, server } = rune::Tracked::untracked(&self.route) else { return false };
+        if *server != *crate::servers::runtime::active(self)
+            || rune::Tracked::untracked(&self.transcripts).contains_key(id)
+        {
             return false;
         }
         let id = id.clone();
+        if rune::Tracked::untracked(&self.pages).has_loaded(&id) {
+            let active_srv = crate::servers::runtime::active(self).clone();
+            crate::restore::clear_boot_preview(self, &active_srv, &id);
+        } else if crate::restore::hydrate_boot_preview(self, &id) {
+            if self.live() && rune::Tracked::untracked(&self.pages).has_pool() {
+                self.open_page(&id, tx);
+            }
+            session_view::jump::settle(self, tx);
+            return true;
+        }
+        if !self.live()
+            || !rune::Tracked::untracked(&self.pages).has_pool()
+            || rune::Tracked::untracked(&self.opening).is_some()
+            || rune::Tracked::untracked(&self.queue.starts).has(&id)
+            || rune::Tracked::untracked(&self.launch).shown_read.as_deref() == Some(id.as_str())
+        {
+            return false;
+        }
         self.launch.shown_read = Some(id.clone());
         self.begin_open(&id, tx);
         true
+    }
+
+    /// Says once, calmly, that the server has stayed silent, and takes it back when it answers.
+    pub(super) fn tell_stall(&mut self) -> bool {
+        let pages = rune::Tracked::untracked(&self.pages);
+        if pages.stall == Stall::Quiet && pages.pool.as_ref().is_none_or(|p| !p.is_stalled()) {
+            return false;
+        }
+        // A connection drop or an unsent prompt already has an inline status. A slow page
+        // read from the same outage must not also cover the composer with a waiting toast.
+        let silent = if self.unsent.waiting_for_link() || crate::reconnect::down(self) {
+            None
+        } else {
+            rune::Tracked::untracked(&self.pages).pool.as_ref().and_then(Pages::stalled_for)
+        };
+        let after = rune::Tracked::untracked(&self.pages).stall_after.unwrap_or(STALL_AFTER);
+        let cur = rune::Tracked::untracked(&self.pages).stall;
+        match (silent, cur) {
+            (Some(for_how_long), Stall::Quiet) if for_how_long >= after => {
+                self.pages.stall = Stall::Told { toast: crate::status_toast::waiting(self, STILL_TRYING) };
+                true
+            }
+            (None, Stall::Told { toast }) => {
+                self.pages.stall = Stall::Quiet;
+                crate::status_toast::dismiss_id(self, toast);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The event stream is back: the silence is over, whatever the open session's read says.
+    pub(crate) fn stream_back(&mut self) {
+        if let Some(pool) = &rune::Tracked::untracked(&self.pages).pool {
+            pool.forgive();
+        }
+        self.tell_stall();
+    }
+
+    pub(crate) fn stream_lost(&self) {
+        if let Some(pool) = &rune::Tracked::untracked(&self.pages).pool {
+            pool.clear_ready();
+        }
+    }
+
+    pub(super) fn schedule_history(&mut self, page: &Page, tx: &mut rune::Tx) {
+        let id = &page.key.id;
+        if self.route == crate::Route::here(id.clone())
+            && !page.history
+            && let Some(cursor) = &page.cursor
+        {
+            // Give the latest page its first frame before expanding history.
+            let id = id.clone();
+            let oldest = crate::context_window::oldest_position(&page.stubs);
+            self.step_history(&id, HistoryEvent::Latest { key: page.key.clone(), cursor, oldest, now: Instant::now() }, tx);
+        }
+    }
+
+    /// Steps `id`'s history and carries out what it asks for. True when what shows changed.
+    pub(super) fn step_history(&mut self, id: &str, event: HistoryEvent<'_>, tx: &mut rune::Tx) -> bool {
+        let server = self.pages.server().to_owned();
+        let effects = self.pages.histories.step(&server, id, event);
+        if is_timed_history(self.pages.histories.get(&server, id)) {
+            self.pages.has_timed.set(true);
+        }
+        let mut changed = false;
+        for effect in effects {
+            match effect {
+                HistoryEffect::Read { key, cursor, limit } => {
+                    let key = key.unwrap_or_else(|| self.page_key(id));
+                    if let Some(pages) = &self.pages.pool {
+                        pages.history(key, cursor, limit);
+                    }
+                }
+                HistoryEffect::WakeAfter(after) => tx.wake_after(after),
+                HistoryEffect::Settle => {
+                    if self.route == crate::Route::here(id.to_owned()) {
+                        session_view::jump::settle(self, tx);
+                    }
+                }
+                HistoryEffect::Repaint => changed = true,
+            }
+        }
+        changed
     }
 
     /// Adopts a `Page` popped from `pool.results` with zero-clone `Arc` unwrap, preserving full

@@ -58,9 +58,9 @@ pub struct State {
     /// Pre-revert message IDs to drop when the next `ReadOf::Newest` lands after an unloaded
     /// `session.revert.committed` boundary (`opencode#68219`).
     revert_replace: HashMap<String, HashSet<Box<str>>>,
-    /// Cached active routed session ID mirrored into `Pages::set_active` so unchanged frames skip
-    /// locking `Pages::shared` without mutating `Tracked<State>`.
-    last_active_session: std::cell::RefCell<Option<String>>,
+    /// O(1) mirror of whether `histories` holds any timed entry (`Expanding`, `Filling`, or
+    /// `Loading`) so steady `poll_pages` and `parked_readiness` skip scanning `histories`.
+    has_timed: std::cell::Cell<bool>,
     /// Incremental 1-chunk-per-poll cooldown driver for cold transcript compression.
     /// Interior-mutable so bookkeeping-only `poll_cold_pack` ticks never call `DerefMut` on
     /// `Tracked<State>` (which `timeline-fade` subscribes to via `more_above`).
@@ -82,7 +82,7 @@ impl State {
         self.histories.clear();
         self.cursor_recovered.clear();
         self.revert_replace.clear();
-        *self.last_active_session.get_mut() = None;
+        self.has_timed.set(false);
         for (id, h) in &self.bridges { pages.set_bridge_users(id.clone(), h.user_ids()); }
         self.pool = Some(pages);
     }
@@ -153,7 +153,9 @@ impl State {
             (None, Stall::Told { .. }) => return ParkedReadiness::ReadyNow,
             _ => ParkedReadiness::Idle,
         };
-        if let Some(due) = self.histories.parked_next_due(self.server(), routed) {
+        if self.has_timed()
+            && let Some(due) = self.histories.parked_next_due(self.server(), routed)
+        {
             out = out.merge(ParkedReadiness::from_instant_due(due, now_inst));
         }
         if let Some(pfp) = fp {
@@ -164,17 +166,11 @@ impl State {
     pub fn has_loaded(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.has_loaded(id)) }
     pub(crate) fn has_pending_or_ready(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.has_pending_or_ready(id)) }
     pub(crate) fn is_fetching_newest(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.is_fetching_newest(id)) }
+    #[inline]
+    fn has_timed(&self) -> bool { self.has_timed.get() }
+
     pub(crate) fn set_active(&self, id: Option<&str>) {
-        let Some(pool) = &self.pool else { return };
-        let mut last = self.last_active_session.borrow_mut();
-        if last.as_deref() == id { return; }
-        match (&mut *last, id) {
-            (Some(buf), Some(next)) => { buf.clear(); buf.push_str(next); }
-            (slot, Some(next)) => *slot = Some(next.to_owned()),
-            (slot, None) => *slot = None,
-        }
-        drop(last);
-        pool.set_active(id);
+        if let Some(pool) = &self.pool { pool.set_active(id); }
     }
     /// The server the pool reads (its base URL; empty for a fixture's).
     pub(crate) fn server(&self) -> &str { self.pool.as_ref().map_or("", |p| p.server.as_str()) }
@@ -351,6 +347,9 @@ pub struct Pages {
     pool: worker::PoolHandle,
     results: Receiver<PageResult>,
     peeked: std::cell::RefCell<Option<PageResult>>,
+    /// Untracked UI-owner mirror of `Queue::active_session` so unchanged frames skip locking
+    /// `self.shared` in [`Pages::set_active`].
+    last_active: std::cell::RefCell<Option<Box<str>>>,
     wake: Option<Waker>,
     /// The server it reads (its base URL; empty for a fixture's or a test's).
     server: String,
@@ -381,7 +380,7 @@ impl Pages {
         let (send, results) = channel();
         let mut q = Queue::default();
         q.ready.extend(ready.into_iter().map(|page| ready::ReadyEntry::Loaded { page, loaded_at: Instant::now() }));
-        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, peeked: std::cell::RefCell::new(None), wake: None, server: String::new(), early: None, io: None }, send)
+        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), wake: None, server: String::new(), early: None, io: None }, send)
     }
 
     pub fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
@@ -397,13 +396,18 @@ impl Pages {
         let (out, results) = channel();
         let io = (fetch, out, wake.clone(), images);
         let pool = worker::PoolHandle::register(&shared, &io);
-        Self { shared, pool, results, peeked: std::cell::RefCell::new(None), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
+        Self { shared, pool, results, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
     }
 
     /// Updates the currently routed session (`P0`) and cancels unstarted foreground jobs for tabs
     /// the reader left so rapid tab switches never queue or fetch abandoned clicks in the
     /// background.
     pub fn set_active(&self, id: Option<&str>) {
+        {
+            let mut last = self.last_active.borrow_mut();
+            if last.as_deref() == id { return; }
+            *last = id.map(Box::from);
+        }
         let changed = self.with_queue_mut(false, |q| {
             if q.active_session.as_deref() == id { return false; }
             q.active_session = id.map(str::to_owned);
@@ -547,6 +551,11 @@ impl Pages {
 
 fn now() -> Instant { Instant::now() }
 
+#[inline]
+fn is_timed_history(h: Option<&History>) -> bool {
+    matches!(h, Some(History::Expanding { .. } | History::Filling { .. } | History::Loading { .. }))
+}
+
 impl crate::App {
     pub(crate) fn show_page(&mut self, page: &Page, tx: &mut rune::Tx) { self.show_page_with(page, None, tx); }
 
@@ -655,37 +664,8 @@ impl crate::App {
         self.window_read(&page.key.id, &page.stubs, page.history, page.cursor.is_none() || page.stubs.len() < page.asked);
     }
 
-    fn schedule_history(&mut self, page: &Page, tx: &mut rune::Tx) {
-        let id = &page.key.id;
-        if self.route == crate::Route::here(id.clone()) && !page.history && let Some(cursor) = &page.cursor {
-            // Give the latest page its first frame before expanding history.
-            let id = id.clone();
-            let oldest = crate::context_window::oldest_position(&page.stubs);
-            self.step_history(&id, HistoryEvent::Latest { key: page.key.clone(), cursor, oldest, now: Instant::now() }, tx);
-        }
-    }
-
-    /// Steps `id`'s history and carries out what it asks for. True when what shows changed.
-    pub(super) fn step_history(&mut self, id: &str, event: HistoryEvent<'_>, tx: &mut rune::Tx) -> bool {
-        let server = self.pages.server().to_owned();
-        let effects = self.pages.histories.step(&server, id, event);
-        let mut changed = false;
-        for effect in effects {
-            match effect {
-                HistoryEffect::Read { key, cursor, limit } => {
-                    let key = key.unwrap_or_else(|| self.page_key(id));
-                    if let Some(pages) = &self.pages.pool { pages.history(key, cursor, limit); }
-                }
-                HistoryEffect::WakeAfter(after) => tx.wake_after(after),
-                HistoryEffect::Settle => { if self.route == crate::Route::here(id.to_owned()) { session_view::jump::settle(self, tx); } }
-                HistoryEffect::Repaint => changed = true,
-            }
-        }
-        changed
-    }
-
     pub fn poll_pages(&mut self, tx: &mut rune::Tx) -> bool {
-        let active_route = match &*self.route {
+        let active_route = match rune::Tracked::untracked(&self.route) {
             crate::Route::Session { id, server } if server == crate::servers::runtime::active(self) => Some(id.as_str()),
             _ => None,
         };
@@ -753,40 +733,28 @@ impl crate::App {
         changed |= self.poll_open(tx);
         changed |= self.tell_stall();
         // Each timed history (the first page's wait, a slow or stuck older page).
-        let timed = self.pages.histories.timed(self.pages.server());
-        let server = if timed.is_empty() { String::new() } else { self.pages.server().to_owned() };
-        for id in timed {
-            let routed = self.route == crate::Route::here(id.clone());
-            let expanding = matches!(self.pages.histories.get(&server, &id), Some(History::Expanding { .. }));
-            if routed || !expanding { changed |= self.step_history(&id, HistoryEvent::Tick { now: Instant::now() }, tx); }
+        if rune::Tracked::untracked(&self.pages).has_timed() {
+            let server = rune::Tracked::untracked(&self.pages).server().to_owned();
+            let timed = rune::Tracked::untracked(&self.pages).histories.timed(&server);
+            rune::Tracked::untracked(&self.pages).has_timed.set(false);
+            let mut any_timed = false;
+            for id in timed {
+                let routed = *rune::Tracked::untracked(&self.route) == crate::Route::here(id.clone());
+                let expanding = matches!(
+                    rune::Tracked::untracked(&self.pages).histories.get(&server, &id),
+                    Some(History::Expanding { .. })
+                );
+                if routed || !expanding {
+                    changed |= self.step_history(&id, HistoryEvent::Tick { now: Instant::now() }, tx);
+                    any_timed |= is_timed_history(rune::Tracked::untracked(&self.pages).histories.get(&server, &id));
+                } else {
+                    any_timed = true;
+                }
+            }
+            if any_timed {
+                rune::Tracked::untracked(&self.pages).has_timed.set(true);
+            }
         }
         changed | self.load_older(tx) | self.poll_cold_pack(tx)
     }
-
-    /// Says once, calmly, that the server has stayed silent, and takes it back when it answers.
-    fn tell_stall(&mut self) -> bool {
-        if self.pages.stall == Stall::Quiet && self.pages.pool.as_ref().is_none_or(|p| !p.is_stalled()) {
-            return false;
-        }
-        // A connection drop or an unsent prompt already has an inline status. A slow page
-        // read from the same outage must not also cover the composer with a waiting toast.
-        let silent = if self.unsent.waiting_for_link() || crate::reconnect::down(self) { None } else { self.pages.pool.as_ref().and_then(Pages::stalled_for) };
-        let after = self.pages.stall_after.unwrap_or(STALL_AFTER);
-        match (silent, self.pages.stall) {
-            (Some(for_how_long), Stall::Quiet) if for_how_long >= after => {
-                self.pages.stall = Stall::Told { toast: crate::status_toast::waiting(self, STILL_TRYING) };
-                true
-            }
-            (None, Stall::Told { toast }) => {
-                self.pages.stall = Stall::Quiet;
-                crate::status_toast::dismiss_id(self, toast);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// The event stream is back: the silence is over, whatever the open session's read says.
-    pub(crate) fn stream_back(&mut self) { if let Some(pool) = &self.pages.pool { pool.forgive(); } self.tell_stall(); }
-    pub(crate) fn stream_lost(&self) { if let Some(pool) = &self.pages.pool { pool.clear_ready(); } }
 }

@@ -106,6 +106,8 @@ pub struct Done {
     pub reread_inbox: bool,
     /// The session's agent or model, archive or metadata.
     pub info: bool,
+    /// Only `SessionInfo.cost` changed (`session.usage.updated`).
+    pub usage_only: bool,
     /// Selection confirmed by this event, before later events in the batch change it.
     pub selected: Option<Box<pickers::SelectedEvent>>,
     /// The session's transcript.
@@ -305,6 +307,9 @@ impl App {
             let (transcript, child_summary) = self.apply_transcript_event(ty, data, sid, now);
             return Done { transcript, child_summary, ..Done::default() };
         }
+        if ty == "session.usage.updated" {
+            return Done { usage_only: self.usage_updated(sid, data["cost"].as_f64()), ..Done::default() };
+        }
         let running_child = ty == "session.execution.succeeded" && self.has_running_child(sid);
         let mut done = Done { status: self.apply_status(ty, data, sid), running_child, ..Done::default() };
         if ty.starts_with("session.inbox.") && !sid.is_empty() {
@@ -331,7 +336,6 @@ impl App {
             let (removed, deleted) = self.apply_deleted(sid);
             (done.info, done.deleted) = (done.info | removed, deleted);
         }
-        if ty == "session.usage.updated" { done.info |= self.usage_updated(sid, data["cost"].as_f64()); }
         if Transcript::may_apply(ty) {
             (done.transcript, done.child_summary) = self.apply_transcript_event(ty, data, sid, now);
         }
@@ -494,6 +498,26 @@ impl App {
         matches!(&*self.route, Route::Session { id: open, .. } if open.as_str() == sid || self.displayed_session(open) == Some(sid))
     }
 
+    /// Whether `sid`'s server-reported cost (`session.usage.updated`) is visible in this window:
+    /// only the active session's header context button reads `SessionInfo.cost` (summing the open
+    /// session and its descendant subagents; `shell/view/header/plugins.rs:279`). Unrelated
+    /// background cost ticks update `self.sessions` in `apply_event_shared` without forcing a
+    /// full `view::app()` commit (`plugin_host.poll` observes `Sessions.Changed` independently).
+    fn shows_session_usage(&self, sid: &str) -> bool {
+        let Route::Session { id: open, server } = rune::Tracked::untracked(&self.route) else {
+            return false;
+        };
+        if *server != *servers::runtime::active(self) {
+            return false;
+        }
+        if open.as_str() == sid || self.root_of(open) == self.root_of(sid) {
+            return true;
+        }
+        self.displayed_session(open)
+            .filter(|&shown| shown != open.as_str())
+            .is_some_and(|shown| shown == sid || self.root_of(shown) == self.root_of(sid))
+    }
+
     /// An event the server's copy took, in this window: what it shows and does. True when its
     /// view changed.
     pub(crate) fn react(&mut self, e: &StreamEvent) -> bool { self.react_with(e, None) }
@@ -539,7 +563,7 @@ impl App {
         }
         if !sid.is_empty() { self.pages_on_history_event(ty, sid); }
         if let Some(selected) = &done.selected { self.selected_landed(sid, selected); }
-        changed |= done.info;
+        changed |= done.info || (done.usage_only && self.shows_session_usage(sid));
         // What the tab saved of its session (its folder) follows the move.
         if ty == "session.moved" && done.info { self.note_tab_titles(); self.ensure_session_worktrees(sid, true); }
         if matches!(ty, "session.archived" | "session.unarchived" | "session.deleted") { self.session_search.invalidate(); }

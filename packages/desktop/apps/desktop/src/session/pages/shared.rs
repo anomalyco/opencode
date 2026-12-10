@@ -80,15 +80,15 @@ impl SharedQueue {
     }
 
     fn sync_mirrors(&self, state: &QueueState) {
-        match state {
-            QueueState::Running(q) => {
-                self.epoch.store(q.epoch, Ordering::Release);
-                self.stalled.store(matches!(q.health, LaneHealth::Stalled { .. }), Ordering::Release);
-            }
-            QueueState::Stopped => {
-                self.epoch.store(0, Ordering::Release);
-                self.stalled.store(false, Ordering::Release);
-            }
+        let (epoch, stalled) = match state {
+            QueueState::Running(q) => (q.epoch, matches!(q.health, LaneHealth::Stalled { .. })),
+            QueueState::Stopped => (0, false),
+        };
+        if self.epoch.load(Ordering::Relaxed) != epoch {
+            self.epoch.store(epoch, Ordering::Release);
+        }
+        if self.stalled.load(Ordering::Relaxed) != stalled {
+            self.stalled.store(stalled, Ordering::Release);
         }
     }
 
