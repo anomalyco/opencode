@@ -114,7 +114,7 @@ impl session_view::TimelineHost for App {
         let Route::Session { id, .. } = rune::Tracked::untracked(&self.route) else {
             return false;
         };
-        if self.session(id).is_some_and(|i| i.parent.is_some())
+        if self.session_untracked(id).is_some_and(|i| i.parent.is_some())
             || crate::location_missing::replaces_composer(self)
             || session_view::dock::bare(self)
         {
@@ -155,7 +155,7 @@ impl session_view::TimelineHost for App {
         rune::Tracked::id(&self.transcripts)
     }
     fn session_directory(&self, session: &str) -> Option<&str> {
-        self.session(session).map(|i| i.directory.as_str())
+        self.session_untracked(session).map(|i| i.directory.as_str())
     }
     fn session_title(&self, session: &str) -> Option<String> {
         self.mention_title(session)
@@ -204,7 +204,7 @@ impl session_view::TimelineHost for App {
         if self.session_busy(session) { 0 } else { self.running_subagents(session).len() }
     }
     fn session_revert(&self, session: &str) -> Option<&str> {
-        self.session(session).and_then(opencode_kit::model::SessionInfo::revert)
+        self.session_untracked(session).and_then(opencode_kit::model::SessionInfo::revert)
     }
     fn for_each_tracked_session(&self, mut f: impl FnMut(&str)) {
         for id in self.transcripts.keys().chain(self.running.iter()) {

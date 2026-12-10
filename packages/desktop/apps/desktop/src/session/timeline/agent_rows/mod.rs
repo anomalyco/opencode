@@ -23,7 +23,7 @@ impl AgentRowsHost for App {
     }
 
     fn session_info(&self, id: &str) -> Option<&SessionInfo> {
-        App::session(self, id)
+        App::session_untracked(self, id)
     }
 
     fn transcript(&self, id: &str) -> Option<&Transcript> {

@@ -394,6 +394,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
         *s.sidebar_open,
         s.can_tear(),
         crate::tab_hints::shown(s),
+        crate::session_cost::sessions_structural_version(s),
         crate::plugin_host::titlebar_surfaces_version(s, chrome_now.layout == crate::layout_state::TabLayout::Horizontal),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["titlebar:"]),
     );

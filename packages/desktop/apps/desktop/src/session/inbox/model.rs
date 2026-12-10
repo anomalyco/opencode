@@ -137,8 +137,7 @@ impl App {
             Vec::new()
         } else {
             let mut resolver = super::snap::ProjectResolver::new(self);
-            let mut l: Vec<_> = self
-                .sessions
+            let mut l: Vec<_> = rune::Tracked::untracked(&self.sessions)
                 .iter()
                 .filter(|s| s.parent.is_none())
                 .map(|s| self.inbox_entry_with(here, s, resolver.resolve(self, s)))
@@ -146,7 +145,7 @@ impl App {
             l.extend(
                 self.inbox_archived()
                     .iter()
-                    .filter(|a| self.session(&a.id).is_none())
+                    .filter(|a| self.session_untracked(&a.id).is_none())
                     .map(|a| self.inbox_entry_with(here, a, resolver.resolve(self, a))),
             );
             l
@@ -167,7 +166,7 @@ impl App {
     pub fn inbox_entry_of<'a>(&'a self, server: &ServerKey, id: &str) -> Option<Entry<'a>> {
         let here = crate::servers::runtime::active(self);
         if server == here {
-            return self.session(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).map(|s| self.inbox_entry(here, s));
+            return self.session_untracked(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).map(|s| self.inbox_entry(here, s));
         }
         let (server, rows) = self.sidebar_inbox.servers.iter().find(|(key, _)| key == server)?;
         let r = rows.iter().find(|r| r.session.id == id)?;

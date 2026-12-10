@@ -43,7 +43,7 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
         }
         let uid = t.uid();
         let face = crate::view::tab_strip::face(s, t);
-        let session = (t.server == here && !t.is_draft()).then(|| s.session(&t.id)).flatten();
+        let session = (t.server == here && !t.is_draft()).then(|| s.session_untracked(&t.id)).flatten();
         let key = if t.is_draft() { uid.clone() } else { super::state::key(t.server.as_str(), &t.id) };
         rows.push(Row {
             key,
@@ -63,7 +63,7 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
     if crate::servers::registry::is_hidden(s, &here) {
         return (rows, items);
     }
-    for info in s.sessions.iter().filter(|i| i.archived.is_none() && !crate::view::is_automation(&i.title)) {
+    for info in rune::Tracked::untracked(&s.sessions).iter().filter(|i| i.archived.is_none() && !crate::view::is_automation(&i.title)) {
         if info.parent.is_some() && !show_subagents {
             continue;
         }

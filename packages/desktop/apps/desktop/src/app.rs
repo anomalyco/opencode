@@ -606,25 +606,26 @@ impl App {
 
     /// `id` and its loaded parents, up to 32 steps.
     pub(crate) fn ancestors<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
-        std::iter::successors(Some(id), |cur| self.session(cur)?.parent.as_deref()).take(33)
+        std::iter::successors(Some(id), |cur| self.session_untracked(cur)?.parent.as_deref()).take(33)
     }
 
     /// The first session in `id`'s parent chain (itself included) that isn't loaded, so a
     /// running subagent can be traced to its tab.
     pub(crate) fn missing_ancestor(&self, id: &str) -> Option<String> {
-        self.ancestors(id).take(32).last().filter(|cur| self.session(cur).is_none()).map(str::to_owned)
+        self.ancestors(id).take(32).last().filter(|cur| self.session_untracked(cur).is_none()).map(str::to_owned)
     }
 
     pub fn session(&self, id: &str) -> Option<&SessionInfo> {
-        if self.sessions.len() >= session_catalog::THRESHOLD {
-            return self
-                .kernel
-                .slots
-                .untracked(&session_catalog::CATALOG)
-                .lookup_index(&self.sessions, id)
-                .map(|i| &self.sessions[i]);
+        let _ = &*self.sessions;
+        self.session_untracked(id)
+    }
+
+    pub fn session_untracked(&self, id: &str) -> Option<&SessionInfo> {
+        let sessions = Tracked::untracked(&self.sessions);
+        if sessions.len() >= session_catalog::THRESHOLD {
+            return self.kernel.slots.untracked(&session_catalog::CATALOG).lookup_index_untracked(&self.sessions, id).map(|i| &sessions[i]);
         }
-        self.sessions.iter().find(|s| s.id == id)
+        sessions.iter().find(|s| s.id == id)
     }
 
     pub fn project(&self, id: &str) -> Option<&Project> {

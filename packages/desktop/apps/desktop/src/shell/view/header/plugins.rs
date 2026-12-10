@@ -60,6 +60,7 @@ impl UsageSpacing {
 }
 
 /// Usage metrics displayed in the header context ring (`indicator.tsx`).
+#[derive(Clone, Copy)]
 struct ContextUsage {
     total: u64,
     percent: Option<u32>,
@@ -116,11 +117,11 @@ fn plugin_message(
 }
 
 /// Zero-allocation, untracked-on-`s.plugins` memo version covering everything the native
-/// `session.header` triggers depend on outside `session_version` / palette / locale. Included in
-/// both `header()` and `session_body()`'s `header_meta` (when `with_header` is true) so popover
-/// close (scrim/Escape), shortcut edits, knob changes, provider catalog updates, and plugin
-/// enable/disable immediately refresh the header without subscribing the timeline to unrelated
-/// `PluginHost` mutations.
+/// `session.header` triggers depend on outside `header_info_hash` / `context_snapshot` / palette /
+/// locale. Included in both `header_with_context()` and `session_body()`'s `header_page_inputs`
+/// (when `with_header` is true) so popover close (scrim/Escape), shortcut edits, knob changes,
+/// provider catalog updates, and plugin enable/disable refresh only `session-header` without
+/// invalidating `timeline-area`, `timeline-fade`, or `composer-dock`.
 pub(crate) fn version(s: &App) -> u64 {
     let plugins = rune::Tracked::untracked(&s.plugins);
     let context_on = native_enabled(s, "context");
@@ -168,9 +169,10 @@ pub(super) fn header_actions(
     t: Option<&Transcript>,
     compact: bool,
     scope: &str,
+    precomputed: Option<ContextSnapshot>,
 ) -> Vec<El> {
     let ctx_el = native_enabled(s, "context")
-        .then(|| context_button(s, p, info, t, compact, scope))
+        .then(|| context_button(s, p, info, t, compact, scope, precomputed))
         .flatten();
     let det_el = native_enabled(s, "details")
         .then(|| details_button(s, p, info, scope))
@@ -205,6 +207,50 @@ pub(super) fn header_actions(
 // ---------------------------------------------------------------------------------------------
 // Native `context` usage ring trigger
 
+/// Single-pass per-frame snapshot of the native `context` usage ring's stamp and metrics,
+/// shared between `session_body`, `header_with_context`, and `context_button` so `context_usage`
+/// runs once per frame rather than three times.
+#[derive(Clone, Copy)]
+pub(crate) struct ContextSnapshot {
+    pub(crate) stamp: u64,
+    usage: Option<ContextUsage>,
+    spacing: UsageSpacing,
+    open: bool,
+}
+
+/// Computes [`ContextSnapshot`] without subscribing to raw `Tracked<Vec<SessionInfo>>`.
+/// Unrelated background `session.usage.updated` ticks leave `stamp` invariant.
+pub(crate) fn context_snapshot(s: &App, sid: &str, t: Option<&Transcript>) -> ContextSnapshot {
+    if !native_enabled(s, "context") {
+        return ContextSnapshot { stamp: 0, usage: None, spacing: UsageSpacing::Dot, open: false };
+    }
+    let Some(info) = s.session_untracked(sid) else {
+        return ContextSnapshot { stamp: 1, usage: None, spacing: UsageSpacing::Dot, open: false };
+    };
+    if info.id.is_empty() {
+        return ContextSnapshot { stamp: 1, usage: None, spacing: UsageSpacing::Dot, open: false };
+    }
+    let usage = context_usage(s, info, t);
+    let raw_spacing = rune::Tracked::untracked(&s.diag.knobs)
+        .get(&session_view::knobs::USAGE_SPACING)
+        .round() as u8;
+    let spacing = UsageSpacing::from_knob(raw_spacing);
+    let open = rune::Tracked::untracked(&s.plugins).overlay.popover_open("context", "usage");
+    let mut h = std::hash::DefaultHasher::new();
+    (
+        2u8,
+        info.id.as_str(),
+        usage.total,
+        usage.percent,
+        usage.cost.to_bits(),
+        usage.show_cost,
+        raw_spacing,
+        open,
+    )
+        .hash(&mut h);
+    ContextSnapshot { stamp: h.finish(), usage: Some(usage), spacing, open }
+}
+
 fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> ContextUsage {
     let transcript = t.or_else(|| rune::Tracked::untracked(&s.transcripts).get(info.id.as_str()));
     let last = crate::plugin_host::services::session::last_usage_for(s, info, transcript);
@@ -219,8 +265,8 @@ fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> Context
     let usage_provider_id = usage_model.map(|m| m.provider.as_str()).filter(|v| !v.is_empty());
     let usage_model_id = usage_model.map(|m| m.id.as_str()).filter(|v| !v.is_empty());
 
-    // Tracked read subscribes `session-header` to provider limit / paid updates.
-    let catalog = &*s.composer_ext.pickers.catalog;
+    // Read catalog untracked; `plugins::version(s)` and `context_snapshot` carry `cat_stamp` / derived metrics.
+    let catalog = s.composer_ext.pickers.catalog_untracked();
     let percent = match (last, usage_provider_id, usage_model_id) {
         (Some(_), Some(prov), Some(model)) => {
             let key = format!("{prov}:{model}");
@@ -238,7 +284,7 @@ fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> Context
         Some(m) => (Some(m.provider.as_str()), Some(m.id.as_str())),
         None => (usage_provider_id, usage_model_id),
     };
-    let cost = s.session_cost(&info.id);
+    let cost = s.session_cost_untracked(&info.id);
     let show_cost = if cost > 0.0 {
         true
     } else if provider == Some("opencode-go") {
@@ -262,34 +308,90 @@ fn context_button(
     t: Option<&Transcript>,
     compact: bool,
     scope: &str,
+    precomputed: Option<ContextSnapshot>,
 ) -> Option<El> {
     // Match `Sessions.Get(sid)`: hidden for offline tab-saved placeholder sessions not in `s.sessions`.
-    let info = s.session(info.id.as_str())?;
+    let info = s.session_untracked(info.id.as_str())?;
     let sid = info.id.as_str();
     if sid.is_empty() {
         return None;
     }
 
-    let usage = context_usage(s, info, t);
-    let spacing = UsageSpacing::from_knob(
-        rune::Tracked::untracked(&s.diag.knobs)
-            .get(&session_view::knobs::USAGE_SPACING)
-            .round() as u8,
-    );
+    let (usage, spacing, popover_open) = match precomputed {
+        Some(snap) => (snap.usage?, snap.spacing, snap.open),
+        None => {
+            let snap = context_snapshot(s, sid, t);
+            (snap.usage?, snap.spacing, snap.open)
+        }
+    };
     let lang = opencode_i18n::locale().id();
-    let circle = compact_progress_circle(p, usage.percent.unwrap_or(0));
-    let btn_key = scoped(scope, "context-usage");
+    let open = compact && popover_open;
+    let region_key = scoped(scope, "session-header-context");
+    let inputs = (
+        (p.theme, p.generation, p.dark, p.forced),
+        lang,
+        sid,
+        compact,
+        open,
+        spacing as u8,
+        usage.total,
+        usage.percent,
+        usage.cost.to_bits(),
+        usage.show_cost,
+        crate::plugin_host::epoch(),
+    );
+    Some(rune::region_with(region_key.clone(), inputs, || {
+        let circle = compact_progress_circle(p, usage.percent.unwrap_or(0));
+        let btn_key = scoped(scope, "context-usage");
 
-    if compact {
-        let open = rune::Tracked::untracked(&s.plugins).overlay.popover_open("context", "usage");
-        let label = plugin_message(s, "context", lang, "usage.view", "View context usage");
-        let anchor_key = btn_key.clone();
+        if compact {
+            let label = plugin_message(s, "context", lang, "usage.view", "View context usage");
+            let anchor_key = btn_key.clone();
+            let mut btn = row()
+                .key(btn_key)
+                .role("button")
+                .h(28.0)
+                .px(6.0)
+                .gap(8.0)
+                .center_y()
+                .radius(6.0)
+                .hover(p.hover)
+                .press(p.pressed)
+                .hover_motion(INSTANT, INSTANT)
+                .label(label.as_ref())
+                .help(label.as_ref())
+                .on_press(move |s: &mut App, tx: &mut Tx| toggle_context_popover(s, &anchor_key, tx))
+                .child(circle);
+            if open {
+                btn = btn.fill(p.pressed);
+            }
+            return row().key(region_key).center_y().child(btn);
+        }
+
+        let label = plugin_message(s, "context", lang, "usage.toggle", "Toggle session context");
+        let tokens_text = format_number(
+            usage.total as f64,
+            &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() },
+        );
+        let cost_text = format_number(
+            usage.cost,
+            &NumberFormat { style: Some(NumberStyle::Currency), ..Default::default() },
+        );
+        // Count sits in a `button-v2`, which sets figures at one width (`button.css:21`).
+        let metric_font = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).features("\"tnum\"");
+        let pill_font = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.02).features("\"tnum\"");
+        // Light-mode `faint` drops to ~3.1:1 on white; lift metric digits to `muted` (`ui_nodes.rs:311`).
+        let faint_digit = if !p.dark { p.muted } else { p.faint };
+        let tuned = spacing != UsageSpacing::Dot;
+
         let mut btn = row()
             .key(btn_key)
             .role("button")
             .h(28.0)
             .px(6.0)
-            .gap(8.0)
+            // Tuned spacings set each gap themselves; `wide` breathes 6 past the button.
+            .gap(if tuned { 0.0 } else { 8.0 })
+            .mr(if spacing == UsageSpacing::Wide { 6.0 } else { 0.0 })
             .center_y()
             .radius(6.0)
             .hover(p.hover)
@@ -297,112 +399,74 @@ fn context_button(
             .hover_motion(INSTANT, INSTANT)
             .label(label.as_ref())
             .help(label.as_ref())
-            .on_press(move |s: &mut App, tx: &mut Tx| toggle_context_popover(s, &anchor_key, tx))
+            .on_press(toggle_context_panel)
             .child(circle);
-        if open {
-            btn = btn.fill(p.pressed);
-        }
-        return Some(btn);
-    }
 
-    let label = plugin_message(s, "context", lang, "usage.toggle", "Toggle session context");
-    let tokens_text = format_number(
-        usage.total as f64,
-        &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() },
-    );
-    let cost_text = format_number(
-        usage.cost,
-        &NumberFormat { style: Some(NumberStyle::Currency), ..Default::default() },
-    );
-    // Count sits in a `button-v2`, which sets figures at one width (`button.css:21`).
-    let metric_font = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).features("\"tnum\"");
-    let pill_font = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.02).features("\"tnum\"");
-    // Light-mode `faint` drops to ~3.1:1 on white; lift metric digits to `muted` (`ui_nodes.rs:311`).
-    let faint_digit = if !p.dark { p.muted } else { p.faint };
-    let tuned = spacing != UsageSpacing::Dot;
+        // Tuned spacings set the count in `text-muted`, 5 after the ring (6 when wide).
+        let tokens_el = odometer_end(
+            scoped(scope, &format!("header-ctx-{sid}")),
+            tokens_text,
+            usage.total as f64,
+            metric_font,
+            if tuned { p.muted } else { faint_digit },
+        );
+        let tokens_el = match spacing {
+            UsageSpacing::Dot => tokens_el,
+            UsageSpacing::Wide => tokens_el.ml(6.0),
+            UsageSpacing::Airy | UsageSpacing::Hairline | UsageSpacing::Pill => tokens_el.ml(5.0),
+        };
+        btn = btn.child(tokens_el);
 
-    let mut btn = row()
-        .key(btn_key)
-        .role("button")
-        .h(28.0)
-        .px(6.0)
-        // Tuned spacings set each gap themselves; `wide` breathes 6 past the button.
-        .gap(if tuned { 0.0 } else { 8.0 })
-        .mr(if spacing == UsageSpacing::Wide { 6.0 } else { 0.0 })
-        .center_y()
-        .radius(6.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
-        .label(label.as_ref())
-        .help(label.as_ref())
-        .on_press(toggle_context_panel)
-        .child(circle);
-
-    // Tuned spacings set the count in `text-muted`, 5 after the ring (6 when wide).
-    let tokens_el = odometer_end(
-        scoped(scope, &format!("header-ctx-{sid}")),
-        tokens_text,
-        usage.total as f64,
-        metric_font,
-        if tuned { p.muted } else { faint_digit },
-    );
-    let tokens_el = match spacing {
-        UsageSpacing::Dot => tokens_el,
-        UsageSpacing::Wide => tokens_el.ml(6.0),
-        UsageSpacing::Airy | UsageSpacing::Hairline | UsageSpacing::Pill => tokens_el.ml(5.0),
-    };
-    btn = btn.child(tokens_el);
-
-    if usage.show_cost {
-        let cost_val = (usage.cost * 100.0).round();
-        let cost_key = scoped(scope, &format!("header-cost-{sid}"));
-        match spacing {
-            UsageSpacing::Dot => {
-                btn = btn
-                    .child(
-                        el().w(6.0)
-                            .center()
-                            .child(
-                                text("\u{00b7}")
-                                    .font(TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04))
-                                    .color(p.faint),
-                            ),
-                    )
-                    .child(odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit));
-            }
-            UsageSpacing::Airy => {
-                btn = btn.child(
-                    odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit).ml(10.0),
-                );
-            }
-            UsageSpacing::Wide => {
-                btn = btn.child(
-                    odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit).ml(12.0),
-                );
-            }
-            UsageSpacing::Hairline => {
-                btn = btn
-                    .child(el().w(1.0).h(12.0).mx(8.0).fill(p.border))
-                    .child(odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit));
-            }
-            UsageSpacing::Pill => {
-                btn = btn.child(
-                    row()
-                        .h(18.0)
-                        .px(6.0)
-                        .ml(8.0)
-                        .radius(5.0)
-                        .fill(p.layer2)
-                        .border(0.5, p.border_muted)
-                        .center_y()
-                        .child(odometer_end(cost_key, cost_text, cost_val, pill_font, faint_digit)),
-                );
+        if usage.show_cost {
+            let cost_val = (usage.cost * 100.0).round();
+            let cost_key = scoped(scope, &format!("header-cost-{sid}"));
+            match spacing {
+                UsageSpacing::Dot => {
+                    btn = btn
+                        .child(
+                            el().w(6.0)
+                                .center()
+                                .child(
+                                    text("\u{00b7}")
+                                        .font(TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04))
+                                        .color(p.faint),
+                                ),
+                        )
+                        .child(odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit));
+                }
+                UsageSpacing::Airy => {
+                    btn = btn.child(
+                        odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit).ml(10.0),
+                    );
+                }
+                UsageSpacing::Wide => {
+                    btn = btn.child(
+                        odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit).ml(12.0),
+                    );
+                }
+                UsageSpacing::Hairline => {
+                    btn = btn
+                        .child(el().w(1.0).h(12.0).mx(8.0).fill(p.border))
+                        .child(odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit));
+                }
+                UsageSpacing::Pill => {
+                    btn = btn.child(
+                        row()
+                            .h(18.0)
+                            .px(6.0)
+                            .ml(8.0)
+                            .radius(5.0)
+                            .fill(p.layer2)
+                            .border(0.5, p.border_muted)
+                            .center_y()
+                            .child(odometer_end(cost_key, cost_text, cost_val, pill_font, faint_digit)),
+                    );
+                }
             }
         }
-    }
 
-    Some(btn)
+        row().key(region_key).center_y().child(btn)
+    }))
 }
 
 /// Toggles the `context:main` side panel (waking and validating `context` before opening so a
@@ -483,7 +547,7 @@ fn compact_progress_circle(p: &Pal, percent: u32) -> El {
 
 fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<El> {
     // Match `Sessions.Get(sid)` and `ofProject(session)` (`plugins/details/init.js:160, 223`).
-    let info = s.session(info.id.as_str())?;
+    let info = s.session_untracked(info.id.as_str())?;
     crate::plugin_host::services::session::session_project_id(s, info)?;
 
     let open = rune::Tracked::untracked(&s.plugins).overlay.popover_open("details", "main");

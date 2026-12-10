@@ -228,6 +228,7 @@ pub fn side_region<H: PanelsHost + 'static>(
                 (opencode_i18n::locale().id(), opencode_ui::keymap::overrides::version(), pose_scroll),
                 (col_open, in_strip, compact, compact_bar, resizing_w, resizing_split, resizing_bottom, flying),
                 (body_w.to_bits(), split_key, body_col_key, scale.to_bits()),
+                host.panel_tabs_stamp(),
                 host.plugin_surfaces_version(),
                 host.plugin_tooltip_version(),
                 host.composer_focused(),

@@ -56,11 +56,11 @@ impl MentionsHost for App {
     }
 
     fn session_info(&self, id: &str) -> Option<&SessionInfo> {
-        self.session(id)
+        self.session_untracked(id)
     }
 
     fn sessions(&self) -> &[SessionInfo] {
-        &self.sessions
+        rune::Tracked::untracked(&self.sessions)
     }
 
     fn session_active_ms(&self, session: &SessionInfo) -> i64 {
@@ -84,11 +84,11 @@ impl MentionsHost for App {
     }
 
     fn sessions_stamp(&self) -> SessionsStamp {
+        let (sid, sver) = crate::session_cost::sessions_structural_version(self);
         SessionsStamp {
             sessions: (
-                rune::Tracked::id(&self.sessions),
-                rune::Tracked::version(&self.sessions)
-                    .wrapping_add(rune::Tracked::version(&self.recent_page)),
+                sid,
+                sver.wrapping_add(rune::Tracked::version(&self.recent_page)),
             ),
             projects: (rune::Tracked::id(&self.projects), rune::Tracked::version(&self.projects)),
             tabs_version: rune::Tracked::version(&self.tabs),
@@ -228,7 +228,7 @@ impl App {
     /// The composer's directory: the open session's, or where a new one starts.
     pub fn composer_directory(&self) -> String {
         match &*self.route {
-            Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).unwrap_or_default(),
+            Route::Session { id, .. } => self.session_untracked(id).map(|s| s.directory.clone()).unwrap_or_default(),
             _ => self.draft_dir().to_owned(),
         }
     }

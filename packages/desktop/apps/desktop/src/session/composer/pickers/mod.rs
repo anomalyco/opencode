@@ -38,7 +38,7 @@ impl PickerHost for App {
     }
     fn picker_running(&self) -> Option<Selection> {
         let Route::Session { id, .. } = &*self.route else { return None };
-        self.session(id).map(|i| Selection {
+        self.session_untracked(id).map(|i| Selection {
             model: i.model.as_deref().cloned().unwrap_or_default(),
             agent: i.agent.as_str().to_owned(),
             effort: Effort::Chosen,
@@ -46,7 +46,7 @@ impl PickerHost for App {
     }
     fn picker_reverted(&self) -> bool {
         let Route::Session { id, .. } = &*self.route else { return false };
-        self.session(id).is_some_and(opencode_kit::model::SessionInfo::has_revert)
+        self.session_untracked(id).is_some_and(opencode_kit::model::SessionInfo::has_revert)
     }
     /// Desktop's order, not another session's model: a server with no sessions still names one.
     fn picker_fallback_model(&self) -> Option<ModelRef> {
@@ -119,7 +119,7 @@ impl PickerHost for App {
     fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo> {
         let group = session_view::pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
         let dir = match &*self.route {
-            Route::Session { id, .. } => self.session(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()),
+            Route::Session { id, .. } => self.session_untracked(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()),
             _ => Some(self.draft_dir()).filter(|d| !d.is_empty()),
         };
         let creds = self.integrations(dir)?.iter().find(|i| i.id == CONSOLE_INTEGRATION)?.accounts();

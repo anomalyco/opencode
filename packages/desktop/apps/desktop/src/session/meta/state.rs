@@ -202,7 +202,7 @@ pub fn view(s: &App, id: &str) -> View {
         Some(Cover::Incompatible) => return View::Incompatible,
         None => {}
     }
-    let known = s.session(id).is_some();
+    let known = s.session_untracked(id).is_some();
     match resolution {
         Some(Resolution::Ready) => View::Session,
         _ if known && !offline(s) => View::Session,

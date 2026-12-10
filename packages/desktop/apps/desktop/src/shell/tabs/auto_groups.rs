@@ -143,7 +143,7 @@ pub fn project_of<'a>(s: &'a App, t: &'a Tab) -> Option<&'a Project> {
     if t.is_draft() {
         return s.project_at(&t.directory);
     }
-    match s.session(&t.id) {
+    match s.session_untracked(&t.id) {
         Some(info) => s.project_for_session(info),
         None if t.directory.is_empty() => None,
         None => s.project_at(&t.directory),

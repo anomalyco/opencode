@@ -35,7 +35,7 @@ fn ancestors<'a>(s: &'a App, info: &'a SessionInfo) -> Vec<&'a SessionInfo> {
             break;
         }
         seen.push(pid);
-        let Some(parent) = s.session(pid) else { break };
+        let Some(parent) = s.session_untracked(pid) else { break };
         trail.push(parent);
         id = parent.parent.as_deref();
     }
@@ -43,8 +43,38 @@ fn ancestors<'a>(s: &'a App, info: &'a SessionInfo) -> Vec<&'a SessionInfo> {
     trail
 }
 
+/// Hashes `info`'s loaded ancestor chain (`(id, title)` + count) using untracked session lookups,
+/// guarding against parent cycles with a stack-allocated 8-entry fast path.
+pub(super) fn hash_ancestors(s: &App, info: &SessionInfo, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    let Some(mut pid) = info.parent.as_deref() else { return };
+    let mut seen: [&str; 8] = [""; 8];
+    let mut seen_len = 1usize;
+    seen[0] = info.id.as_str();
+    let mut overflow: Vec<&str> = Vec::new();
+    let mut count = 0usize;
+    loop {
+        if seen[..seen_len].contains(&pid) || overflow.contains(&pid) {
+            break;
+        }
+        if seen_len < seen.len() {
+            seen[seen_len] = pid;
+            seen_len += 1;
+        } else {
+            overflow.push(pid);
+        }
+        let Some(parent) = s.session_untracked(pid) else { break };
+        (parent.id.as_str(), &*parent.title).hash(h);
+        count += 1;
+        let Some(next) = parent.parent.as_deref() else { break };
+        pid = next;
+    }
+    count.hash(h);
+}
+
 /// Hashes session identity and ancestor crumb labels directly from borrowed `&str` slices so
-/// `session-header` avoids per-call `Vec<(String, String)>` and `String` clones on every build.
+/// `session-header` avoids per-call `Vec<(String, String)>` and `String` clones on every build,
+/// excluding `cost`, `usage`, and `updated` (scoped separately via `plugins::context_snapshot`).
 fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
@@ -54,49 +84,43 @@ fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
         .slots
         .get(&crate::session_menu::MENUS)
         .generating(crate::servers::runtime::active(s), &i.id);
+    let listed = s.session_untracked(&i.id).is_some();
+    let proj_id = crate::plugin_host::services::session::session_project_id(s, i);
+    let subagent_running = i.parent.is_some() && s.subtree_running(&i.id);
     (
         i.id.as_str(),
         i.parent.as_deref(),
         &*i.title,
         dir,
         i.project.as_str(),
-        crate::plugin_host::services::session_version(s, &i.id),
+        proj_id,
+        listed,
+        subagent_running,
         generating,
     )
         .hash(&mut h);
-    if let Some(mut pid) = i.parent.as_deref() {
-        let mut seen: [&str; 8] = [""; 8];
-        let mut seen_len = 1usize;
-        seen[0] = i.id.as_str();
-        let mut overflow: Vec<&str> = Vec::new();
-        let mut count = 0usize;
-        loop {
-            if seen[..seen_len].contains(&pid) || overflow.contains(&pid) {
-                break;
-            }
-            if seen_len < seen.len() {
-                seen[seen_len] = pid;
-                seen_len += 1;
-            } else {
-                overflow.push(pid);
-            }
-            let Some(parent) = s.session(pid) else { break };
-            (parent.id.as_str(), &*parent.title).hash(&mut h);
-            count += 1;
-            let Some(next) = parent.parent.as_deref() else { break };
-            pid = next;
-        }
-        count.hash(&mut h);
-    }
+    hash_ancestors(s, i, &mut h);
     h.finish()
 }
 
 pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, toggle_in_strip: bool) -> El {
+    header_with_context(s, p, info, t, toggle_in_strip, None)
+}
+
+pub(super) fn header_with_context(
+    s: &App,
+    p: &Pal,
+    info: Option<&SessionInfo>,
+    t: Option<&Transcript>,
+    toggle_in_strip: bool,
+    precomputed_ctx: Option<plugins::ContextSnapshot>,
+) -> El {
     let c = super::chrome::chrome();
-    // Stays `region_with` (not `RetainedRegion`) because it mounts inside `timeline-fade`'s
-    // scrollable timeline (`.sticky_top(0.0)` + `below_sticky` fade); embedding a `RetainedRegion`
-    // there propagates `has_retained` / `reusable = false` onto `timeline-fade`, `timeline-area`,
-    // and `session`, defeating flattened-node reuse on composer keystrokes.
+    // Stays `region_with` (not `RetainedRegion`) so embedding it under `session` never propagates
+    // `has_retained` / `reusable = false` onto the enclosing page cache (defeating flattened-node
+    // reuse on composer keystrokes). Hoisted out of `timeline-fade` into `session-header-overlay`
+    // so active-family `session.usage.updated` ticks rebuild only this header's `session-header-context`.
+    let ctx_snap = precomputed_ctx.or_else(|| info.map(|i| plugins::context_snapshot(s, &i.id, t)));
     let inputs = (
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
@@ -110,11 +134,12 @@ pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Tr
         toggle_in_strip,
         (
             plugins::version(s),
+            ctx_snap.map(|snap| snap.stamp),
             crate::plugin_host::header_surfaces_version(s),
             crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:session.header:"]),
         ),
     );
-    rune::region_with("session-header", inputs, || header_in_with_toggle(s, p, info, t, "", toggle_in_strip))
+    rune::region_with("session-header", inputs, || header_in_with_toggle(s, p, info, t, "", toggle_in_strip, ctx_snap))
 }
 
 /// The session header (`SessionIdentityHeader`, `SessionHeaderLayout`), keyed `{scope}-header`
@@ -124,10 +149,18 @@ pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Tr
 /// worktree name hides, then its project name, then the actions drop their details; only then does
 /// the title truncate.
 pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str) -> El {
-    header_in_with_toggle(s, p, info, t, scope, crate::panels::view::toggle_in_strip(s))
+    header_in_with_toggle(s, p, info, t, scope, crate::panels::view::toggle_in_strip(s), None)
 }
 
-fn header_in_with_toggle(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str, toggle_in_strip: bool) -> El {
+fn header_in_with_toggle(
+    s: &App,
+    p: &Pal,
+    info: Option<&SessionInfo>,
+    t: Option<&Transcript>,
+    scope: &str,
+    toggle_in_strip: bool,
+    precomputed_ctx: Option<plugins::ContextSnapshot>,
+) -> El {
     let reserve_side = !toggle_in_strip && s.fixture_run.stage.is_none();
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
     let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));
@@ -200,7 +233,7 @@ fn header_in_with_toggle(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option
     // details triggers interleaved with third-party plugin slots), 8 apart, 6 after the title
     // (`.session-header-actions`).
     let slots = match info {
-        Some(info) => plugins::header_actions(s, p, info, t, compact, scope),
+        Some(info) => plugins::header_actions(s, p, info, t, compact, scope, precomputed_ctx),
         None => Vec::new(),
     };
     let actions = row()
@@ -225,6 +258,7 @@ fn header_in_with_toggle(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option
     let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
     let bar = row()
         .key(header_key(scope))
+        .w_full()
         .h(48.0)
         .pl(10.0)
         .pr(inset_end)
@@ -235,9 +269,9 @@ fn header_in_with_toggle(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option
         .child(crumbs)
         .child(actions)
         .children(scope.is_empty().then(|| el().key(ANCHOR).size(0.0, 28.0).pin(None, Some(10.0), Some(inset_end), None)));
-    // Set `.sticky_top(0.0)` inside the `session-header` region rather than chaining it onto
-    // `region_with`'s returned placeholder in `timeline`, preserving `same_root_el` reuse.
-    if scope.is_empty() { bar.sticky_top(0.0) } else { bar }
+    // Mounted as a pinned top overlay sibling of `timeline-area` (while `header-sticky-spacer`
+    // holds `.sticky_top(0.0)` inside the scroll view for `below_sticky` fade and 48 pt clearance).
+    bar
 }
 
 /// `SessionHeaderSeparator`: a 13 pt `/` in `icon-faint`, `before` and `after` points of margin.

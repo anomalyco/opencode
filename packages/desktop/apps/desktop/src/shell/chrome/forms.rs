@@ -24,7 +24,7 @@ impl App {
             .collect();
         if root != "global"
             && self.pending.iter().any(|p| p.session() == "global")
-            && let Some(sdir) = self.session(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty())
+            && let Some(sdir) = self.session_untracked(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty())
         {
             let sdir = opencode_kit::path::trim(sdir);
             out.extend(self.pending.iter().filter(|p| {

@@ -29,7 +29,7 @@ struct SubagentCallSession {
 
 #[derive(Clone)]
 struct RunningCacheEntry {
-    key: (u64, u64, u64, u64),
+    key: (u64, u64, (u64, u64), u64),
     items: Vec<(Running, Option<i64>)>,
     last_used: u64,
 }

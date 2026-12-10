@@ -102,8 +102,8 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn running_sessions_version(&self) -> Option<u64> {
         None
     }
-    /// Monotonic version of `sessions()` when tracked by the host.
-    fn session_infos_version(&self) -> Option<u64> {
+    /// Monotonic `(cell_id, version)` stamp of `sessions()` when tracked by the host.
+    fn session_infos_version(&self) -> Option<(u64, u64)> {
         None
     }
     /// Set of currently running session IDs.

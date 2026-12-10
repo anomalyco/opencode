@@ -115,12 +115,12 @@ fn plugin_in_scope(c: &plugin::Contribs, scope: SurfaceScope) -> bool {
             !c.titlebar_items.is_empty()
                 || c.slots.iter().any(|s| matches!(s.spec.at, SlotName::SidebarHeader | SlotName::SidebarSection))
         }
-        // Keep `SessionHeader` here while `shell/view/session.rs` builds `header(...)` inside
-        // `timeline-fade`'s `region_with`.
+        // `session-header` is hoisted out of `timeline-fade` into a sibling overlay using
+        // `SurfaceScope::Header`, so `timeline-fade` only tracks message-footer and code-block slots.
         SurfaceScope::Session => {
             !c.code_blocks.is_empty()
                 || !c.code_block_actions.is_empty()
-                || c.slots.iter().any(|s| matches!(s.spec.at, SlotName::SessionHeader | SlotName::SessionMessageFooter))
+                || c.slots.iter().any(|s| s.spec.at == SlotName::SessionMessageFooter)
         }
         SurfaceScope::Header => c.slots.iter().any(|s| s.spec.at == SlotName::SessionHeader),
         SurfaceScope::Composer => !c.composer_pills.is_empty() || c.commands.iter().any(|cmd| cmd.spec.slash.is_some()),
@@ -135,7 +135,7 @@ fn surface_key_in_scope(key: &str, scope: SurfaceScope) -> bool {
         SurfaceScope::Titlebar => false,
         SurfaceScope::Sidebar => key.starts_with("slot:sidebar."),
         SurfaceScope::Session => {
-            key.starts_with("slot:session.header:") || key.starts_with("slot:session.message.footer:") || key.starts_with("code:")
+            key.starts_with("slot:session.message.footer:") || key.starts_with("code:")
         }
         SurfaceScope::Header => key.starts_with("slot:session.header:"),
         SurfaceScope::Composer => key.starts_with("pill:"),

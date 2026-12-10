@@ -360,7 +360,7 @@ impl App {
     fn inbox_order_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         (
-            Tracked::version(&self.sessions),
+            crate::session_cost::sessions_structural_version(self),
             Tracked::version(&self.recent_page),
             Tracked::version(&self.running),
             Tracked::version(&self.requests),

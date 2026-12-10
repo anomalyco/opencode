@@ -92,14 +92,15 @@ impl Snapshot {
 }
 
 impl Catalog {
-    fn with_snapshot<R>(
+    fn with_snapshot_raw<R>(
         &self,
         sessions: &Tracked<Vec<SessionInfo>>,
         with_costs: bool,
-        f: impl FnOnce(&Snapshot) -> Option<R>,
+        f: impl FnOnce(&[SessionInfo], &Snapshot) -> Option<R>,
     ) -> Option<R> {
+        let raw = Tracked::untracked(sessions);
         let cell_id = Tracked::id(sessions);
-        if sessions.len() < THRESHOLD {
+        if raw.len() < THRESHOLD {
             self.0.borrow_mut().retain(|s| s.key.0 != cell_id);
             return None;
         }
@@ -118,16 +119,23 @@ impl Catalog {
             true
         };
         let snap = slots.last_mut()?;
-        snap.sync_rows(sessions, key, is_new);
+        snap.sync_rows(raw, key, is_new);
         if with_costs {
-            snap.sync_costs(sessions, key);
+            snap.sync_costs(raw, key);
         }
-        f(snap)
+        f(raw, snap)
     }
 
     /// Looks up `id`'s row index without computing family cost sums (tracked read on `sessions`).
     pub fn lookup_index(&self, sessions: &Tracked<Vec<SessionInfo>>, id: &str) -> Option<usize> {
-        self.with_snapshot(sessions, false, |snap| snap.row.get(id).map(|&i| i as usize))
+        let _ = &**sessions;
+        self.lookup_index_untracked(sessions, id)
+    }
+
+    /// Looks up `id`'s row index without computing family cost sums or subscribing the caller to
+    /// raw `Tracked<Vec<SessionInfo>>` mutations.
+    pub fn lookup_index_untracked(&self, sessions: &Tracked<Vec<SessionInfo>>, id: &str) -> Option<usize> {
+        self.with_snapshot_raw(sessions, false, |_, snap| snap.row.get(id).map(|&i| i as usize))
     }
 
     /// Untracked read-only lookup when the row index for `(id, version)` is already warm.
@@ -149,9 +157,15 @@ impl Catalog {
     pub fn lookup(&self, sessions: &Tracked<Vec<SessionInfo>>, id: &str) -> Option<(usize, f64)> {
         // Small lists stay linear; once the 500-row index lands, lookups and family costs are O(1).
         // A tracked read is intentional: a memo that uses this result must depend on the sessions.
-        self.with_snapshot(sessions, true, |snap| {
+        let _ = &**sessions;
+        self.lookup_untracked(sessions, id)
+    }
+
+    /// Like [`Self::lookup`], without subscribing the enclosing Rune region to `sessions`.
+    pub fn lookup_untracked(&self, sessions: &Tracked<Vec<SessionInfo>>, id: &str) -> Option<(usize, f64)> {
+        self.with_snapshot_raw(sessions, true, |raw, snap| {
             let i = *snap.row.get(id)?;
-            Some((i as usize, snap.total.get(&i).copied().unwrap_or(sessions[i as usize].cost)))
+            Some((i as usize, snap.total.get(&i).copied().unwrap_or(raw[i as usize].cost)))
         })
     }
 }

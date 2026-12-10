@@ -68,7 +68,7 @@ pub fn collect_input(s: &App) -> ViewInput {
     for rid in &s.running {
         busy_ids.insert(rid.as_str());
         busy_ids.insert(s.root_of(rid));
-        if let Some(p) = s.session(rid).and_then(|i| i.parent.as_deref()) {
+        if let Some(p) = s.session_untracked(rid).and_then(|i| i.parent.as_deref()) {
             *running_by_parent.entry(p).or_default() += 1;
         }
     }
@@ -100,7 +100,7 @@ pub fn collect_input(s: &App) -> ViewInput {
                 continue;
             }
             let target = if show_subagents
-                && s.session(session).is_some_and(|i| !crate::view::is_automation(&i.title))
+                && s.session_untracked(session).is_some_and(|i| !crate::view::is_automation(&i.title))
             {
                 session.as_str()
             } else {
@@ -155,8 +155,9 @@ pub fn collect_input(s: &App) -> ViewInput {
 
     // Chain the separately loaded archived roots (`inbox_archived()`) so New Navigation's
     // "Show archived" section stays populated with `archived=false` on `SESSION_INDEX_PATH`.
-    let archived_extra = s.inbox_archived().iter().filter(|a| s.session(&a.id).is_none());
-    let mut sessions: Vec<Rc<NavSession>> = Vec::with_capacity(s.sessions.len() + s.inbox_archived().len());
+    let raw_sessions = rune::Tracked::untracked(&s.sessions);
+    let archived_extra = s.inbox_archived().iter().filter(|a| s.session_untracked(&a.id).is_none());
+    let mut sessions: Vec<Rc<NavSession>> = Vec::with_capacity(raw_sessions.len() + s.inbox_archived().len());
     let mut tabs_by_id: HashMap<&str, _> = HashMap::with_capacity(s.tabs.len());
     for tab in s.tabs.iter() {
         if !tab.is_draft() && tab.server == here {
@@ -164,7 +165,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         }
     }
 
-    for (info, in_sessions) in s.sessions.iter().map(|i| (i, true)).chain(archived_extra.map(|a| (a, false))) {
+    for (info, in_sessions) in raw_sessions.iter().map(|i| (i, true)).chain(archived_extra.map(|a| (a, false))) {
         if crate::view::is_automation(&info.title) {
             continue;
         }
@@ -364,7 +365,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         match &*s.route {
             Route::Session { server, id } => {
                 let target = if show_subagents
-                    && !s.session(id).is_some_and(|i| crate::view::is_automation(&i.title))
+                    && !s.session_untracked(id).is_some_and(|i| crate::view::is_automation(&i.title))
                 {
                     id.as_str()
                 } else {

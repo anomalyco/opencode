@@ -116,6 +116,7 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         (opencode_ui::keymap::overrides::version(), pose_scroll),
         (open, resizing_w, resizing_h, body_w.to_bits(), body_h.to_bits(), scale.to_bits()),
         compact,
+        host.panel_tabs_stamp(),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
         (host.composer_focused_untracked(), host.stage_active(), host.narrow()),

@@ -39,7 +39,7 @@ impl AutoAcceptHost for App {
     }
 
     fn project_id_for_session(&self, session_id: &str) -> Option<&str> {
-        self.session(session_id)
+        self.session_untracked(session_id)
             .and_then(|i| self.project_for_session(i))
             .map(|p| p.id.as_str())
     }

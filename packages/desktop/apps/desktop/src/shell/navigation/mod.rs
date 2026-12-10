@@ -197,7 +197,7 @@ pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<
     ]);
     let stamp = NavCacheStamp {
         source: tracked(&s.source),
-        sessions: tracked(&s.sessions),
+        sessions: crate::session_cost::sessions_structural_version(s),
         projects: tracked(&s.projects),
         running: tracked(&s.running),
         requests: tracked(&s.requests),

@@ -297,7 +297,7 @@ fn instance_tab(plugin: &str, spec: &PanelSpec, group: &'static str, t: &PanelTa
 
 /// What a panel's functions receive about tab `tab` of `session`.
 fn props(app: &App, panel: &Panel, session: &str, tab: &str, active: bool, placement: &str, size: (f32, f32)) -> Data {
-    let directory = app.session(session).map_or("", |s| s.directory.as_str()).to_owned();
+    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str()).to_owned();
     let instance = if panel.list.is_some() { Data::String(tab.to_owned()) } else { Data::Nil };
     map([
         ("sessionId", Data::String(session.to_owned())),
@@ -476,7 +476,7 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     let active_panel_w = if !compact && resize_w { w_px as f32 } else { ctx.pane_size.0 };
     let _restore_scale = RestoreScale(&plugins.panel_scale, plugins.panel_scale.replace(ctx.env_scale));
     let _restore_width = RestoreWidth(&plugins.panel_width, plugins.panel_width.replace(active_panel_w));
-    let directory = app.session(ctx.session_id).map_or("", |s| s.directory.as_str());
+    let directory = app.session_untracked(ctx.session_id).map_or("", |s| s.directory.as_str());
     // The nested view it opened in the More drawer (`Layout:OpenDrawerView`).
     let more = &app.layout.narrow.more;
     let nested_data = ctx

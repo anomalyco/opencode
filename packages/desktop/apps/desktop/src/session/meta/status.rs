@@ -320,7 +320,7 @@ impl App {
         Marks {
             attention,
             busy: !attention && self.family_busy(id),
-            unread: attention || self.session(id).is_some_and(SessionInfo::unread) || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), id),
+            unread: attention || self.session_untracked(id).is_some_and(SessionInfo::unread) || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), id),
         }
     }
 
@@ -343,7 +343,7 @@ impl App {
     pub(crate) fn has_running_child(&self, session_id: &str) -> bool {
         self.running
             .iter()
-            .any(|c| c != session_id && self.session(c).and_then(|s| s.parent.as_deref()) == Some(session_id))
+            .any(|c| c != session_id && self.session_untracked(c).and_then(|s| s.parent.as_deref()) == Some(session_id))
     }
 
     /// The permission and the form waiting on a person anywhere in `root`'s family, by request

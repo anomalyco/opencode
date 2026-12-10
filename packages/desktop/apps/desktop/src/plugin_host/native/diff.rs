@@ -420,7 +420,7 @@ fn sources(app: &App, id: &str) -> &'static [ChangeMode] {
     const GIT_BRANCH_TURN: &[ChangeMode] = &[ChangeMode::Git, ChangeMode::Branch, ChangeMode::Turn];
     let review = app.kernel.slots.get(&crate::review::REVIEW);
     // Not listed yet: also before the engine was first asked about it (the frame the panel opens in).
-    if review.waits(id) || (app.live() && app.session(id).is_none_or(|s| s.directory.is_empty())) {
+    if review.waits(id) || (app.live() && app.session_untracked(id).is_none_or(|s| s.directory.is_empty())) {
         return &[];
     }
     let has_branch = review.sessions.get(id).is_some_and(|sr| {

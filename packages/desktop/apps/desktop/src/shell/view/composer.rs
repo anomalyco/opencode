@@ -20,16 +20,16 @@ pub(super) fn composer_dock_hash(
     p: &Pal,
     composer_surfaces_ver: u64,
     pill_tip_ver: u64,
-    known_session_ver: Option<(&str, u64)>,
+    known_session_chrome: Option<(&str, u64)>,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
-    let (session_ver, is_child) = match &*s.route {
+    let (session_chrome, is_child) = match &*s.route {
         Route::Session { id, .. } => (
-            Some(known_session_ver.filter(|(k, _)| *k == id).map_or_else(
-                || crate::plugin_host::services::session_version(s, id),
+            Some(known_session_chrome.filter(|(k, _)| *k == id).map_or_else(
+                || super::session::session_chrome_stamp(s, id),
                 |(_, v)| v,
             )),
-            s.session(id).is_some_and(|i| i.parent.is_some()),
+            s.session_untracked(id).is_some_and(|i| i.parent.is_some()),
         ),
         _ => (None, false),
     };
@@ -53,7 +53,7 @@ pub(super) fn composer_dock_hash(
         crate::speech::listening(s),
         composer_surfaces_ver,
         (pill_tip_ver, crate::plugin_host::services::composer_state::ghost_version(s)),
-        (session_ver, is_child, crate::go_limit::dock_stamp(s)),
+        (session_chrome, is_child, crate::go_limit::dock_stamp(s), crate::session_cost::sessions_structural_version(s)),
         (rune::Tracked::id(&s.composer), rune::Tracked::version(&s.composer)),
     );
     let mut h = std::hash::DefaultHasher::new();
@@ -78,7 +78,7 @@ pub(super) fn composer_dock_with(s: &App, p: &Pal, inputs: impl std::hash::Hash)
         // only any active question/permission dock (mb-2) above the quiet `SubagentBar`
         // (`packages/app/src/session/composer/session-composer-region.tsx:41,68-111`).
         if let Route::Session { id, .. } = &*s.route
-            && s.session(id).is_some_and(|i| i.parent.is_some())
+            && s.session_untracked(id).is_some_and(|i| i.parent.is_some())
         {
             let dock = session_view::composer::request_dock(s, p).map(|el| el.mb(8.0));
             let status = crate::subagents::reply::status_line(s, p, id);
@@ -155,10 +155,10 @@ impl session_view::dock::DockHost for App {
         self.pending_for(id).into_iter().cloned().collect()
     }
     fn dock_parent(&self, id: &str) -> Option<String> {
-        self.session(id).and_then(|i| i.parent.as_deref().map(str::to_owned))
+        self.session_untracked(id).and_then(|i| i.parent.as_deref().map(str::to_owned))
     }
     fn dock_session_label(&self, id: &str) -> Option<String> {
-        let info = self.session(id)?;
+        let info = self.session_untracked(id)?;
         let title = info.title.trim();
         if !title.is_empty() {
             return Some(title.to_owned());

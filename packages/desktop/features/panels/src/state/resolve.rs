@@ -19,7 +19,24 @@ use super::{ResolvedEntry, ResolvedRegion, all_panels};
 /// a region's would. A region that asks gets those reads either way.
 pub fn resolve_side_region(host: &dyn PanelsHost) -> Option<Rc<ResolvedRegion>> {
     let mut h = DefaultHasher::new();
-    (host.plugin_surfaces_version(), opencode_i18n::locale().id(), host.narrow()).hash(&mut h);
+    let root_sid = host.panel_session_id();
+    let view_sid = host.active_session_id();
+    let view_dir = view_sid.and_then(|id| host.session_directory(id));
+    let root_dir = if root_sid == view_sid { view_dir } else { root_sid.and_then(|id| host.session_directory(id)) };
+    let view_proj = view_sid.map(|id| host.session_project_id(id));
+    let root_proj = if root_sid == view_sid { None } else { root_sid.map(|id| host.session_project_id(id)) };
+    (
+        host.plugin_surfaces_version(),
+        opencode_i18n::locale().id(),
+        host.narrow(),
+        root_sid,
+        view_sid,
+        view_dir,
+        root_dir,
+        view_proj,
+        root_proj,
+    )
+        .hash(&mut h);
     let key = h.finish();
     {
         let cache = host.side().resolved.borrow();

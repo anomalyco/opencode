@@ -184,7 +184,7 @@ struct SessionDisplay<'a> {
 
 fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[String]) -> SessionDisplay<'a> {
     let tab = s.tabs.iter().find(|t| !t.is_draft() && t.is(&r.server, &r.session_id));
-    let info = (r.server == *crate::servers::runtime::active(s)).then(|| s.session(&r.session_id)).flatten();
+    let info = (r.server == *crate::servers::runtime::active(s)).then(|| s.session_untracked(&r.session_id)).flatten();
     let closed = s.gestures.closed.entries().find(|c| c.tab.is(&r.server, &r.session_id));
     let raw_title = info
         .map(|i| &*i.title)

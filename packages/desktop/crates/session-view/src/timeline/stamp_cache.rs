@@ -189,6 +189,9 @@ impl TimelineRowCtx {
         let highlighted_row = s.timeline_highlighted_row(session).map(Box::from);
         let has_more_above = s.more_above(session);
         let dynamic_hash = compute_dynamic_hash(s, session);
+        // Omit `latest_copy` and `last_text_part` from `ctx_hash`: they are validated per-row
+        // inside `spec_sig` (`TurnFooter` / `TurnText`) so opening or finishing a new assistant
+        // text part during multi-step streaming never clears all cached historical rows.
         let mut h = DefaultHasher::new();
         (
             look,
@@ -202,7 +205,7 @@ impl TimelineRowCtx {
             experiments_ver,
             [fold_user, assistive, springing, sources_enabled, sources_icons, narrow, has_more_above],
             [divider_gap_bits, fade.to_bits()],
-            (latest_copy, last_text_part, dynamic_hash, media_cfg),
+            (dynamic_hash, media_cfg),
         )
             .hash(&mut h);
         Self {
@@ -492,7 +495,8 @@ pub(super) fn spec_sig<S: TimelineHost>(
             if !hold.is_empty() && hold.paced(&t.session, &a.id, *part).is_some() {
                 return None;
             }
-            (TAG_TURN_TEXT, *message, *part, pt.to_bits(), part_gen).hash(&mut h);
+            let is_last_text = ctx.last_text_part == Some((*message, *part));
+            (TAG_TURN_TEXT, *message, *part, pt.to_bits(), part_gen, is_last_text).hash(&mut h);
             Some(h.finish())
         }
         RowContent::User { message, above, below, top } => {
@@ -548,7 +552,8 @@ pub(super) fn spec_sig<S: TimelineHost>(
             }
         }
         RowContent::TurnFooter { reply, anchor, interrupted, sources } => {
-            (TAG_TURN_FOOTER, *reply, *anchor, *interrupted, *sources).hash(&mut h);
+            let keep_copy = reply.is_some() && ctx.latest_copy == reply.map(|i| i as usize);
+            (TAG_TURN_FOOTER, *reply, *anchor, *interrupted, *sources, keep_copy).hash(&mut h);
             footer_dynamic_sig(s, t, *reply, ctx.narrow, &mut h);
             Some(h.finish())
         }

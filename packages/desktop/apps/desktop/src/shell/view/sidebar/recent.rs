@@ -39,10 +39,12 @@ thread_local! {
     static CONSOLIDATED_CACHE: std::cell::RefCell<Option<ConsolidatedCached>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Touches every `Tracked` dependency up front so cache hits keep enclosing regions subscribed.
+/// Touches non-cost `Tracked` dependencies up front so cache hits keep enclosing regions subscribed
+/// while ignoring pure `SessionInfo.cost` updates (structural session changes enter via
+/// `sessions_structural_version` in `sidebar::region_inputs`).
 fn stamp_key(s: &App) -> StampKey {
-    let _ = (&*s.sessions, &*s.recent_page, &s.project_state.recent);
-    ((rune::Tracked::id(&s.sessions), rune::Tracked::version(&s.sessions)), (rune::Tracked::id(&s.recent_page), rune::Tracked::version(&s.recent_page)),
+    let _ = (&*s.recent_page, &s.project_state.recent);
+    (crate::session_cost::sessions_structural_version(s), (rune::Tracked::id(&s.recent_page), rune::Tracked::version(&s.recent_page)),
         (s.project_state.state_id(), s.project_state.state_version()), preferences::current_generation(), s.now_minute_ms())
 }
 
@@ -62,7 +64,7 @@ fn partition(s: &App) -> (Vec<&SessionInfo>, Vec<&SessionInfo>, bool) {
         return (Vec::new(), Vec::new(), false);
     }
     let stamp = stamp_key(s);
-    let sessions: &[SessionInfo] = &s.sessions;
+    let sessions: &[SessionInfo] = rune::Tracked::untracked(&s.sessions);
     PARTITION_CACHE.with_borrow_mut(|slot| {
         if !slot.as_ref().is_some_and(|c| c.key == stamp && c.server == here.as_str()) {
             let shown = |i: &SessionInfo| !preferences::hidden(here, &i.id);
@@ -70,7 +72,7 @@ fn partition(s: &App) -> (Vec<&SessionInfo>, Vec<&SessionInfo>, bool) {
                 .filter_map(|k| super::state::split(k))
                 .filter(|(server, _)| *server == here.as_str())
                 .filter_map(|(_, id)| if sessions.len() >= crate::session_catalog::THRESHOLD {
-                    s.kernel.slots.untracked(&crate::session_catalog::CATALOG).lookup(&s.sessions, id).map(|(i, _)| i)
+                    s.kernel.slots.untracked(&crate::session_catalog::CATALOG).lookup_index_untracked(&s.sessions, id)
                 } else { sessions.iter().position(|x| x.id == id) })
                 .filter(|&i| sessions[i].archived.is_none() && shown(&sessions[i]))
                 .collect();
@@ -236,7 +238,7 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
         let _ = s.kernel.slots.get(&crate::tabs::pins::PINS);
         (s.kernel.slots.cell_id(&crate::tabs::pins::PINS), s.kernel.slots.version(&crate::tabs::pins::PINS))
     });
-    let sessions: &[SessionInfo] = &s.sessions;
+    let sessions: &[SessionInfo] = rune::Tracked::untracked(&s.sessions);
     let (visible, more) = CONSOLIDATED_CACHE.with_borrow_mut(|slot| {
         if !slot.as_ref().is_some_and(|c| c.key == stamp && c.pins == pins && c.server == here.as_str()) {
             let mut all: Vec<usize> = sessions.iter().enumerate()
@@ -524,7 +526,7 @@ fn session_row(
     consolidated: bool,
     hide_avatars: bool,
 ) -> El {
-    let Some(info) = s.session(id) else {
+    let Some(info) = s.session_untracked(id) else {
         return el().key(format!("t-{id}")).w_full().h(ROW_H);
     };
     let target = Target::on(here, id, Spot::Row);

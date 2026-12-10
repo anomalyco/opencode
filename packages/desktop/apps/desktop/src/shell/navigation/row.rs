@@ -131,7 +131,7 @@ fn session_project<'a>(s: &'a App, sr: &SessionRow) -> Option<&'a opencode_kit::
     {
         return Some(proj);
     }
-    if let Some(si) = s.session(&sr.session.id) {
+    if let Some(si) = s.session_untracked(&sr.session.id) {
         return s.project_for_session(si);
     }
     if let Some(si) = s.inbox_archived().iter().find(|a| a.id == sr.session.id) {

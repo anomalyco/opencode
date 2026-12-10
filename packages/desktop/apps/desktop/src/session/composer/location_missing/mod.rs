@@ -80,7 +80,7 @@ fn folder(s: &App) -> Option<(&str, &str, &str)> {
     if s.queue.starts.has(id) {
         return None;
     }
-    let directory = match s.session(id) {
+    let directory = match s.session_untracked(id) {
         Some(info) => info.directory.as_str(),
         None => s.tabs.iter().find(|t| t.id == *id && t.kind == crate::tabs::TabKind::Session).map(|t| t.directory.as_str())?,
     };
@@ -104,7 +104,7 @@ pub(crate) fn replaces_composer(s: &App) -> bool {
 fn subject_ref(s: &App) -> Option<(&str, &str, Option<&str>)> {
     let (id, directory) = gone(s)?;
     let project = s
-        .session(id)
+        .session_untracked(id)
         .map(|i| i.project.as_str())
         .filter(|p| !p.is_empty())
         .or_else(|| s.project_at(directory).map(|p| p.id.as_str()));

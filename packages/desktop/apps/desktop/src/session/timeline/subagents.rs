@@ -48,7 +48,7 @@ fn poll_stamp(s: &App) -> PollStamp {
         shells: slots.version(&SHELLS),
         route: Tracked::version(&s.route),
         running: (Tracked::id(&s.running), Tracked::version(&s.running)),
-        sessions: (Tracked::id(&s.sessions), Tracked::version(&s.sessions)),
+        sessions: crate::session_cost::sessions_structural_version(s),
         transcripts: (Tracked::id(&s.transcripts), Tracked::version(&s.transcripts)),
         expanded: Tracked::version(&s.timeline_fx.expanded),
         settings: Tracked::version(&s.settings),
@@ -83,16 +83,16 @@ impl SubagentsHost for App {
         Some(rune::Tracked::version(&self.running))
     }
 
-    fn session_infos_version(&self) -> Option<u64> {
-        Some(rune::Tracked::version(&self.sessions))
+    fn session_infos_version(&self) -> Option<(u64, u64)> {
+        Some(crate::session_cost::sessions_structural_version(self))
     }
 
     fn session_info(&self, id: &str) -> Option<&SessionInfo> {
-        self.session(id)
+        self.session_untracked(id)
     }
 
     fn sessions(&self) -> &[SessionInfo] {
-        &self.sessions
+        rune::Tracked::untracked(&self.sessions)
     }
 
     fn transcript(&self, id: &str) -> Option<&Transcript> {
@@ -132,7 +132,7 @@ impl SubagentsHost for App {
     }
 
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
-        let info = self.session(id)?;
+        let info = self.session_untracked(id)?;
         let m = if let Some(m) = info.model.as_deref().filter(|m| !m.id.is_empty()) {
             m.clone()
         } else {

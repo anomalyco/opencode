@@ -496,7 +496,7 @@ pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, en
 /// Before the session loads its tab's directory stands in; with neither known it reads `false`
 /// rather than the default location's flags.
 pub(crate) fn flag(s: &App, session: &str, name: &str) -> bool {
-    let directory = match s.session(session) {
+    let directory = match s.session_untracked(session) {
         Some(info) => (!info.directory.is_empty()).then_some(info.directory.as_str()),
         None => match s.tab(session).map(|t| t.directory.as_str()).filter(|d| !d.is_empty()) {
             Some(dir) => Some(dir),

@@ -189,7 +189,7 @@ impl App {
         if marks.attention {
             return Some(TabStatus::Attention);
         }
-        let info = self.session(id).filter(|_| marks.unread)?;
+        let info = self.session_untracked(id).filter(|_| marks.unread)?;
         // As in the inbox, an unread run that failed gets the danger dot.
         Some(if info.outcome_str() == Some("failed") { TabStatus::Failed } else { TabStatus::Unread })
     }

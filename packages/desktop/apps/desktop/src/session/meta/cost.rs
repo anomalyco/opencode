@@ -73,15 +73,23 @@ impl App {
     /// whose parents the app holds up to `id` (`resolveRoot`); read once per frame for every
     /// session, so it walks the list a level at a time instead of each session up its parents.
     pub fn session_cost(&self, id: &str) -> f64 {
-        if self.sessions.len() >= crate::session_catalog::THRESHOLD {
+        let _ = &*self.sessions;
+        self.session_cost_untracked(id)
+    }
+
+    /// Like [`App::session_cost`], reading `self.sessions` untracked so callers keyed on a narrow
+    /// per-session cost stamp do not subscribe enclosing regions to unrelated session writes.
+    pub fn session_cost_untracked(&self, id: &str) -> f64 {
+        let sessions = rune::Tracked::untracked(&self.sessions);
+        if sessions.len() >= crate::session_catalog::THRESHOLD {
             return self
                 .kernel
                 .slots
                 .untracked(&crate::session_catalog::CATALOG)
-                .lookup(&self.sessions, id)
+                .lookup_untracked(&self.sessions, id)
                 .map_or(0.0, |(_, cost)| cost);
         }
-        let Some(info) = self.session(id) else { return 0.0 };
+        let Some(info) = self.session_untracked(id) else { return 0.0 };
         if info.parent.is_some() {
             return info.cost;
         }
@@ -91,7 +99,7 @@ impl App {
         for _ in 0..32 {
             let wide: HashSet<&str> = if level.len() > 8 { level.iter().copied().collect() } else { HashSet::new() };
             let member = |p: &str| if wide.is_empty() { level.contains(&p) } else { wide.contains(p) };
-            let next: Vec<&SessionInfo> = self.sessions.iter().filter(|s| s.parent.as_deref().is_some_and(member)).collect();
+            let next: Vec<&SessionInfo> = sessions.iter().filter(|s| s.parent.as_deref().is_some_and(member)).collect();
             if next.is_empty() {
                 break;
             }
@@ -118,7 +126,7 @@ impl App {
             && (rune::Tracked::id(&self.sessions), rune::Tracked::version(&self.sessions)) != (0, 0)
             && let Some(catalog) = self.kernel.slots.try_untracked(&crate::session_catalog::CATALOG)
         {
-            return catalog.lookup_index(&self.sessions, id);
+            return catalog.lookup_index_untracked(&self.sessions, id);
         }
         sessions.iter().position(|x| x.id == id)
     }
