@@ -1,13 +1,12 @@
 import { Effect, Schema, Stream } from "effect"
 import type { HttpClientRequest, HttpClientResponse } from "effect/http"
-import type { DecisionModelCompatibility, DecisionOptions, DecisionRequest } from "./decision.js"
-import type { EmbeddingOptions, EmbeddingRequest } from "./embedding.js"
+import type { DecisionModelCompatibility, DecisionOptions, DecisionRequest, DecisionResponse } from "./decision.js"
+import type { EmbeddingOptions, EmbeddingRequest, EmbeddingResponse } from "./embedding.js"
 import type { Model } from "./model.js"
 import type { Auth } from "./route/auth.js"
 import type { CompactionOperations } from "./route/client.js"
-import type { DecisionRoute } from "./route/decision.js"
-import type { EmbeddingRoute } from "./route/embedding.js"
 import type { BaseURL, EndpointPart } from "./route/endpoint.js"
+import { byModel } from "./api-internal.js"
 import { RequestExecutor } from "./route/executor.js"
 import type { Framing } from "./route/framing.js"
 import type { MediaProtocol } from "./route/media-protocol.js"
@@ -82,7 +81,7 @@ export interface HostSettings {
 export interface LanguageSettings extends HostSettings {
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
-  readonly compatibility?: LanguageModelCompatibility.Input
+  readonly compatibility?: LanguageModelCompatibility
 }
 
 /** What `with` sets on a media, decision or embedding API. Headers merge over the API's. */
@@ -146,7 +145,7 @@ export interface DecisionApi<Name extends string = string, Options extends Decis
   extends Ref<Name, "decision"> {
   /** `compatibility`: how the host takes media, for every model on this API. */
   readonly with: <Next extends DecisionOptions = Options>(
-    settings: MediaSettings & { readonly compatibility?: DecisionModelCompatibility.Input },
+    settings: MediaSettings & { readonly compatibility?: DecisionModelCompatibility },
   ) => DecisionApi<Name, Next>
   /** Type only: the provider options this API's models take. */
   readonly "~options"?: Options
@@ -187,27 +186,14 @@ export interface Connection extends Omit<HostSettings, "baseURL" | "auth"> {
   readonly auth?: Auth.Authentication
 }
 
-/**
- * How the host places automatic prompt-cache markers. `auto`: tools, system and conversation tail. `gateway`: by
- * the upstream the model ID names. `qwen`: system and tail for Qwen models, none otherwise. `none` or unset: the
- * host ignores inline markers, so none are placed unless the model's compatibility names a cache format.
- */
-export type CachePolicy = "auto" | "gateway" | "qwen" | "none"
-
-/** Request options a language API starts every model from, fixed or by model ID. */
-export type Options = RequestOptions | ((modelID: string) => RequestOptions | undefined)
-
-/** Compatibility every model on a language API starts from, fixed or by model ID. */
-export type Compatibility =
-  | LanguageModelCompatibility.Input
-  | ((modelID: string) => LanguageModelCompatibility.Input | undefined)
+/** A default every model on an API starts from, fixed or by model ID. */
+export type ByModel<A> = A | ((modelID: string) => A | undefined)
 
 /** What `with` sets on a language API. Options, capabilities and compatibility merge over the API's. */
 export interface LanguagePatch extends Connection {
-  readonly options?: Options
-  readonly capabilities?: Capabilities
-  readonly compatibility?: Compatibility
-  readonly cachePolicy?: CachePolicy
+  readonly options?: ByModel<RequestOptions>
+  readonly capabilities?: ByModel<Capabilities>
+  readonly compatibility?: ByModel<LanguageModelCompatibility>
 }
 
 /**
@@ -268,7 +254,7 @@ type MediaProtocolOf<Request> =
 /** What `with` sets on a decision API. */
 export interface DecisionPatch extends MediaPatch {
   /** How the host takes media, for every model on this API. */
-  readonly compatibility?: DecisionModelCompatibility.Input
+  readonly compatibility?: DecisionModelCompatibility
 }
 
 /** A built-in decision API: a JSON request and response on one path. */
@@ -277,7 +263,10 @@ export interface Decision<Name extends string = string, Options extends Decision
     DecisionApi<Name, Options> {
   readonly name: Name
   readonly kind: "decision"
-  readonly protocol: DecisionRoute.Protocol
+  readonly protocol: MediaProtocol.Inline<DecisionRequest, DecisionResponse> & {
+    /** The host only takes inline data, so URL media is downloaded before `body.from`. */
+    readonly inlineMedia?: boolean
+  }
   readonly path: EndpointPart<MediaProtocol.Body, DecisionRequest>
   /** A copy with `patch` applied; the type argument names the provider options its models take. */
   readonly with: <Next extends DecisionOptions = Options>(patch: DecisionPatch) => Decision<Name, Next>
@@ -297,7 +286,7 @@ export interface Embedding<Name extends string = string, Options extends Embeddi
     EmbeddingApi<Name, Options> {
   readonly name: Name
   readonly kind: "embedding"
-  readonly protocol: EmbeddingRoute.Protocol
+  readonly protocol: MediaProtocol.Inline<EmbeddingRequest, EmbeddingResponse>
   readonly path: EndpointPart<MediaProtocol.Body, EmbeddingRequest>
   /** A copy with `patch` applied; the type argument names the provider options its models take. */
   readonly with: <Next extends EmbeddingOptions = Options>(patch: EmbeddingPatch) => Embedding<Name, Next>
@@ -333,8 +322,7 @@ export type HttpInput<Name extends string, Compact, Body, Frame, Event, State> =
   readonly protocol: Protocol<Body, Frame, Event, State>
   readonly path: EndpointPart<Body>
   readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
-  readonly capabilities?: Capabilities
-  readonly cachePolicy?: CachePolicy
+  readonly capabilities?: ByModel<Capabilities>
   readonly compact?: Compact
 } & ( // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the prepared request is internal to the transport
   | { readonly transport: Transport<Body, any, Frame>; readonly framing?: never }
@@ -404,7 +392,6 @@ export function http(
     headers: input.headers,
     transport: input.transport ?? HttpTransport.httpJson({ framing: input.framing }),
     capabilities: input.capabilities,
-    cachePolicy: input.cachePolicy,
     compact: input.compact,
     with: withLanguage as Language["with"],
   }
@@ -415,20 +402,22 @@ function withLanguage(this: Language, patch: LanguagePatch): Language {
   return {
     ...this,
     ...patch,
-    options: mergeOptions(this.options, patch.options),
-    capabilities: mergeCapabilities(this.capabilities, patch.capabilities),
-    compatibility: mergeCompatibility(this.compatibility, patch.compatibility),
+    options: mergeByModel(this.options, patch.options, mergeRequestOptions),
+    capabilities: mergeByModel(this.capabilities, patch.capabilities, mergeCapabilities),
+    compatibility: mergeByModel(this.compatibility, patch.compatibility, (base, next) => ({ ...base, ...next })),
   }
 }
 
-const mergeCompatibility = (
-  base: Compatibility | undefined,
-  next: Compatibility | undefined,
-): Compatibility | undefined => {
+// Fixed defaults merge once; when either is by model ID, they merge for each model.
+const mergeByModel = <A extends object>(
+  base: ByModel<A> | undefined,
+  next: ByModel<A> | undefined,
+  merge: (base: A | undefined, next: A | undefined) => A | undefined,
+): ByModel<A> | undefined => {
   if (base === undefined) return next
   if (next === undefined) return base
-  if (typeof base !== "function" && typeof next !== "function") return { ...base, ...next }
-  return (modelID) => ({ ...byModel(base, modelID), ...byModel(next, modelID) })
+  if (typeof base !== "function" && typeof next !== "function") return merge(base, next)
+  return (modelID) => merge(byModel(base, modelID), byModel(next, modelID))
 }
 
 function withMedia<A extends Media | Decision | Embedding>(this: A, patch: MediaPatch): A {
@@ -441,19 +430,6 @@ function withMedia<A extends Media | Decision | Embedding>(this: A, patch: Media
         : { ...this.headers, ...patch.headers },
   }
 }
-
-const mergeOptions = (base: Options | undefined, next: Options | undefined): Options | undefined => {
-  if (base === undefined) return next
-  if (next === undefined) return base
-  if (typeof base !== "function" && typeof next !== "function") return mergeRequestOptions(base, next)
-  return (modelID) => mergeRequestOptions(byModel(base, modelID), byModel(next, modelID))
-}
-
-/** A per-API default for a model with this ID. */
-export const byModel = <A extends object>(
-  value: A | ((modelID: string) => A | undefined) | undefined,
-  modelID: string,
-) => (typeof value === "function" ? value(modelID) : value)
 
 /** The base URL a model with this ID is served at. */
 export const baseURL = (value: Connection["baseURL"], modelID: string): BaseURL | undefined =>

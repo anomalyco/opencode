@@ -123,12 +123,14 @@ describe("Bedrock Converse cache policy", () => {
 
   for (const ttlRequest of [undefined, "1h"] as const) {
     it.effect(
-      `emits checkpoints for an opaque ARN declaring the Anthropic cache format (TTL: ${ttlRequest ?? "default"})`,
+      `emits checkpoints for an opaque ARN declaring Anthropic's cache markers (TTL: ${ttlRequest ?? "default"})`,
       () =>
         Effect.gen(function* () {
           const prepared = yield* compileRequest(
             ai.request({
-              model: LanguageModel.update(bedrock.model(arn), { compatibility: { cacheFormat: "anthropic" } }),
+              model: LanguageModel.update(bedrock.model(arn), {
+                capabilities: { cache: { explicit: { targets: ["tools", "system", "messages"] } } },
+              }),
               system: [
                 { type: "text", text: "Agent" },
                 { type: "text", text: "Project" },
@@ -155,11 +157,13 @@ describe("Bedrock Converse cache policy", () => {
   }
 
   for (const id of [arn, "amazon.nova-lite-v1:0"]) {
-    it.effect(`ignores the Alibaba cache format for ${id}`, () =>
+    it.effect(`ignores Qwen's cache markers for ${id}`, () =>
       Effect.gen(function* () {
         const prepared = yield* compileRequest(
           ai.request({
-            model: LanguageModel.update(bedrock.model(id), { compatibility: { cacheFormat: "alibaba" } }),
+            model: LanguageModel.update(bedrock.model(id), {
+              capabilities: { cache: { explicit: { targets: ["system", "messages"] } } },
+            }),
             system: "System prefix",
             prompt: "Question",
           }),

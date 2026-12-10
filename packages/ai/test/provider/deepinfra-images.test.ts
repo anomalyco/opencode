@@ -26,8 +26,8 @@ describe("DeepInfra Images", () => {
         })
         .pipe(Effect.flip)
       expect(several.message).toContain("take one input image")
-      expect(yield* generated.images[0].bytes()).toEqual(new Uint8Array([1, 2, 3]))
-      expect(yield* edited.images[0].bytes()).toEqual(new Uint8Array([4, 5, 6]))
+      expect(yield* ai.bytes(generated.images[0])).toEqual(new Uint8Array([1, 2, 3]))
+      expect(yield* ai.bytes(edited.images[0])).toEqual(new Uint8Array([4, 5, 6]))
     }).pipe(
       Effect.provide(
         AI.layer.pipe(

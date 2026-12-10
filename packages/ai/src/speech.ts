@@ -11,6 +11,7 @@ import {
   Usage,
   type OpenString,
   type BaseRequest,
+  type NativeOptionsOf,
 } from "./schema/index.js"
 import { AIService } from "./ai-service.js"
 
@@ -64,13 +65,11 @@ export type SpeechRequest<Model extends SpeechModel = SpeechModel> = Omit<
   typeof SpeechRequestSchema.Type,
   "model" | "native" | "format"
 > &
-  BaseRequest<Model, SpeechModelOptions<Model>> & { readonly format?: SpeechFormat }
-
-export type SpeechModelOptions<Model> = Model extends SpeechModel<infer Options> ? Options : never
+  BaseRequest<Model, NativeOptionsOf<Model>> & { readonly format?: SpeechFormat }
 
 /** Input accepted by `Speech.request` and the calls; a `SpeechRequest` is also a valid input. */
 export type SpeechRequestInput<Model extends SpeechModel = SpeechModel> = Omit<SpeechRequest<Model>, "native"> & {
-  readonly native?: NoInfer<SpeechModelOptions<Model>>
+  readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
+import { ai } from "../../src/effect.js"
 import { Speech } from "../../src/speech.js"
 import { OpenAI } from "../../src/providers/openai.js"
 import { recordedTests } from "../recorded-test.js"
@@ -22,7 +23,7 @@ describe("OpenAI Speech recorded", () => {
       const response = yield* Speech.generate({ model, text: TEXT, voice: "coral" })
 
       expect(response.audio.mediaType).toBe("audio/mpeg")
-      expect((yield* response.audio.bytes()).length).toBeGreaterThan(0)
+      expect((yield* ai.bytes(response.audio)).length).toBeGreaterThan(0)
     }),
   )
 

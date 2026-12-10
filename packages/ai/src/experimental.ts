@@ -6,7 +6,6 @@ export type {
   ExtractionField,
   ExtractionFields,
   ExtractionModel,
-  ExtractionModelOptions,
   ExtractionOptions,
   ExtractionRequest,
   ExtractionRequestInput,

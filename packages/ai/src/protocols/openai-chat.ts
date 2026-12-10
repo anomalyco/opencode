@@ -25,7 +25,7 @@ import {
 } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { type JsonObject, optionalNull, ProviderShared } from "./shared.js"
-import { placesMarkers, requestTTL } from "../cache-policy.js"
+import { explicitCache, placesMarkers, requestTTL } from "../cache-policy.js"
 import * as Cache from "./utils/cache.js"
 import { resolveParallelToolCalls } from "./open-responses.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
@@ -863,9 +863,9 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
   }
 })
 
-// Provider wrappers that pass their own marker writer keep it; otherwise a declared cache format adds one.
+// Provider wrappers that pass their own marker writer keep it; otherwise a model that takes markers adds one.
 const declaredCacheControl = (request: LLMRequest) =>
-  request.model.compatibility?.cacheFormat === undefined ? undefined : Cache.cacheControl()
+  explicitCache(request) === undefined ? undefined : Cache.cacheControl()
 
 // =============================================================================
 // Stream Parsing

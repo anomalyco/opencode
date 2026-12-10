@@ -76,7 +76,7 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Http> = Layer.ef
   }),
 )
 
-/** `AI` over `http`, which stays in the output so `asset.bytes()`, `Media.write` and Realtime resolve. */
+/** `AI` over `http`, which stays in the output so `ai.bytes`, `ai.write` and Realtime resolve. */
 export const layerWith = <E, R>(http: Layer.Layer<RequestExecutor.Http, E, R>) => layer.pipe(Layer.provideMerge(http))
 
 /** `AI` over `fetch`: the one layer most programs need. */

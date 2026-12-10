@@ -1,10 +1,10 @@
 import { Clock, Duration, Effect, Option, Schedule, Schema, Stream } from "effect"
 import { AIError, InvalidRequestError, TimeoutError } from "./schema/errors.js"
-import type { Secret } from "./secret.js"
+import type { ApiKeyInput } from "./secret.js"
 
 /** Options of a job call by ID (`status`, `result`, `cancel`): the call's own API key wins over the provider's. */
 export interface JobOptions {
-  readonly apiKey?: string | Secret
+  readonly apiKey?: ApiKeyInput
 }
 
 /**
