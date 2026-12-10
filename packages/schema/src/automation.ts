@@ -221,7 +221,7 @@ export const Request = Schema.Struct({
     description: 'When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".',
   }),
   timeout: DurationString.pipe(optional).annotate({
-    description: 'Stop a run after this duration, e.g. "10 minutes"; no limit by default (prompt actions: delivery only).',
+    description: 'Code and shell actions only: stop a run after this duration, e.g. "10 minutes"; no limit by default.',
   }),
 }).annotate({ identifier: "Automation.Request" })
 export interface Request extends Schema.Schema.Type<typeof Request> {}

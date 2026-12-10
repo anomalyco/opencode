@@ -1546,26 +1546,6 @@ describe("Automation", () => {
       yield* automations.remove(stuck.id)
       expect(yield* automations.list()).toSatisfy((rows) => rows.every((row) => row.running === undefined))
       yield* Fiber.interrupt(runner)
-
-      // With a timeout, a run that gets stuck fails at the limit, and the next run goes ahead.
-      const limited = yield* automations.create({
-        sessionID,
-        name: "limited",
-        trigger: every("1 hour"),
-        action: prompt("limited"),
-        timeout: "5 minutes",
-      })
-      activationGate = Effect.never
-      const stopping = yield* Effect.forkChild(automations.runNow(limited.id), { startImmediately: true })
-      yield* TestClock.adjust("5 minutes")
-      expect(yield* Fiber.join(stopping)).toMatchObject({
-        status: "active",
-        runCount: 0,
-        lastOutcome: "failed",
-        lastOutput: "Timed out after 5 minutes",
-      })
-      activationGate = Effect.void
-      expect(yield* automations.runNow(limited.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
     }),
   )
 
@@ -2467,6 +2447,17 @@ describe("Automation", () => {
             }),
           ),
         ).toMatchObject({ reason: "Invalid duration: soon" })
+        expect(
+          yield* Effect.flip(
+            automations.create({
+              sessionID,
+              name: "limit",
+              trigger: every("1 minute"),
+              action: prompt("check"),
+              timeout: "5 minutes",
+            }),
+          ),
+        ).toMatchObject({ reason: "timeout is only allowed for code and shell actions; omit it for prompt actions" })
 
         agentRules = [{ action: "slack_post", resource: "*", effect: "deny" }]
         const map = yield* LocationServiceMap.Service

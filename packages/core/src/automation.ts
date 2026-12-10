@@ -754,8 +754,8 @@ const layer = Layer.effect(
         }
       },
       (effect, row, now, event?: AutomationEvent.Message, manual?: boolean) =>
-        // A run past its timeout is interrupted and recorded as failed. A shell command is timed in its own fiber.
-        (row.action.type === "shell"
+        // A code run past its timeout is interrupted and recorded as failed. A shell command is timed in its own fiber.
+        (row.action.type !== "code"
           ? effect
           : limited(row, now, effect, (timeout) =>
               codeFailed(row, now, { ok: false, error: timedOut(timeout) }, event, manual),
@@ -1335,7 +1335,13 @@ const layer = Layer.effect(
           return yield* new InvalidError({
             reason: "The automation expires before it first runs",
           })
-        if (input.timeout !== undefined) yield* duration(input.timeout)
+        if (input.timeout !== undefined) {
+          if (input.action.type === "prompt")
+            return yield* new InvalidError({
+              reason: "timeout is only allowed for code and shell actions; omit it for prompt actions",
+            })
+          yield* duration(input.timeout)
+        }
         const projectID = owner?.projectID ?? (yield* projects.resolve(AbsolutePath.make(directory))).id
         const action = yield* resolveAction(input, owner, first.trigger, directory, projectID, invocation).pipe(
           Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
