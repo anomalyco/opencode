@@ -1,0 +1,234 @@
+//! Viewport layout for preset rows, group headings, and search notices.
+
+use rune::{El, Transition, Tx, col, el, icon, row, text};
+use rune_theme_opencode::icons as ic;
+
+use super::rows::memo_preset_row;
+use super::{HEADING, ROW_TEXT, SMALL, alt_label, heading_key, keys_label};
+use crate::palette::Pal;
+use crate::pickers::PickerHost;
+use crate::pickers::presets::state::{Entry, PresetView, Row, RowKind, row_offer};
+use crate::pickers::presets::{BOLT, CLOCK, Preset, STAR, same_preset, speed_name, speed_query, tune};
+use crate::popover as pop;
+
+const PRESET_ROW_H: f32 = 30.0;
+const PRESET_BANNER_EST_H: f32 = 34.0;
+/// A space between two words of [`SMALL`] text laid out as separate elements.
+const NOTE_WORD_GAP: f32 = 3.0;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn list_section<S: PickerHost>(
+    s: &S,
+    p: &Pal,
+    view: PresetView,
+    single: bool,
+    query: &str,
+    entry_list: &[Entry<'_>],
+    active: Option<&Row<'_>>,
+    current: Option<&Preset>,
+    max_h: f32,
+) -> El {
+    let pk = s.pickers();
+    let (_, speed_rest) = speed_query(query);
+    let highlight_q = if speed_rest.is_empty() { query } else { speed_rest.as_str() };
+    let mut body = col()
+        .key("model-presets-list")
+        .role("listbox")
+        .label_static(opencode_i18n::t!("model.presets.label"))
+        .w_full()
+        .padding(4.0);
+
+    if entry_list.is_empty() {
+        body = body.child(
+            row()
+                .key("model-presets-empty")
+                .w_full()
+                .px(10.0)
+                .py(7.0)
+                .child(text(opencode_i18n::t!("dialog.model.empty")).font(ROW_TEXT).color(p.faint)),
+        );
+    } else {
+        let mut total_h = 8.0_f32;
+        for (idx, entry) in entry_list.iter().enumerate() {
+            total_h += match entry {
+                Entry::Heading { .. } => if idx == 0 { 24.0 } else { 30.0 },
+                Entry::Row { .. } => PRESET_ROW_H,
+                Entry::Moved | Entry::Found { .. } | Entry::Offered { .. } => PRESET_BANNER_EST_H,
+            };
+        }
+        let window = pop::ViewportWindow::read("model-presets-scroll", "model-presets-list", max_h)
+            .clamped(total_h, max_h);
+        let mut y = 4.0_f32;
+        let mut skipped: Option<(usize, usize)> = None;
+        let flush_gap = |body: El, skipped: &mut Option<(usize, usize)>| -> El {
+            if let Some((first, count)) = skipped.take() {
+                body.child(
+                    el().key(format!("preset-gap-{first}"))
+                        .w_full()
+                        .h(count as f32 * PRESET_ROW_H)
+                        .transition(Transition::none()),
+                )
+            } else {
+                body
+            }
+        };
+        for (idx, entry) in entry_list.iter().enumerate() {
+            match entry {
+                Entry::Row { row: r, number, host } => {
+                    let is_active = active.is_some_and(|a| a.id == r.id);
+                    let is_cur = same_preset(Some(&r.preset), current);
+                    if is_active || is_cur || window.contains(y, PRESET_ROW_H) {
+                        body = flush_gap(body, &mut skipped);
+                        let offered = if r.preset.speed.is_some() { pk.speeds_for(&r.model.key) } else { Vec::new() };
+                        let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
+                        let show_effort = !r.is_offer_row()
+                            && (matches!(r.kind, RowKind::Preset(_)) || r.preset.variant.is_some() || is_cur);
+                        body = body.child(memo_preset_row::<S>(
+                            p,
+                            pk,
+                            r,
+                            *number,
+                            host.as_deref(),
+                            view,
+                            single,
+                            is_active,
+                            is_cur,
+                            highlight_q,
+                            show_effort,
+                            &offered,
+                            offer.as_ref(),
+                        ));
+                    } else {
+                        match &mut skipped {
+                            Some((_, count)) => *count += 1,
+                            None => skipped = Some((idx, 1)),
+                        }
+                    }
+                    y += PRESET_ROW_H;
+                }
+                Entry::Heading { label, count } => {
+                    body = flush_gap(body, &mut skipped);
+                    let h = if idx == 0 { 24.0 } else { 30.0 };
+                    body = body.child(
+                        row()
+                            .key(heading_key(label))
+                            .w_full()
+                            .h(h)
+                            .px(10.0)
+                            .pb(4.0)
+                            .gap(8.0)
+                            .items_end()
+                            .justify_between()
+                            .child(text(label.clone()).font(HEADING).color(p.faint).truncate_fade().shrink().min_w(0.0))
+                            .children(count.map(|n| text(n.to_string()).font(HEADING).color(p.icon_faint))),
+                    );
+                    y += h;
+                }
+                Entry::Moved => {
+                    body = flush_gap(body, &mut skipped);
+                    let note = opencode_i18n::t!("model.presets.speeds.note");
+                    let kbd = tune::kbd_chip(p, &keys_label(&[alt_label(), "F"]));
+                    let dismiss = el()
+                        .key("model-presets-dismiss")
+                        .role("button")
+                        .label_static(opencode_i18n::t!("common.dismiss"))
+                        .tab_index(-1)
+                        .preserve_focus_on_press(true)
+                        .size(20.0, 20.0)
+                        .radius(4.0)
+                        .center()
+                        .hover(p.hover)
+                        .child(icon(&ic::CLOSE, 14.0).color(p.icon_muted))
+                        .on_press(|s: &mut S, tx: &mut Tx| {
+                            tx.instant();
+                            s.pickers_mut().presets_store.note_speeds();
+                        });
+                    body = body.child(
+                        row()
+                            .key("model-presets-moved")
+                            .w_full()
+                            .min_h(30.0)
+                            .mb(4.0)
+                            .pl(10.0)
+                            .pr(4.0)
+                            .py(6.0)
+                            .gap(8.0)
+                            .center_y()
+                            .radius(5.0)
+                            .fill(p.hover)
+                            .child(icon(&BOLT, 16.0).color(p.icon_muted))
+                            // The note wraps in the room between its icon and its close button, as
+                            // Desktop's does (`min-w-0 flex-1` on a wrapping span): on one line it ran
+                            // under its keycap and pushed the close button out of the menu. Its
+                            // sentence ends in the keycap ("… Pick a model, then ⌥F"), so the keycap
+                            // wraps with the words. A language without spaces is one word here, which
+                            // wraps inside itself.
+                            .child(
+                                row()
+                                    .key("model-presets-moved-words")
+                                    .label_static(note)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .flex_wrap()
+                                    .gaps(0.0, NOTE_WORD_GAP)
+                                    .center_y()
+                                    .children(note.split_whitespace().map(|word| {
+                                        text(word.to_owned()).font(SMALL).color(p.muted).wrap().shrink().min_w(0.0)
+                                    }))
+                                    .child(kbd),
+                            )
+                            .child(dismiss),
+                    );
+                    y += PRESET_BANNER_EST_H;
+                }
+                Entry::Found { speed, count } => {
+                    body = flush_gap(body, &mut skipped);
+                    let sp_icon = if speed == "flex" || speed == "standby" { &CLOCK } else { &BOLT };
+                    let sp_name = speed_name(Some(speed));
+                    let msg = if *count > 0 {
+                        opencode_i18n::plural!("model.presets.speeds.found", *count, speed = sp_name)
+                    } else {
+                        opencode_i18n::t!("model.presets.speeds.none", speed = sp_name)
+                    };
+                    body = body.child(note_banner(p, "model-presets-found", sp_icon, msg));
+                    y += PRESET_BANNER_EST_H;
+                }
+                Entry::Offered { free, count } => {
+                    body = flush_gap(body, &mut skipped);
+                    let msg = if *count > 0 {
+                        if *free {
+                            opencode_i18n::plural!("model.presets.offers.free", *count)
+                        } else {
+                            opencode_i18n::plural!("model.presets.offers.any", *count)
+                        }
+                    } else {
+                        opencode_i18n::t!("model.presets.offers.none").to_owned()
+                    };
+                    body = body.child(note_banner(p, "model-presets-offered", &STAR, msg));
+                    y += PRESET_BANNER_EST_H;
+                }
+            }
+        }
+        body = flush_gap(body, &mut skipped);
+    }
+
+    // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
+    let viewport = col().w_full().max_h(max_h).shrink().min_h(0.0).on_scroll_offset(|_| {});
+    crate::scroller::scroller("model-presets-scroll").hidden(viewport, body)
+}
+
+fn note_banner(p: &Pal, key: &'static str, glyph: &'static rune::Icon, msg: String) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .min_h(30.0)
+        .mb(4.0)
+        .px(10.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .radius(5.0)
+        .fill(p.hover)
+        .child(icon(glyph, 16.0).color(p.icon_muted))
+        .child(text(msg).font(SMALL).color(p.muted).wrap().grow(1.0).min_w(0.0))
+}

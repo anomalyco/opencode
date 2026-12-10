@@ -1,0 +1,128 @@
+//! Model picker sections and provider ordering.
+
+use crate::pickers::order::{collapse_aliases, dedup_aliases, newest_first, same_name};
+use crate::pickers::{FAVORITES, FREE, Item, Model, Pickers, RECENT, search, workspace};
+
+/// Groups `models` by provider id in the order each provider first appears.
+fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(String, Vec<&'a Model>)> {
+    let mut out: Vec<(String, Vec<&'a Model>)> = Vec::new();
+    for m in models {
+        match out.iter_mut().find(|(p, _)| p.as_str() == m.provider()) {
+            Some((_, list)) => list.push(m),
+            None => out.push((m.provider().to_owned(), vec![m])),
+        }
+    }
+    out
+}
+
+/// The model list, as Desktop's (`packages/app/src/providers/models/picker-sections.ts`
+/// `pickerSections`, `select-dialog.tsx`): with no search, Favorites then Recent lead it, each
+/// only when it has a model (with their provider after the name), and their models leave their
+/// provider's group, so none is listed twice. Console workspace providers list together at the
+/// first managed provider's position (even when a search hides the workspace root). Free models
+/// leave their provider for a group of their own, always last (both when browsing and searching).
+///
+/// A search lists what it finds best first (an exact field match, then prefix, substring, or
+/// letters in order, with the newest model breaking ties), each provider's models together:
+/// [`search::score`] finds a typo as well as a word (t1389), and one model under two ids is
+/// listed once.
+///
+/// With no search, each provider's shown models go newest first and the providers in Desktop's
+/// order (`select-dialog.tsx:85-98`, `:496`): its popular ones first, then the rest by name.
+pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
+    // Rows are grouped by the provider's id; the header says its name as sent.
+    let item = |m: &Model, group: &str, heading: &str, note: bool| Item {
+        key: m.key.to_string(), label: m.name.to_string(), group: group.to_owned(), heading: heading.to_owned(),
+        note: if note { m.group.to_string() } else { String::new() }, free: m.free(), latest: m.latest(),
+        workspace: None,
+    };
+    let current = &pk.standard_key(current);
+    let searching = !pk.search.text.trim().is_empty();
+    let (favorites, recent, raw_groups) = if searching {
+        let hits = pk.catalog.models.iter()
+            .filter(|m| !m.is_speed() && pk.visible(m))
+            .filter_map(|m| {
+                let fields = [m.name.as_ref(), m.group.as_ref(), m.provider(), m.id()];
+                search::score(&pk.search.text, &fields).map(|score| (score, m))
+            });
+        let mut kept: Vec<(usize, i64, &Model)> = collapse_aliases(hits, current, &pk.prefs)
+            .into_iter()
+            .enumerate()
+            .map(|(seq, (score, m))| (seq, score, m))
+            .collect();
+        kept.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| newest_first(a.2, b.2)).then_with(|| a.0.cmp(&b.0)));
+        (Vec::new(), Vec::new(), group_by_provider(kept.into_iter().map(|(_, _, m)| m)))
+    } else {
+        let prefs = &pk.prefs;
+        let find = |k: &str| {
+            let std_key = pk.standard_key(k);
+            pk.catalog.models.find_key(&std_key).filter(|m| !m.is_speed() && pk.visible(m))
+        };
+        let cur = find(current);
+        let favorites = dedup_aliases(prefs.favorites.iter().filter_map(|k| find(k)), current, prefs);
+        let recent = dedup_aliases(
+            prefs.recent.iter()
+                .filter_map(|k| find(k))
+                .filter(|m| !favorites.iter().any(|f| same_name(m, f)))
+                .map(|m| cur.filter(|c| same_name(m, c)).unwrap_or(m)),
+            current,
+            prefs,
+        );
+        let mut rest: Vec<(usize, &Model)> = dedup_aliases(
+            pk.catalog.models.iter()
+                .filter(|m| !m.is_speed() && pk.visible(m) && !favorites.iter().chain(&recent).any(|x| same_name(m, x))),
+            current,
+            prefs,
+        )
+        .into_iter()
+        .enumerate()
+        .collect();
+        rest.sort_unstable_by(|&(ia, a), &(ib, b)| cmp_provider_rank(a, b).then_with(|| newest_first(a, b)).then_with(|| ia.cmp(&ib)));
+        (favorites, recent, group_by_provider(rest.into_iter().map(|(_, m)| m)))
+    };
+
+    let split = opencode_kit::model::split_free_models(raw_groups);
+    let managed = pk.console_provider_ids();
+    let first_managed = split.groups.iter().position(|g| managed.contains(&g.category));
+
+    let mut out: Vec<Item> = favorites.iter().map(|m| item(m, FAVORITES, opencode_i18n::t!("dialog.model.favorites"), true))
+        .chain(recent.iter().map(|m| item(m, RECENT, opencode_i18n::t!("dialog.model.recent"), true)))
+        .collect();
+    let mut push_group = |g: &opencode_kit::model::ModelGroup<'_>| {
+        out.extend(g.items.iter().map(|m| item(m, m.provider(), &m.group, false)));
+    };
+    for (idx, group) in split.groups.iter().enumerate() {
+        if !managed.contains(&group.category) { push_group(group); }
+        else if Some(idx) == first_managed { split.groups.iter().filter(|g| managed.contains(&g.category)).for_each(&mut push_group); }
+    }
+    if let Some(free) = split.free {
+        let heading = opencode_i18n::t!("dialog.model.group.free");
+        out.extend(free.items.into_iter().map(|m| item(m, FREE, heading, false)));
+    }
+    workspace::apply_workspace_grouping(pk, out)
+}
+
+/// Desktop's `popularProviders` (`providers/catalog/order.ts`), which lead the list in this order.
+// `packages/app/src/providers/catalog/order.ts` (`opencode#66736`).
+const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
+
+fn cmp_fold(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        return a.as_bytes().iter().map(u8::to_ascii_lowercase).cmp(b.as_bytes().iter().map(u8::to_ascii_lowercase));
+    }
+    a.to_lowercase().cmp(&b.to_lowercase())
+}
+
+pub(in crate::pickers) fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {
+    let pa = POPULAR.iter().position(|p| *p == a.provider()).unwrap_or(POPULAR.len());
+    let pb = POPULAR.iter().position(|p| *p == b.provider()).unwrap_or(POPULAR.len());
+    pa.cmp(&pb).then_with(|| if pa == POPULAR.len() { cmp_fold(&a.group, &b.group) } else { std::cmp::Ordering::Equal })
+}
+
+/// Where a model's provider goes: a popular one by its place, the rest after them by name.
+pub(in crate::pickers) fn provider_rank(m: &Model) -> (usize, String) {
+    match POPULAR.iter().position(|p| *p == m.provider()) {
+        Some(at) => (at, String::new()),
+        None => (POPULAR.len(), m.group.to_lowercase()),
+    }
+}
