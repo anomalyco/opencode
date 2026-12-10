@@ -371,6 +371,30 @@ while the system file stays in place. To allow only your workspace, also deploy
 The Console rule that limits members to approved MCP servers covers only the servers the workspace provides. Keep
 `mcp.use` in the system file for servers configured on the machine.
 
+## Send telemetry to your collector
+
+Set `telemetry.otlp` in the system configuration file or MDM managed preferences (see [Deploy](#deploy)) to export
+OpenCode's logs and traces to your OTLP/HTTP collector.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "telemetry": {
+    "otlp": {
+      "endpoint": "https://otel.company.example",
+      "headers": { "authorization": "Bearer <token>" },
+      "resource_attributes": { "service.namespace": "engineering" },
+    },
+  },
+}
+```
+
+- Each field overrides the matching `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, or
+  `OTEL_RESOURCE_ATTRIBUTES` entry, so users can't redirect or turn off the export. Fields you leave out still come
+  from the environment.
+- OpenCode reads `telemetry` only from managed preferences and the system file, on macOS and Linux. User and project
+  configuration can't set it.
+- The setting applies when a process starts. Run `opencode service restart` as each user after deploying it.
+
 ## Check it works
 
 - Run `/connect` and `/models` as a user and confirm only what you allowed appears.
