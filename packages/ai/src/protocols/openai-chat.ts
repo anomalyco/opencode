@@ -609,7 +609,7 @@ const lowerMessages = Effect.fnUntraced(function* (
     request.model.compatibility?.requireReasoning ??
     (request.model.compatibility?.reasoningField !== undefined ||
       request.model.provider === "deepseek" ||
-      ProviderShared.baseURL(request.model)?.toLowerCase().includes("deepseek.com") ||
+      request.model.api.baseURL?.toLowerCase().includes("deepseek.com") ||
       modelID.includes("deepseek"))
   const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
@@ -826,7 +826,7 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
     )
   const definitions = ProviderShared.flattenTools(request.tools)
   const provider = request.model.provider
-  const baseURL = ProviderShared.baseURL(request.model)
+  const baseURL = request.model.api.baseURL
   const detectedMaxTokensField = detectMaxTokensField(provider, baseURL)
   const maxTokensField = request.model.compatibility?.maxTokensField ?? detectedMaxTokensField
   const supportsStore = request.model.capabilities?.store ?? detectSupportsStore(provider, baseURL)

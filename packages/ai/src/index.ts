@@ -126,15 +126,17 @@ const abortable = <A, E, R>(effect: Effect.Effect<A, E, R>, signal: AbortSignal 
       )
 
 const make = (options: ClientOptions = {}) => {
-  const runtime = ManagedRuntime.make(clientLayer(options))
+  // Made on first use, so importing the default client makes no runtime.
+  let made: ManagedRuntime.ManagedRuntime<Services, never> | undefined
+  const runtime = () => (made ??= ManagedRuntime.make(clientLayer(options)))
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
-    runtime.runPromise(abortable(scoped(effect, options?.middleware), options?.signal))
+    runtime().runPromise(abortable(scoped(effect, options?.middleware), options?.signal))
 
   const iterate = <A, E>(stream: Stream.Stream<A, E, Services>, options?: RunOptions): AsyncIterable<A> =>
     Stream.toAsyncIterable(
       Stream.unwrap(
-        runtime.contextEffect.pipe(
+        runtime().contextEffect.pipe(
           Effect.map((context): Stream.Stream<A, unknown> => {
             const signal = options?.signal
             const events = scoped(stream, options?.middleware)
@@ -407,7 +409,7 @@ const make = (options: ClientOptions = {}) => {
       cancel: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
         run(Transcription.cancel(model, id, options), options),
     },
-    dispose: () => runtime.dispose(),
+    dispose: async () => made?.dispose(),
   }
 }
 
@@ -465,8 +467,8 @@ export const tool = <
   )
 }
 
-/** Default client over `fetch`; the runtime builds its layer on first use and holds nothing to dispose. */
-export const ai: Omit<Client, "dispose"> = make()
+/** Default client over `fetch`; its runtime is made on first use and holds nothing to dispose. */
+export const ai: Omit<Client, "dispose"> = /* @__PURE__ */ make()
 
 export type { FetchMiddleware } from "./fetch-middleware.js"
 export { Media, WebSocket }

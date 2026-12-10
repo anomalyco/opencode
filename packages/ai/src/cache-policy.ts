@@ -119,9 +119,8 @@ const markMessageAt = (
   hint: CacheHint,
   budget: Budget,
 ): ReadonlyArray<Message> => {
-  if (index < 0 || index >= messages.length) return messages
-  const target = messages[index]!
-  if (target.content.length === 0) return messages
+  const target = messages[index]
+  if (target === undefined || target.content.length === 0) return messages
   const lastTextIndex = target.content.findLastIndex((part) => part.type === "text")
   const markAt = lastTextIndex >= 0 ? lastTextIndex : target.content.findLastIndex(isCacheablePart)
   const existing = target.content[markAt]
@@ -167,10 +166,12 @@ const markMessages = (
   let remaining = strategy.tail
   while (remaining > 0 && start > 0) {
     start -= 1
-    if (!isMarker(messages[start]!)) remaining -= 1
+    const message = messages[start]
+    if (message !== undefined && !isMarker(message)) remaining -= 1
   }
   let next = messages
-  for (let i = start; i < messages.length; i++) if (!isMarker(messages[i]!)) next = markMessageAt(next, i, hint, budget)
+  for (const [i, message] of messages.entries())
+    if (i >= start && !isMarker(message)) next = markMessageAt(next, i, hint, budget)
   return next
 }
 

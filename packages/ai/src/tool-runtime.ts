@@ -35,7 +35,7 @@ export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect
   if (!tool.execute)
     return Effect.succeed(result(call, { type: "error", value: `Tool has no execute handler: ${name}` }))
 
-  return decodeAndExecute(tool, call).pipe(
+  return decodeAndExecute(tool, tool.execute, call).pipe(
     Effect.map((value) => result(call, value)),
     Effect.catchTag("Tool.Error", (failure) => Effect.succeed(result(call, { type: "error", value: failure.message }))),
   )
@@ -60,15 +60,12 @@ export const runTools = (tools: ReadonlyArray<Tool>, calls: ReadonlyArray<Pendin
     { concurrency: "unbounded" },
   )
 
-const decodeAndExecute = (
-  tool: Tool,
-  call: ToolCallPart,
-): Effect.Effect<ToolResultValueType, ToolFailure | AIError> => {
+const decodeAndExecute = (tool: Tool, execute: NonNullable<Tool["execute"]>, call: ToolCallPart) => {
   const codecs = compiled(tool)
   return codecs.decode(call.input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
     Effect.flatMap((decoded) =>
-      tool.execute!(decoded, {
+      execute(decoded, {
         id: call.id,
         name: call.name,
         namespace: call.namespace,

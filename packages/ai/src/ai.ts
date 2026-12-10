@@ -4,6 +4,7 @@ import { DecisionClient } from "./decision-client.js"
 import { EmbeddingClient } from "./embedding-client.js"
 import { collectImageResponse, type ImageEvent, type ImageRequest, type ImageResponse } from "./image.js"
 import { MediaClient } from "./media-client.js"
+import { ProviderShared } from "./protocols/shared.js"
 import { textOperations } from "./route/client.js"
 import { RequestExecutor, type HttpMiddleware } from "./route/executor.js"
 import { collectSpeechResponse, type SpeechEvent, type SpeechRequest, type SpeechResponse } from "./speech.js"
@@ -38,8 +39,11 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Http> = Layer.ef
       }),
       video: MediaClient.operations<VideoRequest, VideoEvent, VideoResponse>(executor.execute, {
         modality: "video",
-        // Every video API is queued, so no stream is ever collected.
-        collect: () => Effect.die(new Error("Video APIs do not stream")),
+        // Video APIs are queued, so a streamed one can't be collected.
+        collect: () =>
+          Effect.fail(
+            ProviderShared.unsupportedOperation({ operation: "video.generate", message: "Video APIs do not stream" }),
+          ),
         responseEvents: (response) => [
           ...response.videos.map((video, index) => ({ type: "video" as const, index, video })),
           { type: "finish" as const, usage: response.usage, native: response.native },

@@ -94,7 +94,7 @@ const inputPart = (request: DecisionRequest, part: DecisionPart): Effect.Effect<
   if (part.type === "text") return Effect.succeed({ type: "input_text", text: part.text })
   if (part.type === "json")
     return Effect.succeed(
-      isObject(part.value) || (Array.isArray(part.value) && part.value.every(isObject))
+      ProviderShared.isRecord(part.value) || (Array.isArray(part.value) && part.value.every(ProviderShared.isRecord))
         ? { type: "input_json", data: part.value }
         : { type: "input_text", text: encodeJson(part.value) },
     )
@@ -113,8 +113,6 @@ const inputPart = (request: DecisionRequest, part: DecisionPart): Effect.Effect<
     Effect.map((reference) => ({ type: "input_image", image_url: reference.value })),
   )
 }
-
-const isObject = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value)
 
 const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "openai" }).decodeJson(Response)
 

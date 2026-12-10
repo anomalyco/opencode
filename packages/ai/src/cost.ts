@@ -1,5 +1,6 @@
 import type { Cost, CostCondition, CostFactor, CostWhen, ModalityCost } from "./schema/options.js"
 import type { Usage } from "./schema/events.js"
+import { isRecord } from "./utils/record.js"
 
 /** What a request ran with, by models.dev condition key. A rule naming a key with no fact here is skipped. */
 export type Facts = { readonly [key: string]: string | number | boolean | undefined }
@@ -98,35 +99,35 @@ const override = <Prices extends { readonly overrides?: ReadonlyArray<{ readonly
     .filter((item) => matches(item.when, facts) === true)
     .reduce((merged, item) => merge(merged, item), prices)
 
-const merge = <A>(base: A, patch: object): A =>
-  Object.fromEntries(
-    [...Object.entries(base as object), ...Object.entries(patch)].map(([key]) => {
-      const left = (base as Record<string, unknown>)[key]
-      const right = (patch as Record<string, unknown>)[key]
-      if (key === "when" || right === undefined) return [key, left]
-      return [key, isRecord(left) && isRecord(right) ? merge(left, right) : right]
+// `Object.fromEntries` can't carry `A`'s keys back to the type.
+const merge = <A extends object>(base: A, patch: object): A => {
+  const left = new Map<string, unknown>(Object.entries(base))
+  const right = new Map<string, unknown>(Object.entries(patch))
+  return Object.fromEntries(
+    [...left.keys(), ...right.keys()].map((key) => {
+      const before = left.get(key)
+      const after = right.get(key)
+      if (key === "when" || after === undefined) return [key, before]
+      return [key, isRecord(before) && isRecord(after) ? merge(before, after) : after]
     }),
   ) as A
-
-const isRecord = (value: unknown): value is object =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
+}
 
 // True or false when every key it names has a fact; undefined otherwise, which skips the rule.
 const matches = (when: CostWhen, facts: Facts): boolean | undefined => {
-  const results = Object.entries(when).map(([key, value]): boolean | undefined => {
-    if (key === "all") return every((value as ReadonlyArray<CostWhen>).map((item) => matches(item, facts)))
-    if (key === "any") {
-      const each = (value as ReadonlyArray<CostWhen>).map((item) => matches(item, facts))
-      return each.includes(undefined) ? undefined : each.includes(true)
-    }
-    if (key === "not") {
-      const inner = matches(value as CostWhen, facts)
-      return inner === undefined ? undefined : !inner
-    }
-    const fact = facts[key]
-    return fact === undefined ? undefined : holds(value as CostCondition, fact)
-  })
-  return every(results)
+  const { all, any, not, ...conditions } = when
+  const anyOf = any?.map((item) => matches(item, facts))
+  const notOf = not === undefined ? undefined : matches(not, facts)
+  return every([
+    ...(all ?? []).map((item) => matches(item, facts)),
+    ...(anyOf === undefined ? [] : [anyOf.includes(undefined) ? undefined : anyOf.includes(true)]),
+    ...(not === undefined ? [] : [notOf === undefined ? undefined : !notOf]),
+    ...Object.entries(conditions).flatMap(([key, condition]) => {
+      if (condition === undefined) return []
+      const fact = facts[key]
+      return [fact === undefined ? undefined : holds(condition, fact)]
+    }),
+  ])
 }
 
 const every = (results: ReadonlyArray<boolean | undefined>) =>
@@ -163,7 +164,7 @@ const factorAt = (factor: CostFactor, path: ReadonlyArray<string>): number => {
 
 /** The facts a finished call ran with: its context size and date, and the service tier its body asked for. */
 export const costFacts = (usage: Usage, body: unknown, now = new Date()): Facts => {
-  const sent = isRecord(body) ? (body as Record<string, unknown>) : {}
+  const sent = isRecord(body) ? body : {}
   const tier = typeof sent.service_tier === "string" ? sent.service_tier : sent.speed === "fast" ? "fast" : undefined
   return {
     context: usage.contextTokens ?? usage.inputTokens,

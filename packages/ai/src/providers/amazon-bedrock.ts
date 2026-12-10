@@ -74,7 +74,7 @@ export const amazonBedrock = (
       if (
         mode === "bearer" &&
         apiKey === undefined &&
-        (yield* BedrockAuth.bearerToken({}, mode).pipe(Effect.orDie)) === undefined
+        (yield* BedrockAuth.bearerToken({}, mode).pipe(Effect.catch((error) => fail(error.message)))) === undefined
       )
         return yield* fail(`${name} bearer auth requires apiKey`)
       if (baseURL !== undefined && baseURL !== null) return baseURL

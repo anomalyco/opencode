@@ -68,10 +68,8 @@ export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionRespon
       const answers = yield* Effect.forEach(Object.entries(context.request.fields), ([name, field]) => {
         if (!Object.hasOwn(result.answers, name))
           return Effect.fail(output.invalid(`${route.name} returned no answer for ${name}`))
-        if (!Object.hasOwn(ExtractionAnswers, field.type)) return Effect.succeed([name, result.answers[name]] as const)
-        return Schema.decodeUnknownEffect(ExtractionAnswers[field.type as keyof typeof ExtractionAnswers])(
-          result.answers[name],
-        ).pipe(
+        if (!isAnswerType(field.type)) return Effect.succeed([name, result.answers[name]] as const)
+        return Schema.decodeUnknownEffect(ExtractionAnswers[field.type])(result.answers[name]).pipe(
           Effect.map((answer) => [name, answer] as const),
           Effect.mapError((cause) => output.invalid(`${route.name} returned an invalid answer for ${name}`, cause)),
         )
@@ -136,3 +134,5 @@ export const cloudflareWorkersAIExtractionModel = (
   })
 
 export const CloudflareRunExtraction = { protocol, model } as const
+
+const isAnswerType = (type: string): type is keyof typeof ExtractionAnswers => Object.hasOwn(ExtractionAnswers, type)

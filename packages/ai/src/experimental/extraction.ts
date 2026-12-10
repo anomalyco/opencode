@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect"
 import { tryRequest } from "../media-model.js"
 import { RequestExecutor } from "../route/executor.js"
 import type { MediaRoute } from "../route/media.js"
+import { isRecord } from "../utils/record.js"
 import {
   AIError,
   NativeMetadata,
@@ -129,7 +130,11 @@ export type ExtractionModelOptions<Model> = Model extends ExtractionModel<infer 
 const ExtractionRequestSchema = Schema.Struct({
   model: Schema.declare(
     (value): value is ExtractionModel =>
-      typeof value === "object" && value !== null && "kind" in value && value.kind === "extraction",
+      isRecord(value) &&
+      value.kind === "extraction" &&
+      typeof value.id === "string" &&
+      typeof value.provider === "string" &&
+      isRecord(value.route),
     { expected: "Extraction.Model" },
   ),
   input: Schema.String,

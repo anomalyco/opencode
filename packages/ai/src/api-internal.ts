@@ -41,9 +41,8 @@ export const readNow = <A, E>(effect: Effect.Effect<A, E>) =>
 /** The record behind a model's API, or the record itself for an API used as built. */
 export function internal(
   api: Api.LanguageApi<string, NativeOptions, Api.CompactionCapability | undefined>,
-  // The body type is internal to the codec.
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-): Api.Http<string, CompactionOperations | undefined, any, any>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the body type is internal to the codec
+): Api.Http<string, CompactionOperations | undefined, any, never>
 export function internal<K extends Api.Kind>(api: Api.KindMap[K]["view"] & { readonly kind: K }): Api.KindMap[K]["api"]
 export function internal<K extends Api.Kind>(api: Api.KindMap[K]["view"]): Api.KindMap[K]["api"]
 export function internal(api: Api.AnyApi): Api.Any {

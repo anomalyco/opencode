@@ -18,16 +18,16 @@ import { isRecord } from "./utils/record.js"
  * encoding services are allowed. Tools should be self-contained — anything
  * beyond pure data conversion belongs in the handler closure.
  */
-export type ToolSchema<T> = Schema.Codec<T, any, never, never>
+export type ToolSchema<T> = Schema.Codec<T, unknown, never, never>
 
 /**
  * A tool's `input`: an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...)
  * decodes and types it; a raw JSON Schema leaves it `unknown`.
  */
-export type ToolInput = ToolSchema<any> | StandardSchemaV1 | JsonSchema.JsonSchema
+export type ToolInput = ToolSchema<unknown> | StandardSchemaV1 | JsonSchema.JsonSchema
 
 /** A tool's `output` schema next to a typed `input`: an Effect Schema or a Standard Schema. */
-export type ToolOutputSchema = ToolSchema<any> | StandardSchemaV1
+export type ToolOutputSchema = ToolSchema<unknown> | StandardSchemaV1
 
 /** The value `execute` receives for a tool `input`. */
 export type ToolInputType<Input extends ToolInput> =
@@ -39,7 +39,7 @@ export type ToolOutputValue<Output extends ToolOutputSchema> =
 
 /** The encoded or validated `output` value the model and `toModelOutput` see. */
 export type ToolOutputEncoded<Output extends ToolOutputSchema> =
-  Output extends ToolSchema<any>
+  Output extends ToolSchema<unknown>
     ? Output["Encoded"]
     : Output extends StandardSchemaV1
       ? StandardSchemaV1.InferOutput<Output>
@@ -106,7 +106,7 @@ export type FreeformOption<Input extends ToolInput> =
  * once per tool object and cached outside it.
  */
 export interface Tool<
-  Input extends ToolInput = any,
+  Input extends ToolInput = any, // so a `Tool[]` holds tools of any schemas; `execute` is contravariant in its input
   Success extends ToolOutputSchema = any,
   Name extends string = string,
 > {
@@ -128,7 +128,7 @@ export interface ToolChangesInput {
 
 /** A tool with an `execute` handler, which `ai.loop` and `ToolRuntime.dispatch` can run. */
 export type ExecutableTool<
-  Input extends ToolInput = any,
+  Input extends ToolInput = any, // as in `Tool`
   Success extends ToolOutputSchema = any,
   Name extends string = string,
 > = Tool<Input, Success, Name> & {
@@ -196,7 +196,7 @@ export function build(
   config: Omit<ToolOptions<ToolInput, ToolOutputSchema, unknown>, "output"> & {
     readonly output?: ToolOutputSchema | JsonSchema.JsonSchema
   },
-  execute: ((input: any, context?: ToolExecuteContext) => any) | undefined,
+  execute: ((input: unknown, context?: ToolExecuteContext) => any) | undefined, // each overload types `execute`
 ): Tool {
   const result: Tool = {
     name: config.name,
