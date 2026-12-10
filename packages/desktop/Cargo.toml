@@ -78,7 +78,7 @@ license = "MIT"
 rune = { git = "https://github.com/anomalyco/rune", rev = "e7c277b5eb5b414fff916d28693e1c4fd2a61ee6", default-features = false, features = ["accessibility", "dbus", "hunspell", "metal-backend", "svg", "x11"] }
 rune-core = { git = "https://github.com/anomalyco/rune", rev = "e7c277b5eb5b414fff916d28693e1c4fd2a61ee6", default-features = false }
 rune-text = { git = "https://github.com/anomalyco/rune", rev = "e7c277b5eb5b414fff916d28693e1c4fd2a61ee6", default-features = false }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "e7c277b5eb5b414fff916d28693e1c4fd2a61ee6" }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "e7c277b5eb5b414fff916d28693e1c4fd2a61ee6" }
 rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "e7c277b5eb5b414fff916d28693e1c4fd2a61ee6" }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "e7c277b5eb5b414fff916d28693e1c4fd2a61ee6" }
 rune-fx = { git = "https://github.com/anomalyco/rune", rev = "e7c277b5eb5b414fff916d28693e1c4fd2a61ee6" }
