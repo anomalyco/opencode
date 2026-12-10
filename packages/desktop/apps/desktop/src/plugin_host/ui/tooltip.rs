@@ -253,17 +253,16 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     let disabled = a.flag("disabled");
     let user_key = a.string("key").map(str::to_owned);
 
-    if a.children.is_empty() {
+    let mut children = std::mem::take(&mut a.children).into_iter();
+    let Some(trigger) = children.next() else {
         return Ok(el());
-    }
-    let trigger = a.children.remove(0);
-    if a.children.is_empty() {
+    };
+    let Some(content) = children.next() else {
         return Ok(match user_key {
             Some(k) => trigger.key(k),
             None => trigger,
         });
-    }
-    let content = a.children.remove(0);
+    };
 
     let plugin: Rc<str> = cx::rendering().unwrap_or_else(|| Rc::from("plugin"));
     let (surface, anchor_key) = current_surface_and_anchor(&plugin, user_key.as_deref());

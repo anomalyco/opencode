@@ -7,6 +7,7 @@
 //! start shut. With no file known yet, the first tool's title alone.
 
 use std::cell::{OnceCell, RefCell};
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 
 use rune::{El, Span, col, icon, rich, row, text};
@@ -114,10 +115,10 @@ impl<'a> Source<'a> {
     }
 }
 
-type CountsCache = Vec<((Box<str>, u64), Option<(u64, u64)>)>;
+type CountsCache = VecDeque<((Box<str>, u64), Option<(u64, u64)>)>;
 thread_local! {
-    static EDIT_COUNTS: RefCell<CountsCache> = const { RefCell::new(Vec::new()) };
-    static CHAINED_COUNTS: RefCell<Vec<(u64, (u64, u64))>> = const { RefCell::new(Vec::new()) };
+    static EDIT_COUNTS: RefCell<CountsCache> = const { RefCell::new(VecDeque::new()) };
+    static CHAINED_COUNTS: RefCell<VecDeque<(u64, (u64, u64))>> = const { RefCell::new(VecDeque::new()) };
 }
 
 fn cached_edit_counts(c: &Call, path: &str) -> Option<(u64, u64)> {
@@ -141,7 +142,7 @@ const OPEN_DIFFS_MAX_BYTES: usize = 4 << 20;
 type OpenDiffKey = (Box<str>, u64, Box<str>);
 
 thread_local! {
-    static OPEN_DIFFS: RefCell<Vec<(OpenDiffKey, usize, std::rc::Rc<FileDiff>)>> = const { RefCell::new(Vec::new()) };
+    static OPEN_DIFFS: RefCell<VecDeque<(OpenDiffKey, usize, std::rc::Rc<FileDiff>)>> = const { RefCell::new(VecDeque::new()) };
     static OPEN_DIFFS_REST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

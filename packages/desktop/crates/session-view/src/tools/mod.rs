@@ -29,6 +29,7 @@ pub mod secret;
 pub(crate) mod plain;
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{ToolPayload, ToolStatus, ToolSummary};
@@ -600,7 +601,7 @@ pub fn directory<S: TimelineHost>(s: &S, session: &str, path: &str) -> Option<St
 
 /// Bounded thread-local FIFO lookup helper shared across small on-demand diff and `toolCalls` caches.
 pub(crate) fn fifo_cache<K, V: Clone>(
-    slot: &'static std::thread::LocalKey<std::cell::RefCell<Vec<(K, V)>>>,
+    slot: &'static std::thread::LocalKey<std::cell::RefCell<VecDeque<(K, V)>>>,
     cap: usize,
     matches: impl Fn(&K) -> bool,
     make: impl FnOnce() -> (K, V),
@@ -611,14 +612,14 @@ pub(crate) fn fifo_cache<K, V: Clone>(
         }
         let (k, v) = make();
         if cache.len() >= cap {
-            cache.remove(0);
+            cache.pop_front();
         }
-        cache.push((k, v.clone()));
+        cache.push_back((k, v.clone()));
         v
     })
 }
 
-pub(crate) type ByteLruSlot<K, V> = std::thread::LocalKey<std::cell::RefCell<Vec<(K, usize, V)>>>;
+pub(crate) type ByteLruSlot<K, V> = std::thread::LocalKey<std::cell::RefCell<VecDeque<(K, usize, V)>>>;
 
 /// Bounded thread-local LRU lookup helper with both entry-count and byte budgets.
 /// Always preserves the single newest entry even when it alone exceeds `max_bytes`.
@@ -638,19 +639,21 @@ pub(crate) fn byte_lru_cache<K, V: Clone>(
         }
     });
     slot.with_borrow_mut(|cache| {
-        if let Some(pos) = cache.iter().position(|(k, _, _)| matches(k)) {
-            let entry = cache.remove(pos);
+        if let Some(pos) = cache.iter().position(|(k, _, _)| matches(k))
+            && let Some(entry) = cache.remove(pos)
+        {
             let out = entry.2.clone();
-            cache.push(entry);
+            cache.push_back(entry);
             return out;
         }
         let (k, bytes, v) = make();
         let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
-        while !cache.is_empty() && (cache.len() >= cap || total.saturating_add(bytes) > max_bytes) {
-            let (_, old_b, _) = cache.remove(0);
+        while (cache.len() >= cap || total.saturating_add(bytes) > max_bytes)
+            && let Some((_, old_b, _)) = cache.pop_front()
+        {
             total = total.saturating_sub(old_b);
         }
-        cache.push((k, bytes, v.clone()));
+        cache.push_back((k, bytes, v.clone()));
         v
     })
 }
@@ -669,8 +672,9 @@ pub(super) fn byte_lru_rest_trim<K, V>(
             return;
         }
         let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
-        while cache.len() > maint_cap || (cache.len() > 1 && total > maint_bytes) {
-            let (_, old_b, _) = cache.remove(0);
+        while (cache.len() > maint_cap || (cache.len() > 1 && total > maint_bytes))
+            && let Some((_, old_b, _)) = cache.pop_front()
+        {
             total = total.saturating_sub(old_b);
         }
         if cache.is_empty() {

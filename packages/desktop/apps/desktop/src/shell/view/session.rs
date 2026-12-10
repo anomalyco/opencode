@@ -106,7 +106,8 @@ fn subagent_children_stamp(s: &App, shown: &str, lineage: (u64, u64)) -> u64 {
     }
     const CAP: usize = 4;
     thread_local! {
-        static CACHE: std::cell::RefCell<Vec<CacheEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+        static CACHE: std::cell::RefCell<std::collections::VecDeque<CacheEntry>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
     }
     let sessions = rune::Tracked::untracked(&s.sessions);
     CACHE.with_borrow_mut(|entries| {
@@ -130,9 +131,9 @@ fn subagent_children_stamp(s: &App, shown: &str, lineage: (u64, u64)) -> u64 {
                     i
                 } else {
                     if entries.len() >= CAP {
-                        entries.remove(0);
+                        entries.pop_front();
                     }
-                    entries.push(CacheEntry { lineage, shown: shown.to_owned(), indices });
+                    entries.push_back(CacheEntry { lineage, shown: shown.to_owned(), indices });
                     entries.len() - 1
                 }
             }
@@ -182,7 +183,8 @@ fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
     const CAP: usize = 4;
     const MAX_IDS: usize = 64;
     thread_local! {
-        static REF_CACHE: std::cell::RefCell<Vec<RefCacheEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+        static REF_CACHE: std::cell::RefCell<std::collections::VecDeque<RefCacheEntry>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
     }
     fn push_id(ids: &mut Vec<String>, overflow: &mut bool, shown: &str, sid: &str) {
         if *overflow || sid.is_empty() || sid == shown || ids.iter().any(|x| x == sid) {
@@ -274,9 +276,9 @@ fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                         }
                         None => {
                             if entries.len() >= CAP {
-                                entries.remove(0);
+                                entries.pop_front();
                             }
-                            entries.push(RefCacheEntry {
+                            entries.push_back(RefCacheEntry {
                                 t_cell_id,
                                 shown: shown.to_owned(),
                                 own_ver: 0,

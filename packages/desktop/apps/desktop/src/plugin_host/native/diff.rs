@@ -501,7 +501,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         if a.flag("list") {
             // Its rows are built here, not as they lay out: what they show is read here.
             cx::read(Dep::NarrowReview(sid.clone()));
-            let title = if a.children.is_empty() { rune::el() } else { a.children.remove(0) };
+            let title = std::mem::take(&mut a.children).into_iter().next().unwrap_or_else(rune::el);
             let notes = crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Narrow)
                 as Rc<dyn crate::code_view::notes::LineNotes<App>>;
             return Ok(crate::review::mobile::view(app, &pal, &sid, title, Some(notes)));

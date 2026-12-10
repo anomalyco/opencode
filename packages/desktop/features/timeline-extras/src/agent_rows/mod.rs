@@ -4,7 +4,7 @@
 pub mod calls;
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use opencode_kit::model::{Assistant, Message, Part, SessionInfo, ToolStatus, Transcript};
 use rune::{Tx, WakeKey};
@@ -95,7 +95,7 @@ pub struct Live {
     /// Each subagent's current live execution state (running or recently ended).
     runs: HashMap<String, LiveRun>,
     /// When each subagent's runs ended while we watched, and whether they failed, oldest first.
-    pub(crate) ends: HashMap<String, Vec<(i64, bool)>>,
+    pub(crate) ends: HashMap<String, VecDeque<(i64, bool)>>,
     /// When each subagent call began, by its tool part, for calls made while we watched.
     pub called: HashMap<String, i64>,
     /// The last poll's clock while a running time is shown (`None` while hidden so idle sessions
@@ -143,9 +143,9 @@ impl Live {
                 let failed = outcome.is_failed();
                 self.runs.insert(sid.clone(), LiveRun::Ended { ended_at: now_ms, outcome });
                 let ends = self.ends.entry(sid).or_default();
-                ends.push((now_ms, failed));
+                ends.push_back((now_ms, failed));
                 if ends.len() > ENDS {
-                    ends.remove(0);
+                    ends.pop_front();
                 }
                 true
             }
@@ -164,7 +164,7 @@ impl Live {
 /// One session's latest steps and when each came, newest last, and the steps it let go of.
 #[derive(Default)]
 struct Log {
-    list: Vec<(i64, String)>,
+    list: VecDeque<(i64, String)>,
     dropped: usize,
     /// When the newest step it let go of came.
     dropped_at: i64,
@@ -250,13 +250,14 @@ pub fn note_agent(host: &mut dyn AgentRowsHost, ty: &str, data: &Value, sid: &st
     };
     let began = host.agent_rows().began.get(sid).copied().unwrap_or(i64::MIN);
     // The same step again, in the same run.
-    if host.agent_rows().steps.get(sid).and_then(|log| log.list.last()).is_some_and(|l| l.1 == step && l.0 >= began) {
+    if host.agent_rows().steps.get(sid).and_then(|log| log.list.back()).is_some_and(|l| l.1 == step && l.0 >= began) {
         return false;
     }
     let log = host.agent_rows_mut().steps.entry(sid.to_owned()).or_default();
-    log.list.push((now_ms, step));
-    if log.list.len() > LOG {
-        let (at, _) = log.list.remove(0);
+    log.list.push_back((now_ms, step));
+    if log.list.len() > LOG
+        && let Some((at, _)) = log.list.pop_front()
+    {
         log.dropped += 1;
         log.dropped_at = at;
     }

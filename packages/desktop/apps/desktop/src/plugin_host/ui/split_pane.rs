@@ -284,8 +284,9 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     let surface = super::tooltip::current_surface();
     let full_key = format!("{plugin}:{surface}:{user_key}");
 
-    let first = if a.children.is_empty() { el() } else { a.children.remove(0) };
-    let second = if a.children.is_empty() { el() } else { a.children.remove(0) };
+    let mut children = std::mem::take(&mut a.children).into_iter();
+    let first = children.next().unwrap_or_else(el);
+    let second = children.next().unwrap_or_else(el);
 
     cx::read(cx::Dep::SplitPane(full_key.clone()));
 
