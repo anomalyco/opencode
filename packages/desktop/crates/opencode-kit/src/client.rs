@@ -40,6 +40,8 @@ pub mod rewrite;
 mod secrets;
 mod sse;
 #[cfg(not(target_arch = "wasm32"))]
+mod sse_reactor;
+#[cfg(not(target_arch = "wasm32"))]
 mod streams;
 mod upload;
 #[cfg(target_arch = "wasm32")]

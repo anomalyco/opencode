@@ -1,9 +1,7 @@
 //! The connection's workers: the serial fetch queue answering `Request`s, the serial write queue
-//! running `Write`s, and the event stream thread, each waking the window when something lands.
+//! running `Write`s, and the shared event stream reactor, each waking the window when data lands.
 
 use std::ops::ControlFlow;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::PoisonError;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -222,15 +220,10 @@ pub(super) fn deliver_frame_effects(
 /// no resync, and sessions that finished meanwhile stay running.
 const EVENTS_IDLE: Duration = Duration::from_secs(45);
 
-#[cfg(not(target_arch = "wasm32"))]
-static RETRY: (std::sync::Mutex<u64>, std::sync::Condvar) = (std::sync::Mutex::new(0),std::sync::Condvar::new());
 #[cfg(target_arch = "wasm32")]
 pub(super) use super::web::{read_events, wake_reconnects};
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn wake_reconnects() {
-    *RETRY.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-    RETRY.1.notify_all();
-}
+pub(super) use super::sse_reactor::{start_events, wake_reconnects};
 
 /// Starts the event stream and serial fetch/write queues (the first loads already happened).
 /// Returns the request and write queues and the inbox.
@@ -245,74 +238,12 @@ pub fn connect_with_idle(server: Server, wake: Waker, idle: Duration) -> (Queue<
     let (inbox_tx, inbox) = channel();
     let (req_tx, write_tx) = spawn_workers(&server, &inbox_tx, &wake);
     #[cfg(not(target_arch = "wasm32"))]
-    if let Err(e) = std::thread::Builder::new()
-        .name("opencode-events".into())
-        .spawn(move || read_events(&server, idle, &inbox_tx, &wake))
-    {
-        eprintln!("opencode-kit: couldn't spawn opencode-events thread: {e}");
+    if let Err(e) = start_events(&server, idle, &inbox_tx, &wake) {
+        eprintln!("opencode-kit: couldn't start opencode-events task: {e}");
     }
     #[cfg(target_arch = "wasm32")]
     read_events(&server, idle, &inbox_tx, &wake);
     (req_tx, write_tx, inbox)
-}
-
-/// The event stream, reopened with backoff after each drop, until `inbox` closes (or, after a
-/// network change or a wake, until a fresh thread takes it over: `streams::verify`).
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn read_events(server: &Server, idle: Duration, inbox_tx: &Sender<Incoming>, wake: &Waker) {
-    let stream = super::streams::Stream::new(server.clone(), idle, inbox_tx.clone(), wake.clone());
-    run_stream(&stream, stream.epoch(), false);
-}
-
-/// Reads `stream` as `epoch` for as long as that's the thread that speaks for it; `resumed` when
-/// it takes over from an earlier read (its first open is a reconnect, and resyncs).
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn run_stream(stream: &super::streams::Stream, epoch: u64, resumed: bool) {
-    let (server, inbox_tx, wake) = (&stream.server, &stream.inbox, &stream.wake);
-    let mut state = if resumed {
-        StreamState::Reconnecting { attempt: 1, last_error: None }
-    } else {
-        StreamState::Initial
-    };
-    while !matches!(state, StreamState::Closed) {
-        let generation = *RETRY.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let result = server.events(stream, epoch, &mut state);
-        if matches!(state, StreamState::Closed) {
-            return;
-        }
-        if !stream.live(epoch) {
-            stream_step(&mut state, StreamEvent::Closed);
-            return;
-        }
-        let Err(e) = result else {
-            stream_step(&mut state, StreamEvent::Closed);
-            return;
-        };
-        let loopback = super::http::loopback(&server.base);
-        for effect in stream_step(&mut state, StreamEvent::Failed { error: e, loopback, now: rune_core::time::Instant::now() }) {
-            match effect {
-                StreamEffect::ReportDown { error, wake: _ } => {
-                    // Sent and woken on every retry: `EventHub` drains `inbox` inside `wake`, so
-                    // skipping `wake` on identical retries would buffer `StreamDown` while offline
-                    // and delay the second `StreamDown` transitioning `Online -> Reopening -> Offline`.
-                    if inbox_tx.send(Incoming::StreamDown(error)).is_err() {
-                        stream_step(&mut state, StreamEvent::Closed);
-                        return;
-                    }
-                    wake();
-                }
-                StreamEffect::Wait { delay_ms } => {
-                    let wait = Duration::from_millis(delay_ms);
-                    let _wait = RETRY
-                        .1
-                        .wait_timeout_while(RETRY.0.lock().unwrap_or_else(PoisonError::into_inner), wait, |g| *g == generation)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    stream_step(&mut state, StreamEvent::WaitElapsed);
-                }
-                StreamEffect::DeliverHandshake(_) | StreamEffect::DeliverFrame | StreamEffect::RejectHandshake(_) => {}
-            }
-        }
-    }
 }
 /// Fail-open new-session prompt gate on the owning `Server`'s write thread (`<= 1 s` hard ceiling).
 ///

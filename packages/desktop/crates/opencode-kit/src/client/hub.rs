@@ -11,16 +11,22 @@ use rune_core::Waker;
 use rune_core::task::Queue;
 use rune_core::time::Instant;
 
-use super::worker::{read_events, spawn_workers};
+#[cfg(target_arch = "wasm32")]
+use super::worker::read_events;
+#[cfg(not(target_arch = "wasm32"))]
+use super::worker::start_events;
+use super::worker::spawn_workers;
 use super::{Incoming, Request, Server, Write};
 
-/// The shared event stream of one server. Its stream thread runs until it drops and the stream
-/// next emits a message (SSE heartbeats are filtered before sending; stream errors and reconnects
-/// also deliver through the channel), fanning out directly on delivery with no intermediate
-/// fan-out thread.
+/// The shared event stream of one server. Natively, its stream multiplexes onto the process-wide
+/// `opencode-events-rune` poller and deregisters/closes its socket FD immediately when dropped
+/// (SSE heartbeats are filtered before sending; stream errors and reconnects also deliver through
+/// the channel), fanning out directly on delivery with no intermediate fan-out thread.
 pub struct EventHub {
     base: String,
     fan: Arc<Mutex<Fan>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    stream: Option<Arc<super::streams::Stream>>,
 }
 
 /// Where a hub's stream goes.
@@ -33,7 +39,7 @@ enum Fan {
         #[cfg(not(target_arch = "wasm32"))]
         inbox: Receiver<Incoming>,
     },
-    /// Nowhere: the hub dropped, its inbox closed, and the stream thread ends on its next send.
+    /// Nowhere: the hub dropped, its inbox closed, and its socket closes on the shared poller.
     Closed,
 }
 
@@ -161,20 +167,25 @@ impl EventHub {
             fan
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let fan = {
+        let (fan, stream) = {
             let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new(), inbox }));
             let to = fan.clone();
             let wake: Waker = Arc::new(move || drain_fan(&to));
-            if let Err(e) = std::thread::Builder::new()
-                .name("opencode-events".into())
-                .spawn(move || read_events(&server, idle, &events, &wake))
-            {
-                eprintln!("opencode-kit: couldn't spawn opencode-events thread: {e}");
-                close_fan(&fan);
+            match start_events(&server, idle, &events, &wake) {
+                Ok(stream) => (fan, Some(stream)),
+                Err(e) => {
+                    eprintln!("opencode-kit: couldn't start opencode-events task: {e}");
+                    close_fan(&fan);
+                    (fan, None)
+                }
             }
-            fan
         };
-        EventHub { base, fan }
+        EventHub {
+            base,
+            fan,
+            #[cfg(not(target_arch = "wasm32"))]
+            stream,
+        }
     }
 
     /// The server whose stream this is.
@@ -224,6 +235,11 @@ impl EventHub {
 impl Drop for EventHub {
     fn drop(&mut self) {
         close_fan(&self.fan);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(stream) = self.stream.take() {
+            stream.close();
+            super::sse_reactor::on_stream_closed();
+        }
     }
 }
 
