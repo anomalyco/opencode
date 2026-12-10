@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use crate::wire::{
     Reply, Wire, WireOptions, assert_matches, background_shell, background_subagent, child_created, delivered,
-    durable_event, ephemeral_event, events, lock, permission_asked, shell_notice, start_session, step_ended, succeeded,
-    text_delta, tokens, tool_called, tool_progress, tool_started, tool_succeeded, turn,
+    durable_event, ephemeral_event, events, lock, permission_asked, shell_notice, shell_notice_state, start_session,
+    step_ended, succeeded, text_delta, tokens, tool_called, tool_progress, tool_started, tool_succeeded, turn,
 };
 
 fn child_work() -> WireOptions {
@@ -266,6 +266,126 @@ async fn a_background_delegation_spins_until_the_child_settles() {
     assert_matches(
         &json!(delegation.last().unwrap()),
         &json!({ "sessionUpdate": "tool_call_update", "status": "completed" }),
+    );
+}
+
+// A backgrounded shell's tool call stays in progress while the command runs and completes when its notice is
+// enqueued, so the client's card spins for the command's whole lifetime instead of reading done at once.
+#[tokio::test]
+async fn a_background_shell_spins_until_its_notice_arrives() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                let mut events = background_shell(session, "sh_bg");
+                if call.count > 1 {
+                    events.push(shell_notice(session, "msg_notice", "sh_bg", true));
+                }
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    assert_eq!(acp.prompt(&acp.session_id, "run").await.unwrap()["stopReason"], "end_turn");
+    let card = |acp: &Wire| -> Vec<Value> {
+        acp.turn_updates()
+            .into_iter()
+            .filter(|item| item["update"]["toolCallId"] == "call_sh_bg")
+            .map(|item| item["update"].clone())
+            .collect()
+    };
+    assert_matches(
+        &json!(card(&acp)),
+        &json!([
+            { "sessionUpdate": "tool_call", "status": "pending" },
+            { "sessionUpdate": "tool_call_update", "status": "in_progress" },
+            { "sessionUpdate": "tool_call_update", "status": "in_progress" },
+        ]),
+    );
+
+    acp.server.send(&[shell_notice(&acp.session_id, "msg_notice", "sh_bg", true)]);
+    acp.until("shell card done", || {
+        card(&acp).last().is_some_and(|update| update["status"] == "completed").then_some(())
+    })
+    .await;
+    assert_matches(
+        &json!(card(&acp).last().unwrap()),
+        &json!({ "sessionUpdate": "tool_call_update", "status": "completed" }),
+    );
+}
+
+// A shell notice's end state decides how its backgrounded call's card settles: an error or a cancel fails it.
+#[tokio::test]
+async fn a_background_shell_card_fails_when_its_command_fails() {
+    for (state, error) in [("error", "Command failed"), ("cancelled", "Cancelled")] {
+        let acp = start_session(
+            WireOptions {
+                on_prompt: Some(events(|call| {
+                    let session = call.session_id.as_str();
+                    let mut events = background_shell(session, "sh_bg");
+                    if call.count > 1 {
+                        events.push(shell_notice_state(session, "msg_notice", "sh_bg", true, state));
+                    }
+                    turn(session, &call.id, events)
+                })),
+                ..WireOptions::default()
+            },
+            json!({}),
+        )
+        .await;
+        assert_eq!(acp.prompt(&acp.session_id, "run").await.unwrap()["stopReason"], "end_turn");
+        acp.server.send(&[shell_notice_state(&acp.session_id, "msg_notice", "sh_bg", true, state)]);
+        acp.until("shell card settled", || {
+            acp.turn_updates().into_iter().any(|item| item["update"]["status"] == "failed").then_some(())
+        })
+        .await;
+        assert_matches(
+            &json!(
+                acp.turn_updates()
+                    .into_iter()
+                    .filter(|item| item["update"]["toolCallId"] == "call_sh_bg")
+                    .map(|item| item["update"].clone())
+                    .last()
+                    .unwrap()
+            ),
+            &json!({ "sessionUpdate": "tool_call_update", "status": "failed", "rawOutput": { "error": error } }),
+        );
+    }
+}
+
+// A notice can enqueue before the tool result arrives (a command that exits at once): the call completes
+// immediately instead of being held for a notice that already passed.
+#[tokio::test]
+async fn a_shell_notice_that_beats_its_tool_result_completes_the_call_at_once() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                let mut events = vec![shell_notice(session, "msg_notice", "sh_fast", true)];
+                events.extend(background_shell(session, "sh_fast"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    assert_eq!(acp.prompt(&acp.session_id, "run").await.unwrap()["stopReason"], "end_turn");
+    let card: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .filter(|item| item["update"]["toolCallId"] == "call_sh_fast")
+        .map(|item| item["update"].clone())
+        .collect();
+    assert_matches(
+        &json!(card),
+        &json!([
+            { "sessionUpdate": "tool_call", "status": "pending" },
+            { "sessionUpdate": "tool_call_update", "status": "in_progress" },
+            { "sessionUpdate": "tool_call_update", "status": "completed" },
+        ]),
     );
 }
 

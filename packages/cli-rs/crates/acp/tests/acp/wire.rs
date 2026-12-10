@@ -149,7 +149,12 @@ pub fn background_subagent(session_id: &str, child_id: &str) -> Vec<Value> {
 
 /// A finished shell's notice. A background job's carries its job ID; a user's shell command's has none.
 pub fn shell_notice(session_id: &str, inbox_id: &str, shell_id: &str, job: bool) -> Value {
-    let mut metadata = json!({ "source": "shell", "shellID": shell_id });
+    shell_notice_state(session_id, inbox_id, shell_id, job, "completed")
+}
+
+/// A finished shell's notice with an explicit end state.
+pub fn shell_notice_state(session_id: &str, inbox_id: &str, shell_id: &str, job: bool, state: &str) -> Value {
+    let mut metadata = json!({ "source": "shell", "shellID": shell_id, "state": state });
     if job {
         metadata["jobID"] = json!(shell_id);
     }
@@ -159,7 +164,7 @@ pub fn shell_notice(session_id: &str, inbox_id: &str, shell_id: &str, job: bool)
             "sessionID": session_id, "inboxID": inbox_id,
             "item": {
                 "type": "synthetic",
-                "payload": { "text": format!("<shell id=\"{shell_id}\" state=\"completed\">"), "metadata": metadata },
+                "payload": { "text": format!("<shell id=\"{shell_id}\" state=\"{state}\">"), "metadata": metadata },
                 "delivery": "steer",
             },
         }),

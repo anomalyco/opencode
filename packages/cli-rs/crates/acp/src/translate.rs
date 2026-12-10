@@ -21,7 +21,7 @@ use crate::compaction;
 use crate::error::Failure;
 use crate::tools::{self, DiffSource, Part};
 use crate::update::{
-    Chunk, Content, Id, Input, Kind, Meta, SubagentSessionInfo, SubagentState, SubagentUpdate, Update,
+    Chunk, Content, Id, Input, Kind, Meta, SubagentSessionInfo, SubagentState, SubagentUpdate, ToolCallUpdate, Update,
 };
 
 const RETRY_META: &str = "opencode/retry";
@@ -108,6 +108,14 @@ pub struct Usage {
     pub last: Tokens,
 }
 
+/// What a background shell's notice reports, as its synthetic payload's metadata carries it.
+#[derive(Debug, Clone)]
+pub struct ShellNotice {
+    /// `completed`, `error` or `cancelled`.
+    pub state: String,
+    pub metadata: Option<Input>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TurnState {
     pub started: bool,
@@ -126,6 +134,12 @@ pub struct TurnState {
     /// Delegation tool calls still in progress, by child session: a `subagent` tool call completes
     /// when the child settles, not when the delegation returns (`child_ended` completes them).
     pub subagent_tools: HashMap<String, Vec<String>>,
+    /// Backgrounded shell tool calls still in progress, by session and shell ID: the call completes
+    /// when the shell's notice is enqueued, not when the tool returns.
+    pub shell_tools: HashMap<(String, String), Vec<String>>,
+    /// A shell notice's end state, kept until the tool call it completes arrives (a notice can enqueue
+    /// before the tool result does).
+    pub shell_notices: HashMap<String, ShellNotice>,
     pub asks: HashSet<String>,
     pub finish: Option<SessionMessageAssistantFinish>,
     pub usage: Option<Usage>,
@@ -269,9 +283,9 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
     }
     match event {
         V2Event::SessionInboxEnqueued(enqueued) => {
-            shell_noticed(state, &enqueued.data);
+            let folded = shell_noticed(state, &enqueued.data, ctx, child.as_ref());
             report_noticed(state, &enqueued.data, ctx);
-            return Folded::default();
+            return folded;
         }
         V2Event::SessionInboxDelivered(SessionInboxDelivered { data, .. })
         | V2Event::SessionInboxCancelled(SessionInboxCancelled { data, .. }) => {
@@ -309,11 +323,22 @@ pub fn pending(state: &TurnState) -> bool {
 
 /// A background shell's notice wakes the session once delivered, so the shell stays pending until then. Only a
 /// job's notice wakes it: a user's shell command queues one without a job ID that waits for the next prompt.
-fn shell_noticed(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
-    let SessionInboxItem::Synthetic(item) = &data.item else { return };
-    let text = |key| item.payload.metadata.as_ref()?.get(key)?.as_str();
-    let (Some(shell), Some(_)) = (text("shellID"), text("jobID")) else { return };
+/// A notice is also the command's end: it completes the tool call its backgrounded command left in progress.
+fn shell_noticed<'a>(
+    state: &mut TurnState,
+    data: &SessionInboxEnqueuedData,
+    ctx: &'a TurnContext,
+    child: Option<&Arc<child::Session>>,
+) -> Folded<'a> {
+    let SessionInboxItem::Synthetic(item) = &data.item else { return Folded::default() };
+    let metadata = item.payload.metadata.as_ref();
+    let text = |key| metadata?.get(key)?.as_str();
+    let (Some(shell), Some(_)) = (text("shellID"), text("jobID")) else { return Folded::default() };
     state.shells.entry(data.session_id.0.clone()).or_default().insert(shell.to_owned(), Some(data.inbox_id.0.clone()));
+    let notice = ShellNotice { state: text("state").unwrap_or("completed").to_owned(), metadata: metadata.cloned() };
+    // A notice can enqueue before the tool result arrives: keep its end state until that call shows up.
+    state.shell_notices.insert(shell.to_owned(), notice.clone());
+    Folded::new(settle_shell_tools(state, ctx, child, data.session_id.as_str(), shell, notice))
 }
 
 /// A subagent's completion report wakes the parent as a synthetic item. Its delivery may stream the report's
@@ -389,9 +414,11 @@ pub fn response(state: &TurnState, session_id: &str, terminal: Terminal) -> Valu
 
 // Child compactions are left to the background consumer.
 pub fn abandon<'a>(state: &mut TurnState, ctx: &'a TurnContext) -> Folded<'a> {
-    // The cancel already errors every tracked tool call, the delegation ones included; drop their
-    // pending entries so a later child settle does not complete them a second time.
+    // The cancel already errors every tracked tool call, the delegation and shell ones included; drop their
+    // pending entries so a later settle does not complete them a second time.
     state.subagent_tools.clear();
+    state.shell_tools.clear();
+    state.shell_notices.clear();
     let mut outputs: Vec<Output> = std::mem::take(&mut state.tools)
         .into_iter()
         .flat_map(|((session_id, id), tool)| {
@@ -590,18 +617,47 @@ fn session_event<'a>(
                 update.meta.subagent_session_info = Some(link);
                 return Folded::new(route(ctx, child, update));
             }
-            let tool = state
-                .tools
-                .shift_remove(&ToolRef(data.session_id.as_str(), &data.id))
-                .unwrap_or_else(|| new_tool("tool"));
             let text = |key| metadata?.get(key)?.as_str();
             // A shell moved to the background reports its end through a notice that wakes the session. A command
-            // that exits at once can queue its notice first; keep the notice it already has.
+            // that exits at once can queue its notice first; keep the notice it already has. The call stays in
+            // progress until that notice arrives, so the client's card spins while the command runs.
             if text("status") == Some("running")
                 && let Some(shell) = text("shellID")
             {
                 state.shells.entry(data.session_id.0.clone()).or_default().entry(shell.to_owned()).or_insert(None);
+                if let Some(notice) = state.shell_notices.remove(shell) {
+                    let tool = state
+                        .tools
+                        .shift_remove(&ToolRef(data.session_id.as_str(), &data.id))
+                        .unwrap_or_else(|| new_tool("tool"));
+                    let update = shell_notice_update(data.id.clone(), &tool, notice, cwd);
+                    return Folded::new(route(ctx, child, Kind::ToolCallUpdate(update).into()));
+                }
+                let tool = state
+                    .tools
+                    .get(&ToolRef(data.session_id.as_str(), &data.id))
+                    .map_or_else(|| new_tool("tool"), |tool| tool.clone());
+                state
+                    .shell_tools
+                    .entry((data.session_id.0.clone(), shell.to_owned()))
+                    .or_default()
+                    .push(data.id.clone());
+                return Folded::new(route(
+                    ctx,
+                    child,
+                    Kind::ToolCallUpdate(tools::running_tool_update(
+                        Cow::Borrowed(data.id.as_str()),
+                        &tool.name,
+                        &tool.input,
+                        cwd,
+                    ))
+                    .into(),
+                ));
             }
+            let tool = state
+                .tools
+                .shift_remove(&ToolRef(data.session_id.as_str(), &data.id))
+                .unwrap_or_else(|| new_tool("tool"));
             let parts: Vec<Part> = data.content.iter().map(Part::of).collect();
             let id = Cow::Borrowed(data.id.as_str());
             let update = Update::from(Kind::ToolCallUpdate(tools::completed_tool_update(
@@ -857,6 +913,41 @@ fn settle_subagent_tools(
             Output::SessionUpdate { update, diff: None }
         })
         .collect()
+}
+
+/// Complete the tool calls a backgrounded shell left in progress: the card stops spinning when the
+/// command's notice reports its end, succeeded or not.
+fn settle_shell_tools<'a>(
+    state: &mut TurnState,
+    ctx: &'a TurnContext,
+    child: Option<&Arc<child::Session>>,
+    session_id: &str,
+    shell_id: &str,
+    notice: ShellNotice,
+) -> Vec<Output<'a>> {
+    let Some(ids) = state.shell_tools.remove(&(session_id.to_owned(), shell_id.to_owned())) else {
+        return Vec::new();
+    };
+    let cwd = ctx.cwd.as_str();
+    ids.into_iter()
+        .flat_map(|id| {
+            let tool = state.tools.shift_remove(&ToolRef(session_id, id.as_str())).unwrap_or_else(|| new_tool("tool"));
+            let update = shell_notice_update(id, &tool, notice.clone(), cwd);
+            route(ctx, child, Kind::ToolCallUpdate(update).into())
+        })
+        .collect()
+}
+
+/// The update that completes a backgrounded shell's tool call: the notice's end state decides
+/// completed or failed, its metadata rides along.
+fn shell_notice_update<'a>(id: String, tool: &Tool, notice: ShellNotice, cwd: &'a str) -> ToolCallUpdate<'a> {
+    let metadata = Some(Cow::Owned(notice.metadata.unwrap_or_default()));
+    if notice.state == "completed" {
+        tools::completed_tool_update(Cow::Owned(id), &tool.name, &tool.input, &[], metadata, cwd)
+    } else {
+        let error = if notice.state == "cancelled" { "Cancelled" } else { "Command failed" };
+        tools::error_tool_update(Cow::Owned(id), &tool.name, &tool.input, &[], metadata, error, cwd)
+    }
 }
 
 fn record_step(state: &mut TurnState, tokens: &TokenUsageInfo) {
