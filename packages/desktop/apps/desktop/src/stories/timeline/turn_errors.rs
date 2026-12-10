@@ -74,10 +74,7 @@ fn error_open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     tx.after(0.3, |s, tx| {
         prompt(s, "Tidy up the reconnect backoff", tx);
-        let id = sid(s);
-        let dir = s.session(&id).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
         let v = *s.fixture_run.variant;
-        crate::session::meta::flags::set_fixture(s, dir, "go_notices", v >= 7);
         let resets = "2026-11-01T07:00:00.000Z";
         let body = format!(r#"{{"error":{{"type":"budget_exceeded","message":"Budget reached","metadata":{{"resetsAt":"{resets}"}}}}}}"#);
         let error = match v {

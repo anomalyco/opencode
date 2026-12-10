@@ -79,9 +79,6 @@ impl session_view::TimelineHost for App {
     fn full_codemode(&self, session: &str) -> bool {
         crate::session::meta::flags::full_codemode(self, session)
     }
-    fn go_notices(&self, session: &str) -> bool {
-        crate::session::meta::flags::go_notices(self, session)
-    }
     fn flatten_code_mode(&self) -> bool {
         self.settings.new_code_mode_timeline()
     }

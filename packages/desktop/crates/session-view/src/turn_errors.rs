@@ -191,7 +191,7 @@ fn mark(p: &Pal) -> El {
 
 const SWITCH_MODEL_HREF: &str = "switch-model";
 
-/// A Go subscription refusal that turns into a muted status line under `go_notices`
+/// A Go subscription refusal that turns into a muted status line
 /// (`packages/session-ui/src/timeline/go-access.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GoAccessKind {
@@ -354,9 +354,9 @@ fn status_line<S: TimelineHost>(p: &Pal, words: String, action: Option<InlineAct
 }
 
 /// The turn's error row: a limit or Go access notice, or the warning mark and the error.
-pub fn error<S: TimelineHost>(s: &S, p: &Pal, session: &str, a: &Assistant) -> El {
+pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
     if let Some((kind, at)) = limit(a) {
-        if kind == Limit::Go && s.go_notices(session) {
+        if kind == Limit::Go {
             let meta = go_limit_meta(a.failure().and_then(|f| f.body.as_deref()));
             let words = match meta.window {
                 Some(window) => {
@@ -391,7 +391,6 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, session: &str, a: &Assistant) -> E
         return status_line::<S>(p, words, action);
     }
     if a.failure().is_some_and(|f| f.kind == "provider.go-access")
-        && s.go_notices(session)
         && let Some(meta) = go_access_meta(a)
     {
         let words = go_access_line(&meta);

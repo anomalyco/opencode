@@ -514,12 +514,6 @@ pub(crate) fn full_codemode(s: &App, session: &str) -> bool {
     flag(s, session, "full_codemode")
 }
 
-/// The server's `go_notices` flag (`packages/app/src/session/composer/go-limit-tray.tsx:83`,
-/// `packages/session-ui/src/timeline-next/row.tsx:1610`).
-pub(crate) fn go_notices(s: &App, session: &str) -> bool {
-    flag(s, session, "go_notices")
-}
-
 /// State of boolean flag `name` at `server`'s default location: `None` while loading,
 /// `Some(enabled)` once loaded (matches `createEnvSecretsEnabled` / `flags.list() !== undefined`).
 pub(crate) fn server_flag_state(s: &App, server: &ServerKey, name: &str) -> Option<bool> {

@@ -149,7 +149,8 @@ pub fn has_raw_go_action(body: Option<&str>) -> bool {
 }
 
 /// Legacy Go usage-limit metadata (`decodeGoLimitBody` in
-/// `packages/app/src/session/composer/go-limit-tray.tsx:16-23`), used when `go_notices` is off.
+/// `packages/app/src/session/composer/go-limit-tray.tsx:16-23`), used as a fallback when no
+/// structured refusal notice applies.
 pub fn decode_go_limit_legacy(body: Option<&str>) -> Option<(Option<String>, Option<String>)> {
     let parsed: Value = serde_json::from_str(body?).ok()?;
     let meta = parsed.get("metadata")?.as_object()?;

@@ -602,7 +602,7 @@ impl RowSpec {
                 }
             }
             RowContent::Error { message, pt } => match &t.messages[*message] {
-                Message::Assistant(a) => crate::turn_errors::error(s, p, &t.session, a).pt(*pt),
+                Message::Assistant(a) => crate::turn_errors::error(s, p, a).pt(*pt),
                 _ => unreachable!(),
             },
             RowContent::Compaction { message, piece, run } => match &t.messages[*message as usize] {
