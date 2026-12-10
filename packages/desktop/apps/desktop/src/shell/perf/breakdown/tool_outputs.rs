@@ -5,7 +5,9 @@
 //!   zero `Tracked` mutations, zero cold-chunk decompression, zero payload content hashing).
 //! - Keeps `memory.breakdown["app.transcripts"]` unchanged as the single parent byte row while
 //!   emitting an **exclusive partition** (`partition.*`) whose slices sum to `totalBytes` with
-//!   zero double-counting.
+//!   zero double-counting. When `hotToolOutputsBgIneligibleBytes` is non-zero, an optional
+//!   `ineligibleOutputBytesByReason` sub-breakdown subdivides those same charged hot output bytes
+//!   by `IneligibleReason` without adding to `totalBytes` (charged bytes, not reclaimable bytes).
 //! - Deduplicates shared `Arc<ToolPayloadInner>`, `Arc<str>`, `Arc<ColdChunkInner>`, `Arc<[u8]>`,
 //!   and `Arc<ModelRef>` allocation identities across active transcripts, parked server halves,
 //!   and reconnect bridges via the shared `seen_bytes` pointer set.
@@ -99,6 +101,75 @@ pub(in crate::shell::perf) struct EligibilityDiagnostics {
     pub(crate) ineligible_reasons: IneligibleReasonCounts,
 }
 
+/// Charged hot tool-output bytes attributed to `partition.hotToolOutputsBgIneligibleBytes`,
+/// subdivided by the owning transcript's [`IneligibleReason`].
+///
+/// - Reuses the shared `seen_bytes` deduplication set and retention-priority walk order
+///   (active foreground and earlier passes claim shared payloads first).
+/// - Sums identically to `partition.hotToolOutputsBgIneligibleBytes` without adding to
+///   `partition.totalBytes` or `memory.breakdown`.
+/// - Reports **charged hot output bytes**, not reclaimable bytes (ineligible transcripts remain
+///   hot due to live guards, turn/tail invariants, or parked-server ownership).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell::perf) struct IneligibleReasonBytes {
+    pub(crate) parked_server: u64,
+    pub(crate) below_min_messages: u64,
+    pub(crate) other_window: u64,
+    pub(crate) blocked_live: u64,
+    pub(crate) no_anchor: u64,
+    pub(crate) protected_tail: u64,
+    pub(crate) single_turn: u64,
+    pub(crate) unsettled_work: u64,
+}
+
+impl IneligibleReasonBytes {
+    fn add(&mut self, reason: IneligibleReason, bytes: u64) {
+        let slot = match reason {
+            IneligibleReason::ParkedServer => &mut self.parked_server,
+            IneligibleReason::BelowMinMessages => &mut self.below_min_messages,
+            IneligibleReason::OtherWindow => &mut self.other_window,
+            IneligibleReason::BlockedLive => &mut self.blocked_live,
+            IneligibleReason::NoAnchor => &mut self.no_anchor,
+            IneligibleReason::ProtectedTail => &mut self.protected_tail,
+            IneligibleReason::SingleTurn => &mut self.single_turn,
+            IneligibleReason::UnsettledWork => &mut self.unsettled_work,
+        };
+        *slot = slot.saturating_add(bytes);
+    }
+
+    fn total(&self) -> u64 {
+        self.parked_server
+            .saturating_add(self.below_min_messages)
+            .saturating_add(self.other_window)
+            .saturating_add(self.blocked_live)
+            .saturating_add(self.no_anchor)
+            .saturating_add(self.protected_tail)
+            .saturating_add(self.single_turn)
+            .saturating_add(self.unsettled_work)
+    }
+
+    fn is_zero(&self) -> bool {
+        self.total() == 0
+    }
+
+    fn write_json(&self, out: &mut impl Write) -> io::Result<()> {
+        write!(
+            out,
+            "{{ \"parkedServer\": {}, \"belowMinMessages\": {}, \"otherWindow\": {}, \
+             \"blockedLive\": {}, \"noAnchor\": {}, \"protectedTail\": {}, \
+             \"singleTurn\": {}, \"unsettledWork\": {} }}",
+            self.parked_server,
+            self.below_min_messages,
+            self.other_window,
+            self.blocked_live,
+            self.no_anchor,
+            self.protected_tail,
+            self.single_turn,
+            self.unsettled_work,
+        )
+    }
+}
+
 /// Complete privacy-safe tool-output attribution and cold-pack diagnostics snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::shell::perf) struct ToolOutputDiagnostics {
@@ -108,6 +179,7 @@ pub(in crate::shell::perf) struct ToolOutputDiagnostics {
     pub(crate) eligibility: EligibilityDiagnostics,
     pub(crate) timing: ColdPackTiming,
     pub(crate) min_cooldown_remaining_ms: Option<u64>,
+    pub(crate) ineligible_output_bytes_by_reason: IneligibleReasonBytes,
 }
 
 /// Top-level `"diagnostics"` payload attached to exported `rune.perf.v1` JSON.
@@ -244,7 +316,12 @@ impl ExportDiagnostics {
         write_opt_u64(out, d.min_cooldown_remaining_ms)?;
         out.write_all(b", \"maxCooldownElapsedMs\": ")?;
         write_opt_u64(out, t.max_cooldown_elapsed_ms)?;
-        out.write_all(b" }\n    },\n    \"poseScroll\": ")?;
+        out.write_all(b" }")?;
+        if !d.ineligible_output_bytes_by_reason.is_zero() {
+            out.write_all(b",\n      \"ineligibleOutputBytesByReason\": ")?;
+            d.ineligible_output_bytes_by_reason.write_json(out)?;
+        }
+        out.write_all(b"\n    },\n    \"poseScroll\": ")?;
         crate::shell::perf::pose::write_json(&self.pose_scroll, out)?;
         out.write_all(b"\n  }")
     }
@@ -263,7 +340,7 @@ enum OutputBucket {
     BgEligibleReady,
     BgEligibleCooling,
     BgProtectedTail,
-    BgIneligible,
+    BgIneligible(IneligibleReason),
 }
 
 #[derive(Default)]
@@ -273,6 +350,7 @@ pub(super) struct TranscriptAccumulator {
     payloads: ToolPayloadDiagnostics,
     eligibility: EligibilityDiagnostics,
     min_cooldown_remaining_ms: Option<u64>,
+    ineligible_output_bytes_by_reason: IneligibleReasonBytes,
 }
 
 impl TranscriptAccumulator {
@@ -301,9 +379,10 @@ impl TranscriptAccumulator {
                 self.partition.hot_tool_outputs_bg_protected_tail_bytes =
                     self.partition.hot_tool_outputs_bg_protected_tail_bytes.saturating_add(b);
             }
-            OutputBucket::BgIneligible => {
+            OutputBucket::BgIneligible(reason) => {
                 self.partition.hot_tool_outputs_bg_ineligible_bytes =
                     self.partition.hot_tool_outputs_bg_ineligible_bytes.saturating_add(b);
+                self.ineligible_output_bytes_by_reason.add(reason, b);
             }
         }
     }
@@ -406,8 +485,8 @@ impl TranscriptAccumulator {
         // Pass 2: ineligible background transcripts and protected hot tails claim next.
         for &(_, t, class) in &planned {
             match class {
-                TranscriptPackClass::BgIneligible(_) => {
-                    self.walk_messages(&t.messages, OutputBucket::BgIneligible, seen_bytes);
+                TranscriptPackClass::BgIneligible(reason) => {
+                    self.walk_messages(&t.messages, OutputBucket::BgIneligible(reason), seen_bytes);
                 }
                 TranscriptPackClass::BgEligibleReady { avail }
                 | TranscriptPackClass::BgEligibleCooling { avail, .. } => {
@@ -464,7 +543,11 @@ impl TranscriptAccumulator {
             self.eligibility.parked_server_transcripts =
                 self.eligibility.parked_server_transcripts.saturating_add(1);
             self.record_ineligible(IneligibleReason::ParkedServer);
-            self.walk_messages(&t.messages, OutputBucket::BgIneligible, seen_bytes);
+            self.walk_messages(
+                &t.messages,
+                OutputBucket::BgIneligible(IneligibleReason::ParkedServer),
+                seen_bytes,
+            );
             self.walk_cold_chunks(t.cold_chunks(), seen_bytes);
         }
     }
@@ -500,6 +583,10 @@ impl TranscriptAccumulator {
             .saturating_add(p.hot_tool_outputs_bg_ineligible_bytes)
             .saturating_add(p.other_hot_and_overhead_bytes)
             .saturating_add(p.cold_stored_bytes);
+        debug_assert_eq!(
+            self.ineligible_output_bytes_by_reason.total(),
+            p.hot_tool_outputs_bg_ineligible_bytes,
+        );
         let total = usize::try_from(p.total_bytes).unwrap_or(usize::MAX);
         let diag = ExportDiagnostics {
             pose_scroll: rune::present::PoseTelemetry::default(),
@@ -510,6 +597,7 @@ impl TranscriptAccumulator {
                 eligibility: self.eligibility,
                 timing,
                 min_cooldown_remaining_ms: self.min_cooldown_remaining_ms,
+                ineligible_output_bytes_by_reason: self.ineligible_output_bytes_by_reason,
             },
         };
         (total, diag)
