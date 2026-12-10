@@ -4,6 +4,7 @@
 //! the newly installed version runs, `engine::read_installed_sha` matches `rune.installedRelease`
 //! as before without reporting a false `Installed`, and if the old build never swapped, the
 //! running old version mismatches `rune.installedRelease` and stages cleanly.
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -41,10 +42,24 @@ impl Release {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
+struct ReleaseRef<'a> {
+    version: &'a str,
+    sha256: &'a str,
+    bundle: &'a BundleId,
+    dir: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
 struct ApplyFailure {
     version: String,
     error: String,
+}
+
+#[derive(Serialize)]
+struct ApplyFailureRef<'a> {
+    version: &'a str,
+    error: &'a str,
 }
 
 pub(super) fn staged() -> Option<Release> {
@@ -58,7 +73,9 @@ fn read(key: &str) -> Option<Release> {
 pub(super) fn stage(path: &Path, version: &str, sha256: &str) -> Result<(), String> {
     let bundle = bundle::identify(path).map_err(|e| format!("could not identify staged bundle: {e}"))?;
     let dir = path.file_name().map(|n| n.to_string_lossy().into_owned());
-    opencode_platform::storage::write_json(NAMESPACE, STAGE, &serde_json::json!(Release { version: version.into(), sha256: sha256.into(), bundle, dir }));
+    if let Ok(value) = serde_json::to_value(ReleaseRef { version, sha256, bundle: &bundle, dir: dir.as_deref() }) {
+        opencode_platform::storage::write_json(NAMESPACE, STAGE, &value);
+    }
     Ok(())
 }
 
@@ -76,7 +93,9 @@ pub(super) fn at(root: &Path) -> Option<Release> {
         // Refresh `file_id` at `root` so even on filesystems (FAT32/exFAT) whose synthetic IDs
         // move across a directory rename, later launches match `file_id` without re-hashing.
         r.bundle.file_id = bundle::current_file_id(root);
-        opencode_platform::storage::write_json(NAMESPACE, INSTALL, &serde_json::json!(r));
+        if let Ok(value) = serde_json::to_value(&r) {
+            opencode_platform::storage::write_json(NAMESPACE, INSTALL, &value);
+        }
         super::super::engine::record_installed(&r.version, &r.sha256);
         opencode_platform::storage::delete(NAMESPACE, STAGE);
         return Some(r);
@@ -84,10 +103,18 @@ pub(super) fn at(root: &Path) -> Option<Release> {
     read(INSTALL).filter(|r| bundle::matches_id(root, &r.bundle))
 }
 
+fn write_apply_failure(path: &Path, version: &str, error: &str) -> std::io::Result<()> {
+    let file = std::fs::File::create(path)?;
+    let mut writer = std::io::BufWriter::new(file);
+    serde_json::to_writer(&mut writer, &ApplyFailureRef { version, error })
+        .map_err(std::io::Error::other)?;
+    writer.flush()?;
+    Ok(())
+}
+
 pub(crate) fn record_apply_failure(updates: &Path, version: &str, error: &str) {
     std::fs::create_dir_all(updates).ok();
-    let payload = serde_json::to_vec(&ApplyFailure { version: version.into(), error: error.into() }).unwrap_or_default();
-    std::fs::write(updates.join(APPLY_FAILED), payload).ok();
+    write_apply_failure(&updates.join(APPLY_FAILED), version, error).ok();
 }
 
 pub(crate) fn clear_apply_failure(updates: &Path) {

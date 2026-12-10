@@ -69,8 +69,8 @@ fn same_source(source: &Source, info: &Info) -> bool {
 }
 
 fn read(file: &Path) -> Option<Sidecar> {
-    let text = std::fs::read_to_string(handoff_path(file)).ok()?;
-    serde_json::from_str::<Sidecar>(&text).ok()
+    let reader = std::io::BufReader::new(std::fs::File::open(handoff_path(file)).ok()?);
+    serde_json::from_reader::<_, Sidecar>(reader).ok()
 }
 
 fn now_ms() -> i64 {
@@ -111,7 +111,7 @@ fn parse_handoff(body: &Value) -> Result<Option<Handoff>, String> {
     if val.is_null() {
         return Ok(None);
     }
-    let handoff: Handoff = serde_json::from_value(val.clone()).map_err(|_| "Invalid persistent terminal handoff".to_owned())?;
+    let handoff = Handoff::deserialize(val).map_err(|_| "Invalid persistent terminal handoff".to_owned())?;
     if handoff.expires_at <= now_ms() {
         return Err("Expired persistent terminal handoff".into());
     }
@@ -193,7 +193,9 @@ pub(super) fn environment(file: &Path, base_env: &BTreeMap<String, String>) -> B
         env.remove("OPENCODE_PTY_HANDOFF");
         return env;
     };
-    let current = std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Info>(&t).ok());
+    let current = std::fs::File::open(file)
+        .ok()
+        .and_then(|f| serde_json::from_reader::<_, Info>(std::io::BufReader::new(f)).ok());
     let valid = record.expires_at > now_ms() && current.as_ref().is_none_or(|c| same_source(&record.source, c));
     if valid && let Some(handoff) = &record.handoff && let Ok(json) = serde_json::to_string(handoff) {
         env.insert("OPENCODE_PTY_HANDOFF".into(), json);

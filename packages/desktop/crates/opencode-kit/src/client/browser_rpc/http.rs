@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::types::{
     AttachOutcome, BROWSER_TUNNEL_PATH, BrowserState, Command, LocationRef, Outcome,
@@ -117,18 +117,103 @@ pub fn rpc_path(method: &str, location: &LocationRef) -> String {
     )
 }
 
-fn session_input(
-    session_id: &str,
-    connection_id: &str,
-    extra: impl IntoIterator<Item = (&'static str, Value)>,
-) -> Value {
-    let mut map = serde_json::Map::new();
-    map.insert("sessionID".into(), Value::String(session_id.to_owned()));
-    map.insert("connectionID".into(), Value::String(connection_id.to_owned()));
-    for (k, v) in extra {
-        map.insert(k.to_owned(), v);
-    }
-    Value::Object(map)
+#[derive(Serialize)]
+struct RpcInput<'a, I: Serialize + ?Sized> {
+    input: &'a I,
+}
+
+#[derive(Serialize)]
+struct EmptyInput {}
+
+#[derive(Serialize)]
+struct StateInput<'a> {
+    #[serde(rename = "sessionID")]
+    session_id: &'a str,
+    #[serde(rename = "connectionID")]
+    connection_id: &'a str,
+    state: &'a BrowserState,
+}
+
+#[derive(Serialize)]
+struct CommandInput<'a> {
+    #[serde(rename = "sessionID")]
+    session_id: &'a str,
+    #[serde(rename = "connectionID")]
+    connection_id: &'a str,
+    #[serde(rename = "requestID")]
+    request_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct ResultInput<'a> {
+    #[serde(rename = "sessionID")]
+    session_id: &'a str,
+    #[serde(rename = "connectionID")]
+    connection_id: &'a str,
+    #[serde(rename = "requestID")]
+    request_id: &'a str,
+    outcome: &'a Outcome,
+}
+
+#[derive(Serialize)]
+struct TunnelTicketInput<'a> {
+    #[serde(rename = "sessionID")]
+    session_id: &'a str,
+    #[serde(rename = "connectionID")]
+    connection_id: &'a str,
+    protocol: u8,
+}
+
+#[derive(Serialize)]
+struct TunnelGrantInput<'a> {
+    #[serde(rename = "sessionID")]
+    session_id: &'a str,
+    #[serde(rename = "connectionID")]
+    connection_id: &'a str,
+    target: &'a TunnelTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ports: Option<&'a [u16]>,
+}
+
+#[derive(Serialize)]
+struct TunnelOpenInput<'a> {
+    #[serde(rename = "sessionID")]
+    session_id: &'a str,
+    #[serde(rename = "connectionID")]
+    connection_id: &'a str,
+    target: &'a TunnelTarget,
+}
+
+#[derive(Serialize)]
+struct TunnelWriteInput<'a> {
+    #[serde(rename = "sessionID")]
+    session_id: &'a str,
+    #[serde(rename = "connectionID")]
+    connection_id: &'a str,
+    #[serde(rename = "tunnelID")]
+    tunnel_id: &'a str,
+    data: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct TunnelIdInput<'a> {
+    #[serde(rename = "sessionID")]
+    session_id: &'a str,
+    #[serde(rename = "connectionID")]
+    connection_id: &'a str,
+    #[serde(rename = "tunnelID")]
+    tunnel_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct AttachInput<'a> {
+    #[serde(rename = "sessionID")]
+    session_id: &'a str,
+    #[serde(rename = "connectionID")]
+    connection_id: &'a str,
+    version: u32,
 }
 
 fn parse_error_envelope(body: &[u8]) -> Option<Value> {
@@ -187,9 +272,13 @@ pub fn classify_attach_error(status: u16, body: &[u8]) -> AttachOutcome {
 }
 
 impl Server {
-    fn encode_rpc_input<I: Serialize>(method: &str, location: &LocationRef, input: &I) -> Result<(String, Vec<u8>), RpcCallError> {
+    fn encode_rpc_input<I: Serialize + ?Sized>(
+        method: &str,
+        location: &LocationRef,
+        input: &I,
+    ) -> Result<(String, Vec<u8>), RpcCallError> {
         let path = rpc_path(method, location);
-        let payload = serde_json::to_vec(&json!({ "input": input }))
+        let payload = serde_json::to_vec(&RpcInput { input })
             .map_err(|e| RpcCallError::invalid_input(e.to_string()))?;
         Ok((path, payload))
     }
@@ -206,7 +295,24 @@ impl Server {
         Ok(val.get_mut("output").map_or(Value::Null, Value::take))
     }
 
-    fn abortable_rpc_post<I: Serialize>(
+    fn abortable_rpc_post_encoded(
+        &self,
+        method: &str,
+        path: String,
+        payload: &[u8],
+        abort: &AbortHandle,
+        timeout: Option<Duration>,
+        ok_limit: u64,
+    ) -> Result<(String, Vec<u8>), RpcCallError> {
+        let (status, body) = self.abortable_post_limited(&path, payload, abort, timeout, ok_limit)?;
+        if status >= 300 {
+            return Err(classify_error(method, &path, status, &body));
+        }
+        Ok((path, body))
+    }
+
+    #[inline]
+    fn abortable_rpc_post<I: Serialize + ?Sized>(
         &self,
         method: &str,
         location: &LocationRef,
@@ -216,14 +322,11 @@ impl Server {
         ok_limit: u64,
     ) -> Result<(String, Vec<u8>), RpcCallError> {
         let (path, payload) = Self::encode_rpc_input(method, location, input)?;
-        let (status, body) = self.abortable_post_limited(&path, &payload, abort, timeout, ok_limit)?;
-        if status >= 300 {
-            return Err(classify_error(method, &path, status, &body));
-        }
-        Ok((path, body))
+        self.abortable_rpc_post_encoded(method, path, &payload, abort, timeout, ok_limit)
     }
 
-    fn abortable_rpc_call<I: Serialize>(
+    #[inline]
+    fn abortable_rpc_call<I: Serialize + ?Sized>(
         &self,
         method: &str,
         location: &LocationRef,
@@ -236,8 +339,20 @@ impl Server {
         Self::decode_rpc_output(method, &path, 200, &body)
     }
 
+    fn browser_rpc_call_encoded(
+        &self,
+        method: &str,
+        path: &str,
+        payload: &[u8],
+        timeout: Option<Duration>,
+    ) -> Result<Value, RpcCallError> {
+        let ans = self.exchange("POST", path, Some(payload), timeout, &[]).map_err(RpcCallError::transport)?;
+        Self::decode_rpc_output(method, path, ans.status, &ans.body)
+    }
+
     /// Posts one short-lived `experimental.browser/:method` call and returns its decoded `output`.
-    fn browser_rpc_call<I: Serialize>(
+    #[inline]
+    fn browser_rpc_call<I: Serialize + ?Sized>(
         &self,
         method: &str,
         location: &LocationRef,
@@ -245,11 +360,11 @@ impl Server {
         timeout: Option<Duration>,
     ) -> Result<Value, RpcCallError> {
         let (path, payload) = Self::encode_rpc_input(method, location, input)?;
-        let ans = self.exchange("POST", &path, Some(&payload), timeout, &[]).map_err(RpcCallError::transport)?;
-        Self::decode_rpc_output(method, &path, ans.status, &ans.body)
+        self.browser_rpc_call_encoded(method, &path, &payload, timeout)
     }
 
-    fn browser_rpc_void<I: Serialize>(
+    #[inline]
+    fn browser_rpc_void<I: Serialize + ?Sized>(
         &self,
         method: &str,
         location: &LocationRef,
@@ -266,7 +381,7 @@ impl Server {
     /// Returns `Some(true)` if `experimental.browser` is supported, `Some(false)` if proven
     /// `Unsupported` or `Unavailable` (legacy `rune_mcp` allowed), or `None` on transient error.
     pub fn browser_rpc_probe(&self, location: &LocationRef) -> Option<bool> {
-        match self.browser_rpc_call("state", location, &json!({}), Some(Duration::from_secs(5))) {
+        match self.browser_rpc_call("state", location, &EmptyInput {}, Some(Duration::from_secs(5))) {
             Ok(_) => Some(true),
             Err(err) => match err.kind() {
                 RpcCallErrorKind::InvalidInput(_) | RpcCallErrorKind::Missing(_) => Some(true),
@@ -286,7 +401,7 @@ impl Server {
         connection_id: &str,
         state: &BrowserState,
     ) -> Result<(), RpcCallError> {
-        let input = session_input(session_id, connection_id, [("state", json!(state))]);
+        let input = StateInput { session_id, connection_id, state };
         self.browser_rpc_void("state", location, &input, SHORT_TIMEOUT)
     }
 
@@ -301,7 +416,7 @@ impl Server {
         request_id: &str,
         abort: &AbortHandle,
     ) -> Result<Command, RpcCallError> {
-        let input = session_input(session_id, connection_id, [("requestID", json!(request_id))]);
+        let input = CommandInput { session_id, connection_id, request_id };
         let out = self.abortable_rpc_call("command", location, &input, abort, Some(SHORT_TIMEOUT), 10 << 20)?;
         let cmd: Command = serde_json::from_value(out)
             .map_err(|e| RpcCallError::invalid_input(format!("Could not decode browser command: {e}")))?;
@@ -318,11 +433,7 @@ impl Server {
         request_id: &str,
         outcome: &Outcome,
     ) -> Result<(), RpcCallError> {
-        let input = session_input(
-            session_id,
-            connection_id,
-            [("requestID", json!(request_id)), ("outcome", json!(outcome))],
-        );
+        let input = ResultInput { session_id, connection_id, request_id, outcome };
         self.browser_rpc_void("result", location, &input, SHORT_TIMEOUT)
     }
 
@@ -338,7 +449,7 @@ impl Server {
         abort: &AbortHandle,
     ) -> Result<TunnelTicket, TunnelUpgradeError> {
         let proto_err = |msg: String| TunnelUpgradeError::new(TunnelUpgradeFailureKind::Protocol, msg);
-        let input = session_input(session_id, connection_id, [("protocol", json!(protocol))]);
+        let input = TunnelTicketInput { session_id, connection_id, protocol };
         let (path, payload) = Self::encode_rpc_input("tunnel.ticket", location, &input).map_err(|e| match e.into_kind() {
             RpcCallErrorKind::InvalidInput(m) => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Ticket, m),
             other => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Ticket, other.to_string()),
@@ -387,10 +498,12 @@ impl Server {
         target: &TunnelTarget,
         extra_ports: &[u16],
     ) -> Result<(), RpcCallError> {
-        let mut input = session_input(session_id, connection_id, [("target", json!(target))]);
-        if !extra_ports.is_empty() {
-            input["ports"] = json!(extra_ports);
-        }
+        let input = TunnelGrantInput {
+            session_id,
+            connection_id,
+            target,
+            ports: (!extra_ports.is_empty()).then_some(extra_ports),
+        };
         self.browser_rpc_void("tunnel.grant", location, &input, TUNNEL_CLOSE_TIMEOUT)
     }
 
@@ -404,7 +517,7 @@ impl Server {
         target: &TunnelTarget,
         abort: &AbortHandle,
     ) -> Result<String, RpcCallError> {
-        let input = session_input(session_id, connection_id, [("target", json!(target))]);
+        let input = TunnelOpenInput { session_id, connection_id, target };
         let out = self.abortable_rpc_call("tunnel.open", location, &input, abort, Some(TUNNEL_OPEN_TIMEOUT), DEFAULT_RPC_LIMIT)?;
         out.as_str().map(str::to_owned).ok_or_else(|| RpcCallError::internal("tunnel.open did not return a tunnel ID"))
     }
@@ -426,17 +539,13 @@ impl Server {
         if data.len() > TUNNEL_CHUNK_BYTES {
             return Err(RpcCallError::invalid_input("Tunnel chunk exceeds 64 KiB."));
         }
-        let mut input = session_input(
+        let input = TunnelWriteInput {
             session_id,
             connection_id,
-            [
-                ("tunnelID", json!(tunnel_id)),
-                ("data", Value::String(base64::engine::general_purpose::STANDARD.encode(data))),
-            ],
-        );
-        if end {
-            input["end"] = json!(true);
-        }
+            tunnel_id,
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+            end: end.then_some(true),
+        };
         self.abortable_rpc_post("tunnel.write", location, &input, abort, Some(SHORT_TIMEOUT), 64 << 10).map(|_| ())
     }
 
@@ -448,7 +557,7 @@ impl Server {
         connection_id: &str,
         tunnel_id: &str,
     ) -> Result<(), RpcCallError> {
-        let input = session_input(session_id, connection_id, [("tunnelID", json!(tunnel_id))]);
+        let input = TunnelIdInput { session_id, connection_id, tunnel_id };
         self.browser_rpc_void("tunnel.close", location, &input, TUNNEL_CLOSE_TIMEOUT)
     }
 
@@ -462,7 +571,7 @@ impl Server {
         tunnel_id: &str,
         abort: &AbortHandle,
     ) -> Result<TunnelRead, RpcCallError> {
-        let input = session_input(session_id, connection_id, [("tunnelID", json!(tunnel_id))]);
+        let input = TunnelIdInput { session_id, connection_id, tunnel_id };
         let out = self.abortable_rpc_call("tunnel.read", location, &input, abort, None, DEFAULT_RPC_LIMIT)?;
         let data_b64 = out.get("data").and_then(Value::as_str).unwrap_or("");
         let eof = out.get("eof").and_then(Value::as_bool).unwrap_or(false);
@@ -481,7 +590,7 @@ impl Server {
         connection_id: &str,
         abort: &AbortHandle,
     ) -> AttachOutcome {
-        let input = session_input(session_id, connection_id, [("version", json!(PROTOCOL_VERSION))]);
+        let input = AttachInput { session_id, connection_id, version: PROTOCOL_VERSION };
         let Ok((path, payload)) = Self::encode_rpc_input("attach", location, &input) else {
             return AttachOutcome::Closed;
         };

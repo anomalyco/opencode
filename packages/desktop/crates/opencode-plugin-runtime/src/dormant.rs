@@ -258,16 +258,26 @@ impl Records {
                 *self = Self::Dirty { records, old_file };
                 None
             }
-            (Self::Dirty { records, old_file }, RecordsEvent::Save) => match serde_json::to_string(&FileRef { version: VERSION, plugins: &records }) {
-                Ok(json) => {
-                    *self = Self::Clean { records, old_file: false };
-                    Some(RecordsEffect::Write { json, forget_old_file: old_file })
+            (Self::Dirty { records, old_file }, RecordsEvent::Save) => {
+                let cap = records
+                    .values()
+                    .fold(64usize, |acc, r| acc.saturating_add(r.estimated_bytes() / 2))
+                    .min(256 * 1024);
+                let mut buf = Vec::with_capacity(cap);
+                match serde_json::to_writer(&mut buf, &FileRef { version: VERSION, plugins: &records })
+                    .ok()
+                    .and_then(|()| String::from_utf8(buf).ok())
+                {
+                    Some(json) => {
+                        *self = Self::Clean { records, old_file: false };
+                        Some(RecordsEffect::Write { json, forget_old_file: old_file })
+                    }
+                    None => {
+                        *self = Self::Clean { records, old_file };
+                        None
+                    }
                 }
-                Err(_) => {
-                    *self = Self::Clean { records, old_file };
-                    None
-                }
-            },
+            }
             (state, _) => {
                 *self = state;
                 None
@@ -312,15 +322,19 @@ macro_rules! kinds {
 /// `contribs`' kinds as record entries (`only`: just those kinds; empty: all).
 pub fn record_kinds(contribs: &Contribs, only: &[&str]) -> BTreeMap<String, Vec<Entry>> {
     fn entries<S: Serialize>(list: &[Contrib<S>]) -> Vec<Entry> {
-        list.iter()
-            .filter_map(|c| {
-                Some(Entry {
-                    key: c.key.to_owned(),
-                    spec: without_nulls(serde_json::to_value(&c.spec).ok()?),
-                    fns: c.fns.keys().map(|k| (*k).to_owned()).collect(),
-                })
-            })
-            .collect()
+        let mut out = Vec::with_capacity(list.len());
+        for c in list {
+            let Ok(mut spec) = serde_json::to_value(&c.spec) else {
+                continue;
+            };
+            strip_nulls(&mut spec);
+            out.push(Entry {
+                key: c.key.to_owned(),
+                spec,
+                fns: c.fns.keys().map(|k| (*k).to_owned()).collect(),
+            });
+        }
+        out
     }
     let mut out = BTreeMap::new();
     macro_rules! put {
@@ -362,11 +376,26 @@ pub fn contribs_of(kinds: &BTreeMap<String, Vec<Entry>>) -> Contribs {
     c
 }
 
-/// `value` without its null fields, at any depth: a spec's options that are none.
-fn without_nulls(value: serde_json::Value) -> serde_json::Value {
+/// Removes null object fields at any depth in place: a spec's options that are none.
+fn strip_nulls(value: &mut serde_json::Value) {
     match value {
-        serde_json::Value::Object(map) => map.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, without_nulls(v))).collect::<serde_json::Map<_, _>>().into(),
-        serde_json::Value::Array(items) => items.into_iter().map(without_nulls).collect::<Vec<_>>().into(),
-        other => other,
+        serde_json::Value::Object(map) => {
+            map.retain(|_, v| {
+                if v.is_null() {
+                    return false;
+                }
+                strip_nulls(v);
+                true
+            });
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                strip_nulls(item);
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
     }
 }

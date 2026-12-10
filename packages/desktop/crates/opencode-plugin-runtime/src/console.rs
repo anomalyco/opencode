@@ -268,6 +268,41 @@ pub fn compile(ctx: &mut HostCtx<'_>, source: &str) -> Result<JsFn, String> {
     JsFn::pin(ctx, val).ok_or_else(|| "console: compiled snippet was not callable".to_owned())
 }
 
+/// Borrows a [`Data`] tree and implements [`serde::Serialize`] directly with the exact same JSON
+/// projection as [`Data::to_json`], avoiding an intermediate `serde_json::Value` DOM allocation.
+struct DataJson<'a>(&'a Data);
+
+impl serde::Serialize for DataJson<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Serialize as _, SerializeMap as _, SerializeSeq as _};
+        match self.0 {
+            Data::Nil => serializer.serialize_unit(),
+            Data::Bool(b) => serializer.serialize_bool(*b),
+            Data::Integer(i) => serializer.serialize_i64(*i),
+            Data::Number(n) => match serde_json::Number::from_f64(*n) {
+                Some(num) => num.serialize(serializer),
+                None => serializer.serialize_unit(),
+            },
+            Data::String(s) => serializer.serialize_str(s),
+            Data::Bytes(b) => serializer.collect_seq(b.iter().copied()),
+            Data::List(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(&DataJson(item))?;
+                }
+                seq.end()
+            }
+            Data::Map(fields) => {
+                let mut map = serializer.serialize_map(Some(fields.len()))?;
+                for (k, v) in fields {
+                    map.serialize_entry(k, &DataJson(v))?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
 /// Formats a JS value as the console shows it: plain objects/arrays as JSON, strings quoted.
 pub fn show(ctx: &mut HostCtx<'_>, val: Val) -> String {
     if val.is_undefined() {
@@ -284,7 +319,7 @@ pub fn show(ctx: &mut HostCtx<'_>, val: Val) -> String {
     }
     if ctx.is_object(val) || ctx.is_array(val) {
         let d = Data::from_val(ctx, val);
-        return serde_json::to_string_pretty(&d.to_json())
+        return serde_json::to_string_pretty(&DataJson(&d))
             .unwrap_or_else(|_| ctx.format_val(val));
     }
     ctx.format_val(val)

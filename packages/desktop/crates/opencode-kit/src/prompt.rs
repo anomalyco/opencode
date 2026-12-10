@@ -1,5 +1,7 @@
 //! What a prompt carries and how it goes on the wire: `POST …/prompt`'s body, or a command's.
 
+use std::fmt::Write as _;
+
 use serde_json::Value;
 use serde::{Deserialize, Serialize};
 
@@ -150,13 +152,22 @@ impl Prompt {
         let size = inline.iter().map(|i| i.bytes.len().div_ceil(3) * 4 + i.mime.len() + 16).sum::<usize>();
         let mut out = Vec::with_capacity(json.len() + size);
         let mut rest = json.as_str();
+        let mut marker = String::with_capacity(24);
         for (n, i) in inline.iter().enumerate() {
-            let marker = format!("\\u0001inline{n}\\u0001");
-            let Some(at) = rest.find(&marker) else { break };
+            marker.clear();
+            write!(marker, "\\u0001inline{n}\\u0001").ok();
+            let Some(at) = rest.find(marker.as_str()) else { break };
             out.extend_from_slice(&rest.as_bytes()[..at]);
-            let mime = serde_json::to_string(&i.mime).unwrap_or_default();
             out.extend_from_slice(b"data:");
-            out.extend_from_slice(mime.trim_matches('"').as_bytes());
+            let mime_start = out.len();
+            if serde_json::to_writer(&mut out, &i.mime).is_ok() && out.len() >= mime_start + 2 {
+                // Strip the surrounding quotes written by `serde_json::to_writer` in place.
+                out.pop();
+                out.copy_within(mime_start + 1.., mime_start);
+                out.pop();
+            } else {
+                out.truncate(mime_start);
+            }
             out.extend_from_slice(b";base64,");
             crate::client::base64_into(&i.bytes, &mut out);
             rest = &rest[at + marker.len()..];
