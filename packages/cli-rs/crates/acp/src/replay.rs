@@ -1,6 +1,7 @@
 //! Replays stored messages on `session/load`.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use opencode_api::client::Client;
@@ -31,10 +32,11 @@ pub async fn history(
     capabilities: &Capabilities,
 ) -> Result<(), Failure> {
     let mut cursor: Option<String> = None;
+    let mut holds: HashMap<String, ShellHold> = HashMap::new();
     loop {
         let page = list(client, &attached.id, cursor.as_deref()).await?;
         for message in page.get("data").and_then(Value::as_array).into_iter().flatten() {
-            for (mut update, source) in updates(message, &attached.cwd, capabilities) {
+            for (mut update, source) in updates(message, &attached.cwd, capabilities, &mut holds) {
                 permission::add_completed_diffs(&mut update, source.as_ref(), &attached.cwd).await;
                 connection.session_update_written(&attached.id, &update).await?;
             }
@@ -59,20 +61,33 @@ async fn list(client: &Client, session_id: &str, cursor: Option<&str>) -> Result
     client.json::<Value>(call).await.map_err(|error| classify(&error))
 }
 
+/// A backgrounded shell's tool call that replayed as in progress, waiting for its notice to complete it.
+#[derive(Debug, Clone)]
+pub struct ShellHold {
+    id: String,
+    name: String,
+    input: Arc<Input>,
+}
+
 /// The updates that replay one stored message, each with what a completed tool call's diffs come from.
 pub fn updates<'a>(
     message: &'a Value,
     cwd: &'a str,
     capabilities: &Capabilities,
+    holds: &mut HashMap<String, ShellHold>,
 ) -> Vec<(Update<'a>, Option<DiffSource>)> {
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     let json = |updates: Vec<Value>| updates.into_iter().map(|update| (Kind::Json(update).into(), None)).collect();
     match message.get("type").and_then(Value::as_str) {
-        Some("user") => json(user_updates(message, &id)),
+        Some("user") => {
+            let mut updates: Vec<(Update<'a>, Option<DiffSource>)> = json(user_updates(message, &id));
+            updates.extend(shell_notice_completion(message, holds, cwd));
+            updates
+        }
         Some("compaction") => {
             compaction::replay(message, capabilities.compaction).into_iter().map(|update| (update, None)).collect()
         }
-        Some("assistant") => assistant_updates(message, &id, cwd),
+        Some("assistant") => assistant_updates(message, &id, cwd, holds),
         _ => Vec::new(),
     }
 }
@@ -110,7 +125,12 @@ fn user_updates(message: &Value, id: &Value) -> Vec<Value> {
     updates
 }
 
-fn assistant_updates<'a>(message: &'a Value, id: &Value, cwd: &'a str) -> Vec<(Update<'a>, Option<DiffSource>)> {
+fn assistant_updates<'a>(
+    message: &'a Value,
+    id: &Value,
+    cwd: &'a str,
+    holds: &mut HashMap<String, ShellHold>,
+) -> Vec<(Update<'a>, Option<DiffSource>)> {
     let message_id = id.as_str().unwrap_or_default();
     let content = message.get("content").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     // Live reasoning ordinals count only reasoning parts, not the mixed content array.
@@ -124,7 +144,7 @@ fn assistant_updates<'a>(message: &'a Value, id: &Value, cwd: &'a str) -> Vec<(U
                 reasoning += 1;
                 vec![chunk("agent_thought_chunk", json!(Id::Reasoning(message_id, ordinal)), part)]
             }
-            _ => tool_updates(part, cwd),
+            _ => tool_updates(part, cwd, holds),
         })
         .collect()
 }
@@ -135,7 +155,11 @@ fn chunk<'a>(kind: &str, message_id: Value, part: &Value) -> (Update<'a>, Option
     (Kind::Json(update).into(), None)
 }
 
-fn tool_updates<'a>(part: &'a Value, cwd: &'a str) -> Vec<(Update<'a>, Option<DiffSource>)> {
+fn tool_updates<'a>(
+    part: &'a Value,
+    cwd: &'a str,
+    holds: &mut HashMap<String, ShellHold>,
+) -> Vec<(Update<'a>, Option<DiffSource>)> {
     let (id, name) = (Cow::Borrowed(text(part, "id")), text(part, "name"));
     let state = part.get("state").unwrap_or(&Value::Null);
     let status = state.get("status").and_then(Value::as_str);
@@ -153,7 +177,19 @@ fn tool_updates<'a>(part: &'a Value, cwd: &'a str) -> Vec<(Update<'a>, Option<Di
             let update = completed_tool_update(id, name, &input, &parts, metadata.map(Cow::Owned), cwd);
             return vec![(call, None), (Kind::ToolCallUpdate(update).into(), Some(source))];
         }
-        Some("running") => running_tool_update(id, name, &input, cwd),
+        Some("running") => {
+            // A backgrounded shell replays as in progress; its notice completes it further down the history.
+            let field = |key: &str| metadata.as_ref()?.get(key)?.as_str();
+            if field("status") == Some("running")
+                && let Some(shell) = field("shellID")
+            {
+                holds.insert(
+                    shell.to_owned(),
+                    ShellHold { id: id.to_string(), name: name.to_owned(), input: input.clone() },
+                );
+            }
+            running_tool_update(id, name, &input, cwd)
+        }
         Some("error") => {
             let error = state.get("error").and_then(|error| error.get("message")).and_then(Value::as_str);
             error_tool_update(id, name, &input, &parts, metadata.map(Cow::Owned), error.unwrap_or_default(), cwd)
@@ -161,6 +197,37 @@ fn tool_updates<'a>(part: &'a Value, cwd: &'a str) -> Vec<(Update<'a>, Option<Di
         _ => return vec![(call, None)],
     };
     vec![(call, None), (Kind::ToolCallUpdate(update).into(), None)]
+}
+
+/// A replayed shell notice completes the backgrounded call it names, which replayed as in progress. The notice's
+/// stored metadata carries its end state; the header in its text is the fallback.
+fn shell_notice_completion<'a>(
+    message: &'a Value,
+    holds: &mut HashMap<String, ShellHold>,
+    cwd: &'a str,
+) -> Vec<(Update<'a>, Option<DiffSource>)> {
+    let text = message.get("text").and_then(Value::as_str).unwrap_or_default();
+    let header = text.split('\n').next().unwrap_or_default();
+    if !header.starts_with("<background-result kind=\"shell\"") {
+        return Vec::new();
+    }
+    let metadata = message.get("metadata");
+    let field = |key: &str| metadata.and_then(|m| m.get(key)).and_then(Value::as_str);
+    let attribute = |key: &str| header.split(&format!("{key}=\"")).nth(1)?.split('"').next();
+    let Some(shell) = field("shellID").map(str::to_owned).or_else(|| attribute("id").map(str::to_owned)) else {
+        return Vec::new();
+    };
+    let Some(state) = field("state").map(str::to_owned).or_else(|| attribute("state").map(str::to_owned)) else {
+        return Vec::new();
+    };
+    let Some(hold) = holds.remove(&shell) else { return Vec::new() };
+    let update = if state == "completed" {
+        completed_tool_update(Cow::Owned(hold.id), &hold.name, &hold.input, &[], None, cwd)
+    } else {
+        let error = if state == "cancelled" { "Cancelled" } else { "Command failed" };
+        error_tool_update(Cow::Owned(hold.id), &hold.name, &hold.input, &[], None, error, cwd)
+    };
+    vec![(Kind::ToolCallUpdate(update).into(), None)]
 }
 
 /// An object of open data, as the live events decode it.

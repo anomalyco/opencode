@@ -765,15 +765,71 @@ fn replay_rows() {
             form_elicitation: false,
             compaction,
         };
+        let mut holds = std::collections::HashMap::new();
         let actual = json!(
             messages
                 .iter()
-                .flat_map(|message| opencode_acp::replay::updates(message, "/workspace", &capabilities))
+                .flat_map(|message| opencode_acp::replay::updates(message, "/workspace", &capabilities, &mut holds))
                 .map(|(update, _)| json!(update))
                 .collect::<Vec<_>>()
         );
         assert!(crate::wire::matches(&actual, &expected), "{name}\n  actual:   {actual}\n  expected: {expected}");
     }
+}
+
+// A backgrounded shell replays as an in-progress card, and its notice further down the history completes it -
+// succeeded or not - instead of leaving the card spinning forever.
+#[test]
+fn completes_a_backgrounded_shell_card_from_its_replayed_notice() {
+    let capabilities = opencode_acp::capabilities::Capabilities {
+        child_session_updates: false,
+        subagents: false,
+        form_elicitation: false,
+        compaction: false,
+    };
+    let tool = json!({
+        "type": "tool", "id": "call_sh_bg", "name": "shell",
+        "state": {
+            "status": "running", "input": { "command": "build", "background": true },
+            "metadata": { "shellID": "sh_bg", "status": "running" },
+        },
+    });
+    let notice = json!({
+        "id": "msg_notice", "type": "user",
+        "text": "<background-result kind=\"shell\" id=\"sh_bg\" state=\"completed\" command=\"build\">\noutput\n</background-result>",
+    });
+    let failed = json!({
+        "id": "msg_notice", "type": "user",
+        "text": "<background-result kind=\"shell\" id=\"sh_bg\" state=\"error\" command=\"build\">\nboom\n</background-result>",
+    });
+    let run = |messages: &[Value]| -> Value {
+        let mut holds = std::collections::HashMap::new();
+        json!(
+            messages
+                .iter()
+                .flat_map(|message| opencode_acp::replay::updates(message, "/workspace", &capabilities, &mut holds))
+                .map(|(update, _)| json!(update))
+                .collect::<Vec<_>>()
+        )
+    };
+    assert_matches(
+        &run(&[crate::wire::assistant_message("msg_a", json!([tool.clone()])), notice]),
+        &json!([
+            { "sessionUpdate": "tool_call", "toolCallId": "call_sh_bg", "status": "pending" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "in_progress" },
+            { "sessionUpdate": "user_message_chunk", "messageId": "msg_notice" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "completed" },
+        ]),
+    );
+    assert_matches(
+        &run(&[crate::wire::assistant_message("msg_a", json!([tool])), failed]),
+        &json!([
+            { "sessionUpdate": "tool_call", "toolCallId": "call_sh_bg", "status": "pending" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "in_progress" },
+            { "sessionUpdate": "user_message_chunk", "messageId": "msg_notice" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "failed" },
+        ]),
+    );
 }
 
 // #67598: the standard `subagents` capability maps each child lifecycle status onto a `subagent_update` for its

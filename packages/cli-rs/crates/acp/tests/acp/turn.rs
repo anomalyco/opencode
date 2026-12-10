@@ -341,15 +341,14 @@ async fn a_background_shell_card_fails_when_its_command_fails() {
             acp.turn_updates().into_iter().any(|item| item["update"]["status"] == "failed").then_some(())
         })
         .await;
+        let settled = acp
+            .turn_updates()
+            .into_iter()
+            .filter(|item| item["update"]["toolCallId"] == "call_sh_bg")
+            .map(|item| item["update"].clone())
+            .collect::<Vec<_>>();
         assert_matches(
-            &json!(
-                acp.turn_updates()
-                    .into_iter()
-                    .filter(|item| item["update"]["toolCallId"] == "call_sh_bg")
-                    .map(|item| item["update"].clone())
-                    .last()
-                    .unwrap()
-            ),
+            settled.last().unwrap_or(&Value::Null),
             &json!({ "sessionUpdate": "tool_call_update", "status": "failed", "rawOutput": { "error": error } }),
         );
     }
