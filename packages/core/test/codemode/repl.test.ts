@@ -1411,12 +1411,35 @@ describe("CodeModeRepl", () => {
         .run()
         .pipe(Effect.orDie)
       expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(true)
+      // The step before this cell already reported the old row, so a cell that declares nothing reports nothing more.
+      expect(yield* fx.prog(sid, "first", "1 + 1").run()).toMatchObject({ ok: true, value: 2 })
+      expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(false)
       expect(yield* fx.prog(sid, "fresh", "const fresh = 1; typeof prior").run()).toMatchObject({
         ok: true,
         value: "undefined",
       })
       fx.repl.forget(sid)
       expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(false)
+
+      // A current row looks restorable before the cell, so the fresh REPL that replaces it when restore fails reports it.
+      const broken = Session.ID.make("ses_repl_unrestorable")
+      yield* fx.insertSession(broken)
+      const build = (yield* CodeMode.make({}).experimental.session().save()).header.build
+      yield* fx.db
+        .insert(CodeModeReplSessionTable)
+        .values({
+          session_id: broken,
+          visible_seq: 1,
+          root_blob,
+          bytes: 2,
+          metadata: { mode: "full:plain", build },
+          time_updated: NOW,
+        })
+        .run()
+        .pipe(Effect.orDie)
+      expect(yield* fx.repl.isEmpty(fx.db, broken, "full:plain")).toBe(false)
+      expect(yield* fx.prog(broken, "after", "1 + 1").run()).toMatchObject({ ok: true, value: 2 })
+      expect(yield* fx.repl.isEmpty(fx.db, broken, "full:plain")).toBe(true)
     }).pipe(Effect.scoped),
   )
 })
