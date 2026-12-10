@@ -11,7 +11,6 @@ const KEYS: &[Trigger] = &[
     replay(|s, _| {
         s.finish_stream();
         s.settings.show_agent = false;
-        s.composer_ext.pickers.load_agents(&serde_json::json!([{ "id": "build" }, { "id": "plan" }, { "id": "review" }]));
     }),
     Trigger { key: 's', label: "Sidebar open or closed", run: |s, _| s.sidebar_open = (!*s.sidebar_open).into() },
     Trigger { key: 'a', label: "Show the agent", run: |s, _| s.settings.show_agent = !s.settings.show_agent },

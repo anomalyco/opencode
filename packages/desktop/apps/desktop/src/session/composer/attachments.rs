@@ -195,8 +195,8 @@ impl Feature<App> for ComposerInputFeature {
             .section("models")
             .when(|s| s.has_composer() && s.has_speeds()),
         );
-        // Offered whenever agent switching is on (`settings.show_agent` or a subagent page), even while `Build`
-        // hides with no custom agents, so ⌘. and `/agent` can still switch to `Plan` (`composer/commands.tsx:145-161`).
+        // Offered while agent switching is enabled (`settings.show_agent` or a subagent page),
+        // matching Desktop's `disabled: !local.agent.visible()` (`composer/commands.tsx:145-161`).
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "agent",

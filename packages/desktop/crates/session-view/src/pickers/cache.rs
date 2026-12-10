@@ -225,7 +225,6 @@ impl PickerCatalog {
     }
 
     pub(super) fn set_agents_arc(&mut self, arc: Arc<ParsedAgents>) {
-        self.has_custom_agent = arc.has_custom_agent;
         self.agent_models.0 = Arc::clone(&arc);
         self.agents.0 = arc;
     }
@@ -233,7 +232,6 @@ impl PickerCatalog {
     pub(super) fn take_agents_arc(&mut self) -> Arc<ParsedAgents> {
         let empty = empty_agents_arc();
         self.agent_models.0 = Arc::clone(&empty);
-        self.has_custom_agent = false;
         std::mem::replace(&mut self.agents.0, empty)
     }
 
@@ -467,8 +465,8 @@ impl Pickers {
         if self.try_apply_cached_agents(content_id) {
             return;
         }
-        let (agents, agent_models, has_custom_agent) = parse_agents_parts(agents);
-        let arc = global_agents().intern(content_id, ParsedAgents { agents, agent_models, has_custom_agent });
+        let (agents, agent_models) = parse_agents_parts(agents);
+        let arc = global_agents().intern(content_id, ParsedAgents { agents, agent_models });
         self.install_agents_arc(content_id, arc);
     }
 

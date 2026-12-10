@@ -58,18 +58,19 @@ pub trait PickerHost: ComposerHost {
     /// The picks kept for `scope` changed: a host that keeps them across a relaunch writes
     /// them (`selection-machine.ts` `persist.write`).
     fn picker_changed(&mut self, _scope: &str) {}
-    /// Whether switching agents is enabled by host settings (even while `Build` is hidden).
+    /// Whether switching agents is enabled by host settings (`general.showCustomAgents`).
     fn picker_agent_enabled(&self) -> bool {
         true
     }
-    /// Whether the toolbar shows the agent's picker.
+    /// Whether the toolbar shows the agent's picker (`packages/app/src/composer/model.ts`
+    /// `agentOptions`, `packages/app/src/composer/editor/editor.tsx`): shown whenever agent
+    /// switching is enabled and selectable agents are present (including `Build`), on a subagent
+    /// page, or while the agent menu is already open.
     fn picker_show_agent(&self) -> bool {
         self.picker_subagent().is_some()
             || (self.picker_agent_enabled()
-                && self.pickers().should_show_agent(
-                    &self.picker_scope(),
-                    self.picker_running().as_ref().map(|i| i.agent.as_str()),
-                ))
+                && (!self.pickers().catalog.agents.is_empty()
+                    || self.pickers().open() == Some(Kind::Agent)))
     }
     /// A key the model search field doesn't use, for the host's own shortcuts.
     fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {

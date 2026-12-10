@@ -371,7 +371,6 @@ impl Shrinkable for ParsedModels {
 pub(super) struct ParsedAgents {
     pub(super) agents: Vec<String>,
     pub(super) agent_models: HashMap<String, ModelRef>,
-    pub(super) has_custom_agent: bool,
 }
 
 impl Shrinkable for ParsedAgents {
