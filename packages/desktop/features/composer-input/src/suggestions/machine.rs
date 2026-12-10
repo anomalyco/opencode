@@ -243,6 +243,42 @@ fn took(effects: Effects<Effect>) -> Step {
     Step { effects, handled: true }
 }
 
+/// Whether `step(state, event)` would leave `state` unchanged with zero effects and `handled == false`,
+/// letting callers skip mutating the host's `Tracked` suggestion slot on plain typing and cursor moves.
+pub fn is_noop(state: &Popover, event: &Event<'_>) -> bool {
+    match event {
+        Event::Input { context, command, directory, .. } => {
+            matches!(state, Popover::Closed)
+                && context.is_none()
+                && command.is_none()
+                && directory.is_none()
+        }
+        Event::DraftEdited | Event::HistoryReset | Event::Close | Event::ModeSynced { .. } => {
+            matches!(state, Popover::Closed)
+        }
+        Event::Dismiss => matches!(state, Popover::Closed | Popover::Browsing { .. }),
+        Event::Query(_) | Event::Results(_) | Event::Pointed(_) | Event::Key { .. } => !state.is_open(),
+        Event::HistoryStep { up, len, caret, entries, .. } => {
+            if state.is_open() {
+                return false;
+            }
+            let browsing = match state {
+                Popover::Browsing { index, .. } => Some(*index),
+                _ => None,
+            };
+            if !session_view::composer::history::can_step(*up, *len, *caret, browsing.is_some()) {
+                return true;
+            }
+            if *up {
+                browsing.map_or(0, |i| i + 1) >= *entries
+            } else {
+                browsing.is_none_or(|index| index > *entries)
+            }
+        }
+        Event::CommandsOpen { .. } | Event::ContextOpen | Event::HistoryOpen { .. } | Event::Picked(_) => false,
+    }
+}
+
 pub fn step(state: &mut Popover, event: Event<'_>) -> Step {
     match event {
         Event::Input { context, context_open, command, directory } => input(state, context, context_open, command, directory),

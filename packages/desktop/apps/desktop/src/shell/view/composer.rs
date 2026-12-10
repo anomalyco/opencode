@@ -3,10 +3,10 @@ use opencode_kit::model::Attachment;
 use rune::{KeyEvent, TextEdit, Transition};
 pub use session_view::composer::ComposerHost;
 
-use super::narrow::{self, Agent};
 use super::*;
 use opencode_i18n::t;
 
+mod toolbar;
 pub(super) mod touch;
 
 // ---------------------------------------------------------------------------------------------
@@ -36,8 +36,14 @@ pub(super) fn composer_dock_hash(
     // Native desktop never uses the touch composer dock (`packages/app/src/composer/editor/editor.tsx:121-124`).
     let touch = cfg!(target_arch = "wasm32") && session_view::style::touch_controls();
     let touch_server_ver = touch.then(|| (crate::servers::runtime::version(), crate::servers::health::version()));
+    // Stamp `s.composer` via O(1) `(Tracked::id, Tracked::version)` instead of hashing the full
+    // draft buffer on every frame; `TextEdit` has no interior-mutable visual state and every edit
+    // goes through `DerefMut`. `composer-dock` stays `region_with` (not `RetainedRegion`) because
+    // Rune's retained splicer rejects focused subtrees, `text_input`, `scroll`, and variable-height
+    // multiline auto-grow (`FocusOrIme` / `UnsupportedSubtree` / `LayoutBoundsChanged`), and a
+    // nested `RetainedRegion` would clear `reusable` on the enclosing `session` page cache.
     let inputs = (
-        (p.theme, p.generation, p.dark),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
         (touch, session_view::style::hover_none(), touch_server_ver),
@@ -48,7 +54,7 @@ pub(super) fn composer_dock_hash(
         composer_surfaces_ver,
         (pill_tip_ver, crate::plugin_host::services::composer_state::ghost_version(s)),
         (session_ver, is_child),
-        rune::Tracked::untracked(&s.composer),
+        (rune::Tracked::id(&s.composer), rune::Tracked::version(&s.composer)),
     );
     let mut h = std::hash::DefaultHasher::new();
     inputs.hash(&mut h);
@@ -443,7 +449,7 @@ impl ComposerHost for App {
         if scope.is_empty() && self.composer_docked_actions() {
             return session_view::pickers::view::triggers(self, p);
         }
-        toolbar_items(self, p, scope, queues)
+        toolbar::items(self, p, scope, queues)
     }
     fn composer_below_toolbar(&self, p: &Pal) -> Option<El> {
         crate::dictation::status(self, p)
@@ -456,7 +462,14 @@ impl ComposerHost for App {
         crate::dictation::dismiss_error(self);
         crate::plugin_host::services::composer_state::on_composer_edit(self);
         crate::tab_hints::cancel(self, tx);
-        if self.composer_typed() {
+        // Only `!` in normal mode without IME preedit transitions `ADD_MENU` to shell mode;
+        // skip `composer_typed()` otherwise so plain typing never bumps `ADD_MENU`'s `Tracked`
+        // version and preserves `composer-toolbar-items` cache hits.
+        if !self.kernel.slots.untracked(&crate::add_menu::ADD_MENU).shell()
+            && self.composer.text == "!"
+            && self.composer.preedit().is_none()
+            && self.composer_typed()
+        {
             // The + button and the pickers fade out over 200 ms (`editor.tsx:178-182`).
             tx.animated();
             return;
@@ -559,142 +572,6 @@ impl ComposerHost for App {
         }
         false
     }
-}
-
-/// The items before `submit` in the bar under the editor. In a narrow window its pickers fold, a
-/// step at a time (`narrow::Toolbar`), so Send never clips (p263).
-fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
-    let selected = s.selection();
-    let model = selected.model;
-    let effort = if model::is_default_effort(&model.variant) {
-        t!("common.default").into()
-    } else {
-        model::effort_label(&model.variant)
-    };
-    let agent = s.picker_show_agent().then(|| model::capitalize(&selected.agent));
-    let presets = s.picker_model_presets();
-    let model_name = s.composer_ext.pickers.model_name(&model);
-    let provider = s.composer_ext.pickers.provider_label(&model);
-    let model_w = if presets {
-        session_view::pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
-    } else {
-        session_view::pickers::view::model_label_w(&s.diag.knobs, &model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI))
-    };
-    let mic = crate::dictation::toolbar(s, p);
-    let dictating = crate::dictation::is_active(s);
-    let default_effort = model.variant.is_empty() || model.variant == "default";
-    let badge = (!presets).then(|| session_view::pickers::view::model_trigger_badge(s, &model.key())).flatten();
-    let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
-    let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), model_w, badge_text, effort, mic.is_some(), dictating);
-    let fold = fold_with((!presets && s.has_effort()).then_some(effort.as_str()).filter(|_| !default_effort));
-    let effort_shows = !presets && s.has_effort() && fold.effort && (!default_effort || fold_with(Some(effort.as_str())) == fold);
-    let agent = agent.and_then(|name| match fold.agent {
-        Agent::Name => Some(picker_trigger(s, p, Kind::Agent, &name, p.muted, fold.chevrons)),
-        Agent::Icon => Some(agent_icon(s, p, &name)),
-        Agent::Gone => None,
-    });
-    let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
-    let mut out = vec![crate::add_menu::trigger(s, p)];
-    out.extend(agent.map(hidden));
-    if presets {
-        out.push(hidden(session_view::pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
-    } else {
-        out.push(hidden(session_view::pickers::view::model_trigger(s, p, &model, provider.as_deref(), &model_name, badge.as_ref().map(|(l, d)| (l.as_str(), *d)), fold.chevrons).shrink().min_w(0.0)));
-        if effort_shows {
-            out.push(hidden(session_view::pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
-        }
-        if let Some(sp) = session_view::pickers::view::speed_trigger(s, p, fold.chevrons) {
-            out.push(hidden(sp));
-        }
-    }
-    // Shell mode has no other delivery, and its Exit stands where that hint would.
-    let actions = if s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
-        Some(crate::add_menu::exit_shell_button(p, s.layout.narrow.sm()))
-    } else {
-        // An open queued prompt's other delivery steers it, whether or not a turn runs
-        // (`editor.tsx:1430-1440`).
-        let editing = s.queue_editing().is_some() && session_view::composer::ready(s);
-        let steer = editing || s.settings.follow_up == crate::settings::FollowUp::Queue;
-        let has_queue = !editing
-            && matches!(&*s.route, Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty());
-        (queues || editing)
-            .then(|| crate::queue::alternate_hint_for_room::<App>(p, "room", s.layout.narrow.sm(), steer, has_queue))
-            .flatten()
-    };
-    out.push(spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(actions));
-    // Shell mode keeps only Exit beside Send (`editor.tsx:491-528`), unless a dictation runs.
-    // It goes and comes back at once, so Exit never lands over it; while it shows, it rides the
-    // composer's edge as Send does (an instant-changes slot would jump to where it lands).
-    out.extend(mic.filter(|_| (fold.mic && !s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()) || dictating).map(|m| m.transition(rune::Transition::none())));
-    out
-}
-
-/// How far the toolbar folds to fit the width the composer had at the last layout.
-#[allow(clippy::too_many_arguments)]
-fn folds(
-    s: &App,
-    scope: &str,
-    agent: Option<&str>,
-    // The model's label's `[no_chevron, chevron]` widths (`model_label_w`).
-    model_w: [f32; 2],
-    badge: Option<&str>,
-    effort: Option<&str>,
-    mic: bool,
-    dictating: bool,
-) -> narrow::Toolbar {
-    // Pre-measure every toolbar label once so building the 7-entry fold table is pure arithmetic.
-    let shell_w = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell().then(|| {
-        // Exit and its keys (from 640 wide), 6 in and 6 apart, and 10 before Send.
-        let keys = if s.layout.narrow.sm() { 6.0 + narrow::text_w(t!("common.key.esc"), UI_SMALL) + 8.0 } else { 0.0 };
-        narrow::text_w(t!("ui.promptInput.exitShell"), UI_MED) + keys + 12.0 + 10.0
-    });
-    let agent_w = agent.map(|name| narrow::text_w(name, UI));
-    let badge_w = badge.map_or(0.0, |b| 4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE));
-    let model_w = model_w.map(|w| w + badge_w);
-    let effort_w = effort.map(|e| narrow::text_w(e, UI));
-    let picker_chevrons = session_view::pickers::view::caret_for(&s.diag.knobs, Kind::Model, true).takes_room();
-    // A ghost button: 11 in, then the chevron 4 after the label and 7 from the end, or 11.
-    let chip = |text_w: f32, chevron: bool| 11.0 + text_w + if chevron { 27.0 } else { 11.0 };
-    let need = |k: usize| {
-        let t = narrow::Toolbar::after(k);
-        let picker_chev = t.chevrons && picker_chevrons;
-        // The add button and its 2 pt margin, the room, and Send.
-        let (mut sum, mut count) = (30.0 + 0.0 + 28.0_f32, 3usize);
-        let mut push = |w: f32| {
-            sum += w;
-            count += 1;
-        };
-        if let Some(w) = shell_w {
-            push(w);
-        }
-        if mic && (t.mic || dictating) {
-            push(28.0);
-        }
-        match (agent_w, t.agent) {
-            (Some(w), Agent::Name) => push(chip(w, picker_chev)),
-            (Some(_), Agent::Icon) => push(28.0),
-            _ => {}
-        }
-        let whole = chip(model_w[usize::from(picker_chev)], picker_chev);
-        push(if t.model_whole { whole } else { whole.min(narrow::MODEL_FLOOR) });
-        if let Some(w) = effort_w.filter(|_| t.effort) {
-            push(chip(w, picker_chev));
-        }
-        sum + 2.0 * (count - 1) as f32
-    };
-    // Compare against the 7 fold thresholds inside `layout_with` so continuous pane-resize drags
-    // return an unchanged step `0..=6` instead of a raw width, avoiding per-pixel `composer-dock`
-    // invalidations and extra Rune layout-convergence view passes (`PASSES = 2`).
-    let needs: [f32; narrow::Toolbar::FOLDS + 1] = std::array::from_fn(need);
-    let step = rune::memo::layout_with(&super::header::scoped(scope, "composer"), move |r| {
-        narrow::steps(Some(r[2] - 16.0), narrow::Toolbar::FOLDS, |k| needs[k])
-    })
-    .unwrap_or(0);
-    narrow::Toolbar::after(step)
-}
-
-fn agent_icon(s: &App, p: &Pal, name: &str) -> El {
-    session_view::pickers::view::agent_icon(s, p, name)
 }
 
 pub(super) fn picker_trigger(s: &App, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {

@@ -150,6 +150,9 @@ pub fn mention_trigger(before: &str, open: bool) -> Option<(usize, &str)> {
 
 /// Steps the machine and carries out what it asks; whether it took the key.
 pub fn suggest(host: &mut dyn SuggestionsHost, event: Event<'_>, tx: &mut Tx) -> bool {
+    if machine::is_noop(&host.suggest().state, &event) {
+        return false;
+    }
     let was = host.suggest().state.is_open();
     let step = machine::step(&mut host.suggest_mut().state, event);
     let open = host.suggest().state.is_open();
@@ -285,31 +288,43 @@ pub fn refresh_suggestions(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 
 /// The composer's text changed by typing (`input.changed`).
 pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
-    let (closed, open, command, directory) = {
+    let is_context_open = matches!(host.suggest().state, Popover::Context(_));
+    let (context_match, command, directory) = {
         let composer = host.composer();
         let caret = composer.range().1.min(composer.text.len());
         let before = &composer.text[..caret];
-        let pills: Vec<_> = composer.pills().map(|(r, _)| r).collect();
-        let context = |open: bool| {
-            mention_trigger(before, open)
-                .filter(|(at, _)| !pills.iter().any(|r| r.start <= *at && *at < r.end))
+        let context_match = if before.contains('@') {
+            mention_trigger(before, is_context_open)
+                .filter(|(at, _)| !composer.pills().any(|(r, _)| r.start <= *at && *at < r.end))
                 .map(|(_, q)| q.to_owned())
+        } else {
+            None
         };
-        let closed = context(false);
-        let open = context(true);
-        let command = composer.text.strip_prefix('/').filter(|q| !q.chars().any(char::is_whitespace)).map(str::to_owned);
-        let directory = directory_argument(&composer.text, &host.directory_commands());
-        (closed, open, command, directory)
+        let (command, directory) = if let Some(rest) = composer.text.strip_prefix('/') {
+            if rest.find(char::is_whitespace).is_some() {
+                (None, directory_argument(&composer.text, &host.directory_commands()))
+            } else {
+                (Some(rest.to_owned()), None)
+            }
+        } else {
+            (None, None)
+        };
+        (context_match, command, directory)
     };
     // The `/` list offers the commands a plugin enables.
     if command.is_some() {
         host.on_command_trigger();
     }
+    let (closed, open) = if is_context_open {
+        (None, context_match.as_deref())
+    } else {
+        (context_match.as_deref(), None)
+    };
     suggest(
         host,
         Event::Input {
-            context: closed.as_deref(),
-            context_open: open.as_deref(),
+            context: closed,
+            context_open: open,
             command: command.as_deref(),
             directory: directory.as_ref().map(|(command, query)| (command.as_str(), query.as_str())),
         },
@@ -329,21 +344,21 @@ fn directory_argument(text: &str, commands: &[String]) -> Option<(String, String
     Some((name.to_owned(), rest[space..].trim_start().to_owned()))
 }
 
-/// The composer's keys while a list is open, and Escape, Backspace and Ctrl+G always
-/// (`onKeyDown`); then PageUp and PageDown, which the lists don't page, stay with them.
+/// The composer's keys while a list is open (`onKeyDown`); PageUp and PageDown, which the
+/// lists don't page, stay with them. Short-circuits when closed so Backspace/Escape never
+/// dirty the host's `Tracked` suggestion slot.
 pub fn suggest_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let open = host.suggest().state.is_open();
-    let key = keys(ev, tx);
-    if !open && !matches!(key, machine::Key::Escape | machine::Key::Backspace | machine::Key::Cancel) {
+    if !host.suggest().state.is_open() {
         return false;
     }
-    let ids = if open { suggestion_ids(host) } else { Vec::new() };
+    let key = keys(ev, tx);
+    let ids = suggestion_ids(host);
     let composing = host.composer().is_composing();
     if suggest(host, Event::Key { key, ids: &ids, composing }, tx) {
         return true;
     }
     let plain = !(ev.mods.shift || ev.mods.alt || ev.mods.ctrl || ev.mods.cmd);
-    open && plain && matches!(ev.key, Key::PageUp | Key::PageDown)
+    plain && matches!(ev.key, Key::PageUp | Key::PageDown)
 }
 
 /// ↑ and ↓ recall sent prompts (`history.step`); Shift+↑ on an empty draft opens the
@@ -363,10 +378,21 @@ pub fn history_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
     if ev.mods.shift {
         return up && open_history(host, tx);
     }
-    let entries = host.prompts().entries(host.shell_mode()).len();
-    let (len, caret, draft) = {
+    let browsing = matches!(host.suggest().state, Popover::Browsing { .. });
+    if host.suggest().state.is_open() {
+        return false;
+    }
+    let (len, caret) = {
         let composer = host.composer();
-        (composer.text.len(), composer.focus, Saved { entry: Entry::of(composer), caret: composer.focus })
+        (composer.text.len(), composer.focus)
+    };
+    if !session_view::composer::history::can_step(up, len, caret, browsing) {
+        return false;
+    }
+    let entries = host.prompts().entries(host.shell_mode()).len();
+    let draft = {
+        let composer = host.composer();
+        Saved { entry: Entry::of(composer), caret }
     };
     let stepped = suggest(host, Event::HistoryStep { up, len, caret, entries, draft }, tx);
     if stepped {
@@ -408,6 +434,16 @@ pub fn open_context(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 /// cancelled history preview has anything to do.
 pub fn suggest_mode(host: &mut dyn SuggestionsHost) {
     let shell = host.shell_mode();
+    let state = &host.suggest().state;
+    if matches!(state, Popover::Closed)
+        || (!shell
+            && matches!(
+                state,
+                Popover::Context(_) | Popover::CommandInline(_) | Popover::CommandMenu(_) | Popover::Directory { .. }
+            ))
+    {
+        return;
+    }
     let effects = machine::step(&mut host.suggest_mut().state, Event::ModeSynced { shell }).effects;
     for effect in effects {
         if let Effect::Restore { saved, .. } = effect {
@@ -418,7 +454,9 @@ pub fn suggest_mode(host: &mut dyn SuggestionsHost) {
 
 /// Another draft replaced this one (`history.reset`): every list closes, and its searches.
 pub fn suggest_drop(host: &mut dyn SuggestionsHost) {
-    machine::step(&mut host.suggest_mut().state, Event::HistoryReset);
+    if !matches!(host.suggest().state, Popover::Closed) {
+        machine::step(&mut host.suggest_mut().state, Event::HistoryReset);
+    }
     host.close_mention_search();
     host.close_directory_search();
 }
