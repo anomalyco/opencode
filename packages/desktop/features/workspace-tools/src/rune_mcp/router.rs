@@ -1,7 +1,6 @@
 //! Shared `desktop-rune-mcp-router` service, session-chain routing, off-router ancestor probes,
 //! and off-UI connection/parent-map disposal.
 
-use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
@@ -10,6 +9,7 @@ use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{ClientMcp, McpCall, McpResult};
 use rune::Waker;
 use rune::task::Queue;
+use rustc_hash::FxHashMap;
 
 use super::{
     EndpointKey, RoutedCall, RuneMcpHub, SESSION_NOT_OPEN_ERROR, WindowEntry, is_browser_tool,
@@ -18,7 +18,7 @@ use super::{
 
 /// Cached `(endpoint_key, session_id) -> parent_id` entries discovered via `/api/session/<id>`,
 /// keyed by [`Server::endpoint_key`] so distinct credentials on the same URL never share state.
-pub(super) type ParentCache = HashMap<(EndpointKey, String), Option<String>>;
+pub(super) type ParentCache = FxHashMap<(EndpointKey, String), Option<String>>;
 
 /// Explicit lifecycle state machine for the process-wide shared `desktop-rune-mcp-router` queue.
 /// Borrows a shared task-pool worker only while routing a `tools/call` (zero idle OS threads at
@@ -41,7 +41,7 @@ impl RouterState {
             return tx.clone();
         }
         let weak = Arc::downgrade(hub);
-        let parent_cache: Arc<Mutex<ParentCache>> = Arc::new(Mutex::new(HashMap::new()));
+        let parent_cache: Arc<Mutex<ParentCache>> = Arc::new(Mutex::new(FxHashMap::default()));
         let tx = rune::task::queue("desktop-rune-mcp-router", move |(router_srv, call)| {
             route(&weak, &router_srv, &parent_cache, call)
         });
@@ -139,7 +139,7 @@ fn match_window(
     };
 
     let inner = lock(&hub.inner);
-    let mut merged_parents: HashMap<&str, Option<&str>> = HashMap::new();
+    let mut merged_parents: FxHashMap<&str, Option<&str>> = FxHashMap::default();
     for (k, v) in &cached_for_ep {
         merged_parents.insert(k.as_str(), v.as_deref());
     }

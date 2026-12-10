@@ -1,5 +1,7 @@
 //! Shared MCP JSON-RPC 2.0 frame dispatch and payload formatting for native and web transports.
 
+use std::sync::Arc;
+
 use rune_core::Waker;
 use serde_json::{Value, json};
 
@@ -106,10 +108,11 @@ pub(super) fn handle_frame(
             send(&json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
         }
         "tools/list" => {
-            let (listed_gen, tools_json) = {
+            let (listed_gen, tools) = {
                 let st = lock(&shared.state);
-                (st.tools_gen, st.tools.iter().map(tool_descriptor_json).collect::<Vec<Value>>())
+                (st.tools_gen, Arc::clone(&st.tools))
             };
+            let tools_json: Vec<Value> = tools.iter().map(tool_descriptor_json).collect();
             match send(&json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tools_json } })) {
                 SendOutcome::Flushed => {
                     mark_ready(shared, listed_gen, waker);

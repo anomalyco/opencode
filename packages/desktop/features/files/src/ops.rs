@@ -71,7 +71,9 @@ pub(crate) fn spawn_dir_batch(
     generation: u64,
 ) {
     let dir_key = Some(path_index::DirKey::live(&server.base, &directory));
-    let (sender, waker) = (host.files().dir_results.0.clone(), host.files().waker.clone());
+    let files = host.files();
+    let (sender, waker) = (files.dir_results.0.clone(), files.waker.clone());
+    files.pending_dir_batches.set(files.pending_dir_batches.get().saturating_add(1));
     let fallback = dirs.iter().map(|rel| (rel.clone(), None)).collect();
     let mut guard = DirBatchGuard {
         sender,

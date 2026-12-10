@@ -3705,6 +3705,7 @@ dependencies = [
  "opencode-ui",
  "rune",
  "rune-theme-opencode",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]

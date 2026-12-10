@@ -29,6 +29,8 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         changed |= host.files_mut().poll_paths();
     }
     while let Ok(batch) = host.files().dir_results.1.try_recv() {
+        let batches = &host.files().pending_dir_batches;
+        batches.set(batches.get().saturating_sub(1));
         changed |= path_index::apply_dir_batch(host, batch, tx);
     }
     changed |= poll_tree_timers(host, tx);

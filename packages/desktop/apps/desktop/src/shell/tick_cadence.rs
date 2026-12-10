@@ -167,7 +167,7 @@ pub(crate) fn capture_idle_activity(s: &App) -> IdleActivity {
 /// or decodes that should not defer on `PollMode::Quiet` ticks (never scanned on `Full` ticks).
 pub(crate) fn files_has_pending_work(s: &App) -> bool {
     opencode_code_view::any_pending_docs()
-        || !crate::surfaces::files::pdf::is_empty(s)
+        || crate::surfaces::files::pdf::has_pending_work(s)
         || s.kernel
             .slots
             .try_untracked(&crate::files::FILES)

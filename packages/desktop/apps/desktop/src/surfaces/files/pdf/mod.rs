@@ -135,6 +135,49 @@ pub fn is_empty(app: &App) -> bool {
     }
 }
 
+/// Returns `true` when `poll` has pending work (engine status transition, spawning/reopening a
+/// tab, active load/error transition, or a drifted URL), and `false` once attached PDF tabs are
+/// idle so `PollMode::Quiet` ticks can defer `files.poll`.
+pub(crate) fn has_pending_work(app: &App) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(pdfs) = app.kernel.slots.try_untracked(&PDF_PREVIEWS) else {
+            return false;
+        };
+        if pdfs.entries.is_empty() {
+            return false;
+        }
+        let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+        if pdfs.last_status_seq != host.status_seq() {
+            return true;
+        }
+        let can_open = can_open_pdf_tab(app);
+        pdfs.entries.values().any(|entry| {
+            if entry.url.is_empty() {
+                return false;
+            }
+            match &entry.phase {
+                PdfPreviewPhase::Failed(_) => false,
+                PdfPreviewPhase::Spawning => can_open,
+                PdfPreviewPhase::Attached { tab_id, last_loading, last_load_error } => match host.tab(*tab_id) {
+                    Some(tab) => {
+                        tab.loading
+                            || *last_loading
+                            || tab.load_error != *last_load_error
+                            || is_drifted_url(&tab.url, &entry.url)
+                    }
+                    None => can_open,
+                },
+            }
+        })
+    }
+}
+
 /// Whether `tab_id` belongs to an inline Files-pane PDF preview (hidden from user browser tabs).
 pub fn is_pdf_tab(app: &App, tab_id: u64) -> bool {
     #[cfg(target_arch = "wasm32")]

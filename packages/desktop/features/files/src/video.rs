@@ -418,6 +418,18 @@ impl FileVideo {
     /// It can't play (Desktop's `decode.failed`).
     pub fn failed(&self) -> bool { matches!(self.player.state(), PlayerState::Failed(_)) }
     pub fn is_loading(&self) -> bool { self.overlay.get() == Overlay::Loading }
+    /// True while playback, initial loading, an active seek/scrub, a pending overlay/timer
+    /// transition, or an unreported presentation change (paused seek completion or late metadata)
+    /// still needs `video::poll` on `PollMode::Quiet` ticks.
+    pub fn has_pending_work(&self) -> bool {
+        self.player.is_playing()
+            || self.player.is_seeking()
+            || matches!(self.player.state(), PlayerState::Loading)
+            || self.overlay.get() != Overlay::Paused
+            || self.scrub.get() != Scrub::Idle
+            || self.time_update.get() != TimeUpdate::Idle
+            || self.reported.get() != Some(self.presentation())
+    }
     pub fn scrub(&self) -> Scrub { self.scrub.get() }
     /// Chromium's controls show (and so does Desktop's expand button).
     pub fn controls_shown(&self) -> bool { self.overlay.get().shown() || self.scrub.get() != Scrub::Idle }

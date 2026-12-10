@@ -3,6 +3,8 @@
 
 pub use opencode_feature_workspace_tools::rune_mcp::*;
 
+use std::sync::{Arc, Mutex};
+
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{McpCall, McpTool};
 use opencode_kit::model::SessionInfo;
@@ -12,11 +14,39 @@ use rune::{Tx, Waker};
 use crate::{App, Route, Source};
 
 /// The host's own tools (knobs, settings) ahead of the plugins', so a window without a woken
-/// plugin still serves them.
-fn catalog() -> Vec<McpTool> {
+/// plugin still serves them. Cached by plugin tool generation so `reconcile_locked` shares one
+/// immutable `Arc<[McpTool]>` instead of deep-cloning tool schemas per folder.
+fn catalog() -> Arc<[McpTool]> {
+    static CACHE: Mutex<Option<(u64, Arc<[McpTool]>)>> = Mutex::new(None);
+    let generation = crate::plugin_host::mcp_tools_generation();
+    let cached = {
+        let guard = CACHE.lock().ok();
+        guard
+            .as_ref()
+            .and_then(|g| g.as_ref())
+            .filter(|(cg, _)| *cg == generation)
+            .map(|(_, tools)| Arc::clone(tools))
+    };
+    if let Some(tools) = cached {
+        return tools;
+    }
+    let plugin = crate::plugin_host::mcp_tools();
     let mut tools = crate::plugin_host::native::app_control::tools();
-    tools.extend(crate::plugin_host::mcp_tools());
-    tools
+    tools.reserve(plugin.len());
+    tools.extend(plugin.iter().cloned());
+    let built: Arc<[McpTool]> = Arc::from(tools);
+    if crate::plugin_host::mcp_tools_generation() == generation {
+        let old = {
+            let Ok(mut guard) = CACHE.lock() else { return built };
+            if guard.as_ref().is_some_and(|(cg, _)| *cg >= generation) {
+                None
+            } else {
+                guard.replace((generation, Arc::clone(&built)))
+            }
+        };
+        drop(old);
+    }
+    built
 }
 
 /// Binds desktop's MCP tool catalog and generation counter once per process.

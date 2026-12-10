@@ -632,6 +632,8 @@ pub struct FilesPane {
         std::sync::mpsc::Sender<DirBatch>,
         std::sync::mpsc::Receiver<DirBatch>,
     ),
+    /// In-flight `spawn_dir_batch` workers not yet drained from `dir_results` (1:1 via `DirBatchGuard`).
+    pub(crate) pending_dir_batches: std::cell::Cell<usize>,
     pub(crate) find_fetch: Latest<(String, String, Vec<String>)>,
     /// Shared image decoder cache, created lazily and cleared once zero live images remain.
     pub(crate) images: Option<std::sync::Arc<rune::ImageCache>>,
@@ -678,6 +680,7 @@ impl Default for FilesPane {
             shown_session: None,
             shown_tree: None,
             dir_results: std::sync::mpsc::channel(),
+            pending_dir_batches: std::cell::Cell::new(0),
             find_fetch: Latest::default().debounce(Duration::from_millis(100)),
             images: None,
             image_seq: 0,

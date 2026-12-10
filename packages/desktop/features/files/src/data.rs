@@ -22,19 +22,25 @@ impl crate::FilesPane {
         #[cfg(target_arch = "wasm32")]
         let loading_auth_video = false;
         loading_auth_video
+            || self.pending_dir_batches.get() > 0
             || self.any_paths_building()
             || self.reads.has_active()
             || self.find_fetch.is_pending()
             || self.shown != self.shown_watched
             || !self.pending_mounted_images.borrow().is_empty()
             || self.sessions.values().any(|ws| {
-                !ws.videos.is_empty()
+                ws.videos.values().any(crate::video::FileVideo::has_pending_work)
                     || ws.images.values().any(crate::image::FileImage::lands)
                     || matches!(
                         ws.tree_load,
                         crate::TreeLoad::Loading { .. } | crate::TreeLoad::RetryWait { .. }
                     )
-                    || ws.tree_refresh != crate::TreeRefresh::Idle
+                    || matches!(
+                        ws.tree_refresh,
+                        crate::TreeRefresh::Scheduled { .. }
+                            | crate::TreeRefresh::Running { .. }
+                            | crate::TreeRefresh::RunningStale { .. }
+                    )
             })
     }
 }

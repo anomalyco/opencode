@@ -126,20 +126,24 @@ pub struct ClientMcpOptions {
     pub version: String,
     pub directory: String,
     pub instructions: Option<String>,
-    pub tools: Vec<McpTool>,
+    pub tools: Arc<[McpTool]>,
     pub reconnect_min: Duration,
     pub reconnect_max: Duration,
     pub unsupported_retry: Duration,
 }
 
 impl ClientMcpOptions {
-    pub fn new(name: impl Into<String>, directory: impl Into<String>, tools: Vec<McpTool>) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        directory: impl Into<String>,
+        tools: impl Into<Arc<[McpTool]>>,
+    ) -> Self {
         Self {
             name: name.into(),
             version: "1.0.0".into(),
             directory: directory.into(),
             instructions: None,
-            tools,
+            tools: tools.into(),
             reconnect_min: RECONNECT_MIN,
             reconnect_max: RECONNECT_MAX,
             unsupported_retry: UNSUPPORTED_RETRY,
@@ -240,7 +244,7 @@ pub(super) struct Shared {
 
 pub(super) struct InnerState {
     conn: Conn,
-    tools: Vec<McpTool>,
+    tools: Arc<[McpTool]>,
     tools_gen: u64,
 }
 
@@ -291,18 +295,24 @@ impl ClientMcp {
     /// Replaces the advertised tool list and notifies the server (`notifications/tools/list_changed`)
     /// once this socket has listed tools. False only when an open socket negotiated a client
     /// protocol without `notifications/tools/list_changed`, so the caller can reconnect it.
-    pub fn set_tools(&self, tools: Vec<McpTool>) -> bool {
-        let mut st = lock(&self.shared.state);
-        st.tools = tools;
-        st.tools_gen = st.tools_gen.wrapping_add(1);
-        match &st.conn {
-            Conn::Open { list_changed: false, .. } => false,
-            Conn::Open { out, ready: Some(_), list_changed: true, .. } => {
-                out.send(Outbound::ToolsChanged);
-                true
-            }
-            _ => true,
-        }
+    pub fn set_tools(&self, tools: impl Into<Arc<[McpTool]>>) -> bool {
+        let tools = tools.into();
+        let (old, ok) = {
+            let mut st = lock(&self.shared.state);
+            let old = std::mem::replace(&mut st.tools, tools);
+            st.tools_gen = st.tools_gen.wrapping_add(1);
+            let ok = match &st.conn {
+                Conn::Open { list_changed: false, .. } => false,
+                Conn::Open { out, ready: Some(_), list_changed: true, .. } => {
+                    out.send(Outbound::ToolsChanged);
+                    true
+                }
+                _ => true,
+            };
+            (old, ok)
+        };
+        drop(old);
+        ok
     }
 
     /// Closes the WebSocket cleanly (`1000 Normal`) and stops reconnecting without blocking on slow dials.
@@ -368,7 +378,7 @@ impl Server {
 
     fn connect_client_mcp_sink(&self, options: ClientMcpOptions, calls: CallSink, waker: Waker) -> ClientMcp {
         let shared = Arc::new(Shared {
-            state: Mutex::new(InnerState { conn: Conn::Dialing, tools: options.tools.clone(), tools_gen: 0 }),
+            state: Mutex::new(InnerState { conn: Conn::Dialing, tools: Arc::clone(&options.tools), tools_gen: 0 }),
         });
         let worker_shared = shared.clone();
         let server = self.clone();
