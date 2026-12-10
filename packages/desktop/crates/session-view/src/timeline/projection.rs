@@ -175,6 +175,11 @@ impl Session {
     fn top(&self) -> usize {
         self.spans.first().map_or(self.newest.0.start, |s| s.range.start)
     }
+
+    #[inline]
+    fn needs_fill(&self) -> bool {
+        self.top() > 0 || matches!(self.fill, Fill::Climbing { .. })
+    }
 }
 
 /// The sessions whose projections are kept hot, and the subset preserved across unhinted idle rest.
@@ -189,6 +194,14 @@ thread_local! {
     static HEIGHTS_GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Moves when a partial projection was filled in, so the timeline's region builds again.
     static WANTED: Cell<u64> = const { Cell::new(0) };
+    /// Cached sessions in `SESSIONS` with partial spans left to climb (`top() > 0` or
+    /// `Fill::Climbing`), so `poll` returns `false` in O(1) without borrowing `SESSIONS`.
+    static CLIMBING_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+#[inline]
+fn sync_climbing_count(m: &SessionLru<OwnedSessionKey, Session, KEPT>) {
+    CLIMBING_COUNT.set(m.iter().filter(|(_, s)| s.needs_fill()).count());
 }
 
 /// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
@@ -256,7 +269,13 @@ fn rebuild_projection_miss_cold<S: TimelineHost>(
     source_id: u64,
 ) -> Rc<Projection> {
     let lookup = (source_id, t.session.as_str());
-    let kept = SESSIONS.with_borrow_mut(|m| m.remove(&lookup as &dyn SessionKey));
+    let kept = SESSIONS.with_borrow_mut(|m| {
+        let k = m.remove(&lookup as &dyn SessionKey);
+        if k.as_ref().is_some_and(Session::needs_fill) {
+            sync_climbing_count(m);
+        }
+        k
+    });
     let session = match kept {
         Some(k) if k.global == global => update(s, t, inp, k, version, tail)
             .unwrap_or_else(|g| first(s, t, inp, g, version, tail_of(s, t, inp), false)),
@@ -267,6 +286,7 @@ fn rebuild_projection_miss_cold<S: TimelineHost>(
     super::lru::ensure_rest_hook();
     SESSIONS.with_borrow_mut(|m| {
         m.insert_or_evict(OwnedSessionKey(source_id, t.session.clone()), session);
+        sync_climbing_count(m);
     });
     rows
 }
@@ -623,6 +643,7 @@ fn inbox_hash<S: TimelineHost>(s: &S, t: &Transcript, shown: usize) -> u64 {
 pub(super) fn rest_trim_for(keep_sessions: Option<&[&str]>) -> Option<Vec<(u64, String)>> {
     SESSIONS.with(|c| c.try_borrow_mut().ok().map(|mut m| {
         match keep_sessions { Some([]) => m.trim_to(0), Some(ids) => m.retain_and_shrink(|k, _| ids.contains(&k.1.as_str())), None => m.trim_to(REST_KEPT) }
+        sync_climbing_count(&m);
         m.keys().map(|k| (k.0, k.1.clone())).collect()
     }))
 }
@@ -630,6 +651,7 @@ pub(super) fn forget_sessions(ids: &[String]) {
     SESSIONS.with(|c| {
         if let Ok(mut m) = c.try_borrow_mut() {
             m.retain_and_shrink(|k, _| !ids.iter().any(|id| id == &k.1));
+            sync_climbing_count(&m);
         }
     });
 }
@@ -644,6 +666,9 @@ pub fn wanted() -> u64 { WANTED.get() }
 /// Has the open session's partial projection project the rest, and asks for the next frame,
 /// whose build of the timeline shows it ([`wanted`]).
 pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
+    if CLIMBING_COUNT.get() == 0 {
+        return false;
+    }
     let Some(id) = s.active_session_id() else { return false };
     let source_id = s.transcript_source_id();
     let lookup = (source_id, id);
@@ -653,10 +678,19 @@ pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
         return false;
     }
     let filled = s.with_transcript(id, |t| {
-        let Some(k) = SESSIONS.with_borrow_mut(|m| m.remove(&lookup as &dyn SessionKey)) else { return false };
+        let Some(k) = SESSIONS.with_borrow_mut(|m| {
+            let k = m.remove(&lookup as &dyn SessionKey);
+            sync_climbing_count(m);
+            k
+        }) else {
+            return false;
+        };
         let inp = Inputs::read(s, t);
         let (k, landed) = fill(s, t, &inp, k);
-        SESSIONS.with_borrow_mut(|m| { m.insert_or_evict(OwnedSessionKey(source_id, id.to_owned()), k); });
+        SESSIONS.with_borrow_mut(|m| {
+            m.insert_or_evict(OwnedSessionKey(source_id, id.to_owned()), k);
+            sync_climbing_count(m);
+        });
         landed
     });
     // Climbing: the next frame projects the next span; nothing shows changed yet.

@@ -238,6 +238,21 @@ impl session_view::dock::DockHost for App {
     fn dock_pending(&self, id: &str) -> Vec<opencode_kit::model::Pending> {
         self.pending_for(id).into_iter().cloned().collect()
     }
+    fn dock_pending_stamp(&self, _id: &str) -> Option<u64> {
+        let pending = rune::Tracked::untracked(&self.pending);
+        if pending.is_empty() {
+            return Some(0);
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (
+            rune::Tracked::id(&self.pending),
+            rune::Tracked::version(&self.pending),
+            crate::session_cost::sessions_lineage_version(self),
+        )
+            .hash(&mut h);
+        Some(h.finish() | 1)
+    }
     fn dock_parent(&self, id: &str) -> Option<String> {
         self.session_untracked(id).and_then(|i| i.parent.as_deref().map(str::to_owned))
     }

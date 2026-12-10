@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use opencode_kit::model::{Message, Part, ToolStatus, Transcript};
+use opencode_kit::model::{Message, Part, ToolPart, ToolStatus, Transcript};
 use rune::{El, Icon, Shape, TextStyle, Tween, Tx, canvas, col, el, icon, row, text};
 use rune_knobs::{Group, Knob, Knobs};
 use serde_json::Value;
@@ -43,6 +43,12 @@ pub trait TodosHost: opencode_kernel::AppEnv {
     fn transcript(&self, id: &str) -> Option<&Transcript>;
     /// Monotonic version of `id`'s transcript family for plan caching.
     fn transcript_version(&self, id: &str) -> u64;
+    /// Monotonic summary version of `id`'s transcript that stays constant across pure
+    /// `Part::Text` / `Part::Reasoning` streaming deltas while advancing on every tool call,
+    /// step/message change, cold unpack, or unaccounted write.
+    fn transcript_summary_version(&self, id: &str) -> u64 {
+        self.transcript_version(id)
+    }
     /// Session `id`'s first message that may have changed since [`Self::transcript_version`]
     /// `since`, when only a streamed reply's writes came between; `None` when anything else may have.
     fn transcript_changed_from(&self, _id: &str, _since: u64) -> Option<usize> {
@@ -65,22 +71,37 @@ pub trait TodosHost: opencode_kernel::AppEnv {
     }
 }
 
-/// The session, transcripts version and revert a plan was read at; the shared plan; the message it is in.
-type PlanCache = Option<((String, u64, Option<String>), Rc<[Todo]>, Option<usize>)>;
+struct CachedPlan {
+    /// Data pointer address of the owning `TodosHost` so multiple hosts on one UI thread
+    /// (e.g. Storybook or multi-window) never share cached plans across matching local versions.
+    host_addr: usize,
+    session: String,
+    summary_ver: u64,
+    all_ver: u64,
+    revert: Option<String>,
+    todos: Rc<[Todo]>,
+    /// Message index of the latest completed `todowrite` call, if any.
+    at: Option<usize>,
+    /// `(tool_call_id, input_hash)` of the latest completed `todowrite` call so edits to the
+    /// same assistant message never re-decompress or re-parse `t.payload.input()`.
+    tool_key: Option<(Box<str>, u64)>,
+}
 
 thread_local! {
-    /// The open session's plan, and the session, transcripts version and revert it was read at.
-    static PLAN: std::cell::RefCell<PlanCache> = const { std::cell::RefCell::new(None) };
+    /// The open session's plan, and the session, transcript versions, revert, and tool key it was read at.
+    static PLAN: RefCell<Option<CachedPlan>> = const { RefCell::new(None) };
 }
 
 /// The plan in a transcript: the latest completed `todowrite` call's todos, among the messages
 /// a staged revert at `boundary` leaves.
 pub fn session_todos(t: &Transcript, boundary: Option<&str>) -> Vec<Todo> {
-    latest_plan(&t.messages[..t.visible_len(boundary)], 0).map_or_else(Vec::new, |(_, input)| parse(&input))
+    latest_plan_tool(&t.messages[..t.visible_len(boundary)], 0)
+        .map_or_else(Vec::new, |(_, tool)| parse(&tool.payload.input()))
 }
 
-/// The latest completed `todowrite` call among `messages[from..]`: its message and its input.
-fn latest_plan(messages: &[Message], from: usize) -> Option<(usize, Value)> {
+/// The latest completed `todowrite` call among `messages[from..]`: its message index and tool
+/// part, without decompressing or materializing `tool.payload.input()`.
+fn latest_plan_tool(messages: &[Message], from: usize) -> Option<(usize, &ToolPart)> {
     messages
         .iter()
         .enumerate()
@@ -92,7 +113,7 @@ fn latest_plan(messages: &[Message], from: usize) -> Option<(usize, Value)> {
         })
         .flat_map(|(i, a)| a.parts.iter().rev().map(move |p| (i, p)))
         .find_map(|(i, p)| match p {
-            Part::Tool(t) if t.status == ToolStatus::Completed && t.name == "todowrite" => Some((i, t.payload.input())),
+            Part::Tool(t) if t.status == ToolStatus::Completed && t.name == "todowrite" => Some((i, t.as_ref())),
             _ => None,
         })
 }
@@ -139,42 +160,70 @@ fn shown_todos_rc(host: &dyn TodosHost, id: &str) -> Rc<[Todo]> {
     }
     let Some(t) = host.transcript(id) else { return empty_todos() };
     let revert = host.session_revert(id);
-    // Every poll asks: the plan is read once per version of the transcripts, not by walking
-    // a long session back to its last plan each frame.
-    let t_ver = host.transcript_version(id);
+    // Every poll asks: key on summary version (invariant across streaming text/reasoning deltas)
+    // and the latest completed `todowrite` call's `(id, input_hash)` so streaming tokens or
+    // sibling tools in the same assistant message never re-decompress/re-parse `payload.input()`.
+    let host_addr = std::ptr::from_ref(host).cast::<()>().addr();
+    let s_ver = host.transcript_summary_version(id);
     let todos = PLAN.with_borrow_mut(|kept| {
-        if let Some(((sid, ver, rev), todos, at)) = kept.as_mut()
-            && sid == id
-            && rev.as_deref() == revert
+        if let Some(cached) = kept.as_mut()
+            && cached.host_addr == host_addr
+            && cached.session == id
+            && cached.revert.as_deref() == revert
         {
-            if *ver == t_ver {
-                return Rc::clone(todos);
+            if cached.summary_ver == s_ver {
+                return Rc::clone(&cached.todos);
             }
+            let all_ver = host.transcript_version(id);
             // A streamed reply's writes change only the messages from the one they name on
             // (`transcript_changed_from`): a plan found above them stands unless a newer one follows.
             let from = host
-                .transcript_changed_from(id, *ver)
-                .filter(|&low| at.is_none_or(|pos| pos < low))
+                .transcript_changed_from(id, cached.all_ver)
+                .filter(|&low| cached.at.is_none_or(|pos| pos < low))
                 .unwrap_or(0);
-            *ver = t_ver;
-            match latest_plan(&t.messages[..t.visible_len(revert)], from) {
-                Some((pos, input)) => {
-                    *todos = Rc::from(parse(&input));
-                    *at = Some(pos);
+            cached.summary_ver = s_ver;
+            cached.all_ver = all_ver;
+            match latest_plan_tool(&t.messages[..t.visible_len(revert)], from) {
+                Some((pos, tool)) => {
+                    let input_hash = tool.payload.summary().input.input_hash;
+                    let same_tool = cached
+                        .tool_key
+                        .as_ref()
+                        .is_some_and(|(cid, ch)| *cid == tool.id && *ch == input_hash);
+                    cached.at = Some(pos);
+                    if !same_tool {
+                        cached.todos = Rc::from(parse(&tool.payload.input()));
+                        cached.tool_key = Some((tool.id.clone(), input_hash));
+                    }
                 }
                 None if from > 0 => {}
                 None => {
-                    *todos = empty_todos();
-                    *at = None;
+                    cached.todos = empty_todos();
+                    cached.at = None;
+                    cached.tool_key = None;
                 }
             }
-            return Rc::clone(todos);
+            return Rc::clone(&cached.todos);
         }
-        let (todos, at): (Rc<[Todo]>, Option<usize>) = match latest_plan(&t.messages[..t.visible_len(revert)], 0) {
-            Some((at, input)) => (Rc::from(parse(&input)), Some(at)),
-            None => (empty_todos(), None),
+        let all_ver = host.transcript_version(id);
+        let (todos, at, tool_key) = match latest_plan_tool(&t.messages[..t.visible_len(revert)], 0) {
+            Some((pos, tool)) => (
+                Rc::from(parse(&tool.payload.input())),
+                Some(pos),
+                Some((tool.id.clone(), tool.payload.summary().input.input_hash)),
+            ),
+            None => (empty_todos(), None, None),
         };
-        *kept = Some(((id.to_owned(), t_ver, revert.map(str::to_owned)), Rc::clone(&todos), at));
+        *kept = Some(CachedPlan {
+            host_addr,
+            session: id.to_owned(),
+            summary_ver: s_ver,
+            all_ver,
+            revert: revert.map(str::to_owned),
+            todos: Rc::clone(&todos),
+            at,
+            tool_key,
+        });
         todos
     });
     if todos.iter().all(Todo::finished) { empty_todos() } else { todos }
@@ -194,17 +243,28 @@ pub const GROUP: Group = Group::new("Todo pill", "todos", &[CLOSE, BOUNCE]).unde
 /// filling its circle and striking its words on tracks of its own (t1150).
 type SeenVer = (bool, bool, u64, Option<String>);
 
-#[derive(Default)]
 pub struct Ticks {
     session: String,
-    seen: Vec<(String, Status)>,
+    seen: Rc<[Todo]>,
     growing: HashMap<usize, Fill>,
     /// The host's clock as of the last poll, which a filling todo is drawn at.
     now: f64,
-    /// Last checked `(running, has_transcript, transcript_version, revert)` while `growing` is empty.
+    /// Last checked `(running, has_transcript, summary_version, revert)` while `growing` is empty.
     /// Interior-mutable so advancing the cached version after a non-todo transcript edit skips
     /// mutating the tracked `Ticks` slot.
     seen_ver: RefCell<Option<SeenVer>>,
+}
+
+impl Default for Ticks {
+    fn default() -> Self {
+        Self {
+            session: String::new(),
+            seen: empty_todos(),
+            growing: HashMap::new(),
+            now: 0.0,
+            seen_ver: RefCell::new(None),
+        }
+    }
 }
 
 /// A todo finishing: its fill sweeps clockwise from the top, from the half it had round to a
@@ -259,7 +319,7 @@ pub fn sync(host: &mut dyn TodosHost, now: f64, tx: &mut Tx) -> bool {
     let Some(id_ref) = host.active_session_id() else { return false };
     let running = host.is_session_running(id_ref);
     let (has_t, t_ver, revert_ref) = if running {
-        (host.transcript(id_ref).is_some(), host.transcript_version(id_ref), host.session_revert(id_ref))
+        (host.transcript(id_ref).is_some(), host.transcript_summary_version(id_ref), host.session_revert(id_ref))
     } else {
         (false, 0, None)
     };
@@ -287,8 +347,7 @@ pub fn sync(host: &mut dyn TodosHost, now: f64, tx: &mut Tx) -> bool {
     let seen = host.todo_ticks();
     let quiet = seen.session == id_ref
         && seen.growing.is_empty()
-        && seen.seen.len() == todos.len()
-        && seen.seen.iter().zip(todos.iter()).all(|((c, st), t)| *c == t.content && *st == t.status);
+        && (Rc::ptr_eq(&seen.seen, &todos) || seen.seen == todos);
     if quiet {
         let mut sv = seen.seen_ver.borrow_mut();
         match &mut *sv {
@@ -317,13 +376,13 @@ pub fn sync(host: &mut dyn TodosHost, now: f64, tx: &mut Tx) -> bool {
     } else if !reduced && secs > 0.0 {
         let wrap = words_width(&todos);
         for (k, t) in todos.iter().enumerate() {
-            let was = ticks.seen.get(k).filter(|(c, _)| *c == t.content).map(|(_, st)| *st);
+            let was = ticks.seen.get(k).filter(|prev| prev.content == t.content).map(|prev| prev.status);
             if let Some(was) = was.filter(|st| *st != Status::Completed && t.status == Status::Completed) {
                 ticks.growing.insert(k, Fill::new(was, &t.content, wrap, now, secs, bounce));
             }
         }
     }
-    ticks.seen = todos.iter().map(|t| (t.content.clone(), t.status)).collect();
+    ticks.seen = Rc::clone(&todos);
     *ticks.seen_ver.borrow_mut() = Some((running, has_t, t_ver, revert_owned));
     ticks.growing.retain(|k, _| todos.get(*k).is_some_and(|t| t.status == Status::Completed));
     let filling = ticks.growing.values().any(|f| f.at(now).is_some());

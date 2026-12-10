@@ -108,6 +108,7 @@ pub struct Dock {
     pub typed: HashMap<String, TextEdit>,
     custom: HashSet<String>,
     pub permission: super::permission::QueueState,
+    pub(super) permission_sync: RefCell<Option<super::permission::SettledSync>>,
     arrival_guard: RefCell<ArrivalGuard>,
     pub secret: super::secret::State,
 }
@@ -142,6 +143,7 @@ impl Dock {
         self.arrival_guard.get_mut().step(ArrivalEvent::Forget(form));
         if matches!(&self.permission, super::permission::QueueState::Showing { request_id, .. } if request_id == form) {
             super::permission::step(&mut self.permission, super::permission::QueueEvent::Clear);
+            *self.permission_sync.get_mut() = None;
         }
         self.secret.forget(form);
     }

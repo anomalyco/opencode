@@ -11,15 +11,17 @@ use std::rc::Rc;
 type CodeLinks = Rc<HashMap<String, Option<String>>>;
 type MdMedia = crate::images::markdown::MdMedia;
 
-use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
-use rune_theme_opencode::icons as ic;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 
+mod wrap;
+
 pub use opencode_ui::style::*;
+pub use self::wrap::CodeWrap;
 
 /// A thought's Markdown: 13/20 at the body weight (`message-part.css:677-682`), stepping up to
 /// 13.5/21.5 in High-readability mode.
@@ -296,35 +298,6 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
     crate::disclosure::body_slot(section, closing)
 }
 
-/// Per-markdown code-block wrapping state (`Settings › Timeline › Wrap code blocks` plus any
-/// per-block hover toggles keyed by `"{scope}:{index}"`).
-#[derive(Clone, Default)]
-pub struct CodeWrap {
-    pub default: bool,
-    pub scope: Rc<str>,
-    pub overrides: Option<Rc<HashMap<String, bool>>>,
-    /// When set, `code_card` evaluates narrow-pane overflow for top-level code blocks via a
-    /// boolean `layout_with` predicate on this column frame key instead of reading exact width.
-    pub(crate) overflow_frame: Option<Rc<str>>,
-}
-
-impl CodeWrap {
-    pub fn of<S: TimelineHost>(s: &S, scope: &str) -> Self {
-        // Only this scope's toggles (`<scope>:<n>`), not every block's the window has.
-        let overrides = s
-            .code_wrap_overrides()
-            .map(|m| m.iter().filter(|(k, _)| k.strip_prefix(scope).is_some_and(|r| r.starts_with(':'))).map(|(k, &on)| (k.clone(), on)).collect::<HashMap<_, _>>())
-            .filter(|m| !m.is_empty())
-            .map(Rc::new);
-        Self { default: s.wrap_code_blocks(), scope: Rc::from(scope), overrides, overflow_frame: None }
-    }
-
-    pub(crate) fn with_overflow_frame(mut self, frame: Option<Rc<str>>) -> Self {
-        self.overflow_frame = frame;
-        self
-    }
-}
-
 /// `copied` are the copy buttons showing their ticks (`copied::current`), for code blocks' own.
 /// `chips` are the tooltips of the session chips in `src` (`session_chips::tips`), by link.
 /// `code_links` is the inline code naming files the host found (`TimelineHost::code_links`).
@@ -412,7 +385,7 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
     let MarkdownExtras { style, highlights, copied, tips, has_session_refs, has_fence, code_links, code_wrap, link_opts } = extras;
     let style = style.math_scale(crate::scroller::device_scale());
     let pal = *p;
-    let full = has_fence.then(|| Rc::new(style.clone()));
+    let full = has_fence.then(|| wrap::shared_markdown_style(&style));
     let code_key = code_links_key(code_links.as_deref());
     let CodeWrap { default: wrap_default, scope: wrap_scope, overrides: wrap_overrides, overflow_frame } = code_wrap;
     let override_scope = wrap_overrides.is_some().then(|| Rc::clone(&wrap_scope));
@@ -432,7 +405,7 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
             &copied, wrap_default, &wrap_scope, overflow_frame.as_deref(),
             crate::scroller::device_scale().to_bits(),
         ))
-        .code_frame(move |card, c| code_card::<S>(&pal, card, c, &copied, wrap_default, &wrap_scope, overflow_frame.as_deref()))
+        .code_frame(move |card, c| wrap::code_card::<S>(&pal, card, c, &copied, wrap_default, &wrap_scope, overflow_frame.as_deref()))
         .on_link_key((check_can_open_session, instant_external, code_key));
     md = if code_links.is_none() && !check_can_open_session && !instant_external {
         md.on_link_tx(|s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
@@ -580,7 +553,8 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
         // host rewrite or `table_fmt` in-place edit falls back cleanly to exact content checks.
         let verified_key = stream_key.filter(|k| streaming && rewritten.is_none() && !enhanced.is_edited() && k.len == md_src.len());
         let base = verified_key.map_or_else(|| Markdown::borrowed().streaming(streaming), Markdown::for_stream);
-        let has_fence = hints.map_or_else(|| md_src.contains("```") || md_src.contains("~~~"), |h| h.has_fence);
+        let has_fence = hints.map_or_else(|| md_src.contains("```") || md_src.contains("~~~"), |h| h.has_fence)
+            && wrap::may_have_mermaid_diagram(md_src);
         let mut md = configure_markdown::<S, _>(
             p,
             base,
@@ -618,143 +592,6 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
     } else {
         crate::table_fmt::with_enhanced_tables(raw_src, streaming, build)
     }
-}
-
-/// A code block with Desktop's hover toolbar (`markdown.css`'s `markdown-code-toolbar`): optional
-/// plugin actions, per-block Wrap button (when the block overflows), and Copy button, sitting 4 pt
-/// in from the top right over an opaque background fade that stops 1 pt inside the block's 0.5 pt
-/// border (`anomalyco/opencode#64545`, `#64576`).
-fn code_line_width_cached(source: &str) -> f32 {
-    use std::cell::{Cell, RefCell};
-    const KEPT: usize = 512;
-    thread_local! {
-        static CACHE: RefCell<crate::timeline::lru::SessionLru<(u64, usize, u64), f32, KEPT>> =
-            RefCell::new(crate::timeline::lru::SessionLru::new());
-        static PITCH: Cell<Option<(u64, bool, f32)>> = const { Cell::new(None) };
-    }
-    if source.is_empty() {
-        return 0.0;
-    }
-    let epoch = rune::text::font_epoch();
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    source.hash(&mut h);
-    let key = (h.finish(), source.len(), epoch);
-    CACHE.with_borrow_mut(|c| {
-        *c.get_or_insert_with(key, || {
-            let (fixed_pitch, wide_ascii) = match PITCH.get() {
-                Some((e, fp, wa)) if e == epoch => (fp, wa),
-                _ => {
-                    let w0 = rune::text::measure("0", &[], CODE, None).0;
-                    let wi = rune::text::measure("i", &[], CODE, None).0;
-                    let ww = rune::text::measure("W", &[], CODE, None).0;
-                    let fp = w0 > 0.0 && (w0 - wi).abs() < 0.01 && (w0 - ww).abs() < 0.01;
-                    let wa = w0.max(wi).max(ww).max(CODE.size) * 1.1;
-                    PITCH.set(Some((epoch, fp, wa)));
-                    (fp, wa)
-                }
-            };
-            let mut max_w = 0.0f32;
-            let mut widest_ascii: Option<(usize, &str)> = None;
-            for raw in source.split('\n') {
-                let trimmed = raw.strip_suffix('\r').unwrap_or(raw);
-                for line in trimmed.split('\r') {
-                    if line.is_empty() {
-                        continue;
-                    }
-                    let bytes = line.as_bytes();
-                    if fixed_pitch && bytes.iter().all(|&b| (0x20..0x7f).contains(&b) || b == b'\t') {
-                        let mut cols = 0usize;
-                        for &b in bytes {
-                            cols += if b == b'\t' { 4 - (cols % 4) } else { 1 };
-                        }
-                        if widest_ascii.is_none_or(|(best, _)| cols > best) {
-                            widest_ascii = Some((cols, line));
-                        }
-                    } else if !bytes.contains(&b'\t') && bytes.iter().all(|&b| (0x20..0x7f).contains(&b)) && (bytes.len() as f32) * wide_ascii <= max_w {
-                        continue;
-                    } else {
-                        max_w = max_w.max(rune::text::measure(line, &[], CODE, None).0);
-                    }
-                }
-            }
-            if let Some((_, line)) = widest_ascii {
-                max_w = max_w.max(rune::text::measure(line, &[], CODE, None).0);
-            }
-            max_w
-        }).0
-    })
-}
-
-fn code_card_overflows(c: &rune_kit::CodeFrame<'_>, scale: f32, overflow_frame: Option<&str>) -> bool {
-    if c.overflows_at(scale) {
-        return true;
-    }
-    let Some(frame) = overflow_frame else {
-        return false;
-    };
-    let widest = code_line_width_cached(c.source);
-    if widest <= 0.0 {
-        return false;
-    }
-    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-    let border_side = (0.5 * s + 1.0 / 64.0).floor().max(1.0) / s;
-    let needed = widest + 24.0 + 2.0 * border_side;
-    let max_w = content_w().max(0.0);
-    let side_pad = sides();
-    rune::memo::layout_with(frame, move |r| (r[2] - side_pad).clamp(0.0, max_w) < needed).unwrap_or(false)
-}
-
-fn code_card<S: TimelineHost>(p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, copied: &[String], wrap_default: bool, scope: &str, overflow_frame: Option<&str>) -> El {
-    let key = copy_key("code-copy", &(c.index, c.source));
-    let copy = copy_button::<S>(p, c.source, key, opencode_i18n::t!("ui.message.copy"), copied);
-    let actions = if c.open { Vec::new() } else { S::code_block_actions(p, c.language, c.source) };
-    let wrap = (!c.open && code_card_overflows(c, crate::scroller::device_scale(), overflow_frame))
-        .then(|| wrap_button::<S>(p, format!("{scope}:{}", c.index), c.wrapped, wrap_default));
-    // `markdown.css:421-432` (UP-065 #64576): opaque code background behind the hover buttons,
-    // fading 24 pt left and 8 pt down so lines soften instead of cutting, stopping 1 pt inside
-    // the block's 0.5 pt hairline border (`inset: -3px -3px -8px -24px` around the 4 pt-inset buttons).
-    let backdrop = el()
-        .key("code-actions-bg").pin(Some(-24.0), Some(-3.0), Some(-3.0), Some(-8.0))
-        .clip_fade_linear(24.0, 0.0, 0.0, 8.0).inert()
-        .child(el().w_full().h_full().radius(5.0).fill(p.code_bg));
-    let buttons = row().key("code-actions").gap(2.0).pin(None, Some(4.0), Some(4.0), None)
-        .child(backdrop).children(actions).children(wrap).child(copy);
-    // It also shows while the keyboard is on it or a plugin's action beside it
-    // (`markdown.css:379-382`'s `:focus-within`), and always where nothing hovers: its
-    // `opacity: 0` is `@media (hover: hover)` only (`markdown.css:359`).
-    let idle = if hover_none() { 1.0 } else { 0.0 };
-    col().w_full().hover_group_focus().hover_motion(HOVER_FADE, HOVER_FADE)
-        .child(card).child(buttons.group_opacity(idle, 1.0))
-}
-
-/// The 24 pt ghost button that toggles soft-wrapping for one code block (`markdown.tsx:240-264`).
-fn wrap_button<S: TimelineHost>(p: &Pal, key: String, wrapped: bool, wrap_default: bool) -> El {
-    let label = if wrapped { opencode_i18n::t!("ui.message.unwrapLines") } else { opencode_i18n::t!("ui.message.wrapLines") };
-    row()
-        .key("wrap").role("button").label(label).help(label).help_above()
-        .size(24.0, 24.0).center().radius(6.0).focus_default(p)
-        .hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
-        .on_press(move |s: &mut S, _tx: &mut Tx| {
-            let next = !wrapped;
-            // Choosing the default again follows Settings › Timeline › Wrap code blocks from then on.
-            s.set_code_wrap_override(key.clone(), (next != wrap_default).then_some(next));
-        })
-        .child(icon(&ic::TEXT_WRAP, 16.0).color(p.icon_muted))
-}
-
-/// A copy button's `copied::mark_copied` mark: `prefix` and a hash of `what`.
-fn copy_key(prefix: &str, what: &impl Hash) -> String {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    what.hash(&mut h);
-    format!("{prefix}-{:016x}", h.finish())
-}
-
-/// The 24 pt ghost button that copies `text`, its glyph a tick for a moment after (while
-/// `copied` holds its `key`), its tooltip `label` until then.
-fn copy_button<S: TimelineHost>(p: &Pal, text: &str, key: String, label: &'static str, copied: &[String]) -> El {
-    let done = copied.contains(&key);
-    let glyph = icon(if done { &ic::CHECK } else { &ic::OUTLINE_COPY }, 16.0).color(p.icon_muted);
-    crate::copied::icon_button::<S>(p, "copy", key, done, label, true, glyph, text.to_owned())
 }
 
 /// `markdown_view` with its body text in `color`, its diagrams at most `width` points wide.
