@@ -12,17 +12,20 @@
 //! holds still ([`preview_place`], as the place is written), and, streaming or not, as the
 //! window hides, closes or quits. A streamed token or a scroll step never writes it.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use opencode_kit::model::{CompactionStatus, Message, Part, ToolStatus, Transcript, preview};
 use opencode_kit::servers::ServerKey;
 
 use crate::state::{PreviewDebounceEffect, PreviewDebounceEvent};
 use crate::{RestoreHost, RestoreRoute};
+
+mod previews;
+
+pub use previews::Previews;
+use previews::{EncodeGuard, EncodedPreview, KeptOlder, KeptPreview, PreviewEncodeEffect, PreviewEncodeEvent, WorkerOutcome};
 
 /// A preview stays inside the boot record's first read (64 KiB pages).
 const BYTES: usize = 48 * 1024;
@@ -33,208 +36,6 @@ const MAX_BOOT_PREVIEWS: usize = 16;
 /// Post-launch window (seconds) after which unconsumed boot-packet previews are dropped so tabs
 /// opened later fall back to on-demand SQLite copies instead of pinning boot buffers indefinitely.
 pub const BOOT_PREVIEW_TTL_SECS: f64 = 30.0;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum KeptOlder {
-    /// Seeded from a boot preview; refreshed on the first live stamp change without forcing a
-    /// rewrite while still displaying the cold boot preview.
-    Unknown,
-    /// Matches the last value written to `rune.preview.older`.
-    Persisted(bool),
-    /// Was `Persisted(true)` when pruned from `rune.preview.older` while closed; triggers
-    /// re-inserting `true` (without rewriting identical preview bytes) once the tab reopens.
-    Pruned,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct KeptPreview {
-    stamp: u64,
-    turn: Option<usize>,
-    /// `(len, hash)` of the last v7 `session_preview` payload read from or written to storage,
-    /// avoiding disk rewrites when volatile `updated_at` / earlier-turn edits leave bytes identical.
-    bytes_sig: Option<(usize, u64)>,
-    older: KeptOlder,
-}
-
-impl KeptPreview {
-    fn matches(self, stamp: u64, turn: Option<usize>) -> bool {
-        self.stamp == stamp && self.turn == turn && self.older != KeptOlder::Pruned
-    }
-}
-
-struct EncodedPreview {
-    seq: u64,
-    server: String,
-    id: String,
-    stamp: u64,
-    turn: Option<usize>,
-    updated: i64,
-    bytes: Vec<u8>,
-    sig: (usize, u64),
-    older: bool,
-}
-
-enum WorkerOutcome {
-    Finished(EncodedPreview),
-    Aborted { id: String, seq: u64 },
-}
-
-/// RAII guard moved into off-UI preview jobs so dropped, stranded, or panicking workers clear
-/// [`PreviewEncodeState::Encoding`] instead of stranding the session forever.
-struct EncodeGuard {
-    id: String,
-    seq: u64,
-    completed: bool,
-    outcomes: Arc<Mutex<Vec<WorkerOutcome>>>,
-    has_outcomes: Arc<AtomicBool>,
-    wake: Option<rune::Waker>,
-}
-
-impl EncodeGuard {
-    fn push(&mut self, outcome: WorkerOutcome) {
-        self.outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(outcome);
-        self.has_outcomes.store(true, Ordering::Release);
-        if let Some(w) = self.wake.take() { w(); }
-    }
-
-    fn finish(mut self, ep: EncodedPreview) {
-        self.completed = true;
-        self.push(WorkerOutcome::Finished(ep));
-    }
-}
-
-impl Drop for EncodeGuard {
-    fn drop(&mut self) {
-        if !self.completed {
-            let id = std::mem::take(&mut self.id);
-            self.push(WorkerOutcome::Aborted { id, seq: self.seq });
-        }
-    }
-}
-
-/// Explicit per-session state machine for off-UI preview encoding (`Idle` entries are removed
-/// from `PreviewsInner::encoding` so the map stays empty at rest).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum PreviewEncodeState {
-    #[default]
-    Idle,
-    Encoding { seq: u64, server: String, stamp: u64, turn: Option<usize> },
-}
-
-enum PreviewEncodeEvent {
-    Start { seq: u64, server: String, stamp: u64, turn: Option<usize> },
-    Cancel,
-    Finished { seq: u64 },
-    Aborted { seq: u64 },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PreviewEncodeEffect { None, Accept }
-
-impl PreviewEncodeState {
-    fn is_encoding(&self, server: &str, stamp: u64, turn: Option<usize>) -> bool {
-        matches!(self, Self::Encoding { server: s, stamp: st, turn: tu, .. } if s == server && *st == stamp && *tu == turn)
-    }
-
-    fn step(&mut self, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
-        match (&*self, event) {
-            (_, PreviewEncodeEvent::Start { seq, server, stamp, turn }) => { *self = Self::Encoding { seq, server, stamp, turn }; PreviewEncodeEffect::None }
-            (_, PreviewEncodeEvent::Cancel) => { *self = Self::Idle; PreviewEncodeEffect::None }
-            (Self::Encoding { seq: cur, .. }, PreviewEncodeEvent::Finished { seq }) if *cur == seq => { *self = Self::Idle; PreviewEncodeEffect::Accept }
-            (Self::Encoding { seq: cur, .. }, PreviewEncodeEvent::Aborted { seq }) if *cur == seq => { *self = Self::Idle; PreviewEncodeEffect::None }
-            _ => PreviewEncodeEffect::None,
-        }
-    }
-}
-
-#[derive(Default)]
-struct PreviewsInner {
-    kept: HashMap<String, KeptPreview>,
-    next_seq: u64,
-    encoding: HashMap<String, PreviewEncodeState>,
-}
-
-impl PreviewsInner {
-    fn step_encode(&mut self, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
-        match event {
-            PreviewEncodeEvent::Start { .. } => self.encoding.entry(id.to_owned()).or_default().step(event),
-            other => {
-                let Some(state) = self.encoding.get_mut(id) else { return PreviewEncodeEffect::None };
-                let effect = state.step(other);
-                if *state == PreviewEncodeState::Idle { self.encoding.remove(id); }
-                effect
-            }
-        }
-    }
-}
-
-/// What each session's preview was last written (or read) from: its messages' stamp, the turn the
-/// place it starts from stood in, and the payload signature for skipping byte-identical writes
-/// (`RefCell` so write-behind updates never bump the `RESTORE` tracked slot).
-#[derive(Default)]
-pub struct Previews {
-    inner: RefCell<PreviewsInner>,
-    outcomes: Arc<Mutex<Vec<WorkerOutcome>>>,
-    has_outcomes: Arc<AtomicBool>,
-}
-
-impl Previews {
-    fn get(&self, id: &str) -> Option<KeptPreview> { self.inner.borrow().kept.get(id).copied() }
-    fn len(&self) -> usize { self.inner.borrow().kept.len() }
-    fn retain_kept(&self, keep: impl FnMut(&String, &mut KeptPreview) -> bool) { self.inner.borrow_mut().kept.retain(keep); }
-    fn cancel_pending(&self, id: &str) { self.inner.borrow_mut().step_encode(id, PreviewEncodeEvent::Cancel); }
-    fn step_outcome(&self, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect { self.inner.borrow_mut().step_encode(id, event) }
-
-    fn is_encoding(&self, id: &str, server: &str, stamp: u64, turn: Option<usize>) -> bool {
-        self.inner.borrow().encoding.get(id).is_some_and(|st| st.is_encoding(server, stamp, turn))
-    }
-
-    fn insert_kept(&self, id: String, kept: KeptPreview) {
-        let mut inner = self.inner.borrow_mut();
-        inner.step_encode(&id, PreviewEncodeEvent::Cancel);
-        inner.kept.insert(id, kept);
-    }
-
-    fn start_encode(&self, id: &str, server: String, stamp: u64, turn: Option<usize>) -> (u64, Arc<Mutex<Vec<WorkerOutcome>>>, Arc<AtomicBool>) {
-        let mut inner = self.inner.borrow_mut();
-        inner.next_seq = inner.next_seq.wrapping_add(1).max(1);
-        let seq = inner.next_seq;
-        inner.step_encode(id, PreviewEncodeEvent::Start { seq, server, stamp, turn });
-        (seq, self.outcomes.clone(), self.has_outcomes.clone())
-    }
-
-    fn mark_closed_pruned(&self, keep_id: &str, tabs: &[String]) {
-        for (session, entry) in &mut self.inner.borrow_mut().kept {
-            if session != keep_id && entry.older == KeptOlder::Persisted(true) && !tabs.contains(session) {
-                entry.older = KeptOlder::Pruned;
-            }
-        }
-    }
-
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        let mut total = 0usize;
-        if let Ok(inner) = self.inner.try_borrow() {
-            total = total
-                .saturating_add(inner.kept.capacity().saturating_mul(size_of::<String>() + size_of::<KeptPreview>() + 1))
-                .saturating_add(inner.encoding.capacity().saturating_mul(size_of::<String>() + size_of::<PreviewEncodeState>() + 1));
-            for k in inner.kept.keys() { total = total.saturating_add(k.capacity()); }
-            for (k, st) in &inner.encoding {
-                total = total.saturating_add(k.capacity());
-                if let PreviewEncodeState::Encoding { server, .. } = st { total = total.saturating_add(server.capacity()); }
-            }
-        }
-        if let Ok(outcomes) = self.outcomes.try_lock() {
-            total = total.saturating_add(outcomes.capacity().saturating_mul(size_of::<WorkerOutcome>()));
-            for item in outcomes.iter() {
-                match item {
-                    WorkerOutcome::Finished(ep) => total = total.saturating_add(ep.server.capacity()).saturating_add(ep.id.capacity()).saturating_add(ep.bytes.capacity()),
-                    WorkerOutcome::Aborted { id, .. } => total = total.saturating_add(id.capacity()),
-                }
-            }
-        }
-        total
-    }
-}
 
 /// Content signature `(byte_len, hash)` scoped by `server` for skipping byte-identical writes.
 pub(crate) fn payload_sig(server: &str, bytes: &[u8]) -> (usize, u64) {
@@ -445,7 +246,8 @@ fn commit_preview(host: &mut dyn RestoreHost, ep: EncodedPreview) {
     }
 }
 
-/// Drains finished or aborted off-UI preview worker outcomes through [`PreviewEncodeState`].
+/// Drains finished or aborted off-UI preview worker outcomes through
+/// [`PreviewEncodeState`](previews::PreviewEncodeState).
 fn flush_encoded_previews(host: &mut dyn RestoreHost) {
     let has_outcomes = &host.restore().previews.has_outcomes;
     if !has_outcomes.load(Ordering::Acquire) || !has_outcomes.swap(false, Ordering::AcqRel) { return; }
