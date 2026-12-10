@@ -594,5 +594,7 @@
   "rune.settings.shortcuts.leader.title": "Terminal leader key",
   "rune.settings.shortcuts.leader.description": "Pass shortcuts directly to the terminal. Press the leader key first to run an OpenCode shortcut, or press it twice to send it to the terminal.",
   "rune.settings.shortcuts.leader.off": "Off",
-  "rune.settings.shortcuts.leader.clear": "Clear"
+  "rune.settings.shortcuts.leader.clear": "Clear",
+  "rune.server.remove.title": "Remove {{server}}?",
+  "rune.server.remove.description": "It leaves your server list. Its projects and sessions stay on the server, and you can add it again by its address."
 }

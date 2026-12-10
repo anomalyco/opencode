@@ -3,7 +3,7 @@
 //! its health (`/api/info`, as Desktop's health check reads it). They join the app's registry of
 //! servers beside the plugins' sources (`plugin_host::servers::all`), keyed by address as Desktop
 //! keys them, one list every window shares: a server is added to the app, not switched to by a
-//! window. Add server and Edit server are [`dialog`], over [`machine`].
+//! window. Add server and Edit server are [`dialog`], over [`machine`]; Remove… asks in [`remove`].
 
 pub mod dialog;
 mod half;
@@ -12,6 +12,7 @@ pub mod indicator;
 pub mod machine;
 pub mod pairing;
 pub mod registry;
+pub mod remove;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sidecar;

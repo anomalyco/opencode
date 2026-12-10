@@ -526,7 +526,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn open_server_dialog(&mut self, edit_url: Option<&str>, tx: &mut Tx) {
         let _ = (edit_url, tx);
     }
-    fn remove_http_server(&mut self, url: &str, tx: &mut Tx) {
+    /// Remove… on a saved server: asks before the server at `url` goes.
+    fn ask_remove_http_server(&mut self, url: &str, tx: &mut Tx) {
         let _ = (url, tx);
     }
     fn server_is_hidden(&self, key: &ServerKey) -> bool {

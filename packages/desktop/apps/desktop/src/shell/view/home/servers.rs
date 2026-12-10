@@ -260,7 +260,7 @@ pub(super) fn choose_project(s: &mut App, key: &ServerKey, tx: &mut Tx) {
 }
 
 /// `ServerRowMenuView`: Edit (an added server's), Hide from project list (the app's own, while
-/// another shows), then Remove (an added server's).
+/// another shows), then Remove… (an added server's, which asks first).
 fn open_menu(s: &mut App, key: &ServerKey, tx: &mut Tx) {
     let Some(v) = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().find(|v| v.key == *key) else { return };
     let http = match &v.conn {
@@ -278,7 +278,7 @@ fn open_menu(s: &mut App, key: &ServerKey, tx: &mut Tx) {
         menu = menu.item(Item::new("hide", t!("server.menu.hide")));
     }
     if http.is_some() {
-        menu = menu.separator().item(Item::new("remove", t!("dialog.server.menu.remove")));
+        menu = menu.separator().item(Item::new("remove", format!("{}…", t!("dialog.server.menu.remove"))));
     }
     let key = key.clone();
     popup::open_drawn(s, menu, menu_key(&key), tx, move |s: &mut App, picked, tx| match (picked, &http) {
@@ -287,11 +287,7 @@ fn open_menu(s: &mut App, key: &ServerKey, tx: &mut Tx) {
             tx.instant();
             s.set_server_hidden_tx(&key, true, tx);
         }
-        (Some("remove"), Some(url)) => {
-            tx.instant();
-            crate::servers::remove_offering(s, url);
-            crate::servers::dialog::sync(s, tx);
-        }
+        (Some("remove"), Some(url)) => crate::servers::remove::ask(s, url, tx),
         _ => {}
     });
 }

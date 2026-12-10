@@ -454,9 +454,8 @@ impl SettingsHost for App {
         crate::servers::dialog::open(self, edit_url, tx);
     }
 
-    fn remove_http_server(&mut self, url: &str, tx: &mut Tx) {
-        crate::servers::remove_offering(self, url);
-        crate::servers::dialog::sync(self, tx);
+    fn ask_remove_http_server(&mut self, url: &str, tx: &mut Tx) {
+        crate::servers::remove::ask(self, url, tx);
     }
 
     fn set_server_hidden(&mut self, key: &ServerKey, hidden: bool, tx: &mut Tx) {

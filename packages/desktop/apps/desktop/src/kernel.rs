@@ -328,6 +328,11 @@ pub fn build() -> Kernel<App> {
             .above("plugin.dialog")
             .with_dismiss(crate::servers::dialog::close),
     );
+    b.register_overlay(
+        pal_overlay!(crate::servers::remove::OVERLAY_ID, layer::ELEVATED_DIALOG, |s, p, cx| crate::servers::remove::view(s, &p, cx))
+            .above(crate::servers::dialog::OVERLAY_ID)
+            .with_dismiss(crate::servers::remove::cancel),
+    );
     b.register_escape_layer(
         EscapeLayer::<App>::new("escape.tool_step", escape_band::FALLBACK, |s| s.tool_view_open(), |s, _, tx| { s.dismiss_tool_step(tx); })
             .after("escape.toast"),
@@ -358,7 +363,7 @@ pub fn build() -> Kernel<App> {
         crate::events::TAIL_CHANGE, crate::events::STREAM_GAPS,
         crate::speech::SPEECH, crate::crash_notice::CRASH_NOTICE, crate::deep_links::LOOKUPS,
         crate::diag_capture::DIAG_CAPTURE, crate::export_logs::EXPORT_LOGS,
-        crate::key_sequence::SEQUENCE, crate::servers::dialog::DIALOG,
+        crate::key_sequence::SEQUENCE, crate::servers::dialog::DIALOG, crate::servers::remove::REMOVE,
         crate::shell::memory_reclaim::SWEEP, crate::shell::tab_hibernate::HIBERNATE,
         crate::servers::health::HEALTH_WAKE, crate::plugin_host::native::embeds::EMBEDS,
         crate::plugin_host::aux_windows::AUX_MANAGER, crate::plugin_host::aux_windows::AUX_HOST,
