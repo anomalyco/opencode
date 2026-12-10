@@ -23,6 +23,29 @@ pub(crate) struct CallbackState {
     pub(crate) events: Vec<VtEvent>,
 }
 
+impl CallbackState {
+    /// Approximate Rust-heap bytes retained by the pinned callback box and its scratch queues.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.pty_writes.capacity())
+            .saturating_add(
+                self.events
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<VtEvent>()),
+            )
+    }
+
+    /// Releases retained capacity on empty callback queues once the terminal settles idle.
+    pub(crate) fn trim_idle(&mut self) {
+        if self.pty_writes.is_empty() && self.pty_writes.capacity() > 0 {
+            self.pty_writes.shrink_to(0);
+        }
+        if self.events.is_empty() && self.events.capacity() > 0 {
+            self.events.shrink_to(0);
+        }
+    }
+}
+
 /// Heap-allocated [`CallbackState`] pinned at a stable address behind `UnsafeCell` so moving or
 /// borrowing [`super::OwnedTerminal`] never retags the `userdata` pointer registered with C.
 pub(super) struct CallbackBox(NonNull<UnsafeCell<CallbackState>>);

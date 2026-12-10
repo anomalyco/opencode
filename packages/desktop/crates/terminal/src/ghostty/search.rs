@@ -58,6 +58,7 @@ enum SearchEvent<'a> {
     Clear,
     SetNeedle(&'a str),
     Select { older: bool },
+    ReleaseIdle,
 }
 
 enum SearchEffect<'a> {
@@ -65,6 +66,7 @@ enum SearchEffect<'a> {
     ClearNeedle,
     ApplyNeedle(&'a str),
     StepMatch { older: bool },
+    Release(SearchHandle),
 }
 
 impl SearchState {
@@ -103,6 +105,12 @@ impl SearchState {
             (state @ (Self::Uninit | Self::Idle(_)), SearchEvent::Select { .. }) => {
                 (state, SearchEffect::None)
             }
+            (Self::Idle(handle), SearchEvent::ReleaseIdle) => {
+                (Self::Uninit, SearchEffect::Release(handle))
+            }
+            (state @ (Self::Uninit | Self::Active(_)), SearchEvent::ReleaseIdle) => {
+                (state, SearchEffect::None)
+            }
         };
         *self = next;
         effect
@@ -139,6 +147,19 @@ impl OwnedTerminal {
         stepped
     }
 
+    /// Whether an inactive (`Idle`) `GhosttySearch` handle is retained and can be freed while idle.
+    #[inline]
+    pub(crate) fn has_idle_search(&self) -> bool {
+        matches!(self.search, SearchState::Idle(_))
+    }
+
+    /// Frees an inactive (`Idle`) `GhosttySearch` handle so idle terminals release its C buffers.
+    /// Active searches remain attached.
+    pub(crate) fn release_idle_search(&mut self) {
+        let effect = self.search.step(SearchEvent::ReleaseIdle, None);
+        self.apply_search_effect(effect);
+    }
+
     fn alloc_search(&self) -> Option<SearchHandle> {
         let mut raw: GhosttySearch = std::ptr::null_mut();
         // SAFETY: `self` is live and outlives the returned handle because `OwnedTerminal` declares
@@ -156,11 +177,15 @@ impl OwnedTerminal {
     }
 
     fn apply_search_effect(&mut self, effect: SearchEffect<'_>) {
+        if let SearchEffect::Release(handle) = effect {
+            drop(handle);
+            return;
+        }
         let Some(search) = self.search.handle() else {
             return;
         };
         let (opt, needle_val) = match effect {
-            SearchEffect::None => return,
+            SearchEffect::None | SearchEffect::Release(_) => return,
             SearchEffect::ClearNeedle => (GHOSTTY_SEARCH_OPT_NEEDLE, None),
             SearchEffect::ApplyNeedle(needle) => (
                 GHOSTTY_SEARCH_OPT_NEEDLE,

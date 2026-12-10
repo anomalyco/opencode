@@ -1,37 +1,84 @@
 use std::cmp::Reverse;
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 use memchr::memmem::Finder;
 
-use crate::{MAX_PACKED_BYTES, SearchFold, checked_packed_end};
+use crate::packed_paths::PackedPaths;
+use crate::{SearchFold, checked_packed_end};
 
 /// The least score of a row that holds the query as a substring: a subsequence scores less.
 pub const SUBSTRING: i32 = 5_000;
+
+const ASCII_LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
+
+struct NonAsciiFold {
+    id: u32,
+    folded: Box<str>,
+    /// Matches `ArenaText::Owned`'s `originals` gate: `true` iff
+    /// `SearchFold::for_query(raw) != SearchFold::default()`, so marked queries re-fold only
+    /// rows that carry query-distinguishable marks (preserving exact NFKC parity and avoiding
+    /// redundant folding on CJK paths).
+    precise: bool,
+}
+
+enum ArenaText {
+    Owned {
+        data: String,
+        /// Byte end offset in `data` for each row (`u32` halves end-offset memory and doubles
+        /// cache density; rows that would push `data` past `MAX_PACKED_BYTES` store an empty slice
+        /// so row IDs remain aligned without panicking or wrapping).
+        ends: Vec<u32>,
+    },
+    /// Zero-copy shared workspace path table (`Arc<PackedPaths>`), avoiding a second multi-MiB
+    /// lowercased string copy. ASCII rows fold on the fly; non-ASCII rows store their loosely
+    /// folded form in `non_ascii_folded` (sorted by row ID).
+    SharedAscii {
+        paths: Arc<PackedPaths>,
+        non_ascii_folded: Box<[NonAsciiFold]>,
+    },
+}
+
+impl Default for ArenaText {
+    fn default() -> Self {
+        Self::Owned {
+            data: String::new(),
+            ends: Vec::new(),
+        }
+    }
+}
+
+struct FirstLetters {
+    limit: usize,
+    slots: Box<[OnceLock<Box<[u32]>>; 26]>,
+}
 
 /// Dense folded strings and a transposed character mask: one AND discards up to
 /// 64 rows. IDs are insertion-order indices into the caller's immutable snapshot.
 #[derive(Default)]
 pub struct SearchArena {
-    data: String,
-    /// Byte end offset in `data` for each row (`u32` halves end-offset memory and doubles
-    /// cache density; rows that would push `data` past `MAX_PACKED_BYTES` store an empty slice
-    /// so row IDs remain aligned without panicking or wrapping).
-    ends: Vec<u32>,
+    text: ArenaText,
     masks: Vec<[u64; 64]>,
-    // Non-ASCII rows only: a query that specifies accents can ask for the original.
+    // Non-ASCII rows only (in `ArenaText::Owned`): a query that specifies accents can ask for the original.
     originals: Vec<(usize, Box<str>)>,
-    first_letters: Option<(usize, Box<[Vec<usize>; 26]>)>,
+    first_letters: Option<FirstLetters>,
+}
+
+#[inline]
+fn byte_bit(b: u8) -> u64 {
+    1u64 << match b {
+        b'a'..=b'z' => b - b'a',
+        b'0'..=b'9' => 26 + b - b'0',
+        _ => 36 + b % 28,
+    }
 }
 
 fn mask(s: &str) -> u64 {
-    s.bytes().fold(0, |m, b| {
-        m | 1
-            << match b {
-                b'a'..=b'z' => b - b'a',
-                b'0'..=b'9' => 26 + b - b'0',
-                _ => 36 + b % 28,
-            }
-    })
+    s.bytes().fold(0, |m, b| m | byte_bit(b))
+}
+
+fn mask_ascii_ci(s: &str) -> u64 {
+    s.bytes().fold(0, |m, b| m | byte_bit(b.to_ascii_lowercase()))
 }
 
 fn boundary(c: u8) -> bool {
@@ -39,35 +86,118 @@ fn boundary(c: u8) -> bool {
 }
 
 impl SearchArena {
-    pub(crate) fn with_capacity(rows: usize, bytes: usize) -> Self {
+    /// Builds an arena sharing `paths` directly with zero copy of ASCII path text.
+    pub(crate) fn from_packed(paths: Arc<PackedPaths>) -> Self {
+        let len = paths.len();
+        let mut masks = vec![[0u64; 64]; len.div_ceil(64)];
+        let mut non_ascii_folded: Vec<NonAsciiFold> = Vec::new();
+        for (id, p) in paths.iter().enumerate() {
+            let mut m = if p.is_ascii() {
+                mask_ascii_ci(p)
+            } else {
+                let folded = SearchFold::default().fold(p);
+                let m = mask(&folded);
+                if let Ok(id32) = u32::try_from(id) {
+                    non_ascii_folded.push(NonAsciiFold {
+                        id: id32,
+                        folded: folded.into_boxed_str(),
+                        precise: SearchFold::for_query(p) != SearchFold::default(),
+                    });
+                }
+                m
+            };
+            let block = &mut masks[id / 64];
+            let bit = 1u64 << (id % 64);
+            while m != 0 {
+                block[m.trailing_zeros() as usize] |= bit;
+                m &= m - 1;
+            }
+        }
         Self {
-            data: String::with_capacity(bytes.min(MAX_PACKED_BYTES)),
-            ends: Vec::with_capacity(rows),
-            masks: Vec::with_capacity(rows.div_ceil(64)),
+            text: ArenaText::SharedAscii {
+                paths,
+                non_ascii_folded: non_ascii_folded.into_boxed_slice(),
+            },
+            masks,
             originals: Vec::new(),
             first_letters: None,
         }
     }
 
+    #[inline]
+    fn row_count(&self) -> usize {
+        match &self.text {
+            ArenaText::Owned { ends, .. } => ends.len(),
+            ArenaText::SharedAscii { paths, .. } => paths.len(),
+        }
+    }
+
+    fn ensure_owned(&mut self) {
+        let ArenaText::SharedAscii { paths, non_ascii_folded } = &self.text else {
+            return;
+        };
+        let mut data = String::with_capacity(paths.data_len());
+        let mut ends = Vec::with_capacity(paths.len());
+        for (id, p) in paths.iter().enumerate() {
+            if p.is_ascii() {
+                let start = data.len();
+                if let Some(end) = checked_packed_end(start, p.len()) {
+                    data.push_str(p);
+                    data[start..].make_ascii_lowercase();
+                    ends.push(end);
+                } else {
+                    ends.push(ends.last().copied().unwrap_or(0));
+                }
+            } else {
+                let cached = u32::try_from(id)
+                    .ok()
+                    .and_then(|id32| non_ascii_folded.binary_search_by_key(&id32, |r| r.id).ok())
+                    .map(|i| &non_ascii_folded[i]);
+                let owned;
+                let (folded, precise) = match cached {
+                    Some(entry) => (entry.folded.as_ref(), entry.precise),
+                    None => {
+                        owned = SearchFold::default().fold(p);
+                        (owned.as_str(), SearchFold::for_query(p) != SearchFold::default())
+                    }
+                };
+                if let Some(end) = checked_packed_end(data.len(), folded.len()) {
+                    data.push_str(folded);
+                    if precise {
+                        self.originals.push((id, p.into()));
+                    }
+                    ends.push(end);
+                } else {
+                    ends.push(ends.last().copied().unwrap_or(0));
+                }
+            }
+        }
+        self.text = ArenaText::Owned { data, ends };
+    }
+
     pub fn push(&mut self, text: &str) -> usize {
         self.first_letters = None;
-        let id = self.ends.len();
+        self.ensure_owned();
+        let ArenaText::Owned { data, ends } = &mut self.text else {
+            unreachable!("ensure_owned converts SharedAscii to Owned");
+        };
+        let id = ends.len();
         if id.is_multiple_of(64) {
             self.masks.push([0; 64]);
         }
-        let start = self.data.len();
+        let start = data.len();
         let end = if text.is_ascii() {
             let end = checked_packed_end(start, text.len());
             if end.is_some() {
-                self.data.push_str(text);
-                self.data[start..].make_ascii_lowercase();
+                data.push_str(text);
+                data[start..].make_ascii_lowercase();
             }
             end
         } else {
             let folded = SearchFold::default().fold(text);
             let end = checked_packed_end(start, folded.len());
             if end.is_some() {
-                self.data.push_str(&folded);
+                data.push_str(&folded);
                 if SearchFold::for_query(text) != SearchFold::default() {
                     self.originals.push((id, text.into()));
                 }
@@ -75,11 +205,11 @@ impl SearchArena {
             end
         };
         let Some(end) = end else {
-            self.ends.push(self.ends.last().copied().unwrap_or(0));
+            ends.push(ends.last().copied().unwrap_or(0));
             return id;
         };
-        self.ends.push(end);
-        let mut m = mask(&self.data[start..]);
+        ends.push(end);
+        let mut m = mask(&data[start..]);
         while m != 0 {
             self.masks[id / 64][m.trailing_zeros() as usize] |= 1 << (id % 64);
             m &= m - 1;
@@ -89,49 +219,90 @@ impl SearchArena {
 
     /// Release builder slack before publishing a snapshot to readers.
     pub fn compact(&mut self) {
-        self.data.shrink_to_fit();
-        self.ends.shrink_to_fit();
+        if let ArenaText::Owned { data, ends } = &mut self.text {
+            data.shrink_to_fit();
+            ends.shrink_to_fit();
+        }
         self.masks.shrink_to_fit();
         self.originals.shrink_to_fit();
     }
 
-    /// Build once with immutable rows, not when the list opens. Keep only the
-    /// best `limit` rows per letter. Other scopes and larger limits still use
-    /// full ranking; an exclusion after truncation would lose valid hits.
+    /// Enables lazy per-letter top-`limit` caching for single-letter ASCII queries (`query()`).
+    /// Each letter's `Box<[u32]>` list populates on first single-letter query instead of running
+    /// 26 eager full-arena ranking passes at index build time. Other scopes and larger limits
+    /// still use full ranking; an exclusion after truncation would lose valid hits.
     pub fn prepare_first_letters(&mut self, limit: usize) {
-        self.first_letters = Some((
+        self.first_letters = Some(FirstLetters {
             limit,
-            Box::new(std::array::from_fn(|i| {
-                self.ranked(&char::from(b'a' + i as u8).to_string(), limit, |_| {
-                    Some((0, 0))
-                })
-            })),
-        ));
+            slots: Box::new(std::array::from_fn(|_| OnceLock::new())),
+        });
     }
 
+    /// Approximate heap bytes owned exclusively by this arena. When backed by
+    /// `ArenaText::SharedAscii`, the shared `Arc<PackedPaths>` is accounted by its owner
+    /// (e.g. `PathIndex::estimated_bytes_with`) so it is never double-counted.
     pub fn allocated_bytes(&self) -> usize {
-        self.data.capacity()
-            + self.ends.capacity() * size_of::<u32>()
-            + self.masks.capacity() * 512
-            + self.originals.capacity() * size_of::<(usize, Box<str>)>()
-            + self.originals.iter().map(|r| r.1.len()).sum::<usize>()
-            + self.first_letters.as_ref().map_or(0, |(_, lists)| {
-                size_of_val(lists.as_ref())
-                    + lists
+        let text_bytes = match &self.text {
+            ArenaText::Owned { data, ends } => {
+                data.capacity().saturating_add(ends.capacity().saturating_mul(size_of::<u32>()))
+            }
+            ArenaText::SharedAscii { non_ascii_folded, .. } => non_ascii_folded
+                .len()
+                .saturating_mul(size_of::<NonAsciiFold>())
+                .saturating_add(
+                    non_ascii_folded
                         .iter()
-                        .map(|v| v.capacity() * size_of::<usize>())
-                        .sum::<usize>()
-            })
+                        .map(|r| r.folded.len())
+                        .fold(0usize, usize::saturating_add),
+                ),
+        };
+        text_bytes
+            .saturating_add(self.masks.capacity().saturating_mul(size_of::<[u64; 64]>()))
+            .saturating_add(
+                self.originals
+                    .capacity()
+                    .saturating_mul(size_of::<(usize, Box<str>)>()),
+            )
+            .saturating_add(
+                self.originals
+                    .iter()
+                    .map(|r| r.1.len())
+                    .fold(0usize, usize::saturating_add),
+            )
+            .saturating_add(self.first_letters.as_ref().map_or(0, |first| {
+                size_of_val(first.slots.as_ref()).saturating_add(
+                    first
+                        .slots
+                        .iter()
+                        .filter_map(OnceLock::get)
+                        .map(|rows| rows.len().saturating_mul(size_of::<u32>()))
+                        .fold(0usize, usize::saturating_add),
+                )
+            }))
     }
 
     pub fn query(&self, query: &str, limit: usize) -> Vec<usize> {
+        if limit == 0 {
+            return Vec::new();
+        }
         if let [b] = query.trim().as_bytes()
             && b.is_ascii_alphabetic()
-            && let Some((prepared, first)) = &self.first_letters
-            && limit <= *prepared
+            && let Some(first) = &self.first_letters
+            && limit <= first.limit
+            && u32::try_from(self.row_count()).is_ok()
         {
-            let rows = &first[usize::from(b.to_ascii_lowercase() - b'a')];
-            return rows[..limit.min(rows.len())].to_vec();
+            let idx = usize::from(b.to_ascii_lowercase() - b'a');
+            let rows = first.slots[idx].get_or_init(|| {
+                self.ranked(&ASCII_LOWER[idx..idx + 1], first.limit, |_| Some((0, 0)))
+                    .into_iter()
+                    .map(|id| id as u32)
+                    .collect::<Vec<u32>>()
+                    .into_boxed_slice()
+            });
+            return rows[..limit.min(rows.len())]
+                .iter()
+                .map(|&id| id as usize)
+                .collect();
         }
         self.ranked(query, limit, |_| Some((0, 0)))
     }
@@ -177,13 +348,14 @@ impl SearchArena {
     }
 
     fn rank_fields(&self, query: &str, limit: usize, fields: usize, allow_fuzzy: bool, context: impl Fn(usize) -> Option<(i32, i64)>) -> Vec<(i32, i64, usize)> {
-        let limit = limit.min(self.ends.len());
+        let len = self.row_count();
+        let limit = limit.min(len);
         if limit == 0 {
             return Vec::new();
         }
         let raw = query.trim();
         if raw.is_empty() {
-            return rank_unfiltered(self.ends.len(), limit, &context);
+            return rank_unfiltered(len, limit, &context);
         }
         let mode = SearchFold::for_query(raw);
         let loose = SearchFold::default().fold(raw);
@@ -196,7 +368,7 @@ impl SearchArena {
             std::borrow::Cow::Owned(mode.fold(raw))
         };
         if q.is_empty() {
-            return rank_unfiltered(self.ends.len(), limit, &context);
+            return rank_unfiltered(len, limit, &context);
         }
         let finder = Finder::new(q.as_bytes());
         let check_originals = mode != SearchFold::default() && !self.originals.is_empty();
@@ -209,6 +381,7 @@ impl SearchArena {
             m &= m - 1;
         }
         let mut best = Vec::with_capacity(limit.saturating_mul(2));
+        let mut scratch = String::new();
         for (block, masks) in self.masks.iter().enumerate() {
             let mut candidates = u64::MAX;
             for &bit in &bits[..count] {
@@ -219,22 +392,58 @@ impl SearchArena {
             }
             while candidates != 0 {
                 let id = block * 64 + candidates.trailing_zeros() as usize;
-                if id >= self.ends.len() {
+                if id >= len {
                     break;
                 }
                 candidates &= candidates - 1;
                 let Some((boost, updated)) = context(id) else {
                     continue;
                 };
-                let start = id.checked_sub(1).map_or(0, |prev| self.ends[prev] as usize);
-                let mut hay = &self.data[start..self.ends[id] as usize];
-                let precise;
-                if check_originals
-                    && let Ok(i) = self.originals.binary_search_by_key(&id, |r| r.0)
-                {
-                    precise = mode.fold(&self.originals[i].1);
-                    hay = &precise;
-                }
+                let mut hay = match &self.text {
+                    ArenaText::Owned { data, ends } => {
+                        if check_originals
+                            && let Ok(i) = self.originals.binary_search_by_key(&id, |r| r.0)
+                        {
+                            scratch = mode.fold(&self.originals[i].1);
+                            scratch.as_str()
+                        } else {
+                            let start = id.checked_sub(1).map_or(0, |prev| ends[prev] as usize);
+                            &data[start..ends[id] as usize]
+                        }
+                    }
+                    ArenaText::SharedAscii { paths, non_ascii_folded } => {
+                        let raw_hay = paths.at(id);
+                        if !non_ascii_folded.is_empty()
+                            && let Ok(id32) = u32::try_from(id)
+                            && let Ok(i) = non_ascii_folded.binary_search_by_key(&id32, |r| r.id)
+                        {
+                            let entry = &non_ascii_folded[i];
+                            if mode != SearchFold::default() && entry.precise {
+                                scratch = mode.fold(raw_hay);
+                                scratch.as_str()
+                            } else {
+                                &entry.folded
+                            }
+                        } else if !raw_hay.is_ascii() {
+                            let fold_mode = if mode != SearchFold::default()
+                                && SearchFold::for_query(raw_hay) != SearchFold::default()
+                            {
+                                mode
+                            } else {
+                                SearchFold::default()
+                            };
+                            scratch = fold_mode.fold(raw_hay);
+                            scratch.as_str()
+                        } else if raw_hay.bytes().any(|b| b.is_ascii_uppercase()) {
+                            scratch.clear();
+                            scratch.push_str(raw_hay);
+                            scratch.make_ascii_lowercase();
+                            scratch.as_str()
+                        } else {
+                            raw_hay
+                        }
+                    }
+                };
                 if fields == 1 {
                     hay = memchr::memchr(0, hay.as_bytes()).map_or(hay, |cut| &hay[..cut]);
                 } else if fields != usize::MAX {

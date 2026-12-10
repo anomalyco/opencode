@@ -198,6 +198,19 @@ impl Server {
         self.get_json(path, None, timeout).map(|(v, _)| v)
     }
 
+    /// `GET path` of OpenCode's JSON within `timeout`, streaming raw response bytes directly into
+    /// `decode` without building an intermediate `serde_json::Value` DOM (preserving `204` / empty
+    /// JSON defaults, strict `Content-Type` validation, and HTTP status reporting on error).
+    pub fn get_json_within_with<T: Default>(
+        &self,
+        path: &str,
+        timeout: Duration,
+        decode: impl FnOnce(&[u8]) -> Result<T, String>,
+    ) -> Result<T, WireError> {
+        let answer = self.exchange("GET", path, None, Some(timeout), &[])?;
+        answer.decode_json_with("GET", path, decode).map(|(v, _, _)| v)
+    }
+
     /// Non-speculative message/inbox read for an explicitly opened session: always attaches
     /// `X-OpenCode-Capabilities: experimental-media-uri` so the server may return `media:<hash>`
     /// refs instead of multi-megabyte inline payloads (`packages/client/src/solid/data.ts`,
@@ -265,6 +278,18 @@ impl Answer {
         method: &'static str,
         path: &str,
         decode: impl FnOnce(&[u8]) -> Result<T, serde_json::Error>,
+    ) -> Result<(T, usize, Instant), WireError> {
+        self.decode_json_with(method, path, |body| decode(body).map_err(|e| e.to_string()))
+    }
+
+    /// Decodes a 2xx JSON body directly with `decode` returning a parse-failure detail string (or
+    /// `T::default()` on empty `204` / empty JSON), preserving `is_json` validation and exact HTTP
+    /// status reporting.
+    pub(crate) fn decode_json_with<T: Default>(
+        self,
+        method: &'static str,
+        path: &str,
+        decode: impl FnOnce(&[u8]) -> Result<T, String>,
     ) -> Result<(T, usize, Instant), WireError> {
         if let Some(e) = self.refusal(method, path) {
             return Err(e);

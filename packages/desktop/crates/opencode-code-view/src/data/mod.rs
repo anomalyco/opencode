@@ -6,6 +6,7 @@
 //!   [`crate::DocFind`].
 
 pub mod delimited;
+mod diff_json;
 pub mod label_find;
 pub mod review;
 

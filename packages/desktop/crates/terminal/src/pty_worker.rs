@@ -70,7 +70,7 @@ pub(crate) fn apply_worker_cmd(
         WorkerCmd::Exit(code) => shared.set_status(SessionStatus::Exited { code }),
         WorkerCmd::Find(needle) => core.find(needle.as_deref()),
         WorkerCmd::FindStep(older) => core.find_step(older),
-        WorkerCmd::ClearScrollback => { core.feed(b"\x1b[3J"); core.trim_row_cache(); }
+        WorkerCmd::ClearScrollback => core.clear_scrollback(),
     }
     *dirty = true;
     true

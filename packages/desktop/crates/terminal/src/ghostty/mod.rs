@@ -448,6 +448,21 @@ impl OwnedTerminal {
         cols
     }
 
+    pub(crate) fn is_alt_screen(&self) -> bool {
+        let mut active_screen: c_int = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+        // SAFETY: `self.raw` is live and `&raw mut active_screen` matches `c_int*` for
+        // `GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN`.
+        #[allow(unsafe_code)]
+        unsafe {
+            let _ = ffi::ghostty_terminal_get(
+                self.raw.as_ptr(),
+                GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN,
+                (&raw mut active_screen).cast(),
+            );
+        }
+        active_screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
+    }
+
     pub(crate) fn scrollbar(&self) -> Option<GhosttyTerminalScrollbar> {
         let mut sb = GhosttyTerminalScrollbar::default();
         // SAFETY: `self.raw` is live and `&raw mut sb` matches `GhosttyTerminalScrollbar*` for

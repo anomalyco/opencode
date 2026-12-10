@@ -25,11 +25,77 @@ pub struct CommandMark {
     pub ms: u32,
 }
 
+/// Explicit OSC 133 prompt/command lifecycle: makes `(prompt: None, started: Some(_))`
+/// unrepresentable.
+#[derive(Default)]
+enum PromptState {
+    #[default]
+    Idle,
+    Active {
+        row: u128,
+        started: Option<Instant>,
+    },
+}
+
+enum PromptEvent {
+    PromptStart(Option<u128>),
+    CommandStart(Instant),
+    CommandEnd { exit: Option<i32>, now: Instant },
+}
+
+enum PromptEffect {
+    None,
+    Record { row: u128, mark: CommandMark },
+}
+
+impl PromptState {
+    fn step(&mut self, event: PromptEvent) -> PromptEffect {
+        match (std::mem::take(self), event) {
+            (_, PromptEvent::PromptStart(Some(row))) => {
+                *self = Self::Active { row, started: None };
+                PromptEffect::None
+            }
+            (_, PromptEvent::PromptStart(None)) => {
+                *self = Self::Idle;
+                PromptEffect::None
+            }
+            (Self::Active { row, .. }, PromptEvent::CommandStart(at)) => {
+                *self = Self::Active { row, started: Some(at) };
+                PromptEffect::None
+            }
+            (Self::Idle, PromptEvent::CommandStart(_)) => {
+                *self = Self::Idle;
+                PromptEffect::None
+            }
+            (Self::Active { row, started: Some(at) }, PromptEvent::CommandEnd { exit, now }) => {
+                *self = Self::Idle;
+                let ms = now
+                    .saturating_duration_since(at)
+                    .as_millis()
+                    .min(u128::from(u32::MAX)) as u32;
+                PromptEffect::Record { row, mark: CommandMark { exit, ms } }
+            }
+            // A prompt left with no command (Enter alone) ends with no `C`: nothing ran.
+            (Self::Active { .. } | Self::Idle, PromptEvent::CommandEnd { .. }) => {
+                *self = Self::Idle;
+                PromptEffect::None
+            }
+        }
+    }
+
+    #[inline]
+    fn active_row(&self) -> Option<u128> {
+        match self {
+            Self::Active { row, .. } => Some(*row),
+            Self::Idle => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Marks {
     scan: Scan,
-    prompt: Option<u128>,
-    started: Option<Instant>,
+    prompt: PromptState,
     by_row: rune_core::HashMap<u128, (CommandMark, Option<u64>)>,
     order: VecDeque<u128>,
 }
@@ -46,26 +112,56 @@ impl Marks {
     }
 
     /// Takes mark `body`; `prompt_row` is the cursor's row id when it's a prompt's start.
-    pub(crate) fn step(&mut self, body: &[u8], prompt_row: Option<u128>) {
-        match body.first() {
-            Some(b'A') => (self.prompt, self.started) = (prompt_row, None),
-            Some(b'C') => self.started = Some(Instant::now()),
+    /// Returns `true` when a finished command mark was recorded.
+    pub(crate) fn step(&mut self, body: &[u8], prompt_row: Option<u128>) -> bool {
+        let event = match body.first() {
+            Some(b'A') => PromptEvent::PromptStart(prompt_row),
+            Some(b'C') => PromptEvent::CommandStart(Instant::now()),
             Some(b'D') => {
-                // A prompt left with no command (Enter alone) ends with no `C`: nothing ran.
-                let (Some(row), Some(at)) = (self.prompt.take(), self.started.take()) else { return };
-                let exit = std::str::from_utf8(body).ok().and_then(|b| b.split(';').nth(1)).and_then(|c| c.trim().parse().ok());
-                let ms = at.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
-                if self.by_row.insert(row, (CommandMark { exit, ms }, None)).is_none() {
-                    self.order.push_back(row);
-                }
-                while self.order.len() > KEPT {
-                    if let Some(old) = self.order.pop_front() {
-                        self.by_row.remove(&old);
-                    }
-                }
+                let exit = std::str::from_utf8(body)
+                    .ok()
+                    .and_then(|b| b.split(';').nth(1))
+                    .and_then(|c| c.trim().parse().ok());
+                PromptEvent::CommandEnd { exit, now: Instant::now() }
             }
-            _ => {}
+            _ => return false,
+        };
+        let PromptEffect::Record { row, mark } = self.prompt.step(event) else {
+            return false;
+        };
+        if self.by_row.insert(row, (mark, None)).is_none() {
+            self.order.push_back(row);
         }
+        while self.order.len() > KEPT {
+            if let Some(old) = self.order.pop_front() {
+                self.by_row.remove(&old);
+            }
+        }
+        true
+    }
+
+    /// Drops recorded command marks outside `keep_rows` and shrinks backing tables (used on
+    /// scrollback clear), preserving the active in-flight prompt state and surviving screen rows.
+    pub(crate) fn clear_history(&mut self, keep_rows: &[u128]) {
+        let active_row = self.prompt.active_row();
+        let keep = |id: &u128| active_row == Some(*id) || keep_rows.contains(id);
+        self.by_row.retain(|id, _| keep(id));
+        self.order.retain(keep);
+        self.by_row.shrink_to(self.by_row.len());
+        self.order.shrink_to(self.order.len());
+    }
+
+    /// Approximate Rust-heap bytes retained by OSC 133 command marks and scanner scratch.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let scan_bytes = match &self.scan {
+            Scan::Body { buf, .. } => buf.capacity(),
+            Scan::Idle | Scan::Prefix(_) => 0,
+        };
+        self.by_row
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(u128, (CommandMark, Option<u64>))>() + 8)
+            .saturating_add(self.order.capacity().saturating_mul(std::mem::size_of::<u128>()))
+            .saturating_add(scan_bytes)
     }
 
     /// Row `id`'s mark, if it has one and its text (`hash`) is the text it was made on.
