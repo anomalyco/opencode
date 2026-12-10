@@ -117,8 +117,9 @@ pub(super) fn capture_panels_poll_fast_key(app: &App) -> PanelsPollFastKey {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct WatchedFastKey {
     checkout: (u64, u64),
-    base_cells: [(u64, u64); 15],
+    base_cells: [(u64, u64); 14],
     sessions: (u64, u64),
+    browser: (u64, u64),
     settings: (u64, u64),
     new_worktree: (u64, u64),
     catalog: (u64, u64),
@@ -154,7 +155,7 @@ pub(super) struct PluginWatchedStamp(pub(super) Cell<Option<CachedWatchedStamp>>
 
 pub(super) static PLUGIN_WATCHED_STAMP: Slot<PluginWatchedStamp> = Slot::new();
 
-fn watched_base_cells(app: &App) -> [(u64, u64); 15] {
+fn watched_base_cells(app: &App) -> [(u64, u64); 14] {
     let slots = &app.kernel.slots;
     [
         tracked_stamp(&app.projects),
@@ -163,7 +164,6 @@ fn watched_base_cells(app: &App) -> [(u64, u64); 15] {
         tracked_stamp(&app.context_windows),
         tracked_stamp(&app.route),
         tracked_stamp(&app.tabs),
-        tracked_stamp(&app.workspace_panes.browser),
         (
             slots.cell_id(&crate::review::REVIEW),
             slots.version(&crate::review::REVIEW),
@@ -199,6 +199,11 @@ pub(super) fn capture_watched_fast_key(app: &App, signal_mask: u8) -> WatchedFas
     let plugins = Tracked::untracked(&app.plugins);
     let watch_sessions = signal_mask & Half::SIG_SESSIONS_CHANGED != 0;
     let watch_focus = signal_mask & Half::SIG_COMPOSER_FOCUS != 0;
+    let browser = if signal_mask & Half::SIG_BROWSER_CHANGED != 0 {
+        tracked_stamp(&app.workspace_panes.browser)
+    } else {
+        (0, 0)
+    };
     let settings = if watch_sessions {
         tracked_stamp(&app.settings)
     } else {
@@ -249,6 +254,7 @@ pub(super) fn capture_watched_fast_key(app: &App, signal_mask: u8) -> WatchedFas
         checkout: (Tracked::id(app.checkout.tracked()), app.checkout.version()),
         base_cells: watched_base_cells(app),
         sessions: sessions_watched_stamp(app, signal_mask),
+        browser,
         settings,
         new_worktree,
         catalog: tracked_stamp(&app.composer_ext.pickers.catalog),
@@ -287,21 +293,23 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u8) {
         crate::Source::Live { server, .. } => (true, server.base.as_str()).hash(&mut h),
         crate::Source::Fixture => (false, "").hash(&mut h),
     }
+    let plugins = Tracked::untracked(&app.plugins);
     (
         crate::themes::active(),
         crate::themes::generation(),
-        app.plugins.dark.get(),
-        opencode_i18n::I18N.locale(),
+        plugins.dark.get(),
+        opencode_i18n::I18N.locale_untracked(),
         crate::plugin_host::services::servers_version(app),
-        app.plugins.window_blurred.get(),
+        plugins.window_blurred.get(),
         crate::updater::revision_untracked(app),
         crate::plugin_host::epoch(),
         crate::plugin_host::services::store::generation(),
+        crate::plugin_host::signal_epoch(),
     )
         .hash(&mut h);
     // Editor focus can change through interior mutability (`editors::{focus,blur}`) before
     // `requests::carry_out` bumps the plugin epoch; XOR makes the hash order-independent.
-    let editors = app.plugins.editors.borrow();
+    let editors = plugins.editors.borrow();
     if !editors.is_empty() {
         let mut editor_focus = 0u64;
         for (key, edit) in editors.iter() {
@@ -312,15 +320,21 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u8) {
         editor_focus.hash(&mut h);
     }
     drop(editors);
-    // Lazily created signals (`Store`, `Contracts`, `editor`, `Browser.Changed`) register via
-    // `RefCell` without bumping `epoch()`; hashing each plugin's signal count ensures
-    // `fire_watched` baselines new signals before their first real mutation arrives.
+    // Lazily created or removed signals (`Store`, `Contracts`, `editor`, `Browser.Changed`)
+    // bump `signal_epoch()` above without bumping `epoch()`, so `fire_watched` baselines new
+    // signals without borrowing every plugin's `RefCell` map in a loop.
     let mut mask = 0u8;
-    for p in &app.plugins.list {
-        (p.half.id.as_ref(), p.half.signals.borrow().len()).hash(&mut h);
-        if p.script().and_then(rune_psychoscript::Script::vm_id).is_some() {
+    for p in &plugins.list {
+        if p.script()
+            .and_then(rune_psychoscript::Script::vm_id)
+            .is_some()
+        {
             mask |= p.half.signal_mask.get();
         }
+    }
+    mask.hash(&mut h);
+    if mask & Half::SIG_BROWSER_CHANGED != 0 {
+        tracked_stamp(&app.workspace_panes.browser).hash(&mut h);
     }
     sessions_watched_stamp(app, mask).hash(&mut h);
     if mask & Half::SIG_SESSIONS_CHANGED != 0 {

@@ -89,6 +89,7 @@ impl Half {
     pub const SIG_CUSTOM_DIFF: u8 = 1 << 4;
     pub const SIG_SESSIONS_CHANGED: u8 = 1 << 5;
     pub const SIG_TIMELINE_CHANGED: u8 = 1 << 6;
+    pub const SIG_BROWSER_CHANGED: u8 = 1 << 7;
 
     pub fn signal_bit(name: &str) -> u8 {
         match name {
@@ -98,6 +99,7 @@ impl Half {
             "Comments.Changed" => Self::SIG_COMMENTS,
             "Sessions.Changed" => Self::SIG_SESSIONS_CHANGED,
             "Timeline.Changed" => Self::SIG_TIMELINE_CHANGED,
+            "Browser.Changed" => Self::SIG_BROWSER_CHANGED,
             n if n.starts_with("Diff.custom.") => Self::SIG_CUSTOM_DIFF,
             _ => 0,
         }

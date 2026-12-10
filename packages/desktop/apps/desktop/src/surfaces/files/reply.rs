@@ -301,66 +301,207 @@ pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) 
     true
 }
 
+#[derive(Clone, Copy, Hash)]
+enum VisibilitySurfaces {
+    /// Visibility outcome is completely determined by host state (`SIDE`, `FILES`, `plugins`,
+    /// `contrib::epoch()`, etc.) without consulting `plugin_host::surfaces_version`.
+    None,
+    /// Outcome is determined by host state plus `workspace_panes.browser` and `mcp_calls`
+    /// (built-in `browser:<id>` active tab).
+    #[cfg(not(target_arch = "wasm32"))]
+    BrowserOnly,
+    /// Outcome falls back to `resolve_side_region()` or `side_wide()`, so `surfaces_version`
+    /// must be hashed.
+    Full,
+    /// Active non-`file:` tab belongs to a plugin with dynamic `enabled` or `list` panels while
+    /// a `file:` tab could take over; bypass the stamp so `poll_files` checks `active_file_tab()`.
+    Bypass,
+}
+
+fn classify_visibility_surfaces(app: &App) -> VisibilitySurfaces {
+    use rune::Tracked;
+
+    if !(app.side_open() || Tracked::untracked(&app.fixture_run.stage).is_some()) {
+        return VisibilitySurfaces::None;
+    }
+    let Some(view_sid) = app.active_session_id() else {
+        return VisibilitySurfaces::None;
+    };
+    let plugins = Tracked::untracked(&app.plugins);
+    let Some((_, fp)) = plugins.running().find(|(_, p)| p.manifest.id == "file") else {
+        return VisibilitySurfaces::None;
+    };
+    let (no_panels, all_list, builtin_main_list) = {
+        let c = fp.half.contribs.borrow();
+        let all_list = c.panels.iter().all(|p| p.f("list").is_some());
+        let builtin_main = fp.half.is_builtin("file")
+            && c.panels.len() == 1
+            && c.panels[0].spec.id == "main"
+            && c.panels[0].f("list").is_some()
+            && c.panels[0].f("enabled").is_none()
+            && c.panels[0].spec.enabled != Some(false);
+        (c.panels.is_empty(), all_list, builtin_main)
+    };
+    if no_panels || (all_list && fp.adopted_script().is_none()) {
+        return VisibilitySurfaces::None;
+    }
+    let side = app.kernel.slots.try_untracked(&crate::panels::SIDE);
+    let stored = side
+        .and_then(|s| s.sessions.get(app.panel_root(view_sid)))
+        .map(|st| &st.tab_state.tabs);
+    let has_file_tabs = stored.is_some_and(|s| s.all.iter().any(|k| k.starts_with("file:")));
+    if all_list && !has_file_tabs {
+        return VisibilitySurfaces::None;
+    }
+    let Some(stored) = stored else {
+        return VisibilitySurfaces::Full;
+    };
+    let Some(act) = stored
+        .active
+        .as_deref()
+        .filter(|a| stored.all.iter().any(|k| k == a))
+    else {
+        return VisibilitySurfaces::Full;
+    };
+    if let Some(id) = act.strip_prefix("file:") {
+        if !builtin_main_list {
+            return VisibilitySurfaces::Full;
+        }
+        if id == crate::files::data::OPEN_TAB_ID {
+            return VisibilitySurfaces::None;
+        }
+        // `files_tree_shown_session` calls `current_panel_width`, which falls back to
+        // `app.side_width` (`side_wide` -> plugin `wide` answers) only before any
+        // `panelSidebar` width has been measured.
+        if crate::files::data::file_tab_path(id).is_some()
+            && (plugins.panel_width.get() > 0.0 || plugins.last_sidebar_panel_w.get() > 0.0)
+        {
+            return VisibilitySurfaces::None;
+        }
+        return VisibilitySurfaces::Full;
+    }
+    let Some((plugin, tab_id)) = act.split_once(':') else {
+        return VisibilitySurfaces::Full;
+    };
+    let Some((_, other)) = plugins.running().find(|(_, p)| p.manifest.id == plugin) else {
+        return VisibilitySurfaces::Full;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if other.half.is_builtin(crate::surfaces::browser::PLUGIN)
+        && plugins.mcp_calls.borrow().is_empty()
+        && other.adopted_script().is_some()
+        && let Ok(id) = tab_id.parse::<u64>()
+        && Tracked::untracked(&app.workspace_panes.browser)
+            .host
+            .tab(id)
+            .is_some()
+        && !crate::plugin_host::native::embeds::is_embed_tab(app, id)
+    {
+        return VisibilitySurfaces::BrowserOnly;
+    }
+    let c = other.half.contribs.borrow();
+    if c.panels.iter().any(|p| {
+        p.spec.id == tab_id
+            && p.f("list").is_none()
+            && p.f("enabled").is_none()
+            && p.spec.enabled != Some(false)
+    }) {
+        return VisibilitySurfaces::None;
+    }
+    if c.panels
+        .iter()
+        .any(|p| p.f("enabled").is_some() || p.f("list").is_some())
+    {
+        return VisibilitySurfaces::Bypass;
+    }
+    VisibilitySurfaces::Full
+}
+
 /// Lightweight untracked structural stamp covering every host input read by `poll_files`
 /// visibility checks (`active_session_id`, `side_open`, `active_file_tab`,
 /// `files_tree_shown_session`, `visible_file_tabs`, `live_server`, `session_directory`).
 ///
-/// Returns `None` (bypassing the fast path) when a session has stored `file:` tabs alongside an
-/// active non-`file:` dynamic plugin panel whose visibility may depend on composer text or live
-/// plugin predicates.
+/// Skips `plugin_host::surfaces_version` whenever visibility is determined purely by host state
+/// (side closed, `file` plugin dormant, zero stored `file:` tabs, active built-in `file:` tab
+/// with measured width, or active static/built-in-browser non-`file:` tab), and returns `None`
+/// when a dynamic non-`file:` plugin panel could hide and expose a stored `file:` tab.
 pub(crate) fn visibility_stamp(app: &App) -> Option<u64> {
+    use rune::Tracked;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
-    use rune::Tracked;
 
+    let mode = classify_visibility_surfaces(app);
+    let plugins = Tracked::untracked(&app.plugins);
+    let (browser_ver, mcp_len, surfaces_ver) = match mode {
+        VisibilitySurfaces::Bypass => return None,
+        VisibilitySurfaces::None => ((0, 0), 0usize, 0u64),
+        #[cfg(not(target_arch = "wasm32"))]
+        VisibilitySurfaces::BrowserOnly => (
+            (
+                Tracked::id(&app.workspace_panes.browser),
+                Tracked::version(&app.workspace_panes.browser),
+            ),
+            plugins.mcp_calls.borrow().len(),
+            0u64,
+        ),
+        VisibilitySurfaces::Full => (
+            (
+                Tracked::id(&app.workspace_panes.browser),
+                Tracked::version(&app.workspace_panes.browser),
+            ),
+            plugins.mcp_calls.borrow().len(),
+            crate::plugin_host::surfaces_version(app),
+        ),
+    };
     let slots = &app.kernel.slots;
-    if let Some(view_sid) = app.active_session_id()
-        && let Some(side) = slots.try_untracked(&crate::panels::SIDE)
-        && let Some(st) = side.sessions.get(app.panel_root(view_sid))
-    {
-        let tabs = &st.tab_state.tabs;
-        if let Some(act) = tabs.active.as_deref()
-            && !act.starts_with("file:")
-            && tabs.all.iter().any(|k| k.starts_with("file:"))
-            && let Some((plugin, _)) = act.split_once(':')
-            && let Some((_, p)) = Tracked::untracked(&app.plugins).running().find(|(_, p)| p.manifest.id == plugin)
-            && p.half.contribs.borrow().panels.iter().any(|c| c.f("enabled").is_some() || c.f("list").is_some())
-        {
-            return None;
-        }
-    }
-    let side_ver = slots.try_tracked(&crate::panels::SIDE).map_or((0, 0), |t| (Tracked::id(t), Tracked::version(t)));
-    let files_ver = slots.try_tracked(&super::FILES).map_or((0, 0), |t| (Tracked::id(t), Tracked::version(t)));
+    let side_ver = slots
+        .try_tracked(&crate::panels::SIDE)
+        .map_or((0, 0), |t| (Tracked::id(t), Tracked::version(t)));
+    let files_ver = slots
+        .try_tracked(&super::FILES)
+        .map_or((0, 0), |t| (Tracked::id(t), Tracked::version(t)));
     let sess_ver = crate::session_cost::sessions_structural_version(app);
     let mut h = DefaultHasher::new();
+    mode.hash(&mut h);
     [
         (Tracked::id(&app.route), Tracked::version(&app.route)),
         (Tracked::id(&app.tabs), Tracked::version(&app.tabs)),
         side_ver,
         files_ver,
-        (Tracked::id(&app.workspace_panes.panel_sidebar), Tracked::version(&app.workspace_panes.panel_sidebar)),
-        (Tracked::id(&app.workspace_panes.browser), Tracked::version(&app.workspace_panes.browser)),
-        (Tracked::id(&app.gestures.sidebar_drag), Tracked::version(&app.gestures.sidebar_drag)),
+        (
+            Tracked::id(&app.workspace_panes.panel_sidebar),
+            Tracked::version(&app.workspace_panes.panel_sidebar),
+        ),
+        browser_ver,
+        (
+            Tracked::id(&app.gestures.sidebar_drag),
+            Tracked::version(&app.gestures.sidebar_drag),
+        ),
         (Tracked::id(&app.layout), Tracked::version(&app.layout)),
         (Tracked::id(&app.plugins), Tracked::version(&app.plugins)),
-        (crate::plugin_host::epoch(), crate::plugin_host::contrib::epoch()),
+        (
+            crate::plugin_host::epoch(),
+            crate::plugin_host::contrib::epoch(),
+        ),
         (Tracked::id(&app.source), Tracked::version(&app.source)),
         sess_ver,
     ]
-        .hash(&mut h);
+    .hash(&mut h);
     (
         (Tracked::id(&app.settings), Tracked::version(&app.settings)),
         app.checkout.version(),
-        crate::plugin_host::surfaces_version(app),
-        app.plugins.mcp_calls.borrow().len(),
-        opencode_i18n::I18N.locale(),
+        surfaces_ver,
+        mcp_len,
+        opencode_i18n::I18N.locale_untracked(),
         app.narrow(),
         app.narrow_view(),
-        app.fixture_run.stage.is_some(),
-        !app.fixture_run.fixture.is_null(),
-        app.plugins.panel_width.get().to_bits(),
-        app.plugins.last_sidebar_panel_w.get().to_bits(),
-        slots.try_untracked(&crate::panels::SIDE).map_or(0, |s| s.laid_w.get().to_bits()),
+        Tracked::untracked(&app.fixture_run.stage).is_some(),
+        !Tracked::untracked(&app.fixture_run.fixture).is_null(),
+        plugins.panel_width.get().to_bits(),
+        plugins.last_sidebar_panel_w.get().to_bits(),
+        slots
+            .try_untracked(&crate::panels::SIDE)
+            .map_or(0, |s| s.laid_w.get().to_bits()),
     )
         .hash(&mut h);
     Some(h.finish())
