@@ -40,18 +40,19 @@ thread_local! {
 }
 
 /// Touches non-cost `Tracked` dependencies up front so cache hits keep enclosing regions subscribed
-/// while ignoring pure `SessionInfo.cost` updates (structural session changes enter via
-/// `sessions_structural_version` in `sidebar::region_inputs`).
+/// while ignoring pure `SessionInfo.cost` and `recent_page` writes (structural session and recency
+/// changes enter via `sidebar_sessions_stamp` in `sidebar::region_inputs`).
 fn stamp_key(s: &App) -> StampKey {
-    let _ = (&*s.recent_page, &s.project_state.recent);
+    let _ = &s.project_state.recent;
     (crate::session_cost::sessions_structural_version(s), (rune::Tracked::id(&s.recent_page), rune::Tracked::version(&s.recent_page)),
         (s.project_state.state_id(), s.project_state.state_version()), preferences::current_generation(), s.now_minute_ms())
 }
 
 fn sort_and_window(s: &App, sessions: &[SessionInfo], indices: &mut [usize], now_min: i64) -> (usize, bool) {
-    indices.sort_by_key(|&i| (std::cmp::Reverse(s.recent_page.time(&sessions[i])), sessions[i].id.as_str()));
+    let recent_page = rune::Tracked::untracked(&s.recent_page);
+    indices.sort_by_key(|&i| (std::cmp::Reverse(recent_page.time(&sessions[i])), sessions[i].id.as_str()));
     let cutoff = now_min - WINDOW_MS;
-    let in_window = indices.iter().position(|&i| s.recent_page.time(&sessions[i]) < cutoff).unwrap_or(indices.len());
+    let in_window = indices.iter().position(|&i| recent_page.time(&sessions[i]) < cutoff).unwrap_or(indices.len());
     let limit = in_window.min(VISIBLE) + s.project_state.recent.revealed;
     (limit, indices.len() > limit)
 }
@@ -119,6 +120,14 @@ pub(crate) fn recent_visible_uids(s: &App) -> Vec<String> {
     recent_uids_from(here, &drafts, &pinned, &recent)
 }
 
+/// Renders the Drafts section while keeping `RESTORE` and `s.composer` untracked (draft
+/// presence/titles enter `sidebar::region_inputs` via `inbox::restore_stamp`).
+fn drafts_section_isolated(s: &App, p: &Pal, drafts: &[&crate::tabs::Tab], consolidated: bool, nav_order: &[String]) -> El {
+    let _ = (&*s.source, &*s.route, s.settings_open(), crate::tab_hints::shown(s), recent_view::current(s), super::selection::is_active(s), &*s.projects, &**s.checkout.tracked(), s.kernel.slots.get(&crate::session_menu::MENUS));
+    let _paused = rune::tracked::Paused::new();
+    drafts_section(s, p, drafts, consolidated, nav_order)
+}
+
 /// The Recent list in `Organize::Recent`.
 pub(crate) fn recent(s: &App, p: &Pal) -> El {
     let here = crate::servers::runtime::active(s);
@@ -127,7 +136,7 @@ pub(crate) fn recent(s: &App, p: &Pal) -> El {
     let nav_order = recent_uids_from(here, &drafts, &pinned, &recent);
     let mut list = col().key("recent-content").w_full().pb(4.0);
     if !drafts.is_empty() {
-        list = list.child(drafts_section(s, p, &drafts, false, &nav_order));
+        list = list.child(drafts_section_isolated(s, p, &drafts, false, &nav_order));
     }
     if !pinned.is_empty() {
         let ids: Vec<String> = pinned.iter().map(|i| i.id.to_string()).collect();
@@ -277,6 +286,7 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
         .into_iter()
         .map(|e| (e.key().as_str().to_owned(), crate::servers::registry::label(&e.conn)))
         .collect();
+    let recent_page = rune::Tracked::untracked(&s.recent_page);
     let rows: Vec<ViewRow<&SessionInfo>> = visible
         .into_iter()
         .map(|ses| {
@@ -284,7 +294,7 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
             ViewRow {
                 key: key(here.as_str(), &ses.id),
                 title: crate::tabs::tab_title(&ses.title),
-                updated: s.recent_page.time(ses),
+                updated: recent_page.time(ses),
                 created: ses.created,
                 status: recent_status(s, here, &ses.id),
                 project,
@@ -343,7 +353,7 @@ pub(crate) fn recent_consolidated(s: &App, p: &Pal) -> El {
 
     let mut list = col().key("recent-content").w_full().pb(4.0);
     if !drafts.is_empty() {
-        list = list.child(drafts_section(s, p, &drafts, true, &nav_order));
+        list = list.child(drafts_section_isolated(s, p, &drafts, true, &nav_order));
     }
     if let Some(pins) = pinned_el {
         list = list.child(pins);
@@ -542,7 +552,7 @@ fn session_row(
     let muted = preferences::muted(here, id);
     let view = recent_view::current(s);
     let subtitle = (consolidated && !muted)
-        .then(|| recent_view::meta_label(view, recent_status(s, here, id), info.created, s.recent_page.time(info), s.now_minute_ms()))
+        .then(|| recent_view::meta_label(view, recent_status(s, here, id), info.created, rune::Tracked::untracked(&s.recent_page).time(info), s.now_minute_ms()))
         .flatten();
     let active = is_selected_session(s, id);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);

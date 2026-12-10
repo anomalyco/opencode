@@ -200,8 +200,17 @@ struct InboxSnapshot {
 
 impl InboxSnapshot {
     fn of(s: &App) -> Self {
-        let order = s.inbox_order();
-        let ui = s.kernel.slots.get(&crate::restore::RESTORE).inbox;
+        // Touch Inbox's structural tracked deps up front while keeping `RESTORE` and `recent_page`
+        // untracked (narrowly covered by `sidebar::region_inputs` via `restore_stamp` / `list_stamp`).
+        let _ = (
+            &*s.source, &*s.route, &*s.sidebar_inbox, &*s.sidebar_inbox.branches, &*s.running,
+            &*s.requests, &*s.pending, &*s.inboxes, &*s.projects, &*s.settings, s.settings_open(),
+            s.kernel.slots.get(&crate::permission::PERMISSION_SENT),
+            s.kernel.slots.get(&crate::session_menu::MENUS),
+            s.kernel.slots.get(&crate::tabs::pins::PINS),
+        );
+        let order = { let _paused = rune::tracked::Paused::new(); s.inbox_order() };
+        let ui = s.kernel.slots.untracked(&crate::restore::RESTORE).inbox;
         let drafts: Rc<[String]> = Rc::from(draft_ids(s));
         let items: Rc<[Line]> = Rc::from(items(&order, ui, drafts.len()));
         let epoch = epoch(&items, &order);
@@ -304,17 +313,20 @@ impl Line {
                 None => el().key(self.element_key(order, drafts)).h(CARD_H),
             },
             Line::Toggle(Group::Archived) => {
-                let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.archived_expanded;
+                let open = s.kernel.slots.untracked(&crate::restore::RESTORE).inbox.archived_expanded;
                 toggle_header(s, p, Group::Archived, open, false, App::toggle_inbox_archived)
             }
-            Line::Toggle(_) => working_header(s, p, s.kernel.slots.get(&crate::restore::RESTORE).inbox.working_expanded),
-            Line::Card { g, at, pos, size } => match s.inbox_entry_of(&order.rows[at].server, &order.rows[at].id) {
-                Some(e) => card(s, p, &e, false, g, current_epoch).position_in_set(pos, size),
-                // Gone since the rows were read: the next reading drops it.
-                None => el().key(self.element_key(order, drafts)).h(CARD_H),
-            },
+            Line::Toggle(_) => working_header(s, p, s.kernel.slots.untracked(&crate::restore::RESTORE).inbox.working_expanded),
+            Line::Card { g, at, pos, size } => {
+                let entry = { let _paused = rune::tracked::Paused::new(); s.inbox_entry_of(&order.rows[at].server, &order.rows[at].id) };
+                match entry {
+                    Some(e) => card(s, p, &e, false, g, current_epoch).position_in_set(pos, size),
+                    // Gone since the rows were read: the next reading drops it.
+                    None => el().key(self.element_key(order, drafts)).h(CARD_H),
+                }
+            }
             Line::More => {
-                let label = if s.kernel.slots.get(&crate::restore::RESTORE).inbox.recent_expanded { t!("sidebar.inbox.showLess") } else { t!("sidebar.inbox.showMore") };
+                let label = if s.kernel.slots.untracked(&crate::restore::RESTORE).inbox.recent_expanded { t!("sidebar.inbox.showLess") } else { t!("sidebar.inbox.showMore") };
                 // Focus stays on the button, which goes to the group's end as Show less, and
                 // the list stays where it is (`inbox.tsx`: the same button, its label changed).
                 ghost_button(p, "inbox-more", label).on_press(|s: &mut App, tx: &mut Tx| {
@@ -371,7 +383,7 @@ fn scroller(p: &Pal, key: &str, content: El) -> El {
 /// Working sessions, in a shelf pinned below the list: at most 40% of the inbox, behind a
 /// full-bleed hairline. Collapsed, still shows the selected working session (`opencode#66500`).
 fn working(s: &App, p: &Pal, order: &Order, inset: (f32, f32)) -> El {
-    let ui = s.kernel.slots.get(&crate::restore::RESTORE).inbox;
+    let ui = s.kernel.slots.untracked(&crate::restore::RESTORE).inbox;
     let open = ui.working_expanded;
     let shown = order.shows(Group::Working, Folds::from(ui));
     let mut shelf = col()
@@ -383,7 +395,7 @@ fn working(s: &App, p: &Pal, order: &Order, inset: (f32, f32)) -> El {
     if s.sidebar_inbox.height > 0.0 { shelf = shelf.max_h(s.sidebar_inbox.height * 0.4); }
     if !shown.is_empty() {
         let rows = col().key("content").w_full().gap(2.0).growth(rune::GrowthSpec::default())
-            .children(shown.into_iter().filter_map(|at| s.inbox_entry_of(&order.rows[at].server, &order.rows[at].id)).map(|e| card(s, p, &e, true, Group::Working, "").transition(super::tab_strip::place_change(*s.appearance_state.reduced_motion))));
+            .children(shown.into_iter().filter_map(|at| { let _paused = rune::tracked::Paused::new(); s.inbox_entry_of(&order.rows[at].server, &order.rows[at].id) }).map(|e| card(s, p, &e, true, Group::Working, "").transition(super::tab_strip::place_change(*s.appearance_state.reduced_motion))));
         shelf = shelf.child(scroller(p, "inbox-working-rows", rows));
     }
     shelf
@@ -605,6 +617,79 @@ fn open_menu(s: &mut App, key: &str, archived: bool, at: rune::PointerPress, tx:
     });
 }
 
+fn composer_holds_untracked(s: &App, r: &crate::restore::Restore, key: &str) -> bool {
+    r.shown.as_deref().map_or_else(
+        || matches!(rune::Tracked::untracked(&s.route), Route::Session { id, .. } | Route::Draft(id) if id == key),
+        |sh| sh == key,
+    )
+}
+
+fn draft_has_content_untracked(s: &App, key: &str) -> bool {
+    let r = s.kernel.slots.untracked(&crate::restore::RESTORE);
+    if composer_holds_untracked(s, r, key) {
+        let attach = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked());
+        return !rune::Tracked::untracked(&s.composer).text.trim().is_empty()
+            || !attach.files.is_empty() || !attach.paths.is_empty() || !attach.context.is_empty()
+            || s.kernel.slots.untracked(&crate::quote::QUOTE).any();
+    }
+    r.drafts.contains_key(key) || r.parked.get(key).is_some_and(|p| !p.is_empty())
+}
+
+fn draft_text_borrowed<'a>(s: &'a App, r: &'a crate::restore::Restore, id: &str) -> Option<&'a str> {
+    if composer_holds_untracked(s, r, id)
+        && let Some(edit) = s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).get(id).and_then(|q| q.edit())
+    {
+        return Some(edit.stash.entry.text.as_str()).filter(|t| !t.trim().is_empty());
+    }
+    let text = if r.shown.as_deref() == Some(id) { Some(rune::Tracked::untracked(&s.composer).text.as_str()) } else { r.drafts.get(id).map(String::as_str) };
+    text.filter(|t| !t.trim().is_empty())
+}
+
+fn hash_draft_title(raw: Option<&str>, h: &mut std::hash::DefaultHasher) {
+    use std::hash::Hash;
+    let first = raw.and_then(|text| text.split(opencode_ui::style::is_line_break).map(str::trim).find(|l| !l.is_empty()));
+    first.is_some().hash(h);
+    if let Some(line) = first {
+        for word in line.split_whitespace() { word.hash(h); }
+    }
+}
+
+/// Narrow untracked `RESTORE` stamp for `sidebar::region_inputs`, LRU-memoized on version counters
+/// with zero allocations: hashes Inbox disclosures/cutoffs plus draft-tab presence and first-line
+/// titles so unrelated `restore.persist` writes never invalidate sidebar regions.
+pub(super) fn restore_stamp(s: &App) -> u64 {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    type Key = ((u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), u8);
+    thread_local! { static CACHE: RefCell<VecDeque<(Key, u64)>> = const { RefCell::new(VecDeque::new()) }; }
+    if !s.shows_sidebar() { return 0; }
+    let is_inbox = s.nav_surface() == crate::tabs::actions::NavSurface::Inbox;
+    let slots = &s.kernel.slots;
+    let key: Key = (
+        (slots.cell_id(&crate::restore::RESTORE), slots.version(&crate::restore::RESTORE)),
+        (rune::Tracked::id(&s.composer), rune::Tracked::version(&s.composer)),
+        (rune::Tracked::id(s.composer_ext.attach.queue_tracked()), rune::Tracked::version(s.composer_ext.attach.queue_tracked())),
+        (slots.cell_id(&crate::quote::QUOTE), slots.version(&crate::quote::QUOTE)),
+        (slots.cell_id(&crate::queue::QUEUE_OPS), slots.version(&crate::queue::QUEUE_OPS)),
+        (rune::Tracked::id(&s.tabs), rune::Tracked::version(&s.tabs)),
+        (rune::Tracked::id(&s.route), rune::Tracked::version(&s.route)),
+        u8::from(is_inbox),
+    );
+    if let Some(hit) = CACHE.with_borrow_mut(|e| { let i = e.iter().position(|(k, _)| *k == key)?; let v = e.remove(i)?; e.push_back(v); Some(v.1) }) {
+        return hit;
+    }
+    let (mut h, r) = (DefaultHasher::new(), slots.untracked(&crate::restore::RESTORE));
+    if is_inbox { (r.inbox, &r.inbox_server_cutoffs).hash(&mut h); }
+    for t in rune::Tracked::untracked(&s.tabs).iter().filter(|t| t.is_draft()) {
+        (t.id.as_str(), draft_has_content_untracked(s, &t.id)).hash(&mut h);
+        hash_draft_title(draft_text_borrowed(s, r, &t.id), &mut h);
+    }
+    let out = h.finish();
+    CACHE.with_borrow_mut(|e| { if e.len() >= 4 { e.pop_front(); } e.push_back((key, out)); });
+    out
+}
+
 /// The inbox lists sessions, not tabs, so drafts get their own group (`inbox.tsx` `drafts`,
 /// opencode#65525): the open draft and every other draft tab still holding words, newest first.
 /// Without it a draft left for a session can't be reached again from the inbox.
@@ -612,7 +697,7 @@ pub(crate) fn draft_ids(s: &App) -> Vec<String> {
     s.tabs
         .iter()
         .rev()
-        .filter(|t| t.is_draft() && s.tab_visible(t) && (matches!(&*s.route, Route::Draft(id) if *id == t.id) || s.draft_has_content(&t.id)))
+        .filter(|t| t.is_draft() && s.tab_visible(t) && (matches!(&*s.route, Route::Draft(id) if *id == t.id) || draft_has_content_untracked(s, &t.id)))
         .map(|t| t.id.clone())
         .collect()
 }
@@ -623,7 +708,7 @@ fn draft_card(s: &App, p: &Pal, tab: &crate::tabs::Tab) -> El {
     let selected = matches!(&*s.route, Route::Draft(id) if *id == tab.id);
     let project = (tab.server == crate::servers::runtime::current()).then(|| s.project_at(&tab.directory)).flatten();
     let name = project_or_dir(project, &tab.directory);
-    let title = crate::tabs::draft_title(s.draft_text(&tab.id).as_deref());
+    let title = crate::tabs::draft_title(draft_text_borrowed(s, s.kernel.slots.untracked(&crate::restore::RESTORE), &tab.id));
     let (open, menu) = (tab.uid(), tab.uid());
     let sub = row().key("sub").w_full().h(16.0).pl(24.0).center_y().child(sub_label(p, name.clone()));
     inbox_card_base(s, p, format!("ib-{}", tab.id), title, project, &name, selected, selected, None, sub)

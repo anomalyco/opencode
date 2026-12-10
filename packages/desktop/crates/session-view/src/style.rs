@@ -414,8 +414,8 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
     let pal = *p;
     let full = has_fence.then(|| Rc::new(style.clone()));
     let code_key = code_links_key(code_links.as_deref());
-    let (code_click, code_help, code_menu) = (code_links.clone(), code_links.clone(), code_links.clone());
-    let (wrap_default, wrap_scope, overflow_frame) = (code_wrap.default, code_wrap.scope.clone(), code_wrap.overflow_frame.clone());
+    let CodeWrap { default: wrap_default, scope: wrap_scope, overrides: wrap_overrides, overflow_frame } = code_wrap;
+    let override_scope = wrap_overrides.is_some().then(|| Rc::clone(&wrap_scope));
     let MarkdownLinkOpts { check_can_open_session, instant_external, session: msg_session, message } = link_opts;
     let mut md = md
         .style(style)
@@ -433,8 +433,17 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
             crate::scroller::device_scale().to_bits(),
         ))
         .code_frame(move |card, c| code_card::<S>(&pal, card, c, &copied, wrap_default, &wrap_scope, overflow_frame.as_deref()))
-        .on_link_key((check_can_open_session, instant_external, code_key))
-        .on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
+        .on_link_key((check_can_open_session, instant_external, code_key));
+    md = if code_links.is_none() && !check_can_open_session && !instant_external {
+        md.on_link_tx(|s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
+            Some(_) if tx.button() == rune::PointerButton::Middle => {}
+            Some(id) => s.open_session(id, tx),
+            None if session_of_raw_link(url).is_some() || url.starts_with(CODE_LINK) => {}
+            None => s.open_link(url, tx),
+        })
+    } else {
+        let code_click = code_links.as_ref().map(Rc::clone);
+        md.on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
             // A session's chip is the app's own address: a middle click opens nothing (Desktop's
             // window-open handler refuses its own pages).
             Some(_) if tx.button() == rune::PointerButton::Middle => {}
@@ -448,7 +457,8 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
                 if instant_external { tx.instant(); }
                 s.open_link(url, tx);
             }
-        });
+        })
+    };
     if let Some(full) = full {
         md = md
             .diagram_frame(move |card, d| crate::diagram::frame::<S>(&pal, card, d, &full))
@@ -459,44 +469,52 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
     // redirected a bare/partial name (or when shadowed by an external path), and `None` when
     // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
     // NEVER suppress their hover URL.
-    md = md.link_help(move |url| {
-        if let Some(code) = url.strip_prefix(CODE_LINK)
-            && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
-        {
-            return tip.clone();
-        }
-        if session_of_raw_link(url).is_some() { return None; }
-        tips.iter().find(|(l, _)| l == url).map(|(_, t)| t.clone()).or_else(|| S::reply_link_help(url))
-    });
-    if let Some(overrides) = code_wrap.overrides {
-        let scope = code_wrap.scope;
+    md = if code_links.is_none() && tips.is_empty() {
+        md.link_help(|url| if session_of_raw_link(url).is_some() { None } else { S::reply_link_help(url) })
+    } else {
+        let code_help = code_links.as_ref().map(Rc::clone);
+        md.link_help(move |url| {
+            if let Some(code) = url.strip_prefix(CODE_LINK)
+                && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
+            {
+                return tip.clone();
+            }
+            if session_of_raw_link(url).is_some() { return None; }
+            tips.iter().find(|(l, _)| l == url).map(|(_, t)| t.clone()).or_else(|| S::reply_link_help(url))
+        })
+    };
+    if let Some((overrides, scope)) = wrap_overrides.zip(override_scope) {
         let mut scoped: Vec<(&str, bool)> = overrides
             .iter()
             .filter_map(|(k, &v)| k.strip_prefix(&*scope).filter(|r| r.starts_with(':')).map(|r| (r, v)))
             .collect();
         scoped.sort_unstable_by_key(|(k, _)| *k);
-        md = md
-            .code_wrap_key((wrap_default, &scoped))
-            .code_wrap(move |index, _| overrides.get(&format!("{scope}:{index}")).copied().unwrap_or(wrap_default));
+        md = md.code_wrap_key((wrap_default, &scoped)).code_wrap(move |index, _| overrides.get(&format!("{scope}:{index}")).copied().unwrap_or(wrap_default));
     }
-    if has_session_refs {
-        md = md.link_style(move |url| crate::session_chips::look(&pal, url));
-    }
+    if has_session_refs { md = md.link_style(move |url| crate::session_chips::look(&pal, url)); }
     md = md.on_link_secondary_key((code_key, msg_session.as_deref(), message.as_deref()));
-    md = md.on_link_secondary(move |s: &mut S, url: &str, press, tx: &mut Tx| {
-        if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
-            s.session_chip_menu(id, press, tx);
-        } else if (unverified_code_link(url, code_menu.as_deref()) || !s.reply_link_menu(url, press, tx))
-            && let Some(mid) = &message
-        {
-            let at = crate::images::menu::MenuAt {
-                session: msg_session.clone().or_else(|| s.active_session_id().map(str::to_owned)),
-                message: Some(mid.to_string()),
-                image: None,
-            };
-            s.context_menu(at, press, tx);
-        }
-    });
+    md = if code_links.is_none() && message.is_none() {
+        md.on_link_secondary(|s: &mut S, url: &str, press, tx: &mut Tx| {
+            if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) { s.session_chip_menu(id, press, tx); }
+            else if !url.starts_with(CODE_LINK) { let _ = s.reply_link_menu(url, press, tx); }
+        })
+    } else {
+        let code_menu = code_links.as_ref().map(Rc::clone);
+        md.on_link_secondary(move |s: &mut S, url: &str, press, tx: &mut Tx| {
+            if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
+                s.session_chip_menu(id, press, tx);
+            } else if (unverified_code_link(url, code_menu.as_deref()) || !s.reply_link_menu(url, press, tx))
+                && let Some(mid) = &message
+            {
+                let at = crate::images::menu::MenuAt {
+                    session: msg_session.clone().or_else(|| s.active_session_id().map(str::to_owned)),
+                    message: Some(mid.to_string()),
+                    image: None,
+                };
+                s.context_menu(at, press, tx);
+            }
+        })
+    };
     // A path a finished reply names that the host found is a link in `text-code-path`, without
     // its chip (`markdown.css:443-450`), underlined under the pointer; a press opens it.
     if let Some(found) = code_links {

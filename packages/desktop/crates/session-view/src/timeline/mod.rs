@@ -327,6 +327,22 @@ const TAIL: f32 = 92.0;
 /// Viewport multiplier kept mounted either side of the timeline's virtual window.
 pub(crate) const BOTTOM_OVERSCAN: f32 = 0.5;
 
+/// Shared environment captured once behind `Rc` by `timeline()`'s virtual-list closures
+/// (`on_visible_rows`, row keys, row builder, known heights, and unmeasured estimates) so every
+/// `line_reveal` / streaming frame allocates one shared capture instead of 4-5 redundant
+/// `Rc<Projection>` / `Rc<Marks>` / `String` clones.
+struct TimelineVirtualEnv {
+    id: Box<str>,
+    focus_key: Box<str>,
+    specs: std::rc::Rc<Projection>,
+    marks: std::rc::Rc<crate::recall::Marks>,
+    row_ctx: stamp_cache::TimelineRowCtx,
+    pal: Pal,
+    sticky: f32,
+    layout: u64,
+    est: Option<(f32, Option<usize>)>,
+}
+
 /// The timeline, running down to the composer under the pills' `lane` (`jump::over`): at its end
 /// its last row stands over the lane, clear of the fade into the composer. A session `header`
 /// scrolls with it and sticks over its top, as Desktop's (`virtualizer.tsx:1157-1177`, the
@@ -375,47 +391,31 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
     let marks = s.ends().recall.marks(id);
     marks.set_header(sticky);
     stack = marks.stack(stack);
-    if t.is_some() {
-        let (marks, keys) = (marks.clone(), specs.clone());
-        stack = stack.on_visible_rows(move |_: &mut S, shown| {
-            marks.set_at_top(shown.start == 0);
-            marks.shown(
-                (shown.start.min(keys.len())..shown.end.min(keys.len()))
-                    .filter_map(|i| keys.get(i).filter(|r| !matches!(r.content, RowContent::Gap { .. })).map(|r| r.key.as_str())),
-            );
-            false
-        });
-    }
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
     let scroll_key = format!("scroll-{id}");
     // Eager construction is the benchmark and regression-test reference.
     if eager && let Some(t) = t {
-        stack = stack.virtualize(80.0).children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
-            let el = r.build(s, p, t, &specs, e.word_fade, latest_copy).key(r.key.clone());
-            if matches!(r.content, RowContent::Gap { .. }) { el } else { marks.row(&r.key, el) }
-        }));
+        let (vis_marks, vis_keys) = (std::rc::Rc::clone(&marks), std::rc::Rc::clone(&specs));
+        stack = stack
+            .on_visible_rows(move |_: &mut S, shown| {
+                vis_marks.set_at_top(shown.start == 0);
+                vis_marks.shown(
+                    (shown.start.min(vis_keys.len())..shown.end.min(vis_keys.len()))
+                        .filter_map(|i| vis_keys.get(i).filter(|r| !matches!(r.content, RowContent::Gap { .. })).map(|r| r.key.as_str())),
+                );
+                false
+            })
+            .virtualize(80.0)
+            .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
+                let el = r.build(s, p, t, &specs, e.word_fade, latest_copy).key(r.key.clone());
+                if matches!(r.content, RowContent::Gap { .. }) { el } else { marks.row(&r.key, el) }
+            }));
     } else if t.is_some() {
         let layout_info = row_height::layout(s, p, &scroll_key);
         let layout = layout_info.hash;
-        let focus_key = scroll_key.clone();
-        let height_id = id.to_owned();
-        let (height_marks, height_keys) = (marks.clone(), specs.clone());
         let row_ctx = stamp_cache::TimelineRowCtx::new(s, p, id, t, sticky, layout, e.word_fade, latest_copy);
-        let est_setup = layout_info.col_w.map(|col_w| {
-            (
-                col_w,
-                id.to_owned(),
-                specs.clone(),
-                row_ctx.fold_user,
-                row_ctx.wrap_code,
-                t.and_then(|t| row_height::settling_from(s, t)),
-            )
-        });
-        let keys = specs.clone();
-        let id = id.to_owned();
-        let p = *p;
+        let est = layout_info.col_w.map(|col_w| (col_w, t.and_then(|t| row_height::settling_from(s, t))));
         let n = specs.len();
-        let marks = marks.clone();
         // A projection kept from the last build has the keys it had: the list needn't ask each
         // row's again.
         let version = specs.generation;
@@ -423,65 +423,91 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         // `sync_row_estimates_checked` on steady-state commits (composer typing, `plugin:perf`
         // ticks, unchanged warm tab returns) for hosts that expose a transcript version.
         // Unversioned hosts (e.g. storyboards) omit the stamps and keep per-commit scanning.
-        let has_version = s.transcript_version(&id).is_some();
+        let has_version = s.transcript_version(id).is_some();
         let heights_ver = has_version
-            .then(|| row_height::heights_version(s, &id, &specs, &marks, layout));
+            .then(|| row_height::heights_version(s, id, &specs, &marks, layout));
         let estimates_ver = has_version
-            .then(|| row_height::estimates_version(s, &id, &specs, layout));
-        stack = stack.virtual_rows(
-            n,
-            80.0,
-            move |_: &S, i| keys.get(i).map_or_else(|| "".into(), |r| r.key.clone().into()),
-            move |s: &S, i| {
-                // Rows build after this returns, maybe beside another timeline's.
-                crate::style::set_sticky_top(sticky);
-                row_ctx.table_knobs.apply();
-                let Some(r) = specs.get(i) else { return col() };
-                if matches!(r.content, RowContent::Gap { .. }) {
-                    return s
-                        .with_transcript(&id, |t| r.build_with(s, &p, t, &specs, &row_ctx, None, None))
-                        .unwrap_or_else(el);
-                }
-                // A row that leaves the mounted range takes its focused control with it: the
-                // viewport takes focus then, without scrolling, so the scroll keys keep working
-                // (official `session/timeline/virtualizer.tsx`, opencode#65921), not a control
-                // somewhere else.
-                let highlighted = row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
-                let make_shell = |shape: Option<u64>| row_build::RowShell {
-                    highlighted,
-                    marks: &marks,
-                    shaped: shape.is_some(),
-                    mark_id: marks.prepare_row(&r.key, shape),
-                    focus_key: &focus_key,
-                };
-                s.with_transcript(&id, |t| {
-                    let settle_eligible = i < specs.stamp_settled_rows && !r.streaming && !r.is_live_turn_row(&specs) && !EAGER_ROWS.get();
-                    if settle_eligible {
-                        let find_ver = s.find_row_version(&r.key);
-                        if let Some(hit) = stamp_cache::lookup(s, t, r, &specs, &row_ctx, find_ver) {
-                            if hit.hold_math && let Some(m) = s.math_client() {
-                                m.hold();
-                            }
-                            let shell = make_shell(hit.shape);
-                            let combined = stamp_cache::combine_shell_ver(hit.ver_hash, Some(shell));
-                            return rune::memo(r.key.as_str(), combined, || {
-                                let build = || r.build_unmemoized(s, &p, t, &specs, row_ctx.fade, row_ctx.latest_copy);
-                                let el = if hit.collect_math { rune_kit::math::collect(&r.key, build) } else { build() };
-                                r.apply_shell(&p, Some(shell), el)
-                            });
-                        }
-                        let shape = row_height::shape(s, t, r, layout);
-                        let write = stamp_cache::CacheWrite { shape, find_ver };
-                        return r.build_with(s, &p, t, &specs, &row_ctx, Some(make_shell(shape)), Some(write));
+            .then(|| row_height::estimates_version(s, id, &specs, layout));
+        let has_est = est.is_some();
+        let env = std::rc::Rc::new(TimelineVirtualEnv {
+            id: Box::from(id),
+            focus_key: Box::from(scroll_key.as_str()),
+            specs,
+            marks: std::rc::Rc::clone(&marks),
+            row_ctx,
+            pal: *p,
+            sticky,
+            layout,
+            est,
+        });
+        let env_vis = std::rc::Rc::clone(&env);
+        let env_key = std::rc::Rc::clone(&env);
+        let env_row = std::rc::Rc::clone(&env);
+        let env_h = std::rc::Rc::clone(&env);
+        stack = stack
+            .on_visible_rows(move |_: &mut S, shown| {
+                env_vis.marks.set_at_top(shown.start == 0);
+                env_vis.marks.shown(
+                    (shown.start.min(env_vis.specs.len())..shown.end.min(env_vis.specs.len()))
+                        .filter_map(|i| env_vis.specs.get(i).filter(|r| !matches!(r.content, RowContent::Gap { .. })).map(|r| r.key.as_str())),
+                );
+                false
+            })
+            .virtual_rows(
+                n,
+                80.0,
+                move |_: &S, i| env_key.specs.get(i).map_or_else(|| "".into(), |r| r.key.clone().into()),
+                move |s: &S, i| {
+                    // Rows build after this returns, maybe beside another timeline's.
+                    crate::style::set_sticky_top(env_row.sticky);
+                    env_row.row_ctx.table_knobs.apply();
+                    let Some(r) = env_row.specs.get(i) else { return col() };
+                    if matches!(r.content, RowContent::Gap { .. }) {
+                        return s
+                            .with_transcript(&env_row.id, |t| r.build_with(s, &env_row.pal, t, &env_row.specs, &env_row.row_ctx, None, None))
+                            .unwrap_or_else(el);
                     }
-                    let shape = row_height::shape(s, t, r, layout);
-                    r.build_with(s, &p, t, &specs, &row_ctx, Some(make_shell(shape)), None)
-                }).unwrap_or_else(|| {
-                    let row_el = if highlighted { col().fill(p.accent.alpha(0.12)).radius(8.0) } else { col() };
-                    marks.row_shaped(&r.key, row_el, None).focus_return(focus_key.clone())
-                })
-            },
-        ).virtual_rows_version(version)
+                    // A row that leaves the mounted range takes its focused control with it: the
+                    // viewport takes focus then, without scrolling, so the scroll keys keep working
+                    // (official `session/timeline/virtualizer.tsx`, opencode#65921), not a control
+                    // somewhere else.
+                    let highlighted = env_row.row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
+                    let make_shell = |shape: Option<u64>| row_build::RowShell {
+                        highlighted,
+                        marks: &env_row.marks,
+                        shaped: shape.is_some(),
+                        mark_id: env_row.marks.prepare_row(&r.key, shape),
+                        focus_key: &env_row.focus_key,
+                    };
+                    s.with_transcript(&env_row.id, |t| {
+                        let settle_eligible = i < env_row.specs.stamp_settled_rows && !r.streaming && !r.is_live_turn_row(&env_row.specs) && !EAGER_ROWS.get();
+                        if settle_eligible {
+                            let find_ver = s.find_row_version(&r.key);
+                            if let Some(hit) = stamp_cache::lookup(s, t, r, &env_row.specs, &env_row.row_ctx, find_ver) {
+                                if hit.hold_math && let Some(m) = s.math_client() {
+                                    m.hold();
+                                }
+                                let shell = make_shell(hit.shape);
+                                let combined = stamp_cache::combine_shell_ver(hit.ver_hash, Some(shell));
+                                return rune::memo(r.key.as_str(), combined, || {
+                                    let build = || r.build_unmemoized(s, &env_row.pal, t, &env_row.specs, env_row.row_ctx.fade, env_row.row_ctx.latest_copy);
+                                    let el = if hit.collect_math { rune_kit::math::collect(&r.key, build) } else { build() };
+                                    r.apply_shell(&env_row.pal, Some(shell), el)
+                                });
+                            }
+                            let shape = row_height::shape(s, t, r, env_row.layout);
+                            let write = stamp_cache::CacheWrite { shape, find_ver };
+                            return r.build_with(s, &env_row.pal, t, &env_row.specs, &env_row.row_ctx, Some(make_shell(shape)), Some(write));
+                        }
+                        let shape = row_height::shape(s, t, r, env_row.layout);
+                        r.build_with(s, &env_row.pal, t, &env_row.specs, &env_row.row_ctx, Some(make_shell(shape)), None)
+                    }).unwrap_or_else(|| {
+                        let row_el = if highlighted { col().fill(env_row.pal.accent.alpha(0.12)).radius(8.0) } else { col() };
+                        env_row.marks.row_shaped(&r.key, row_el, None).focus_return(String::from(&*env_row.focus_key))
+                    })
+                },
+            )
+            .virtual_rows_version(version)
             // Desktop mounts the visible rows plus a small overscan (`packages/app/src/
             // session/timeline/virtualizer.tsx`, `defaultRangeExtractor` with overscan: 2).
             // Rune's generic pinned-list default forces at least 32 rows to mount. A chat
@@ -491,17 +517,17 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
             // Switching back starts from the heights this tab already drew, rather than
             // mounting a screenful of 80 pt estimates that may each be 2,000 pt replies.
             .virtual_row_heights(move |s: &S, i| {
-                if i >= height_keys.stable_rows { return None; }
-                let r = height_keys.get(i)?;
+                if i >= env_h.specs.stable_rows { return None; }
+                let r = env_h.specs.get(i)?;
                 // A gap is fixed height, not measured: answer it exactly instead of letting the
                 // list fall back to its 80 pt uniform estimate for an unmounted row.
                 if let RowContent::Gap { height, divider } = &r.content {
                     return Some(RowSpec::gap_height(s, *height, *divider));
                 }
-                s.with_transcript(&height_id, |t| {
-                    height_marks.height_for(&r.key, || {
-                        if height_keys.stable_rows >= height_keys.len() { row_height::shape(s, t, r, layout) }
-                        else { row_height::prefix_shape(s, t, r, layout) }
+                s.with_transcript(&env_h.id, |t| {
+                    env_h.marks.height_for(&r.key, || {
+                        if env_h.specs.stable_rows >= env_h.specs.len() { row_height::shape(s, t, r, env_h.layout) }
+                        else { row_height::prefix_shape(s, t, r, env_h.layout) }
                     })
                 }).flatten()
             });
@@ -510,15 +536,16 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         }
         // Unmeasured-only conservative lower-bound estimates for cold opens (`rune#4183`): never
         // clears `measured[r]`, skips already-measured rows, and sits strictly below `known[r]`.
-        if let Some((col_w, est_id, est_keys, fold_user, wrap_code, settling_from)) = est_setup {
+        if has_est {
             stack = stack.virtual_row_estimates(move |s: &S, i| {
-                if i >= est_keys.stable_rows {
+                let (col_w, settling_from) = env.est?;
+                if i >= env.specs.stable_rows {
                     return None;
                 }
-                let r = est_keys.get(i)?;
+                let r = env.specs.get(i)?;
                 let _paused = rune::tracked::Paused::new();
-                s.with_transcript(&est_id, |t| {
-                    row_height::estimate(s, t, r, col_w, fold_user, wrap_code, settling_from)
+                s.with_transcript(&env.id, |t| {
+                    row_height::estimate(s, t, r, col_w, env.row_ctx.fold_user, env.row_ctx.wrap_code, settling_from)
                 })
                 .flatten()
             });

@@ -43,7 +43,7 @@ struct NavCacheStamp {
     route: CellVer,
     settings: CellVer,
     checkout: CellVer,
-    plugins: CellVer,
+    project_closed: CellVer,
     new_nav: CellVer,
     pins: CellVer,
     restore: CellVer,
@@ -183,9 +183,13 @@ fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> (u64, u64) {
 /// Shared per-window cached `(ViewInput, ListView)` for `list::view` and `list::visible_uids`,
 /// touching every `Tracked` and `Slot` dependency (`collect_input` + `project`) up front through
 /// [`tracked`] and [`slot`] so Rune's region invalidation set and the cache stamp can never drift.
+///
+/// `recent_page` and `RESTORE` stay untracked here (their visible effects enter `sidebar::region_inputs`
+/// via `sidebar_sessions_stamp` and `inbox::restore_stamp`), and `s.plugins` is omitted because
+/// navigation reads only `server_sources::version()` (never `PluginHost` itself).
 pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<view_model::ListView>) {
     let nav_state = state(s);
-    let restore_ref = s.kernel.slots.get(&crate::restore::RESTORE);
+    let restore_ref = s.kernel.slots.untracked(&crate::restore::RESTORE);
     let now_min = s.now_minute_ms();
     let settings_open = s.settings_open();
     let shown_draft = matches!(&*s.route, crate::Route::Draft(_))
@@ -205,15 +209,15 @@ pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<
         inboxes: tracked(&s.inboxes),
         sidebar_inbox: tracked(s.sidebar_inbox.state_tracked()),
         sidebar_inbox_branches: tracked(&s.sidebar_inbox.branches),
-        recent_page: tracked(&s.recent_page),
+        recent_page: (rune::Tracked::id(&s.recent_page), rune::Tracked::version(&s.recent_page)),
         tabs: tracked(&s.tabs),
         route: tracked(&s.route),
         settings: tracked(&s.settings),
         checkout: tracked(s.checkout.tracked()),
-        plugins: tracked(&s.plugins),
+        project_closed: tracked(&s.project_state.closed),
         new_nav: slot(s, &NEW_NAV),
         pins: slot(s, &crate::tabs::pins::PINS),
-        restore: slot(s, &crate::restore::RESTORE),
+        restore: (s.kernel.slots.cell_id(&crate::restore::RESTORE), s.kernel.slots.version(&crate::restore::RESTORE)),
         permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
         menus: slot(s, &crate::session_menu::MENUS),
         new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
@@ -238,7 +242,12 @@ pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<
             return (std::rc::Rc::clone(input), std::rc::Rc::clone(list));
         }
     }
-    let input = std::rc::Rc::new(view_model::collect_input(s));
+    // All tracked dependencies were touched above; pause tracking across `collect_input` so
+    // cache-miss builds cannot subscribe `sidebar-list` to `s.recent_page` or `RESTORE`.
+    let input = {
+        let _paused = rune::tracked::Paused::new();
+        std::rc::Rc::new(view_model::collect_input(s))
+    };
     let nav_settings = &s.settings.new_navigation;
     {
         let mut cache = nav_state.view_cache.borrow_mut();

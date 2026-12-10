@@ -544,6 +544,14 @@ pub fn over<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll: El, pills: Vec<El
 
 /// [`over`] taking an already-built `timeline-fade` subtree from [`timeline_scroll`].
 pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, pills: Vec<El>, top: f32) -> El {
+    let pill_count = pills.len();
+    over_scroll_counted(s, p, id, scroll_fade, pill_count, pills, top)
+}
+
+/// Like [`over_scroll`], taking an explicit logical `pill_count` when `pills` is wrapped inside
+/// a single cached region element so frame-1 crowding and lift estimates keep reserving space for
+/// every mounted pill.
+pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, pill_count: usize, pills: Vec<El>, top: f32) -> El {
     let shown = s.ends().far(id);
     // Timeline knobs: 0.15 s in, 0.11 s out, rising 4 pt as it shows (`translate-y-1`).
     let (enter, leave) = (crate::knobs::jump(s.knobs(), true), crate::knobs::jump(s.knobs(), false));
@@ -580,8 +588,7 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
     // pass through to the timeline while fading out; [`far`] rebuilds when `shown` flips back.
     if !shown { button = button.inert(); }
     let button = el().key("jump-rise").shrink_by(0.0).live_offset(look.rise_in.smooth_with(enter)).child(button);
-    let pill_count = pills.len();
-    let has_pills = pill_count > 0;
+    let has_pills = pill_count > 0 && !pills.is_empty();
     let align = s.lane_align();
     let pills_key = format!("activity-pills-{id}");
     let clear_lift = lane(true) + 8.0;

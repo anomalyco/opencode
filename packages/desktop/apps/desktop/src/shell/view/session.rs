@@ -149,11 +149,38 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
             let area = match displayed {
                 Some(shown) => {
                     let child = s.session_untracked(id).is_some_and(|i| i.parent.is_some());
-                    // Pills sit outside `"timeline-fade"` so job updates and activity ticks never dirty
-                    // the timeline region while `has_pills` stays the same (`ours.md` §3.2).
+                    // Pills sit outside `"timeline-fade"` and inside their own `"session-pills"`
+                    // region (excluding `shown_stamp` and `s.line_hold`) so job updates never dirty
+                    // the timeline while `has_pills` stays constant (`ours.md` §3.2) and 1-line
+                    // `line_reveal` ticks reuse `pills`, `session-header`, and `composer-dock` whole.
                     // Nor does a session whose folder is gone (`region.tsx`: `above` hides while `missing()`).
-                    let pill_list = if child || crate::location_missing::replaces_composer(s) { Vec::new() } else { pills(s, p, id) };
-                    let has_pills = !pill_list.is_empty();
+                    let goal_wake = crate::plugin_host::dormant::goal_needs_wake(s, id);
+                    let pills_inputs = (
+                        (id, palette_key, locale_id, hover_none, device_scale),
+                        (s.narrow(), s.layout.narrow.sm(), composer_surfaces_ver, pill_tip_ver, goal_wake),
+                        (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage),
+                        id_children_stamp.or_else(|| children_stamp.map(|(c, _)| c)),
+                        (
+                            rune::Tracked::id(&s.transcripts),
+                            s.own_transcript_summary_version(id),
+                            rune::Tracked::id(&s.source),
+                            rune::Tracked::version(&s.source),
+                        ),
+                        (
+                            (rune::Tracked::id(&s.running), rune::Tracked::version(&s.running)),
+                            (rune::Tracked::id(&s.settings), rune::Tracked::version(&s.settings)),
+                            (rune::Tracked::id(&s.appearance_state.reduced_motion), rune::Tracked::version(&s.appearance_state.reduced_motion)),
+                            (rune::Tracked::id(&s.diag.knobs), rune::Tracked::version(&s.diag.knobs)),
+                            (s.kernel.slots.cell_id(&crate::subagents::SHELLS), s.kernel.slots.version(&crate::subagents::SHELLS)),
+                            (s.kernel.slots.cell_id(&crate::todos::TODO_OPEN), s.kernel.slots.version(&crate::todos::TODO_OPEN)),
+                        ),
+                    );
+                    let (pill_count, pill_list) = if child || crate::location_missing::replaces_composer(s) {
+                        (0, Vec::new())
+                    } else {
+                        pills_region(s, p, id, pills_inputs)
+                    };
+                    let has_pills = pill_count > 0;
                     let pill_lift_bits = session_view::jump::pills_lift(s, shown, has_pills).to_bits();
                     // A long transcript's projection fills in above its newest rows on the frame after its first.
                     let fade_inputs = (
@@ -204,7 +231,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                     // Scope scrollbar hover to the timeline area above `composer_dock`, matching
                     // `jump::over` (`jump.rs:308`) and official `screen.tsx:446-455` + `session-composer-region.tsx:52-60`
                     // (where the composer dock is a `z-[70]` sibling above `viewRoot`, not inside it).
-                    session_view::jump::over_scroll(s, p, shown, scroll_fade, pill_list, top)
+                    session_view::jump::over_scroll_counted(s, p, shown, scroll_fade, pill_count, pill_list, top)
                         .scroll_bar_hover(&format!("scroll-{shown}"))
                         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
                             let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
@@ -330,6 +357,58 @@ fn narrow_find_bar(s: &App, p: &Pal, hairline: f32) -> Option<El> {
             .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
             .child(bar),
     )
+}
+
+/// Isolates [`pills`] in its own `"session-pills"` region keyed without `shown_stamp` or
+/// `s.line_hold` while LRU-caching exact pill count so empty frames skip mounting an empty pill
+/// group and multi-pill frames preserve exact `pill_count` for `over_scroll_counted`.
+fn pills_region(s: &App, p: &Pal, id: &str, pills_inputs: impl std::hash::Hash) -> (usize, Vec<El>) {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::hash::{DefaultHasher, Hasher};
+    const CAP: usize = 16;
+    thread_local! {
+        static PRESENT: RefCell<VecDeque<(u64, usize)>> = const { RefCell::new(VecDeque::new()) };
+    }
+    // Keep enclosing `timeline-area` subscribed to `SHELLS` and `TODO_OPEN` even on cached-empty
+    // early returns so pill openings/toggles always invalidate.
+    let _ = (
+        s.kernel.slots.get(&crate::subagents::SHELLS),
+        s.kernel.slots.get(&crate::todos::TODO_OPEN),
+    );
+    let mut h = DefaultHasher::new();
+    pills_inputs.hash(&mut h);
+    let key = h.finish();
+    let cached = PRESENT.with_borrow_mut(|entries| {
+        let pos = entries.iter().position(|(k, _)| *k == key)?;
+        let entry = entries.remove(pos)?;
+        entries.push_back(entry);
+        Some(entry.1)
+    });
+    if cached == Some(0) {
+        return (0, Vec::new());
+    }
+    let built_count = Cell::new(None);
+    let region_el = rune::region_with("session-pills", &pills_inputs, || {
+        let built = pills(s, p, id);
+        built_count.set(Some(built.len()));
+        row().key("session-pills").shrink().min_w(0.0).center_y().children(built)
+    });
+    let count = match built_count.get() {
+        Some(n) => {
+            PRESENT.with_borrow_mut(|entries| {
+                if let Some(pos) = entries.iter().position(|(k, _)| *k == key) {
+                    entries.remove(pos);
+                } else if entries.len() >= CAP {
+                    entries.pop_front();
+                }
+                entries.push_back((key, n));
+            });
+            n
+        }
+        None => cached.unwrap_or_else(|| pills(s, p, id).len()),
+    };
+    if count > 0 { (count, vec![region_el]) } else { (0, Vec::new()) }
 }
 
 /// The pills over the composer: the subagent capsule, then the todo pill beside it.
