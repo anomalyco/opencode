@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Lukuma">
+  <circle cx="32" cy="32" r="31" fill="#4e7a2b"/>
+  <circle cx="32" cy="32" r="26" fill="#e3c63a"/>
+  <path d="M18 41c8 8 22 10 33 1-2 7-8 12-16 13-7 1-14-2-17-14Z" fill="#b89c26" opacity=".45"/>
+  <circle cx="32" cy="32" r="11.5" fill="#6b3e2a"/>
+  <circle cx="28" cy="27.5" r="2.6" fill="#f5e9b8"/>
+</svg>

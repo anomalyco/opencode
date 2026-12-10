@@ -1,6 +1,6 @@
 # Third-party notices
 
-**Bradbit CLI** is distributed under the **MIT license**. The original OpenCode copyright and license remain in [`LICENSE`](LICENSE); the Bradbit changes and attribution are in [`NOTICE`](NOTICE).
+**Lukuma CLI** is distributed under the **MIT license**. The original OpenCode copyright and license remain in [`LICENSE`](LICENSE); the Lukuma changes and attribution are in [`NOTICE`](NOTICE).
 
 The full license texts referenced here are in [`licenses/`](licenses/).
 
@@ -9,7 +9,7 @@ The full license texts referenced here are in [`licenses/`](licenses/).
 - **Upstream:** <https://github.com/anomalyco/opencode>
 - **Copyright:** 2025 opencode and contributors.
 - **License:** MIT. Full text: [`LICENSE`](LICENSE).
-- **Bradbit changes:** copyright 2026 Akolormedia / Rafael Olivares, MIT.
+- **Lukuma changes:** copyright 2026 Akolormedia / Rafael Olivares, MIT.
 
 ## OpenTUI and FFmpeg (LGPL-2.1-or-later)
 
@@ -49,12 +49,12 @@ The CLI is built with TypeScript, Bun and the packages listed in [`bun.lock`](bu
 
 ## Source and releases
 
-- Bradbit CLI source: <https://github.com/akolormedia/bradbit-cli>.
+- Lukuma CLI source: <https://github.com/akolormedia/lukuma-cli>.
 - OpenCode upstream: <https://github.com/anomalyco/opencode>.
-- Releases: <https://github.com/akolormedia/bradbit-cli/releases>.
+- Releases: <https://github.com/akolormedia/lukuma-cli/releases>.
 
 The CLI is not built by or affiliated with the OpenCode team.
 
 ## No warranty
 
-The third-party components are provided under their respective licenses, without warranty. Bradbit's MIT license applies only to Bradbit's original code and modifications; it does not override the terms of the third-party licenses listed here.
+The third-party components are provided under their respective licenses, without warranty. Lukuma's MIT license applies only to Lukuma's original code and modifications; it does not override the terms of the third-party licenses listed here.

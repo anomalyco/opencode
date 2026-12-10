@@ -1,12 +1,12 @@
-# Bradbit CLI fork
+# Lukuma CLI fork
 
-This repository is a fork of OpenCode adapted for Bradbit. Read [`README.md`](README.md),
+This repository is a fork of OpenCode adapted for Lukuma. Read [`README.md`](README.md),
 [`UPSTREAM.md`](UPSTREAM.md), [`DEFAULTS.md`](DEFAULTS.md), [`BYOK.md`](BYOK.md) and
 [`CONTRACT.md`](CONTRACT.md) before changing the CLI.
 
 ## Fork rules
 
-- The product name and binary are **`bradbit`**. Do not reintroduce `opencode` in visible CLI copy;
+- The product name is **Lukuma CLI**. The binary is still **`bradbit`** until `T-3.22.6`; do not reintroduce `opencode` in visible CLI copy;
   internal package names and config filenames stay upstream-compatible.
 - Preserve the `opencode serve` HTTP/SSE contract. Run both contract suites after touching the server,
   session, provider or config surface:
@@ -15,7 +15,7 @@ This repository is a fork of OpenCode adapted for Bradbit. Read [`README.md`](RE
   Regenerate it with `bun run sync:kit <kit-path>...` from `packages/cli`; do not edit it by hand.
 - Use the pinned Bun version from `package.json` (`1.4.4`) for builds and the pre-push hook.
 - The fork overrides the upstream branch-name rule below: use `feat/T-3.1.x-<slug>` for tickets from
-  the `bradbit-project` backlog.
+  the `lukuma-project` backlog.
 - Keep only the fork's `.github/workflows/ci.yml` active in GitHub Actions. Upstream workflows depend on
   Anomaly runners, secrets and release environments and are intentionally disabled in this fork.
 - The fork CI runs on `macos-15-intel`: build both `darwin-arm64` and `darwin-x64`, then run the contracts

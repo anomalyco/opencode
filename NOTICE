@@ -1,12 +1,12 @@
-Bradbit CLI
+Lukuma CLI
 
-Bradbit CLI is a fork and adaptation of OpenCode.
+Lukuma CLI is a fork and adaptation of OpenCode.
 
   Upstream:  https://github.com/anomalyco/opencode
   Copyright (c) 2025 opencode and contributors
   License:   MIT (see LICENSE)
 
-Bradbit-specific changes and branding:
+Lukuma-specific changes and branding:
   Copyright (c) 2026 Akolormedia / Rafael Olivares
   License:   MIT
 
@@ -14,6 +14,6 @@ OpenCode is built with Bun (https://bun.sh) and bundles third-party
 packages under their respective licenses. The full upstream license and
 copyright notices remain in LICENSE.
 
-Bradbit CLI is MIT licensed. It bundles OpenTUI (MIT) and a minimal
+Lukuma CLI is MIT licensed. It bundles OpenTUI (MIT) and a minimal
 FFmpeg build under LGPL-2.1-or-later. See THIRD_PARTY_NOTICES.md and the
 licenses/ directory for the complete notices and source links.

@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Bradbit">
-  <rect width="64" height="64" rx="15" fill="#1c1917"/>
-  <rect x="0.5" y="0.5" width="63" height="63" rx="14.5" fill="none" stroke="rgba(245,241,232,0.16)"/>
-  <rect x="19" y="11" width="8" height="42" rx="3" fill="#faf7f2"/>
-  <circle cx="34" cy="38" r="14" fill="#faf7f2"/>
-  <circle cx="34" cy="38" r="6" fill="#1c1917"/>
-  <rect x="45" y="12" width="9" height="9" rx="1.5" fill="#d97706"/>
-</svg>
