@@ -24,7 +24,7 @@ pub use crate::dock::{bottom_dock, bottom_reserve_height};
 pub use crate::menus::context_menus;
 pub use strip::TAB_UI;
 
-pub(crate) use pane::pane_box;
+pub(crate) use pane::{pane_box, pane_shows_new_tab_view};
 pub(crate) use strip::safe_id;
 
 /// Shared panel spring matching `view/sidebar.rs::SIDEBAR_SPRING` and `panel-motion.ts`.
@@ -222,9 +222,10 @@ pub fn side_region<H: PanelsHost + 'static>(
             } else {
                 ratio.to_bits()
             };
+            let pose_scroll = crate::menus::launcher_pose_scroll(host.knobs());
             let body_inputs = (
                 (p.theme, p.generation, p.dark),
-                opencode_i18n::locale().id(),
+                (opencode_i18n::locale().id(), opencode_ui::keymap::overrides::version(), pose_scroll),
                 (col_open, in_strip, compact, compact_bar, resizing_w, resizing_split, resizing_bottom, flying),
                 (body_w.to_bits(), split_key, body_col_key, scale.to_bits()),
                 host.plugin_surfaces_version(),
@@ -236,12 +237,12 @@ pub fn side_region<H: PanelsHost + 'static>(
                 let Some(reg) = resolve_side_region(host) else {
                     return col().key("side-body").w_full().grow(1.0).min_h(0.0);
                 };
-                let (exact_col_h, body_col_h) = if resizing_bottom {
+                let (exact_col_h, body_col_h, col_h_known) = if resizing_bottom {
                     // Derive exact `side-column` height from idle `col_base_h - bottom_reserve`
                     // so split ratio tracks the dock 1:1 with zero `Phase::Down` shift and zero
                     // raw `layout_with` registration; only `body_col_h` quantizes to 32 pt buckets.
                     let bch = f32::from_bits(body_col_key);
-                    (live_col_h, bch)
+                    (live_col_h, bch, false)
                 } else {
                     let measured = cx.layout_with("side-column", |r| r[3]);
                     let exact = measured.unwrap_or(720.0 / host.zoom());
@@ -249,9 +250,21 @@ pub fn side_region<H: PanelsHost + 'static>(
                     if let Some(m) = measured {
                         side.col_base_h.set(Some(m + bottom_reserve));
                     }
-                    (exact, exact)
+                    (exact, exact, measured.is_some_and(|m| m.is_finite() && m > 0.0))
                 };
-                region_body(host, p, &reg, body_w, exact_col_h, body_col_h, scale)
+                let geom_known = col_open
+                    && !resizing_w
+                    && !resizing_split
+                    && !resizing_bottom
+                    && !flying
+                    && zoomed_w.is_finite()
+                    && zoomed_w > 0.0
+                    && body_w.is_finite()
+                    && body_w > 0.0
+                    && scale.is_finite()
+                    && scale > 0.0
+                    && col_h_known;
+                region_body(host, p, &reg, body_w, exact_col_h, body_col_h, scale, geom_known)
             });
             card = card.child(body);
         }
@@ -293,8 +306,9 @@ pub fn story_card<H: PanelsHost + 'static>(host: &H, p: &Pal, width: f32, height
     let Some(reg) = resolve_side_region(host) else {
         return el().key("side-panel").size(width, height);
     };
+    let geom_known = width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0;
     card_frame(p)
-        .child(region_body(host, p, &reg, width, height, height, 2.0))
+        .child(region_body(host, p, &reg, width, height, height, 2.0, geom_known))
         .key("side-panel")
         .size(width, height)
 }
@@ -303,6 +317,7 @@ fn card_frame(p: &Pal) -> El {
     col().w_full().radius(10.0).fill(p.bg_base).elevate(p.raised)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn region_body<H: PanelsHost + 'static>(
     host: &H,
     p: &Pal,
@@ -311,6 +326,7 @@ fn region_body<H: PanelsHost + 'static>(
     col_h: f32,
     body_col_h: f32,
     env_scale: f32,
+    geom_known: bool,
 ) -> El {
     // A tab switch lands the contents at once. While the sidebar's flight moves the region's edge
     // they glide with it instead (`App::toggle_sidebar`): what keeps to the start rides the edge,
@@ -321,6 +337,10 @@ fn region_body<H: PanelsHost + 'static>(
     let bottom_dragging = side.bottom_resize.dragging();
     let live_split = split_dragging || bottom_dragging;
     let panes = visible_side_panes(host, reg);
+    let pose_owner = crate::menus::designated_pose_launcher_pane(host, reg, geom_known);
+    let bottom_pane_is_pose_launcher = panes
+        .last()
+        .is_some_and(|&last| pose_owner == Some(last));
     let ratio = split_ratio(host);
     // Split layout height always uses exact `col_h` (never quantized) so dragging the bottom dock
     // scales both panes proportionally with zero `Phase::Down` jump.
@@ -339,8 +359,16 @@ fn region_body<H: PanelsHost + 'static>(
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .clip_rounded(10.0)
         .on_background_press(|s: &mut H| focus_side_body(s));
+    body = if bottom_pane_is_pose_launcher {
+        // `new_tab_view` is horizontally padded by 24 pt (> 10 pt corner radius) and transparent
+        // over `side-panel`'s rounded `bg_base` fill, so dropping the bottom two clip corners
+        // preserves every pixel while letting `trim_round_mask` clear inherited rounded clipping
+        // ahead of `side-new-tab-scroll`'s `El::retained_layer`.
+        body.clip_corners([10.0, 10.0, 0.0, 0.0])
+    } else {
+        body.clip_rounded(10.0)
+    };
 
     for (idx, &pane) in panes.iter().enumerate() {
         let ph = if panes.len() == 1 {
@@ -350,7 +378,7 @@ fn region_body<H: PanelsHost + 'static>(
         } else {
             body_split_h
         };
-        let pane_el = pane_box(host, p, reg, pane, (width, ph), env_scale, idx == 0);
+        let pane_el = pane_box(host, p, reg, pane, (width, ph), env_scale, idx == 0, pose_owner);
         // The lower pane takes its height from the split, under a 1 px `border-base` rule.
         let sized = if idx == 0 {
             pane_el.grow(1.0).min_h(0.0)
@@ -389,7 +417,7 @@ fn region_body<H: PanelsHost + 'static>(
     if flying { body } else { body.instant_changes() }
 }
 
-fn visible_side_panes(host: &dyn PanelsHost, reg: &ResolvedRegion) -> &'static [SessionPane] {
+pub(crate) fn visible_side_panes(host: &dyn PanelsHost, reg: &ResolvedRegion) -> &'static [SessionPane] {
     let has_split = !reg.pane_entries(SessionPane::Split).is_empty()
         || closing_side_entry(host, reg, SessionPane::Split).is_some()
         || host

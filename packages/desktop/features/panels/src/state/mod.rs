@@ -12,6 +12,7 @@ pub use width_hold::{MouseClose, StripScroll, StripWidthHold, WidthHoldEvent, re
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::closing;
@@ -335,7 +336,24 @@ impl BackgroundOpen {
 
 pub(crate) type ResolvedCache = (u64, rune::Reads, Option<Rc<ResolvedRegion>>);
 
+static NEXT_WINDOW_ID: AtomicU32 = AtomicU32::new(1);
+
+fn alloc_window_id() -> u32 {
+    loop {
+        let cur = NEXT_WINDOW_ID.load(Ordering::Relaxed);
+        let next = cur.wrapping_add(1).max(1);
+        if NEXT_WINDOW_ID
+            .compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return cur.max(1);
+        }
+    }
+}
+
 pub struct SideState {
+    /// Stable non-zero per-window slot identity used by retained presentation layers.
+    pub(crate) window_id: u32,
     /// The chat/side divider's gesture, over the chat panel's width.
     pub chat_resize: Resize,
     /// The split divider's gesture, over the lower pane's height.
@@ -416,6 +434,7 @@ impl SideState {
 impl Default for SideState {
     fn default() -> Self {
         Self {
+            window_id: alloc_window_id(),
             chat_resize: Default::default(), split_resize: Default::default(),
             bottom_resize: Default::default(), resize_only: Default::default(), live_drag: Default::default(), live_size: Default::default(),
             empty_span: EmptySpan::Outside,

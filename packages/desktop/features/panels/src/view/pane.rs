@@ -8,7 +8,7 @@ use opencode_ui::palette::Pal;
 
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
-use crate::menus::new_tab_view;
+use crate::menus::{LauncherPoseInput, launcher_pose_scroll, new_tab_view_in_pane};
 use crate::state::{NewTabEntry, ResolvedEntry, ResolvedRegion, bottom_open, live_new_tabs, routed_unlisted, shown_new_tab, side_open};
 use crate::tabs::SessionTabs;
 use crate::{PanelViewCtx, SessionPane};
@@ -23,6 +23,34 @@ pub(super) fn pane_slug(pane: SessionPane) -> &'static str {
     }
 }
 
+pub(crate) fn pane_shows_new_tab_view(
+    host: &dyn PanelsHost,
+    reg: &ResolvedRegion,
+    pane: SessionPane,
+) -> bool {
+    let empty_tabs = SessionTabs::default();
+    let stored = host
+        .side()
+        .sessions
+        .get(&reg.session_id)
+        .map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let held = closing_side_entry(host, reg, pane);
+    let pane_active = held.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
+    if shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref()).is_some() {
+        return true;
+    }
+    if held.is_some() || pane_active.as_deref().and_then(|k| reg.entry(k)).is_some() {
+        return false;
+    }
+    if !stored.all.is_empty() && routed_unlisted(host) {
+        return false;
+    }
+    pane == SessionPane::Side
+        && reg.strip.is_empty()
+        && reg.launchers.iter().any(|(_, d, _)| !d.opened)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pane_box<H: PanelsHost + 'static>(
     host: &H,
     p: &Pal,
@@ -31,6 +59,7 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     pane_size: (f32, f32),
     env_scale: f32,
     reserve_toggle: bool,
+    pose_owner: Option<SessionPane>,
 ) -> El {
     let empty_tabs = SessionTabs::default();
     let stored_state = host.side().sessions.get(&reg.session_id);
@@ -107,8 +136,13 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         })
     });
 
+    let pose_input = LauncherPoseInput {
+        pose_enabled: launcher_pose_scroll(host.knobs()),
+        is_owner: pose_owner == Some(pane),
+        env_scale,
+    };
     let content = if shown_new.is_some() {
-        new_tab_view(host, p, reg, pane, pane_size.0)
+        new_tab_view_in_pane(host, p, reg, pane, pane_size.0, pose_input)
     } else if let Some(selected) = held.or_else(|| pane_active.as_deref().and_then(|k| reg.entry(k))) {
         render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected, hide_bar, compact_active)
     } else if !stored.all.is_empty() && routed_unlisted(host) {
@@ -116,7 +150,7 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
         col().key("side-pending").w_full().grow(1.0).min_h(0.0)
     } else if pane == SessionPane::Side && reg.strip.is_empty() && reg.launchers.iter().any(|(_, d, _)| !d.opened) {
-        new_tab_view(host, p, reg, pane, pane_size.0)
+        new_tab_view_in_pane(host, p, reg, pane, pane_size.0, pose_input)
     } else {
         empty_pane_view(p)
     };

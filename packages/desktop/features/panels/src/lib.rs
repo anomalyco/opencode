@@ -29,6 +29,7 @@ use opencode_ui::palette::Pal;
 
 pub use host::{PanelChrome, PanelsHost};
 pub use keys::{closing_side_entry, panels_ime, panels_key, poll_panels, select_adjacent_side_tab};
+pub use menus::{LAUNCHER_POSE_SCROLL, PANELS_KNOB_GROUP, launcher_pose_scroll};
 pub use opencode_runtime::DockPlacement;
 pub use state::{
     BackgroundOpen, BackgroundOpenEvent, CloseTabGuard, CloseTabGuardEffect, CloseTabGuardEvent, EdgeFlight,

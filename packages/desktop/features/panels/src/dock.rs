@@ -109,10 +109,11 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
     let bucket_step = host.needs_drag_bucket_commits(SessionPane::Bottom);
     let body_w = crate::width::quantize_drag_w(&side.bottom_drag_w, pane_w, resizing_w, compact.is_some(), bucket_step);
     let body_h = crate::width::quantize_drag_w(&side.bottom_drag_h, h, resizing_h, compact.is_some(), bucket_step);
+    let pose_scroll = crate::menus::launcher_pose_scroll(host.knobs());
     let body_inputs = (
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
-        opencode_ui::keymap::overrides::version(),
+        (opencode_ui::keymap::overrides::version(), pose_scroll),
         (open, resizing_w, resizing_h, body_w.to_bits(), body_h.to_bits(), scale.to_bits()),
         compact,
         host.plugin_surfaces_version(),
@@ -125,14 +126,42 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         let Some(live_reg) = crate::state::resolve_side_region(host) else {
             return col().key("bottom-body").w_full().grow(1.0).min_h(0.0);
         };
-        col()
+        let geom_known = open
+            && !resizing_w
+            && !resizing_h
+            && body_w.is_finite()
+            && body_w > 0.0
+            && body_h.is_finite()
+            && body_h > 0.0
+            && scale.is_finite()
+            && scale > 0.0;
+        let pose_owner = crate::menus::designated_pose_launcher_pane(host, &live_reg, geom_known);
+        let bottom_is_pose_launcher = pose_owner == Some(SessionPane::Bottom);
+        let mut frame = col()
             .key("bottom-body")
             .w_full()
             .grow(1.0)
-            .min_h(0.0)
-            .clip_rounded(10.0)
-            // The dock spans the window past the sidebar, 8 in from each side.
-            .child(pane_box(host, p, &live_reg, SessionPane::Bottom, (body_w, body_h), scale, false).grow(1.0).min_h(0.0))
+            .min_h(0.0);
+        frame = if bottom_is_pose_launcher {
+            frame.clip_corners([10.0, 10.0, 0.0, 0.0])
+        } else {
+            frame.clip_rounded(10.0)
+        };
+        // The dock spans the window past the sidebar, 8 in from each side.
+        frame.child(
+            pane_box(
+                host,
+                p,
+                &live_reg,
+                SessionPane::Bottom,
+                (body_w, body_h),
+                scale,
+                false,
+                pose_owner,
+            )
+            .grow(1.0)
+            .min_h(0.0),
+        )
     });
     let handle = rune::el()
         .key("bottom-resize")

@@ -1,17 +1,110 @@
 //! Side region empty-state launcher cards and tab/`+` contextual menus.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use opencode_ui::keymap::{self, Bind};
-use rune::{Align, Anim, El, Icon, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx, col, el, icon, row, text};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self, MENU, Opt};
 use opencode_ui::style::UI;
+use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
+use rune::{Align, Anim, El, Icon, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx, col, el, icon, row, text};
+use rune_knobs::{Group, Knob, Knobs};
 
 use crate::host::PanelsHost;
-use crate::state::{ResolvedRegion, SideMenu, close_side_tab, release_strip_width_holds, resolve_side_region};
-use crate::tabs::split_panel_key;
+use crate::state::{
+    ResolvedRegion, SideMenu, bottom_open, close_side_tab, release_strip_width_holds,
+    resolve_side_region, shown_new_tab, side_open,
+};
+use crate::tabs::{SessionTabs, split_panel_key};
 use crate::{Launch, PanelLauncherDesc, SessionPane};
 
 const INSTANT: Anim = Anim::INSTANT;
+
+/// Maximum populated content height (logical points) admitted onto the retained pose-scroll
+/// fast path so off-screen paint un-culling stays strictly bounded (`<= 4,096 pt`, ~75 cards).
+const MAX_POSE_POPULATED_SPAN_PT: f32 = 4_096.0;
+
+/// Maximum visible launcher cards admitted onto the retained pose-scroll fast path.
+const MAX_POSE_LAUNCHER_CARDS: usize = 64;
+
+/// Diagnostic opt-in for attaching a Phase 1 `El::retained_layer` scrollable viewport to the
+/// side-pane New tab launcher list (`C6-4` / `R1a` 16-byte GPU `PoseOnly` retained scroll pilot).
+pub const LAUNCHER_POSE_SCROLL: Knob = Knob::choice("Launcher pose scroll", &["Off", "On"], 0)
+    .about("Retain the side-pane launcher scroller for GPU pose-only scroll")
+    .hints(&[
+        "Standard full-commit scroll viewport (default)",
+        "Attach El::retained_layer for 16 B GPU PoseOnly scroll when eligible",
+    ]);
+
+/// `rune-knobs` tuning group for side/split/bottom panel experiments.
+pub const PANELS_KNOB_GROUP: Group =
+    Group::new("Side panels", "side-panel", &[LAUNCHER_POSE_SCROLL]);
+
+/// Returns `true` when the diagnostic launcher pose-only scroll opt-in is enabled.
+#[inline]
+pub fn launcher_pose_scroll(knobs: &Knobs) -> bool {
+    knobs.get(&LAUNCHER_POSE_SCROLL) > 0.5
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LauncherPoseInput {
+    pub(crate) pose_enabled: bool,
+    pub(crate) is_owner: bool,
+    pub(crate) env_scale: f32,
+}
+
+/// Selects at most one visible launcher pane in the window to own the Phase 1 retained scroll
+/// layer (`POSE_MAX_ARMED_LAYERS == 1`), declining when the diagnostic opt-in is off, geometry
+/// is unknown, or any pane resize / sidebar flight / tab drag is in progress.
+pub(crate) fn designated_pose_launcher_pane(
+    host: &dyn PanelsHost,
+    reg: &ResolvedRegion,
+    geom_known: bool,
+) -> Option<SessionPane> {
+    if !geom_known || !launcher_pose_scroll(host.knobs()) {
+        return None;
+    }
+    let side = host.side();
+    if side.chat_resize.dragging()
+        || side.split_resize.dragging()
+        || side.bottom_resize.dragging()
+        || host.sidebar_resizing()
+        || side.edge_flight.is_flying()
+        || side.pane_flight.get() != crate::state::flight::PaneFlight::Idle
+        || side.closing.session().is_some()
+        || side.pane_drag.active()
+    {
+        return None;
+    }
+    let side_visible = side_open(host) || host.stage_active();
+    let side_panes = if side_visible {
+        crate::view::visible_side_panes(host, reg)
+    } else {
+        &[]
+    };
+    let bottom_visible = !host.stage_active()
+        && bottom_open(host)
+        && (!reg.pane_entries(SessionPane::Bottom).is_empty()
+            || side
+                .adding
+                .iter()
+                .any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom));
+
+    let is_candidate = |pane: SessionPane| -> bool {
+        let shown = match pane {
+            SessionPane::Side | SessionPane::Split => side_panes.contains(&pane),
+            SessionPane::Bottom => bottom_visible,
+        };
+        shown && crate::view::pane_shows_new_tab_view(host, reg, pane)
+    };
+
+    let focused = side.active_pane_focus;
+    if is_candidate(focused) {
+        return Some(focused);
+    }
+    crate::SESSION_PANES.into_iter().find(|&pane| is_candidate(pane))
+}
 
 pub(crate) fn pane_add_key(pane: SessionPane) -> &'static str {
     match pane {
@@ -83,22 +176,65 @@ pub(crate) fn add_menu_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx
     }
 }
 
-pub fn new_tab_view<H: PanelsHost + 'static>(host: &H, p: &Pal, reg: &ResolvedRegion, pane: SessionPane, _pane_w: f32) -> El {
+pub fn new_tab_view<H: PanelsHost + 'static>(
+    host: &H,
+    p: &Pal,
+    reg: &ResolvedRegion,
+    pane: SessionPane,
+    pane_w: f32,
+) -> El {
+    let pose_enabled = launcher_pose_scroll(host.knobs());
+    new_tab_view_in_pane(
+        host,
+        p,
+        reg,
+        pane,
+        pane_w,
+        LauncherPoseInput {
+            pose_enabled,
+            is_owner: false,
+            env_scale: 1.0,
+        },
+    )
+}
+
+pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
+    host: &H,
+    p: &Pal,
+    reg: &ResolvedRegion,
+    pane: SessionPane,
+    _pane_w: f32,
+    pose: LauncherPoseInput,
+) -> El {
+    let visible_cards = reg.launchers.iter().filter(|(_, d, _)| !d.opened).count();
+    let pose_spec = if pose.pose_enabled && pose.is_owner {
+        build_launcher_pose_spec(host, p, reg, pane, visible_cards, pose.env_scale)
+    } else {
+        None
+    };
+    let retain_pose = pose_spec.is_some();
+
     // `Launchers`: flat card stack, rows 12 apart in a 560 column, 48 from the strip.
-    let mut list = col().key("side-launchers").w_full().max_w(560.0).pt(48.0).pb(40.0).gap(12.0);
+    let mut list = col()
+        .key("side-launchers")
+        .w_full()
+        .max_w(560.0)
+        .pt(48.0)
+        .pb(40.0)
+        .gap(12.0);
 
     for &(plugin, ref desc, launch) in &reg.launchers {
         if desc.opened {
             continue;
         }
         let id = desc.id;
-        let card = launcher_card_shell(host, p, plugin, desc)
+        let card = launcher_card_shell(host, p, plugin, desc, retain_pose)
             .on_press(move |s: &mut H, tx: &mut Tx| on_launch_card_press(s, launch, id, pane, tx))
             .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_launch_hover(s, launch, id, inside, tx));
         list = list.child(card);
     }
 
-    let scroller = col()
+    let mut scroller = col()
         .key("side-new-tab-scroll")
         .w_full()
         .grow(1.0)
@@ -107,15 +243,149 @@ pub fn new_tab_view<H: PanelsHost + 'static>(host: &H, p: &Pal, reg: &ResolvedRe
         .scroll(ScrollSpec { stick_bottom: false })
         .child(row().w_full().center().child(list));
 
+    if !pose.pose_enabled || !pose.is_owner {
+        return col()
+            .key("side-new-tab-view")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(scroller);
+    }
+
+    if let Some(spec) = pose_spec {
+        scroller = scroller.retained_layer(spec);
+    }
+
+    // Narrow the inherited clip box below `tab_bar` on `side-new-tab-view` (`clip_soft(0.0)` =
+    // hard rectangular clip) and let `side-new-tab-stage`'s `open_node_layers` run
+    // `trim_round_mask` before `build()` evaluates `side-new-tab-scroll`'s `El::retained_layer`,
+    // clearing `side-body` / `bottom-body`'s top rounded corners (`dy >= 48.5 pt` under the full
+    // tab bar or `dy >= 32.5 pt` under `compact_bar`, both `> 10 pt`) without opening an isolating
+    // `Kind::Layer`; if no tab bar were shown (`dy == 0`), Rune's `detect_subtree_traits` falls
+    // back cleanly via `FallbackReason::NonRectangularClip`.
     col()
         .key("side-new-tab-view")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(scroller)
+        .clip_soft(0.0)
+        .child(
+            col()
+                .key("side-new-tab-stage")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(scroller),
+        )
 }
 
-fn launcher_card_shell(host: &dyn PanelsHost, p: &Pal, plugin: &'static str, desc: &PanelLauncherDesc) -> El {
+fn pane_scope_key(pane: SessionPane) -> &'static str {
+    match pane {
+        SessionPane::Side => "pane-side",
+        SessionPane::Split => "pane-split",
+        SessionPane::Bottom => "pane-bottom",
+    }
+}
+
+fn build_launcher_pose_spec(
+    host: &dyn PanelsHost,
+    p: &Pal,
+    reg: &ResolvedRegion,
+    pane: SessionPane,
+    visible_cards: usize,
+    env_scale: f32,
+) -> Option<RetainedLayerSpec> {
+    if visible_cards == 0
+        || visible_cards > MAX_POSE_LAUNCHER_CARDS
+        || !env_scale.is_finite()
+        || env_scale <= 0.0
+    {
+        return None;
+    }
+    let scope = pane_scope_key(pane);
+    let vp_size = rune::memo::layout_size_in(scope, "side-new-tab-scroll");
+    let list_size = rune::memo::layout_size_in(scope, "side-launchers");
+    let ([vp_w, vp_h], [list_w, list_h]) = (vp_size?, list_size?);
+    if !vp_w.is_finite()
+        || !vp_h.is_finite()
+        || !list_w.is_finite()
+        || !list_h.is_finite()
+        || vp_w <= 0.0
+        || vp_h <= 0.0
+        || list_h <= vp_h + 0.5
+        || list_h > MAX_POSE_POPULATED_SPAN_PT
+    {
+        return None;
+    }
+    let layer_id = launcher_layer_id(host, p, reg, pane, (vp_w, vp_h, list_w, list_h, env_scale));
+    let populated = PopulatedRange::new(0.0, vp_w, 0.0, list_h);
+    Some(RetainedLayerSpec::new(layer_id).with_scroll(ScrollConfig::vertical(populated, 0.0)))
+}
+
+fn launcher_layer_id(
+    host: &dyn PanelsHost,
+    p: &Pal,
+    reg: &ResolvedRegion,
+    pane: SessionPane,
+    (vp_w, vp_h, list_w, list_h, env_scale): (f32, f32, f32, f32, f32),
+) -> RetainedLayerId {
+    let side = host.side();
+    let empty_tabs = SessionTabs::default();
+    let stored = side
+        .sessions
+        .get(&reg.session_id)
+        .map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let pane_active = crate::keys::closing_side_entry(host, reg, pane)
+        .map(|e| e.key.clone())
+        .or_else(|| reg.pane_active(pane, stored));
+    let new_tab_id = shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref())
+        .map(|n| n.id.as_str());
+
+    let mut h = DefaultHasher::new();
+    (
+        &reg.session_id,
+        &reg.view_session,
+        new_tab_id,
+        (p.theme, p.generation, p.dark),
+        opencode_i18n::locale().id(),
+        opencode_ui::keymap::overrides::version(),
+        (
+            vp_w.to_bits(),
+            vp_h.to_bits(),
+            list_w.to_bits(),
+            list_h.to_bits(),
+            env_scale.to_bits(),
+        ),
+    )
+        .hash(&mut h);
+    for &(plugin, ref desc, _) in &reg.launchers {
+        if desc.opened {
+            continue;
+        }
+        (
+            plugin,
+            desc.id,
+            &desc.title,
+            &desc.description,
+            desc.icon.name(),
+            desc.icon.as_dynamic().map(rune::OwnedIcon::id),
+            desc.keycaps(host),
+        )
+            .hash(&mut h);
+    }
+    let raw = h.finish();
+    let gen32 = ((raw as u32) ^ ((raw >> 32) as u32)).max(1);
+    let owner32 = ((side.window_id.max(1) & 0x1FFF_FFFF) << 3) | ((pane as u32 & 0x7) + 1);
+    RetainedLayerId((u64::from(owner32) << 32) | u64::from(gen32))
+}
+
+fn launcher_card_shell(
+    host: &dyn PanelsHost,
+    p: &Pal,
+    plugin: &'static str,
+    desc: &PanelLauncherDesc,
+    retain_pose: bool,
+) -> El {
     let mut left = row()
         .gap(8.0)
         .center_y()
@@ -124,7 +394,13 @@ fn launcher_card_shell(host: &dyn PanelsHost, p: &Pal, plugin: &'static str, des
         .child(icon(&desc.icon, 16.0).color(p.icon_muted))
         .child(text(desc.title.clone()).font(UI).color(p.text));
     if let Some(detail) = &desc.description {
-        left = left.child(text(detail.clone()).font(UI).color(p.muted).truncate_fade().shrink());
+        let label = text(detail.clone()).font(UI).color(p.muted);
+        let label = if retain_pose {
+            label.truncate()
+        } else {
+            label.truncate_fade()
+        };
+        left = left.child(label.shrink());
     }
 
     // `LauncherRow`: 41 tall, 8 corners, a 0.5 `border-base` edge on `layer-01`.

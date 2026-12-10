@@ -265,6 +265,7 @@ const GROUPS: &[Group] = &[
     crate::icons::GROUP,
     crate::view::sidebar::PEEK_KNOBS,
     crate::view::sidebar::tab_groups::look::SIDE_TABS,
+    crate::panels::PANELS_KNOB_GROUP,
 ];
 
 fn build_groups(legacy_sidebar: bool) -> Vec<Group> {
@@ -292,7 +293,10 @@ fn visible_groups(s: &App) -> &'static [Group] {
 }
 
 fn persists_knob(group: &Group, knob: &Knob) -> bool {
-    group.name != "Global" && knob.name != crate::terminal::TERM_FONT.name && find_mirror(knob.name).is_none()
+    group.name != "Global"
+        && knob.name != crate::terminal::TERM_FONT.name
+        && knob.name != crate::panels::LAUNCHER_POSE_SCROLL.name
+        && find_mirror(knob.name).is_none()
 }
 
 fn synced_mark(s: &App) -> (u64, u64) {
