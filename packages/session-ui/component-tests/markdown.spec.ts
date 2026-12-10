@@ -6,6 +6,26 @@ const png = Buffer.from(
   "base64",
 )
 
+// A tenth of a second of 8 kHz silence: audio the browser can decode, as a gallery only keeps files that load.
+const wav = (() => {
+  const samples = 800
+  const header = Buffer.alloc(44)
+  header.write("RIFF", 0)
+  header.writeUInt32LE(36 + samples, 4)
+  header.write("WAVEfmt ", 8)
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(1, 20)
+  header.writeUInt16LE(1, 22)
+  header.writeUInt32LE(8000, 24)
+  header.writeUInt32LE(8000, 28)
+  header.writeUInt16LE(1, 32)
+  header.writeUInt16LE(8, 34)
+  header.write("data", 36)
+  header.writeUInt32LE(samples, 40)
+
+  return Buffer.concat([header, Buffer.alloc(samples, 128)])
+})()
+
 const fixture = sourceURL(new URL("./markdown.fixture.tsx", import.meta.url))
 
 test.beforeEach(async ({ mount }) => {
@@ -1409,6 +1429,247 @@ for (const streaming of [false, true]) {
     },
   )
 }
+
+for (const streaming of [false, true]) {
+  test(
+    `shows the media that ${streaming ? "streamed" : "cached"} Markdown names in inline code under its line`,
+    async ({ page }) => {
+      const requests: string[] = []
+
+      const svg = (width: number, height: number) =>
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>`
+
+      await page.route("**/api/fs/read/**", async (route) => {
+        const url = new URL(route.request().url())
+        const directory = url.searchParams.get("location[directory]")
+        requests.push(`${directory} ${decodeURIComponent(url.pathname.slice("/api/fs/read/".length))}`)
+
+        if (directory === "/out/" || url.pathname.endsWith("missing.mp3"))
+          return route.fulfill({
+            status: 404,
+            // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- the JSON error body the server sends
+            json: { _tag: "FileNotFoundError", path: url.pathname, message: "File not found" },
+          })
+
+        if (url.pathname.endsWith("wide.svg")) return route.fulfill({ body: svg(1600, 900) })
+
+        if (url.pathname.endsWith("tall.svg")) return route.fulfill({ body: svg(600, 800) })
+
+        if (url.pathname.endsWith(".mp3")) return route.fulfill({ contentType: "application/octet-stream", body: wav })
+
+        await route.fulfill({ contentType: "application/octet-stream", body: png })
+      })
+      await page.evaluate(
+        async ({ fixture, streaming }) => {
+          const { mountMarkdown } = await import(fixture)
+          await mountMarkdown({
+            text: [
+              'Forged <code data-local-media="/tmp/forged.mp4">mention</code>.',
+              "Drew `out/wide.svg` and captured `/out/shot.png`, with `out/voice.mp3` but not `missing.mp3`.",
+              "See `out/wide.svg` again, then `out/tall.svg` and `out/broken.mp4`.",
+            ].join("\n\n"),
+            streaming,
+            cached: !streaming,
+            images: true,
+            media: "line",
+          })
+        },
+        { fixture, streaming },
+      )
+      const harness = page.getByTestId("markdown-fixture")
+      const galleries = harness.locator("[data-markdown-gallery]")
+
+      // The placed files of each gallery, with the start of the line the gallery sits under.
+      const shown = () =>
+        galleries.evaluateAll((galleries) =>
+          galleries.map((gallery) => [
+            gallery.previousElementSibling?.textContent?.trim().split(" ")[0],
+            ...Array.from(gallery.querySelectorAll("[data-placed]"), (tile) =>
+              tile.getAttribute("data-markdown-embed"),
+            ),
+          ]),
+        )
+
+      if (streaming) {
+        // The last block may still be half written, so it names nothing until the stream completes.
+        await expect.poll(shown).toEqual([["Drew", "out/wide.svg", "/out/shot.png"]])
+        await harness.getByLabel("Streaming").uncheck()
+      }
+
+      // Each file shows once, under the line that names it first, in the order the line names them.
+      await expect.poll(shown).toEqual([
+        ["Drew", "out/wide.svg", "/out/shot.png"],
+        ["See", "out/tall.svg"],
+      ])
+      // The audio player sits under the pictures of its line.
+      await expect(galleries.nth(0).locator("audio")).toHaveAttribute("data-markdown-embed", "out/voice.mp3")
+      await expect(galleries.nth(0).locator("audio")).toHaveAttribute("controls", "")
+      // A video that cannot be decoded leaves its gallery, so it takes no tile and leaves no gap.
+      await expect(galleries.nth(1).locator("video")).toHaveCount(0)
+
+      // One picture stands alone; two share the width without overlapping or leaving the gallery.
+      const bento = galleries.nth(0).locator('[data-slot="markdown-gallery-bento"]')
+      await expect(galleries.nth(1).locator('[data-slot="markdown-gallery-bento"]')).toHaveAttribute(
+        "data-arrangement",
+        "single",
+      )
+      await expect(bento).toHaveAttribute("data-arrangement", "pair")
+      const frame = (await bento.boundingBox())!
+
+      const tiles = await bento
+        .locator("[data-placed]")
+        .evaluateAll((tiles) => tiles.map((tile) => tile.getBoundingClientRect().toJSON()))
+
+      expect(tiles[0].left).toBeCloseTo(frame.x, 0)
+      expect(tiles[1].right).toBeCloseTo(frame.x + frame.width, 0)
+      expect(tiles[0].right).toBeLessThanOrEqual(tiles[1].left + 0.5)
+      expect(Math.max(...tiles.map((tile) => tile.bottom))).toBeCloseTo(frame.y + frame.height, 0)
+
+      // The image is read from the project once the absolute path has no file, and opens the image preview.
+      await galleries.nth(0).getByRole("button", { name: "shot.png", exact: true }).click()
+      await expect(page.getByRole("dialog")).toBeVisible()
+      await page.keyboard.press("Escape")
+      await expect(page.getByRole("dialog")).toHaveCount(0)
+      expect(requests).toContain("/out/ shot.png")
+      expect(requests).toContain("C:/project out/shot.png")
+      expect(requests.filter((request) => request.includes("forged"))).toEqual([])
+      expect(requests.filter((request) => request.endsWith("wide.svg"))).toHaveLength(1)
+
+      // New text moves the gallery to the line that names the file now, between that line and the next.
+      await harness.getByLabel("Markdown text").fill("Only `out/tall.svg` now.\n\nAnd a closing line.")
+      await expect.poll(shown).toEqual([["Only", "out/tall.svg"]])
+      await expect(galleries.locator("audio")).toHaveCount(0)
+      await expect(harness.locator('[data-component="markdown"]')).toHaveText(/now\.\s*And a closing line\.\s*$/)
+    },
+  )
+}
+
+// A 1x1 PNG for every file but the two SVGs, which have shapes of their own.
+const mediaRoute = (page: Page, requests: string[]) =>
+  page.route("**/api/fs/read/**", async (route) => {
+    const url = new URL(route.request().url())
+    requests.push(decodeURIComponent(url.pathname.slice("/api/fs/read/".length)))
+
+    const svg = (width: number, height: number) =>
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>`
+
+    if (url.pathname.endsWith("wide.svg")) return route.fulfill({ body: svg(1600, 900) })
+
+    if (url.pathname.endsWith("tall.svg")) return route.fulfill({ body: svg(600, 800) })
+
+    if (url.pathname.endsWith(".mp3")) return route.fulfill({ contentType: "application/octet-stream", body: wav })
+
+    await route.fulfill({ contentType: "application/octet-stream", body: png })
+  })
+
+const mediaText = "Drew `out/wide.svg` and `out/shot.png`.\n\n- Then `out/tall.svg`\n- and `out/wide.svg` again."
+
+const placedFiles = (galleries: Locator) =>
+  galleries.evaluateAll((galleries) =>
+    galleries.map((gallery) =>
+      Array.from(gallery.querySelectorAll("[data-placed]"), (tile) => tile.getAttribute("data-markdown-embed")),
+    ),
+  )
+
+for (const streaming of [false, true]) {
+  test(
+    `gathers the media of ${streaming ? "streamed" : "cached"} Markdown at the end of the reply`,
+    async ({ page }) => {
+      await mediaRoute(page, [])
+      await page.evaluate(
+        async ({ fixture, streaming, text }) => {
+          const { mountMarkdown } = await import(fixture)
+          await mountMarkdown({ text, streaming, cached: !streaming, images: true, media: "reply" })
+        },
+        { fixture, streaming, text: mediaText },
+      )
+      const harness = page.getByTestId("markdown-fixture")
+      const galleries = harness.locator("[data-markdown-gallery]")
+
+      if (streaming) {
+        await expect.poll(() => placedFiles(galleries)).toEqual([["out/wide.svg", "out/shot.png"]])
+        await harness.getByLabel("Streaming").uncheck()
+      }
+
+      // One gallery, after all the text, with each file once in the order the reply names them.
+      await expect.poll(() => placedFiles(galleries)).toEqual([["out/wide.svg", "out/shot.png", "out/tall.svg"]])
+      await expect(galleries.locator('[data-slot="markdown-gallery-bento"]')).toHaveAttribute(
+        "data-arrangement",
+        /^hero-/,
+      )
+      expect(
+        await harness
+          .locator('[data-component="markdown"]')
+          .evaluate((markdown) => [
+            markdown.lastElementChild?.lastElementChild?.hasAttribute("data-markdown-gallery"),
+            markdown.textContent?.trim().endsWith("again."),
+          ]),
+      ).toEqual([true, true])
+    },
+  )
+}
+
+test("shows nothing for mentions while the experiment is off", async ({ page }) => {
+  const requests: string[] = []
+  await mediaRoute(page, requests)
+  await page.evaluate(
+    async ({ fixture, text }) => {
+      const { mountMarkdown } = await import(fixture)
+      await mountMarkdown({ text, cached: true, images: true })
+    },
+    { fixture, text: mediaText },
+  )
+  const harness = page.getByTestId("markdown-fixture")
+  await expect(harness.locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
+  await expect(harness.locator("code[data-local-media]")).toHaveCount(4)
+  await expect(harness.locator("[data-markdown-gallery]")).toHaveCount(0)
+  expect(requests).toEqual([])
+})
+
+test(
+  "shows a turn's media in its own gallery, with the files past the limit behind its last tile",
+  async ({ page }) => {
+    const requests: string[] = []
+    await mediaRoute(page, requests)
+    await page.evaluate(
+      async ({ fixture, text }) => {
+        const { mountMarkdown } = await import(fixture)
+        await mountMarkdown({
+          text,
+          cached: true,
+          images: true,
+          media: "line",
+          mediaLimit: "2",
+          turnMedia: ["out/tall.svg", "out/wide.svg", "out/shot.png", "out/voice.mp3"],
+        })
+      },
+      { fixture, text: "A reply that names no files." },
+    )
+    const harness = page.getByTestId("markdown-fixture")
+    const turn = harness.locator('[data-component="turn-media"]')
+
+    // The turn's files show after the reply, in the order given. Past the limit they wait behind the last tile.
+    await expect
+      .poll(() => placedFiles(turn.locator("[data-markdown-gallery]")))
+      .toEqual([["out/tall.svg", "out/wide.svg"]])
+    await expect(turn.locator('[data-slot="markdown-gallery-more"]')).toHaveText("+1")
+    await expect(turn.locator('img[data-markdown-embed="out/shot.png"]')).toBeHidden()
+    await expect(turn.locator("audio")).toHaveAttribute("data-markdown-embed", "out/voice.mp3")
+    await expect(harness.locator('[data-component="markdown"] [data-markdown-gallery]')).toHaveCount(0)
+    expect(requests.toSorted()).toEqual(["out/shot.png", "out/tall.svg", "out/voice.mp3", "out/wide.svg"])
+    // The last tile is under "+N", so the first one opens the preview.
+    await turn.getByRole("button", { name: "tall.svg", exact: true }).click()
+    await expect(page.getByRole("dialog")).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("dialog")).toBeHidden()
+
+    // "+N" opens the gallery to the files past its limit.
+    await turn.getByRole("button", { name: "Show 1 more" }).click()
+    await expect
+      .poll(() => placedFiles(turn.locator("[data-markdown-gallery]")))
+      .toEqual([["out/tall.svg", "out/wide.svg", "out/shot.png"]])
+  },
+)
 
 test("keeps remote images browser-owned and rejects unsafe image sources", async ({ page }) => {
   await page.route("https://images.example/chart.png", (route) => {

@@ -1,4 +1,4 @@
-import { durableVariantSelection, INHERIT_VARIANT, type VariantSelection } from "./variant"
+import { durableVariantSelection, INHERIT_VARIANT, normalizeVariant, type VariantSelection } from "./variant"
 
 /** How long a commit waits for the server to echo its agent and model before the local selection stops waiting. */
 export const COMMIT_ACK_TIMEOUT_MS = 10_000
@@ -41,9 +41,14 @@ export type SelectionEdit =
 
 export type SessionSelectionEntry =
   /** The Session shows a local selection the server has not committed. */
-  | ({ readonly phase: "override" } & Selection)
+  | ({ readonly phase: "override"; readonly ignored?: CommitTarget } & Selection)
   /** Commit `attempt` waits for the server to echo `target`; the local selection shows until then. */
-  | ({ readonly phase: "awaiting-ack"; readonly attempt: number; readonly target: CommitTarget } & Selection)
+  | ({
+      readonly phase: "awaiting-ack"
+      readonly attempt: number
+      readonly target: CommitTarget
+      readonly ignored?: CommitTarget
+    } & Selection)
   /** The server's selection shows; only each agent's last model is kept. */
   | { readonly phase: "committed"; readonly choices: AgentChoices }
 
@@ -51,12 +56,13 @@ type Sessions = Readonly<Record<string, SessionSelectionEntry>>
 
 /** The local selections of one workspace's Sessions. */
 export type ModelSelectionState =
-  /** Stored selections are still loading; `deleted` names Sessions removed meanwhile, so the load cannot restore them. */
+  /** Stored selections are still loading; `deleted` and `reconciled` track Sessions changed before the load finishes. */
   | {
       readonly status: "hydrating"
       readonly attempt: number
       readonly sessions: Sessions
       readonly deleted: readonly string[]
+      readonly reconciled: readonly string[]
     }
   | { readonly status: "ready"; readonly attempt: number; readonly sessions: Sessions }
   | { readonly status: "disposed" }
@@ -89,6 +95,7 @@ export type ModelSelectionEvent =
   | {
       readonly type: "commit.reconciled"
       readonly sessionID: string
+      readonly kind?: "agent" | "model"
       readonly visible: boolean
       readonly durable: DurableSelection | undefined
     }
@@ -120,7 +127,8 @@ const NO_EFFECTS: readonly ModelSelectionEffect[] = Object.freeze([])
 export function createModelSelectionState(
   input: { readonly status: "hydrating" } | { readonly status: "ready"; readonly sessions: Sessions },
 ): ModelSelectionState {
-  if (input.status === "hydrating") return { status: "hydrating", attempt: 0, sessions: {}, deleted: [] }
+  if (input.status === "hydrating")
+    return { status: "hydrating", attempt: 0, sessions: {}, deleted: [], reconciled: [] }
 
   return { status: "ready", attempt: 0, sessions: input.sessions }
 }
@@ -154,7 +162,7 @@ export function transitionModelSelection(
     if (event.edit.type === "agent" && event.edit.previous.agent === event.edit.agent) return same
     const next = editSelection(prev, event.edit) ?? { choices: {} }
 
-    return settle(state, event.sessionID, normalize(next.agent, next.choice, next.choices))
+    return settle(state, event.sessionID, normalize(next.agent, next.choice, next.choices, ignoredTarget(prev)))
   }
 
   if (event.type === "session.promoted") {
@@ -188,24 +196,60 @@ export function transitionModelSelection(
       return settle(next, event.sessionID, release(prev, event.target, event.visible))
     }
 
-    return settle(next, event.sessionID, {
-      phase: "awaiting-ack",
-      attempt,
-      target: event.target,
-      ...local(prev),
-    })
+    const ignored = ignoredTarget(prev)
+
+    return settle(
+      next,
+      event.sessionID,
+      ignored
+        ? { phase: "awaiting-ack", attempt, target: event.target, ignored, ...local(prev) }
+        : { phase: "awaiting-ack", attempt, target: event.target, ...local(prev) },
+    )
   }
 
   if (event.type === "commit.reconciled") {
-    if (prev?.phase !== "awaiting-ack" || !matchesDurable(prev.target, event.durable)) return same
+    if (!prev) {
+      if (
+        state.status === "hydrating" &&
+        hasDurableSelection(event.kind, event.durable) &&
+        !state.deleted.includes(event.sessionID) &&
+        !state.reconciled.includes(event.sessionID)
+      ) {
+        return {
+          state: { ...state, reconciled: [...state.reconciled, event.sessionID] },
+          effects: NO_EFFECTS,
+        }
+      }
 
-    return settle(state, event.sessionID, release(prev, prev.target, event.visible))
+      return same
+    }
+
+    if (prev.phase === "committed") return same
+
+    if (prev.phase === "awaiting-ack") {
+      if (matchesDurable(prev.target, event.durable))
+        return settle(state, event.sessionID, release(prev, prev.target, event.visible))
+
+      if (matchesAwaitingCommit(prev.target, event.kind, event.durable)) return same
+
+      if (prev.ignored && matchesIgnoredCommit(prev.ignored, event.kind, event.durable)) return same
+
+      if (!hasDurableSelection(event.kind, event.durable)) return same
+
+      return settle(state, event.sessionID, normalize(undefined, undefined, prev.choices))
+    }
+
+    if (prev.ignored && matchesIgnoredCommit(prev.ignored, event.kind, event.durable)) return same
+
+    if (!hasDurableSelection(event.kind, event.durable)) return same
+
+    return settle(state, event.sessionID, normalize(undefined, undefined, prev.choices))
   }
 
   if (event.type === "commit.cancelled" || event.type === "commit.timed-out") {
     if (prev?.phase !== "awaiting-ack" || prev.attempt !== event.attempt) return same
 
-    return settle(state, event.sessionID, normalize(prev.agent, prev.choice, prev.choices))
+    return settle(state, event.sessionID, normalize(prev.agent, prev.choice, prev.choices, prev.target))
   }
 
   if (prev === undefined && (state.status === "ready" || state.deleted.includes(event.sessionID))) return same
@@ -293,7 +337,19 @@ export function persistedSelection(entry: SessionSelectionEntry | undefined): Se
 
 function hydrate(state: Active, stored: Readonly<Record<string, Selection | undefined>>): ModelSelectionTransition {
   if (state.status === "ready") return { state, effects: NO_EFFECTS }
-  const loaded = Object.entries(storedSessions(stored)).filter(([sessionID]) => !state.deleted.includes(sessionID))
+  const reconciledEffects: ModelSelectionEffect[] = []
+
+  const loaded = Object.entries(storedSessions(stored)).flatMap(([sessionID, entry]) => {
+    if (state.deleted.includes(sessionID)) return []
+
+    if (!state.reconciled.includes(sessionID) || sessionID in state.sessions || entry.phase !== "override")
+      return [[sessionID, entry] as const]
+
+    const next = normalize(undefined, undefined, entry.choices)
+    reconciledEffects.push({ type: "persist.write", sessionID, selection: persistedSelection(next) })
+
+    return next ? ([[sessionID, next]] as const) : []
+  })
 
   // Selections made while loading are newer than the stored ones, so they win and are written back.
   return {
@@ -310,6 +366,7 @@ function hydrate(state: Active, stored: Readonly<Record<string, Selection | unde
       ...state.deleted.map(
         (sessionID) => ({ type: "persist.write", sessionID, selection: undefined }) satisfies ModelSelectionEffect,
       ),
+      ...reconciledEffects,
     ],
   }
 }
@@ -338,8 +395,9 @@ function settle(state: Active, sessionID: string, next: SessionSelectionEntry | 
   }
 
   const deleted = state.deleted.filter((item) => item !== sessionID)
+  const reconciled = state.reconciled.filter((item) => item !== sessionID)
 
-  return { state: { ...state, sessions, deleted: next ? deleted : [...deleted, sessionID] }, effects }
+  return { state: { ...state, sessions, deleted: next ? deleted : [...deleted, sessionID], reconciled }, effects }
 }
 
 /**
@@ -352,7 +410,13 @@ function release(entry: SessionSelectionEntry, target: CommitTarget, visible: bo
 
   if (visible && matchesTarget(current, target)) return normalize(undefined, undefined, current.choices)
 
-  return normalize(current.agent, current.choice, current.choices)
+  return normalize(current.agent, current.choice, current.choices, target)
+}
+
+function ignoredTarget(entry: SessionSelectionEntry | undefined): CommitTarget | undefined {
+  if (entry?.phase === "awaiting-ack") return entry.target
+
+  if (entry?.phase === "override") return entry.ignored
 }
 
 function local(entry: SessionSelectionEntry | undefined): Selection {
@@ -367,14 +431,18 @@ function normalize(
   agent: string | undefined,
   choice: ModelChoice | undefined,
   choices: AgentChoices,
+  ignored?: CommitTarget,
 ): SessionSelectionEntry | undefined {
-  if (agent !== undefined || choice !== undefined) return { phase: "override", agent, choice, choices }
+  if (agent !== undefined || choice !== undefined)
+    return ignored
+      ? { phase: "override", agent, choice, choices, ignored }
+      : { phase: "override", agent, choice, choices }
 
   if (Object.keys(choices).length > 0) return { phase: "committed", choices }
 }
 
 function variantName(variant: VariantSelection) {
-  return variant.type === "named" ? variant.value : undefined
+  return variant.type === "named" ? normalizeVariant(variant.value) : undefined
 }
 
 function selectionTarget(selection: Selection) {
@@ -392,17 +460,51 @@ function matchesTarget(selection: Selection, target: CommitTarget) {
     selection.agent === target.agent &&
     selection.choice?.providerID === target.model.providerID &&
     selection.choice.modelID === target.model.modelID &&
-    variantName(selection.choice.variant) === target.variant
+    variantName(selection.choice.variant) === normalizeVariant(target.variant)
+  )
+}
+
+function matchesDurableModel(target: CommitTarget, durable: DurableSelection | undefined) {
+  return (
+    !!durable?.model &&
+    durable.model.providerID === target.model.providerID &&
+    durable.model.id === target.model.modelID &&
+    normalizeVariant(durable.model.variant) === normalizeVariant(target.variant)
   )
 }
 
 function matchesDurable(target: CommitTarget | undefined, durable: DurableSelection | undefined) {
-  return (
-    !!target &&
-    !!durable?.model &&
-    durable.agent === target.agent &&
-    durable.model.providerID === target.model.providerID &&
-    durable.model.id === target.model.modelID &&
-    durable.model.variant === target.variant
-  )
+  return !!target && durable?.agent === target.agent && matchesDurableModel(target, durable)
+}
+
+function matchesAwaitingCommit(
+  target: CommitTarget,
+  kind: "agent" | "model" | undefined,
+  durable: DurableSelection | undefined,
+) {
+  if (kind === "agent") return durable?.agent === target.agent
+
+  if (kind === "model") return matchesDurableModel(target, durable)
+
+  return durable?.agent === target.agent || matchesDurableModel(target, durable)
+}
+
+function matchesIgnoredCommit(
+  target: CommitTarget,
+  kind: "agent" | "model" | undefined,
+  durable: DurableSelection | undefined,
+) {
+  if (kind === "agent") return durable?.agent === target.agent
+
+  if (kind === "model") return matchesDurableModel(target, durable)
+
+  return matchesDurable(target, durable)
+}
+
+function hasDurableSelection(kind: "agent" | "model" | undefined, durable: DurableSelection | undefined) {
+  if (kind === "agent") return durable?.agent !== undefined
+
+  if (kind === "model") return durable?.model !== undefined
+
+  return durable?.model !== undefined || durable?.agent !== undefined
 }

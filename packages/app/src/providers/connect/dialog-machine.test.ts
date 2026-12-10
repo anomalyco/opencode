@@ -654,6 +654,20 @@ test("a lone method waits on the accounts list and starts once Add account is ch
   expect(selectProviderDialogView(replay([goBack(added.state)], added.state).state).frame).toBe("accounts")
 })
 
+test("an identity's sign-in leaves no account to add", () => {
+  const identity: ProviderAccounts = { count: 1, activeID: "cred_acme", problem: false, identity: "Acme SSO" }
+  const picked = replay([selected("github-copilot", true, identity)])
+  const listed = replay([loaded(picked.state, [oauth])], picked.state)
+  expect(selectProviderDialogView(listed.state).body).toMatchObject({
+    kind: "accounts",
+    canAdd: false,
+    identity: "Acme SSO",
+  })
+
+  // A sign-in that needs renewing still signs in again from its row, which sends account.add.
+  expect(types(replay([{ type: "account.add" }], listed.state).effects)).toEqual(["connect.start"])
+})
+
 test("a standalone dialog has no way back to the provider list", () => {
   const opened = replay([selected("opencode-go", false)], createProviderDialogState({ standalone: true }))
   const entering = replay([loaded(opened.state, [key])], opened.state)

@@ -3,9 +3,11 @@ import { AI, ai, LanguageModel, Message } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { compileRequest } from "@opencode/ai/testing"
 import { ConfigProvider, Effect, Exit, Layer } from "effect"
-import { HttpClient, type HttpClientRequest } from "effect/http"
+import { FetchHttpClient, HttpClient, type HttpClientRequest } from "effect/http"
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDKNative } from "@opencode/core/aisdk-native"
 import { Credential } from "@opencode/core/credential"
+import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Compatibility, ID, Info, Model, VariantID } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -14,6 +16,7 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { AISDK } from "@opencode/core/aisdk"
 import { Npm } from "@opencode/util/npm"
 import { withEnv } from "./fixture/env"
+import { noIdentities } from "./fixture/identity"
 import { it } from "./lib/effect"
 
 // The request a model sends, captured before it leaves; fails when the request fails before it is sent.
@@ -32,6 +35,16 @@ const sent = Effect.fnUntraced(function* (model: LanguageModel) {
   if (request !== undefined) return request
   return yield* Exit.isFailure(exit) ? Effect.failCause(exit.cause) : Effect.die("no request was sent")
 })
+
+// AI SDK models send through their own fetch, so the native HTTP client is never reached.
+const aiClient = AI.layer.pipe(
+  Layer.provide(
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("unexpected native request")),
+    ),
+  ),
+)
 
 // The api-version an Azure model sends.
 const azureQuery = (model: LanguageModel) =>
@@ -493,7 +506,9 @@ describe("ModelResolver", () => {
       },
       model: () => Effect.die("unused"),
     })
-    const layer = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
+    const layer = ModelResolver.layer.pipe(
+      Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+    )
 
     return withConfigEnv({}, () =>
       Effect.gen(function* () {
@@ -512,6 +527,236 @@ describe("ModelResolver", () => {
           }),
         )
       }).pipe(Effect.provide(layer)),
+    )
+  })
+
+  describe("identities", () => {
+    const unused = () => Effect.die("unused")
+    const acmeProvider = (fields: Partial<Provider.Info> = {}) =>
+      Provider.Info.make({
+        ...Provider.Info.empty(Provider.ID.make("acme-ai")),
+        activation: "enabled",
+        experimental: { identity: "acme" },
+        ...fields,
+      })
+    const integrations = (active: Integration.Interface["connection"]["active"] = unused) =>
+      Layer.mock(Integration.Service, {
+        revision: () => 0,
+        connection: {
+          active,
+          resolve: unused,
+          key: unused,
+          external: unused,
+          activate: unused,
+          remove: unused,
+          status: unused,
+        },
+        oauth: { connect: unused, status: unused, complete: unused, cancel: unused },
+        command: { connect: unused, status: unused, cancel: unused },
+      })
+    const identities = (token: Identity.Interface["token"]) =>
+      Layer.mock(Identity.Service, {
+        token,
+        headers: (headers) =>
+          Effect.succeed(
+            headers &&
+              Object.fromEntries(
+                Object.entries(headers).map(([key, value]) => [key, value.replace("{identity:acme}", "header-token")]),
+              ),
+          ),
+      })
+    const resolverLayer = (input: {
+      readonly provider: Provider.Info
+      readonly identities: Layer.Layer<Identity.Service>
+      readonly integrations?: Layer.Layer<Integration.Service>
+      readonly aisdk?: Layer.Layer<AISDK.Service>
+    }) =>
+      ModelResolver.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            Layer.mock(Provider.Service, { get: () => Effect.succeed(input.provider) }),
+            Layer.mock(Model.Service, {}),
+            // A provider with an identity never reads a connection of its own.
+            input.integrations ?? integrations(),
+            input.identities,
+            Layer.mock(Npm.Service, { add: unused, which: unused }),
+            input.aisdk ?? Layer.mock(AISDK.Service, { hook: { sdk: unused, language: unused }, model: unused }),
+          ),
+        ),
+      )
+    const packages = [
+      "@opencode/ai/providers/openai-compatible",
+      "@opencode/ai/providers/anthropic",
+      "@opencode/ai/providers/google",
+    ]
+    const native = packages.map((name) =>
+      model(name, {
+        providerID: Provider.ID.make("acme-ai"),
+        settings: { apiKey: "configured-key", baseURL: `https://gateway.example.com/${name.split("/").at(-1)}` },
+        headers: { authorization: "Bearer stale", "x-gateway-key": "header" },
+      }),
+    )
+
+    it.effect("sends a provider's identity token as its bearer token, in place of any configured key", () => {
+      const tokens = ["token-1", "token-2", "token-3", "token-4", "token-5", "token-6"]
+      return withConfigEnv({}, () =>
+        Effect.gen(function* () {
+          const resolver = yield* ModelResolver.Service
+          // Each resolve asks the identity again, so a renewed token is used.
+          const sentHeaders = yield* Effect.forEach([...native, ...native], (selection) =>
+            resolver.resolveModel(selection).pipe(Effect.flatMap((resolved) => sent(resolved.model))),
+          ).pipe(Effect.map((requests) => requests.map((request) => request.headers)))
+          expect(sentHeaders.map((headers) => headers.authorization)).toEqual(
+            ["token-1", "token-2", "token-3", "token-4", "token-5", "token-6"].map((token) => `Bearer ${token}`),
+          )
+          for (const headers of sentHeaders) {
+            expect(headers["x-gateway-key"]).toBe("header")
+            expect(headers["x-api-key"]).toBeUndefined()
+            expect(headers["x-goog-api-key"]).toBeUndefined()
+          }
+        }).pipe(
+          Effect.provide(
+            resolverLayer({
+              provider: acmeProvider(),
+              identities: identities(() => Effect.sync(() => tokens.shift() ?? "")),
+            }),
+          ),
+        ),
+      )
+    })
+
+    it.effect("sends the token only in a header that references the provider's identity", () =>
+      withConfigEnv({}, () =>
+        Effect.gen(function* () {
+          const resolver = yield* ModelResolver.Service
+          for (const name of packages) {
+            const resolved = yield* resolver.resolveModel(
+              model(name, {
+                providerID: Provider.ID.make("acme-ai"),
+                settings: {
+                  apiKey: "configured-key",
+                  baseURL: `https://gateway.example.com/${name.split("/").at(-1)}`,
+                },
+                headers: { "x-gateway-key": "{identity:acme}" },
+              }),
+            )
+            const headers = (yield* sent(resolved.model)).headers
+            expect(headers["x-gateway-key"]).toBe("header-token")
+            expect(headers.authorization).toBeUndefined()
+            expect(headers["x-api-key"]).toBeUndefined()
+            expect(headers["x-goog-api-key"]).toBeUndefined()
+          }
+        }).pipe(
+          Effect.provide(
+            resolverLayer({ provider: acmeProvider(), identities: identities(() => Effect.succeed("token")) }),
+          ),
+        ),
+      ),
+    )
+
+    it.effect("fails with the identity's message, and fails closed for an identity no config defines", () =>
+      Effect.gen(function* () {
+        for (const error of [
+          new Identity.SignInRequiredError({ identity: "acme", name: "Acme SSO" }),
+          new Identity.NotFoundError({ identity: "acme" }),
+        ]) {
+          const refused = yield* Effect.gen(function* () {
+            const resolver = yield* ModelResolver.Service
+            return yield* Effect.flip(resolver.resolveModel(native[0]))
+          }).pipe(
+            Effect.provide(
+              resolverLayer({ provider: acmeProvider(), identities: identities(() => Effect.fail(error)) }),
+            ),
+          )
+          expect(refused).toBeInstanceOf(Integration.AuthorizationError)
+          expect(refused.message).toBe(error.message)
+        }
+        expect(new Identity.NotFoundError({ identity: "acme" }).message).toBe(
+          'Identity "acme" isn\'t defined. Add it to "identities" in your config.',
+        )
+      }),
+    )
+
+    it.effect("never sends an identity's token for a provider that doesn't name the identity", () =>
+      withConfigEnv({}, () =>
+        Effect.gen(function* () {
+          const resolver = yield* ModelResolver.Service
+          const resolved = yield* resolver.resolveModel(native[0])
+          // Its own key, never the identity's token.
+          expect((yield* sent(resolved.model)).headers.authorization).toBe("Bearer configured-key")
+        }).pipe(
+          Effect.provide(
+            resolverLayer({
+              // Its integration happens to share the identity's name.
+              provider: acmeProvider({ integrationID: Integration.ID.make("acme"), experimental: undefined }),
+              identities: identities(unused),
+              integrations: integrations(() => Effect.undefined),
+            }),
+          ),
+        ),
+      ),
+    )
+
+    it.effect("sends the token as an AI SDK package's bearer auth, not where the package puts its key", () =>
+      Effect.gen(function* () {
+        const requests: Array<{ readonly url: string; readonly headers: Headers }> = []
+        const outbound = Object.assign(
+          async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            requests.push({
+              url: String(input instanceof Request ? input.url : input),
+              headers: new Headers(init?.headers),
+            })
+            return Response.json({ error: { message: "captured" } }, { status: 400 })
+          },
+          { preconnect: fetch.preconnect },
+        )
+        const tokens = ["token-1", "token-2"]
+        yield* Effect.gen(function* () {
+          const aisdk = yield* AISDK.Service
+          // A package that sends its key as a header and a query parameter of its own.
+          yield* aisdk.hook.sdk((event) => {
+            const key = String(event.options.apiKey)
+            event.sdk = createOpenAICompatible({
+              ...event.options,
+              name: String(event.options.name),
+              baseURL: String(event.options.baseURL),
+              queryParams: { key, "api-version": "1" },
+              headers: { ...(event.options.headers as Record<string, string>), "x-goog-api-key": key },
+            })
+          })
+          const resolver = yield* ModelResolver.Service
+          // A package with no native equivalent, so it stays on the AI SDK route.
+          const selection = model(Provider.aisdk("acme-ai-sdk-provider"), {
+            providerID: Provider.ID.make("acme-ai"),
+            settings: { apiKey: "configured-key", baseURL: "https://gateway.example.com/v1" },
+          })
+          for (const _ of tokens.slice()) {
+            const resolved = yield* resolver.resolveModel(selection)
+            yield* ai.generate({ model: resolved.model, prompt: "Hello" }).pipe(Effect.provide(aiClient), Effect.exit)
+          }
+        }).pipe(
+          Effect.provide(
+            resolverLayer({
+              provider: acmeProvider(),
+              identities: identities(() => Effect.sync(() => tokens.shift() ?? "")),
+              aisdk: AISDK.locationLayer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, outbound))),
+            }),
+          ),
+        )
+
+        expect(requests.map((request) => request.headers.get("authorization"))).toEqual([
+          "Bearer token-1",
+          "Bearer token-2",
+        ])
+        for (const request of requests) {
+          const url = new URL(request.url)
+          expect(url.origin + url.pathname).toBe("https://gateway.example.com/v1/chat/completions")
+          expect(Object.fromEntries(url.searchParams)).toEqual({ "api-version": "1" })
+          expect(request.headers.get("x-goog-api-key")).toBeNull()
+          expect(Array.from(request.headers.values()).join(" ")).not.toContain(AISDK.IDENTITY_KEY)
+          expect(Array.from(request.headers.values()).join(" ")).not.toContain("configured-key")
+        }
+      }),
     )
   })
 
@@ -1659,10 +1904,21 @@ describe("ModelResolver", () => {
     Effect.gen(function* () {
       const settings = { apiKey: "secret", timeout: 12_000, headerTimeout: 3_000, chunkTimeout: 4_000 }
       const providerID = Provider.ID.make("timed")
+      const canonical = Provider.ID.make("console-timed")
       const entries = [
-        model("@opencode/ai/providers/openai/images", { providerID, modelID: "gpt-image-2", settings }),
-        model("@opencode/ai/providers/xai/videos", { providerID, modelID: "grok-imagine-video-1.5", settings }),
-        model("@opencode/ai/providers/google/decisions", { providerID, modelID: "gemini-2.5-flash", settings }),
+        model("@opencode/ai/providers/openai/images", { providerID, canonical, modelID: "gpt-image-2", settings }),
+        model("@opencode/ai/providers/xai/videos", {
+          providerID,
+          canonical,
+          modelID: "grok-imagine-video-1.5",
+          settings,
+        }),
+        model("@opencode/ai/providers/google/decisions", {
+          providerID,
+          canonical,
+          modelID: "gemini-2.5-flash",
+          settings,
+        }),
       ].map((entry, index) =>
         Info.make({
           ...entry,
@@ -1676,6 +1932,7 @@ describe("ModelResolver", () => {
         settings,
       })
       const resolverLayer = ModelResolver.layer.pipe(
+        Layer.provide(noIdentities),
         Layer.provide(Layer.mock(Provider.Service, { get: () => Effect.succeed(provider) })),
         Layer.provide(
           Layer.mock(Model.Service, {
@@ -1731,6 +1988,7 @@ describe("ModelResolver", () => {
       expect(image?.transport?.http?.timeout).toEqual(expected)
       expect(video?.transport?.http?.timeout).toEqual(expected)
       expect(decision?.transport?.http?.timeout).toEqual(expected)
+      expect([image?.native, video?.native, decision?.native]).toEqual([undefined, undefined, undefined])
     }),
   )
 

@@ -13,6 +13,7 @@ import {
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
+import { Identity } from "./identity.js"
 import { Integration } from "./integration.js"
 import { Capabilities, Compatibility, ID, Info, Model, Ref, VariantID } from "./model.js"
 import type { RuntimeInfo } from "./model.js"
@@ -516,6 +517,7 @@ export const layer = Layer.effect(
     const providers = yield* Provider.Service
     const models = yield* Model.Service
     const integrations = yield* Integration.Service
+    const identities = yield* Identity.Service
     const npm = yield* Npm.Service
     const aisdk = yield* AISDK.Service
     const dependencies: Dependencies = {
@@ -524,15 +526,37 @@ export const layer = Layer.effect(
     }
     const prepare = Effect.fn("ModelResolver.prepare")(function* (selected: Info, variant?: VariantID) {
       const provider = yield* providers.get(selected.providerID)
-      const connection = yield* integrations.connection.active(
-        provider?.integrationID ?? Integration.ID.make(selected.providerID),
-      )
+      // Read on every resolve, not when config loads, so each request carries the identity's current token.
+      const authorized = <A>(effect: Effect.Effect<A, Identity.Error>) =>
+        effect.pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
+      // Only an identity the provider names explicitly is used; one it doesn't define fails rather than falling back.
+      const named = provider?.experimental?.identity
+      const token = named === undefined ? undefined : yield* authorized(identities.token(named))
+      const connection =
+        token === undefined
+          ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(selected.providerID))
+          : undefined
       const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
       const selectedVariant = yield* withVariant(selected, variant)
-      const runtimeInfo: RuntimeInfo = {
-        ...selectedVariant,
-        settings: Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings)),
-      }
+      const headers = yield* authorized(identities.headers(selectedVariant.headers))
+      const settings = Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings))
+      const runtimeInfo: RuntimeInfo =
+        token === undefined
+          ? { ...selectedVariant, headers, settings }
+          : {
+              ...selectedVariant,
+              // A header that already carries the identity's token replaces the bearer header.
+              headers:
+                named !== undefined && Identity.referenced(selectedVariant.headers).has(named)
+                  ? headers
+                  : Identity.bearer(headers, token),
+              // The identity's token replaces any configured key. AI SDK packages require a key, so they get a
+              // placeholder that their transport removes before the request leaves; see AISDK.IDENTITY_KEY.
+              settings: {
+                ...(settings && Struct.omit(settings, ["apiKey", "authToken", "accessToken"])),
+                apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
+              },
+            }
       return { provider, credential, runtimeInfo }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
@@ -670,5 +694,5 @@ function usesAPIKeyAuth(packageName: string | undefined) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Model.node, Integration.node, Npm.node, AISDK.node],
+  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node],
 })

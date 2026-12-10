@@ -8,14 +8,9 @@ import opencodeSource from "../../../src/theme/assets/opencode.json" with { type
 import type { ThemeV1Json } from "@opencode/theme/tui/v1"
 import { ConfigProvider } from "../../../src/config"
 import { ThemeContextProvider, ThemeProvider, type ThemeError, useTheme, useThemes } from "../../../src/context/theme"
+import { until } from "../../fixture/turn"
 
-async function wait(fn: () => boolean) {
-  const started = Date.now()
-  while (!fn()) {
-    if (Date.now() - started > 2000) throw new Error("timed out waiting for theme mode")
-    await Bun.sleep(10)
-  }
-}
+const wait = until
 
 test("uses an available mode while retaining the pinned preference", async () => {
   const opencodeV1 = opencodeSource as ThemeV1Json

@@ -86,6 +86,18 @@ describe("ai.video.start / Google Interactions", () => {
     }),
   )
 
+  // A flex job can start queued for off-peak capacity; any status a start reports keeps the job Google already began.
+  it.effect("returns the job for a queued or unknown start status", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Effect.forEach(["queued", "provisioning"], (status) =>
+        ai.video
+          .start({ model, prompt: "x" })
+          .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { ...started, status }))))),
+      )
+      expect(jobs).toEqual([{ id: "v1_abc" }, { id: "v1_abc" }])
+    }),
+  )
+
   it.effect("leaves unset fields out instead of filling defaults", () =>
     Effect.gen(function* () {
       const { body } = yield* sent({ model, prompt: "x" })
@@ -210,7 +222,17 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
   it.effect("maps documented statuses", () =>
     Effect.gen(function* () {
       const statuses = yield* Effect.forEach(
-        ["in_progress", "completed", "incomplete", "failed", "cancelled", "requires_action"],
+        [
+          "in_progress",
+          "completed",
+          "incomplete",
+          "failed",
+          "cancelled",
+          "requires_action",
+          "queued",
+          "idle",
+          "budget_exceeded",
+        ],
         (status) =>
           ai.video
             .status(model, id)
@@ -222,7 +244,10 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
         { status: "completed" },
         expect.objectContaining({ status: "failed" }),
         { status: "cancelled" },
+        { status: "completed" },
         { status: "running" },
+        { status: "completed" },
+        { status: "completed" },
       ])
     }),
   )

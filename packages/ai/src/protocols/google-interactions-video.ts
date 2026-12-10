@@ -90,14 +90,19 @@ const Interaction = Schema.Struct({
   ),
 })
 
-// `incomplete` is terminal ("completed, but contains incomplete results"); the result read decides whether a video
-// came back. `requires_action` and `requires_continuation` are not documented for video and stay running.
+// `incomplete` is terminal ("completed, but contains incomplete results"), as are `idle` (all processing done), the
+// deprecated `requires_action` it replaces, and the deprecated `budget_exceeded` (now sent as `incomplete`); the
+// result read decides whether a video came back. `queued` waits for off-peak capacity (the flex tier).
+// `requires_continuation` is not documented for video and stays running.
 const STATUS = {
+  queued: "running",
   in_progress: "running",
-  requires_action: "running",
   requires_continuation: "running",
+  requires_action: "completed",
   completed: "completed",
   incomplete: "completed",
+  idle: "completed",
+  budget_exceeded: "completed",
   failed: "failed",
   cancelled: "cancelled",
 } as const satisfies Record<string, MediaProtocol.State>
@@ -201,6 +206,10 @@ const decodeStart = Effect.fn("GoogleInteractionsVideo.decodeStart")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
   const output = yield* decodeInteraction(response)
+  // Google has already started (and charges for) a job it gave an ID, so a status this table doesn't know yet reads as
+  // running: the ID is kept, and the next status read decides.
+  if (!Object.hasOwn(STATUS, output.value.status))
+    return { token: output.value.id, status: { status: "running" as const } }
   return { token: output.value.id, status: yield* jobStatus(output) }
 })
 

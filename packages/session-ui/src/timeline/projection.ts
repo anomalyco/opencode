@@ -11,6 +11,7 @@ import { Effect, Option, Predicate, Schema } from "effect"
 import { createComputed, createMemo, createSignal, mapArray, untrack, type Accessor } from "solid-js"
 import { currentContentDefaultOpen, currentToolHasLoadedFiles } from "../message/current-tool-state"
 import { turnCommentary } from "./commentary"
+import { goAccess } from "./go-access"
 import { TimelineRow, type PartGroup, type PartRef, type TimelineRowMap } from "./timeline-row"
 import { timelineNoticeRequired, type TimelineDetail } from "./detail"
 import { placeFactOf, type PlaceFact } from "./facts"
@@ -778,6 +779,7 @@ function errorInfo(message: Parameters<typeof usageLimit>[0]): TurnErrorInfo {
     text: unwrapErrorMessage(message.error?.message ?? ""),
     ...usageLimit(message),
     ...budgetLimit(message),
+    ...goAccess(message),
   }
 }
 
@@ -1012,6 +1014,8 @@ function renderable(
 
   if (content.name === "todowrite") return false
 
+  if (content.name === "request_secret") return true
+
   if (content.name === "question") return content.state.status !== "streaming" && content.state.status !== "running"
 
   return true
@@ -1118,7 +1122,8 @@ function toolGroupType(
   editExpanded: boolean,
   hasContextGroup: boolean,
 ) {
-  if (content.name === "question" || currentToolHasLoadedFiles(content)) return undefined
+  if (content.name === "request_secret" || content.name === "question" || currentToolHasLoadedFiles(content))
+    return undefined
 
   if (content.state.status === "error") {
     if ((content.name === "shell" || content.name === "execute") && shellExpanded) return undefined
