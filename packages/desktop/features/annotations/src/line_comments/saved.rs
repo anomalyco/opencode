@@ -16,7 +16,7 @@ pub const NAMESPACE: &str = "opencode.comments";
 pub const KEY_PREFIX: &str = "comments:";
 
 pub fn key(session: &str) -> String {
-    format!("{KEY_PREFIX}{session}")
+    [KEY_PREFIX, session].concat()
 }
 
 /// What's kept of the sessions' comments.
@@ -155,8 +155,8 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
             for (sid, list) in lists {
                 let session = lc.sessions.entry(sid).or_default();
                 // Comments written meanwhile keep their place after the stored ones.
-                let mine = std::mem::replace(&mut session.list, list);
-                let fresh: Vec<LineComment> = mine.into_iter().filter(|c| !session.list.iter().any(|x| x.id == c.id)).collect();
+                let mut fresh = std::mem::replace(&mut session.list, list);
+                fresh.retain(|c| !session.list.iter().any(|x| x.id == c.id));
                 session.list.extend(fresh);
             }
             lc.saved.phase = Phase::Read;

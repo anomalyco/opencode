@@ -431,7 +431,7 @@ pub fn apply_pty_event(host: &mut dyn TerminalSurfaceHost, ty: &str, data: &Valu
             for ws in host.terminal_mut().workspaces.values_mut() {
                 for tab in &mut ws.tabs {
                     if tab.id == pty_id && tab.title != new_title {
-                        tab.title = new_title.to_owned();
+                        new_title.clone_into(&mut tab.title);
                         changed = true;
                     }
                 }

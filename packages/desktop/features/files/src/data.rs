@@ -209,7 +209,8 @@ fn payload(path: &str, bytes: Vec<u8>) -> FilePayload {
 pub fn fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option<Vec<(String, bool)>> {
     let mut url = format!("/api/fs/list?{}", location(directory));
     if !rel_dir.is_empty() {
-        url.push_str(&format!("&path={}", percent_encode(rel_dir)));
+        url.push_str("&path=");
+        url.push_str(&percent_encode(rel_dir));
     }
     let v = server.get(&url).ok()?;
     let arr = v["data"].as_array().or_else(|| v.as_array())?;

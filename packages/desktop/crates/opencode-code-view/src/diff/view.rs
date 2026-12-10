@@ -321,7 +321,7 @@ impl<S: 'static> DiffRowRenderer<S> {
         let (Some(meta), mut buf) = (doc.row_meta(idx), [0u8; 32]) else { return el() };
         let Some(file) = doc.files().get(meta.file) else { return el() };
         let raw = state_row_key_into(doc, idx, &mut buf).unwrap_or("df-stale");
-        let key = self.key_prefix.as_ref().map_or_else(|| raw.to_owned(), |p| format!("{p}{raw}"));
+        let key = self.key_prefix.as_ref().map_or_else(|| raw.to_owned(), |p| [&**p, raw].concat());
         let (gutter, locale) = (self.look.number_w(file.last_line().max(1).ilog10().saturating_add(1).max(3)), opencode_i18n::locale().id());
         match meta.kind {
             DiffRowKind::FileHeader => el(),
@@ -433,7 +433,7 @@ fn narrow_line_key(doc: &DiffDocState, prefix: Option<&str>, key: &Key, tx: &mut
         _ => return false,
     };
     if let Some(to) = to && let Some(rk) = state_row_key_into(doc, to, &mut buf) {
-        let target = prefix.map_or_else(|| rk.to_owned(), |p| format!("{p}{rk}"));
+        let target = prefix.map_or_else(|| rk.to_owned(), |p| [p, rk].concat());
         tx.instant(); tx.scroll_into_view(target.clone()); tx.focus(target, true);
     }
     true

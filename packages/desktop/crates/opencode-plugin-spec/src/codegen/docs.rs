@@ -272,7 +272,7 @@ fn code(s: &str) -> String {
 fn note(since: &Option<String>, deprecated: &Option<String>) -> String {
     let since = since.as_ref().map(|v| format!(" Since {v}.")).unwrap_or_default();
     let deprecated = deprecated.as_ref().map(|r| format!(" **Deprecated:** {r}")).unwrap_or_default();
-    format!("{since}{deprecated}")
+    [since.as_str(), deprecated.as_str()].concat()
 }
 
 /// Displays a heading name as a lowercase Markdown anchor without allocating for ASCII inputs.

@@ -125,7 +125,7 @@ impl FilterGateState {
             return false;
         }
         if let Some(existing) = held.iter_mut().find(|(id, _)| *id == tab_id) {
-            existing.1 = url.to_owned();
+            url.clone_into(&mut existing.1);
         } else {
             held.push((tab_id, url.to_owned()));
         }

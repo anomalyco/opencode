@@ -34,7 +34,16 @@ pub(super) fn signal_names_for<'a>(s: &'a Service, half: &str) -> Vec<&'a str> {
 }
 
 pub(super) fn quote_list(items: &[&str]) -> String {
-    items.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(", ")
+    let mut out = String::with_capacity(items.iter().map(|s| s.len() + 4).sum());
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push('"');
+        out.push_str(s);
+        out.push('"');
+    }
+    out
 }
 
 pub(super) enum CollectionTy<'a> {

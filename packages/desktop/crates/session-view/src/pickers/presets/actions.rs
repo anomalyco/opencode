@@ -49,8 +49,8 @@ pub fn apply_preset<S: PickerHost>(s: &mut S, preset: &Preset) {
     }
     let mut selected = s.selection();
     let Some(m) = s.pickers().catalog.models.find_key(&target_key).cloned() else { return };
-    selected.model.provider = m.provider().to_owned();
-    selected.model.id = m.id().to_owned();
+    m.provider().clone_into(&mut selected.model.provider);
+    m.id().clone_into(&mut selected.model.id);
     selected.model.variant = variant;
     selected.effort = Effort::Chosen;
     s.pickers_mut().prefs.picked(&std_key);

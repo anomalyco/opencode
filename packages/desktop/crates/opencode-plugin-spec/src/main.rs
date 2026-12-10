@@ -98,6 +98,6 @@ fn stale_generated(root: &Path, rel_dir: &str, expected: &std::collections::Hash
             }
         }
     }
-    out.sort();
+    out.sort_unstable();
     out
 }

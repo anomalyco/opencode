@@ -101,7 +101,7 @@ mod story {
             label: "A lower session updates",
             run: |s, _| {
                 let now = *s.now_ms;
-                if let Some(ses) = s.sessions.iter_mut().filter(|x| x.parent.is_none() && !crate::view::is_automation(&x.title)).last() {
+                if let Some(ses) = s.sessions.iter_mut().rfind(|x| x.parent.is_none() && !crate::view::is_automation(&x.title)) {
                     ses.updated = now;
                 }
             },

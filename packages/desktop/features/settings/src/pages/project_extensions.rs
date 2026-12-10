@@ -166,8 +166,8 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
         }
         Tab::Plugins => {
             let loaded = st.plugins.as_ref().and_then(|r| r.as_ref().ok());
-            let (shared, own_raw) = loaded.cloned().unwrap_or_default();
-            let own: Vec<String> = own_raw.into_iter().filter(|n| !shared.contains(n)).collect();
+            let (shared, mut own) = loaded.cloned().unwrap_or_default();
+            own.retain(|n| !shared.contains(n));
             let make_rows = |list: &[String], key: &str| catalog(p, key, list.iter().map(|n| plain_row(p, &format!("{key}-{n}"), &ic::CUBE, n)).collect());
             let status = match &st.plugins {
                 None => Some(text(t!("common.loading")).font(BODY).color(p.muted)),
@@ -177,8 +177,8 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
             section_with::<H>(s, p, "plugins", manage(p), loaded.is_some() && own.is_empty(), status, split("plugins", &own, &shared, make_rows), false)
         }
         Tab::Skills => {
-            let (shared, own_raw) = st.skills.clone().unwrap_or_default();
-            let own: Vec<SkillInfo> = own_raw.into_iter().filter(|sk| !shared.iter().any(|sh| sh.name == sk.name && sh.path == sk.path)).collect();
+            let (shared, mut own) = st.skills.clone().unwrap_or_default();
+            own.retain(|sk| !shared.iter().any(|sh| sh.name == sk.name && sh.path == sk.path));
             let make_rows = |list: &[SkillInfo], key: &str| {
                 catalog(p, key, list.iter().map(|sk| skill_row::<H>(p, &st.sources, signed_in, &format!("{key}-{}", sk.name), sk)).collect())
             };

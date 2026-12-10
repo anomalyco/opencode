@@ -267,7 +267,7 @@ pub const KEY_PREFIX: &str = "user-expanded:";
 
 /// The `expanded` key of an opened prompt, Desktop's disclosure key.
 pub fn key(id: &str) -> String {
-    format!("{KEY_PREFIX}{id}")
+    [KEY_PREFIX, id].concat()
 }
 
 /// The width a prompt's words wrap at in a timeline viewport `viewport` points wide: the row is

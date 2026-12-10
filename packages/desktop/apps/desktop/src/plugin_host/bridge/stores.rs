@@ -137,8 +137,8 @@ fn stored_order(ns: &str, name: &str, index: &str) -> Vec<String> {
         .into_iter()
         .filter(|k| k.strip_prefix(name).is_some_and(|rest| rest.starts_with('@')))
         .collect();
-    let saved: Vec<String> = crate::storage::json(ns, index).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-    let mut list: Vec<String> = saved.into_iter().filter(|k| keys.contains(k)).collect();
+    let mut list: Vec<String> = crate::storage::json(ns, index).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    list.retain(|k| keys.contains(k));
     // Keep the unlisted rows in place and move them over, so no second `Vec` is built.
     keys.retain(|k| !list.contains(k));
     list.append(&mut keys);

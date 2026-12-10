@@ -71,7 +71,7 @@ pub fn label(href: &str, base: &str, dir: &str, home: &str, bare: Option<&[Strin
                 (None, Some(h)) => format!("#{h}"),
                 (None, None) => String::new(),
             };
-            format!("{path}{at}")
+            [path.as_str(), at.as_str()].concat()
         }
         Link::Outside { path } if path != home => opencode_kit::path::tilde(&path, home),
         Link::Outside { path } => path,
