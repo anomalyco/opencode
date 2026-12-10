@@ -235,7 +235,7 @@ pub(crate) fn apply_open(
         *app.opening = None;
         crate::servers::runtime::switch(app, &server);
         let dir = if let Some(dir) = explicit_dir {
-            *app.default_dir = dir.clone();
+            (*app.default_dir).clone_from(&dir);
             dir
         } else {
             app.projects

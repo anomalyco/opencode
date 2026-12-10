@@ -129,7 +129,7 @@ pub fn transition(state: &mut State, event: Event<'_>) -> Effects<Effect> {
         }
         (State::Open(open), Event::SessionChanged { session: next }) => {
             if open.session != next {
-                open.session = next.to_owned();
+                next.clone_into(&mut open.session);
                 open.active = 0;
                 open.target = Target::First;
                 open.reveal_on_land = false;

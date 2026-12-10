@@ -535,8 +535,8 @@ fn dispatch_next_step(att: &SessionAttachment, app: &mut App, st: &mut InputStat
             return None;
         }
         InputStep::ResolveNode((bid, sid, fid)) => {
-            st.obj_session = sid.clone();
-            st.obj_frame = fid.clone();
+            st.obj_session.clone_from(sid);
+            st.obj_frame.clone_from(fid);
             app.workspace_panes.browser.host.send_typed_cdp_in_frame(hid, "DOM.resolveNode", json!({ "backendNodeId": bid }), sid.clone(), fid.clone()).map(Some)
         }
         InputStep::CheckEditable { .. } => call_fn(app, st, CHECK_EDITABLE_JS, None),
@@ -675,7 +675,7 @@ fn handle_step_response(app: &App, st: &mut InputState, step: InputStep, resp: R
 
 fn release_saved_obj(app: &mut App, st: &mut InputState) {
     if let Some(oid) = st.saved_obj.take() {
-        let _ = app.workspace_panes.browser.host.send_typed_cdp_in_frame(st.host_id, "Runtime.releaseObject", json!({ "objectId": oid }), st.obj_session.clone(), st.obj_frame.clone());
+        app.workspace_panes.browser.host.send_typed_cdp_in_frame(st.host_id, "Runtime.releaseObject", json!({ "objectId": oid }), st.obj_session.clone(), st.obj_frame.clone()).ok();
     }
 }
 

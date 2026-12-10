@@ -143,7 +143,7 @@ pub(crate) fn adopt(c: &Connection, server: &str, adopt: &[String], now_ms: i64)
     for name in adopt {
         let rows = sql::read_outbox_server(c, name)?;
         for mut row in rows {
-            row.server = server.to_owned();
+            server.clone_into(&mut row.server);
             sql::put_outbox(c, &row, now_ms, false)?;
         }
         c.prepare_cached("DELETE FROM outbox WHERE server = ?1")?.execute([name])?;

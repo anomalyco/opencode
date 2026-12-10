@@ -185,10 +185,13 @@ pub fn retitle<S: ToastHost>(s: &mut S, id: u64, title: &str, secs: f64) -> bool
     entries[at..].rotate_left(1);
     let Some(e) = entries.last_mut() else { return false };
     if let Shown::Status(entry) = &mut e.options {
-        entry.title = title.to_owned();
+        title.clone_into(&mut entry.title);
     }
-    let rest = e.key.find('\u{1f}').map_or("", |i| &e.key[i..]);
-    e.key = format!("{title}{rest}");
+    // The key is `{title}{rest}`: swap the title in place, keeping `rest` and its buffer.
+    match e.key.find('\u{1f}') {
+        Some(i) => e.key.replace_range(..i, title),
+        None => title.clone_into(&mut e.key),
+    }
     e.timer = match e.timer {
         ToastTimer::Forever => ToastTimer::Forever,
         ToastTimer::Paused { .. } => ToastTimer::Paused { left: secs },

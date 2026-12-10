@@ -230,7 +230,17 @@ fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, lit: bool, selected: bo
 /// `SearchHighlight` marks (`search-list.tsx:385-411`). None when it isn't there as typed, or
 /// when lowercasing moves the name's offsets.
 fn search_match(name: &str, query: &str) -> Option<std::ops::Range<usize>> {
-    let needle = query.trim().to_lowercase();
+    let query = query.trim();
+    // All-ASCII fast path: `to_lowercase` is `to_ascii_lowercase` there, so an in-place ASCII
+    // case-insensitive scan finds the same first stretch without lowercasing two `String`s per row.
+    if name.is_ascii() && query.is_ascii() {
+        let (hay, needle) = (name.as_bytes(), query.as_bytes());
+        if needle.is_empty() {
+            return None;
+        }
+        return hay.windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle)).map(|at| at..at + needle.len());
+    }
+    let needle = query.to_lowercase();
     let hay = name.to_lowercase();
     if needle.is_empty() || hay.len() != name.len() {
         return None;

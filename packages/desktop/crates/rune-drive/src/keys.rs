@@ -8,8 +8,8 @@ use crate::protocol::{Direction, Modifiers};
 /// (`Key::Command`), as Rune reports Ctrl+C off macOS; Space stays text with its modifiers, as Rune
 /// reports it. A name that is neither fails rather than being typed.
 pub(crate) fn press(key: &str, modifiers: Modifiers) -> Result<KeyEvent, String> {
-    let name = key.to_lowercase();
-    let named = match name.as_str() {
+    let name = lower_name(key);
+    let named = match &*name {
         "return" | "enter" | "linefeed" => Some(Key::Enter),
         "tab" => Some(Key::Tab),
         "backspace" => Some(Key::Backspace),
@@ -37,6 +37,18 @@ pub(crate) fn press(key: &str, modifiers: Modifiers) -> Result<KeyEvent, String>
         _ => return Err(format!("ui.press: unknown key {key:?}: expected a key name or one character")),
     };
     Ok(KeyEvent { key, mods })
+}
+
+/// `key` lowercased: borrowed when it is ASCII with no capitals (most names), else
+/// `to_ascii_lowercase` for ASCII (the same as `to_lowercase` there) or `to_lowercase`.
+fn lower_name(key: &str) -> std::borrow::Cow<'_, str> {
+    if !key.is_ascii() {
+        std::borrow::Cow::Owned(key.to_lowercase())
+    } else if key.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(key.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(key)
+    }
 }
 
 /// One typed character, as a keyboard sends it.

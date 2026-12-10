@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::fmt::Write as _;
 
 use super::{Server, encode_component, list};
 use crate::path::{SEPARATORS, absolute, encode_path};
@@ -65,7 +66,9 @@ impl Server {
         let mut url = format!("/api/fs/list?location%5Bdirectory%5D={}", encode_component(directory));
         // `getDirectory`: the segments before the last, joined by `/`, with a trailing `/`.
         if let Some((parent, _)) = target.rsplit_once(SEPARATORS) {
-            url.push_str(&format!("&path={}", encode_component(&format!("{}/", parent.replace('\\', "/")))));
+            let mut dir = parent.replace('\\', "/");
+            dir.push('/');
+            write!(url, "&path={}", encode_component(&dir)).ok();
         }
         let name = filename(target);
         self.get(&url).is_ok_and(|v| list(&v).iter().any(|e| e["path"].as_str().is_some_and(|p| filename(p) == name)))

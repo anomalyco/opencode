@@ -461,12 +461,14 @@ pub fn commit(
             let mut moved = blocks.to_vec();
             let block = moved.remove(from);
             moved.insert(to.min(moved.len()), block);
+            // Borrow each block's keys as a slice: no temporary `Vec` per block.
             let ordered: Vec<String> = moved
                 .iter()
                 .flat_map(|b| match b {
-                    Block::Group { tabs, .. } => tabs.clone(),
-                    Block::Tab { key, .. } => vec![key.clone()],
+                    Block::Group { tabs, .. } => tabs.as_slice(),
+                    Block::Tab { key, .. } => std::slice::from_ref(key),
                 })
+                .cloned()
                 .collect();
             let rest: Vec<String> = all.iter().filter(|k| !ordered.contains(k)).cloned().collect();
             out.tabs = ordered.into_iter().chain(rest).collect();
@@ -478,7 +480,7 @@ pub fn commit(
                 })
                 .collect();
             if out.manual_groups.len() > 1 {
-                let rank: HashMap<&str, usize> = out
+                let rank: rustc_hash::FxHashMap<&str, usize> = out
                     .group_order
                     .iter()
                     .filter_map(|k| k.strip_prefix("manual:"))

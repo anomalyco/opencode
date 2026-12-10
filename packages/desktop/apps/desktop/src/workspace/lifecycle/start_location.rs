@@ -4,20 +4,20 @@
 //! (`GET /api/location` with no directory, `packages/server/src/location.ts`), read when its
 //! stream opens and again after it comes back.
 
-use std::collections::{HashMap, HashSet};
-
 use opencode_kit::client::Request;
 use opencode_kit::servers::ServerKey;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::settings::{StartIn, Worktree};
 use crate::{App, Source};
 
 /// Each server's default directory, once it has said, plus which servers have already triggered
-/// the one-shot empty-model catalog refresh on initial `DefaultDirectory`.
+/// the one-shot empty-model catalog refresh on initial `DefaultDirectory`. Keyed by the app's own
+/// [`ServerKey`]s (trusted internal keys), so both use `Fx` hashing.
 #[derive(Default)]
 pub struct ServerDirectories {
-    dirs: HashMap<ServerKey, String>,
-    refreshed_empty: HashSet<ServerKey>,
+    dirs: FxHashMap<ServerKey, String>,
+    refreshed_empty: FxHashSet<ServerKey>,
 }
 
 pub(crate) static SERVER_DIRECTORIES: opencode_kernel::Slot<ServerDirectories> = opencode_kernel::Slot::new();
@@ -41,7 +41,7 @@ pub(crate) fn answered(s: &mut App, directory: String) {
     if prev.is_none() && s.projects.is_empty() && crate::arg("--directory").is_none() {
         let home = (*s.home).clone();
         if *s.default_dir == home && !s.tabs.iter().any(|t| t.server != server) {
-            *s.default_dir = directory.clone();
+            (*s.default_dir).clone_from(&directory);
         }
         let mut updated = false;
         for tab in s.tabs.iter_mut() {
