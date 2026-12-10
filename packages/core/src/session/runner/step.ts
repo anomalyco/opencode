@@ -131,18 +131,6 @@ export const make = Effect.gen(function* () {
     // A daemon ticket, or with full_codemode a planned Code Mode handoff that issued no ticket: either leaves the
     // interrupted step as a crash would for the next server to settle.
     const handingOff = () => input.handoffPrepared?.() === true
-    // A failed tool's message reaches the model like its output would, so it gets the same tool_output limits.
-    const boundFailure = Effect.fnUntraced(function* (error: SessionError.Error, metadata?: Tool.Metadata) {
-      const bounded = yield* toolOutput.truncate({ content: [{ type: "text", text: error.message }] })
-      if (bounded.metadata?.truncated !== true) return { error, metadata }
-      const message = bounded.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
-      const outputPath = bounded.metadata.outputPath
-      return {
-        error: { ...error, message },
-        metadata: { ...metadata, truncated: true, ...(outputPath === undefined ? {} : { outputPath }) },
-      }
-    })
-
     const executeTool = (call: ToolCall, cancel: Cancel) => {
       if (input.prepared.request.toolChoice?.type === "none")
         return new Tool.Error({ message: "Tools are disabled after the maximum agent steps" })
@@ -181,9 +169,21 @@ export const make = Effect.gen(function* () {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
                   return publisher.toolExecution(event.id, event.name, outcome)
                 }),
+                // A failed tool's message reaches the model like its output does, so it gets the same limits.
                 Effect.catchTag("Tool.Error", (error) =>
-                  boundFailure(toSessionError(error), error.metadata).pipe(
-                    Effect.flatMap((failure) => publisher.failTool(event.id, failure.error, failure.metadata)),
+                  toolOutput.truncate({ content: [{ type: "text", text: error.message }] }).pipe(
+                    Effect.flatMap((bounded) =>
+                      publisher.failTool(
+                        event.id,
+                        {
+                          ...toSessionError(error),
+                          message: bounded.content
+                            .flatMap((item) => (item.type === "text" ? [item.text] : []))
+                            .join("\n"),
+                        },
+                        error.metadata,
+                      ),
+                    ),
                     Effect.asVoid,
                   ),
                 ),
