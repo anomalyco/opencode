@@ -3,33 +3,23 @@
 //! plugin reload or stop.
 
 use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kernel::Slot;
-use opencode_plugin_runtime::js::{
-    Data, HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, data_to_val, map, method,
-};
-use opencode_plugin_spec as spec;
-use rune::{El, Tx, col};
-use rune_kit::diff::{DiffMode, FileDiff, FileStatus};
-use rune_psychoscript::NodeArgs;
+use rune_kit::diff::DiffMode;
 use rustc_hash::FxHashMap;
 
-use super::super::cx::{self, Dep, Request};
-use super::super::services::{signal, with_app};
-use super::super::vm::Vmx;
-use super::{opt_str_val, p};
+use super::super::cx::{self, Dep};
 use crate::App;
-use crate::code_view::{DiffDocState, DiffViewer, ExpandMode};
+use crate::code_view::{DiffDocState, ExpandMode};
 
-static NEXT_CUSTOM_DIFF_ID: AtomicU64 = AtomicU64::new(1);
+mod create;
+mod document;
+mod render;
+
+pub(super) use self::create::{from_files_spec, from_patch_spec};
+pub use self::render::view;
 
 const MAX_DOCS_PER_PLUGIN: usize = 64;
-const MAX_FILES_PER_DOC: usize = 64;
-const MAX_BYTES_PER_FILE: usize = 512 * 1024;
-const MAX_LINES_PER_FILE: usize = 10_000;
-const MAX_BYTES_PER_CALL: usize = 2 * 1024 * 1024;
 const MAX_RETAINED_BYTES_PER_PLUGIN: usize = 16 * 1024 * 1024;
 
 type AppliedProps = (Option<DiffMode>, Option<ExpandMode>, Option<String>);
@@ -56,8 +46,6 @@ pub struct CustomDiffStore {
 /// Kernel-registered slot owning all plugin-created custom diff documents.
 pub(crate) static CUSTOM_DIFFS: Slot<CustomDiffStore> = Slot::new();
 
-fn estimate_file_diff_bytes(f: &FileDiff) -> usize { crate::code_view::diff::state::files_bytes(std::slice::from_ref(f)) }
-
 fn remove_signal(app: &App, plugin: &str, id: u64) {
     let Some(half) = app.plugins.half(plugin) else { return };
     let name = format!("Diff.custom.{id}.Changed");
@@ -68,25 +56,6 @@ fn remove_signal(app: &App, plugin: &str, id: u64) {
     }
     half.recompute_signal_mask(half.adopted_vm.get());
     half.seen.borrow_mut().remove(&name);
-}
-
-fn enforce_pending_caps(app: &App, plugin: &str, incoming_bytes: usize) {
-    let store = app.kernel.slots.untracked(&CUSTOM_DIFFS);
-    let mut pending = store.pending.borrow_mut();
-    loop {
-        let pend_count = pending.iter().filter(|e| e.plugin == plugin).count();
-        let pend_bytes: usize = pending.iter().filter(|e| e.plugin == plugin).map(|e| e.approx_bytes).sum();
-        if pend_count < MAX_DOCS_PER_PLUGIN
-            && pend_bytes + incoming_bytes <= MAX_RETAINED_BYTES_PER_PLUGIN
-        {
-            break;
-        }
-        let Some(idx) = pending.iter().position(|e| e.plugin == plugin) else {
-            break;
-        };
-        let evicted = pending.remove(idx);
-        remove_signal(app, plugin, evicted.id);
-    }
 }
 
 /// Moves any custom diff documents created during a VM turn into `CUSTOM_DIFFS.entries`,
@@ -275,338 +244,10 @@ pub fn file_paths(app: &App, plugin: &str, id: u64) -> Vec<String> {
     file_paths_owned(app, plugin, id).unwrap_or_default()
 }
 
-/// Contract-bound body of `Diff.FromFiles(files)`.
-pub(super) fn from_files_spec(
-    ctx: &mut HostCtx<'_>,
-    vmx: &Rc<Vmx>,
-    items: Vec<spec::CustomDiffFile>,
-) -> JsResult<Val> {
-    if items.len() > MAX_FILES_PER_DOC {
-        return Err(JsError::runtime(format!(
-            "Diff.FromFiles: at most {MAX_FILES_PER_DOC} files allowed (got {})",
-            items.len()
-        )));
-    }
-    let mut total_bytes = 0usize;
-    for item in &items {
-        let b_len = item.before.as_deref().map_or(0, str::len);
-        let a_len = item.after.as_deref().map_or(0, str::len);
-        let file_bytes = b_len.saturating_add(a_len).saturating_add(item.path.len());
-        if file_bytes > MAX_BYTES_PER_FILE {
-            return Err(JsError::runtime(format!(
-                "Diff.FromFiles: file {:?} exceeds {} KiB limit",
-                item.path,
-                MAX_BYTES_PER_FILE / 1024
-            )));
-        }
-        let b_lines = item.before.as_deref().map_or(0, |s| s.lines().count());
-        let a_lines = item.after.as_deref().map_or(0, |s| s.lines().count());
-        if b_lines > MAX_LINES_PER_FILE || a_lines > MAX_LINES_PER_FILE {
-            return Err(JsError::runtime(format!(
-                "Diff.FromFiles: file {:?} exceeds {MAX_LINES_PER_FILE} line limit",
-                item.path
-            )));
-        }
-        total_bytes = total_bytes.saturating_add(file_bytes);
-        if total_bytes > MAX_BYTES_PER_CALL {
-            return Err(JsError::runtime(format!(
-                "Diff.FromFiles: total payload exceeds {} MiB limit",
-                MAX_BYTES_PER_CALL / (1024 * 1024)
-            )));
-        }
-    }
-    let file_diffs: Vec<FileDiff> = items.into_iter().map(file_diff_from_spec).collect();
-    let id = create_custom_diff(vmx, file_diffs, total_bytes)?;
-    document(ctx, vmx, id)
-}
-
-pub(super) fn from_patch_spec(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, patch: String) -> JsResult<Val> {
-    if patch.len() > MAX_BYTES_PER_CALL {
-        return Err(JsError::runtime(format!(
-            "Diff.FromPatch: patch exceeds {} MiB limit",
-            MAX_BYTES_PER_CALL / (1024 * 1024)
-        )));
-    }
-    let patch_bytes = patch.len();
-    let file_diffs = rune_kit::diff::parse(&patch);
-    if file_diffs.len() > MAX_FILES_PER_DOC {
-        return Err(JsError::runtime(format!(
-            "Diff.FromPatch: at most {MAX_FILES_PER_DOC} files allowed (got {})",
-            file_diffs.len()
-        )));
-    }
-    for f in &file_diffs {
-        let line_count: usize = f.hunks.iter().map(|h| h.lines.len()).sum();
-        if line_count > MAX_LINES_PER_FILE {
-            return Err(JsError::runtime(format!(
-                "Diff.FromPatch: file {:?} exceeds {MAX_LINES_PER_FILE} line limit",
-                f.path()
-            )));
-        }
-    }
-    let id = create_custom_diff(vmx, file_diffs, patch_bytes)?;
-    document(ctx, vmx, id)
-}
-
-fn file_diff_from_spec(item: spec::CustomDiffFile) -> FileDiff {
-    let before = item.before.as_deref().unwrap_or("");
-    let after = item.after.as_deref().unwrap_or("");
-    let status = item.status.unwrap_or_else(|| match (item.before.is_some(), item.after.is_some()) {
-        (false, true) => spec::CustomDiffFileStatus::Added,
-        (true, false) => spec::CustomDiffFileStatus::Deleted,
-        _ => spec::CustomDiffFileStatus::Modified,
-    });
-    match status {
-        spec::CustomDiffFileStatus::Added => FileDiff::between(None, Some(item.path), "", after),
-        spec::CustomDiffFileStatus::Deleted => FileDiff::between(Some(item.path), None, before, ""),
-        spec::CustomDiffFileStatus::Renamed => {
-            let mut f = FileDiff::between(Some(item.path.clone()), Some(item.path), before, after);
-            f.status = FileStatus::Renamed;
-            f
-        }
-        spec::CustomDiffFileStatus::Modified => FileDiff::between(Some(item.path.clone()), Some(item.path), before, after),
-    }
-}
-
-fn create_custom_diff(vmx: &Rc<Vmx>, file_diffs: Vec<FileDiff>, input_bytes: usize) -> JsResult<u64> {
-    let id = NEXT_CUSTOM_DIFF_ID.fetch_add(1, Ordering::Relaxed);
-    let plugin = vmx.half.id.to_string();
-    let vm = vmx.vm.get();
-    let parsed_bytes: usize = file_diffs.iter().map(estimate_file_diff_bytes).sum();
-    let approx_bytes = input_bytes.max(parsed_bytes).max(256);
-    with_app("Diff.FromFiles", |app| {
-        enforce_pending_caps(app, &plugin, approx_bytes);
-        let mode = app.kernel.slots.get(&crate::review::REVIEW).diff_mode;
-        let active_path = file_diffs.first().map(|f| f.path().to_owned());
-        let mut diffs = DiffDocState::new(file_diffs);
-        diffs.set_mode(mode);
-        let entry = CustomDiffEntry {
-            plugin,
-            vm,
-            id,
-            diffs,
-            active_path,
-            stamp: 1,
-            approx_bytes,
-            applied_props: None,
-        };
-        app.kernel.slots.untracked(&CUSTOM_DIFFS).pending.borrow_mut().push(entry);
-        cx::ask(&vmx.half.id, Request::CustomDiffFlush);
-        Ok(())
-    })?;
-    Ok(id)
-}
-
 fn with_owned_entry<R>(app: &App, plugin: &str, id: u64, f: impl FnOnce(&CustomDiffEntry) -> R) -> Option<R> {
     let store = app.kernel.slots.get(&CUSTOM_DIFFS);
     if let Some(e) = store.entries.get(&id) {
         return (e.plugin == plugin).then(|| f(e));
     }
     store.pending.borrow().iter().find(|e| e.id == id && e.plugin == plugin).map(f)
-}
-
-fn file_status_str(status: FileStatus) -> &'static str {
-    match status {
-        FileStatus::Added => "added",
-        FileStatus::Deleted => "deleted",
-        FileStatus::Renamed => "renamed",
-        _ => "modified",
-    }
-}
-
-fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResult<Val> {
-    let obj = ctx.new_object(16);
-    let k_id = ctx.key("customDiffId");
-    ctx.obj_set(obj, k_id, Val::from(id as i64));
-
-    let plugin = vmx.half.id.clone();
-    let p_tot = plugin.clone();
-    method(ctx, obj, "Totals", move |ctx, _| {
-        cx::read(Dep::CustomDiff(id));
-        let (files, added, removed) = with_app("DiffDocument.Totals", |app| {
-            Ok(with_owned_entry(app, &p_tot, id, |e| {
-                let mut a = 0usize;
-                let mut d = 0usize;
-                for f in e.diffs.files() {
-                    a = a.saturating_add(f.additions());
-                    d = d.saturating_add(f.deletions());
-                }
-                (e.diffs.files().len(), a, d)
-            })
-            .unwrap_or((0, 0, 0)))
-        })?;
-        Ok(data_to_val(
-            ctx,
-            &map([
-                ("files", Data::Integer(files as i64)),
-                ("added", Data::Integer(added as i64)),
-                ("removed", Data::Integer(removed as i64)),
-            ]),
-        ))
-    });
-
-    let p_files = plugin.clone();
-    method(ctx, obj, "Files", move |ctx, _| {
-        cx::read(Dep::CustomDiff(id));
-        let list = with_app("DiffDocument.Files", |app| {
-            Ok(with_owned_entry(app, &p_files, id, |e| {
-                e.diffs
-                    .files()
-                    .iter()
-                    .map(|f| {
-                        map([
-                            ("path", Data::String(f.path().to_owned())),
-                            ("status", Data::String(file_status_str(f.status).into())),
-                            ("added", Data::Integer(f.additions() as i64)),
-                            ("removed", Data::Integer(f.deletions() as i64)),
-                        ])
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default())
-        })?;
-        Ok(data_to_val(ctx, &Data::List(list)))
-    });
-
-    method(ctx, obj, "Source", |ctx, _| {
-        Ok(ctx.new_str(spec::DiffSource::Custom.as_str()))
-    });
-    method(ctx, obj, "Sources", |ctx, _| Ok(ctx.new_array(0)));
-    method(ctx, obj, "Status", |ctx, _| Ok(ctx.new_str("ready")));
-    method(ctx, obj, "Error", |_, _| Ok(Val::NULL));
-    method(ctx, obj, "Loading", |_, _| Ok(Val::bool(false)));
-
-    let p_ver = plugin.clone();
-    method(ctx, obj, "Version", move |_, _| {
-        cx::read(Dep::CustomDiff(id));
-        let v = with_app("DiffDocument.Version", |app| {
-            Ok(with_owned_entry(app, &p_ver, id, |e| e.stamp).unwrap_or(0) as f64)
-        })?;
-        Ok(Val::num(v))
-    });
-
-    let p_act = plugin.clone();
-    method(ctx, obj, "Active", move |ctx, _| {
-        cx::read(Dep::CustomDiff(id));
-        let active = with_app("DiffDocument.Active", |app| {
-            Ok(with_owned_entry(app, &p_act, id, |e| e.active_path.clone()).flatten())
-        })?;
-        Ok(opt_str_val(ctx, active.as_deref()))
-    });
-
-    let p_foc = plugin.clone();
-    method(ctx, obj, "Focus", move |ctx, args| {
-        let path = arg_str(ctx, args, 0)?;
-        cx::ask(&p_foc, Request::CustomDiffFocus { id, path });
-        Ok(Val::UNDEFINED)
-    });
-
-    method(ctx, obj, "SetSource", |ctx, args| {
-        let _source = arg_str(ctx, args, 0)?;
-        let _message = arg_opt_str(ctx, args, 1)?;
-        Ok(Val::UNDEFINED)
-    });
-    method(ctx, obj, "Retry", |_, _| Ok(Val::UNDEFINED));
-
-    method(ctx, obj, "Tree", move |ctx, _| {
-        Ok(super::tree::make_model(ctx, super::tree::TreeKind::CustomDiff { id }, None))
-    });
-
-    let p_close = plugin;
-    method(ctx, obj, "Close", move |_, _| {
-        cx::ask(&p_close, Request::CustomDiffClose(id));
-        Ok(Val::UNDEFINED)
-    });
-
-    let changed = signal(ctx, vmx, &format!("Diff.custom.{id}.Changed"))?;
-    let k_changed = ctx.key("Changed");
-    ctx.obj_set(obj, k_changed, changed);
-    Ok(obj)
-}
-
-/// Renders a custom in-memory `DiffDocument` inside `ui.diffView`, verifying plugin ownership
-/// and syncing only explicit prop changes without clobbering `DiffDocument:Focus`.
-pub fn view(app: &App, a: &mut NodeArgs, id: u64, plugin: Option<&str>) -> Result<El, String> {
-    let Some(plugin) = plugin else {
-        return Err("ui.diffView: custom diff requires an owning plugin render context".into());
-    };
-    cx::read(Dep::CustomDiff(id));
-    let pal = p(a);
-    let mode_prop = a.string("mode").map(|m| if m == "unified" { DiffMode::Unified } else { DiffMode::Split });
-    let expand_prop = a.get("expand").is_some().then(|| if a.flag("expand") { ExpandMode::Expand } else { ExpandMode::Collapse });
-    let file_prop = a.string("file").map(str::to_owned);
-    let wanted: AppliedProps = (mode_prop, expand_prop, file_prop.clone());
-
-    let store = app.kernel.slots.get(&CUSTOM_DIFFS);
-    let owned_in_entries = store.entries.get(&id).filter(|e| e.plugin == plugin);
-    let in_pending = owned_in_entries.is_none()
-        && store.pending.borrow().iter().any(|e| e.id == id && e.plugin == plugin);
-    if owned_in_entries.is_none() && !in_pending {
-        return Err("ui.diffView: custom diff handle is closed or belongs to another plugin".into());
-    }
-    let needs_sync = in_pending
-        || owned_in_entries.is_some_and(|e| e.applied_props.as_ref() != Some(&wanted));
-    if needs_sync {
-        let owner = plugin.to_owned();
-        app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            flush_pending(s);
-            if let Some(e) = s.kernel.slots.get_mut(&CUSTOM_DIFFS).entries.get_mut(&id)
-                && e.plugin == owner
-            {
-                let mut mutated = false;
-                if let Some(mode) = mode_prop
-                    && e.diffs.mode() != mode
-                {
-                    e.diffs.set_mode(mode);
-                    mutated = true;
-                }
-                if let Some(expand) = expand_prop
-                    && e.diffs.expand_mode() != expand
-                {
-                    e.diffs.set_expand_mode(expand);
-                    mutated = true;
-                }
-                if let Some(path) = file_prop.as_deref()
-                    && let Some(idx) = e.diffs.file_index(path)
-                {
-                    if e.diffs.only() != Some(idx) {
-                        e.diffs.show_only(Some(idx));
-                        mutated = true;
-                    }
-                    if e.active_path.as_deref() != Some(path) {
-                        e.active_path = Some(path.to_owned());
-                        mutated = true;
-                    }
-                } else if file_prop.is_none()
-                    && e.applied_props.as_ref().is_some_and(|(_, _, prev)| prev.is_some())
-                {
-                    e.diffs.show_only(None);
-                    mutated = true;
-                }
-                e.applied_props = Some(wanted);
-                if mutated {
-                    e.stamp += 1;
-                }
-            }
-        }));
-    }
-    let owner_r = plugin.to_owned();
-    let owner_w = plugin.to_owned();
-    let viewer = DiffViewer::new(
-        format!("custom-diff-{id}"),
-        move |s: &App| {
-            let st = s.kernel.slots.get(&CUSTOM_DIFFS);
-            st.entries.get(&id).filter(|e| e.plugin == owner_r).map_or(&st.empty, |e| &e.diffs)
-        },
-        move |s: &mut App| {
-            let st = s.kernel.slots.get_mut(&CUSTOM_DIFFS);
-            match st.entries.get_mut(&id).filter(|e| e.plugin == owner_w) {
-                Some(e) => &mut e.diffs,
-                None => &mut st.empty,
-            }
-        },
-    )
-    .build(app, &pal);
-    Ok(col().w_full().grow(1.0).min_h(0.0).child(viewer))
 }

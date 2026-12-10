@@ -3,7 +3,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kit::model::Transcript;
 use rustc_hash::FxHashMap;
@@ -11,107 +10,16 @@ use rune::time::Instant;
 use serde_json::Value;
 
 use super::child_summary::{ChildStampCache, EventPreCheck, SummaryImpact};
-use crate::App;
 
-const RING_CAP: usize = 16;
+mod classify;
+mod ring;
+mod unpack;
+mod versions;
+
+use classify::{is_intra_step_delta_event, is_pack_boundary_event};
+use ring::{EPOCH_MASK, EditRing, LOCAL_BITS, LOCAL_MASK, SessionEditLog, next_epoch, pack_version};
+
 const MAP_RING_CAP: usize = 32;
-const LOCAL_BITS: u32 = 26;
-const LOCAL_MASK: u64 = (1 << LOCAL_BITS) - 1;
-const EPOCH_MASK: u64 = (1 << (64 - LOCAL_BITS)) - 1;
-
-/// Process-wide monotonic epoch allocator (2^38 = 274 billion unique epochs per process).
-/// Guarantees every `TranscriptEdits` instance, `Tracked` cell, and reopened session gets a
-/// globally unique non-reusable epoch with zero cell-ID bit truncation.
-static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
-
-fn next_epoch() -> u64 {
-    let ep = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
-    assert!(ep <= EPOCH_MASK, "TranscriptEdits epoch space exhausted");
-    ep
-}
-
-fn pack_version(epoch: u64, local: u64) -> u64 {
-    ((epoch & EPOCH_MASK) << LOCAL_BITS) | (local & LOCAL_MASK)
-}
-
-#[derive(Clone, Copy, Default)]
-struct RingSpan { from_edit: u64, to_edit: u64, low: usize }
-
-#[derive(Default)]
-struct EditRing { edits: u64, ring: [RingSpan; RING_CAP], head: usize, len: usize }
-
-impl EditRing {
-    fn note(&mut self, low: usize) -> bool {
-        if self.edits >= LOCAL_MASK { return false; }
-        let edit = self.edits + 1;
-        self.edits = edit;
-        if self.len > 0 {
-            let last = (self.head + self.len - 1) % RING_CAP;
-            if self.ring[last].low == low && self.ring[last].to_edit + 1 == edit {
-                self.ring[last].to_edit = edit;
-                return true;
-            }
-        }
-        let span = RingSpan { from_edit: edit, to_edit: edit, low };
-        if self.len < RING_CAP {
-            let idx = (self.head + self.len) % RING_CAP;
-            self.ring[idx] = span;
-            self.len += 1;
-        } else {
-            self.ring[self.head] = span;
-            self.head = (self.head + 1) % RING_CAP;
-        }
-        true
-    }
-
-    fn changed_from(&self, since_local: u64) -> Option<usize> {
-        if since_local == self.edits { return Some(usize::MAX); }
-        if since_local > self.edits || self.len == 0 || self.ring[self.head].from_edit > since_local + 1 { return None; }
-        let mut low = usize::MAX;
-        for i in 0..self.len {
-            let span = self.ring[(self.head + i) % RING_CAP];
-            if span.to_edit > since_local { low = low.min(span.low); }
-        }
-        Some(low)
-    }
-}
-
-struct SessionEditLog {
-    epoch: u64,
-    /// `own_version` held right before edit 1 when this log started on an already-present
-    /// transcript (`Some(pack_version(base_epoch, 0))`), or `None` when freshly inserted.
-    prev_base: Option<u64>,
-    /// All accounted edits to this session's transcript (`own_version` / `changed_from`).
-    all: EditRing,
-    /// Accounted edits that may change parent-visible child-card summary bits
-    /// (`SummaryImpact::From(low)`).
-    summary: EditRing,
-    /// Monotonic local counter bumped whenever a settled (`!is_running`) open-assistant
-    /// `first_line_trimmed` digest may have changed (`RunningInvariant` or `From`).
-    settled_edits: u64,
-}
-
-impl SessionEditLog {
-    fn new(prev_base: Option<u64>) -> Self {
-        Self { epoch: next_epoch(), prev_base, all: EditRing::default(), summary: EditRing::default(), settled_edits: 0 }
-    }
-
-    fn note(&mut self, low: usize, impact: SummaryImpact) -> bool {
-        if !self.all.note(low) { return false; }
-        match impact {
-            SummaryImpact::None => true,
-            SummaryImpact::RunningInvariant | SummaryImpact::From(_) => {
-                if self.settled_edits >= LOCAL_MASK { return false; }
-                self.settled_edits += 1;
-                match impact { SummaryImpact::From(at) => self.summary.note(at), _ => true }
-            }
-        }
-    }
-
-    fn sparse_version(&self, edits: u64) -> u64 {
-        if edits > 0 { pack_version(self.epoch, edits) } else { self.prev_base.unwrap_or_else(|| pack_version(self.epoch, 0)) }
-    }
-}
 
 struct MapEditSpan { to_ver: u64, session: String }
 
@@ -452,38 +360,6 @@ impl TranscriptEdits {
         if self.is_synced(cell, now) { self.keys_epoch } else { self.unaccounted_epochs(cell, now).0 }
     }
 
-    /// Approximate heap bytes owned by the edit ledger and incremental child-summary cache.
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        let sessions_bytes = self.sessions.capacity()
-            .saturating_mul(size_of::<String>() + size_of::<SessionEditLog>() + 1)
-            .saturating_add(self.sessions.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
-        let ring_bytes = self.map_ring.capacity()
-            .saturating_mul(size_of::<MapEditSpan>())
-            .saturating_add(self.map_ring.iter().fold(0usize, |a, s| a.saturating_add(s.session.capacity())));
-        let cache_bytes = self.stamp_cache.try_borrow().map_or(0, |c| c.estimated_bytes());
-        let unpack_bytes = self
-            .unpacked_at
-            .capacity()
-            .saturating_mul(size_of::<String>() + size_of::<Instant>() + 1)
-            .saturating_add(
-                self.unpacked_at.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())),
-            );
-        sessions_bytes
-            .saturating_add(ring_bytes)
-            .saturating_add(cache_bytes)
-            .saturating_add(unpack_bytes)
-    }
-
-    fn note_unpacked(&mut self, id: &str) {
-        self.unpack_seq = self.unpack_seq.wrapping_add(1);
-        self.unpacked_at.insert(id.to_owned(), Instant::now());
-    }
-
-    /// Monotonic counter advanced whenever any accounted write unpacks cold transcript chunks.
-    pub(crate) fn unpack_seq(&self) -> u64 {
-        self.unpack_seq
-    }
-
     #[inline]
     fn bump_session_signal(&mut self) {
         self.session_signal_seq = self.session_signal_seq.wrapping_add(1).max(1);
@@ -506,110 +382,5 @@ impl TranscriptEdits {
         } else {
             (self.unaccounted_epochs(cell, now).0, 0)
         }
-    }
-
-    /// Recent unpack timestamp for `id` while still within `UNPACK_GRACE`.
-    pub(crate) fn unpacked_at(&self, id: &str) -> Option<Instant> {
-        self.unpacked_at.get(id).copied()
-    }
-
-    /// Prunes unpack timestamps that are older than `max_age` or absent from `transcripts`,
-    /// returning the remaining active `(session_id, unpacked_at)` entries without removing them so
-    /// sibling windows sharing `ServerData` all observe the full post-unpack grace window.
-    pub(crate) fn sync_unpacked(
-        &mut self,
-        transcripts: &HashMap<String, Transcript>,
-        now: Instant,
-        max_age: std::time::Duration,
-    ) -> Vec<(String, Instant)> {
-        if self.unpacked_at.is_empty() {
-            return Vec::new();
-        }
-        let mut active = Vec::new();
-        self.unpacked_at.retain(|id, &mut at| {
-            let keep = transcripts.contains_key(id) && now.saturating_duration_since(at) < max_age;
-            if keep {
-                active.push((id.clone(), at));
-            }
-            keep
-        });
-        if self.unpacked_at.capacity() > self.unpacked_at.len().saturating_mul(4).saturating_add(16) {
-            self.unpacked_at.shrink_to(self.unpacked_at.len().saturating_add(4));
-        }
-        active
-    }
-
-    /// Drops expired or absent unpack timestamps when a server has zero resident transcripts.
-    pub(crate) fn prune_unpacked(
-        &mut self,
-        transcripts: &HashMap<String, Transcript>,
-        now: Instant,
-        max_age: std::time::Duration,
-    ) {
-        if self.unpacked_at.is_empty() {
-            return;
-        }
-        self.unpacked_at.retain(|id, &mut at| {
-            transcripts.contains_key(id) && now.saturating_duration_since(at) < max_age
-        });
-        if self.unpacked_at.is_empty() && self.unpacked_at.capacity() > 16 {
-            self.unpacked_at.shrink_to_fit();
-        }
-    }
-}
-
-/// True for pure intra-step SSE delta events that never alter message count, step completion,
-/// assistant failure/error state, token usage, or compaction state (`Sessions.Changed` invariant).
-#[inline]
-fn is_intra_step_delta_event(ty: &str) -> bool {
-    matches!(ty, "session.text.delta" | "session.reasoning.delta" | "session.tool.progress")
-}
-
-/// True for SSE event types that add a `Message::User` turn boundary or settle an open tool,
-/// step, shell, compaction, or execution (excludes hot text/reasoning streaming deltas).
-fn is_pack_boundary_event(ty: &str) -> bool {
-    matches!(
-        ty,
-        "session.prompted"
-            | "session.user.message"
-            | "session.tool.success"
-            | "session.tool.failed"
-            | "session.step.ended"
-            | "session.step.failed"
-            | "session.compaction.ended"
-            | "session.compaction.failed"
-            | "session.execution.succeeded"
-            | "session.execution.failed"
-            | "session.execution.interrupted"
-            | "session.shell.ended"
-    )
-}
-
-impl App {
-    fn transcript_state(&self, session: &str) -> (u64, u64, bool) {
-        (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts), rune::Tracked::untracked(&self.transcripts).contains_key(session))
-    }
-
-    /// Monotonic version of `session`'s own transcript: unaffected by sibling subagent, tab close,
-    /// or unrelated root session stream deltas, and globally unique across servers and tab reopens.
-    pub(crate) fn own_transcript_version(&self, session: &str) -> u64 {
-        let (cell, now, present) = self.transcript_state(session);
-        self.transcript_edits.own_version(cell, now, session, present)
-    }
-
-    /// Monotonic summary version of `session`'s own transcript: invariant across pure
-    /// `Part::Text` / `Part::Reasoning` streaming deltas on open steps (and all other sessions'
-    /// edits), while advancing on every tool call, step start/end, message/key change, cold unpack,
-    /// or unaccounted write.
-    pub(crate) fn own_transcript_summary_version(&self, session: &str) -> u64 {
-        let (cell, now, present) = self.transcript_state(session);
-        self.transcript_edits.summary_version(cell, now, session, present)
-    }
-
-    /// Session `session`'s first message that may have changed since [`Self::own_transcript_version`]
-    /// returned `since`. Survives interleaved multi-subagent and background streams.
-    pub(crate) fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
-        let (cell, now, present) = self.transcript_state(session);
-        self.transcript_edits.changed_from(cell, now, session, present, since)
     }
 }
