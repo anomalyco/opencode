@@ -108,7 +108,7 @@ describe("ResponseFold", () => {
     ResponseFold.reduce(state, StreamEvent.textDelta({ id: "t1", text: "b" }))
 
     expect(response?.message.content).toEqual([{ type: "text", text: "a" }])
-    expect(partial?.message.content).toEqual([{ type: "text", text: "a" }])
+    expect(partial).toEqual({ text: "a" })
     expect(ResponseFold.empty().events).not.toBe(ResponseFold.empty().events)
   })
 

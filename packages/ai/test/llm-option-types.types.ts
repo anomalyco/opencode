@@ -105,6 +105,11 @@ type UntilObjectValue = Assert<
   >
 >
 
+// @ts-expect-error A tool call is never a text answer, so `text` takes no tools.
+void ai.text({ model, prompt: "Hello", tools: [] })
+// @ts-expect-error nor a tool choice.
+void ai.text({ model, prompt: "Hello", toolChoice: "auto" })
+
 declare const generic: LanguageModel
 ai.request({ model: generic, prompt: "Hello", native: { arbitrary: { option: true } } })
 

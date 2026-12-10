@@ -13,7 +13,7 @@ import { OpenAI } from "../../src/providers/openai.js"
 import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { XAI } from "../../src/providers/xai.js"
 import { Service } from "../../src/ai.js"
-import { AI } from "../../src/index.js"
+import { AI, type PromiseRequest } from "../../src/index.js"
 import { Api } from "../../src/api.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 
@@ -141,17 +141,24 @@ if (ai.canCompact(dynamic)) {
 ai.compact({ ...request, ...patch }, { mechanism: "trigger" })
 
 const client = AI.make()
-void client.compact(request).then((result) => result satisfies CompactionResponse)
-void client.compact(request, { mechanism: "trigger", signal: AbortSignal.timeout(1) }).then((result) => {
+const promiseRequest = client.request({ model, prompt: "hello" })
+declare const promiseDynamic: PromiseRequest<LLMRequest>
+void client.compact(promiseRequest).then((result) => result satisfies CompactionResponse)
+void client.compact(promiseRequest, { mechanism: "trigger", signal: AbortSignal.timeout(1) }).then((result) => {
   result satisfies CompactionCheckpointResponse
   // @ts-expect-error A trigger does not return replacement history.
   result.replacement
 })
-void client.compact(request, { mechanism: "trigger", webSocket })
+void client.compact(promiseRequest, { mechanism: "trigger", webSocket })
 // @ts-expect-error Azure must not inherit OpenAI's trigger operation.
-void client.compact(ai.request({ model: azure, prompt: "Hello" }), { mechanism: "trigger" })
+void client.compact(client.request({ model: azure, prompt: "Hello" }), { mechanism: "trigger" })
+const openAIChat = client.request({
+  model: OpenAI.openai().model("fixture", { api: "chat-completions" }),
+  prompt: "Hello",
+})
 // @ts-expect-error OpenAI Chat does not expose explicit compaction.
-void client.compact(unsupported.openai)
+void client.compact(openAIChat)
 // @ts-expect-error Dynamic models must be narrowed.
-void client.compact(dynamic)
-if (ai.canCompact(dynamic, { mechanism: "trigger" })) void client.compact(dynamic, { mechanism: "trigger" })
+void client.compact(promiseDynamic)
+if (ai.canCompact(promiseDynamic, { mechanism: "trigger" }))
+  void client.compact(promiseDynamic, { mechanism: "trigger" })

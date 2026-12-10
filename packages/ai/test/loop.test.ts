@@ -315,7 +315,7 @@ describe("ai.loop", () => {
 
       expect(yield* client.requests()).toHaveLength(1)
       expect(error.reason.message).toBe("Overloaded")
-      expect(error.partial && Message.toolCalls(error.partial.message).map((call) => call.id)).toEqual(["call-1"])
+      expect(error.partial).toEqual({ text: "" })
     }),
   )
 

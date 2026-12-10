@@ -41,7 +41,7 @@ const outcome = (effect: Effect.Effect<unknown, AIError>) =>
     Effect.map((error) => ({
       reason: error.reason._tag,
       kind: error.details.kind,
-      partial: "partial" in error.details ? error.details.partial : undefined,
+      partial: error.partial?.text,
     })),
   )
 
@@ -53,7 +53,7 @@ describe("media calls fail on a cut-off or incomplete answer", () => {
     {
       modality: "speech",
       body: document(spoken, "MAX_TOKENS"),
-      expected: { reason: "AnswerCutOff", kind: "output-limit", partial: "" },
+      expected: { reason: "Incomplete", kind: "incomplete", partial: "" },
     },
     {
       modality: "speech",
@@ -69,7 +69,7 @@ describe("media calls fail on a cut-off or incomplete answer", () => {
     {
       modality: "transcription",
       body: document(heard, "MAX_TOKENS"),
-      expected: { reason: "AnswerCutOff", kind: "output-limit", partial: "Hello" },
+      expected: { reason: "Incomplete", kind: "incomplete", partial: "Hello" },
     },
     {
       modality: "transcription",

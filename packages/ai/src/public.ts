@@ -58,6 +58,7 @@ export {
   ToolCall,
   ToolResult,
   FinishDetails,
+  PartialResponse,
   StepFinish,
   Finish,
   MediaEvent,
@@ -72,7 +73,8 @@ export {
   RateLimitError,
   QuotaExceededError,
   ContentPolicyError,
-  AnswerCutOffError,
+  IncompleteError,
+  StructuredOutputError,
   ProviderInternalError,
   TransportType,
   TransportOperation,
@@ -215,5 +217,5 @@ export type {
   ToolSchema,
   ToolToModelOutput,
 } from "./tool.js"
-export type { LLMLoopInput, LLMRequestInput, ObjectResponse } from "./text.js"
+export type { LLMLoopInput, LLMRequestInput, ObjectResponse, TextInput } from "./text.js"
 export type { Collected, CollectResult } from "./loop.js"
