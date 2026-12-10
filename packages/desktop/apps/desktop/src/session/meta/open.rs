@@ -346,12 +346,13 @@ impl App {
         let root = crate::launch::saved::page_tab::root_of(self, id).to_owned();
         // As in Desktop, you can type straight away, handing focus on from whatever control held it
         // when the session opened (including a titlebar button or side panel via a tab shortcut,
-        // `session/composer/focus.tsx` #64418/#64504). A subagent's page waits for a click into its
-        // composer, so its keys (E in the inbox, Esc) stay with the page, and a story's keys stay
-        // with the storybook.
-        if !crate::auto_focus_composer(tx) {
+        // `session/composer/focus.tsx` #64418/#64504). A subagent's page has no composer
+        // (`SubagentBar` replaces it), so clear any prior composer focus so page keys (like Esc to
+        // return to the parent) stay with the page; a story's keys stay with the storybook.
+        if !crate::auto_focus_composer(tx) || root != id || !self.has_composer() {
             if rune::Tracked::untracked(&self.composer).focused { self.composer.focused = false; }
-        } else if root == id && self.fixture_run.stage.is_none() && !self.dock_shown() {
+            if tx.focused() == Some("prompt") { tx.blur(); }
+        } else if self.fixture_run.stage.is_none() && !self.dock_shown() {
             if rune::Tracked::untracked(&self.search).focused { self.search.focused = false; }
             if self.kernel.slots.untracked(&crate::find::FIND).input.focused {
                 self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;

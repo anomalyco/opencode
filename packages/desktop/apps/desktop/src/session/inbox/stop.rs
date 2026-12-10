@@ -251,9 +251,11 @@ impl App {
 }
 
 /// Whether Escape stops the open session's run: it is one of `prompt.stop`'s keys, and the composer
-/// has focus while it runs or its stop settles (the escape stack's `Run` layer). Disabled while a
-/// permission or question dock stands in the composer's place (`packages/app/src/composer/model.ts:639-650`,
-/// where `prompt.stop` targets the unmounted `editorElement`).
+/// is mounted and has focus while it runs or its stop settles (the escape stack's `Run` layer).
+/// Disabled on subagent pages (`!s.has_composer()`, where `SubagentBar` stands in the composer's
+/// place and Escape returns to the parent) and while a permission or question dock stands in the
+/// composer's place (`packages/app/src/composer/model.ts:639-650`, where `prompt.stop` targets the
+/// unmounted `editorElement`).
 pub fn escape_stops(s: &App) -> bool {
     let Route::Session { id, .. } = &*s.route else { return false };
     if s.dock_shown() {
@@ -262,7 +264,7 @@ pub fn escape_stops(s: &App) -> bool {
     if !session_view::composer::is_stop_shortcut(&rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }) {
         return false;
     }
-    (s.composer.focused && (s.busy(id) || s.stopping(id))) || s.queue.starts.has(id)
+    (s.has_composer() && s.composer.focused && (s.busy(id) || s.stopping(id))) || s.queue.starts.has(id)
 }
 
 /// Esc or ⌃G in the composer while the open session runs, as Desktop's: stops it. Also cancels a
@@ -277,7 +279,7 @@ pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         press(s, tx);
         return true;
     }
-    if !s.composer.focused {
+    if !s.has_composer() || !s.composer.focused {
         return false;
     }
     if s.busy(&id) {

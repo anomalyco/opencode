@@ -109,7 +109,7 @@ impl MessageNavHost for App {
     }
 
     fn restore_composer_focus(&mut self, focused: bool) {
-        self.composer.focused = focused;
+        self.composer.focused = focused && self.has_composer();
     }
 
     fn handle_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {

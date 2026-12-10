@@ -339,7 +339,7 @@ impl ProjectsHost for App {
     }
 
     fn restore_composer_focus(&mut self) {
-        if self.fixture_run.stage.is_none() {
+        if self.has_composer() && self.fixture_run.stage.is_none() {
             self.composer.focused = true;
         }
     }

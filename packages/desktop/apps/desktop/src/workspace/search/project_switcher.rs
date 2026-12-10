@@ -250,7 +250,7 @@ impl ProjectSwitcherHost for App {
     }
 
     fn after_project_switcher_close(&mut self, restore_composer: bool) {
-        if restore_composer && self.fixture_run.stage.is_none() {
+        if restore_composer && self.has_composer() && self.fixture_run.stage.is_none() {
             self.composer.focused = true;
         }
     }

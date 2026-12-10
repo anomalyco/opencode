@@ -243,14 +243,19 @@ impl App {
             && !self.dock_shown()
     }
 
-    /// Whether the active route renders the composer instead of a server/session cover panel.
+    /// Whether the active route renders the composer instead of a server/session cover panel or
+    /// subagent status bar.
     fn composer_mounted(&self) -> bool {
+        if !self.has_composer() {
+            return false;
+        }
         match &*self.route {
             crate::Route::Draft(id) => self
                 .tab(id)
                 .is_none_or(|t| crate::view::server_unavailable::cover(&t.server).is_none()),
             crate::Route::Session { id, .. } => {
-                crate::session_state::view(self, id) == crate::session_state::View::Session
+                crate::launch::saved::page_tab::root_of(self, id) == id
+                    && crate::session_state::view(self, id) == crate::session_state::View::Session
             }
             crate::Route::Home | crate::Route::Automations => false,
         }

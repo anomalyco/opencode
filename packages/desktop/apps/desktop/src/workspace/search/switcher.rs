@@ -298,7 +298,7 @@ impl SwitcherHost for App {
     }
 
     fn after_switcher_close(&mut self, restore_composer: bool) {
-        self.composer.focused = restore_composer;
+        self.composer.focused = restore_composer && self.has_composer();
     }
 
     fn prefetch_session(&self, id: &str) {
