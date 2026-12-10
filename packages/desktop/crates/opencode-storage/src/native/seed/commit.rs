@@ -19,7 +19,7 @@ fn ensure_private_db_files(conn: &Connection) -> Result<(), String> {
         return Ok(());
     };
     for suffix in ["", "-wal", "-shm"] {
-        let p = std::path::PathBuf::from(format!("{db_path}{suffix}"));
+        let p = std::path::PathBuf::from([db_path, suffix].concat());
         let meta = match std::fs::symlink_metadata(&p) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,

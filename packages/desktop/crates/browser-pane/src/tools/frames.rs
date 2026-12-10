@@ -36,26 +36,31 @@ pub fn parse_frame_tree(result: &Value) -> ParsedFrameTree {
     out
 }
 
+fn str_field<'a>(frame: &'a Value, key: &str) -> &'a str {
+    frame.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
 fn walk(node: &Value, parent_id: Option<&str>, in_ext: bool, out: &mut ParsedFrameTree) {
     let Some(frame) = node.get("frame") else { return };
-    let id = frame.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-    let url = frame.get("url").and_then(Value::as_str).unwrap_or("").to_owned();
-    let name = frame.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
-    let ext = in_ext || extension_origin(&url);
+    // Borrow the frame's fields from the CDP value and allocate only what is kept: an extension
+    // frame owns just its ID, and a page frame's URL and name are copied once by `truncate_chars`.
+    let id = str_field(frame, "id");
+    let url = str_field(frame, "url");
+    let ext = in_ext || extension_origin(url);
     if ext {
         if !id.is_empty() {
-            out.extension_frame_ids.insert(id.clone());
+            out.extension_frame_ids.insert(id.to_owned());
         }
     } else if !id.is_empty() {
         out.frames.push(FrameInfo {
-            id: id.clone(),
+            id: id.to_owned(),
             parent_id: parent_id.map(str::to_owned),
-            url: truncate_chars(&url, 100_000),
-            name: truncate_chars(&name, 2_048),
+            url: truncate_chars(url, 100_000),
+            name: truncate_chars(str_field(frame, "name"), 2_048),
         });
     }
     if let Some(children) = node.get("childFrames").and_then(Value::as_array) {
-        let next_parent = if ext || id.is_empty() { None } else { Some(id.as_str()) };
+        let next_parent = if ext || id.is_empty() { None } else { Some(id) };
         for child in children {
             walk(child, next_parent, ext, out);
         }

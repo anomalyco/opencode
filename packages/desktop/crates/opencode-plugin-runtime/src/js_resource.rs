@@ -421,7 +421,8 @@ pub fn evict_resources_lru(
         };
         victims.push((tier, r.last_access, r.approx_bytes(), k.clone()));
     }
-    victims.sort_unstable_by_key(|(tier, tick, _, _)| (*tier, *tick));
+    // Key as the final tie-breaker so equal (tier, tick) victims evict in a deterministic order.
+    victims.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| a.3.cmp(&b.3)));
     for (_, _, bytes, key) in victims {
         if total_bytes <= RESOURCE_BYTE_BUDGET && map.len() <= RESOURCE_MAX_ENTRIES {
             break;

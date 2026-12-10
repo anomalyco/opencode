@@ -154,17 +154,17 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     let origin = browser_policy::destination_origin(current)?;
     let (scheme, _) = origin.split_once("://")?;
     if loc.starts_with("//") {
-        return Some(format!("{scheme}:{loc}"));
+        return Some([scheme, ":", loc].concat());
     }
     if loc.starts_with('/') {
-        return Some(format!("{origin}{loc}"));
+        return Some([origin.as_str(), loc].concat());
     }
     let without_qf = current.split(['?', '#']).next().unwrap_or(current);
     let base_dir = match without_qf.rfind('/') {
         Some(idx) if idx >= origin.len() => &without_qf[..=idx],
-        _ => return Some(format!("{origin}/{loc}")),
+        _ => return Some([origin.as_str(), "/", loc].concat()),
     };
-    Some(format!("{base_dir}{loc}"))
+    Some([base_dir, loc].concat())
 }
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {

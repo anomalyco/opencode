@@ -117,10 +117,10 @@ pub fn resolve_relative_url(index: &str, url: &str) -> String {
     if let Some(path) = url.strip_prefix('/') {
         let origin_end = index.find("://").map_or(0, |i| i + 3);
         let origin = index[origin_end..].find('/').map_or(index, |slash| &index[..origin_end + slash]);
-        return format!("{origin}/{path}");
+        return [origin, "/", path].concat();
     }
     let dir = index.rfind('/').map_or(index, |slash| &index[..=slash]);
-    format!("{dir}{url}")
+    [dir, url].concat()
 }
 
 /// Extracts the local filesystem path from a `file:` URL, decoding `%XX` sequences.

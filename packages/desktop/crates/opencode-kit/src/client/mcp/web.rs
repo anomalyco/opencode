@@ -268,9 +268,9 @@ async fn ticket(server: &Server, options: &ClientMcpOptions) -> Ticket {
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     let Ok(headers) = web_sys::Headers::new() else { return Ticket::Failed };
-    let _ = headers.set("x-opencode-ticket", "1");
+    headers.set("x-opencode-ticket", "1").ok();
     if let Some(auth) = &server.auth {
-        let _ = headers.set("Authorization", auth);
+        headers.set("Authorization", auth).ok();
     }
     init.set_headers(&headers);
     let url = format!("{}/api/experimental/client-mcp/token?{}", base.trim_end_matches('/'), params.join("&"));

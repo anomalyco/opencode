@@ -228,7 +228,7 @@ impl PreviewSpec {
                 grant: format!("tab-{tab_id}"),
             },
             Self::Remote { root, session_prefix, .. } => ContextKind::Preview {
-                workspace: format!("{session_prefix}{root}"),
+                workspace: [session_prefix.as_str(), root.as_str()].concat(),
                 grant: format!("tab-{tab_id}"),
             },
             Self::Artifact { artifact_id, .. } => ContextKind::Artifact {

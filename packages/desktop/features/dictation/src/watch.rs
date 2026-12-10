@@ -75,7 +75,7 @@ impl Watch {
         let slot = seen.clone();
         drop(std::thread::Builder::new().name("hex-presence".to_owned()).spawn(move || {
             let mut watcher = notify::recommended_watcher(move |_: notify::Result<notify::Event>| {
-                let _ = changed.send(()).ok();
+                changed.send(()).ok();
             })
             .ok();
             let dir = file.parent().map(PathBuf::from).unwrap_or_default();

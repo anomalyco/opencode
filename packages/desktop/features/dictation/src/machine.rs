@@ -228,7 +228,11 @@ pub(crate) fn step(d: &mut Dictation, event: Event) -> (bool, Option<Effect>) {
         }
         (Phase::Finishing { rec, heard, stopped, .. }, Event::Tick { now, heard_empty: true }) if now + 1e-9 >= stopped + FINISH_LIMIT => {
             let words = match heard {
-                Some(w) => format!("{}{}", w.stable, w.tentative),
+                // `heard` is owned here: append onto `stable`'s buffer instead of a fresh `format!`.
+                Some(Words { mut stable, tentative }) => {
+                    stable.push_str(&tentative);
+                    stable
+                }
                 None => String::new(),
             };
             let says = if words.trim().is_empty() {

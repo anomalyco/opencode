@@ -217,7 +217,7 @@ fn render_entry<H: SettingsHost + 'static>(
 
 fn render_disclosure<H: SettingsHost + 'static>(p: &Pal, id: usize, title: &str, body: &str, open: bool) -> El {
     let glyph = if open { "▾ " } else { "▸ " };
-    let label = format!("{glyph}{title}");
+    let label = [glyph, title].concat();
     let summary = row()
         .key(format!("notice-disclosure-{id}"))
         .role("button")

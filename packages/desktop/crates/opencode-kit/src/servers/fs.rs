@@ -158,7 +158,8 @@ fn join(base: &str, relative: &str) -> String {
     if path.is_empty() {
         return root;
     }
-    if root.ends_with('/') { format!("{root}{path}") } else { format!("{root}/{path}") }
+    let sep = if root.ends_with('/') { "" } else { "/" };
+    [root.as_str(), sep, path].concat()
 }
 
 /// `pickerRoot` (`domain.ts:315-330`): `//server/share`, `/`, `C:/`, or none.
@@ -223,6 +224,12 @@ pub fn completion_matches(name: &str, query: &str) -> bool {
     if query.is_empty() && name.starts_with('.') {
         return false;
     }
+    // ASCII fast path: with both sides ASCII, `to_lowercase` is a byte-wise ASCII fold, so a
+    // case-insensitive byte prefix compare gives the same answer without two allocations.
+    // Non-ASCII input keeps the Unicode fold (e.g. U+212A KELVIN SIGN lowercases to ASCII `k`).
+    if name.is_ascii() && query.is_ascii() {
+        return name.as_bytes().get(..query.len()).is_some_and(|head| head.eq_ignore_ascii_case(query.as_bytes()));
+    }
     name.to_lowercase().starts_with(&query.to_lowercase())
 }
 
@@ -231,7 +238,7 @@ fn completion_scoped(query: &str, root: &str, prefix: &str) -> CompletionSearch 
         return CompletionSearch { directory: root.to_owned(), prefix: prefix.to_owned(), query: query.to_owned() };
     };
     let parent = &query[..=separator];
-    CompletionSearch { directory: absolute_path(parent, root), prefix: format!("{prefix}{parent}"), query: query[separator + 1..].to_owned() }
+    CompletionSearch { directory: absolute_path(parent, root), prefix: [prefix, parent].concat(), query: query[separator + 1..].to_owned() }
 }
 
 /// `/^(?:\.\.\/)*\.\.$/`: `..`, `../..`, `../../..`.

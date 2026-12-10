@@ -38,8 +38,8 @@ fn server_of(cfg: &ImportConfig, windows: &[String], hash: &str) -> Option<Strin
     let ctx = &cfg.context;
     let mut bases: Vec<&str> = cfg.servers.iter().chain(&ctx.sidecar).chain(&ctx.saved).map(String::as_str).collect();
     bases.extend(ctx.aliases.iter().map(|(u, _)| u.as_str()));
-    let hex = |s: String| blob_id(s.as_bytes());
-    bases.iter().find(|b| hex(format!("server\n{b}")) == hash || windows.iter().any(|w| hex(format!("{w}\n{b}")) == hash)).map(|b| (*b).to_owned())
+    let hex = |head: &str, b: &str| blob_id([head, "\n", b].concat().as_bytes());
+    bases.iter().find(|&&b| hex("server", b) == hash || windows.iter().any(|w| hex(w.as_str(), b) == hash)).map(|b| (*b).to_owned())
 }
 
 /// One journal row as an outbox row and the blobs it needs. A row the columns can't give back
@@ -100,25 +100,25 @@ fn externalize_uri(file: &mut Value, blobs: &mut Vec<(String, Vec<u8>)>) {
         return;
     }
     let id = blob_id(&bytes);
-    let prefix = format!("{prefix};base64,");
+    let prefix = [prefix, ";base64,"].concat();
+    file["uri"] = json!(["blob:", id.as_str()].concat());
     if !blobs.iter().any(|(b, _)| *b == id) {
-        blobs.push((id.clone(), bytes));
+        blobs.push((id, bytes));
     }
-    file["uri"] = json!(format!("blob:{id}"));
     file["blobPrefix"] = json!(prefix);
 }
 
 /// The journal row the columns give back (`journal.rs` `Row`), bytes put back inline.
 pub fn rebuild(row: &OutboxRow, blobs: &[(String, Vec<u8>)]) -> Value {
-    let bytes = |id: &Option<String>| -> Vec<u8> { id.as_ref().and_then(|id| blobs.iter().find(|(b, _)| b == id)).map(|(_, d)| d.clone()).unwrap_or_default() };
+    let bytes = |id: Option<&str>| -> Vec<u8> { id.and_then(|id| blobs.iter().find(|(b, _)| b == id)).map(|(_, d)| d.clone()).unwrap_or_default() };
     let parse = |s: &str| serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
-    let files: Vec<Value> = row.attachments.iter().map(|a| json!({ "mime": a.mime, "name": a.name, "bytes": bytes(&a.blob), "media": a.media })).collect();
+    let files: Vec<Value> = row.attachments.iter().map(|a| json!({ "mime": a.mime, "name": a.name, "bytes": bytes(a.blob.as_deref()), "media": a.media })).collect();
     let prompt = row.prompt_json.as_deref().map(parse).map(|mut p| {
         for file in p["files"].as_array_mut().into_iter().flatten() {
             let (Some(uri), Some(prefix)) = (file["uri"].as_str(), file["blobPrefix"].as_str()) else { continue };
             let Some(id) = uri.strip_prefix("blob:") else { continue };
-            let data = base64::engine::general_purpose::STANDARD.encode(bytes(&Some(id.to_owned())));
-            let uri = format!("{prefix}{data}");
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes(Some(id)));
+            let uri = [prefix, data.as_str()].concat();
             if let Some(m) = file.as_object_mut() {
                 m.remove("blobPrefix");
                 m.insert("uri".into(), json!(uri));
