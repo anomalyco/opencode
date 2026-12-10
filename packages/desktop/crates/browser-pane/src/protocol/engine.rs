@@ -88,6 +88,9 @@ pub enum EngineMsg {
         /// The engine retains a bounded LRU of single last-frame snapshots across tab switches.
         #[serde(default)]
         retain_hidden_frame: bool,
+        /// Chromium's OS process sandbox (`no_sandbox: 0`) is active for this engine run.
+        #[serde(default)]
+        os_sandbox: bool,
     },
     ProfileCookies { request_id: u64, cookies: Vec<WireCookie> },
     ProfileCookiesImported { request_id: u64, imported: u32, failed: u32 },

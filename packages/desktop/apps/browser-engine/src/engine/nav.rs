@@ -58,6 +58,10 @@ impl EngineManager {
             x11_clipboard: crate::linux_gpu::is_x11(),
             #[cfg(not(target_os = "linux"))]
             x11_clipboard: false,
+            #[cfg(target_os = "linux")]
+            os_sandbox: crate::linux_sandbox::is_enabled(),
+            #[cfg(not(target_os = "linux"))]
+            os_sandbox: true,
         });
         for (&tab_id, t) in &self.tabs {
             t.menu.cancel_all();

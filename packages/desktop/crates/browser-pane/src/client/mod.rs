@@ -386,6 +386,11 @@ impl BrowserHost {
         self.caps.preview()
     }
 
+    /// Whether the connected engine confirmed Chromium's OS process sandbox is active.
+    pub fn engine_os_sandbox(&self) -> bool {
+        self.caps.os_sandbox()
+    }
+
     /// Keeps the engine's cookies and sign-ins in `dir` instead of this app's own profile
     /// (`OPENCODE_BROWSER_PROFILE` in the environment still wins). Takes effect at the next spawn.
     pub fn set_profile_dir(&mut self, dir: PathBuf) {

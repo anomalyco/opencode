@@ -668,6 +668,7 @@ pub(crate) enum EngineCaps {
         host_clipboard: bool,
         x11_clipboard: bool,
         retain_hidden_frame: bool,
+        os_sandbox: bool,
     },
 }
 
@@ -760,6 +761,10 @@ impl EngineCaps {
 
     pub(crate) fn retain_hidden_frame(self) -> bool {
         matches!(self, Self::Known { retain_hidden_frame: true, .. })
+    }
+
+    pub(crate) fn os_sandbox(self) -> bool {
+        matches!(self, Self::Known { os_sandbox: true, .. })
     }
 }
 

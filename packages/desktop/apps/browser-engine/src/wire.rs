@@ -429,6 +429,9 @@ pub enum EngineMsg {
         /// The engine retains a bounded LRU of single last-frame snapshots across tab switches.
         #[serde(default)]
         retain_hidden_frame: bool,
+        /// Chromium's OS process sandbox (`no_sandbox: 0`) is active for this engine run.
+        #[serde(default)]
+        os_sandbox: bool,
     },
     /// Copy image's result: the image under the menu, as PNG (base64), for the app's clipboard.
     CopiedImage { tab_id: u64, png_b64: String },

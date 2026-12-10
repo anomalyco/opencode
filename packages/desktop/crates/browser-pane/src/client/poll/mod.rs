@@ -284,6 +284,7 @@ impl BrowserHost {
                     host_clipboard,
                     x11_clipboard,
                     retain_hidden_frame,
+                    os_sandbox,
                     ..
                 } => {
                     if !matches!(
@@ -296,7 +297,8 @@ impl BrowserHost {
                         downloads, policy, prompts, popups, find, context_menu,
                         partitions, remote_proxy, agent_tools, preview, extensions,
                         permission_sync, frame_authority, cookies, agent_files, passkeys, trace_isolation,
-                        menu_extras, tab_lifecycle, tab_hibernation, host_clipboard, x11_clipboard, retain_hidden_frame,
+                        menu_extras, tab_lifecycle, tab_hibernation, host_clipboard, x11_clipboard,
+                        retain_hidden_frame, os_sandbox,
                     };
                     self.sync_site_permissions();
                     if cookies && self.share_sign_ins {

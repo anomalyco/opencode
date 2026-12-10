@@ -1038,8 +1038,11 @@ pub(crate) fn wire_stream(stream: UnixStream, mach_service: Option<String>, link
                     continue;
                 }
                 // Track whether this engine speaks `EngineMsg::PreviewCredit` before any `PreviewFetch`.
-                if let EngineMsg::Ready { preview_credit, .. } = &msg {
-                    engine_log::log(link.profile.as_deref(), &format!("gen={} ready", link.generation));
+                if let EngineMsg::Ready { preview_credit, os_sandbox, .. } = &msg {
+                    engine_log::log(
+                        link.profile.as_deref(),
+                        &format!("gen={} ready os_sandbox={os_sandbox}", link.generation),
+                    );
                     link.preview_chunk_budget.set_credit_enabled(*preview_credit);
                 }
                 // Handle per-proxy preview credit/cancel directly on the rx thread so streaming
