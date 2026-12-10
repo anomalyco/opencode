@@ -78,7 +78,8 @@ pub struct RewindState {
     sessions: HashMap<String, SessionRevert>,
     /// Each session's prompt on its way back after a Stop (`take_back.rs`).
     taking: HashMap<String, take_back::TakeBack>,
-    /// Failed assistant message IDs whose prompt was already recalled on a limit/Go refusal.
+    /// Failed step keys (`{session_id}:{assistant_id}:{created_ms}`) whose prompt was already
+    /// recalled on a limit/Go refusal.
     recalled: HashSet<String>,
 }
 

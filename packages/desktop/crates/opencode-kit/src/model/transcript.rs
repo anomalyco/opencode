@@ -671,7 +671,7 @@ impl Transcript {
             }),
             "session.step.ended" | "session.step.failed" => self.with_assistant_mut(&mid, |a| {
                 clear_streaming_message(&mid);
-                a.completed = OptTimestamp::some(now);
+                a.completed = OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));
                 a.cost = d["cost"].as_f64().unwrap_or(a.cost);
                 if d["tokens"].is_object() { a.set_tokens(Some(Tokens::parse(&d["tokens"]))); }
                 a.set_retry(None);

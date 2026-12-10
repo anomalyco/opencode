@@ -172,10 +172,6 @@ pub fn unwrap_error(message: &str) -> String {
     }
 }
 
-fn full_len(words: &str, action: &str) -> usize {
-    words.len() + " · ".len() + action.len()
-}
-
 /// A message with what's before its first colon in bold, as `SessionErrorMessage` sets it.
 fn titled(p: &Pal, message: &str) -> El {
     let mut t = text(message.to_owned()).key("message").font(UI).color(p.text);
@@ -214,6 +210,7 @@ enum GoStepKind {
 
 struct GoLimitMeta {
     window: Option<GoWindow>,
+    use_balance: Option<String>,
     upgrade: Option<String>,
     product: GoProduct,
 }
@@ -225,20 +222,24 @@ struct GoAccessMeta {
     action: Option<(GoStepKind, String)>,
 }
 
-/// A Go usage limit's window and, on the Go plan, the Go Plus upgrade Console offered
-/// (`goLimit`, `packages/session-ui/src/timeline/go-access.ts:43-56`).
+/// A Go usage limit's window and the steps Console offered: Use balance, and on the Go plan,
+/// Go Plus (`goLimit`, `packages/session-ui/src/timeline/go-access.ts:43-56`).
 fn go_limit_meta(body: Option<&str>) -> GoLimitMeta {
     let refusal = decode_go_refusal(body);
     let window = refusal.as_ref().and_then(|r| r.limit_name.as_deref()).and_then(GoWindow::from_limit_name);
-    let upgrade = refusal.as_ref().and_then(|r| {
-        [r.action.as_ref(), r.secondary.as_ref()]
-            .into_iter()
-            .flatten()
-            .find(|a| a.kind == GoActionKind::Upgrade)
-            .map(|a| a.url.clone())
-    });
+    let find_url = |kind: GoActionKind| {
+        refusal.as_ref().and_then(|r| {
+            [r.action.as_ref(), r.secondary.as_ref()]
+                .into_iter()
+                .flatten()
+                .find(|a| a.kind == kind)
+                .map(|a| a.url.clone())
+        })
+    };
+    let use_balance = find_url(GoActionKind::ExtraUsage);
+    let upgrade = find_url(GoActionKind::Upgrade);
     let product = GoProduct::from_product(refusal.as_ref().and_then(|r| r.product.as_deref()));
-    GoLimitMeta { window, upgrade, product }
+    GoLimitMeta { window, use_balance, upgrade, product }
 }
 
 /// OpenCode Console refusing for an empty balance (402), behind Go's Use balance or for OpenCode
@@ -365,42 +366,44 @@ enum InlineAction {
     External { label: String, url: String },
 }
 
-fn status_line<S: TimelineHost>(p: &Pal, words: String, action: Option<InlineAction>) -> El {
-    let line = match action {
-        Some(action) => {
+fn status_line<S: TimelineHost>(p: &Pal, words: String, actions: Vec<InlineAction>) -> El {
+    let line = if actions.is_empty() {
+        text(words.clone()).key("words").font(UI).color(p.muted).wrap().w_full()
+    } else {
+        // Actions flow on in the same paragraph separated by ` · `, as Desktop's inline links do.
+        let mut full = words.clone();
+        let mut spans = Vec::with_capacity(actions.len());
+        let mut links = Vec::with_capacity(actions.len());
+        for action in actions {
             let (label, href, role) = match action {
                 InlineAction::SwitchModel(label) => (label, SWITCH_MODEL_HREF.to_owned(), "button"),
                 InlineAction::External { label, url } => (label, url, "link"),
             };
-            // The action flows on in the same paragraph, as Desktop's inline button/link does.
-            let full = format!("{words} · {label}");
-            let at = full.len() - label.len();
-            let end = full_len(&words, &label);
-            text(full)
-                .key("words")
-                .font(UI)
-                .color(p.muted)
-                .wrap()
-                .w_full()
-                .spans(vec![Span::new(at, end).weight(530.0).color(p.text)])
-                .link(Link::new(at..end, href).role(role).label(label).hover(LinkPaint::new().underline(p.text)))
-                // A plain `<button>` or `<a>` (`timeline-next/row.tsx:1536,1720`, `base.css:84`): the arrow.
-                .cursor(rune::Cursor::Default)
-                .on_link(|s: &mut S, href: &str, tx: &mut Tx| {
-                    if href == SWITCH_MODEL_HREF {
-                        // A button: a middle click on it does nothing.
-                        if tx.button() == rune::PointerButton::Middle {
-                            return;
-                        }
-                        tx.instant();
-                        s.switch_model(tx);
-                    } else {
-                        tx.instant();
-                        s.open_external(href, tx);
-                    }
-                })
+            full.push_str(" · ");
+            let at = full.len();
+            full.push_str(&label);
+            let end = full.len();
+            spans.push(Span::new(at, end).weight(530.0).color(p.text));
+            links.push((at..end, href, role, label));
         }
-        None => text(words.clone()).key("words").font(UI).color(p.muted).wrap().w_full(),
+        let mut t = text(full).key("words").font(UI).color(p.muted).wrap().w_full().spans(spans);
+        for (range, href, role, label) in links {
+            t = t.link(Link::new(range, href).role(role).label(label).hover(LinkPaint::new().underline(p.text)));
+        }
+        // A plain `<button>` or `<a>` (`timeline-next/row.tsx:1536,1720`, `base.css:84`): the arrow.
+        t.cursor(rune::Cursor::Default).on_link(|s: &mut S, href: &str, tx: &mut Tx| {
+            if href == SWITCH_MODEL_HREF {
+                // A button: a middle click on it does nothing.
+                if tx.button() == rune::PointerButton::Middle {
+                    return;
+                }
+                tx.instant();
+                s.switch_model(tx);
+            } else {
+                tx.instant();
+                s.open_external(href, tx);
+            }
+        })
     };
     row().key("limit").w_full().role("status").label(words).child(readable(p, line))
 }
@@ -430,17 +433,26 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
                 }
                 None => limit_copy(kind, at, s.now_minute_ms()).0,
             };
-            let action = meta.upgrade.map(|url| InlineAction::External {
-                label: opencode_i18n::t!("ui.sessionTurn.goLimit.upgrade").to_owned(),
-                url,
-            });
-            return status_line::<S>(p, words, action);
+            let mut actions = Vec::with_capacity(2);
+            if let Some(url) = meta.use_balance {
+                actions.push(InlineAction::External {
+                    label: opencode_i18n::t!("ui.sessionTurn.goLimit.useBalance").to_owned(),
+                    url,
+                });
+            }
+            if let Some(url) = meta.upgrade {
+                actions.push(InlineAction::External {
+                    label: opencode_i18n::t!("ui.sessionTurn.goLimit.upgrade").to_owned(),
+                    url,
+                });
+            }
+            return status_line::<S>(p, words, actions);
         }
         let (words, action) = limit_copy(kind, at, s.now_minute_ms());
         let action = action
             .filter(|_| s.can_switch_model())
             .map(|label| InlineAction::SwitchModel(label.to_owned()));
-        return status_line::<S>(p, words, action);
+        return status_line::<S>(p, words, action.into_iter().collect());
     }
     if a.failure().is_some_and(|f| f.kind == "provider.go-access" || f.status == Some(402))
         && let Some(meta) = go_access_meta(a)
@@ -450,7 +462,7 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
             label: go_action_label(kind, meta.product),
             url,
         });
-        return status_line::<S>(p, words, action);
+        return status_line::<S>(p, words, action.into_iter().collect());
     }
     let message = unwrap_error(a.failure().map_or(a.error().unwrap_or(""), |f| f.message.as_str()));
     row().key("error").w_full().gap(8.0).role("alert").label(message.clone()).child(mark(p)).child(titled(p, &message))
