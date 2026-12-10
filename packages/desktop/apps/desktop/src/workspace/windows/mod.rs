@@ -129,6 +129,7 @@ struct Open {
     /// When it last came to the front (`FOCUSES`): of windows under one point, the latest is on top.
     focused: u64,
     /// Whether this window currently holds OS focus (`on_focus`).
+    #[cfg(target_os = "linux")]
     has_focus: bool,
     /// False between `register` and this window's first `sync_shown` (`servers::runtime::leave`):
     /// while unreported, another window's `App::rest` treats this window as showing everything so
@@ -210,7 +211,20 @@ pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, life: life:
     OPEN.with(|o| {
         let mut o = o.borrow_mut();
         o.retain(|w| w.id != id);
-        o.push(Open { id: id.to_owned(), handle, app, strip: None, life, focused: 0, has_focus: false, reported: false, shown_stamp: 0, shown: Vec::new(), pages: Vec::new() });
+        o.push(Open {
+            id: id.to_owned(),
+            handle,
+            app,
+            strip: None,
+            life,
+            focused: 0,
+            #[cfg(target_os = "linux")]
+            has_focus: false,
+            reported: false,
+            shown_stamp: 0,
+            shown: Vec::new(),
+            pages: Vec::new(),
+        });
     });
     focused(id);
 }
@@ -309,10 +323,12 @@ pub fn set_focused(id: &str, has_focus: bool) {
     if has_focus {
         focused(id);
     }
+    #[cfg(target_os = "linux")]
     OPEN.with(|o| o.borrow_mut().iter_mut().filter(|w| w.id == id).for_each(|w| w.has_focus = has_focus));
 }
 
 /// Whether any live window of this process currently holds OS focus (from `on_focus`).
+#[cfg(target_os = "linux")]
 pub fn any_focused() -> bool {
     OPEN.with(|o| o.borrow().iter().any(|w| w.life != life::Life::Kept && w.has_focus))
 }

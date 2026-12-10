@@ -25,11 +25,6 @@ pub fn on_home(e: El, t: Target) -> El {
     opencode_feature_session_menu::on_home::<App>(e, t)
 }
 
-/// [`on`] for a project sidebar's session row where Rename opens the Rename dialog.
-pub fn on_dialog(e: El, t: Target) -> El {
-    opencode_feature_session_menu::on_dialog::<App>(e, t)
-}
-
 pub(crate) static MENUS: Slot<Menus> = Slot::new();
 
 impl SessionMenuHost for App {

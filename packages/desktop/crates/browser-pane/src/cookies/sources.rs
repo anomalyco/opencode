@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+#[cfg(windows)]
 use base64::Engine as _;
 use serde::Deserialize;
 
@@ -457,6 +458,7 @@ fn modified_ms(db: &Path) -> u128 {
 struct LocalState {
     #[serde(default)]
     profile: Option<LocalStateProfile>,
+    #[cfg(windows)]
     #[serde(default)]
     os_crypt: Option<LocalStateOsCrypt>,
 }
@@ -473,6 +475,7 @@ struct LocalStateProfileInfo {
     name: Option<String>,
 }
 
+#[cfg(windows)]
 #[derive(Deserialize)]
 struct LocalStateOsCrypt {
     #[serde(default)]

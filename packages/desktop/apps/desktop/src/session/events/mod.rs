@@ -19,7 +19,6 @@ mod edits;
 pub mod incoming;
 mod invalidate;
 pub mod stream;
-mod text_block;
 
 pub(crate) use edits::TranscriptEdits;
 

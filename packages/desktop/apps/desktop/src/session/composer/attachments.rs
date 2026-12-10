@@ -378,11 +378,9 @@ impl Feature<App> for ComposerInputFeature {
                 crate::tick::stage::DERIVE_COMPOSER,
                 "composer_input.uploads",
                 |s, _, tx| {
-                    let mut changed = s.poll_uploads(tx);
+                    let changed = s.poll_uploads(tx);
                     #[cfg(target_os = "windows")]
-                    {
-                        changed |= crate::session::composer::win_clipboard::poll(s, tx);
-                    }
+                    let changed = changed | crate::session::composer::win_clipboard::poll(s, tx);
                     changed
                 },
             )

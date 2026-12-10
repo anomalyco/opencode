@@ -21,7 +21,7 @@ pub enum LinkSource {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use self::review::{AppLinkFitView, AppLinkPhase, AppLinkReview, ArmedPress};
+pub use self::review::AppLinkReview;
 
 fn copy_link_with_toast(app: &mut App, tx: &mut Tx, text: String) {
     tx.copy(text);

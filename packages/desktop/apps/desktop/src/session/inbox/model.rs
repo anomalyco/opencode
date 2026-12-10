@@ -752,11 +752,6 @@ pub(super) fn is_worktree(project: Option<&Project>, dir: &str) -> bool {
     project.is_some_and(|p| !same_path(&p.directory, dir))
 }
 
-/// Whether `dir` is a worktree of its project: a folder other than the project's own.
-pub fn in_worktree(s: &App, info: &SessionInfo) -> bool {
-    is_worktree(s.project_for_session(info), &info.directory)
-}
-
 fn same_path(a: &str, b: &str) -> bool {
     let a = a.trim_end_matches(['/', '\\']);
     let b = b.trim_end_matches(['/', '\\']);

@@ -120,11 +120,6 @@ pub fn list() -> Vec<Server> {
     with(|r| r.list.clone())
 }
 
-/// Server `url`'s last check; None while it has none.
-pub fn health(url: &str) -> Option<Health> {
-    with(|r| r.health.get(url).copied())
-}
-
 /// Borrows the saved server at `url` and its last health without cloning every server's credentials.
 pub(super) fn find_with_health<R>(url: &str, f: impl FnOnce(&Server, Option<Health>) -> R) -> Option<R> {
     with(|r| {

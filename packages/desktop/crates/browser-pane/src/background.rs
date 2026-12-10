@@ -333,8 +333,7 @@ mod imp {
                 // The block and the monitor last the process's life: one handler call per change
                 // of path, no thread of ours.
                 let block: &'static Block = Box::leak(Box::new(Block {
-                    // SAFETY: only the address of the runtime's class object for global blocks is taken.
-                    isa: unsafe { (&raw const _NSConcreteGlobalBlock).cast() },
+                    isa: (&raw const _NSConcreteGlobalBlock).cast(),
                     flags: BLOCK_IS_GLOBAL,
                     reserved: 0,
                     invoke: path_changed,

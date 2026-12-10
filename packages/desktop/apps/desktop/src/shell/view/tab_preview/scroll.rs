@@ -13,7 +13,7 @@ pub(crate) enum ScrollSurface {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum WheelLatch {
+pub(super) enum WheelLatch {
     #[default]
     Free,
     StillPointer,
