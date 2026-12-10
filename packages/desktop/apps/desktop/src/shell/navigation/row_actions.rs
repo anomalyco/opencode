@@ -15,9 +15,9 @@ use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::tabs::pins::{self, PinRef};
 
-pub(super) const ACTION_BTN: f32 = 22.0;
-pub(super) const ACTION_GAP: f32 = 2.0;
-pub(super) const ACTION_CLEAR_GAP: f32 = 4.0;
+const ACTION_BTN: f32 = 22.0;
+const ACTION_GAP: f32 = 2.0;
+const ACTION_CLEAR_GAP: f32 = 4.0;
 pub(super) const ROW_END_PAD: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,11 +161,10 @@ pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], al
     if count == 0 {
         return None;
     }
-    if always_show {
-        Some(bar)
-    } else {
-        Some(bar.pin(None, Some(0.0), Some(ROW_END_PAD), Some(0.0)).group_opacity(0.0, 1.0))
-    }
+    // Always pin out of flow so 22 pt action buttons never expand a 28 pt single-line row
+    // (`py(6.0)` -> 34 pt) when the context menu opens or on touch/no-hover devices.
+    let pinned = bar.pin(None, Some(0.0), Some(ROW_END_PAD), Some(0.0));
+    Some(if always_show { pinned } else { pinned.group_opacity(0.0, 1.0) })
 }
 
 #[allow(clippy::too_many_arguments)]

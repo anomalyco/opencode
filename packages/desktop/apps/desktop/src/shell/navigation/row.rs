@@ -9,7 +9,7 @@ use opencode_ui::palette::Pal;
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::row_actions::{ACTION_CLEAR_GAP, ArchiveAction, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
+use super::row_actions::{ArchiveAction, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
 use super::view_model::{DraftRow, NavServer, NavSession, Row, Section, SectionHeading, SessionRow, Status, SubagentMore};
 use crate::App;
 use crate::session_menu::{Spot, Target};
@@ -543,9 +543,8 @@ fn render_session_row(
         .w_full()
         .min_h(h)
         .pl(start)
-        .pr(ROW_END_PAD)
+        .pr(ROW_END_PAD + if always_show_actions { end_clear } else { 0.0 })
         .py(if detailed { 6.0 } else { 0.0 })
-        .gap(ACTION_CLEAR_GAP)
         .center_y()
         .radius(6.0)
         .focus_inset(p)
