@@ -181,18 +181,21 @@ pub(super) const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-pl
 /// Groups non-speed models by provider in Desktop's order (popular providers first, then by
 /// provider display name, then by model name), optionally filtered by `query`.
 pub(super) fn group_models<'a>(models: &'a [Model], query: &str) -> Vec<(String, Vec<&'a Model>)> {
-    let mut list: Vec<&Model> = models
-        .iter()
-        .filter(|m| !m.is_speed)
-        .filter(|m| query.is_empty() || opencode_search::model_search::score(query, &[m.group.as_ref(), m.name.as_str(), m.id.as_str()]).is_some())
-        .collect();
     let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider) {
         Some(at) => (at, String::new()),
         None => (POPULAR.len(), m.group.to_lowercase()),
     };
-    list.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| rune::text::compare_names(&a.name, &b.name)));
+    // Rank each model once while filtering (one lowercase group per model, not two per
+    // comparison), then sort stably exactly as before.
+    let mut ranked: Vec<((usize, String), &Model)> = models
+        .iter()
+        .filter(|m| !m.is_speed)
+        .filter(|m| query.is_empty() || opencode_search::model_search::score(query, &[m.group.as_ref(), m.name.as_str(), m.id.as_str()]).is_some())
+        .map(|m| (rank(m), m))
+        .collect();
+    ranked.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then_with(|| rune::text::compare_names(&a.name, &b.name)));
     let mut out: Vec<(String, Vec<&Model>)> = Vec::new();
-    for m in list {
+    for (_, m) in ranked {
         match out.last_mut() {
             Some((p, items)) if *p == m.provider => items.push(m),
             _ => out.push((m.provider.clone(), vec![m])),

@@ -262,7 +262,8 @@ pub fn sweep_files(host: &mut dyn FilesHost, mode: FilesSweepMode) -> bool {
         return trimmed;
     }
 
-    let doc_victim_set: HashSet<(String, String)> = doc_victims.iter().cloned().collect();
+    // Borrowed keys: the set is done before `doc_victims` is consumed below.
+    let doc_victim_set: HashSet<(&str, &str)> = doc_victims.iter().map(|(s, p)| (s.as_str(), p.as_str())).collect();
     let mut dropped_pdfs: Vec<std::sync::Arc<[u8]>> = Vec::new();
     {
         let pane = host.files_mut();
@@ -278,7 +279,7 @@ pub fn sweep_files(host: &mut dyn FilesHost, mode: FilesSweepMode) -> bool {
             }
         }
         for (sid, path) in hl_victims {
-            if doc_victim_set.contains(&(sid.clone(), path.clone())) {
+            if doc_victim_set.contains(&(sid.as_str(), path.as_str())) {
                 continue;
             }
             if let Some(doc) = pane.sessions.get_mut(&sid).and_then(|w| w.docs.get_mut(&path)) {
@@ -287,7 +288,7 @@ pub fn sweep_files(host: &mut dyn FilesHost, mode: FilesSweepMode) -> bool {
             }
         }
         for (sid, path) in preview_victims {
-            if doc_victim_set.contains(&(sid.clone(), path.clone())) {
+            if doc_victim_set.contains(&(sid.as_str(), path.as_str())) {
                 continue;
             }
             if let Some(ws) = pane.sessions.get_mut(&sid) {

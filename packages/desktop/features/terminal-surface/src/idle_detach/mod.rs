@@ -234,7 +234,7 @@ fn sync_workspace_activity(host: &mut dyn TerminalSurfaceHost, now: f64) {
             return;
         }
         let active_wk = active_workspace_key_ref(host);
-        let needs_lru = active_wk.is_some_and(|ak| pane.lru_order.last().map(String::as_str) != Some(ak));
+        let needs_lru = active_wk.is_some_and(|ak| pane.lru_order.back().map(String::as_str) != Some(ak));
         let needs_activity = pane.workspaces.iter().any(|(wk, ws)| {
             let is_active = active_wk == Some(wk.as_str());
             is_active != matches!(ws.activity, WorkspaceActivity::Active)

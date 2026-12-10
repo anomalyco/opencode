@@ -14,6 +14,8 @@
 
 use std::collections::HashSet;
 
+use rustc_hash::FxHashSet;
+
 use crate::{FilesHost, FilesPane, SessionFiles, delimited, html, ops};
 
 /// Global byte budget across all hidden `CodeDocState` syntax-highlight chunks and ready Find
@@ -57,18 +59,19 @@ impl FilesPane {
         let mut docs = 0usize;
         let mut images = 0usize;
         let mut paths = 0usize;
-        let mut seen_packed: HashSet<usize> = HashSet::new();
-        let mut seen_sets: HashSet<usize> = HashSet::new();
-        let mut seen_dirs: HashSet<usize> = HashSet::new();
-        let mut seen_pdfs: HashSet<usize> = HashSet::new();
+        // Keys are this process's own pointer addresses (trusted), so Fx hashing.
+        let mut seen_packed: FxHashSet<usize> = FxHashSet::default();
+        let mut seen_sets: FxHashSet<usize> = FxHashSet::default();
+        let mut seen_dirs: FxHashSet<usize> = FxHashSet::default();
+        let mut seen_pdfs: FxHashSet<usize> = FxHashSet::default();
         let mut count_packed = |set: &std::sync::Arc<crate::path_index::PackedPaths>| -> usize {
-            if !seen_packed.insert(std::sync::Arc::as_ptr(set) as usize) {
+            if !seen_packed.insert(std::sync::Arc::as_ptr(set).addr()) {
                 return 0;
             }
             set.estimated_bytes()
         };
         let mut count_set = |set: &std::sync::Arc<std::collections::BTreeSet<String>>| -> usize {
-            if !seen_sets.insert(std::sync::Arc::as_ptr(set) as usize) {
+            if !seen_sets.insert(std::sync::Arc::as_ptr(set).addr()) {
                 return 0;
             }
             set.iter().fold(0usize, |a, s| {
@@ -101,7 +104,7 @@ impl FilesPane {
                     paths = paths.saturating_add(lp.estimated_bytes_with(&mut count_packed));
                 }
                 crate::path_index::DirBinding::Shared(shared) => {
-                    if seen_dirs.insert(std::rc::Rc::as_ptr(shared) as usize)
+                    if seen_dirs.insert(std::rc::Rc::as_ptr(shared).addr())
                         && let Ok(dir) = shared.try_borrow()
                     {
                         paths = paths
@@ -405,7 +408,6 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
             }
         }
 
-        let mut dropped_hl: HashSet<(String, String)> = HashSet::new();
         if hl_total > HIDDEN_HIGHLIGHT_BUDGET {
             hl_entries.sort_unstable_by_key(|(_, _, used, _)| *used);
             for (sid, path, _, bytes) in hl_entries {
@@ -413,12 +415,10 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
                     break;
                 }
                 hl_total = hl_total.saturating_sub(bytes);
-                dropped_hl.insert((sid.clone(), path.clone()));
                 hl_victims.push((sid, path));
             }
         }
 
-        let mut dropped_preview: HashSet<(String, String)> = HashSet::new();
         if preview_total > HIDDEN_PREVIEW_BUDGET {
             preview_entries.sort_unstable_by_key(|(_, _, used, _)| *used);
             for (sid, path, _, bytes) in preview_entries {
@@ -426,7 +426,6 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
                     break;
                 }
                 preview_total = preview_total.saturating_sub(bytes);
-                dropped_preview.insert((sid.clone(), path.clone()));
                 preview_victims.push((sid, path));
             }
         }
@@ -436,6 +435,11 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
         // docs holding an open Find bar or line selection). Count only eligible bytes toward
         // `doc_total` so an un-evictable large plugin doc cannot evict unrelated small tabs.
         if is_live {
+            // The victims so far are exactly what passes 1–2 dropped: borrow their keys instead of
+            // cloning every `(sid, path)` twice (paths are workspace file names, so SipHash stays).
+            let dropped_hl: HashSet<(&str, &str)> = hl_victims.iter().map(|(s, p)| (s.as_str(), p.as_str())).collect();
+            let dropped_preview: HashSet<(&str, &str)> =
+                preview_victims.iter().map(|(s, p)| (s.as_str(), p.as_str())).collect();
             let mut doc_total: usize = 0;
             let mut eligible: Vec<(String, String, u64, usize)> = Vec::new();
             for (sid, ws) in &pane.sessions {
@@ -456,7 +460,7 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
                     if !can_evict {
                         continue;
                     }
-                    let key = (sid.clone(), path.clone());
+                    let key = (sid.as_str(), path.as_str());
                     let mut bytes = doc.resident_bytes();
                     if dropped_hl.contains(&key) {
                         bytes = bytes
@@ -497,11 +501,12 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
         return false;
     }
 
-    let doc_victim_set: HashSet<(String, String)> = doc_victims.iter().cloned().collect();
+    // Borrowed keys: the set is done before `doc_victims` is consumed below.
+    let doc_victim_set: HashSet<(&str, &str)> = doc_victims.iter().map(|(s, p)| (s.as_str(), p.as_str())).collect();
     let pane = host.files_mut();
     let mut structural_change = false;
     for (sid, path) in hl_victims {
-        if doc_victim_set.contains(&(sid.clone(), path.clone())) {
+        if doc_victim_set.contains(&(sid.as_str(), path.as_str())) {
             continue;
         }
         if let Some(doc) = pane.sessions.get_mut(&sid).and_then(|w| w.docs.get_mut(&path)) {
@@ -510,7 +515,7 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
         }
     }
     for (sid, path) in preview_victims {
-        if doc_victim_set.contains(&(sid.clone(), path.clone())) {
+        if doc_victim_set.contains(&(sid.as_str(), path.as_str())) {
             continue;
         }
         if let Some(ws) = pane.sessions.get_mut(&sid) {

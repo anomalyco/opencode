@@ -296,9 +296,19 @@ fn filtered_theme_ids(query: &str) -> Vec<String> {
         return list.iter().map(|t| t.id.clone()).collect();
     }
     list.iter()
-        .filter(|t| t.name.to_lowercase().contains(&trimmed) || t.id.to_lowercase().contains(&trimmed))
+        .filter(|t| contains_fold(&t.name, &trimmed) || contains_fold(&t.id, &trimmed))
         .map(|t| t.id.clone())
         .collect()
+}
+
+/// `hay.to_lowercase().contains(needle_lower)` for an already-lowercased, non-empty
+/// `needle_lower`: a zero-alloc ASCII byte scan when both are ASCII, the Unicode lowercase otherwise.
+fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    hay.to_lowercase().contains(needle_lower)
 }
 
 fn option_key(id: &str) -> String {

@@ -28,7 +28,7 @@ pub mod side_ops;
 pub mod streams;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -306,7 +306,8 @@ pub struct TerminalPane {
     pub stored: HashMap<String, StoredWorkspace>,
     /// Whether the saved workspaces were taken in.
     pub saved: persist::Saved,
-    pub lru_order: Vec<String>,
+    /// Workspace keys, oldest first; a ring so evicting the oldest is `O(1)` (`pop_front`).
+    pub lru_order: VecDeque<String>,
     /// Interior-mutable blink state so 2 Hz blink edges splice via `RetainedRegion` without
     /// bumping `Tracked<TerminalPane>`.
     pub blink: Cell<CursorBlink>,
@@ -373,9 +374,9 @@ impl TerminalPane {
 
     pub(crate) fn touch_lru(&mut self, key: &str) {
         self.lru_order.retain(|k| k != key);
-        self.lru_order.push(key.to_owned());
+        self.lru_order.push_back(key.to_owned());
         while self.lru_order.len() > MAX_TERMINAL_WORKSPACES {
-            let oldest = self.lru_order.remove(0);
+            let Some(oldest) = self.lru_order.pop_front() else { break };
             if let Some(ws) = self.workspaces.remove(&oldest) {
                 for tab in &ws.tabs {
                     grid::evict_tab_rows(&tab.id);

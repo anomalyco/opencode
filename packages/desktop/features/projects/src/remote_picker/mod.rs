@@ -347,7 +347,7 @@ pub(crate) fn apply_listed(
     if let Suggest::Searching { attempt: a, query } = &o.suggest && *a == attempt {
         let prefix = query.rsplit('/').next().unwrap_or_default().to_lowercase();
         let items: Vec<String> = dirs.unwrap_or_default().into_iter()
-            .filter(|d| d.name.to_lowercase().starts_with(&prefix))
+            .filter(|d| starts_with_fold(&d.name, &prefix))
             .take(5).map(|d| d.absolute).collect();
         let folder = o.input.text == "~" || o.input.text.ends_with(['/', '\\']);
         o.suggest = if items.is_empty() { Suggest::Closed } else { Suggest::Shown { items, active: (!folder).then_some(0) } };
@@ -357,6 +357,15 @@ pub(crate) fn apply_listed(
     if b.nodes.get(&dir) != Some(&Node::Loading { attempt }) { return; }
     b.nodes.insert(dir, dirs.map_or(Node::Failed, Node::Loaded));
     tx.instant();
+}
+
+/// `hay.to_lowercase().starts_with(prefix_lower)` for an already-lowercased `prefix_lower`: a
+/// zero-alloc ASCII byte prefix check when both are ASCII, the Unicode lowercase otherwise.
+fn starts_with_fold(hay: &str, prefix_lower: &str) -> bool {
+    if hay.is_ascii() && prefix_lower.is_ascii() {
+        return hay.as_bytes().get(..prefix_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix_lower.as_bytes()));
+    }
+    hay.to_lowercase().starts_with(prefix_lower)
 }
 
 /// The path field changed: its folder's matching folders are suggested.

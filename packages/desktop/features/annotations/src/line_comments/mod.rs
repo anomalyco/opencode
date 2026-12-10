@@ -242,7 +242,8 @@ impl LineComments {
                 (&c.id, &c.file, c.selection, &c.comment).hash(&mut h);
             }
             let mut modes: Vec<_> = s.modes.iter().flat_map(|(surface, m)| m.iter().map(move |(p, mode)| (*surface as u8, p, mode))).collect();
-            modes.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            // `(surface, path)` pairs are unique (outer key, inner key), so the unstable sort is deterministic.
+            modes.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
             for (surface, path, mode) in modes {
                 (surface, path).hash(&mut h);
                 host::hash_mode(mode, &mut h);

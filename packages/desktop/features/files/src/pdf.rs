@@ -38,9 +38,9 @@ impl FilePdf {
     }
 
     /// Approximate heap bytes owned by this PDF's buffered `Arc<[u8]>`, deduplicated via `seen`.
-    pub(crate) fn estimated_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
+    pub(crate) fn estimated_bytes(&self, seen: &mut rustc_hash::FxHashSet<usize>) -> usize {
         self.bytes.as_ref().map_or(0, |b| {
-            let ptr = Arc::as_ptr(b).cast::<()>() as usize;
+            let ptr = Arc::as_ptr(b).cast::<()>().addr();
             if seen.insert(ptr) { b.len() } else { 0 }
         })
     }

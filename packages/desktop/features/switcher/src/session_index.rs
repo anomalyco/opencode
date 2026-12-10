@@ -1,7 +1,7 @@
 use opencode_kit::model::SessionInfo;
 use opencode_search::SearchArena;
 
-use crate::entries::{Action, Entry, Listed, MATCHES, RECENT, RECENT_SESSIONS, project_label};
+use crate::entries::{Action, Entry, Listed, MATCHES, RECENT, RECENT_SESSIONS, contains_fold, project_label};
 use crate::search_index::{self, Scope};
 use crate::{SwitcherHost, SwitcherMode, is_automation, title_of};
 
@@ -64,7 +64,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     if !needle.is_empty() {
         for s in sw.loaded.iter().chain(host.sessions().iter()) {
             let exact = exact_id == Some(s.id.as_str());
-            if !(exact || (s.parent.is_none() && listed.has(s.archived.is_some()) && s.id.to_lowercase().contains(&needle))) {
+            if !(exact || (s.parent.is_none() && listed.has(s.archived.is_some()) && contains_fold(&s.id, &needle))) {
                 continue;
             }
             if !hits.iter().any(|(_, _, h)| h.id == s.id) {

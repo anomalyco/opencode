@@ -221,7 +221,8 @@ pub fn listed(host: &mut dyn TerminalSurfaceHost, ws_key: &str, order: &[String]
         (Ok(mut list), Some(srv)) => {
             list.retain(|info| info.status == PtyStatus::Running && !have.contains(&info.id));
             let rank = |id: &str| order.iter().position(|p| p == id).unwrap_or(usize::MAX);
-            list.sort_by_key(|info| rank(&info.id));
+            // One `O(order)` rank per item instead of per comparison; stable like `sort_by_key`.
+            list.sort_by_cached_key(|info| rank(&info.id));
             let h: &dyn TerminalSurfaceHost = &*host;
             (list.into_iter().filter_map(|info| ops::persistent_tab(h, srv.clone(), info).ok()).collect(), None)
         }

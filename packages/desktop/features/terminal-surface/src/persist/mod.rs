@@ -8,9 +8,10 @@
 mod codec;
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use rustc_hash::FxHashSet;
 use serde_json::Value;
 use terminal::{SessionPersistHandle, TerminalConfig, TerminalSession};
 
@@ -268,8 +269,9 @@ impl Snapshot {
     /// [`BatchRow::Keep`] so their on-disk VT buffers stay untouched without re-capture.
     fn write(&self, full_capture: bool) -> bool {
         let timeout = Duration::from_millis(100);
-        let mut deleted: HashSet<String> = self.empty.iter().map(|d| row_key(&self.server, d)).collect();
-        let live_keys: HashSet<String> =
+        // Row keys are this app's own `workspace:<server>:<dir>` keys (trusted), so Fx hashing.
+        let mut deleted: FxHashSet<String> = self.empty.iter().map(|d| row_key(&self.server, d)).collect();
+        let live_keys: FxHashSet<String> =
             self.live.iter().map(|p| row_key(&self.server, &p.directory)).filter(|k| !deleted.contains(k)).collect();
         let (mut reused, mut stale, mut plan) = (Vec::new(), Vec::new(), Vec::new());
 
@@ -342,12 +344,13 @@ impl Snapshot {
                     reused_kept.push(k);
                 }
             }
-            let mut kept: HashSet<String> = reused_kept.iter().cloned().collect();
-            kept.extend(updated.iter().filter_map(|(k, v)| v.as_ref().map(|_| k.clone())));
+            // Borrowed keys: `kept` is done before `reused_kept` and `updated` are consumed below.
+            let mut kept: FxHashSet<&str> = reused_kept.iter().map(String::as_str).collect();
+            kept.extend(updated.iter().filter_map(|(k, v)| v.as_ref().map(|_| k.as_str())));
             let changed = !entry.synced
                 || entry.had_skipped_rows
                 || entry.last_writer.is_some_and(|w| !std::ptr::fn_addr_eq(w, self.writer))
-                || entry.rows.keys().any(|k| !kept.contains(k))
+                || entry.rows.keys().any(|k| !kept.contains(k.as_str()))
                 || updated.iter().any(|(k, opt)| match (opt, entry.rows.get(k)) {
                     (Some((r, _)), Some(p)) => r.digest != p.digest,
                     (Some(_), None) | (None, Some(_)) => true,
@@ -359,7 +362,7 @@ impl Snapshot {
                 }
                 return None;
             }
-            entry.rows.retain(|k, _| kept.contains(k));
+            entry.rows.retain(|k, _| kept.contains(k.as_str()));
             let mut rows = Vec::with_capacity(reused_kept.len() + updated.len() + deleted.len());
             for k in reused_kept {
                 rows.push((k, BatchRow::Keep));

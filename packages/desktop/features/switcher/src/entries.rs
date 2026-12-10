@@ -134,7 +134,7 @@ fn subsequence_fold(hay: &str, needle_lower: &str) -> bool {
 
 /// Case-insensitive substring check against an already-lowercased `needle_lower`:
 /// zero-alloc ASCII byte scan when both strings are ASCII, Unicode fallback otherwise.
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+pub(crate) fn contains_fold(hay: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }

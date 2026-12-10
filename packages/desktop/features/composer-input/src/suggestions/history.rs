@@ -29,9 +29,22 @@ pub fn history_rows(host: &dyn SuggestionsHost, query: &str) -> Vec<(String, Str
         .entries(host.shell_mode())
         .iter()
         .enumerate()
-        .filter(|(_, e)| e.text.to_lowercase().contains(&query))
+        .filter(|(_, e)| contains_fold(&e.text, &query))
         .map(|(i, e)| (format!("history:{i}"), e.text.clone()))
         .collect()
+}
+
+/// `hay.to_lowercase().contains(needle_lower)` for an already-lowercased `needle_lower`: a
+/// zero-alloc ASCII byte scan when both are ASCII, the Unicode lowercase otherwise.
+fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    hay.to_lowercase().contains(needle_lower)
 }
 
 struct PreparedHistory {
