@@ -237,8 +237,11 @@ pub(crate) fn resolve_media(app: &App, plugin: &str, src: &str) -> ResolvedMedia
     if src.is_empty() || src.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return ResolvedMedia::Invalid("invalid media source".into());
     }
-    let lower = src.get(..8).unwrap_or(src).to_ascii_lowercase();
-    if lower.starts_with("https://") || lower.starts_with("http://") {
+    // Zero-alloc ASCII case-insensitive scheme check on bytes (no char-boundary concerns).
+    let head = src.as_bytes();
+    if head.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+        || head.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+    {
         return ResolvedMedia::Url(src.to_owned());
     }
     if src.starts_with("/api/") {

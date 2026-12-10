@@ -130,9 +130,24 @@ fn script_summary<S: TimelineHost>(s: &S, session: &str, id: &str) -> ScriptSumm
 fn extract_code(payload: &ToolPayload) -> Option<String> {
     let inp = payload.input();
     let raw = inp["code"].as_str()?;
-    let norm = raw.replace("\r\n", "\n").replace('\r', "\n");
+    // Most code has no `\r`: borrow it as-is; otherwise fold `\r\n` and lone `\r` in one pass.
+    let norm: Cow<'_, str> = if raw.contains('\r') { normalize_newlines(raw).into() } else { raw.into() };
     let trimmed = norm.trim_matches('\n').trim_end();
     (!trimmed.trim().is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Single-pass `\r\n` / `\r` -> `\n` (same result as `.replace("\r\n", "\n").replace('\r', "\n")`).
+fn normalize_newlines(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(i) = rest.find('\r') {
+        out.push_str(&rest[..i]);
+        out.push('\n');
+        rest = &rest[i + 1..];
+        rest = rest.strip_prefix('\n').unwrap_or(rest);
+    }
+    out.push_str(rest);
+    out
 }
 
 fn extract_call_result(

@@ -8,6 +8,7 @@ pub mod store;
 pub mod tune;
 pub mod view;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use opencode_kit::model::{Model, ModelPromotion};
@@ -186,9 +187,19 @@ fn join_words<'a>(words: impl Iterator<Item = &'a str>, cap: usize) -> String {
     out
 }
 
+/// `s.to_lowercase()`, borrowed when `s` is already lowercase ASCII (the common per-keystroke
+/// case); any uppercase or non-ASCII text takes the full Unicode `to_lowercase`.
+fn lowercase_cow(s: &str) -> Cow<'_, str> {
+    if s.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(s.to_lowercase())
+    }
+}
+
 /// Splits a search query into an offer filter ("free" or any deal), if present, and remaining text.
 pub fn offer_query(query: &str) -> (Option<OfferFilter>, String) {
-    let lowered = query.trim().to_lowercase();
+    let lowered = lowercase_cow(query.trim());
     let offer_of_word = |w: &str| match w {
         "free" => Some(OfferFilter::Free),
         "deal" | "deals" | "offer" | "offers" | "discount" | "sale" | "promo" => Some(OfferFilter::Any),
@@ -217,7 +228,7 @@ pub fn speed_query(query: &str) -> (Option<&'static [&'static str]>, String) {
         ("flex", &["flex"]),
         ("standby", &["standby"]),
     ];
-    let lowered = query.trim().to_lowercase();
+    let lowered = lowercase_cow(query.trim());
     let normalized = collapse_ultra_fast(&lowered);
     let match_word = |item: &str| -> Option<&'static [&'static str]> {
         SPEED_WORDS

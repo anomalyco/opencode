@@ -49,22 +49,47 @@ pub struct Activity {
 
 impl Activity {
     /// The whole label, as its button names it.
+    /// Written into one pre-sized `String` (no intermediate head/tail `Vec`s or joins).
     pub fn text(&self) -> String {
-        let mut head_parts: Vec<&str> = Vec::new();
-        if !self.verb.is_empty() { head_parts.push(&self.verb); }
-        for c in &self.chips { head_parts.push(c); }
-        if !self.main.is_empty() { head_parts.push(&self.main); }
-        let head = head_parts.join(" ");
-        let mut tail = self.others.clone();
-        if !self.other_chips.is_empty() {
-            let joined = self.other_chips.join(" ");
-            if let Some(v) = &self.other_chips_verb {
-                tail.push(format!("{v} {joined}"));
-            } else {
-                tail.push(joined);
-            }
+        let words = |v: &[String]| v.iter().map(|s| s.len() + 2).sum::<usize>();
+        let cap = self.verb.len()
+            + self.main.len()
+            + words(&self.chips)
+            + words(&self.others)
+            + words(&self.other_chips)
+            + self.other_chips_verb.as_ref().map_or(0, |v| v.len() + 1)
+            + 6;
+        let mut out = String::with_capacity(cap);
+        let verb = (!self.verb.is_empty()).then_some(self.verb.as_str());
+        let main = (!self.main.is_empty()).then_some(self.main.as_str());
+        let head = verb.into_iter().chain(self.chips.iter().map(String::as_str)).chain(main);
+        push_joined(&mut out, head, " ");
+        if self.others.is_empty() && self.other_chips.is_empty() {
+            return out;
         }
-        if tail.is_empty() { head } else { format!("{head} · {}", tail.join(", ")) }
+        out.push_str(" · ");
+        push_joined(&mut out, self.others.iter().map(String::as_str), ", ");
+        if !self.other_chips.is_empty() {
+            if !self.others.is_empty() {
+                out.push_str(", ");
+            }
+            if let Some(v) = &self.other_chips_verb {
+                out.push_str(v);
+                out.push(' ');
+            }
+            push_joined(&mut out, self.other_chips.iter().map(String::as_str), " ");
+        }
+        out
+    }
+}
+
+/// Appends `parts` to `out` separated by `sep` (`join` without the intermediate `Vec`/`String`).
+fn push_joined<'a>(out: &mut String, parts: impl Iterator<Item = &'a str>, sep: &str) {
+    for (i, part) in parts.enumerate() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(part);
     }
 }
 
@@ -426,7 +451,8 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         Mode::Tool => used.clone(),
         Mode::Explore => explore(true),
     };
-    let main = main_clauses.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(", ");
+    let mut main = String::with_capacity(main_clauses.iter().map(|c| c.text.len() + 2).sum());
+    push_joined(&mut main, main_clauses.iter().map(|c| c.text.as_str()), ", ");
     let verb = match mode {
         Mode::Explore => t!("ui.timeline.activity.explored"),
         Mode::Edit => t!("ui.timeline.activity.edited"),

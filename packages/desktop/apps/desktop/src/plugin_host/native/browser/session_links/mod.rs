@@ -143,12 +143,10 @@ fn sync_cached_links(session_key: &str, messages: &[Message], opts: &Options<'_>
 }
 
 fn pick_title(detail: &str, candidates: &[Option<&str>]) -> String {
-    let norm_detail = detail.trim_end_matches('/').to_ascii_lowercase();
+    let norm_detail = detail.trim_end_matches('/');
     for cand in candidates.iter().flatten() {
         let trimmed = cand.trim();
-        if !trimmed.is_empty()
-            && bare(trimmed).trim_end_matches('/').to_ascii_lowercase() != norm_detail
-        {
+        if !trimmed.is_empty() && !bare(trimmed).trim_end_matches('/').eq_ignore_ascii_case(norm_detail) {
             return trimmed.to_owned();
         }
     }
