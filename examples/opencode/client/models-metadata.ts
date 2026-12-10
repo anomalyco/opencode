@@ -50,13 +50,21 @@ export default Plugin.define({
             const text = JSON.stringify({ count: paths.length, paths }, null, 1)
             return { output: { warnings: [], warning_count: 0 }, content: text }
           }
-          const document = params.document?.trim()
-            ? JSON.parse(params.document)
-            : params.path?.trim()
-              ? JSON.parse(readFileSync(params.path, "utf8"))
-              : (() => {
-                  throw new Error("pass document (JSON text) or path (a file)")
-                })()
+          let document: unknown
+          try {
+            document = params.document?.trim()
+              ? JSON.parse(params.document)
+              : params.path?.trim()
+                ? JSON.parse(readFileSync(params.path, "utf8"))
+                : null
+          } catch (error) {
+            const warnings = [{ path: "(document)", message: `document is not readable JSON: ${(error as Error).message}` }]
+            return { output: { warnings, warning_count: warnings.length }, content: JSON.stringify(warnings, null, 1) }
+          }
+          if (document === null) {
+            const warnings = [{ path: "(document)", message: "pass document (JSON text) or path (a file)" }]
+            return { output: { warnings, warning_count: warnings.length }, content: JSON.stringify(warnings, null, 1) }
+          }
           const warnings =
             params.action === "validate_listing" ? checkListing(document) : grammar.check(document)
           return { output: { warnings, warning_count: warnings.length }, content: JSON.stringify(warnings, null, 1) }
