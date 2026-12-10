@@ -343,6 +343,7 @@ impl Server {
     /// chunks into `on_chunk` up to `min(max_bytes, content_length)`. Immediately aborts on
     /// `abort.abort()` (including mid-DNS), resolve/connect/header/per-read/global timeout.
     /// Returns `true` only on clean completion.
+    #[inline]
     pub fn preview_stream(
         &self,
         method: &str,
@@ -352,6 +353,28 @@ impl Server {
         abort: &PreviewAbort,
         on_head: impl FnOnce(&PreviewHttpHead) -> bool,
         mut on_chunk: impl FnMut(&[u8]) -> bool,
+    ) -> bool {
+        let mut on_head = Some(on_head);
+        self.preview_stream_inner(
+            method,
+            path,
+            range,
+            max_bytes,
+            abort,
+            &mut |head| on_head.take().is_some_and(|f| f(head)),
+            &mut on_chunk,
+        )
+    }
+
+    fn preview_stream_inner(
+        &self,
+        method: &str,
+        path: &str,
+        range: Option<&str>,
+        max_bytes: u64,
+        abort: &PreviewAbort,
+        on_head: &mut dyn FnMut(&PreviewHttpHead) -> bool,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
     ) -> bool {
         if abort.is_aborted() {
             return false;

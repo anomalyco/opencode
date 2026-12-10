@@ -239,12 +239,9 @@ thread_local! {
 
 /// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
 pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
-    let whole = |s: &S| {
-        let inp = Inputs::read(s, t);
-        let out = span::project(s, t, &inp, 0..inp.shown, true);
-        Rc::new(Projection::new(out.chunks, out.turns, None, t, inp.timeline_tiles, None, s.more_above(&t.session), (next_heights_generation(), usize::MAX)))
+    let Some(version) = s.transcript_version(&t.session) else {
+        return project_unversioned_cold(s, t);
     };
-    let Some(version) = s.transcript_version(&t.session) else { return whole(s) };
     let fold_user = s.fold_user_messages();
     let inp = Inputs::read(s, t);
     let global = Global {
@@ -272,11 +269,46 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
     }) {
         return rows;
     }
+    rebuild_projection_miss_cold(s, t, &inp, global, version, tail, partial, source_id)
+}
+
+#[cold]
+#[inline(never)]
+fn project_unversioned_cold<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
+    let inp = Inputs::read(s, t);
+    let out = span::project(s, t, &inp, 0..inp.shown, true);
+    Rc::new(Projection::new(
+        out.chunks,
+        out.turns,
+        None,
+        t,
+        inp.timeline_tiles,
+        None,
+        s.more_above(&t.session),
+        (next_heights_generation(), usize::MAX),
+    ))
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn rebuild_projection_miss_cold<S: TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    inp: &Inputs<'_>,
+    global: Global,
+    version: u64,
+    tail: Tail,
+    partial: bool,
+    source_id: u64,
+) -> Rc<Projection> {
+    let lookup = (source_id, t.session.as_str());
     let kept = SESSIONS.with_borrow_mut(|m| m.remove(&lookup as &dyn SessionKey));
     let session = match kept {
-        Some(k) if k.global == global => update(s, t, &inp, k, version, tail).unwrap_or_else(|g| first(s, t, &inp, g, version, tail_of(s, t, &inp), false)),
-        Some(_) => first(s, t, &inp, global, version, tail, false),
-        None => first(s, t, &inp, global, version, tail, partial),
+        Some(k) if k.global == global => update(s, t, inp, k, version, tail)
+            .unwrap_or_else(|g| first(s, t, inp, g, version, tail_of(s, t, inp), false)),
+        Some(_) => first(s, t, inp, global, version, tail, false),
+        None => first(s, t, inp, global, version, tail, partial),
     };
     let rows = session.rows.clone();
     super::lru::ensure_rest_hook();

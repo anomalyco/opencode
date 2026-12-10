@@ -79,6 +79,8 @@ impl PerfSnapshot {
     }
 
     /// Honest empty snapshot for a window before its first visible publication.
+    #[cold]
+    #[inline(never)]
     pub fn empty() -> Self {
         Self::from_panel(Rc::new(PanelSnapshot::default()), false, None)
     }
@@ -520,6 +522,8 @@ fn live_window_js(
     )
 }
 
+#[cold]
+#[inline(never)]
 fn fallback_window_js(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
     let w = &*snap.window;
     let frame_vals: Vec<Val> = w.frames.iter().map(|pt| frame_point_obj(ctx, pt)).collect();

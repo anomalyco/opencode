@@ -112,9 +112,31 @@ pub fn grouped_view<S: TimelineHost>(
         return col();
     }
     let animate = s.smooth_timeline() && !s.reduced_motion();
+    let (trigger, items, label) = build_grouped_words(p, session, key, events, &buckets, failed, animate);
+    let trigger = if items.is_empty() {
+        trigger.role("group").label(label)
+    } else {
+        let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().transition(Transition::none()).child(arrow(p, open));
+        hoverable(p, trigger).role("button").label(label).expanded(open).on_press(press)
+            .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) })
+    };
+    // The trigger is the row's own `trigger`, which a fold holds in place (`disclosure::toggle_group`).
+    let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
+    append_event_items(s, p, key, open, c, items, collapse, |k, e| item(p, k, e))
+}
+
+fn build_grouped_words<'a>(
+    p: &Pal,
+    session: &str,
+    key: &str,
+    events: &'a [Event],
+    buckets: &[events::Bucket],
+    failed: usize,
+    animate: bool,
+) -> (El, Vec<&'a Event>, String) {
     let id_key = key.strip_prefix("c-").unwrap_or(key);
     let items: Vec<&Event> = events.iter().filter(|e| e.title.is_some()).collect();
-    let (phrases, fail, label) = bucket_phrases(&buckets, failed, events.len());
+    let (phrases, fail, label) = bucket_phrases(buckets, failed, events.len());
     let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).transition(Transition::none());
     for (k, (b, (verb, detail))) in buckets.iter().zip(phrases).enumerate() {
         // A bucket whose every shell failed takes the cross, so "Ran 2 shells" never ticks.
@@ -148,16 +170,7 @@ pub fn grouped_view<S: TimelineHost>(
     // mount suppression down the trigger subtree without replay on mount or virtual recycling.
     let mut trigger = row().key("trigger").h(28.0).gap(4.0).center_y().shrink().min_w(0.0).transition(Transition::none()).child(words);
     if animate { trigger = trigger.animate_layout().animated_changes().motion(SLIDE); }
-    trigger = if items.is_empty() {
-        trigger.role("group").label(label)
-    } else {
-        let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().transition(Transition::none()).child(arrow(p, open));
-        hoverable(p, trigger).role("button").label(label).expanded(open).on_press(press)
-            .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) })
-    };
-    // The trigger is the row's own `trigger`, which a fold holds in place (`disclosure::toggle_group`).
-    let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
-    append_event_items(s, p, key, open, c, items, collapse, |k, e| item(p, k, e))
+    (trigger, items, label)
 }
 
 fn bucket_phrases(buckets: &[events::Bucket], failed: usize, total: usize) -> (Vec<(&'static str, String)>, Option<(String, bool)>, String) {

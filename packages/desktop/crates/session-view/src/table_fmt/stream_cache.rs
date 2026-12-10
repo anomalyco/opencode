@@ -77,27 +77,28 @@ impl ActiveStream {
         self.settled_edits_len = step.settled_edits_len;
     }
 
-    fn render_with<R>(&mut self, src: &str, f: impl FnOnce(&EnhancedView<'_>) -> R) -> R {
+    fn prepare_view(&mut self, src: &str) -> Option<EnhancedView<'_>> {
         if self.edits.is_empty() {
-            return f(&EnhancedView::borrowed(src));
+            return None;
         }
         let settled_src_len = self.settled_src.len();
         let tail_edits = &self.edits[self.settled_edits_len..];
-        let (buf, settled_len) = match &mut self.out {
-            OutBuf::Buffered { buf, settled_len } => (buf, *settled_len),
+        match &mut self.out {
+            OutBuf::Buffered { buf, settled_len } => {
+                buf.truncate(*settled_len);
+                append_edited_slice(buf, src, settled_src_len, src.len(), tail_edits);
+            }
             OutBuf::Unedited => {
                 let mut buf = String::with_capacity(src.len() + extra_bytes(tail_edits));
                 buf.push_str(&src[..settled_src_len]);
+                append_edited_slice(&mut buf, src, settled_src_len, src.len(), tail_edits);
                 self.out = OutBuf::Buffered { buf, settled_len: settled_src_len };
-                match &mut self.out {
-                    OutBuf::Buffered { buf, settled_len } => (buf, *settled_len),
-                    OutBuf::Unedited => unreachable!(),
-                }
             }
-        };
-        buf.truncate(settled_len);
-        append_edited_slice(buf, src, settled_src_len, src.len(), tail_edits);
-        f(&EnhancedView::edited(buf.as_str(), &self.edits))
+        }
+        match &self.out {
+            OutBuf::Buffered { buf, .. } => Some(EnhancedView::edited(buf.as_str(), &self.edits)),
+            OutBuf::Unedited => unreachable!(),
+        }
     }
 }
 
@@ -143,35 +144,98 @@ fn ensure_rest_hook() {
     });
 }
 
-fn enhance_uncached<R>(src: &str, streaming: bool, f: impl FnOnce(&EnhancedView<'_>) -> R) -> R {
-    if !src.contains('|') || !src.contains("--") {
-        return f(&EnhancedView::borrowed(src));
+enum PreparedStream {
+    Borrowed,
+    Uncached { out: String, edits: Vec<Edit> },
+    Cached { st: Box<ActiveStream>, reinstall_epoch: Option<u64> },
+}
+
+impl PreparedStream {
+    fn view<'a>(&'a mut self, src: &'a str) -> EnhancedView<'a> {
+        match self {
+            Self::Borrowed => EnhancedView::borrowed(src),
+            Self::Uncached { out, edits } => EnhancedView::edited(out.as_str(), edits.as_slice()),
+            Self::Cached { st, .. } => {
+                st.prepare_view(src).unwrap_or_else(|| EnhancedView::borrowed(src))
+            }
+        }
     }
+
+    fn finish(self) {
+        if let Self::Cached { st, reinstall_epoch: Some(epoch) } = self {
+            reinstall_stream_cache(st, epoch);
+        }
+    }
+}
+
+fn enhance_uncached(src: &str, streaming: bool) -> PreparedStream {
+    if !src.contains('|') || !src.contains("--") {
+        return PreparedStream::Borrowed;
+    }
+    enhance_uncached_cold(src, streaming)
+}
+
+#[cold]
+#[inline(never)]
+fn enhance_uncached_cold(src: &str, streaming: bool) -> PreparedStream {
     let mut edits = Vec::new();
     scan_from(src, streaming, 0, FenceState::Open, &mut edits);
     if edits.is_empty() {
-        return f(&EnhancedView::borrowed(src));
+        return PreparedStream::Borrowed;
     }
     let mut out = String::with_capacity(src.len() + extra_bytes(&edits));
     append_edited_slice(&mut out, src, 0, src.len(), &edits);
-    f(&EnhancedView::edited(out.as_str(), &edits))
+    PreparedStream::Uncached { out, edits }
 }
 
-/// Enhances GFM tables in `src` when [`TableLook::ConsoleV2`] is active, passing a borrowed
-/// [`EnhancedView`] to `f`. While `streaming` is true, caches the settled prefix (up to the last
-/// closed table or validated non-header newline) in TLS so subsequent tokens avoid re-parsing
-/// earlier tables and reuse the enhanced output buffer in place.
-pub(crate) fn with_enhanced_tables<R>(src: &str, streaming: bool, f: impl FnOnce(&EnhancedView<'_>) -> R) -> R {
-    if !table_look().enhances_markdown() {
-        return f(&EnhancedView::borrowed(src));
+#[cold]
+#[inline(never)]
+fn oversized_stream_cold(src: &str) -> PreparedStream {
+    rest_trim();
+    enhance_uncached(src, true)
+}
+
+#[cold]
+#[inline(never)]
+fn init_active_stream_cold(src: &str) -> Box<ActiveStream> {
+    ensure_rest_hook();
+    let mut st = Box::new(ActiveStream {
+        settled_src: String::new(),
+        settled_fence: FenceState::Open,
+        edits: Vec::new(),
+        settled_edits_len: 0,
+        out: OutBuf::Unedited,
+    });
+    let step = scan_from(src, true, 0, FenceState::Open, &mut st.edits);
+    st.advance_settled(src, step);
+    st
+}
+
+fn reinstall_stream_cache(st: Box<ActiveStream>, epoch: u64) {
+    // Drop rather than reinstall if `rest_trim` ran during `f`, a nested render installed a newer
+    // cache, or retained capacity exceeded `MAX_STREAM_CACHE_BYTES`.
+    if TRIM_EPOCH.with(Cell::get) == epoch && st.heap_bytes() <= MAX_STREAM_CACHE_BYTES {
+        STREAM_CACHE.with(|c| {
+            let Ok(mut slot) = c.try_borrow_mut() else {
+                return;
+            };
+            if matches!(*slot, StreamCache::Empty) {
+                *slot = StreamCache::Active(st);
+            }
+        });
     }
+}
+
+fn prepare_enhanced_stream(src: &str, streaming: bool) -> PreparedStream {
     if !streaming {
         let taken = STREAM_CACHE.with(|c| {
             c.try_borrow_mut().ok().and_then(|mut slot| match &*slot {
-                StreamCache::Active(st) if st.matches_prefix(src) => match std::mem::replace(&mut *slot, StreamCache::Empty) {
-                    StreamCache::Active(st) => Some(st),
-                    StreamCache::Empty => None,
-                },
+                StreamCache::Active(st) if st.matches_prefix(src) => {
+                    match std::mem::replace(&mut *slot, StreamCache::Empty) {
+                        StreamCache::Active(st) => Some(st),
+                        StreamCache::Empty => None,
+                    }
+                }
                 _ => None,
             })
         });
@@ -179,22 +243,21 @@ pub(crate) fn with_enhanced_tables<R>(src: &str, streaming: bool, f: impl FnOnce
             st.edits.truncate(st.settled_edits_len);
             let old_settled = st.settled_src.len();
             scan_from(src, false, old_settled, st.settled_fence, &mut st.edits);
-            return st.render_with(src, f);
+            return PreparedStream::Cached { st, reinstall_epoch: None };
         }
-        return enhance_uncached(src, false, f);
+        return enhance_uncached(src, false);
     }
     if src.len() > MAX_STREAM_CACHE_BYTES {
-        rest_trim();
-        return enhance_uncached(src, true, f);
+        return oversized_stream_cold(src);
     }
     let epoch = TRIM_EPOCH.with(Cell::get);
     let prev = STREAM_CACHE.with(|c| {
         c.try_borrow_mut().ok().map(|mut slot| std::mem::replace(&mut *slot, StreamCache::Empty))
     });
     let Some(prev) = prev else {
-        return enhance_uncached(src, true, f);
+        return enhance_uncached(src, true);
     };
-    let mut st = match prev {
+    let st = match prev {
         StreamCache::Active(mut st) if st.matches_prefix(src) => {
             st.edits.truncate(st.settled_edits_len);
             let old_settled = st.settled_src.len();
@@ -205,34 +268,32 @@ pub(crate) fn with_enhanced_tables<R>(src: &str, streaming: bool, f: impl FnOnce
         other => {
             if !src.contains('|') || !src.contains("--") {
                 STREAM_CACHE.with(|c| {
-                    if let Ok(mut slot) = c.try_borrow_mut() && matches!(*slot, StreamCache::Empty) {
+                    let Ok(mut slot) = c.try_borrow_mut() else {
+                        return;
+                    };
+                    if matches!(*slot, StreamCache::Empty) {
                         *slot = other;
                     }
                 });
-                return f(&EnhancedView::borrowed(src));
+                return PreparedStream::Borrowed;
             }
-            ensure_rest_hook();
-            let mut st = Box::new(ActiveStream {
-                settled_src: String::new(),
-                settled_fence: FenceState::Open,
-                edits: Vec::new(),
-                settled_edits_len: 0,
-                out: OutBuf::Unedited,
-            });
-            let step = scan_from(src, true, 0, FenceState::Open, &mut st.edits);
-            st.advance_settled(src, step);
-            st
+            init_active_stream_cold(src)
         }
     };
-    let res = st.render_with(src, f);
-    // Drop rather than reinstall if `rest_trim` ran during `f`, a nested render installed a newer
-    // cache, or retained capacity exceeded `MAX_STREAM_CACHE_BYTES`.
-    if TRIM_EPOCH.with(Cell::get) == epoch && st.heap_bytes() <= MAX_STREAM_CACHE_BYTES {
-        STREAM_CACHE.with(|c| {
-            if let Ok(mut slot) = c.try_borrow_mut() && matches!(*slot, StreamCache::Empty) {
-                *slot = StreamCache::Active(st);
-            }
-        });
+    PreparedStream::Cached { st, reinstall_epoch: Some(epoch) }
+}
+
+/// Enhances GFM tables in `src` when [`TableLook::ConsoleV2`] is active, passing a borrowed
+/// [`EnhancedView`] to `f`. While `streaming` is true, caches the settled prefix (up to the last
+/// closed table or validated non-header newline) in TLS so subsequent tokens avoid re-parsing
+/// earlier tables and reuse the enhanced output buffer in place.
+#[inline]
+pub(crate) fn with_enhanced_tables<R>(src: &str, streaming: bool, f: impl FnOnce(&EnhancedView<'_>) -> R) -> R {
+    if !table_look().enhances_markdown() {
+        return f(&EnhancedView::borrowed(src));
     }
+    let mut prepared = prepare_enhanced_stream(src, streaming);
+    let res = f(&prepared.view(src));
+    prepared.finish();
     res
 }

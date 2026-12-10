@@ -179,6 +179,8 @@ impl VtCore {
     }
 
     /// The emulator's id for the row the cursor is on, while it's in view.
+    #[cold]
+    #[inline(never)]
     fn cursor_row_id(&mut self) -> Option<u128> {
         let mut frame = self.render.update(&self.term);
         let cursor = frame.cursor();
@@ -197,19 +199,31 @@ impl VtCore {
         None
     }
 
+    #[inline]
     fn feed_vt(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
         self.term.vt_write(bytes);
         self.snapshot_dirty = SnapshotDirty::Dirty;
-        if std::mem::take(&mut self.cb_mut().title_dirty) {
+        let cb = self.cb_mut();
+        let title_dirty = std::mem::take(&mut cb.title_dirty);
+        let pwd_dirty = std::mem::take(&mut cb.pwd_dirty);
+        if title_dirty || pwd_dirty {
+            self.sync_dirty_strings_cold(title_dirty, pwd_dirty);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sync_dirty_strings_cold(&mut self, title_dirty: bool, pwd_dirty: bool) {
+        if title_dirty {
             self.title = self.term.query_string(TerminalString::Title);
             self.cache_bytes_dirty = true;
             let title = self.title.clone();
             self.cb_mut().events.push(VtEvent::TitleChanged(title));
         }
-        if std::mem::take(&mut self.cb_mut().pwd_dirty) {
+        if pwd_dirty {
             self.pwd = self.term.query_string(TerminalString::Pwd);
             self.cache_bytes_dirty = true;
             let pwd = self.pwd.clone();

@@ -88,7 +88,12 @@ pub fn lit(p: &Pal, on: bool) -> Color {
 
 /// The surface: fill, Desktop's floating elevation (`menu-v2`'s `box-shadow`) and corners. It takes presses on its own
 /// empty space, so they don't reach the dismiss layer under it.
+#[inline]
 pub fn surface<S: 'static>(p: &Pal, look: Look, key: impl Into<String>, label: impl Into<String>) -> El {
+    surface_shell(p, look, key.into(), label.into()).on_press(|_: &mut S| {})
+}
+
+fn surface_shell(p: &Pal, look: Look, key: String, label: String) -> El {
     col()
         .key(key)
         .role("menu")
@@ -101,7 +106,6 @@ pub fn surface<S: 'static>(p: &Pal, look: Look, key: impl Into<String>, label: i
         // with it, in commits that play its entrance or exit.
         .motion(rune::Spring::NONE)
         .instant_changes()
-        .on_press(|_: &mut S| {})
 }
 
 /// Puts `surface` on `side` of the element keyed `anchor`, `gap` away. It flips when it doesn't
@@ -273,22 +277,15 @@ pub fn option_tx<S: 'static>(p: &Pal, look: Look, o: Opt, hover: impl Fn(&mut S,
 }
 
 /// [`option_tx`] that also notifies `hover` with `false` when the pointer leaves the row.
-pub(crate) fn option_hover_tx<S: 'static>(p: &Pal, look: Look, o: Opt, hover: impl Fn(&mut S, bool, &mut Tx) + 'static, pick: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+pub(crate) fn option_hover_tx<S: 'static>(
+    p: &Pal,
+    look: Look,
+    mut o: Opt,
+    hover: impl Fn(&mut S, bool, &mut Tx) + 'static,
+    pick: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
     let slides = o.slides;
-    let r = row()
-        .key(o.key)
-        .role(o.role)
-        // Rows come and go with a filter in the keystroke, as Desktop's list does.
-        .transition(Transition::none())
-        .label(o.label.clone())
-        .h(look.row_h)
-        .w_full()
-        .pl(look.pad_l)
-        .pr(look.pad_r)
-        .gap(look.gap)
-        .center_y()
-        .radius(look.row_radius)
-        .fill(lit(p, o.active && !o.slides && !o.disabled));
+    let r = begin_option_row(p, look, &mut o);
     let r = if o.disabled {
         // `[data-component="menu-v2-item"][data-disabled]` (`menu.css:157-160`): fades the whole row to 0.5.
         r.disabled(true).opacity(0.5)
@@ -305,6 +302,27 @@ pub(crate) fn option_hover_tx<S: 'static>(p: &Pal, look: Look, o: Opt, hover: im
             })
             .on_press(pick)
     };
+    finish_option_row(p, look, r, o)
+}
+
+fn begin_option_row(p: &Pal, look: Look, o: &mut Opt) -> El {
+    row()
+        .key(std::mem::take(&mut o.key))
+        .role(o.role)
+        // Rows come and go with a filter in the keystroke, as Desktop's list does.
+        .transition(Transition::none())
+        .label(o.label.clone())
+        .h(look.row_h)
+        .w_full()
+        .pl(look.pad_l)
+        .pr(look.pad_r)
+        .gap(look.gap)
+        .center_y()
+        .radius(look.row_radius)
+        .fill(lit(p, o.active && !o.slides && !o.disabled))
+}
+
+fn finish_option_row(p: &Pal, look: Look, r: El, o: Opt) -> El {
     let ink = if o.danger { p.danger } else { p.text };
     let font = if o.medium { UI_MED } else { UI };
     let words = if let Some(at) = o.middle_split.filter(|&at| at > 0 && at < o.label.len() && o.label.is_char_boundary(at)) {
@@ -603,8 +621,11 @@ pub struct ComposerPopupRow {
     pub trail: ComposerRowTrail,
 }
 
+type ComposerPopupCb<H> = std::rc::Rc<dyn Fn(&mut H, &str, &mut Tx)>;
+
 /// The popover over the composer, 8 points up and as wide (`editor.tsx:1281-1289`): rows of an
 /// optional lead, a label, a muted description (`:1378-1404`), and an optional trail.
+#[inline]
 pub fn composer_popup<H: 'static>(
     p: &Pal,
     spec: ComposerPopupSpec,
@@ -613,7 +634,24 @@ pub fn composer_popup<H: 'static>(
     hover: impl Fn(&mut H, &str, &mut Tx) + 'static,
     pick: impl Fn(&mut H, &str, &mut Tx) + 'static,
 ) -> El {
-    let (hover, pick) = (std::rc::Rc::new(hover), std::rc::Rc::new(pick));
+    composer_popup_inner::<H>(
+        p,
+        spec,
+        rows,
+        active,
+        std::rc::Rc::new(hover),
+        std::rc::Rc::new(pick),
+    )
+}
+
+fn composer_popup_inner<H: 'static>(
+    p: &Pal,
+    spec: ComposerPopupSpec,
+    rows: Vec<ComposerPopupRow>,
+    active: Option<&str>,
+    hover: ComposerPopupCb<H>,
+    pick: ComposerPopupCb<H>,
+) -> El {
     let style = spec.style;
     let row_els: Vec<El> = rows
         .into_iter()

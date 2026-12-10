@@ -22,29 +22,44 @@ fn accent(c: char) -> bool {
 }
 
 impl SearchFold {
+    #[inline]
     pub fn for_query(s: &str) -> Self {
+        if s.is_ascii() {
+            return Self::default();
+        }
+        Self::for_query_unicode_cold(s)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn for_query_unicode_cold(s: &str) -> Self {
         let mut f = Self::default();
-        if !s.is_ascii() {
-            for c in s.chars().filter(|c| !c.is_ascii()) {
-                f.vocalization |= vocalization(c);
-                f.hamza |= matches!(c, 'أ' | 'آ' | 'إ' | 'ٱ');
-                f.digits |= matches!(c, '٠'..='٩' | '۰'..='۹');
-                f.accents |= accent(c)
-                    || matches!(c.to_ascii_lowercase(), 'ø' | 'Ø' | 'ł' | 'Ł' | 'đ' | 'Đ')
-                    || (c != 'İ'
-                        && matches!(c as u32, 0xc0..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff)
-                        && DecomposingNormalizerBorrowed::new_nfd()
-                            .normalize_iter([c].into_iter())
-                            .any(accent));
-            }
+        for c in s.chars().filter(|c| !c.is_ascii()) {
+            f.vocalization |= vocalization(c);
+            f.hamza |= matches!(c, 'أ' | 'آ' | 'إ' | 'ٱ');
+            f.digits |= matches!(c, '٠'..='٩' | '۰'..='۹');
+            f.accents |= accent(c)
+                || matches!(c.to_ascii_lowercase(), 'ø' | 'Ø' | 'ł' | 'Ł' | 'đ' | 'Đ')
+                || (c != 'İ'
+                    && matches!(c as u32, 0xc0..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff)
+                    && DecomposingNormalizerBorrowed::new_nfd()
+                        .normalize_iter([c].into_iter())
+                        .any(accent));
         }
         f
     }
 
+    #[inline]
     pub fn fold(self, s: &str) -> String {
         if s.is_ascii() {
             return s.to_ascii_lowercase();
         }
+        self.fold_unicode_cold(s)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fold_unicode_cold(self, s: &str) -> String {
         let mut out = String::with_capacity(s.len());
         for cluster in s.graphemes(true) {
             self.push(cluster, &mut out);
@@ -119,6 +134,7 @@ impl SearchFold {
         out
     }
 
+    #[inline]
     pub fn fold_with_map(self, s: &str) -> Folded {
         if s.is_ascii() {
             return Folded {
@@ -126,6 +142,12 @@ impl SearchFold {
                 spans: Vec::new(),
             };
         }
+        self.fold_with_map_unicode_cold(s)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fold_with_map_unicode_cold(self, s: &str) -> Folded {
         let mut text = String::with_capacity(s.len());
         let mut spans = Vec::new();
         for (at, g) in s.grapheme_indices(true) {
