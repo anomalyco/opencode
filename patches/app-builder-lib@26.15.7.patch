@@ -68,7 +68,7 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..ba5a7d92434351a7c7bea660c393288a
  
    AbortExtract7za:
 diff --git a/templates/nsis/include/installUtil.nsh b/templates/nsis/include/installUtil.nsh
-index 47367741632726ba0886ac516461dbe98b7aea58..5f8e08e87fc3411afbf05efbe09d4a8fb4c9dc7a 100644
+index 47367741632726ba0886ac516461dbe98b7aea58..1c14b8ee6304c36329eceaf43b5b53f2a051922b 100644
 --- a/templates/nsis/include/installUtil.nsh
 +++ b/templates/nsis/include/installUtil.nsh
 @@ -209,6 +209,10 @@ Function uninstallOldVersion
@@ -82,6 +82,24 @@ index 47367741632726ba0886ac516461dbe98b7aea58..5f8e08e87fc3411afbf05efbe09d4a8f
    # Retry counter
    StrCpy $R5 0
  
+@@ -216,6 +220,17 @@ Function uninstallOldVersion
+     IntOp $R5 $R5 + 1
+ 
+     ${if} $R5 > 5
++      # OpenCode: during an update this dialog opens behind the installer window, so the install
++      # looks stuck while it waits for an answer nobody can see. A code integrity policy (Smart
++      # App Control, WDAC, AppLocker) that refuses to start the copied uninstaller cannot be
++      # retried away: keep the previous version's files and let this install overwrite them. The
++      # uninstall entry is rewritten further down by registryAddInstallInfo.
++      ${if} ${isUpdated}
++        DetailPrint `Previous version could not be removed, installing over it (uninstaller exit code $R0).`
++        ClearErrors
++        StrCpy $R0 0
++        Return
++      ${endIf}
+       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY OneMoreAttempt
+       Return
+     ${endIf}
 diff --git a/templates/nsis/include/installer.nsh b/templates/nsis/include/installer.nsh
 index 300ef3dd699d0f5a081b1934fcc22dbe12025bdb..3ef8a89ec48d59fa0862ac6916f3097cdb9d99b5 100644
 --- a/templates/nsis/include/installer.nsh
