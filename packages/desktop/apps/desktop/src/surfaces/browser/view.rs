@@ -103,21 +103,22 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
             super::poll::note_surface_drawn(tab.id);
             let bars = super::prompts::view_bars(s, p, tab.id);
             let modal = super::prompts::view_modal(s, p, tab.id);
+            let zoom = crate::view::active_zoom(*s.zoom);
             let ext_popup = s
                 .workspace_panes
                 .browser
                 .host
                 .popup_surface_el(
                     "browser-ext-popup",
-                    scale / *s.zoom,
-                    *s.zoom,
+                    scale / zoom,
+                    zoom,
                     |app: &mut App| &mut app.workspace_panes.browser.host,
                 )
                 .map(|surface| {
                     // Canonical concentric `popover::MENU` floating surface (`inset 2 + row 4 = 6 pt`);
                     // the clip goes on the inner column so the outer floating shadow is never clipped.
                     let popup_ime = s.workspace_panes.browser.host.popup_focused().then(|| {
-                        let (x, y, w, h) = s.workspace_panes.browser.host.popup_ime_rect(*s.zoom);
+                        let (x, y, w, h) = s.workspace_panes.browser.host.popup_ime_rect(zoom);
                         el().key("browser-ext-popup-ime")
                             .absolute(x, y)
                             .size(w, h)
@@ -159,7 +160,7 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                         tx.live_only();
                     }
                 })
-                .child(s.workspace_panes.browser.host.surface_el("browser-surface", tab.id, scale / *s.zoom, *s.zoom, |app: &mut App| &mut app.workspace_panes.browser.host, App::focus_browser_page))
+                .child(s.workspace_panes.browser.host.surface_el("browser-surface", tab.id, scale / zoom, zoom, |app: &mut App| &mut app.workspace_panes.browser.host, App::focus_browser_page))
                 .children(ext_popup)
                 .children(comment_overlay)
                 .children(modal);

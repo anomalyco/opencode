@@ -385,7 +385,7 @@ pub fn view_scale(s: &App) -> f32 {
         .or_else(|| crate::arg("--scale").and_then(|v| v.parse::<f32>().ok()))
         .filter(|&v| v > 0.0);
     match win {
-        Some(w) => w * (*s.zoom).clamp(0.25, 4.0),
+        Some(w) => w * crate::view::active_zoom(*s.zoom).clamp(0.25, 4.0),
         None => session_view::scroller::device_scale(),
     }
 }
@@ -406,6 +406,7 @@ impl App {
     /// Notes the strip's rect for drops from other windows: laid out in the view's points, kept
     /// in the window's (times the zoom), as other windows find it.
     pub(crate) fn strip_laid_out(&mut self, rect: [f32; 4]) {
-        self.set_window_strip(Some(rect.map(|v| v * *self.zoom)));
+        let zoom = crate::view::active_zoom(*self.zoom);
+        self.set_window_strip(Some(rect.map(|v| v * zoom)));
     }
 }

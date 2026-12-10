@@ -388,6 +388,8 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
     let rune_app = rune_app.on_focus(on_aux_focus).on_close(on_aux_close).on_ime(on_aux_ime);
     let app_handle = rune_app.handle();
     let mut spec = WindowSpec::from_app(format!("plugin-aux-{mailbox_key}"), rune_app)
+        .ambient_fps(crate::AMBIENT_FPS)
+        .unfocused_fps(crate::UNFOCUSED_FPS)
         // Cap auxiliary plugin windows to 2 CAMetalLayer drawables on macOS (main windows keep 3
         // for 120 Hz ProMotion smoothness). Ignored on Windows, Linux, and the web.
         .frame_latency(1);

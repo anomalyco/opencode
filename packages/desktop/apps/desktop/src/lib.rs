@@ -334,6 +334,16 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     }
 }
 
+/// Unsteered ambient frame cap (Hz) for focused windows: live input (keys, pointer, scroll,
+/// drags) and focus gain lift immediately to full display refresh rate, while unsteered
+/// background motion (long streaming replies, loaders) paces cleanly at 60 Hz.
+pub(crate) const AMBIENT_FPS: f32 = 60.0;
+/// Frame cap (Hz) for visible unfocused workspace windows: keeps streaming transcripts live on
+/// secondary displays without spinning unfocused windows at 120–160 Hz.
+pub(crate) const UNFOCUSED_FPS: f32 = 30.0;
+/// Frame cap (Hz) for visible unfocused utility/Settings windows.
+pub(crate) const SETTINGS_UNFOCUSED_FPS: f32 = 15.0;
+
 /// The app as it runs: its history, its storybook (⌘⇧D), its window chrome, and Rune's native
 /// Metal backend (`RUNE_GPU_BACKEND=wgpu` draws with wgpu again, no rebuild).
 pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
@@ -344,6 +354,8 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     let app = menubar::install(
         app
             .gpu_backend(rune::GpuBackend::Metal)
+            .ambient_fps(AMBIENT_FPS)
+            .unfocused_fps(UNFOCUSED_FPS)
             // Windows: opt into Rune's drag-only synchronized resize path so top/left-edge drags
             // keep text anchored instead of lurching and right/bottom expansion stays in step with
             // the border instead of exposing a black gap (`RUNE_RESIZE_SYNC=0` stays an

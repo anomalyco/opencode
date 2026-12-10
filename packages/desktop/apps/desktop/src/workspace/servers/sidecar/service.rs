@@ -79,6 +79,13 @@ const SHUTDOWN_DEADLINE_MS: u32 = 10_000;
 /// (`shutdownLogFlush`, `packages/client/src/service.ts:40-41`).
 const SHUTDOWN_LOG_FLUSH_MS: u32 = 1_500;
 const STOP_POLL_INTERVAL_MS: u32 = 50;
+/// Synchronous graceful-stop cap on app quit before escalating to force terminate, keeping
+/// `shutdown_on_quit` snappy instead of blocking the UI thread for the full daemon teardown budget.
+const QUIT_STOP_TIMEOUT_MS: u32 = 2_000;
+/// Bounded wait after `SIGKILL`/`TerminateProcess`: a force-killed process exits immediately
+/// unless wedged in uninterruptible kernel state.
+const FORCE_STOP_TIMEOUT_MS: u32 = 500;
+const FORCE_STOP_POLL_ATTEMPTS: u32 = FORCE_STOP_TIMEOUT_MS.div_ceil(STOP_POLL_INTERVAL_MS);
 
 /// EnsureTiming (packages/client/src/service-timing.ts:1-28).
 #[derive(Clone, Copy, Debug)]
@@ -108,6 +115,13 @@ const _: () = assert!(
         && DEFAULT_TIMING.stop_poll_interval.as_millis() * (DEFAULT_TIMING.stop_poll_attempts as u128)
             >= (SHUTDOWN_DEADLINE_MS + SHUTDOWN_LOG_FLUSH_MS) as u128
 );
+
+/// Bounded stop timing for synchronous app quit (`shutdown_on_quit`), capping the graceful wait
+/// to 2 s before escalating to [`process::terminate_force`].
+pub(super) const QUIT_TIMING: EnsureTiming = EnsureTiming {
+    stop_poll_attempts: QUIT_STOP_TIMEOUT_MS.div_ceil(STOP_POLL_INTERVAL_MS),
+    ..DEFAULT_TIMING
+};
 
 pub(super) struct EnsureOptions<'a> {
     pub(super) file: &'a Path,
@@ -669,15 +683,15 @@ pub(super) fn stop(file: &Path, pty: PtyMode, timing: EnsureTiming) -> Result<()
     Ok(())
 }
 
-/// 50ms cadence bounded by the service's shutdown deadline, for stop escalation
+/// 50ms cadence bounded by `attempts`, for stop escalation
 /// (`packages/client/src/effect/service.ts:166-168`).
-fn wait_until_stopped(pid: u32, timing: EnsureTiming) -> bool {
-    for attempt in 0..=timing.stop_poll_attempts {
+fn wait_until_stopped(pid: u32, interval: Duration, attempts: u32) -> bool {
+    for attempt in 0..=attempts {
         if !process::is_alive(pid) {
             return true;
         }
-        if attempt < timing.stop_poll_attempts {
-            std::thread::sleep(timing.stop_poll_interval);
+        if attempt < attempts {
+            std::thread::sleep(interval);
         }
     }
     false
@@ -689,10 +703,13 @@ fn terminate(file: &Path, info: &Info, timing: EnsureTiming) -> Result<(), Strin
     if !same_info(&current, info) {
         return Ok(());
     }
-    process::terminate_graceful(info.pid);
-    if !wait_until_stopped(info.pid, timing) {
+    let signaled = process::terminate_graceful(info.pid);
+    if !(signaled && wait_until_stopped(info.pid, timing.stop_poll_interval, timing.stop_poll_attempts))
+        && process::is_alive(info.pid)
+    {
         process::terminate_force(info.pid);
-        if !wait_until_stopped(info.pid, timing) {
+        let force_attempts = timing.stop_poll_attempts.min(FORCE_STOP_POLL_ATTEMPTS);
+        if !wait_until_stopped(info.pid, timing.stop_poll_interval, force_attempts) {
             return Err(format!("Server process {} is still running", info.pid));
         }
     }

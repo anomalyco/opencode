@@ -145,6 +145,7 @@ fn view_inner(
             {
                 let panel_sc = app.plugins.panel_scale.get();
                 let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
+                let zoom = crate::view::active_zoom(*app.zoom);
                 return app
                     .workspace_panes
                     .browser
@@ -152,8 +153,8 @@ fn view_inner(
                     .surface_el(
                         ["files-pdf-", sid, "-", path].concat(),
                         tid,
-                        scale / *app.zoom,
-                        *app.zoom,
+                        scale / zoom,
+                        zoom,
                         |s: &mut App| &mut s.workspace_panes.browser.host,
                         focus_pdf_tab,
                     )

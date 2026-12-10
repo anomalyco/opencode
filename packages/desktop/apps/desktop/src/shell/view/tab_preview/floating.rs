@@ -364,7 +364,7 @@ mod imp {
         let Some(slot) = app.kernel.slots.try_untracked(&TAB_PREVIEW_POPUP) else {
             return false;
         };
-        let zoom = (*app.zoom).clamp(0.25, 4.0);
+        let zoom = crate::view::effective_zoom(*app.zoom, cx.system_text_scale()).clamp(0.25, 4.0);
         let window_scale = sanitize_scale_factor(cx.env().scale / zoom);
         let win_id = &rune::Tracked::untracked(&app.window).id;
         // Read-only eligibility check during render: never construct `PopupHost`, attach native

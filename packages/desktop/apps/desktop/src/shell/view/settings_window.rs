@@ -25,7 +25,7 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
     let p = &pal(s.dark(cx));
     cx.time_scale(crate::knobs::time_scale(s));
     cx.reduced_motion(*s.appearance_state.reduced_motion);
-    let zoom = (*s.zoom).clamp(0.25, 4.0);
+    let zoom = super::effective_zoom(*s.zoom, cx.system_text_scale()).clamp(0.25, 4.0);
     let mac = cfg!(target_os = "macos");
     let custom_titlebar = mac || chrome().caption_row;
     let titlebar = custom_titlebar.then(|| {

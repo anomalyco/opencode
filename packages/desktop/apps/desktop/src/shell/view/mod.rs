@@ -80,9 +80,51 @@ pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> std::sync::Arc<Pal> 
     pal(s.dark(cx))
 }
 
-/// The window, at the app's zoom (Desktop's `setZoomFactor`): Rune lays the view out in the
-/// window's points over the zoom at its scale times the zoom (`Cx::zoom`), as Chromium folds a
-/// page zoom into the device scale, so every size, border, icon and motion is the zoomed one.
+/// Clamps OS accessibility text scaling (Windows `TextScaleFactor` 1.0..=2.25, GNOME
+/// `text-scaling-factor`) to a safe range where `1.0` is an exact no-op.
+const SYSTEM_TEXT_SCALE_MIN: f32 = 0.5;
+const SYSTEM_TEXT_SCALE_MAX: f32 = 3.0;
+/// Bounds on composited `user_zoom * system_text_scale` so combined UI zoom and OS
+/// accessibility scaling stay usable across chrome, popups, and embedded surfaces.
+const EFFECTIVE_ZOOM_MIN: f32 = 0.25;
+const EFFECTIVE_ZOOM_MAX: f32 = 4.0;
+
+thread_local! {
+    /// Most recently observed sanitized OS accessibility text scale (`Cx::system_text_scale`),
+    /// defaulting to `1.0` so unscaled environments and pre-view calls remain exact no-ops.
+    static SYSTEM_TEXT_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Sanitizes and clamps the OS accessibility text scale (`Cx::system_text_scale`).
+/// Non-finite, zero, or negative values fall back to `1.0`.
+pub(crate) fn sanitize_system_text_scale(raw: f32) -> f32 {
+    if raw.is_finite() && raw > 0.0 {
+        raw.clamp(SYSTEM_TEXT_SCALE_MIN, SYSTEM_TEXT_SCALE_MAX)
+    } else {
+        1.0
+    }
+}
+
+/// Composites the user's interface zoom (`App::zoom`) with `system_text_scale`.
+/// When `system_text_scale` is `1.0` (the default on macOS and unscaled Windows/Linux),
+/// returns `user_zoom` untouched so 1.0x is an exact no-op.
+pub(crate) fn effective_zoom(user_zoom: f32, system_text_scale: f32) -> f32 {
+    let text_scale = sanitize_system_text_scale(system_text_scale);
+    if (text_scale - 1.0).abs() < 1e-4 {
+        return user_zoom;
+    }
+    (user_zoom * text_scale).clamp(EFFECTIVE_ZOOM_MIN, EFFECTIVE_ZOOM_MAX)
+}
+
+/// Effective UI zoom for `user_zoom` using the latest observed OS text scale on the UI thread.
+pub(crate) fn active_zoom(user_zoom: f32) -> f32 {
+    effective_zoom(user_zoom, SYSTEM_TEXT_SCALE.with(std::cell::Cell::get))
+}
+
+/// The window, at the app's zoom (Desktop's `setZoomFactor`) composited with the OS
+/// accessibility text scale (`Cx::system_text_scale`): Rune lays the view out in the window's
+/// points over the zoom at its scale times the zoom (`Cx::zoom`), as Chromium folds a page zoom
+/// into the device scale, so every size, border, icon and motion is the zoomed one.
 pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.bump_view_runs();
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
@@ -90,7 +132,10 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(term) = s.kernel.slots.try_untracked(&crate::terminal::TERMINAL) {
         term.a11y_active.set(a11y_active);
     }
-    cx.zoom(*s.zoom);
+    let text_scale = sanitize_system_text_scale(cx.system_text_scale());
+    SYSTEM_TEXT_SCALE.with(|slot| slot.set(text_scale));
+    let zoom = effective_zoom(*s.zoom, text_scale);
+    cx.zoom(zoom);
     let p = &sync_window_palette(s, cx);
     session_view::knobs::sync_tables(&s.diag.knobs);
     s.appearance_state.motion.note_system(cx.system_reduced_motion());
@@ -109,9 +154,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     // A narrow window keeps top tabs' titlebar row in every layout, its tabs in a drawer.
     let layout = if narrow { crate::layout_state::TabLayout::Horizontal } else { s.tab_layout() };
     // A phone's notch, status bar and home indicator (a browser's safe area; zero natively).
-    let safe = cx.safe_area().map(|inset| inset / *s.zoom);
+    let safe = cx.safe_area().map(|inset| inset / zoom);
     session_view::style::set_safe_area(safe);
-    set_chrome(cx.chrome_insets(), *s.zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0);
+    set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0);
     session_view::style::set_narrow(narrow);
     session_view::style::set_pointer(cx.hover_none(), cx.touch_controls());
     // Timeline width sets the session column for everything this frame builds.
@@ -122,10 +167,10 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         cx.set_titlebar(if s.window.is_settings() {
             settings_mac_titlebar()
         } else {
-            mac_titlebar(layout, *s.zoom, chrome().bottom)
+            mac_titlebar(layout, zoom, chrome().bottom)
         });
     } else {
-        cx.titlebar_height(titlebar_height(*s.zoom));
+        cx.titlebar_height(titlebar_height(zoom));
     }
     // A system contrast theme draws them in its text colour, as Desktop's `window-text` (opencode#65324).
     cx.caption_color(if p.forced { p.text } else { caption_color(p.bg_deep) });
@@ -388,7 +433,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
                 chrome_now,
                 [insets.leading.to_bits(), insets.trailing.to_bits(), insets.height.to_bits(), insets.top.to_bits()],
                 opencode_i18n::locale().id(),
-                s.zoom.to_bits(),
+                effective_zoom(*s.zoom, cx.system_text_scale()).to_bits(),
                 *s.sidebar_open,
                 s.can_tear(),
                 crate::tab_hints::shown(s),
@@ -635,7 +680,7 @@ fn home_region(s: &App, p: &Pal, panel_sz: [f32; 2], win_sz: [f32; 2]) -> El {
     let inputs = (
         shell_region_stamp(p),
         [panel_sz[0].to_bits(), panel_sz[1].to_bits(), win_sz[0].to_bits(), win_sz[1].to_bits()],
-        s.zoom.to_bits(),
+        active_zoom(*s.zoom).to_bits(),
         (crate::icons::finish(s), project_servers_stamp(), crate::projects::home::store_version(), s.session_search.version()),
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::HomeMain),
         ["home", "home-projects-scroll", "home-projects-menu-scroll", "home-search-list", "browse-projects-scroll"]

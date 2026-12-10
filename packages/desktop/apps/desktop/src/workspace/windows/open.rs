@@ -405,7 +405,9 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             s.save_on_close();
         })
         .on_rest(crate::App::rest);
-    let mut spec = WindowSpec::from_app(format!("window-{id}"), app);
+    let mut spec = WindowSpec::from_app(format!("window-{id}"), app)
+        .ambient_fps(crate::AMBIENT_FPS)
+        .unfocused_fps(if is_settings { crate::SETTINGS_UNFOCUSED_FPS } else { crate::UNFOCUSED_FPS });
     // A harness's launch on the visible desktop: a process the user didn't start can't come to
     // the front, so its window would open behind theirs, covered, and stop drawing. Above every
     // window instead, without taking the focus.

@@ -73,7 +73,7 @@ fn certified_html_page(
     sid: &str,
     path: &str,
 ) -> Option<(u64, Arc<crate::files::html::Page>)> {
-    let zoom = *rune::Tracked::untracked(&app.zoom);
+    let zoom = crate::view::active_zoom(*rune::Tracked::untracked(&app.zoom));
     if !is_html_path(path)
         || (zoom - 1.0).abs() > 1e-4
         || app.settings_open()
@@ -148,7 +148,7 @@ pub(crate) fn pose_chrome_stamp(app: &App) -> u64 {
     let mut h = DefaultHasher::new();
     (
         view_sid,
-        rune::Tracked::untracked(&app.zoom).to_bits(),
+        crate::view::active_zoom(*rune::Tracked::untracked(&app.zoom)).to_bits(),
         opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
         ps.opened,
         ps.side,
@@ -260,7 +260,7 @@ fn narrow_files_selected(app: &App, sid: &str) -> Option<String> {
 /// Reads `LINE_COMMENTS` tracked: the narrow view caches on `Dep::Files` only, so a comment,
 /// selection, focus or mode change must rebuild it (dropping the layer) through this stamp.
 fn certified_narrow_code(app: &App, sid: &str, path: &str) -> Option<u64> {
-    let zoom = *rune::Tracked::untracked(&app.zoom);
+    let zoom = crate::view::active_zoom(*rune::Tracked::untracked(&app.zoom));
     if (zoom - 1.0).abs() > 1e-4
         || app.settings_open()
         || app.fixture_run.stage.is_some()

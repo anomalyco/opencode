@@ -101,7 +101,7 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
         return no_server_home(s, p);
     }
     let selected = s.home_selected();
-    let panel = if panel_w > 0.0 { panel_w } else { 1280.0 / s.zoom.max(1e-3) - s.sidebar_shown_w() - 16.0 };
+    let panel = if panel_w > 0.0 { panel_w } else { 1280.0 / super::active_zoom(*s.zoom).max(1e-3) - s.sidebar_shown_w() - 16.0 };
     let window_w = if window[0] > 0.0 { window[0] } else { panel + s.sidebar_shown_w() + 16.0 };
     let window_h = if window[1] > 0.0 { window[1] } else { 800.0 };
     let tier = Tier::of(window_w);
