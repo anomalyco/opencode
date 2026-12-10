@@ -22,6 +22,7 @@ import { Session } from "../../session.js"
 import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
+import { VideoGeneration } from "../../video-generation.js"
 import { collectBoundedResponseBody } from "../http-body.js"
 
 export const name = "generate_image"
@@ -67,7 +68,7 @@ export const Input = Schema.Struct({
   }),
   path: Schema.optionalKey(Schema.String).annotate({
     description:
-      "Where to save the image, relative to the session directory or absolute. The extension is replaced with the image's real format, and an existing file is overwritten. Defaults to a new file in the session's temp folder.",
+      "Where to save the image, relative to the session directory or absolute. The extension is replaced with the image's real format, and existing files are overwritten. Further images from the same request go next to it with -1, -2, … before the extension. Defaults to a new file in the session's temp folder.",
   }),
 })
 
@@ -323,47 +324,61 @@ export const Plugin = {
                       orElse: () => Effect.fail(new Error("Image generation timed out after 30 minutes.")),
                     }),
                   )
-                const image = result.images[0]
-                if (!image) return yield* Effect.fail(new Error(`${ref} returned no image.`))
-                const bytes = Buffer.from(image.data, "base64")
-                const mime = Mime.detectMedia(bytes)
-                const file = stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png")
-                // The edit prompt covered the requested path. Re-check deny rules before writing once the background
-                // call finishes, and ask before replacing a different existing file.
-                const saved = target
-                  ? yield* Effect.gen(function* () {
-                      const changed = file !== target.absolute
-                      const actual =
-                        changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
-                      if (actual.externalDirectory) {
-                        yield* permission.assertNotDenied({
-                          action: "external_directory",
-                          resources: [actual.externalDirectory.resource],
-                          ...Permission.invocation(context),
+                if (result.images.length === 0) return yield* Effect.fail(new Error(`${ref} returned no image.`))
+                // All or nothing: a failed check or write removes the images already saved.
+                const written: string[] = []
+                yield* Effect.forEach(result.images, (image, index) =>
+                  Effect.gen(function* () {
+                    const bytes = Buffer.from(image.data, "base64")
+                    const mime = Mime.detectMedia(bytes)
+                    const file = VideoGeneration.videoPath(stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png"), index)
+                    // The edit prompt covered the requested path. Re-check deny rules before writing once the background
+                    // call finishes, and ask before replacing a different existing file.
+                    const saved = target
+                      ? yield* Effect.gen(function* () {
+                          const changed = file !== target.absolute
+                          const actual =
+                            changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
+                          if (actual.externalDirectory) {
+                            yield* permission.assertNotDenied({
+                              action: "external_directory",
+                              resources: [actual.externalDirectory.resource],
+                              ...Permission.invocation(context),
+                            })
+                          }
+                          const replaces =
+                            changed &&
+                            (yield* files.stat(actual.absolute).pipe(
+                              Effect.as(true),
+                              Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
+                            ))
+                          const request = {
+                            action: "edit",
+                            resources: [actual.resource],
+                            ...Permission.invocation(context),
+                          }
+                          yield* replaces
+                            ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
+                            : permission.assertNotDenied(request)
+                          return actual.absolute
                         })
-                      }
-                      const replaces =
-                        changed &&
-                        (yield* files.stat(actual.absolute).pipe(
-                          Effect.as(true),
-                          Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-                        ))
-                      const request = {
-                        action: "edit",
-                        resources: [actual.resource],
-                        ...Permission.invocation(context),
-                      }
-                      yield* replaces
-                        ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                        : permission.assertNotDenied(request)
-                      return actual.absolute
-                    })
-                  : file
-                yield* files.write(saved, bytes)
+                      : file
+                    yield* files.write(saved, bytes)
+                    written.push(saved)
+                  }),
+                ).pipe(
+                  Effect.onError(() =>
+                    Effect.forEach(written, (file) => files.remove(file).pipe(Effect.ignore), { discard: true }),
+                  ),
+                )
                 return [
-                  `Image request finished. Saved image: ${saved} (${ref}).`,
+                  written.length === 1
+                    ? `Image request finished. Saved image: ${written[0]} (${ref}).`
+                    : `Image request finished. Saved ${written.length} images: ${written.join(", ")} (${ref}).`,
                   ...(result.warnings ?? []).map((warning) => `Note: ${warning}.`),
-                  "Use the read tool on this path to view the image.",
+                  written.length === 1
+                    ? "Use the read tool on this path to view the image."
+                    : "Use the read tool on these paths to view the images.",
                 ].join("\n")
               }).pipe(
                 // The job keeps this text, so a restart can still deliver the outcome.
