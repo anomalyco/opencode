@@ -20,8 +20,11 @@ use rune::machine::{Attempt, Effects, Seq};
 use serde_json::Value;
 
 pub use wire::PickerRead;
-pub(crate) use wire::{PickerReadReply, canonical_dir, execute};
-use wire::{extract_list, extract_list_owned};
+pub(crate) use wire::{
+    JsonScanner, PickerReadReply, PreparsedCatalog, ResolvedStaged, canonical_dir, execute,
+    fetch_integrations, fetch_staged, take_preparsed,
+};
+use wire::{extract_list, extract_list_owned, resolve_reply};
 
 use crate::list_intern::StoredList;
 use crate::{ConnectHost, ConnectJob, ConnectRequest};
@@ -98,18 +101,17 @@ fn is_kept_dir(key: &str, keep_dirs: &[&str]) -> bool {
     !key.is_empty() && keep_dirs.iter().copied().any(|d| !d.is_empty() && (d == key || dir_eq(d, key)))
 }
 
-/// Syncs a landed `/api/provider` or `/api/integration` reply into `Catalogs` for `(server, dir)`
-/// (and optionally its canonical directory `canon`), parsing the JSON payload once.
-fn sync_catalogs_slots(host: &mut dyn ConnectHost, list: PickerList, dir: &str, canon: Option<&str>, value: &Value) {
-    let server = host.server_key();
-    let dir = (!dir.is_empty()).then_some(dir);
-    let canon = canon.filter(|c| !c.is_empty());
-    let evicted = match list {
-        PickerList::Providers => host.catalogs_mut().store_providers(&server, dir, canon, crate::catalog::parse_providers(value)),
-        PickerList::Integrations => host.catalogs_mut().store_integrations(&server, dir, canon, opencode_kit::integration::parse_integrations(value)),
-        PickerList::Config | PickerList::Models | PickerList::Agents => return,
+/// Installs an off-UI parsed `Providers` or `Integrations` catalog into `Catalogs` for
+/// `(server, dir)` (and optional canonical alias `canon`), evicting aligned `PickerReads` slots.
+fn install_catalog_preparsed(host: &mut dyn ConnectHost, list: PickerList, dir: &str, canon: Option<&str>, catalog: PreparsedCatalog) -> bool {
+    let (server, dir, canon) = (host.server_key(), (!dir.is_empty()).then_some(dir), canon.filter(|c| !c.is_empty()));
+    let evicted = match catalog {
+        PreparsedCatalog::Providers(items) => host.catalogs_mut().store_providers(&server, dir, canon, items),
+        PreparsedCatalog::Integrations(items) => host.catalogs_mut().store_interned_integrations(&server, dir, canon, items),
+        PreparsedCatalog::None => return false,
     };
     drop_evicted(host, list, &evicted);
+    true
 }
 
 /// Per-location fetch state for a single catalog (`/api/{provider,config,model,agent,integration}`).
@@ -181,8 +183,8 @@ enum CatalogEvent<'a> {
     Refresh { active_dir: Option<&'a str> },
     Updated { loc: Option<&'a str>, active_dir: Option<&'a str>, server_dir: Option<&'a str>, now: f64 },
     Tick { now: f64 },
-    Reply { dir: &'a str, attempt: Attempt, read: PickerRead, value: Option<(&'a Value, Option<&'a str>)>, client_error: bool, connected: bool },
-    Seed { dir: &'a str, reply: &'a Value },
+    Reply { dir: &'a str, attempt: Attempt, read: PickerRead, payload: Option<(StoredList, Option<&'a str>)>, client_error: bool, connected: bool },
+    Seed { dir: &'a str, stored: StoredList, canon: Option<&'a str> },
 }
 
 enum CatalogEffect {
@@ -273,8 +275,7 @@ impl LocationCatalog {
         }
     }
 
-    fn store_loaded(&mut self, dir: &str, list: &Value, canon: Option<&str>) -> u64 {
-        let stored = StoredList::intern(self.kind, list);
+    fn store_stored(&mut self, dir: &str, stored: StoredList, canon: Option<&str>) -> u64 {
         let cid = stored.content_id;
         let alias = canon.filter(|c| !c.is_empty() && *c != dir);
         self.evict_if_full(dir, dir, alias);
@@ -282,6 +283,10 @@ impl LocationCatalog {
         self.set_slot(dir.to_owned(), CatalogSlot::Loaded { list: stored.clone(), rev });
         self.set_canon_slot(dir, alias, stored, rev);
         cid
+    }
+
+    fn store_loaded(&mut self, dir: &str, list: &Value, canon: Option<&str>) -> u64 {
+        self.store_stored(dir, StoredList::intern(self.kind, list), canon)
     }
 
     fn schedule_slot(&mut self, dir: &str, now: f64) {
@@ -392,32 +397,23 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
                 effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64((due - now).max(0.0))));
             }
         }
-        CatalogEvent::Reply { dir, attempt, read, value, client_error, connected } => {
+        CatalogEvent::Reply { dir, attempt, read, payload, client_error, connected } => {
             let matches = matches!(state.slots.get(dir), Some(CatalogSlot::Loading { attempt: cur, .. }) if *cur == attempt);
-            if !matches {
-                return effects;
-            }
-            if let Some((list, canon)) = value {
-                let cid = state.store_loaded(dir, list, canon);
-                effects.push(CatalogEffect::Changed(cid));
+            if !matches { return effects; }
+            if let Some((stored, canon)) = payload {
+                effects.push(CatalogEffect::Changed(state.store_stored(dir, stored, canon)));
             } else {
                 let (list, rev) = state.remove_slot(dir).map_or((None, 0), CatalogSlot::take_list);
                 if connected && !client_error {
-                    let next = read.failed();
                     state.set_slot(dir.to_owned(), CatalogSlot::Loading { attempt, list, rev });
-                    effects.push(CatalogEffect::Fetch { dir: dir_opt(dir), attempt, read: next });
+                    effects.push(CatalogEffect::Fetch { dir: dir_opt(dir), attempt, read: read.failed() });
                 } else {
                     state.set_slot(dir.to_owned(), CatalogSlot::Failed { list, rev });
                 }
             }
         }
-        CatalogEvent::Seed { dir, reply } => {
-            let Some(raw) = extract_list(Some(reply)) else {
-                return effects;
-            };
-            let canon = canonical_dir(Some(reply)).map(str::to_owned);
-            let alias = canon.as_deref().filter(|c| !c.is_empty() && *c != dir);
-            let stored = StoredList::intern(state.kind, raw);
+        CatalogEvent::Seed { dir, stored, canon } => {
+            let alias = canon.filter(|c| !c.is_empty() && *c != dir);
             let cid = stored.content_id;
             let rev = state.next_rev();
             match state.slots.get_mut(dir) {
@@ -593,7 +589,8 @@ pub fn first(host: &mut dyn ConnectHost, replies: [Option<Value>; 4]) {
     for (list, reply) in PickerList::ALL.into_iter().zip(replies) {
         let extracted = extract_list_owned(reply);
         if list == PickerList::Providers && let Some((v, canon)) = &extracted {
-            sync_catalogs_slots(host, list, "", canon.as_deref(), v);
+            let providers = PreparsedCatalog::Providers(crate::catalog::parse_providers(v));
+            install_catalog_preparsed(host, list, "", canon.as_deref(), providers);
         }
         let borrowed = extracted.as_ref().map(|(v, c)| (v, c.as_deref()));
         step_and_run(host, list, CatalogEvent::BootReply(borrowed), extracted.as_ref().map(|(v, _)| v), None);
@@ -732,10 +729,17 @@ pub(crate) fn invalidate_non_default(host: &mut dyn ConnectHost) {
     }
 }
 
-/// Records a catalog returned by a location-scoped catalog sync (`catalog::apply_read`) into
-/// `dir`'s slot and projects onto the picker only if `dir` is the active (or fallback) location.
+/// Records a raw-`Value` catalog sync reply into `dir`'s slot and projects when active/fallback.
 pub(crate) fn seed(host: &mut dyn ConnectHost, list: PickerList, dir: Option<&str>, reply: &Value) {
-    step_and_run(host, list, CatalogEvent::Seed { dir: dir.unwrap_or_default(), reply }, extract_list(Some(reply)), None);
+    let Some(raw) = extract_list(Some(reply)) else { return };
+    let stored = StoredList::intern(list, raw);
+    let canon = canonical_dir(Some(reply));
+    step_and_run(host, list, CatalogEvent::Seed { dir: dir.unwrap_or_default(), stored, canon }, Some(raw), None);
+}
+
+/// Records an off-UI pre-interned catalog into `dir`'s slot with zero UI-thread JSON work.
+pub(crate) fn seed_preparsed(host: &mut dyn ConnectHost, list: PickerList, dir: Option<&str>, stored: StoredList, canon: Option<&str>) {
+    step_and_run(host, list, CatalogEvent::Seed { dir: dir.unwrap_or_default(), stored, canon }, None, None);
 }
 
 /// Dispatches any coalesced catalog reads whose deadline has elapsed and schedules the next wake.
@@ -748,21 +752,21 @@ pub fn poll(host: &mut dyn ConnectHost, now: f64, tx: &mut Tx) {
 }
 
 fn request(host: &mut dyn ConnectHost, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) {
-    host.spawn_job(ConnectJob::Server {
-        delay: read.delay(),
-        request: ConnectRequest::PickerRead { generation, list, dir, read },
-    });
+    host.spawn_job(ConnectJob::Server { delay: read.delay(), request: ConnectRequest::PickerRead { generation, list, dir, read } });
 }
 
 pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut Tx) {
     let PickerReadReply { generation, list, dir, read, value, client_error } = reply;
     let slot = dir.as_deref().unwrap_or_default();
-    let extracted = extract_list_owned(value);
+    let (stored_opt, canon, catalog, fresh) = match resolve_reply(list, value) {
+        Some(p) => (Some(p.stored), p.canon, p.catalog, p.fresh),
+        None => (None, None, PreparsedCatalog::None, None),
+    };
+    let payload = stored_opt.map(|s| (s, canon.as_deref()));
     let connected = host.server_connected();
-    let borrowed = extracted.as_ref().map(|(v, c)| (v, c.as_deref()));
     let effects = step_catalog(
         host.picker_reads_mut().catalog_mut(list),
-        CatalogEvent::Reply { dir: slot, attempt: generation, read, value: borrowed, client_error, connected },
+        CatalogEvent::Reply { dir: slot, attempt: generation, read, payload, client_error, connected },
     );
     let landed = match &effects {
         Effects::None => false,
@@ -770,22 +774,13 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
         Effects::Two(a, b) => matches!(a, CatalogEffect::Changed(_)) || matches!(b, CatalogEffect::Changed(_)),
         Effects::Many(v) => v.iter().any(|e| matches!(e, CatalogEffect::Changed(_))),
     };
-    let mut catalog_updated = false;
-    if landed
-        && matches!(list, PickerList::Providers | PickerList::Integrations)
-        && let Some((list_val, canon)) = &extracted
-    {
-        let canon = canon.as_deref().filter(|c| {
-            !c.is_empty() && *c != slot && !host.picker_reads().catalog(list).slots.get(*c).is_some_and(CatalogSlot::is_in_flight)
-        });
-        sync_catalogs_slots(host, list, slot, canon, list_val);
-        catalog_updated = true;
-    }
-    let projected = run_effects(host, list, effects, extracted.as_ref().map(|(v, _)| v), Some(tx));
+    let alias = canon.as_deref().filter(|c| {
+        !c.is_empty() && *c != slot && !host.picker_reads().catalog(list).slots.get(*c).is_some_and(CatalogSlot::is_in_flight)
+    });
+    let catalog_updated = landed && install_catalog_preparsed(host, list, slot, alias, catalog);
+    let projected = run_effects(host, list, effects, fresh.as_ref(), Some(tx));
     if catalog_updated {
-        if !projected {
-            tx.instant();
-        }
+        if !projected { tx.instant(); }
         crate::catalogs_changed(host, tx);
     }
 }
