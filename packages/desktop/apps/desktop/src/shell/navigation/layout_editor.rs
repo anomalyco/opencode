@@ -55,66 +55,40 @@ struct SampleRow<'a> {
     dot: Option<Color>,
 }
 
+fn meta(p: &Pal, s: &str) -> El {
+    text(s.to_owned()).font(SUB_META).color(p.faint).truncate()
+}
+
+/// An icon, followed by its name when the item's form is `Name`.
+fn icon_item(p: &Pal, layout: &RowLayout, fi: FormItem, glyph: &'static rune::Icon, name: &str) -> El {
+    let r = row().gap(3.0).center_y().child(icon(glyph, 12.0).color(p.icon_muted));
+    if layout.form(fi) == ItemForm::Name { r.child(meta(p, name)) } else { r }
+}
+
 fn sample_item_el(s: &App, p: &Pal, item: RowItem, layout: &RowLayout, sample: &SampleRow<'_>) -> Option<El> {
+    let avatar = || el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, None, "opencode"));
     match item {
         // Match `packages/app/src/shell/navigation/layout-editor.tsx` preview rows (`directory: "/opencode"`).
         RowItem::Title => Some(text(sample.title.to_owned()).font(UI_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate()),
         RowItem::Time => Some(text(sample.age.to_owned()).font(SUB_META).color(p.faint)),
-        RowItem::ProjectName => match layout.form(FormItem::ProjectName) {
-            ItemForm::Icon => Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, None, "opencode"))),
-            ItemForm::Name => Some(
-                row()
-                    .gap(4.0)
-                    .center_y()
-                    .child(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, None, "opencode")))
-                    .child(text("opencode".to_owned()).font(SUB_META).color(p.faint).truncate()),
-            ),
-            ItemForm::Text => Some(text("opencode".to_owned()).font(SUB_META).color(p.faint).truncate()),
-        },
-        RowItem::Branch => {
-            let mut r = row().gap(3.0).center_y().child(icon(&ic::BRANCH, 12.0).color(p.icon_muted));
-            if layout.form(FormItem::Branch) == ItemForm::Name {
-                r = r.child(text(sample.branch.to_owned()).font(SUB_META).color(p.faint).truncate());
-            }
-            Some(r)
-        }
-        RowItem::Worktree => {
-            let mut r = row().gap(3.0).center_y().child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted));
-            if layout.form(FormItem::Worktree) == ItemForm::Name {
-                r = r.child(text("opencode-sidebar".to_owned()).font(SUB_META).color(p.faint).truncate());
-            }
-            Some(r)
-        }
-        RowItem::Server => {
-            let name = sample.server?;
-            let mut r = row().gap(3.0).center_y().child(icon(&ic::SERVER, 12.0).color(p.icon_muted));
-            if layout.form(FormItem::Server) == ItemForm::Name {
-                r = r.child(text(name.to_owned()).font(SUB_META).color(p.faint).truncate());
-            }
-            Some(r)
-        }
+        RowItem::ProjectName => Some(match layout.form(FormItem::ProjectName) {
+            ItemForm::Icon => avatar(),
+            ItemForm::Name => row().gap(4.0).center_y().child(avatar()).child(meta(p, "opencode")),
+            ItemForm::Text => meta(p, "opencode"),
+        }),
+        RowItem::Branch => Some(icon_item(p, layout, FormItem::Branch, &ic::BRANCH, sample.branch)),
+        RowItem::Worktree => Some(icon_item(p, layout, FormItem::Worktree, &ic::OUTLINE_WORKTREE, "opencode-sidebar")),
+        RowItem::Server => Some(icon_item(p, layout, FormItem::Server, &ic::SERVER, sample.server?)),
         RowItem::Subagents => (sample.subagents > 0).then(|| text(plural!("navigation.running", sample.subagents)).font(SUB_META).color(p.faint)),
     }
 }
 
 fn preview_row(s: &App, p: &Pal, layout: &RowLayout, sample: &SampleRow<'_>) -> El {
     let mut c = col().key(sample.key).w_full().px(8.0).py(5.0).gap(2.0).radius(6.0);
-    for (idx, lane) in [&layout.line1, &layout.line2, &layout.line3].into_iter().enumerate() {
-        if lane.is_empty() {
-            continue;
-        }
-        let mut line = row().w_full().gap(6.0).center_y();
-        if idx == 0
-            && let Some(col) = sample.dot
-        {
-            line = line.child(el().size(6.0, 6.0).radius(3.0).fill(col));
-        }
-        for &item in lane {
-            if let Some(node) = sample_item_el(s, p, item, layout, sample) {
-                line = line.child(node);
-            }
-        }
-        c = c.child(line);
+    for (idx, lane) in [&layout.line1, &layout.line2, &layout.line3].into_iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+        let dot = sample.dot.filter(|_| idx == 0).map(|col| el().size(6.0, 6.0).radius(3.0).fill(col));
+        let items = lane.iter().filter_map(|&item| sample_item_el(s, p, item, layout, sample));
+        c = c.child(row().w_full().gap(6.0).center_y().children(dot).children(items));
     }
     c
 }
@@ -130,13 +104,7 @@ fn build_item_menu(layout: &RowLayout, item: RowItem) -> Menu {
         .item(Item::new("nle:left", t!("navigation.layout.moveLeft")).enabled(ordered && pos > 0))
         .item(Item::new("nle:right", t!("navigation.layout.moveRight")).enabled(ordered && pos + 1 < items.len()))
         .separator();
-    for target in Lane::ALL {
-        if target == lane {
-            continue;
-        }
-        if item == RowItem::Title && target == Lane::Hidden {
-            continue;
-        }
+    for target in Lane::ALL.into_iter().filter(|&l| l != lane && !(item == RowItem::Title && l == Lane::Hidden)) {
         let lbl = match target {
             Lane::Line1 => t!("navigation.layout.moveTo.line1"),
             Lane::Line2 => t!("navigation.layout.moveTo.line2"),
@@ -157,16 +125,13 @@ fn build_item_menu(layout: &RowLayout, item: RowItem) -> Menu {
 
 fn apply_item_menu(s: &mut App, item: RowItem, picked: &str) {
     let Some(cur) = super::state(s).layout_editor.clone() else { return };
-    let next = match picked {
-        "nle:left" => cur.nudge_item(item, -1),
-        "nle:right" => cur.nudge_item(item, 1),
-        "nle:to:line1" => cur.move_item(item, Lane::Line1, None),
-        "nle:to:line2" => cur.move_item(item, Lane::Line2, None),
-        "nle:to:line3" => cur.move_item(item, Lane::Line3, None),
-        "nle:to:hidden" => cur.move_item(item, Lane::Hidden, None),
-        "nle:form:icon" => if let Some(fi) = item.form_item() { cur.set_form(fi, ItemForm::Icon) } else { cur },
-        "nle:form:name" => if let Some(fi) = item.form_item() { cur.set_form(fi, ItemForm::Name) } else { cur },
-        "nle:form:text" => if let Some(fi) = item.form_item() { cur.set_form(fi, ItemForm::Text) } else { cur },
+    let lane = picked.strip_prefix("nle:to:").and_then(|n| Lane::ALL.into_iter().find(|l| l.name() == n));
+    let form = picked.strip_prefix("nle:form:").and_then(|n| ItemForm::ALL.into_iter().find(|f| f.name() == n));
+    let next = match (picked, lane, form, item.form_item()) {
+        ("nle:left", ..) => cur.nudge_item(item, -1),
+        ("nle:right", ..) => cur.nudge_item(item, 1),
+        (_, Some(lane), ..) => cur.move_item(item, lane, None),
+        (_, None, Some(form), Some(fi)) => cur.set_form(fi, form),
         _ => cur,
     };
     super::state_mut(s).layout_editor = Some(next);
@@ -176,63 +141,42 @@ fn lane_view(s: &App, p: &Pal, layout: &RowLayout, lane: Lane) -> El {
     let items = layout.lane(lane);
     let mut chips = row().w_full().gap(6.0).wrap().center_y();
     if items.is_empty() {
-        let msg = if lane == Lane::Hidden {
-            t!("navigation.layout.emptyLane")
-        } else {
-            t!("navigation.layout.emptyLine")
-        };
+        let msg = if lane == Lane::Hidden { t!("navigation.layout.emptyLane") } else { t!("navigation.layout.emptyLine") };
         chips = chips.child(text(msg).font(UI_SMALL).color(p.faint));
-    } else {
-        for &item in items {
-            let anchor = format!("nle-chip-{}", item.name());
-            let open = s.popup.open_at(&anchor);
-            let mut chip = row()
-                .key(anchor.clone())
-                .role("button")
-                .label(item.label())
-                .expanded(open)
-                .h(28.0)
-                .px(10.0)
-                .gap(6.0)
-                .center_y()
-                .radius(6.0)
-                .border(0.5, p.border_muted)
-                .fill(if open { p.pressed } else { p.layer1 })
-                .hover(if open { p.pressed } else { p.hover })
-                .press(p.pressed)
-                .focus_inset(p)
-                .menu_button(anchor.clone(), move |s: &mut App, tx: &mut Tx| {
-                    let Some(cur) = super::state(s).layout_editor.clone() else { return };
-                    let menu = build_item_menu(&cur, item);
-                    popup::open(s, menu, anchor.clone(), tx, move |s: &mut App, picked, tx| {
-                        if let Some(id) = picked {
-                            tx.instant();
-                            apply_item_menu(s, item, id);
-                        }
-                    });
-                })
-                .child(text(item.label()).font(UI_SMALL).color(p.text));
-            if item == RowItem::Title {
-                chip = chip.child(text(t!("navigation.layout.required")).font(SUB_META).color(p.faint));
-            }
-            chips = chips.child(chip);
-        }
     }
-    col()
-        .key(format!("nle-lane-{}", lane.name()))
-        .w_full()
-        .gap(6.0)
-        .child(text(lane.label()).font(LANE_HEAD).color(p.muted))
-        .child(
-            el()
-                .w_full()
-                .min_h(44.0)
-                .padding(8.0)
-                .radius(8.0)
-                .border(0.5, p.border_muted)
-                .fill(p.bg_deep)
-                .child(chips),
-        )
+    for &item in items {
+        let anchor = format!("nle-chip-{}", item.name());
+        let open = s.popup.open_at(&anchor);
+        let chip = row()
+            .key(anchor.clone())
+            .role("button")
+            .label(item.label())
+            .expanded(open)
+            .h(28.0)
+            .px(10.0)
+            .gap(6.0)
+            .center_y()
+            .radius(6.0)
+            .border(0.5, p.border_muted)
+            .fill(if open { p.pressed } else { p.layer1 })
+            .hover(if open { p.pressed } else { p.hover })
+            .press(p.pressed)
+            .focus_inset(p)
+            .menu_button(anchor.clone(), move |s: &mut App, tx: &mut Tx| {
+                let Some(cur) = super::state(s).layout_editor.clone() else { return };
+                popup::open(s, build_item_menu(&cur, item), anchor.clone(), tx, move |s: &mut App, picked, tx| {
+                    if let Some(id) = picked {
+                        tx.instant();
+                        apply_item_menu(s, item, id);
+                    }
+                });
+            })
+            .child(text(item.label()).font(UI_SMALL).color(p.text))
+            .children((item == RowItem::Title).then(|| text(t!("navigation.layout.required")).font(SUB_META).color(p.faint)));
+        chips = chips.child(chip);
+    }
+    let well = el().w_full().min_h(44.0).padding(8.0).radius(8.0).border(0.5, p.border_muted).fill(p.bg_deep).child(chips);
+    col().key(format!("nle-lane-{}", lane.name())).w_full().gap(6.0).child(text(lane.label()).font(LANE_HEAD).color(p.muted)).child(well)
 }
 
 pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
@@ -241,30 +185,21 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     };
     let is_default = *layout == RowLayout::default();
 
-    let preview = col()
-        .key("navigation-layout-preview")
-        .w_full()
-        .padding(12.0)
-        .gap(4.0)
-        .radius(8.0)
-        .border(0.5, p.border_muted)
-        .fill(p.bg_deep)
-        .child(preview_row(s, p, layout, &SampleRow { key: "nle-sample-1", title: t!("navigation.status.working"), branch: "dev", server: None, age: "now", subagents: 2, dot: Some(p.accent) }))
-        .child(preview_row(s, p, layout, &SampleRow { key: "nle-sample-2", title: t!("navigation.status.approval"), branch: "sidebar-tests", server: None, age: "2m", subagents: 0, dot: Some(p.v1_icon_warning) }))
-        .child(preview_row(s, p, layout, &SampleRow { key: "nle-sample-3", title: t!("navigation.status.unread"), branch: "dev", server: Some("devbox"), age: "14m", subagents: 0, dot: Some(p.bg_accent) }))
-        .child(preview_row(s, p, layout, &SampleRow { key: "nle-sample-4", title: t!("navigation.status.failed"), branch: "redirects", server: None, age: "3h", subagents: 0, dot: Some(p.danger) }));
+    let preview = col().key("navigation-layout-preview").w_full().padding(12.0).gap(4.0).radius(8.0).border(0.5, p.border_muted).fill(p.bg_deep)
+        .children(
+            [
+                ("nle-sample-1", t!("navigation.status.working"), "dev", None, "now", 2, p.accent),
+                ("nle-sample-2", t!("navigation.status.approval"), "sidebar-tests", None, "2m", 0, p.v1_icon_warning),
+                ("nle-sample-3", t!("navigation.status.unread"), "dev", Some("devbox"), "14m", 0, p.bg_accent),
+                ("nle-sample-4", t!("navigation.status.failed"), "redirects", None, "3h", 0, p.danger),
+            ]
+            .map(|(key, title, branch, server, age, subagents, dot)| {
+                preview_row(s, p, layout, &SampleRow { key, title, branch, server, age, subagents, dot: Some(dot) })
+            }),
+        );
+    let lanes = col().w_full().gap(12.0).children(Lane::ALL.map(|lane| lane_view(s, p, layout, lane)));
 
-    let mut lanes = col().w_full().gap(12.0);
-    for lane in Lane::ALL {
-        lanes = lanes.child(lane_view(s, p, layout, lane));
-    }
-
-    let header = col()
-        .w_full()
-        .px(20.0)
-        .pt(16.0)
-        .pb(12.0)
-        .gap(4.0)
+    let header = col().w_full().px(20.0).pt(16.0).pb(12.0).gap(4.0)
         .child(text(t!("navigation.layout.title")).font(TITLE_FONT).color(p.text))
         .child(text(t!("navigation.layout.description")).font(BODY).color(p.muted));
 
@@ -278,13 +213,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
             .key("nle-reset")
             .role("button")
             .label_static(t!("navigation.layout.reset"))
-            .h(28.0)
-            .px(10.0)
-            .gap(6.0)
-            .radius(6.0)
-            .center_y()
-            .hover(p.hover)
-            .focus_inset(p)
+            .h(28.0).px(10.0).gap(6.0).radius(6.0).center_y().hover(p.hover).focus_inset(p)
             .on_press(|s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 super::state_mut(s).layout_editor = Some(RowLayout::default());
@@ -296,12 +225,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let k = &kit(p);
     let cancel_btn = button(t!("common.cancel"), ButtonVariant::Ghost).on_press(close).build(k).key("nle-cancel");
     let done_btn = button(t!("navigation.layout.done"), ButtonVariant::Submit).on_press(save).build(k).key("nle-done");
-    let footer = row()
-        .w_full()
-        .px(20.0)
-        .py(12.0)
-        .gap(8.0)
-        .center_y()
+    let footer = row().w_full().px(20.0).py(12.0).gap(8.0).center_y()
         .border_sides([0.5, 0.0, 0.0, 0.0], p.border_muted)
         .children(reset_btn)
         .child(spacer())
