@@ -563,10 +563,12 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
         Request::ServersChanged => crate::plugin_host::servers_changed(app, tx),
         Request::SetModelBadges { vm, badges } => {
             app.plugins.set_model_badges(plugin, vm, badges);
+            crate::plugin_host::dormant::note_badge_scope(app, plugin);
             tx.instant();
         }
         Request::SetGoUsage { vm, go } => {
             app.plugins.set_go_usage(plugin, vm, go);
+            crate::plugin_host::dormant::note_badge_scope(app, plugin);
             tx.instant();
         }
         Request::OpenTab { server, session_id, draft_id, directory, focus } => {

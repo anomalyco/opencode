@@ -4,6 +4,7 @@ pub mod app_half;
 pub(crate) mod boot;
 pub(crate) mod dormant;
 mod dormant_sweep;
+pub(crate) mod event_wakes;
 mod first_screen;
 pub(crate) mod hot;
 pub(crate) mod lifecycle;

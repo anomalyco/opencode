@@ -429,6 +429,9 @@ fn header(p: &Pal, lp: &Plugin) -> El {
         button(t!("rune.plugins.reload").to_owned(), ButtonVariant::Ghost)
             .on_press(move |app: &mut App, tx: &mut Tx| {
                 tx.instant();
+                if app.plugins.find(&id).is_some_and(|i| matches!(app.plugins.list[i].life, Life::Dormant)) {
+                    app.plugins.clear_model_badges(&id, None);
+                }
                 if dormant::wake(app, &id, dormant::Why::Use) {
                     return;
                 }

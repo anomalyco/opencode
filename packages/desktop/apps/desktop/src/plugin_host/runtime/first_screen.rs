@@ -34,21 +34,86 @@ use crate::route::Route;
 
 use super::sources;
 
+/// Whether `record`'s recorded `file_viewers` match any open `file://<path>` tab instance.
+/// Returns `true` conservatively when a viewer entry lacks a plain non-empty `extensions` list
+/// and at least one file path tab is open.
+pub(super) fn needs_file_viewer(
+    record: &opencode_plugin_runtime::dormant::Record,
+    file_instances: &[&str],
+) -> bool {
+    let Some(viewers) = record.window.get("file_viewers").filter(|es| !es.is_empty()) else {
+        return false;
+    };
+    let paths: Vec<&str> = file_instances
+        .iter()
+        .filter_map(|inst| inst.strip_prefix("//").filter(|p| !p.is_empty()))
+        .collect();
+    if paths.is_empty() {
+        return false;
+    }
+    for entry in viewers {
+        let Some(exts) = entry
+            .spec
+            .get("extensions")
+            .and_then(serde_json::Value::as_array)
+            .filter(|a| !a.is_empty())
+        else {
+            return true;
+        };
+        for ext_val in exts {
+            let Some(wanted) = ext_val.as_str().map(|s| s.trim_start_matches('.')).filter(|s| !s.is_empty()) else {
+                return true;
+            };
+            if paths.iter().any(|path| {
+                std::path::Path::new(path)
+                    .extension()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(wanted))
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Maximum decoded transcript bytes scanned when checking for fenced plugin code blocks;
 /// exceeding this budget returns conservative `true` so huge transcripts never stall the UI thread.
 pub(super) const CODE_BLOCK_SCAN_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 
+/// Moves the legacy `settings.keep_screen_active` flag into `plugin.pairing` once before starting.
+pub(super) fn migrate_pairing_keep_screen_active(app: &App, id: &str) {
+    if id == "pairing"
+        && app.settings.keep_screen_active
+        && crate::plugin_host::stores::text("pairing", "plugin.pairing", "keepScreenActive").is_none()
+    {
+        crate::plugin_host::stores::set("plugin.pairing", "keepScreenActive", "true".to_owned());
+    }
+}
+
+/// Whether Pairing should boot its `app_half` to hold `Power.KeepAwake` from launch.
+fn pairing_keep_screen_active(app: &App) -> bool {
+    if !crate::plugin_host::stores::answers_for("pairing") {
+        return false;
+    }
+    if let Some(v) = crate::plugin_host::stores::text("pairing", "plugin.pairing", "keepScreenActive") {
+        return matches!(&*v, "true" | "\"true\"");
+    }
+    app.settings.keep_screen_active
+}
+
 /// First-screen boot split for bundled plugins: full window-half boots plus remembered
-/// `ServerSource` plugins that boot `app_half`-only with their already-resolved dormant records.
+/// `ServerSource` plugins and keep-awake `pairing` that boot `app_half`-only with their
+/// already-resolved dormant records.
 pub(super) struct Plan {
     pub full: Vec<&'static str>,
     pub app_only: Vec<(&'static str, opencode_plugin_runtime::dormant::Record)>,
 }
 
-/// Returns the cached dormant `Record` when remembered `ServerSource` plugin `found` should boot
-/// `app_half`-only (leaving its `window_half` dormant until Settings › Servers, a non-`Ready` tab
-/// cover, or an action needs it). First-ever launches (no cached record) and `--plugins-eager`
-/// return `None` so both halves boot normally and record contributions first.
+/// Returns the cached dormant `Record` when a remembered `ServerSource` plugin or `pairing`
+/// (with Keep Screen Active enabled) should boot `app_half`-only, leaving its `window_half`
+/// dormant until Settings, a non-`Ready` tab cover, or an action needs it. First-ever launches
+/// (no cached record) and `--plugins-eager` return `None` so contributions are recorded first.
 fn app_half_only_record<'a>(
     app: &'a App,
     found: &sources::Found,
@@ -56,24 +121,28 @@ fn app_half_only_record<'a>(
     if crate::flag("--plugins-eager")
         || found.tier != crate::plugin_host::Tier::Bundled
         || found.manifest.app.is_none()
-    {
-        return None;
-    }
-    let id = found.manifest.id.as_str();
-    if !sources::contributions(id).contains(&"ServerSource")
-        || !crate::plugin_host::server_sources::remembers(id)
         || app.settings_open()
     {
         return None;
     }
+    let id = found.manifest.id.as_str();
+    let is_server_source =
+        sources::contributions(id).contains(&"ServerSource") && crate::plugin_host::server_sources::remembers(id);
+    let is_pairing_awake = id == "pairing" && pairing_keep_screen_active(app);
+    if !is_server_source && !is_pairing_awake {
+        return None;
+    }
     let hash = sources::files_hash(id, &found.origin, found.tier)?;
     let rec = app.plugins.dormant.kept(id, &hash)?;
-    (!super::dormant_sweep::route_on_non_ready_server_cover(app, id, Some(rec))).then_some(rec)
+    if is_server_source && super::dormant_sweep::route_on_non_ready_server_cover(app, id, Some(rec)) {
+        return None;
+    }
+    Some(rec)
 }
 
-/// Adopts the `app_only` server sources selected by [`plan`] into `Life::Dormant` without
-/// re-reading or re-hashing their records, then starts only their `app_half` before frame 0.
-pub(super) fn boot_server_app_halves(
+/// Adopts the `app_only` plugins selected by [`plan`] into `Life::Dormant` without re-reading or
+/// re-hashing their records, then starts only their `app_half` before frame 0.
+pub(super) fn boot_app_halves(
     app: &mut App,
     mut app_only: Vec<(&'static str, opencode_plugin_runtime::dormant::Record)>,
 ) {
@@ -88,29 +157,35 @@ pub(super) fn boot_server_app_halves(
             app.plugins.boot.push_later(found);
         }
     }
-    start_dormant_server_app_halves(app);
+    start_dormant_app_halves(app);
 }
 
 /// Starts `app_half` only (leaving `window_half` dormant) for any dormant bundled `ServerSource`
-/// plugin with remembered servers whose store values are ready. Wakes `window_half` as well if
-/// the active route currently views a non-`Ready` server whose source registers a `cover`.
-pub(super) fn start_dormant_server_app_halves(app: &mut App) {
-    let ids: Vec<String> = app
+/// plugin with remembered servers or `pairing` with Keep Screen Active enabled whose store values
+/// are ready. Wakes `window_half` too when the active route views a non-`Ready` cover server.
+pub(super) fn start_dormant_app_halves(app: &mut App) {
+    let pairing_awake = pairing_keep_screen_active(app);
+    let ids: Vec<(String, bool)> = app
         .plugins
         .list
         .iter()
-        .filter(|p| {
-            p.tier == crate::plugin_host::Tier::Bundled
-                && matches!(p.life, crate::plugin_host::Life::Dormant)
-                && p.manifest.app.is_some()
-                && sources::contributions(&p.manifest.id).contains(&"ServerSource")
-                && crate::plugin_host::server_sources::remembers(&p.manifest.id)
+        .filter_map(|p| {
+            if p.tier != crate::plugin_host::Tier::Bundled
+                || !matches!(p.life, crate::plugin_host::Life::Dormant)
+                || p.manifest.app.is_none()
+            {
+                return None;
+            }
+            let id = p.manifest.id.as_str();
+            let server_source =
+                sources::contributions(id).contains(&"ServerSource") && crate::plugin_host::server_sources::remembers(id);
+            let pairing = id == "pairing" && pairing_awake;
+            (server_source || pairing).then(|| (p.manifest.id.clone(), server_source))
         })
-        .map(|p| p.manifest.id.clone())
         .collect();
-    for id in ids {
+    for (id, server_source) in ids {
         super::lifecycle::start_app_half(app, &id);
-        if super::dormant_sweep::route_on_non_ready_server_cover(app, &id, None) {
+        if server_source && super::dormant_sweep::route_on_non_ready_server_cover(app, &id, None) {
             super::dormant::wake(app, &id, super::dormant::Why::Use);
         }
     }
@@ -127,11 +202,14 @@ pub(super) fn plan(app: &App, builtins: &[sources::Found]) -> Plan {
     let has = |id: &str, kinds: &[&str]| sources::contributions(id).iter().any(|k| kinds.contains(k));
     let mut out: Vec<&'static str> = Vec::new();
     let mut app_only: Vec<(&'static str, opencode_plugin_runtime::dormant::Record)> = Vec::new();
+    let pairing_awake = pairing_keep_screen_active(app);
     for id in sources::builtin_ids() {
-        if has(id, &["ServerSource"]) && crate::plugin_host::server_sources::remembers(id) {
+        let server_source = has(id, &["ServerSource"]) && crate::plugin_host::server_sources::remembers(id);
+        let pairing = id == "pairing" && pairing_awake;
+        if server_source || pairing {
             if let Some(rec) = builtins.iter().find(|f| f.manifest.id == id).and_then(|f| app_half_only_record(app, f)) {
                 app_only.push((id, rec.clone()));
-            } else {
+            } else if server_source {
                 out.push(id);
             }
         }
@@ -205,7 +283,7 @@ pub(super) fn plan(app: &App, builtins: &[sources::Found]) -> Plan {
         let needs_viewer = |id: &str| {
             has_file_path
                 && has(id, &["FileViewer"])
-                && record(id).is_none_or(|rec| super::dormant::needs_file_viewer(rec, &file_instances))
+                && record(id).is_none_or(|rec| needs_file_viewer(rec, &file_instances))
         };
         out.extend(sources::builtin_ids().filter(|id| with_tabs.contains(id) || needs_viewer(id) || (empty_side && launcher(id))));
     }

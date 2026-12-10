@@ -1,5 +1,6 @@
 //! PsychoScript (JS) <-> App bridge: commands, requests, contributions, server sources, stores, and console.
 
+pub(crate) mod command_flags;
 pub mod commands;
 pub mod console;
 pub(crate) mod contrib;

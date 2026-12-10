@@ -29,8 +29,12 @@ module.exports = plugin.defineWindow((ctx) => {
     const changed = ctx.CreateSignal();
     const cache = {};
     const syncedKeys = {};
-    let badgesPublished = false;
-    let goPublished = false;
+    // Start `true` so the first resolved fetch after waking from dormancy authoritatively clears
+    // host-retained badges/Go usage when signed out or limits are empty; skip clearing on a
+    // pre-fetch cache miss until this VM has resolved a read.
+    let badgesPublished = true;
+    let goPublished = true;
+    let resolvedAny = false;
     let modelPickerOpen = false;
     let openState = null;
     let timeoutHandle = null;
@@ -44,6 +48,9 @@ module.exports = plugin.defineWindow((ctx) => {
     function publishBadges() {
         const info = cache[cacheKey(Composer.Directory())];
         if (info == null) {
+            if (!resolvedAny) {
+                return;
+            }
             if (badgesPublished) {
                 badgesPublished = false;
                 Models.SetBadges([]);
@@ -102,6 +109,7 @@ module.exports = plugin.defineWindow((ctx) => {
             if (!res.ok) {
                 return;
             }
+            resolvedAny = true;
             const parsed = limits.parseInfo(res.json);
             if (parsed != null) {
                 cache[key] = parsed;
@@ -198,9 +206,11 @@ module.exports = plugin.defineWindow((ctx) => {
             const res = await Server.RequestAsync("GET", path, null, { timeout: machine.TIMEOUT_S });
             const parsed = res.ok ? limits.parseInfo(res.json) : null;
             if (parsed != null) {
+                resolvedAny = true;
                 cache[key] = parsed;
                 publishBadges();
             } else if (res.ok && limits.isSignedOutResponse(res)) {
+                resolvedAny = true;
                 delete cache[key];
                 publishBadges();
             }
@@ -460,7 +470,7 @@ module.exports = plugin.defineWindow((ctx) => {
             return;
         }
         const key = cacheKey(Composer.Directory());
-        if (cache[key] != null) {
+        if (cache[key] != null || (!resolvedAny && !syncedKeys[key])) {
             refreshForPicker();
         }
     });

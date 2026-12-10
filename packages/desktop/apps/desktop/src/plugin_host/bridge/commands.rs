@@ -18,7 +18,7 @@ use crate::App;
 use crate::keymap::Section;
 use crate::plugin_host::icons::intern;
 use crate::plugin_host::services;
-use crate::plugin_host::{app_half, dormant, panels, plugin};
+use crate::plugin_host::{Life, Tier, app_half, dormant, panels, plugin};
 
 /// Runs `f(...args)` of plugin `i` as a task, then carries out what it asked for.
 pub fn spawn(app: &mut App, i: usize, f: &JsFn, args: &[Data], tx: &mut Tx) {
@@ -91,19 +91,29 @@ pub fn all(app: &App) -> Vec<Cmd> {
 }
 
 /// Command `key`'s flag `name` (`enabled`, `hidden`): its function's answer ([`cx::answer`]),
-/// else its value, else `default`.
+/// else a native predicate for a dormant bundled plugin, else its value, else `default`.
 fn flag(app: &App, i: usize, key: &str, name: &str, f: Option<&JsFn>, value: Option<bool>, default: bool) -> bool {
-    let (Some(f), Some(script)) = (f, app.plugins.list[i].adopted_script()) else { return value.unwrap_or(default) };
-    if script.is_entered() {
-        return value.unwrap_or(default);
+    let p = &app.plugins.list[i];
+    if let (Some(f), Some(script)) = (f, p.adopted_script()) {
+        if script.is_entered() {
+            return value.unwrap_or(default);
+        }
+        let answer = cx::answer(app, p.half.surface_version(Some(script)), format!("command:{key}:{name}"), || {
+            script.eval_fn(f, &[]).map_or(Data::Nil, |d| Data::Bool(data_truthy(&d)))
+        });
+        return match answer {
+            Data::Bool(b) => b,
+            _ => default,
+        };
     }
-    let answer = cx::answer(app, app.plugins.list[i].half.surface_version(Some(script)), format!("command:{key}:{name}"), || {
-        script.eval_fn(f, &[]).map_or(Data::Nil, |d| Data::Bool(data_truthy(&d)))
-    });
-    match answer {
-        Data::Bool(b) => b,
-        _ => default,
+    if p.tier == Tier::Bundled
+        && matches!(p.life, Life::Dormant)
+        && dormant::recorded_fn(app, &p.manifest.id, "commands", key, name)
+        && let Some(answer) = super::command_flags::evaluate(app, &p.manifest.id, key, name)
+    {
+        return answer;
     }
+    value.unwrap_or(default)
 }
 
 pub fn section(s: opencode_plugin_spec::CommandSection) -> Section {
@@ -385,14 +395,7 @@ pub fn takes_chord(app: &App, ev: &KeyEvent, tx: &Tx) -> bool {
     if !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) {
         return false;
     }
-    all(app).iter().any(|c| {
-        // Dormant browser pane-scoped commands (`enabled = function() return Browser:Focused() ~= nil end`)
-        // cannot fire while the browser plugin is asleep; `browser.open` has no `enabled` fn and still wakes it.
-        if c.id.starts_with("browser.") && dormant::recorded_fn(app, "browser", "commands", c.id, "enabled") {
-            return false;
-        }
-        offered(app, c) && effective_keybind_matches(c, ev, tx)
-    })
+    all(app).iter().any(|c| offered(app, c) && effective_keybind_matches(c, ev, tx))
 }
 
 /// A chord (with Ctrl, Alt or the primary key) of a command of a plugin with panels, ahead of the
@@ -406,9 +409,6 @@ pub fn panel_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let hits: Vec<&'static str> = all(app)
         .into_iter()
         .filter(|c| {
-            if c.id.starts_with("browser.") && dormant::recorded_fn(app, "browser", "commands", c.id, "enabled") {
-                return false;
-            }
             offered(app, c)
                 && panels.iter().any(|p| c.id.strip_prefix(*p).is_some_and(|r| r.starts_with('.')))
                 && effective_keybind_matches(c, ev, tx)

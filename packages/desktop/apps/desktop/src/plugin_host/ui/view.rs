@@ -146,6 +146,9 @@ fn controls(p: &Pal, lp: &Plugin) -> El {
             .on_press(move |app: &mut App, tx: &mut Tx| {
                 tx.instant();
                 // A dormant one starts: what Reload gives a running one, its files' current setup.
+                if app.plugins.find(&id).is_some_and(|i| matches!(app.plugins.list[i].life, Life::Dormant)) {
+                    app.plugins.clear_model_badges(&id, None);
+                }
                 if dormant::wake(app, &id, dormant::Why::Use) {
                     return;
                 }

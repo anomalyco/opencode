@@ -11,7 +11,7 @@
 //! - **Ahead of a use:** a session row is hovered or highlighted ([`near_session`]): the ones a
 //!   session draws start one per turn, none while input waits.
 //! - **When idle:** the window has had no input for [`crate::idle::AFTER`] and none waits; one per
-//!   turn. Background duties (the updater's check and pill, Keep screen active) and anything a surface on screen
+//!   turn. Background duties (the updater's check and pill) and anything a surface on screen
 //!   asked of a dormant plugin ([`want`]) start this way.
 //!
 //! Nothing is missed meanwhile: the server events it listened for ([`Record::events`]) are kept
@@ -35,6 +35,9 @@ use rune::Tx;
 
 pub(crate) use super::dormant_sweep::poll_active_sleep;
 pub use super::dormant_sweep::{note_in_use, sleep_unused};
+pub(crate) use super::event_wakes::{
+    goal_needs_wake, invalidate_goal_server, note_badge_scope, on_server_event, prune_mismatched_badges,
+};
 use super::dormant_sweep::ActiveSleep;
 use super::plugin::Contribs;
 use crate::App;
@@ -83,6 +86,10 @@ impl Dormant {
         let locale = opencode_i18n::locale().id();
         self.records.get(id).filter(|r| r.hash == hash && r.locale == locale).cloned()
     }
+
+    pub(crate) fn clear_badge_scope(&self, id: &str) {
+        self.active.clear_badge_scope(id);
+    }
 }
 
 /// Where the records are: a state row in a namespace the boot record carries whole.
@@ -107,38 +114,6 @@ pub(super) fn launcher_needs(record: &Record) -> bool {
     let panel = record.window.get("panels").is_some_and(|es| es.iter().any(|e| !asks(e, "list") && asks(e, "enabled") && e.spec.get("launcher").and_then(|v| v.as_bool()) != Some(false)));
     let new_tab_slot = record.window.get("slots").is_some_and(|es| es.iter().any(is_new_tab_slot));
     panel || new_tab_slot || panel_rows(record).any(|e| asks(e, "when"))
-}
-
-/// Whether `record`'s recorded `file_viewers` match any open `file://<path>` tab instance.
-/// Returns `true` conservatively when a viewer entry lacks a plain non-empty `extensions` list
-/// and at least one file path tab is open.
-pub(super) fn needs_file_viewer(record: &Record, file_instances: &[&str]) -> bool {
-    let Some(viewers) = record.window.get("file_viewers").filter(|es| !es.is_empty()) else {
-        return false;
-    };
-    let paths: Vec<&str> = file_instances.iter().filter_map(|inst| inst.strip_prefix("//").filter(|p| !p.is_empty())).collect();
-    if paths.is_empty() {
-        return false;
-    }
-    for entry in viewers {
-        let Some(exts) = entry.spec.get("extensions").and_then(serde_json::Value::as_array).filter(|a| !a.is_empty()) else {
-            return true;
-        };
-        for ext_val in exts {
-            let Some(wanted) = ext_val.as_str().map(|s| s.trim_start_matches('.')).filter(|s| !s.is_empty()) else {
-                return true;
-            };
-            if paths.iter().any(|path| {
-                std::path::Path::new(path)
-                    .extension()
-                    .and_then(std::ffi::OsStr::to_str)
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(wanted))
-            }) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Recorded `code_blocks` languages in `record`. Returns `Some(empty)` when the plugin registers
@@ -347,6 +322,7 @@ pub fn forget(app: &mut App, id: &str) {
     super::precompile::clear(app, id);
     app.plugins.dormant.catch_up.remove(id);
     app.plugins.dormant.active.forget(id);
+    app.plugins.clear_model_badges(id, None);
     if app.plugins.dormant.asleep.remove(id).is_some() {
         if let Some(half) = app.plugins.half(id) {
             *half.contribs.borrow_mut() = Contribs::default();
@@ -398,7 +374,17 @@ pub fn wake_kind(app: &mut App, kind: &str, fns: &[&str]) -> bool {
         "menu_items" => super::boot::adopt_later_kinds(app, &["MenuItem"]),
         _ => false,
     };
-    let ids: Vec<String> = app.plugins.dormant.asleep.iter().filter(|(_, a)| a.record.window.get(kind).is_some_and(|es| es.iter().any(|e| e.fns.iter().any(|f| fns.contains(&f.as_str()))))).map(|(id, _)| id.clone()).collect();
+    let ids: Vec<String> = app
+        .plugins
+        .dormant
+        .asleep
+        .iter()
+        .filter(|(id, a)| {
+            let bundled = app.plugins.find(id).is_some_and(|i| app.plugins.list[i].tier == Tier::Bundled);
+            crate::plugin_host::bridge::command_flags::record_needs_wake(id, bundled, kind, &a.record, fns)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
     let mut woke = false;
     for id in ids {
         woke |= wake(app, &id, Why::Use);
@@ -476,12 +462,12 @@ pub fn wake_launchers(app: &mut App) -> bool {
 
 /// A surface on screen asked dormant plugin `id` something only its VM answers: it starts in idle
 /// time. Called from views, so it only marks and nudges the window's waker for the next poll.
-pub fn want(app: &App, id: &str) {
-    if wants(app, id, Wait::Idle) {
+fn want_at(app: &App, id: &str, to: Wait) {
+    if wants(app, id, to) {
         let first = {
             let mut w = app.plugins.dormant.asked.borrow_mut();
             let empty = w.is_empty();
-            push_once(&mut w, id, Wait::Idle);
+            push_once(&mut w, id, to);
             empty
         };
         if first && let Some(wake) = &*app.waker {
@@ -490,21 +476,15 @@ pub fn want(app: &App, id: &str) {
     }
 }
 
+pub fn want(app: &App, id: &str) {
+    want_at(app, id, Wait::Idle);
+}
+
 /// [`want`] for a surface that shows dormant plugin `id`'s part now (a slot, a code block, a file
 /// view, or an open New tab launcher list): it starts at the next turn, so the surface draws
 /// without it for one frame at most.
 pub fn want_now(app: &App, id: &str) {
-    if wants(app, id, Wait::Next) {
-        let first = {
-            let mut w = app.plugins.dormant.asked.borrow_mut();
-            let empty = w.is_empty();
-            push_once(&mut w, id, Wait::Next);
-            empty
-        };
-        if first && let Some(wake) = &*app.waker {
-            wake();
-        }
-    }
+    want_at(app, id, Wait::Next);
 }
 
 /// Whether asking dormant plugin `id` to start at `to` moves it.
@@ -567,7 +547,8 @@ fn for_session(app: &App, session: &str) -> Vec<String> {
             let slot = non_new_tab_slot && (id.as_str() != "debug" || super::first_screen::debug_bar_shown());
             let launcher = on_new_tab && launcher_needs(&a.record);
             let mobile_panel = mobile && a.record.window.get("panels").is_some_and(|es| es.iter().any(|e| e.spec.get("mobile").is_some_and(|v| !v.is_null())));
-            slot || has(a, "composer_pills") || with_tabs.contains(&id.as_str()) || needs_file_viewer(&a.record, &file_instances) || launcher || mobile_panel
+            let pills = has(a, "composer_pills") && (id.as_str() != "goal" || super::event_wakes::goal_needs_wake(app, session));
+            slot || pills || with_tabs.contains(&id.as_str()) || super::first_screen::needs_file_viewer(&a.record, &file_instances) || launcher || mobile_panel
         })
         .map(|(id, _)| id.clone())
         .collect()
@@ -575,6 +556,7 @@ fn for_session(app: &App, session: &str) -> Vec<String> {
 
 /// The window routes to session `session`: what its screen draws starts before its frame.
 pub fn wake_for_route(app: &mut App, session: &str) {
+    super::event_wakes::prune_mismatched_badges(app);
     if shows_launchers(app, session) {
         super::boot::adopt_later_kinds(app, &["Panel", "MenuItem"]);
     }
@@ -596,7 +578,19 @@ pub fn near_session(app: &App, session: &str) {
 /// leaves them out of its first frame (`first_screen`). True when one was asked for.
 pub fn want_pills(app: &App) -> bool {
     let mut asked = app.plugins.dormant.asked.borrow_mut();
-    let ids: Vec<&String> = app.plugins.dormant.asleep.iter().filter(|(_, a)| a.wait < Wait::Next && a.record.window.get("composer_pills").is_some_and(|es| !es.is_empty())).map(|(id, _)| id).collect();
+    let session = app.active_session_id();
+    let ids: Vec<&String> = app
+        .plugins
+        .dormant
+        .asleep
+        .iter()
+        .filter(|(id, a)| {
+            a.wait < Wait::Next
+                && a.record.window.get("composer_pills").is_some_and(|es| !es.is_empty())
+                && (id.as_str() != "goal" || session.is_some_and(|s| super::event_wakes::goal_needs_wake(app, s)))
+        })
+        .map(|(id, _)| id)
+        .collect();
     for id in &ids {
         push_once(&mut asked, id, Wait::Next);
     }

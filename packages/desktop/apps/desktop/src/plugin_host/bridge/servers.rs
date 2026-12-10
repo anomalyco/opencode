@@ -219,6 +219,7 @@ pub fn authenticating(key: &str) -> bool {
 /// A managed plugin server's SSE stream opened/reconnected: mark `Link::Up` so any later
 /// drop triggers `reconnect` again.
 pub fn on_stream_up(app: &App, key: &opencode_kit::servers::ServerKey) {
+    crate::plugin_host::dormant::invalidate_goal_server(app, key);
     if key.is_sidecar() || key.as_str().starts_with("http://") || key.as_str().starts_with("https://") {
         return;
     }

@@ -284,7 +284,7 @@ impl SwitcherHost for App {
     }
 
     fn before_switcher_open(&mut self) -> bool {
-        // The palette lists the commands a plugin offers as their `enabled` and `hidden` say.
+        // Wake only dormant plugins whose `enabled`/`hidden` callbacks are not evaluated natively.
         crate::plugin_host::dormant::wake_kind(self, "commands", &["enabled", "hidden"]);
         let restore = self.composer.focused || self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).restore_composer();
         self.close_picker(false);
