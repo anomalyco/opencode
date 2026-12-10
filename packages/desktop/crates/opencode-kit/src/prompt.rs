@@ -316,7 +316,7 @@ pub fn path_lines(text: &str, refs: &[PathAttachment]) -> String {
 pub fn inline_attachment_key(f: &model::Attachment) -> String {
     match &f.media {
         Some(hash) => format!("media:{hash}"),
-        None => format!("bytes:{:x}:{}", f.bytes.as_ptr() as usize, f.bytes.len()),
+        None => format!("bytes:{:x}:{}", f.bytes.as_ptr().addr(), f.bytes.len()),
     }
 }
 

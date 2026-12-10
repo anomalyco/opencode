@@ -80,15 +80,15 @@ impl Icons {
                     match shown {
                         Some(Shown::Tile(img, rgba) | Shown::Mark(img, rgba)) => {
                             total = total.saturating_add(add_image(img));
-                            if seen_bytes.insert(Arc::as_ptr(rgba) as usize) {
+                            if seen_bytes.insert(Arc::as_ptr(rgba).addr()) {
                                 total = total.saturating_add(rgba.as_raw().capacity());
                             }
                         }
                         Some(Shown::Vector(svg, _, rgba)) => {
-                            if !svg.is_empty() && seen_bytes.insert(Arc::as_ptr(svg).cast::<()>() as usize) {
+                            if !svg.is_empty() && seen_bytes.insert(Arc::as_ptr(svg).cast::<()>().addr()) {
                                 total = total.saturating_add(svg.len());
                             }
-                            if seen_bytes.insert(Arc::as_ptr(rgba) as usize) {
+                            if seen_bytes.insert(Arc::as_ptr(rgba).addr()) {
                                 total = total.saturating_add(rgba.as_raw().capacity());
                             }
                         }

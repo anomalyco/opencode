@@ -459,7 +459,7 @@ impl BrowserHost {
 
     #[inline]
     fn ime_host_key(&self) -> usize {
-        Arc::as_ptr(&self.shared) as usize
+        Arc::as_ptr(&self.shared).addr()
     }
 
     fn tab_alive_for_ime(&self, tab_id: u64) -> bool {

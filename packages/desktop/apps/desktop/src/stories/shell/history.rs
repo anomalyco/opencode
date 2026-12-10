@@ -45,7 +45,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             Route::Home => "Home".to_owned(),
             Route::Automations => "Automations".to_owned(),
             Route::Draft(_) => "New session".to_owned(),
-            Route::Session { id, .. } => s.session(id).map_or(id.clone(), |x| x.title.chars().take(18).collect()),
+            Route::Session { id, .. } => s.session(id).map_or_else(|| id.clone(), |x| x.title.chars().take(18).collect()),
         };
         let chip = col().px(8.0).py(4.0).radius(6.0).fill(if here { p.layer3 } else { p.layer1 });
         strip.child(chip.child(text(name).font(crate::view::UI).color(if here { p.text } else { p.muted })))

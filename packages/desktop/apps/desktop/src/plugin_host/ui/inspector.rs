@@ -4,6 +4,8 @@
 //! `opencode_kernel::Slot` registered by `PluginHostFeature` so `struct App` gains zero fields.
 //! Renders through `opencode_ui::widgets::sized_modal` with `DialogSize::Large`.
 
+use std::fmt::Write as _;
+
 use opencode_i18n::t;
 use opencode_ui::dialog::{DialogSize, TITLE};
 use opencode_ui::focus::FocusExt;
@@ -597,7 +599,7 @@ fn log_row(p: &Pal, idx: usize, line: &console::Line) -> El {
 fn format_logs_for_copy(lines: &[console::Line], last_error: Option<&str>) -> String {
     let mut out = String::new();
     if let Some(err) = last_error {
-        out.push_str(&format!("[LAST ERROR]\n{err}\n"));
+        write!(out, "[LAST ERROR]\n{err}\n").ok();
     }
     for line in lines {
         let lvl = match line.level {
@@ -605,8 +607,11 @@ fn format_logs_for_copy(lines: &[console::Line], last_error: Option<&str>) -> St
             LogLevel::Warn => "WARN",
             LogLevel::Error => "ERROR",
         };
-        let count = if line.count > 1 { format!(" x{}", line.count) } else { String::new() };
-        out.push_str(&format!("[{lvl}{count}] {}\n", line.message));
+        write!(out, "[{lvl}").ok();
+        if line.count > 1 {
+            write!(out, " x{}", line.count).ok();
+        }
+        writeln!(out, "] {}", line.message).ok();
     }
     out
 }

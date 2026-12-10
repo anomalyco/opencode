@@ -145,10 +145,10 @@ impl Diagrams {
             .capacity()
             .saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<Seen>() + 1);
         let mut add_seen = |s: &Seen| {
-            if seen_rc.insert(Rc::as_ptr(&s.source).cast::<()>() as usize) {
+            if seen_rc.insert(Rc::as_ptr(&s.source).cast::<()>().addr()) {
                 total = total.saturating_add(s.source.len());
             }
-            if seen_rc.insert(Rc::as_ptr(&s.style) as usize) {
+            if seen_rc.insert(Rc::as_ptr(&s.style).addr()) {
                 total = total.saturating_add(std::mem::size_of::<MarkdownStyle>());
             }
         };

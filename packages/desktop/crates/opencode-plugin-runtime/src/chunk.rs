@@ -14,7 +14,7 @@ type ChunkKey = (&'static str, usize, usize);
 
 #[inline]
 fn chunk_key(name: &'static str, source: &'static str) -> ChunkKey {
-    (name, source.as_ptr() as usize, source.len())
+    (name, source.as_ptr().addr(), source.len())
 }
 
 /// Cached compiled PsychoScript modules keyed by static `(name, source_ptr, source_len)` so static

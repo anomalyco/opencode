@@ -322,7 +322,7 @@ fn token_map_bytes(map: &Map<String, Value>) -> usize {
 }
 
 fn info_bytes(info: &Arc<Info>, seen: &mut std::collections::HashSet<usize>) -> usize {
-    if !seen.insert(Arc::as_ptr(info) as usize) {
+    if !seen.insert(Arc::as_ptr(info).addr()) {
         return 0;
     }
     let tokens = match &info.tokens {

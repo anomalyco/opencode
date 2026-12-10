@@ -164,7 +164,7 @@ pub(crate) fn pose_chrome_stamp(app: &App) -> u64 {
             (
                 &path,
                 certified_html_page(app, view_sid, &path)
-                    .map(|(rev, p)| (rev, Arc::as_ptr(&p) as usize)),
+                    .map(|(rev, p)| (rev, Arc::as_ptr(&p).addr())),
             )
                 .hash(&mut h);
         }

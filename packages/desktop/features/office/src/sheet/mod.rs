@@ -122,7 +122,7 @@ fn build_grid(id: u64, labels: &Labels, focus: Color, key: &str) -> El {
     }
     // A drag steps the selection every frame: the strips build again only when the frame or the
     // tracks they light change, and each header only when its own place or lighting does.
-    let frame_key = snap.frame.as_ref().map_or(0, |f| std::sync::Arc::as_ptr(f) as usize);
+    let frame_key = snap.frame.as_ref().map_or(0, |f| std::sync::Arc::as_ptr(f).addr());
     content = content
         .child(memo(format!("office-sheet-columns-{id}"), (frame_key, header_w.to_bits(), content_w.to_bits(), range[1], range[3]), || column_headers(&snap, header_w, content_w, range)))
         .child(memo(format!("office-sheet-rows-{id}"), (frame_key, header_w.to_bits(), content_h.to_bits(), range[0], range[2]), || row_headers(&snap, header_w, content_h, range)));
@@ -372,7 +372,7 @@ fn reader(snap: &Snapshot, range: Range) -> El {
         // A row builds again only when the block or the selected part of it changes, so a drag
         // down rebuilds the row it reaches, not the block.
         let span = (r >= range[0] && r <= range[2]).then(|| (range[1].max(left), range[3].min(right)));
-        let key = (std::rc::Rc::as_ptr(read) as usize, std::sync::Arc::as_ptr(&layout) as usize, r, span);
+        let key = (std::rc::Rc::as_ptr(read).addr(), std::sync::Arc::as_ptr(&layout).addr(), r, span);
         grid = grid.child(memo(format!("office-reader-row-{r}"), key, || {
             let mut row = el().role("row").child(el().role("rowheader").label((r + 1).to_string()));
             for c in &columns {

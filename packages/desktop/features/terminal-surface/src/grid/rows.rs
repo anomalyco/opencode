@@ -37,7 +37,7 @@ impl RowStyleSig {
     #[inline]
     fn new(style_key: (u8, u32, u32, u32, u32), style: TextStyle, p: &Pal) -> Self {
         let (family_tag, family_ptr) = match style.family {
-            Family::Named(list) => (1, list.as_ptr() as usize),
+            Family::Named(list) => (1, list.as_ptr().addr()),
             Family::SystemMono => (2, 0),
             Family::Mono => (3, 0),
             Family::Sans => (4, 0),

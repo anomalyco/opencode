@@ -569,7 +569,7 @@ fn record_attachments(
         } else if !f.bytes.is_empty()
             && let Some(keys) = inline_keys.as_mut()
         {
-            keys.insert((f.bytes.as_ptr() as usize, f.bytes.len()));
+            keys.insert((f.bytes.as_ptr().addr(), f.bytes.len()));
         }
     }
 }

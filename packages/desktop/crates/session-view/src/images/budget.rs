@@ -185,7 +185,7 @@ impl<'a> ViewingPin<'a> {
         match viewing.map(|v| &v.dragged) {
             Some(Dragged::File(f)) => match f.media.as_deref() {
                 Some(hash) => Self::Ref(hash),
-                None if !f.bytes.is_empty() => Self::Inline((f.bytes.as_ptr() as usize, f.bytes.len())),
+                None if !f.bytes.is_empty() => Self::Inline((f.bytes.as_ptr().addr(), f.bytes.len())),
                 None => Self::None,
             },
             Some(Dragged::Markdown { directory, src }) => Self::Markdown { directory: directory.as_deref(), src: src.as_str() },
@@ -240,7 +240,7 @@ impl Pin<'_> {
             Self::Set { inline, attachments, inline_keys, .. } => {
                 inline == Some(key)
                     || inline_keys.is_some_and(|keys| keys.contains(&key))
-                    || attachments.iter().any(|f| f.media.is_none() && (f.bytes.as_ptr() as usize, f.bytes.len()) == key)
+                    || attachments.iter().any(|f| f.media.is_none() && (f.bytes.as_ptr().addr(), f.bytes.len()) == key)
             }
             Self::None | Self::Ref(_) => false,
         }
@@ -700,7 +700,7 @@ pub fn total_bytes(seen_bytes: &mut std::collections::HashSet<usize>) -> MediaBy
                         out.pixels = out.pixels.saturating_add(r.pixel_weight());
                     }
                     let bytes = r.bytes();
-                    if !bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(bytes).cast::<()>() as usize) {
+                    if !bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(bytes).cast::<()>().addr()) {
                         out.ref_bytes = out.ref_bytes.saturating_add(bytes.len());
                     }
                 }

@@ -358,7 +358,7 @@ impl Symbols {
             let ours = (file.contains(r"apps\desktop\src") || file.contains(r"\crates\") || file.contains(r"anomalyco\rune") || file.contains("rune-") && file.contains(r"\checkouts\"))
                 && !file.contains("io_trace.rs");
             if ours {
-                let short = file.rsplit_once(r"\src\").map_or(file.clone(), |(head, tail)| format!("{}/src/{}", head.rsplit('\\').next().unwrap_or(""), tail.replace('\\', "/")));
+                let short = file.rsplit_once(r"\src\").map_or_else(|| file.clone(), |(head, tail)| format!("{}/src/{}", head.rsplit('\\').next().unwrap_or(""), tail.replace('\\', "/")));
                 out.push(format!("{short}:{line}"));
                 if out.len() == 4 {
                     break;

@@ -336,7 +336,7 @@ fn write_pdf_headers(stream: &mut TcpStream, status: &str, len: usize, content_r
     );
     push_content_range(&mut out, content_range);
     out.push_str("\r\n");
-    let _ = stream.write_all(out.as_bytes());
+    stream.write_all(out.as_bytes()).ok();
 }
 
 fn write_status(stream: &mut TcpStream, status: &str, content_range: Option<&str>) {
@@ -349,7 +349,7 @@ fn write_status(stream: &mut TcpStream, status: &str, content_range: Option<&str
     );
     push_content_range(&mut out, content_range);
     out.push_str("\r\n");
-    let _ = stream.write_all(out.as_bytes());
+    stream.write_all(out.as_bytes()).ok();
 }
 
 /// Appends `Content-Range: <cr>\r\n` in place (no intermediate `format!` String).

@@ -576,7 +576,12 @@ impl Sink for System {
             .info("session", &note.session)
             .info("server", server)
             .info("window", &note.window);
-        rune_notify::post(&note.ask.as_ref().map_or(n.clone(), |ask| actions::buttons(n, ask)));
+        // Only an ask decorates the builder, so move it in place instead of cloning it eagerly.
+        let n = match note.ask.as_ref() {
+            Some(ask) => actions::buttons(n, ask),
+            None => n,
+        };
+        rune_notify::post(&n);
     }
 
     fn remove(&mut self, id: &str) {

@@ -604,7 +604,7 @@ impl Deref for SharedAgentModels {
 }
 
 fn model_heap_bytes(m: &Model, seen_ptrs: &mut HashSet<usize>) -> usize {
-    let group_bytes = if seen_ptrs.insert(Arc::as_ptr(&m.group) as *const u8 as usize) {
+    let group_bytes = if seen_ptrs.insert(Arc::as_ptr(&m.group).cast::<u8>().addr()) {
         m.group.len()
     } else {
         0

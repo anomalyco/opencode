@@ -349,7 +349,7 @@ pub fn pose_layer_id(
         sid,
         path,
         doc_rev,
-        Arc::as_ptr(page) as usize,
+        Arc::as_ptr(page).addr(),
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
         opencode_i18n::direction() == opencode_i18n::Direction::Rtl,

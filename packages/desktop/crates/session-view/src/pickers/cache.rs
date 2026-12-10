@@ -299,17 +299,17 @@ impl PickerCatalog {
     pub fn estimated_bytes(&self, seen_ptrs: &mut HashSet<usize>) -> usize {
         let mut total = self.configured.as_ref().map_or(0, model_ref_bytes);
         for arc in std::iter::once(&self.providers.0).chain(self.cache.providers.entries.iter().map(|e| &e.value)) {
-            if seen_ptrs.insert(Arc::as_ptr(arc) as usize) {
+            if seen_ptrs.insert(Arc::as_ptr(arc).addr()) {
                 total = total.saturating_add(providers_bytes(arc));
             }
         }
         for arc in std::iter::once(&self.models.0).chain(self.cache.models.entries.iter().map(|e| &e.value)) {
-            if seen_ptrs.insert(Arc::as_ptr(arc) as usize) {
+            if seen_ptrs.insert(Arc::as_ptr(arc).addr()) {
                 total = total.saturating_add(arc.heap_bytes(seen_ptrs));
             }
         }
         for arc in std::iter::once(&self.agents.0).chain(self.cache.agents.entries.iter().map(|e| &e.value)) {
-            if seen_ptrs.insert(Arc::as_ptr(arc) as usize) {
+            if seen_ptrs.insert(Arc::as_ptr(arc).addr()) {
                 total = total.saturating_add(agents_bytes(arc));
             }
         }

@@ -123,7 +123,7 @@ fn parts_weight(parts: &Parts) -> (usize, usize) {
     list.iter().fold((0usize, 0usize), |(pay, att), t| {
         let (meta, bytes) = t.files.iter().fold((0usize, 0usize), |(m, b), f| {
             let uniq = if !f.bytes.is_empty() {
-                let ptr = f.bytes.as_ptr() as usize;
+                let ptr = f.bytes.as_ptr().addr();
                 if seen_arcs.contains(&ptr) { 0 } else { seen_arcs.push(ptr); f.bytes.len() }
             } else {
                 0
@@ -170,7 +170,7 @@ pub(in crate::turns) fn flatten(
     std::mem::discriminant(status).hash(&mut h);
     payload.summary().metadata_hash.hash(&mut h);
     for file in files {
-        let inline = file.media.is_none().then(|| (file.bytes.as_ptr() as usize, file.bytes.len()));
+        let inline = file.media.is_none().then(|| (file.bytes.as_ptr().addr(), file.bytes.len()));
         (&file.mime, &file.name, &file.media, inline).hash(&mut h);
     }
     let version = h.finish();
