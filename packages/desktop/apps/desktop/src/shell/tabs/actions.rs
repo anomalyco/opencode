@@ -68,9 +68,11 @@ impl App {
         }
     }
 
-    /// Whether `tab` belongs to a visible (non-hidden) server (`tabs.visible`, `opencode#67520`).
+    /// Whether `tab` belongs to an active, visible (non-hidden, non-disabled) server
+    /// (`tabs.visible`, `opencode#67520`).
     pub(crate) fn tab_visible(&self, tab: &Tab) -> bool {
-        !crate::servers::registry::is_hidden(self, &tab.server)
+        !(tab.server.is_sidecar() && crate::servers::local_server_disabled())
+            && !crate::servers::registry::is_hidden(self, &tab.server)
     }
 
     /// Updates server visibility and immediately leaves any session/draft/preview on a hidden
@@ -85,13 +87,17 @@ impl App {
         }
     }
 
-    /// Leaves any preview, session route, or draft route belonging to a hidden server.
+    /// Leaves any preview, session route, or draft route belonging to a hidden or disabled server.
     pub(crate) fn leave_hidden_server(&mut self, tx: &mut Tx) {
+        let excluded = |s: &App, key: &opencode_kit::servers::ServerKey| {
+            (key.is_sidecar() && crate::servers::local_server_disabled())
+                || crate::servers::registry::is_hidden(s, key)
+        };
         if self.previewed_tab().and_then(|uid| self.tab(uid)).is_some_and(|t| !self.tab_visible(t)) {
             self.clear_preview(tx);
         }
         let hidden_route = match &*self.route {
-            Route::Session { server, .. } => crate::servers::registry::is_hidden(self, server),
+            Route::Session { server, .. } => excluded(self, server),
             Route::Draft(id) => self.tabs.iter().any(|t| t.is_draft() && t.id == *id && !self.tab_visible(t)),
             Route::Home | Route::Automations => false,
         };
@@ -108,7 +114,7 @@ impl App {
             }
         }
         let active = crate::servers::runtime::active(self).clone();
-        if crate::servers::registry::is_hidden(self, &active)
+        if excluded(self, &active)
             && let Some(first) = crate::servers::registry::visible(self).first()
         {
             crate::servers::runtime::switch(self, &first.key());

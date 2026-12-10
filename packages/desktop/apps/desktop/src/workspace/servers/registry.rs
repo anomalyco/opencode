@@ -30,14 +30,18 @@ impl Entry {
 /// only its own.
 pub fn list(s: &App) -> Vec<Entry> {
     let own = crate::servers::runtime::own_server();
-    let own_base = own.as_ref().map(|o| o.base.clone()).unwrap_or_else(|| s.server_base().to_owned());
-    let mut own_http = HttpBase::new(&own_base);
-    if let Some(auth) = own.as_ref().and_then(|o| o.auth_header()) {
-        own_http = own_http.with_password(auth);
+    if !s.live() && own.is_none() {
+        let own_http = HttpBase::new(s.server_base());
+        return vec![Entry { conn: ServerConn::Sidecar { http: own_http, display_name: None, label: None }, name: String::new() }];
     }
-    let mut out = vec![Entry { conn: ServerConn::Sidecar { http: own_http, display_name: None, label: None }, name: String::new() }];
-    if own.is_none() {
-        return out;
+    let mut out = Vec::new();
+    if !crate::servers::local_server_disabled() {
+        let own_base = own.as_ref().map(|o| o.base.clone()).unwrap_or_else(|| s.server_base().to_owned());
+        let mut own_http = HttpBase::new(&own_base);
+        if let Some(auth) = own.as_ref().and_then(|o| o.auth_header()) {
+            own_http = own_http.with_password(auth);
+        }
+        out.push(Entry { conn: ServerConn::Sidecar { http: own_http, display_name: None, label: None }, name: String::new() });
     }
     for x in crate::servers::list() {
         let Some(ServerConn::Http { http, auth_token, label, .. }) = ServerConn::http_server(&x.url) else { continue };

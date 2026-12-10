@@ -18,6 +18,8 @@ pub(super) fn first_launch(s: &mut App, tx: &mut Tx) {
         || *s.route != Route::Home
         || !s.tabs.is_empty()
         || !crate::servers::list().is_empty()
+        || crate::servers::local_server_disabled()
+        || !crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s))
         || crate::storage::json("opencode.settings", "firstLaunchOnboardingComplete").and_then(|v| v.as_bool()) == Some(true)
     {
         return;

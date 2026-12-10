@@ -57,15 +57,16 @@ struct Runtime {
     listed: Vec<Listed>,
     /// Each listed server's copy and stream, held while it's listed.
     peers: HashMap<ServerKey, Rc<ServerPeer>>,
+    /// Whether live server management has started (local sidecar or remote-only mode).
+    live: bool,
     /// The app's own server, as launch found it.
     sidecar: Option<Server>,
     /// Monotonic counter bumped whenever `sidecar`'s endpoint or credentials change.
     sidecar_gen: u64,
     /// What the last sync listed, to step the controllers only on a change.
     inputs: Vec<(ServerConn, String)>,
-    /// Last `(servers::version, server_sources::version, sidecar_gen)` synced (safe across windows:
-    /// `sync` returns early when `sidecar` is `None`, so `registry::list` never reads `App::source`).
-    registry_stamp: Option<(u64, u64, u64)>,
+    /// Last `(servers::version, server_sources::version, sidecar_gen, local_server_version)` synced.
+    registry_stamp: Option<(u64, u64, u64, u64)>,
     version: u64,
     #[cfg(not(target_arch = "wasm32"))]
     sidecar_published: u64,
@@ -95,6 +96,7 @@ fn set_current(key: &ServerKey) {
 /// The app's own server, as the first window's launch found it.
 pub fn set_sidecar(server: &Server) {
     RUNTIME.with_borrow_mut(|r| {
+        r.live = true;
         if r.sidecar.as_ref().is_none_or(|s| !same_endpoint(s, server)) {
             r.sidecar = Some(server.clone());
             r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
@@ -103,12 +105,35 @@ pub fn set_sidecar(server: &Server) {
     });
 }
 
+/// Marks the runtime live in remote-only mode with no local sidecar server.
+pub fn bind_remote_only() {
+    RUNTIME.with_borrow_mut(|r| {
+        r.live = true;
+        if r.sidecar.take().is_some() {
+            r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
+        }
+        r.registry_stamp = None;
+    });
+}
+
+/// Clears the app's own local sidecar server when local server is disabled at runtime.
+pub fn clear_sidecar() {
+    RUNTIME.with_borrow_mut(|r| {
+        if r.sidecar.take().is_some() {
+            r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
+        }
+        r.registry_stamp = None;
+    });
+}
+
 /// The app's own server (`"sidecar"`), whichever server a window shows.
 pub fn own_server() -> Option<Server> { RUNTIME.with_borrow(|r| r.sidecar.clone()) }
 
 /// Whether `key` is the primary (`"sidecar"`) slot on this machine (loopback, or fixture).
 pub fn is_local_sidecar(key: &ServerKey) -> bool {
-    key.is_sidecar() && RUNTIME.with_borrow(|r| r.sidecar.as_ref().is_none_or(Server::is_local))
+    key.is_sidecar()
+        && !super::local_server_disabled()
+        && RUNTIME.with_borrow(|r| r.sidecar.as_ref().is_none_or(Server::is_local))
 }
 
 /// The listed servers, the app's own first.
@@ -201,28 +226,31 @@ pub fn signed_out(key: &ServerKey) -> bool { RUNTIME.with_borrow(|r| r.controlle
 fn sync(s: &App) {
     let srv_ver = super::version();
     let src_ver = crate::plugin_host::server_sources::version();
+    let local_ver = super::local_server_version();
     let Some((reg_stamp, own)) = RUNTIME.with_borrow(|r| {
-        let stamp = (srv_ver, src_ver, r.sidecar_gen);
-        (r.registry_stamp != Some(stamp)).then(|| r.sidecar.clone().map(|own| (stamp, own))).flatten()
+        let stamp = (srv_ver, src_ver, r.sidecar_gen, local_ver);
+        (r.live && r.registry_stamp != Some(stamp)).then(|| (stamp, r.sidecar.clone()))
     }) else {
         return;
     };
     // The servers with an endpoint: a plugin's server that isn't ready has nothing to connect to.
     let inputs: Vec<(ServerConn, String)> = super::registry::list(s).into_iter().filter(|e| e.conn.http().is_some()).map(|e| (e.conn, e.name)).collect();
     RUNTIME.with_borrow_mut(|r| {
-        if r.sidecar_gen == reg_stamp.2 { r.registry_stamp = Some(reg_stamp); }
+        if r.sidecar_gen == reg_stamp.2 && super::local_server_version() == reg_stamp.3 {
+            r.registry_stamp = Some(reg_stamp);
+        }
         if r.inputs == inputs { return; }
         r.inputs = inputs.clone();
         r.version += 1;
         let conns = inputs.iter().map(|(c, _)| c.clone()).collect();
         let fx = controllers::step(&mut r.controllers, controllers::Event::ServersSynced(conns));
-        apply(r, fx, &own);
+        apply(r, fx, own.as_ref());
         // A server that keeps its controller may still move (the sidecar, a plugin's port): its
         // connection follows, and the copy starts again on the new address.
         for (conn, name) in &inputs {
             let key = conn.key();
             let Some(l) = r.listed.iter_mut().find(|l| l.key == key) else { continue };
-            let server = server_for(conn, &own);
+            let server = server_for(conn, own.as_ref());
             if !same_endpoint(&server, &l.server) {
                 r.peers.remove(&key);
             }
@@ -236,7 +264,7 @@ fn sync(s: &App) {
 
 /// Runs the controllers' effects: a disposed server leaves the listing and drops its copy (one
 /// that refused our credentials stays, signed out); a created one joins it.
-fn apply(r: &mut Runtime, fx: rune::machine::Effects<controllers::Effect>, own: &Server) {
+fn apply(r: &mut Runtime, fx: rune::machine::Effects<controllers::Effect>, own: Option<&Server>) {
     for effect in fx {
         match effect {
             // One that refused our credentials stays listed, signed out (Home's lock, the tab's
@@ -263,12 +291,13 @@ fn apply(r: &mut Runtime, fx: rune::machine::Effects<controllers::Effect>, own: 
 /// A health probe answered (`health.reported`): a server that rejects its credentials stops its
 /// connection, and starts it again once a probe with the same credentials answers.
 pub fn reported(probe: &opencode_servers::health::Probe) {
-    let Some(own) = own_server() else { return };
     RUNTIME.with_borrow_mut(|r| {
+        if !r.live { return; }
+        let own = r.sidecar.clone();
         let event = controllers::Event::HealthReported { key: probe.key.clone(), auth: probe.auth.clone(), result: probe.result.clone() };
         let fx = controllers::step(&mut r.controllers, event);
         if !fx.is_empty() {
-            apply(r, fx, &own);
+            apply(r, fx, own.as_ref());
             r.version += 1;
         }
     });
@@ -276,14 +305,16 @@ pub fn reported(probe: &opencode_servers::health::Probe) {
 
 /// The connection for `conn`: the app's own server as launch found it; another with its
 /// password, its files another machine's unless it's on the app's own loopback port.
-fn server_for(conn: &ServerConn, own: &Server) -> Server {
-    let Some(http) = conn.http().filter(|_| !conn.builtin()) else { return own.clone() };
+fn server_for(conn: &ServerConn, own: Option<&Server>) -> Server {
+    let Some(http) = conn.http().filter(|_| !conn.builtin()) else {
+        return own.cloned().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER));
+    };
     // Added and plugin servers have the same passive page readers as the initial server.
     let mut server = Server::anonymous(&http.url);
     if let Some(p) = http.password.as_deref().filter(|p| !p.is_empty()) {
         server = server.with_password(p);
     }
-    if conn.local(Some(&own.base)) { server } else { server.with_remote_files() }
+    if conn.local(own.map(|o| o.base.as_str())) { server } else { server.with_remote_files() }
 }
 
 /// The server the window works against now. Subscribes the enclosing `rune::region` to
@@ -649,7 +680,9 @@ fn refit(s: &mut App) {
         s.forget_server_caches(&key, &old_base);
     }
     let key = s.checkout.slot.active.clone();
-    let probing_own = key.is_sidecar() && matches!(s.launch.phase(key.as_str()), Some(crate::launch::Phase::Probing { .. }));
+    let probing_own = key.is_sidecar()
+        && !super::local_server_disabled()
+        && matches!(s.launch.phase(key.as_str()), Some(crate::launch::Phase::Probing { .. }));
     if !probing_own && stale(&key, &s.checkout.slot.meta) {
         let old_base = s.checkout.slot.meta.base.clone();
         // The same server under a new listing (it signed us out, moved, or took us back): what the

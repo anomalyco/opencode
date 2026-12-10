@@ -15,10 +15,18 @@ use opencode_ui::palette::{Pal, kit};
 use super::inventory::{self, Kind};
 use crate::host::SettingsHost;
 
-/// The trigger; nothing with one server.
+fn active_servers(s: &dyn SettingsHost) -> Vec<inventory::Server> {
+    let disabled = s.local_server_disabled();
+    inventory::list(s)
+        .into_iter()
+        .filter(|x| !(disabled && x.key.is_sidecar()))
+        .collect()
+}
+
+/// The trigger; nothing with one active server.
 #[allow(deprecated)]
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Option<El> {
-    if inventory::list(s).len() < 2 {
+    if active_servers(s).len() < 2 {
         return None;
     }
     let selected = inventory::selected(s);
@@ -60,7 +68,7 @@ fn popup_indicator(ind: Indicator) -> PopupIndicator {
 }
 
 fn build_switcher_menu(s: &dyn SettingsHost) -> Menu {
-    let servers = inventory::list(s);
+    let servers = active_servers(s);
     let current = inventory::selected(s).key;
     let this_computer = t!("server.thisComputer");
     let items = servers.iter().map(|x| {

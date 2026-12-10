@@ -540,6 +540,22 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn set_server_hidden(&mut self, key: &ServerKey, hidden: bool, tx: &mut Tx) {
         let _ = (key, hidden, tx);
     }
+    /// Whether this run has a controllable local "This computer" server slot.
+    fn can_toggle_local_server(&self) -> bool {
+        false
+    }
+    /// Whether the local "This computer" server is currently disabled.
+    fn local_server_disabled(&self) -> bool {
+        false
+    }
+    /// Whether the local server is forced disabled for this session via CLI/env override.
+    fn local_server_forced_disabled(&self) -> bool {
+        false
+    }
+    /// Disables or re-enables the local "This computer" server at runtime.
+    fn set_disable_local_server(&mut self, disabled: bool, tx: &mut Tx) {
+        let _ = (disabled, tx);
+    }
     fn server_add_menu_items(&self) -> Vec<(String, String)> {
         Vec::new()
     }

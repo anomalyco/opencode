@@ -197,6 +197,7 @@ pub fn holds_quit(s: &mut App, tx: &mut Tx) -> bool {
         || crate::flag("--launch-trace")
         || crate::flag("--fixture")
         || crate::demo::requested()
+        || !crate::servers::sidecar::managed()
         || rune::quitting()
         || !ends_app()
     {
@@ -212,7 +213,7 @@ pub fn holds_quit(s: &mut App, tx: &mut Tx) -> bool {
 pub fn on_quit(s: &mut App) {
     let keep = s.settings.keep_service_running;
     sync_keep_running(keep);
-    if !keep && !s.settings.background_notice_shown {
+    if !crate::servers::local_server_disabled() && !keep && !s.settings.background_notice_shown {
         s.change_settings(|st| st.background_notice_shown = true);
     }
 }

@@ -450,6 +450,16 @@ pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
     started
 }
 
+/// Clears any in-flight launch probe or saved list for the local sidecar when disabled at runtime.
+pub(crate) fn clear_sidecar(s: &mut App) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.launch.early.as_ref().is_some_and(|e| e.server == opencode_kit::servers::ServerKey::SIDECAR) {
+        s.launch.early = None;
+    }
+    s.launch.saved_list = None;
+    s.launch.set_phase(opencode_kit::servers::ServerKey::SIDECAR, Phase::Unlisted);
+}
+
 /// Re-probes the local OpenCode server (including any fresh `service.json` written since launch).
 pub fn retry(s: &mut App, tx: &mut Tx) { step(s, LaunchEvent::Retry { quiet: false }, tx); }
 
@@ -618,6 +628,7 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         return true;
     };
     if crate::servers::runtime::active(s).is_sidecar()
+        && !crate::servers::local_server_disabled()
         && let (Some(actual), Source::Live { server, .. }) = (ready.server, &mut *s.source)
     {
         *server = actual.clone();

@@ -74,6 +74,34 @@ impl State {
             _ => None,
         }
     }
+
+    /// Resets a live machine to an idle `Failed` state with a bumped attempt id so any
+    /// in-flight connect/verify completions are ignored and pending waiters are rejected.
+    /// Unlike `Event::Disposed`, a later [`State::restart`] or request starts a fresh attempt.
+    pub fn reset(&mut self, error: &str) -> Effects<Effect> {
+        let (attempt, pending) = match std::mem::replace(self, State::Disposed) {
+            State::Connecting { attempt, waiters } => (attempt, waiters),
+            State::Ready { attempt, .. } => (attempt, Vec::new()),
+            State::Reconnecting { attempt, waiters, joiners, .. } => (attempt, [waiters, joiners].concat()),
+            State::Failed { attempt, .. } => (attempt, Vec::new()),
+            State::Disposed => return Effects::none(),
+        };
+        *self = State::Failed {
+            attempt: Attempt(attempt.0.wrapping_add(1)),
+            error: error.to_owned(),
+            last: None,
+        };
+        reject(pending, error)
+    }
+
+    /// Starts a fresh initial connect attempt when the machine is idle in `Failed` (e.g.
+    /// after [`State::reset`]). No-op in any other state.
+    pub fn restart(&mut self) -> Effects<Effect> {
+        let State::Failed { attempt, .. } = self else { return Effects::none() };
+        let next = Attempt(attempt.0.wrapping_add(1));
+        *self = State::Connecting { attempt: next, waiters: Vec::new() };
+        Effects::one(Effect::Connect { attempt: next, mode: ConnectMode::Initial })
+    }
 }
 
 /// `transition` (`background-service-machine.ts:77-119`).

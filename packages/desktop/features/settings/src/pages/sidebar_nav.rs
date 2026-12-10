@@ -30,7 +30,11 @@ fn nav_sessions(st: &Settings, _: &dyn SettingsHost) -> bool {
 }
 
 fn visible_server_count(s: &dyn SettingsHost) -> usize {
-    s.servers_inventory().into_iter().filter(|e| !s.server_is_hidden(&e.key)).count()
+    let disabled = s.local_server_disabled();
+    s.servers_inventory()
+        .into_iter()
+        .filter(|e| !s.server_is_hidden(&e.key) && !(disabled && e.key.is_sidecar()))
+        .count()
 }
 
 fn group_by_options(s: &dyn SettingsHost) -> Vec<(String, String)> {

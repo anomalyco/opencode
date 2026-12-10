@@ -591,6 +591,9 @@ impl App {
         if prev.spellcheck_languages != self.settings.spellcheck_languages {
             rune::spell::set_languages(&self.settings.spellcheck_languages);
         }
+        if prev.disable_local_server != self.settings.disable_local_server {
+            self.apply_local_server_disabled(self.settings.disable_local_server, tx);
+        }
         crate::knobs::reseed_mirrors(self);
         // Run last so `sync_tab_layout`'s `tx.animated()` flight is not clobbered by `tx.instant()`.
         let nav_changed = prev.tab_layout != self.settings.tab_layout

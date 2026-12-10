@@ -162,6 +162,8 @@ pub struct Settings {
     pub keep_service_running: bool,
     /// First-quit background-service notice answered/skipped (`background-notice-machine.ts`).
     pub background_notice_shown: bool,
+    /// Disable the local "This computer" OpenCode server (`rune.settings`: `disableLocalServer`).
+    pub disable_local_server: bool,
     /// The dictionaries a text field's Spellcheck Languages menu chose (Desktop's
     /// `spellcheckLanguages`); none follows the system languages.
     pub spellcheck_languages: Vec<String>,
@@ -247,6 +249,7 @@ impl Default for Settings {
             spellcheck: true,
             keep_service_running: true,
             background_notice_shown: false,
+            disable_local_server: false,
             spellcheck_languages: Vec::new(),
             // The Review plugin's store starts wrapping (`gui-plugins/src/review/index.ts:46-48`).
             mobile_diff_wrap: true,
@@ -274,6 +277,7 @@ impl Settings {
         if let Some(m) = v.as_object_mut() {
             m.insert("keepServiceRunning".into(), json!(self.keep_service_running));
             m.insert("backgroundNoticeShown".into(), json!(self.background_notice_shown));
+            m.insert("disableLocalServer".into(), json!(self.disable_local_server));
             if let Some(on) = self.tab_groups { m.insert("tabGroups".into(), json!(on)); }
             if let Some(on) = self.question_composer { m.insert("questionComposer".into(), json!(on)); }
             if let Some(on) = self.sidebar_sections { m.insert("sidebarSections".into(), json!(on)); }
@@ -420,6 +424,7 @@ impl Settings {
             spellcheck: v["spellcheck"].as_bool().unwrap_or(d.spellcheck),
             keep_service_running: v["keepServiceRunning"].as_bool().unwrap_or(d.keep_service_running),
             background_notice_shown: v["backgroundNoticeShown"].as_bool().unwrap_or(d.background_notice_shown),
+            disable_local_server: v["disableLocalServer"].as_bool().unwrap_or(d.disable_local_server),
             mobile_diff_wrap: v["mobileDiffWrap"].as_bool().unwrap_or(d.mobile_diff_wrap),
             mobile_titlebar: TitlebarPosition::parse(v["mobileTitlebarPosition"].as_str()),
             spellcheck_languages: strings(&v["spellcheckLanguages"]),

@@ -127,6 +127,7 @@ impl ProjectsHost for App {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (
             crate::servers::version(),
+            crate::servers::local_server_version(),
             crate::servers::runtime::version(),
             crate::servers::runtime::sidecar_stamp(),
             crate::plugin_host::server_sources::version(),

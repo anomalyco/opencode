@@ -36,12 +36,15 @@ pub fn list(s: &dyn SettingsHost) -> Vec<Server> {
     items
 }
 
-/// The server per-server pages show: Settings' own pick while it's listed, else the first server.
+/// The server per-server pages show: Settings' own pick while it's listed and active, else the
+/// first active server (skipping a disabled local server while another server is configured).
 pub fn selected(s: &dyn SettingsHost) -> Server {
     let all = list(s);
+    let disabled = s.local_server_disabled();
     let key = &s.settings_pages().server.key;
     all.iter()
-        .find(|x| x.key == *key)
+        .find(|x| x.key == *key && !(disabled && x.key.is_sidecar()))
+        .or_else(|| all.iter().find(|x| !(disabled && x.key.is_sidecar())))
         .or_else(|| all.first())
         .cloned()
         .unwrap_or_else(fallback_own)

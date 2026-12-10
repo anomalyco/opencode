@@ -212,7 +212,11 @@ pub fn initial_server() -> Server {
     // references can initialize a server location and count it as a project visit. A shared
     // reader must therefore take ordinary message payloads, including for the initial page.
     let server = Server::new(&explicit.unwrap_or_else(opencode_kit::client::default_server));
-    if !crate::servers::has_explicit_server() && !deferred() { opencode_kit::local_service::discover_local_server(&server) } else { server }
+    if !crate::servers::has_explicit_server() && !crate::servers::local_server_disabled() && !deferred() {
+        opencode_kit::local_service::discover_local_server(&server)
+    } else {
+        server
+    }
 }
 
 /// `main`, for runs that call `on_ready`: the server reads wait for it.
@@ -333,7 +337,13 @@ static HEAD: std::sync::Mutex<Option<Head>> = std::sync::Mutex::new(None);
 #[cfg(not(target_arch = "wasm32"))]
 pub fn head_start() {
     // As `App::load` decides a live window, and `spawn_probe_waking` that it discovers its server.
-    if crate::servers::has_explicit_server() || crate::arg("--fixture").is_some() || crate::demo::requested() { return; }
+    if crate::servers::has_explicit_server()
+        || crate::servers::local_server_disabled()
+        || crate::arg("--fixture").is_some()
+        || crate::demo::requested()
+    {
+        return;
+    }
     let (reached, reach) = std::sync::mpsc::channel();
     let (read, first) = std::sync::mpsc::channel();
     let work = move || {
@@ -410,6 +420,9 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
     // Only the app's own server may stand down for the fixture, or move to the port
     // `service.json` names.
     let own = crate::servers::runtime::active(s).is_sidecar();
+    if own && crate::servers::local_server_disabled() {
+        return (rx, accepted);
+    }
     let fallback = fallback_fixture && own;
     let discover_local = own && !crate::servers::has_explicit_server();
     let server = if discover_local { crate::servers::runtime::own_server().unwrap_or_else(|| server.clone()) } else { server.clone() };

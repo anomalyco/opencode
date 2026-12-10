@@ -212,12 +212,7 @@ pub fn index(s: &dyn SettingsHost) -> Vec<Entry> {
     // A server's own rows are indexed only for the server its pages show, while they can load
     // (`canIndexServerSettings`).
     let servers = pages::servers::inventory::list(s);
-    let selected = servers
-        .iter()
-        .find(|x| x.key == s.settings_pages().server.key)
-        .or_else(|| servers.first())
-        .cloned()
-        .unwrap_or_else(pages::servers::inventory::fallback_own);
+    let selected = pages::servers::inventory::selected(s);
     let new_nav = s.settings().new_navigation_enabled();
     let proto = !new_nav && s.settings().navigation_prototype();
     // Single-source switch and choice rows share titles, descriptions, keywords, and visibility

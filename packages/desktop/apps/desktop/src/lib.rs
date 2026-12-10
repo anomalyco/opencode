@@ -476,8 +476,9 @@ pub fn run_native() {
         return;
     }
     // Start/discover the local OpenCode background service (`servers::sidecar`, official
-    // `BackgroundService`) and ask for the first reads now (`launch::head_start`).
-    if !headless() && !drive {
+    // `BackgroundService`) and ask for the first reads now (`launch::head_start`), unless the
+    // local server is disabled via CLI/env override or the synchronized boot marker.
+    if !headless() && !drive && !servers::local_server_disabled() {
         servers::sidecar::start();
         launch::head_start();
     }

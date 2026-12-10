@@ -33,24 +33,52 @@ fn edit_unavailable_server(s: &mut dyn SettingsHost, http: Option<&str>, tx: &mu
     }
 }
 
-/// The page `title` of a server that can't be reached, with its `description`.
+/// The page `title` of a server that can't be reached (or is disabled), with its `description`.
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, title: &str, description: &str) -> El {
     let server = inventory::selected(s);
-    let retrying = s.settings_pages().server.retry.retrying();
-    let retry = widgets::button(t!("settings.server.unreachable.retry"), ButtonVariant::Neutral)
-        .icon(&ic::REFRESH)
-        .disabled(retrying)
-        .on_press(|s: &mut H, tx: &mut Tx| step(s, RetryEvent::Clicked, tx))
-        .build(&kit(p))
-        .key("settings-server-retry");
-    let http = match &server.kind {
-        Kind::Http(h) => Some(h.url.clone()),
-        _ => None,
+    let local_disabled = server.key.is_sidecar() && s.local_server_disabled();
+    let (heading, body, actions) = if local_disabled {
+        let forced = s.local_server_forced_disabled();
+        let add = widgets::button(t!("dialog.server.add.button"), ButtonVariant::Contrast)
+            .icon(&ic::PLUS)
+            .on_press(|s: &mut H, tx: &mut Tx| s.open_server_dialog(None, tx))
+            .build(&kit(p))
+            .key("settings-server-add-remote");
+        let mut enable = widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
+            .disabled(forced)
+            .on_press(|s: &mut H, tx: &mut Tx| s.set_disable_local_server(false, tx))
+            .build(&kit(p))
+            .key("settings-server-enable-local");
+        if forced {
+            enable = enable.help(t!("rune.settings.servers.localForcedDisabled"));
+        }
+        (
+            t!("rune.settings.server.disabled.title").to_owned(),
+            t!("rune.settings.server.disabled.description").to_owned(),
+            row().key("settings-server-unavailable-actions").mt(12.0).gap(8.0).justify_center().child(add).child(enable),
+        )
+    } else {
+        let retrying = s.settings_pages().server.retry.retrying();
+        let retry = widgets::button(t!("settings.server.unreachable.retry"), ButtonVariant::Neutral)
+            .icon(&ic::REFRESH)
+            .disabled(retrying)
+            .on_press(|s: &mut H, tx: &mut Tx| step(s, RetryEvent::Clicked, tx))
+            .build(&kit(p))
+            .key("settings-server-retry");
+        let http = match &server.kind {
+            Kind::Http(h) => Some(h.url.clone()),
+            _ => None,
+        };
+        let edit = widgets::button(t!("settings.server.unreachable.edit"), ButtonVariant::GhostMuted)
+            .on_press(move |s: &mut H, tx: &mut Tx| edit_unavailable_server(s, http.as_deref(), tx))
+            .build(&kit(p))
+            .key("settings-server-edit");
+        (
+            t!("settings.server.unreachable.title", server = server.name.as_str()).to_owned(),
+            t!("settings.server.unreachable.description", server = server.name.as_str()).to_owned(),
+            row().key("settings-server-unavailable-actions").mt(12.0).gap(8.0).justify_center().child(retry).child(edit),
+        )
     };
-    let edit = widgets::button(t!("settings.server.unreachable.edit"), ButtonVariant::GhostMuted)
-        .on_press(move |s: &mut H, tx: &mut Tx| edit_unavailable_server(s, http.as_deref(), tx))
-        .build(&kit(p))
-        .key("settings-server-edit");
     let block = col()
         .key("settings-server-unavailable")
         .role("status")
@@ -60,16 +88,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, ti
         .gap(8.0)
         .items_center()
         .child(icon(&ic::OUTLINE_HEXAGONAL_WARNING, 16.0).color(p.icon_muted).mb(4.0))
-        .child(text(t!("settings.server.unreachable.title", server = server.name.as_str()).to_owned()).font(TITLE).color(p.text).align(rune::Align::Center))
-        .child(
-            text(t!("settings.server.unreachable.description", server = server.name.as_str()).to_owned())
-                .font(DESCRIPTION)
-                .color(p.muted)
-                .align(rune::Align::Center)
-                .wrap()
-                .max_w(360.0),
-        )
-        .child(row().key("settings-server-unavailable-actions").mt(12.0).gap(8.0).justify_center().child(retry).child(edit));
+        .child(text(heading).font(TITLE).color(p.text).align(rune::Align::Center))
+        .child(text(body).font(DESCRIPTION).color(p.muted).align(rune::Align::Center).wrap().max_w(360.0))
+        .child(actions);
     let header = crate::pages::header_with(p, title, description, super::switcher(s, p));
     crate::pages::page(p, key, header, crate::list(p, "settings-server-unavailable-list", vec![block]))
 }

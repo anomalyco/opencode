@@ -399,6 +399,22 @@ impl SettingsHost for App {
                 Some(make_server_entry(key, name, kind, Some(conn), None))
             })
             .collect();
+        if self.live() && crate::servers::local_server_disabled() {
+            out.insert(
+                0,
+                ServerEntry {
+                    key: ServerKey::sidecar(),
+                    name: opencode_i18n::t!("server.thisComputer").to_owned(),
+                    kind: ServerKind::Own { address: String::new() },
+                    connection: None,
+                    health: None,
+                    availability: opencode_servers::settings::Availability::Unreachable {
+                        reason: opencode_servers::settings::Reason::Stopped,
+                        connection: None,
+                    },
+                },
+            );
+        }
         for c in contributed.iter().filter(|c| !c.by_address() && !c.rec.listed) {
             let key = ServerKey::new(&c.key);
             let stage = (c.rec.state != opencode_plugin_spec::ServerState::Ready).then(|| crate::plugin_host::servers_stage(c.rec.state));
@@ -445,6 +461,22 @@ impl SettingsHost for App {
 
     fn set_server_hidden(&mut self, key: &ServerKey, hidden: bool, tx: &mut Tx) {
         self.set_server_hidden_tx(key, hidden, tx);
+    }
+
+    fn can_toggle_local_server(&self) -> bool {
+        self.live() && crate::servers::has_local_server_slot()
+    }
+
+    fn local_server_disabled(&self) -> bool {
+        self.live() && crate::servers::local_server_disabled()
+    }
+
+    fn local_server_forced_disabled(&self) -> bool {
+        self.live() && crate::servers::local_server_forced_disabled()
+    }
+
+    fn set_disable_local_server(&mut self, disabled: bool, tx: &mut Tx) {
+        App::set_disable_local_server(self, disabled, tx);
     }
 
     fn server_add_menu_items(&self) -> Vec<(String, String)> {
@@ -506,6 +538,7 @@ impl SettingsHost for App {
 
     fn on_settings_changed(&mut self) {
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);
+        crate::servers::sync_local_server_disabled(self.settings.disable_local_server, self.persists());
         if !self.window.id.is_empty() {
             crate::windows::sync_settings(&self.window.id, &self.settings);
         }

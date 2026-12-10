@@ -76,6 +76,46 @@ impl App {
         }
     }
 
+    pub fn set_disable_local_server(&mut self, disabled: bool, tx: &mut Tx) {
+        if !crate::servers::has_local_server_slot() {
+            return;
+        }
+        if !disabled && crate::servers::local_server_forced_disabled() {
+            return;
+        }
+        tx.instant();
+        self.change_settings(|x| x.disable_local_server = disabled);
+        self.apply_local_server_disabled(disabled, tx);
+    }
+
+    pub(crate) fn apply_local_server_disabled(&mut self, disabled: bool, tx: &mut Tx) {
+        crate::servers::sync_local_server_disabled(disabled, self.persists());
+        if crate::servers::local_server_disabled() {
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::servers::sidecar::disable();
+            crate::servers::runtime::clear_sidecar();
+            crate::launch::clear_sidecar(self);
+            self.leave_hidden_server(tx);
+            if self.kernel.slots.get(&SETTINGS_PAGES).server.key.is_sidecar()
+                && let Some(next_key) = crate::servers::registry::visible(self).into_iter().next().map(|e| e.key())
+            {
+                self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = next_key;
+            }
+        } else {
+            if crate::servers::runtime::own_server().is_none() {
+                crate::servers::runtime::set_sidecar(&crate::launch::initial_server());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                crate::servers::sidecar::start();
+                if let Some(wake) = (*self.waker).clone() {
+                    crate::servers::sidecar::register_wake(wake);
+                }
+            }
+        }
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+
     pub fn settings_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         settings_key(self, ev, tx)
     }

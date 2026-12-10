@@ -217,16 +217,16 @@ fn card(p: &Pal, rows: Vec<El>) -> El {
     )
 }
 
-fn hidden_badge(p: &Pal) -> El {
+fn status_badge(p: &Pal, key: &'static str, label: &'static str) -> El {
     row()
-        .key("settings-server-hidden-badge")
+        .key(key)
         .h(18.0)
         .px(5.0)
         .center()
         .radius(4.0)
         .fill(p.layer2)
         .box_shadow(Pal::ring_in(p.border))
-        .child(text(t!("settings.servers.hidden")).font(HIDDEN_BADGE).color(p.muted))
+        .child(text(label).font(HIDDEN_BADGE).color(p.muted))
 }
 
 fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_menu: bool) -> El {
@@ -271,6 +271,8 @@ fn handle_shell_pick(s: &mut dyn SettingsHost, picked: &str, shell_key: Option<&
 }
 
 fn build_server_menu(s: &dyn SettingsHost, server_key: &ServerKey, http_url: Option<&str>, shell_key: Option<&ServerKey>) -> (Menu, Vec<(String, String)>) {
+    let is_own = server_key.is_sidecar();
+    let local_disabled = is_own && s.local_server_disabled();
     let mut menu = Menu::new(t!("settings.section.server"))
         .align(Align::End)
         .gap(6.0)
@@ -284,10 +286,19 @@ fn build_server_menu(s: &dyn SettingsHost, server_key: &ServerKey, http_url: Opt
     } else {
         Vec::new()
     };
-    if s.server_is_hidden(server_key) {
-        menu = menu.item(Item::new("show", t!("server.menu.show")));
-    } else if s.server_can_hide(server_key) {
-        menu = menu.item(Item::new("hide", t!("server.menu.hide")));
+    if !local_disabled {
+        if s.server_is_hidden(server_key) {
+            menu = menu.item(Item::new("show", t!("server.menu.show")));
+        } else if s.server_can_hide(server_key) {
+            menu = menu.item(Item::new("hide", t!("server.menu.hide")));
+        }
+    }
+    if is_own && s.can_toggle_local_server() {
+        if local_disabled {
+            menu = menu.item(Item::new("enable-local", t!("rune.server.menu.enableLocal")).enabled(!s.local_server_forced_disabled()));
+        } else {
+            menu = menu.item(Item::new("disable-local", t!("rune.server.menu.disableLocal")));
+        }
     }
     if http_url.is_some() {
         menu = menu.separator().item(Item::new("remove", t!("dialog.server.menu.remove")));
@@ -319,6 +330,8 @@ fn handle_server_menu_pick(
             tx.instant();
             s.set_server_hidden(server_key, true, tx);
         }
+        Some("disable-local") => s.set_disable_local_server(true, tx),
+        Some("enable-local") => s.set_disable_local_server(false, tx),
         Some("sign-out") => s.page_sign_out(),
         Some("edit") => {
             if let Some(url) = http_url {
@@ -361,7 +374,7 @@ fn server_dots<H: SettingsHost + PopupHost + 'static>(
     })
 }
 
-fn server_lead(p: &Pal, health: Option<&Health>, name: String, url: String, hidden: bool) -> El {
+fn server_lead(p: &Pal, health: Option<&Health>, name: String, url: String, badge: Option<(&'static str, &'static str)>, dimmed: bool) -> El {
     let lead = row()
         .grow(1.0)
         .shrink()
@@ -381,24 +394,46 @@ fn server_lead(p: &Pal, health: Option<&Health>, name: String, url: String, hidd
                         .center_y()
                         .min_w(0.0)
                         .child(text(name).font(BODY_MED.lh(16.0)).color(p.text).truncate().shrink().min_w(0.0))
-                        .children(hidden.then(|| hidden_badge(p))),
+                        .children(badge.map(|(k, label)| status_badge(p, k, label))),
                 )
                 .children((!url.is_empty()).then(|| text(url).font(META).color(p.muted).truncate())),
         );
-    if hidden { lead.opacity(0.6) } else { lead }
+    if dimmed { lead.opacity(0.6) } else { lead }
 }
 
+#[allow(deprecated)]
 fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_key: Option<ServerKey>, hidden: bool) -> El {
+    let disabled = s.local_server_disabled();
+    let forced = s.local_server_forced_disabled();
     let open = s.popup().open_at("settings-server-menu");
     let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), server.key.clone(), None, shell_key, open);
+    let badge = if disabled {
+        Some(("settings-server-disabled-badge", t!("rune.settings.servers.disabled")))
+    } else if hidden {
+        Some(("settings-server-hidden-badge", t!("settings.servers.hidden")))
+    } else {
+        None
+    };
+    let enable = (disabled && s.can_toggle_local_server()).then(|| {
+        let mut btn = widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
+            .size(rune_kit::ButtonSize::Small)
+            .disabled(forced)
+            .on_press(|s: &mut H, tx: &mut Tx| s.set_disable_local_server(false, tx))
+            .build(&kit(p))
+            .key("settings-server-enable-local");
+        if forced {
+            btn = btn.help(t!("rune.settings.servers.localForcedDisabled"));
+        }
+        btn
+    });
     row()
         .key("settings-server-local")
         .w_full()
         .py(20.0)
         .gap(16.0)
         .center_y()
-        .child(server_lead(p, server.health.as_ref(), server.name.clone(), server.address(), hidden))
-        .child(dots)
+        .child(server_lead(p, server.health.as_ref(), server.name.clone(), server.address(), badge, hidden || disabled))
+        .child(row().gap(8.0).center_y().children(enable).child(dots))
 }
 
 fn open_edit_http(s: &mut dyn SettingsHost, url: &str, tx: &mut Tx) {
@@ -424,11 +459,12 @@ fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSe
             .build(&kit(p))
             .key(format!("settings-server-authenticate-{}", server.url))
     });
+    let badge = hidden.then_some(("settings-server-hidden-badge", t!("settings.servers.hidden")));
     row()
         .w_full()
         .gap(16.0)
         .center_y()
-        .child(server_lead(p, health, server.label(), server.url.clone(), hidden))
+        .child(server_lead(p, health, server.label(), server.url.clone(), badge, hidden))
         .child(row().gap(8.0).center_y().children(authenticate).child(dots))
 }
 

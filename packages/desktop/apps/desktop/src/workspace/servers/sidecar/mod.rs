@@ -22,7 +22,7 @@ mod shell_env;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, Once, OnceLock, mpsc};
 
 use opencode_kit::client::Server;
 use opencode_kit::servers::HttpBase;
@@ -36,7 +36,8 @@ struct Inner {
     published: Option<HttpBase>,
     published_version: u64,
     retry_notice: Option<String>,
-    wakers: Vec<rune::Waker>,
+    cancel: Arc<AtomicBool>,
+    active: bool,
 }
 
 struct Manager {
@@ -46,20 +47,100 @@ struct Manager {
 
 static MANAGER: OnceLock<Manager> = OnceLock::new();
 static STARTED: Once = Once::new();
+static WAKERS: Mutex<Vec<rune::Waker>> = Mutex::new(Vec::new());
+static STOP_LOCK: Mutex<()> = Mutex::new(());
 
-/// Whether this process manages its own local OpenCode background service (windowed runs with no
-/// explicit --server, OPENCODE_SERVER_URL, --fixture, or --demo).
-pub fn managed() -> bool {
-    !(crate::headless() || super::has_explicit_server() || crate::arg("--fixture").is_some() || crate::demo::requested())
+fn wake_all() {
+    let list = WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    for w in list {
+        w();
+    }
 }
 
-/// Starts the background service machine at process boot (before the first window opens),
-/// matching startSidecarProbe + BackgroundServiceMachine.make in official Desktop.
+/// Whether this process manages its own local OpenCode background service (windowed runs with no
+/// explicit --server, OPENCODE_SERVER_URL, --no-local-server / disabled local server, --fixture,
+/// or --demo).
+pub fn managed() -> bool {
+    !(crate::headless()
+        || super::has_explicit_server()
+        || super::local_server_disabled()
+        || crate::arg("--fixture").is_some()
+        || crate::demo::requested())
+}
+
+/// Starts (or restarts after [`disable`]) the background service machine, matching
+/// startSidecarProbe + BackgroundServiceMachine.make in official Desktop.
 pub fn start() {
     if !managed() {
         return;
     }
+    if let Some(m) = MANAGER.get() {
+        let mut connects: Vec<(Attempt, ConnectMode)> = Vec::new();
+        let cancel = {
+            let mut inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if inner.active || m.disposed.load(Ordering::Acquire) {
+                return;
+            }
+            inner.active = true;
+            inner.cancel = Arc::new(AtomicBool::new(false));
+            for effect in inner.state.restart() {
+                if let Effect::Connect { attempt, mode } = effect {
+                    connects.push((attempt, mode));
+                }
+            }
+            inner.cancel.clone()
+        };
+        for (attempt, mode) in connects {
+            spawn_connect(attempt, mode, cancel.clone());
+        }
+        return;
+    }
     let _ = manager();
+}
+
+/// Cancels any in-flight local service startup and stops the managed local background service
+/// off the UI thread. Never stops a reused development server.
+pub fn disable() {
+    if let Some(m) = MANAGER.get() {
+        let mut replies_err: Vec<(mpsc::Sender<Result<HttpBase, String>>, String)> = Vec::new();
+        {
+            let mut inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            inner.active = false;
+            let old = std::mem::replace(&mut inner.cancel, Arc::new(AtomicBool::new(false)));
+            old.store(true, Ordering::Release);
+            inner.published = None;
+            inner.retry_notice = None;
+            inner.published_version = inner.published_version.wrapping_add(1);
+            for effect in inner.state.reset("Local server is disabled") {
+                if let Effect::Reject { replies, error } = effect {
+                    for id in replies {
+                        if let Some(tx) = inner.waiters.remove(&id) {
+                            replies_err.push((tx, error.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        for (tx, err) in replies_err {
+            tx.send(Err(err)).ok();
+        }
+    }
+    let (reuse, isolated) = server_flags();
+    // Never stop a reused development server (`background-service.ts:123`).
+    if reuse {
+        return;
+    }
+    let env = shell_env::cached_service_env(isolated);
+    let Some(file) = registration_file(false, isolated, Some(&env)) else { return };
+    let _ = std::thread::Builder::new().name("opencode-sidecar-stop".into()).spawn(move || {
+        let _guard = STOP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !super::local_server_disabled() {
+            return;
+        }
+        if let Err(err) = service::stop(&file, service::PtyMode::Clear, service::DEFAULT_TIMING) {
+            eprintln!("opencode-rune: failed to stop local background service: {err}");
+        }
+    });
 }
 
 /// Waits for (or starts) the local background service (BackgroundService.connection).
@@ -138,32 +219,35 @@ pub fn poll_notice(s: &mut crate::App) {
 
 fn report_retry_notice(message: String) {
     let Some(m) = MANAGER.get() else { return };
-    let wake_list = {
+    {
         let mut inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !inner.active {
+            return;
+        }
         inner.retry_notice = Some(message);
-        inner.wakers.clone()
-    };
-    for w in wake_list {
-        w();
     }
+    wake_all();
 }
 
 /// Registers a window waker so background Publish events (e.g. Verify replacing an older
-/// service) wake the window promptly.
+/// service, or re-enabling the local server at runtime) wake the window promptly.
 pub fn register_wake(wake: rune::Waker) {
-    let Some(m) = MANAGER.get() else { return };
-    let mut inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if inner.wakers.len() >= 16 {
-        inner.wakers.remove(0);
+    let mut wakers = WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if wakers.len() >= 16 {
+        wakers.remove(0);
     }
-    inner.wakers.push(wake);
+    wakers.push(wake);
 }
 
 /// Disposes waiters on app quit without stopping the detached background service daemon
 /// (matching official background-service-machine.ts:346).
 pub fn dispose() {
     let Some(m) = MANAGER.get() else { return };
-    m.disposed.store(true, Ordering::Relaxed);
+    m.disposed.store(true, Ordering::Release);
+    {
+        let inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.cancel.store(true, Ordering::Release);
+    }
     dispatch(m, Event::Disposed);
 }
 
@@ -212,7 +296,8 @@ fn manager() -> &'static Manager {
                 published: None,
                 published_version: 0,
                 retry_notice: None,
-                wakers: Vec::new(),
+                cancel: Arc::new(AtomicBool::new(false)),
+                active: true,
             }),
             disposed: AtomicBool::new(false),
         }
@@ -224,16 +309,21 @@ fn manager() -> &'static Manager {
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .unwrap_or((Attempt(1), ConnectMode::Initial));
-        spawn_connect(attempt, mode);
+        let cancel = mgr.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).cancel.clone();
+        spawn_connect(attempt, mode, cancel);
     });
     mgr
 }
 
 fn request(is_reconnect: bool) -> Result<Server, String> {
+    if !managed() {
+        return Err("Local server is disabled".into());
+    }
     let m = manager();
     let (tx, rx) = mpsc::channel();
     let reply_id = {
         let mut inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.active = true;
         inner.next_reply = inner.next_reply.wrapping_add(1);
         let id = inner.next_reply;
         inner.waiters.insert(id, tx);
@@ -251,9 +341,9 @@ fn dispatch(m: &Manager, event: Event) {
     let mut replies_err: Vec<(mpsc::Sender<Result<HttpBase, String>>, String)> = Vec::new();
     let mut connects: Vec<(Attempt, ConnectMode)> = Vec::new();
     let mut verifies: Vec<Attempt> = Vec::new();
-    let mut wake_list: Vec<rune::Waker> = Vec::new();
+    let mut should_wake = false;
 
-    {
+    let cancel = {
         let mut inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let fx = machine::step(&mut inner.state, event);
         for effect in fx {
@@ -264,7 +354,7 @@ fn dispatch(m: &Manager, event: Event) {
                     inner.published = Some(data);
                     inner.published_version = inner.published_version.wrapping_add(1);
                     inner.retry_notice = None;
-                    wake_list = inner.wakers.clone();
+                    should_wake = true;
                 }
                 Effect::Resolve { replies, data } => {
                     for id in replies {
@@ -282,7 +372,8 @@ fn dispatch(m: &Manager, event: Event) {
                 }
             }
         }
-    }
+        inner.cancel.clone()
+    };
 
     for (tx, data) in replies_ok {
         tx.send(Ok(data)).ok();
@@ -290,44 +381,67 @@ fn dispatch(m: &Manager, event: Event) {
     for (tx, err) in replies_err {
         tx.send(Err(err)).ok();
     }
-    for w in wake_list {
-        w();
+    if should_wake {
+        wake_all();
     }
     for (attempt, mode) in connects {
-        spawn_connect(attempt, mode);
+        spawn_connect(attempt, mode, cancel.clone());
     }
     for attempt in verifies {
-        spawn_verify(attempt);
+        spawn_verify(attempt, cancel.clone());
     }
 }
 
-fn spawn_connect(attempt: Attempt, mode: ConnectMode) {
+fn spawn_connect(attempt: Attempt, mode: ConnectMode, cancel: Arc<AtomicBool>) {
     let _ = std::thread::Builder::new().name("opencode-sidecar".into()).spawn(move || {
         let Some(m) = MANAGER.get() else { return };
+        // Wait for any in-flight `disable()` stop to finish before probing or spawning.
+        drop(STOP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if cancel.load(Ordering::Acquire) || m.disposed.load(Ordering::Acquire) {
+            return;
+        }
         if mode == ConnectMode::Initial
             && let Some(data) = probe_initial()
         {
+            if cancel.load(Ordering::Acquire) || m.disposed.load(Ordering::Acquire) {
+                return;
+            }
             dispatch(m, Event::ProbeSucceeded { attempt, data });
             return;
         }
-        match ensure_service(mode, &m.disposed) {
-            Ok(data) => dispatch(m, Event::ConnectSucceeded { attempt, data }),
+        match ensure_service(mode, &cancel) {
+            Ok(data) => {
+                if !cancel.load(Ordering::Acquire) && !m.disposed.load(Ordering::Acquire) {
+                    dispatch(m, Event::ConnectSucceeded { attempt, data });
+                }
+            }
             Err(error) => {
-                eprintln!("opencode-rune: local background service failed: {error}");
-                dispatch(m, Event::ConnectFailed { attempt, error });
+                if !cancel.load(Ordering::Acquire) && !m.disposed.load(Ordering::Acquire) {
+                    eprintln!("opencode-rune: local background service failed: {error}");
+                    dispatch(m, Event::ConnectFailed { attempt, error });
+                }
             }
         }
     });
 }
 
-fn spawn_verify(attempt: Attempt) {
+fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
     let _ = std::thread::Builder::new().name("opencode-sidecar-verify".into()).spawn(move || {
         let Some(m) = MANAGER.get() else { return };
-        match ensure_service(ConnectMode::Initial, &m.disposed) {
-            Ok(data) => dispatch(m, Event::VerifySucceeded { attempt, data }),
+        if cancel.load(Ordering::Acquire) || m.disposed.load(Ordering::Acquire) {
+            return;
+        }
+        match ensure_service(ConnectMode::Initial, &cancel) {
+            Ok(data) => {
+                if !cancel.load(Ordering::Acquire) && !m.disposed.load(Ordering::Acquire) {
+                    dispatch(m, Event::VerifySucceeded { attempt, data });
+                }
+            }
             Err(error) => {
-                eprintln!("opencode-rune: local background service verification failed: {error}");
-                dispatch(m, Event::VerifyFailed { attempt, error });
+                if !cancel.load(Ordering::Acquire) && !m.disposed.load(Ordering::Acquire) {
+                    eprintln!("opencode-rune: local background service verification failed: {error}");
+                    dispatch(m, Event::VerifyFailed { attempt, error });
+                }
             }
         }
     });

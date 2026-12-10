@@ -88,6 +88,9 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
 
 /// Reads the app's own server's version (`/api/info`) for plugins that compare against it.
 pub fn read_own_version(app: &mut App) {
+    if crate::servers::local_server_disabled() {
+        return;
+    }
     let crate::Source::Live { server, .. } = &*app.source else { return };
     #[cfg(not(target_arch = "wasm32"))]
     let server = if crate::servers::sidecar::managed() {

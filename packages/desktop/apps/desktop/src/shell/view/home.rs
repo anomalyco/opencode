@@ -1,7 +1,7 @@
 use super::*;
 use crate::session_menu::{Spot, Target};
 use opencode_i18n::t;
-use rune_kit::{ScrollBar, ScrollBarStyle};
+use rune_kit::{ButtonVariant, ScrollBar, ScrollBarStyle};
 
 pub(crate) mod fold;
 pub(crate) mod browse;
@@ -88,11 +88,16 @@ const SESSIONS_MAX: f32 = 720.0;
 
 /// Home in the panel `panel` big, in a window `window` big (zeros when unknown: a story).
 pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32; 2]) -> El {
+    let local_disabled = s.live() && crate::servers::local_server_disabled();
+    if local_disabled && crate::servers::registry::visible(s).is_empty() {
+        return no_servers_connected_home(p);
+    }
     if s.project_navigation() { return browse::landing(s, p); }
     // One server that didn't answer shows the setup card, unless it answered HTTP 401 (`Signed out`);
-    // with several servers, Home lists them.
+    // with several servers, Home lists them. Skip for a disabled sidecar while switching to a remote.
     let sidecar_auth = crate::servers::health::is_unauthorized(&opencode_kit::servers::ServerKey::sidecar());
-    if crate::launch::offline(s) && !servers::grouped(s) && !sidecar_auth {
+    let switching_from_disabled_local = local_disabled && crate::servers::runtime::active(s).is_sidecar();
+    if crate::launch::offline(s) && !servers::grouped(s) && !sidecar_auth && !switching_from_disabled_local {
         return no_server_home(s, p);
     }
     let selected = s.home_selected();
@@ -593,6 +598,21 @@ fn no_server_home(s: &App, p: &Pal) -> El {
         retry = retry.press(p.pressed).on_press(|s: &mut App, tx: &mut Tx| crate::launch::retry(s, tx));
     }
 
+    let kit = &crate::palette::kit(p);
+    let add_server = (!cfg!(target_arch = "wasm32")).then(|| {
+        crate::widgets::button(t!("dialog.server.add.button"), ButtonVariant::Neutral)
+            .icon(&ic::PLUS)
+            .on_press(|s: &mut App, tx: &mut Tx| crate::servers::dialog::open(s, None, tx))
+            .build(kit)
+            .key("no-server-add")
+    });
+    let disable_local = (local && crate::servers::has_local_server_slot()).then(|| {
+        crate::widgets::button(t!("rune.server.menu.disableLocal"), ButtonVariant::GhostMuted)
+            .on_press(|s: &mut App, tx: &mut Tx| s.set_disable_local_server(true, tx))
+            .build(kit)
+            .key("no-server-disable-local")
+    });
+
     let card = col()
         .key("no-server")
         .w_full()
@@ -615,9 +635,46 @@ fn no_server_home(s: &App, p: &Pal) -> El {
                 ),
         )
         .children(local.then_some(cmd_row))
-        .child(row().w_full().child(retry));
+        .child(row().w_full().gap(8.0).center_y().child(retry).children(add_server).children(disable_local));
 
     // `connect-server`: a plain `overflow: auto` box's bar (`servers/connect/screen.css:5-7`).
+    session_view::scroller::scroller("home").build::<App>(p, col().grow(1.0).w_full().clip_soft(0.0), col().key("home-content").w_full().center().px(24.0).pt(96.0).child(card))
+}
+
+fn no_servers_connected_home(p: &Pal) -> El {
+    let forced = crate::servers::local_server_forced_disabled();
+    let kit = &crate::palette::kit(p);
+    let add = crate::widgets::button(t!("dialog.server.add.button"), ButtonVariant::Contrast)
+        .icon(&ic::PLUS)
+        .on_press(|s: &mut App, tx: &mut Tx| crate::servers::dialog::open(s, None, tx))
+        .build(kit)
+        .key("no-servers-add");
+    let mut enable = crate::widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
+        .disabled(forced)
+        .on_press(|s: &mut App, tx: &mut Tx| s.set_disable_local_server(false, tx))
+        .build(kit)
+        .key("no-servers-enable-local");
+    if forced {
+        enable = enable.help(t!("rune.settings.servers.localForcedDisabled"));
+    }
+    let desc = if forced { t!("rune.home.noServers.forcedDescription") } else { t!("rune.home.noServers.description") };
+    let card = col()
+        .key("no-servers-connected")
+        .w_full()
+        .max_w(460.0)
+        .padding(20.0)
+        .gap(14.0)
+        .radius(10.0)
+        .fill(p.layer2)
+        .box_shadow(Pal::ring_out(p.ring))
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(text(t!("rune.home.noServers.title")).font(H2).color(p.text))
+                .child(text(desc).font(PROMPT).color(p.muted).wrap()),
+        )
+        .child(row().w_full().gap(8.0).center_y().child(add).child(enable));
     session_view::scroller::scroller("home").build::<App>(p, col().grow(1.0).w_full().clip_soft(0.0), col().key("home-content").w_full().center().px(24.0).pt(96.0).child(card))
 }
 
