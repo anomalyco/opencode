@@ -78,8 +78,26 @@ impl UserError {
     /// Why, the server's words in quotation marks and what to do, one paragraph each, for a
     /// surface that shows one text (the Files panel's failed read).
     pub fn description(&self) -> String {
-        let quote = self.quote.as_ref().map(|q| format!("\u{201c}{q}\u{201d}"));
-        [Some(self.why.clone()), quote, self.next.clone()].into_iter().flatten().collect::<Vec<_>>().join("\n")
+        let mut cap = self.why.len();
+        if let Some(q) = &self.quote {
+            cap += 1 + '\u{201c}'.len_utf8() + q.len() + '\u{201d}'.len_utf8();
+        }
+        if let Some(n) = &self.next {
+            cap += 1 + n.len();
+        }
+        let mut out = String::with_capacity(cap);
+        out.push_str(&self.why);
+        if let Some(q) = &self.quote {
+            out.push('\n');
+            out.push('\u{201c}');
+            out.push_str(q);
+            out.push('\u{201d}');
+        }
+        if let Some(n) = &self.next {
+            out.push('\n');
+            out.push_str(n);
+        }
+        out
     }
 }
 

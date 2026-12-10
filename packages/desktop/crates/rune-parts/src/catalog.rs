@@ -1,6 +1,8 @@
 //! The catalog: every part an outline may use, what it takes, and one example. The parser, the
 //! checker, CLI help and the stories all read it, so a part added here works everywhere.
 
+use std::fmt::{self, Write as _};
+
 /// What may sit indented under a part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kids {
@@ -95,9 +97,9 @@ impl Tone {
 
 /// What an agent reads before writing an outline: the grammar, then each part (or one part).
 pub fn docs(part: Option<&str>) -> Result<String, String> {
-    let list: Vec<&PartSpec> = match part {
-        Some(name) => vec![spec(name).ok_or_else(|| format!("no part `{name}`; parts: {}", names()))?],
-        None => CATALOG.iter().collect(),
+    let list: &[PartSpec] = match part {
+        Some(name) => std::slice::from_ref(spec(name).ok_or_else(|| format!("no part `{name}`; parts: {}", names()))?),
+        None => CATALOG,
     };
     let mut out = String::new();
     if part.is_none() {
@@ -108,17 +110,28 @@ pub fn docs(part: Option<&str>) -> Result<String, String> {
         );
     }
     let w = list.iter().map(|s| s.syntax.len()).max().unwrap_or(0);
-    for s in &list {
-        out.push_str(&format!("{:w$}  {}\n", s.syntax, s.about));
+    for s in list {
+        writeln!(out, "{:w$}  {}", s.syntax, s.about).ok();
     }
-    if let [one] = list.as_slice() {
-        out.push_str(&format!("\n```ui\n{}\n```\n", one.example));
-    } else {
-        out.push_str(&format!("\n```ui\n{}\n```\n", spec("row").map_or("", |s| s.example)));
-    }
+    let example = if let [one] = list { one.example } else { spec("row").map_or("", |s| s.example) };
+    writeln!(out, "\n```ui\n{example}\n```").ok();
     Ok(out)
 }
 
-pub(crate) fn names() -> String {
-    CATALOG.iter().map(|s| s.name).collect::<Vec<_>>().join(", ")
+struct CatalogNames;
+
+impl fmt::Display for CatalogNames {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, s) in CATALOG.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            f.write_str(s.name)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn names() -> impl fmt::Display {
+    CatalogNames
 }

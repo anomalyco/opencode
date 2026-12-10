@@ -15,7 +15,19 @@ pub const MAX_STROKES: usize = 4;
 /// How a stroke sequence reads (`formatKeybind`): its strokes' localized labels joined by spaces
 /// (`"Ctrl+K Ctrl+C"`, `"Strg+K Strg+C"`).
 pub fn label(strokes: &[Chord]) -> String {
-    strokes.iter().map(|c| super::label(*c)).collect::<Vec<_>>().join(" ")
+    match strokes {
+        [] => String::new(),
+        [one] => super::label(*one),
+        [first, rest @ ..] => {
+            let mut out = super::label(*first);
+            out.reserve(rest.len() * 8);
+            for chord in rest {
+                out.push(' ');
+                out.push_str(&super::label(*chord));
+            }
+            out
+        }
+    }
 }
 
 /// A stroke sequence's localized keycaps (`formatKeybindParts`): one per key for a single stroke,

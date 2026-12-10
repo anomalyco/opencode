@@ -1,6 +1,7 @@
 //! Only the dirty entity key is written on a durability commit. Derive the text from the
 //! committed entity on a later writer turn. Reading, replacing and acknowledging that exact
 //! revision share a transaction, so deleting or resending cannot resurrect stale postings.
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
@@ -327,6 +328,33 @@ fn replace_single(
     Ok(CacheUpdate::Single(meta.dirty_key.to_owned(), hash))
 }
 
+fn assistant_text(parts: &[opencode_kit::model::Part]) -> Cow<'_, str> {
+    use opencode_kit::model::Part;
+    let mut texts = parts.iter().filter_map(|p| match p {
+        Part::Text { text } => Some(text.as_str()),
+        _ => None,
+    });
+    let Some(first) = texts.next() else {
+        return Cow::Borrowed("");
+    };
+    let Some(second) = texts.next() else {
+        return Cow::Borrowed(first);
+    };
+    let mut total = first.len() + 1 + second.len();
+    for t in texts.clone() {
+        total += 1 + t.len();
+    }
+    let mut out = String::with_capacity(total);
+    out.push_str(first);
+    out.push('\n');
+    out.push_str(second);
+    for t in texts {
+        out.push('\n');
+        out.push_str(t);
+    }
+    Cow::Owned(out)
+}
+
 fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: i64) -> rusqlite::Result<CacheUpdate> {
     let tx = writer.tx;
     if let Some(doc) = key.strip_prefix("d\n") && let Some((_, tab)) = doc.split_once(".dat:draft:") {
@@ -350,7 +378,7 @@ fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: 
         let meta = SingleEntity { dirty_key: key, server, session, entity: id, kind: "outbox", now };
         replace_single(writer, cache, meta, old, body)
     } else if let Some((server, session)) = key.strip_prefix("rune.copy\n").and_then(|s| s.split_once('\n')) {
-        use opencode_kit::model::{Message, Part, preview};
+        use opencode_kit::model::{Message, preview};
         let existing: HashMap<(String, String), (i64, Vec<u8>)> = tx
             .prepare_cached("SELECT id, message_id, kind, snippet_zstd FROM search_meta WHERE server=?1 AND session_id=?2 AND kind IN ('user','assistant')")?
             .query_map([server, session], |r| Ok(((r.get(1)?, r.get(2)?), (r.get(0)?, r.get(3)?))))?
@@ -361,29 +389,29 @@ fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: 
             .optional()?;
         let session_key = (server.to_owned(), session.to_owned());
         if let Some(messages) = bytes.and_then(|b| preview::decode_for_search(&b)) {
-            let mut desired: Vec<(String, &'static str, String, u64)> = Vec::with_capacity(messages.len());
-            let mut seen_pos: HashMap<(String, &'static str), usize> = HashMap::with_capacity(messages.len());
-            for msg in messages {
+            let mut desired: Vec<(&str, &'static str, Cow<'_, str>, u64)> = Vec::with_capacity(messages.len());
+            let mut seen_pos: HashMap<(&str, &'static str), usize> = HashMap::with_capacity(messages.len());
+            for msg in &messages {
                 // SEARCH's kinds (`opencode_search::fulltext::Kind`): what the user wrote, what came back.
-                let (kind, body) = match &msg {
-                    Message::User { text, .. } | Message::Note { text, .. } => ("user", text.clone()),
-                    Message::Assistant(a) => ("assistant", a.parts.iter().filter_map(|p| match p { Part::Text { text } => Some(text.as_str()), _ => None }).collect::<Vec<_>>().join("\n")),
-                    Message::Compaction(c) => ("assistant", c.summary.clone()),
+                let (kind, body): (&'static str, Cow<'_, str>) = match msg {
+                    Message::User { text, .. } | Message::Note { text, .. } => ("user", Cow::Borrowed(text.as_str())),
+                    Message::Assistant(a) => ("assistant", assistant_text(&a.parts)),
+                    Message::Compaction(c) => ("assistant", Cow::Borrowed(c.summary.as_str())),
                     Message::Notice(_) => continue,
                 };
                 if body.is_empty() {
                     continue;
                 }
                 let hash = twox_hash::XxHash3_64::oneshot(body.as_bytes());
-                let mk = (msg.id().to_owned(), kind);
+                let mk = (msg.id(), kind);
                 if let Some(&pos) = seen_pos.get(&mk) {
                     desired[pos] = (mk.0, kind, body, hash);
                 } else {
-                    seen_pos.insert(mk.clone(), desired.len());
+                    seen_pos.insert(mk, desired.len());
                     desired.push((mk.0, kind, body, hash));
                 }
             }
-            let desired_keys: HashSet<(&str, &str)> = desired.iter().map(|(id, k, _, _)| (id.as_str(), *k)).collect();
+            let desired_keys: HashSet<(&str, &str)> = desired.iter().map(|(id, k, _, _)| (*id, *k)).collect();
             for ((msg_id, kind), (row_id, _)) in &existing {
                 if !desired_keys.contains(&(msg_id.as_str(), kind.as_str())) {
                     writer.remove(*row_id)?;
@@ -393,7 +421,7 @@ fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: 
             let last_idx = desired.len().saturating_sub(1);
             let mut next_hashes: HashMap<(String, String), u64> = HashMap::with_capacity(desired.len());
             for (idx, (msg_id, kind, body, hash)) in desired.into_iter().enumerate() {
-                let lookup_key = (msg_id, kind.to_owned());
+                let lookup_key = (msg_id.to_owned(), kind.to_owned());
                 let unchanged = existing.get(&lookup_key).is_some_and(|(_, old_snip)| {
                     prev.and_then(|m| m.get(&lookup_key)) == Some(&hash)
                         || ((body.len() <= EXACT_SNIPPET_MAX || idx < last_idx) && snippet_matches(old_snip, &body))

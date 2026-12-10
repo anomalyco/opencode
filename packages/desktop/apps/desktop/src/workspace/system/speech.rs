@@ -422,7 +422,7 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
     };
     if !queued.is_empty() {
         let how = if queued.iter().any(|s| s.how == LiveRegion::Assertive) { LiveRegion::Assertive } else { LiveRegion::Polite };
-        let words = queued.into_iter().map(|s| s.words).filter(|w| !w.trim().is_empty()).collect::<Vec<_>>().join(". ");
+        let words = join_queued(queued);
         if crate::flag("--log-speech") {
             eprintln!("speech: say {how:?} {words:?}");
         }
@@ -492,10 +492,45 @@ fn dock_request(app: &App) -> Option<(String, String, String)> {
     Some((form.id.clone(), format!("{}. {ask}", opencode_i18n::t!("notification.question.title")), session_view::dock::question::initial_focus(app)))
 }
 
+fn join_queued(mut queued: Vec<Say>) -> String {
+    queued.retain(|s| !s.words.trim().is_empty());
+    if queued.len() <= 1 {
+        return queued.pop().map_or_else(String::new, |s| s.words);
+    }
+    let cap: usize = queued.iter().map(|s| s.words.len()).sum::<usize>() + (queued.len() - 1) * 2;
+    let mut out = String::with_capacity(cap);
+    for (i, s) in queued.into_iter().enumerate() {
+        if i > 0 {
+            out.push_str(". ");
+        }
+        out.push_str(&s.words);
+    }
+    out
+}
+
 /// "Permission required. Run shell commands. git push origin main".
 fn permission_words(action: &str, target: Option<&str>) -> String {
+    let title = opencode_i18n::t!("notification.permission.title");
     let what = session_view::dock::permission::description(action).unwrap_or_else(|| crate::turns::tool_title(action));
-    [opencode_i18n::t!("notification.permission.title"), what, target.unwrap_or("")].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(". ")
+    let parts = [title, what, target.unwrap_or("")];
+    let mut cap = 0usize;
+    let mut count = 0usize;
+    for p in parts {
+        if !p.is_empty() {
+            cap += p.len();
+            count += 1;
+        }
+    }
+    let mut out = String::with_capacity(cap + count.saturating_sub(1) * 2);
+    for p in parts {
+        if !p.is_empty() {
+            if !out.is_empty() {
+                out.push_str(". ");
+            }
+            out.push_str(p);
+        }
+    }
+    out
 }
 
 fn open_root(app: &App) -> Option<String> {

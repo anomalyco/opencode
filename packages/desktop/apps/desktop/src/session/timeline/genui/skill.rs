@@ -1,10 +1,45 @@
 //! Generates the `rune-ui` agent skill from [`rune_parts::CATALOG`] and handles `--ui-skill` /
 //! `--check-ui` before the window or GPU starts, so the skill text can never drift from the parser.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::process::exit;
 
 use rune_parts::{Block, BudgetProfile, CATALOG, Issue, Kids, check, check_outline, docs, parse_note};
+
+struct KidsDisplay(Kids);
+
+impl fmt::Display for KidsDisplay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Kids::Any => f.write_str("any part"),
+            Kids::None => f.write_str("none"),
+            Kids::Only(allowed) => {
+                f.write_str("only ")?;
+                for (i, k) in allowed.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "`{k}`")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+struct PipeEscaped<'a>(&'a str);
+
+impl fmt::Display for PipeEscaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, part) in self.0.split('|').enumerate() {
+            if i > 0 {
+                f.write_str("\\|")?;
+            }
+            f.write_str(part)?;
+        }
+        Ok(())
+    }
+}
 
 /// Renders the complete `skills/rune-ui/SKILL.md` document directly from [`rune_parts::CATALOG`].
 pub fn render() -> String {
@@ -45,16 +80,7 @@ pub fn render() -> String {
     writeln!(out, "  - **Accent:** `{{accent}}`, `{{primary}}`, `{{pick}}`, `{{recommended}}`\n").ok();
     writeln!(out, "## Parts catalog\n\n| Syntax | Children | Draws |\n| --- | --- | --- |").ok();
     for s in CATALOG {
-        let kids = match s.kids {
-            Kids::Any => "any part".to_owned(),
-            Kids::None => "none".to_owned(),
-            Kids::Only(allowed) => {
-                let list = allowed.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
-                format!("only {list}")
-            }
-        };
-        let syntax = s.syntax.replace('|', "\\|");
-        writeln!(out, "| `{syntax}` | {kids} | {} |", s.about).ok();
+        writeln!(out, "| `{}` | {} | {} |", PipeEscaped(s.syntax), KidsDisplay(s.kids), s.about).ok();
     }
 
     writeln!(out, "\n## Examples by part").ok();
