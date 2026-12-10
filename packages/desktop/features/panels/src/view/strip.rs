@@ -40,7 +40,20 @@ const CLOSE_END: f32 = 8.0 + 20.0 + 4.0;
 
 /// A tab key as an element key.
 pub(crate) fn safe_id(key: &str) -> String {
-    key.replace(':', "-").replace('/', "_")
+    let mut out = String::with_capacity(key.len());
+    let mut last = 0;
+    for (i, b) in key.bytes().enumerate() {
+        let repl = match b {
+            b':' => '-',
+            b'/' => '_',
+            _ => continue,
+        };
+        out.push_str(&key[last..i]);
+        out.push(repl);
+        last = i + 1;
+    }
+    out.push_str(&key[last..]);
+    out
 }
 
 pub(super) fn is_pane_focused(

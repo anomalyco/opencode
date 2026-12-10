@@ -389,7 +389,10 @@ fn merge(
     leaves: &mut Vec<(String, Option<Value>)>,
 ) -> Result<(), String> {
     for (key, value) in patch {
-        let path = format!("{pointer}/{}", escape(key));
+        let mut path = String::with_capacity(pointer.len() + 1 + key.len());
+        path.push_str(pointer);
+        path.push('/');
+        push_escaped(&mut path, key);
         if path == "/permissions" || path.starts_with("/permissions/") {
             return Err(PERMISSIONS_REFUSAL.to_owned());
         }
@@ -423,17 +426,65 @@ fn merge(
     Ok(())
 }
 
-/// One key of a JSON pointer, escaped as RFC 6901 asks.
-fn escape(key: &str) -> String {
-    key.replace('~', "~0").replace('/', "~1")
+/// Appends one key of a JSON pointer, escaped as RFC 6901 asks.
+fn push_escaped(out: &mut String, key: &str) {
+    let mut last = 0;
+    for (i, b) in key.bytes().enumerate() {
+        let repl = match b {
+            b'~' => "~0",
+            b'/' => "~1",
+            _ => continue,
+        };
+        out.push_str(&key[last..i]);
+        out.push_str(repl);
+        last = i + 1;
+    }
+    out.push_str(&key[last..]);
 }
 
 /// A dotted settings path as the JSON pointer `Value::pointer` takes.
 fn pointer(path: &str) -> String {
-    path.split('.').filter(|part| !part.is_empty()).map(|part| format!("/{}", escape(part))).collect()
+    let mut out = String::with_capacity(path.len() + 1);
+    for part in path.split('.').filter(|part| !part.is_empty()) {
+        out.push('/');
+        push_escaped(&mut out, part);
+    }
+    out
 }
 
 /// A JSON pointer as a settings path, for messages and results.
 fn label(pointer: &str) -> String {
-    pointer.trim_start_matches('/').replace('/', ".").replace("~1", "/").replace("~0", "~")
+    let trimmed = pointer.trim_start_matches('/');
+    let bytes = trimmed.as_bytes();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' => {
+                out.push_str(&trimmed[last..i]);
+                out.push('.');
+                i += 1;
+                last = i;
+            }
+            b'~' => match bytes.get(i + 1).copied() {
+                Some(b'1') => {
+                    out.push_str(&trimmed[last..i]);
+                    out.push('/');
+                    i += 2;
+                    last = i;
+                }
+                Some(b'0') => {
+                    out.push_str(&trimmed[last..i]);
+                    out.push('~');
+                    i += 2;
+                    last = i;
+                }
+                _ => i += 1,
+            },
+            _ => i += 1,
+        }
+    }
+    out.push_str(&trimmed[last..]);
+    out
 }

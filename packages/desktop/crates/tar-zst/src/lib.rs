@@ -307,7 +307,21 @@ mod symlink_support {
     }
 
     fn folded_key(segments: &[String]) -> String {
-        segments.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>().join("/")
+        let cap = segments.iter().map(String::len).sum::<usize>() + segments.len().saturating_sub(1);
+        let mut out = String::with_capacity(cap);
+        for (i, seg) in segments.iter().enumerate() {
+            if i > 0 {
+                out.push('/');
+            }
+            if seg.is_ascii() {
+                let start = out.len();
+                out.push_str(seg);
+                out[start..].make_ascii_lowercase();
+            } else {
+                out.push_str(&seg.to_lowercase());
+            }
+        }
+        out
     }
 
     pub(super) struct SymlinkTracker {

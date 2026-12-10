@@ -38,7 +38,7 @@ pub fn split(text: &str) -> Split<'_> {
         return Split { properties: None, body: Cow::Borrowed(text), rest: 0 };
     };
     let body = &text[rest..];
-    let yaml = yaml.replace("\r\n", "\n").replace('\r', "\n");
+    let yaml = normalize_newlines(yaml);
     if yaml.trim().is_empty() {
         return Split { properties: None, body: Cow::Borrowed(body), rest };
     }
@@ -50,6 +50,28 @@ pub fn split(text: &str) -> Split<'_> {
     let block = format!("{fence}yaml\n{yaml}\n{fence}");
     let body = if body.trim().is_empty() { block } else { format!("{block}\n\n{body}") };
     Split { properties: None, body: Cow::Owned(body), rest }
+}
+
+fn normalize_newlines(s: &str) -> Cow<'_, str> {
+    if !s.contains('\r') {
+        return Cow::Borrowed(s);
+    }
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            out.push_str(&s[last..i]);
+            out.push('\n');
+            i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&s[last..]);
+    Cow::Owned(out)
 }
 
 /// The frontmatter's YAML and where the text after it starts: `artifact.ts`'s

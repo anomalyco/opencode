@@ -21,27 +21,31 @@ const AUDIO_EXTS: [&str; 7] = ["mp3", "wav", "ogg", "opus", "m4a", "aac", "flac"
 
 /// True when `path` ends with a supported raster/SVG image extension (including bare suffixes).
 pub(crate) fn has_image_suffix(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, e)| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+    path.rsplit_once('.').is_some_and(|(_, e)| IMAGE_EXTS.iter().any(|&x| x.eq_ignore_ascii_case(e)))
 }
 
-/// Extension of `path` after its final `.` in the filename, lowercased.
-pub fn file_extension(path: &str) -> Option<String> {
+fn file_extension_str(path: &str) -> Option<&str> {
     let name = basename(path);
     let (stem, ext) = name.rsplit_once('.')?;
     if stem.is_empty() || ext.is_empty() {
         return None;
     }
-    Some(ext.to_ascii_lowercase())
+    Some(ext)
+}
+
+/// Extension of `path` after its final `.` in the filename, lowercased.
+pub fn file_extension(path: &str) -> Option<String> {
+    file_extension_str(path).map(str::to_ascii_lowercase)
 }
 
 /// The media kind a file named in inline code represents, chosen by its extension.
 pub fn inline_media_tag(path: &str) -> Option<MediaTag> {
-    let ext = file_extension(path)?;
-    if IMAGE_EXTS.contains(&ext.as_str()) {
+    let ext = file_extension_str(path)?;
+    if IMAGE_EXTS.iter().any(|&x| x.eq_ignore_ascii_case(ext)) {
         Some(MediaTag::Image)
-    } else if VIDEO_EXTS.contains(&ext.as_str()) {
+    } else if VIDEO_EXTS.iter().any(|&x| x.eq_ignore_ascii_case(ext)) {
         Some(MediaTag::Video)
-    } else if AUDIO_EXTS.contains(&ext.as_str()) {
+    } else if AUDIO_EXTS.iter().any(|&x| x.eq_ignore_ascii_case(ext)) {
         Some(MediaTag::Audio)
     } else {
         None
@@ -411,12 +415,11 @@ pub fn extract_line_groups(markdown: &str, skip: &[String]) -> (Vec<LineGroup>, 
 }
 
 pub(crate) fn middle_truncate(path: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = path.chars().collect();
-    if chars.len() <= max_chars || max_chars < 8 {
+    if max_chars < 8 || path.len() <= max_chars || path.chars().count() <= max_chars {
         return path.to_owned();
     }
     let budget = max_chars - 1;
-    let file_tail = path.rfind(['/', '\\']).map(|i| path[i..].chars().count()).unwrap_or(0);
+    let file_tail = path.rfind(['/', '\\']).map_or(0, |i| path[i..].chars().count());
     let tail_len = if file_tail > 0 && file_tail + 12 <= budget {
         file_tail.max((budget * 3) / 5)
     } else {
@@ -424,27 +427,49 @@ pub(crate) fn middle_truncate(path: &str, max_chars: usize) -> String {
     };
     let head_len = budget.saturating_sub(tail_len).max(6);
     let tail_len = budget.saturating_sub(head_len);
-    let head: String = chars[..head_len].iter().collect();
-    let tail: String = chars[chars.len() - tail_len..].iter().collect();
-    format!("{head}\u{2026}{tail}")
+    let head_end = path.char_indices().nth(head_len).map_or(path.len(), |(i, _)| i);
+    let tail_start = if tail_len == 0 {
+        path.len()
+    } else {
+        path.char_indices().rev().nth(tail_len - 1).map_or(0, |(i, _)| i)
+    };
+    let head = &path[..head_end];
+    let tail = &path[tail_start..];
+    let mut out = String::with_capacity(head.len() + '\u{2026}'.len_utf8() + tail.len());
+    out.push_str(head);
+    out.push('\u{2026}');
+    out.push_str(tail);
+    out
 }
 
 pub(crate) fn format_reference_defs(defs: &pulldown_cmark::RefDefs) -> String {
     let mut out = String::new();
     for (label, def) in defs.iter() {
-        let dest = def.dest.replace(['\r', '\n'], "");
-        if dest.contains(['<', '>']) {
+        if def.dest.contains(['<', '>']) {
             continue;
         }
         out.push_str("\n\n[");
         out.push_str(label.as_ref());
         out.push_str("]: <");
-        out.push_str(&dest);
+        for piece in def.dest.split(['\r', '\n']) {
+            out.push_str(piece);
+        }
         out.push('>');
         if let Some(title) = &def.title {
-            let clean_title = title.replace(['\r', '\n'], " ").replace('"', "\\\"");
+            let title: &str = title;
             out.push_str(" \"");
-            out.push_str(&clean_title);
+            let mut last = 0;
+            for (i, b) in title.bytes().enumerate() {
+                let repl = match b {
+                    b'\r' | b'\n' => " ",
+                    b'"' => "\\\"",
+                    _ => continue,
+                };
+                out.push_str(&title[last..i]);
+                out.push_str(repl);
+                last = i + 1;
+            }
+            out.push_str(&title[last..]);
             out.push('"');
         }
     }

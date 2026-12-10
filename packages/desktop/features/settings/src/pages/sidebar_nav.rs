@@ -262,7 +262,15 @@ fn row_actions_picker<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> 
     let label = if list.is_empty() {
         t!("navigation.setting.rowActions.none").to_owned()
     } else {
-        list.iter().map(|a| a.label()).collect::<Vec<_>>().join(", ")
+        let cap = list.iter().map(|a| a.label().len()).sum::<usize>() + list.len().saturating_sub(1) * 2;
+        let mut out = String::with_capacity(cap);
+        for (i, a) in list.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(a.label());
+        }
+        out
     };
     let open = s.popup().open_at(ANCHOR);
     row()

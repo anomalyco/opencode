@@ -266,7 +266,7 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
         key: format!("skill:{}", s.id),
         kind: Kind::Skill,
         label: format!("@{}", s.id),
-        description: s.description.split_whitespace().collect::<Vec<_>>().join(" "),
+        description: collapse_whitespace(&s.description),
         content: format!("@{}", s.id),
         recent: false,
     });
@@ -371,6 +371,20 @@ fn attached_entries(host: &dyn MentionsHost) -> Vec<(String, String, String)> {
             (a.id, label, detail)
         })
         .collect()
+}
+
+fn collapse_whitespace(s: &str) -> String {
+    let mut words = s.split_whitespace();
+    let Some(first) = words.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(s.len());
+    out.push_str(first);
+    for word in words {
+        out.push(' ');
+        out.push_str(word);
+    }
+    out
 }
 
 fn attachment_item(id: &str, label: &str, detail: &str) -> Item {

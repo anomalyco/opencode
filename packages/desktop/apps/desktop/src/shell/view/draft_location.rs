@@ -131,6 +131,19 @@ fn folder(p: &Pal, dir: &str) -> El {
         .child(path)
 }
 
+fn write_candidate(buf: &mut String, parts: &[&str], lead: usize, sep: &str) {
+    buf.clear();
+    for &part in &parts[..lead] {
+        buf.push_str(part);
+        buf.push_str(sep);
+    }
+    buf.push('…');
+    for &part in &parts[parts.len() - 2..] {
+        buf.push_str(sep);
+        buf.push_str(part);
+    }
+}
+
 /// Desktop's `fitPath` (`view.tsx:251-272`): as many leading segments as fit, then `…`, then
 /// the last two; the cut always lands on a separator. Also the shortest cut's width.
 fn fit_path(value: &str, width: f32) -> (String, f32) {
@@ -139,13 +152,29 @@ fn fit_path(value: &str, width: f32) -> (String, f32) {
     let w = |t: &str| super::narrow::text_w(t, UI);
     let first = if parts.first() == Some(&"") { 2 } else { 1 };
     let n = parts.len();
-    let candidates: Vec<String> = (0..n.saturating_sub(2 + first))
-        .map(|i| parts[..n - 3 - i].iter().copied().chain(["…"]).chain(parts[n - 2..].iter().copied()).collect::<Vec<_>>().join(sep))
-        .collect();
-    let minimum = candidates.last().cloned().unwrap_or_else(|| value.to_owned());
-    let fits = |t: &str| w(t) <= width;
-    let shown = if width <= 0.0 || fits(value) { value.to_owned() } else { candidates.iter().find(|c| fits(c)).cloned().unwrap_or_else(|| minimum.clone()) };
-    (shown, w(&minimum))
+    if n <= 2 + first {
+        return (value.to_owned(), w(value));
+    }
+    let mut buf = String::with_capacity(value.len() + '…'.len_utf8());
+    if width <= 0.0 || w(value) <= width {
+        write_candidate(&mut buf, &parts, first, sep);
+        return (value.to_owned(), w(&buf));
+    }
+    let mut min_w = 0.0;
+    for lead in (first..=n - 3).rev() {
+        write_candidate(&mut buf, &parts, lead, sep);
+        let cand_w = w(&buf);
+        if cand_w <= width {
+            if lead == first {
+                return (buf, cand_w);
+            }
+            let shown = buf.clone();
+            write_candidate(&mut buf, &parts, first, sep);
+            return (shown, w(&buf));
+        }
+        min_w = cand_w;
+    }
+    (buf, min_w)
 }
 
 /// Whether a worktree has been picked once, read the first time it's asked.
