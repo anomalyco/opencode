@@ -16,7 +16,7 @@ import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
-import { configuredAPIKey, foldSettings } from "./configured.js"
+import { configuredAPIKey, foldProvider } from "./configured.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("kong")
@@ -88,21 +88,16 @@ export const KongPlugin = define({
     const credentials = yield* Credential.Service
     const readConfigured = Effect.fnUntraced(function* () {
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
-      const items = entries.flatMap((entry) =>
-        entry.type === "document" && entry.info.providers?.[providerID] ? [entry.info.providers[providerID]] : [],
-      )
       return {
-        settings: foldSettings(entries, providerID, undefined),
-        headers: items.reduce<Record<string, string> | undefined>(
-          (headers, item) => Provider.mergeHeaders(headers, item.headers),
-          undefined,
-        ),
-        env: items.flatMap((item) => item.env ?? []),
-        identity: items.findLast((item) => item.identity)?.identity,
+        ...foldProvider(entries, providerID),
         // Their IDs, and the model each one names, so the catalog lookup below sees them before config overlays them.
         models: new Map(
-          items.flatMap((item) =>
-            Object.entries(item.models ?? {}).map(([id, model]) => [id, model.modelID ?? id] as const),
+          entries.flatMap((entry) =>
+            entry.type === "document"
+              ? Object.entries(entry.info.providers?.[providerID]?.models ?? {}).map(
+                  ([id, model]) => [id, model.modelID ?? id] as const,
+                )
+              : [],
           ),
         ),
       }
