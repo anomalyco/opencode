@@ -4,6 +4,9 @@
 //! `polling::Poller` thread that exits cleanly when zero open connections remain.
 
 mod dial;
+mod io;
+mod machines;
+mod retire;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::ErrorKind;
@@ -13,27 +16,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rune_core::Waker;
-use rune_core::time::Instant;
 use tungstenite::Message;
 
-use dial::{ConnectOutcome, RawWebSocket, close_polled_gracefully, close_raw_gracefully, dial, send_normal_close};
-use super::protocol::{FrameAction, SendOutcome, handle_frame, outbound_message};
-use super::{
-    CallSink, ClientMcpOptions, Conn, Outbound, Outbox, Shared, lock, mark_ready, transition,
-    transition_no_wake,
+use self::dial::{ConnectOutcome, RawWebSocket, close_raw_gracefully, dial, send_normal_close};
+use self::io::{drive_reads, flush_conn};
+use self::machines::{
+    ArmedInterest, ConnExit, McpIdle, McpIdleEvent, McpIdleStep, ReadBudget, ReadyState, WriteState, mark_worked,
+    step_mcp_idle,
 };
+use self::retire::{check_outbox, remove_closed, teardown_reactor_on_error};
+use super::{CallSink, ClientMcpOptions, Conn, Outbound, Outbox, Shared, lock, transition, transition_no_wake};
 use crate::client::Server;
 use crate::client::polled::{PolledSocket, PolledWebSocket, tcp_ref};
-
-/// Maximum WebSocket frames read per connection per reactor turn before yielding to sibling sockets.
-const MAX_READS_PER_TURN: usize = 64;
-/// Idle grace period before the shared `opencode-mcp-rune` thread drains its thread-local heap.
-const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
-/// Minimum interval between consecutive `rune_core::task::idle()` runs on `opencode-mcp-rune`.
-const IDLE_COLLECT_MIN_GAP: Duration = Duration::from_secs(30);
-/// Floor below which a remaining cooling delay collects immediately so millisecond-resolution
-/// OS wait APIs cannot round a sub-millisecond timeout down to `0` and spin.
-const MIN_WAIT_SLICE: Duration = Duration::from_millis(1);
 
 /// Wake handle stored in [`Outbox`] so outbound replies, tool-list updates, and `ClientMcp::close`
 /// mark a specific connection pending and wake the shared `polling::Poller` without taking locks.
@@ -49,87 +43,6 @@ impl ReactorWake {
         self.poller.notify().ok();
     }
 }
-
-/// Explicit idle-heap collection state machine for the shared `opencode-mcp-rune` reactor thread
-/// (`2 s` quiet grace, `30 s` minimum cooldown, zero extra wakeups once `Clean`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum McpIdle {
-    Clean { last: Option<Instant> },
-    Dirty { last: Option<Instant> },
-    Cooling { last: Option<Instant>, deadline: Instant },
-}
-
-enum McpIdleEvent { Worked, Quiet { now: Instant } }
-enum McpIdleStep { Wait(Duration), Collect, Park }
-
-fn step_mcp_idle(state: &mut McpIdle, event: McpIdleEvent) -> McpIdleStep {
-    match (*state, event) {
-        (McpIdle::Clean { last } | McpIdle::Dirty { last } | McpIdle::Cooling { last, .. }, McpIdleEvent::Worked) => {
-            *state = McpIdle::Dirty { last };
-            McpIdleStep::Park
-        }
-        (McpIdle::Dirty { last }, McpIdleEvent::Quiet { now }) => {
-            let quiet = now + IDLE_COLLECT_DELAY;
-            let deadline = last.map_or(quiet, |prev| (prev + IDLE_COLLECT_MIN_GAP).max(quiet));
-            *state = McpIdle::Cooling { last, deadline };
-            McpIdleStep::Wait(deadline.saturating_duration_since(now))
-        }
-        (McpIdle::Cooling { deadline, .. }, McpIdleEvent::Quiet { now }) => match deadline.checked_duration_since(now) {
-            Some(rem) if rem >= MIN_WAIT_SLICE => McpIdleStep::Wait(rem),
-            _ => {
-                *state = McpIdle::Clean { last: Some(now) };
-                McpIdleStep::Collect
-            }
-        },
-        (McpIdle::Clean { .. }, McpIdleEvent::Quiet { .. }) => McpIdleStep::Park,
-    }
-}
-
-fn mark_worked(idle: &mut McpIdle) {
-    let _ = step_mcp_idle(idle, McpIdleEvent::Worked);
-}
-
-/// Explicit MCP handshake and flush-gated readiness state for an open native connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReadyState {
-    Handshaking { initialized: bool },
-    FlushingTools { initialized: bool, listed_gen: u64 },
-    Ready { initialized: bool },
-}
-
-impl ReadyState {
-    fn initialized_mut(&mut self) -> &mut bool {
-        match self {
-            Self::Handshaking { initialized }
-            | Self::FlushingTools { initialized, .. }
-            | Self::Ready { initialized } => initialized,
-        }
-    }
-
-    fn initialized(mut self) -> bool { *self.initialized_mut() }
-    fn on_initialized(&mut self) { *self.initialized_mut() = true; }
-    fn on_tools_queued(&mut self, listed_gen: u64) { *self = Self::FlushingTools { initialized: self.initialized(), listed_gen }; }
-    fn on_tools_flushed(&mut self) { *self = Self::Ready { initialized: self.initialized() }; }
-
-    /// Fires once queued outbound bytes flush; returns `Some(listed_gen)` for deferred `mark_ready`.
-    fn on_write_idle(&mut self) -> Option<u64> {
-        let Self::FlushingTools { initialized, listed_gen } = *self else { return None };
-        *self = Self::Ready { initialized };
-        Some(listed_gen)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WriteState { Idle, WantWrite }
-
-/// Explicit per-connection OS poller arming state (`polling` uses oneshot interest by default).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ArmedInterest { Disarmed, Readable, ReadWrite }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReadBudget { Drained, Continue }
-
-enum ConnExit { HandleClosed, ReceiverDropped, SocketClosed }
 
 struct ConnContext {
     server: Server,
@@ -452,189 +365,6 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             Ok(_) => { for ev in events.iter() { ready_events.push((ev.key, ev.readable, ev.writable)); } }
             Err(ref e) if e.kind() == ErrorKind::Interrupted => {}
             Err(_) => return,
-        }
-    }
-}
-
-fn check_outbox(conn: &mut ActiveConn, idle: &mut McpIdle) -> Option<ConnExit> {
-    if !conn.outbox_pending.swap(false, Ordering::AcqRel) { return None; }
-    if conn.ctx.is_closed() { return Some(ConnExit::HandleClosed); }
-    match drain_outbound(conn) {
-        OutboundDrain::Closed => Some(ConnExit::SocketClosed),
-        OutboundDrain::Sent => { mark_worked(idle); None }
-        OutboundDrain::Empty => None,
-    }
-}
-
-fn remove_closed(conns: &mut HashMap<usize, ActiveConn>, to_remove: &mut Vec<(usize, ConnExit)>, idle: &mut McpIdle) {
-    for (key, exit) in to_remove.drain(..) {
-        if let Some(conn) = conns.remove(&key) {
-            mark_worked(idle);
-            finish_conn(conn, exit);
-        }
-    }
-}
-
-fn teardown_reactor_on_error(conns: &mut HashMap<usize, ActiveConn>) {
-    let stranded: Vec<PendingAttach> = {
-        let mut state = lock(reactor_mutex());
-        match std::mem::replace(&mut *state, ReactorState::Stopped) {
-            ReactorState::Running { incoming, .. } => incoming.into_iter().collect(),
-            ReactorState::Stopped => Vec::new(),
-        }
-    };
-    for (_, conn) in conns.drain() {
-        let exit = if conn.ctx.is_closed() { ConnExit::HandleClosed } else { ConnExit::SocketClosed };
-        finish_conn(conn, exit);
-    }
-    for pending in stranded {
-        if pending.ctx.is_closed() { close_raw_gracefully(*pending.ws); }
-        else { drop(pending.ws); schedule_retry(pending.ctx); }
-    }
-}
-
-fn finish_conn(mut conn: ActiveConn, exit: ConnExit) {
-    conn.ws.delete();
-    match exit {
-        ConnExit::HandleClosed | ConnExit::ReceiverDropped => {
-            lock(&conn.ctx.shared.state).conn = Conn::Closed;
-            close_polled_gracefully(conn.ws);
-            if matches!(exit, ConnExit::ReceiverDropped) { (conn.ctx.waker)(); }
-        }
-        ConnExit::SocketClosed => {
-            let wait = if conn.ready.initialized() { conn.ctx.options.reconnect_min } else { conn.ctx.delay };
-            let next = wait.saturating_mul(2).min(conn.ctx.options.reconnect_max);
-            if !transition(&conn.ctx.shared, |_| Some(Conn::Waiting { unsupported: false }), &conn.ctx.waker) {
-                close_polled_gracefully(conn.ws);
-                return;
-            }
-            drop((conn.ws, conn.out, conn.out_rx, conn.pending_writes));
-            schedule_waiting(conn.ctx, wait, next);
-        }
-    }
-}
-
-enum OutboundDrain { Empty, Sent, Closed }
-
-fn drain_outbound(conn: &mut ActiveConn) -> OutboundDrain {
-    let mut queued = false;
-    while let Ok(out) = conn.out_rx.try_recv() {
-        let msg = outbound_message(out, &mut conn.in_flight);
-        conn.pending_writes.push_back(Message::Text(msg.to_string().into()));
-        queued = true;
-    }
-    if !queued && conn.write_state == WriteState::Idle { return OutboundDrain::Empty; }
-    if flush_conn(conn) {
-        if queued { OutboundDrain::Sent } else { OutboundDrain::Empty }
-    } else {
-        OutboundDrain::Closed
-    }
-}
-
-fn maybe_mark_ready(conn: &mut ActiveConn) {
-    if conn.write_state == WriteState::Idle
-        && let Some(listed_gen) = conn.ready.on_write_idle()
-    {
-        mark_ready(&conn.ctx.shared, listed_gen, &conn.ctx.waker);
-    }
-}
-
-fn flush_conn(conn: &mut ActiveConn) -> bool {
-    if !flush_writes(&mut conn.ws, &mut conn.pending_writes, &mut conn.write_state) { return false; }
-    maybe_mark_ready(conn);
-    true
-}
-
-fn is_retryable_io(err: &tungstenite::Error, allow_timeout: bool) -> bool {
-    matches!(
-        err,
-        tungstenite::Error::Io(e)
-            if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
-                || (allow_timeout && e.kind() == ErrorKind::TimedOut)
-    )
-}
-
-fn drive_reads(conn: &mut ActiveConn) -> (bool, Option<ConnExit>) {
-    let mut worked = false;
-    for _ in 0..MAX_READS_PER_TURN {
-        if conn.ctx.is_closed() { return (worked, Some(ConnExit::HandleClosed)); }
-        let msg = match conn.ws.read() {
-            Ok(msg) => msg,
-            Err(ref err) if is_retryable_io(err, true) => {
-                if conn.ws.tls_wants_write() { conn.write_state = WriteState::WantWrite; }
-                conn.read_budget = ReadBudget::Drained;
-                return (worked, None);
-            }
-            Err(_) => return (worked, Some(ConnExit::SocketClosed)),
-        };
-        if matches!(msg, Message::Close(_)) { return (worked, Some(ConnExit::SocketClosed)); }
-        worked = true;
-        let exit = match msg {
-            Message::Text(text) => dispatch_text_frame(conn, text.as_str()),
-            Message::Binary(bytes) => std::str::from_utf8(&bytes).ok().and_then(|t| dispatch_text_frame(conn, t)),
-            Message::Ping(_) if !flush_conn(conn) => Some(ConnExit::SocketClosed),
-            _ => None,
-        };
-        if let Some(exit) = exit { return (worked, Some(exit)); }
-    }
-    conn.read_budget = ReadBudget::Continue;
-    (worked, None)
-}
-
-fn dispatch_text_frame(conn: &mut ActiveConn, text: &str) -> Option<ConnExit> {
-    let mut write_failed = false;
-    let action = handle_frame(
-        &conn.ctx.server,
-        &mut |m| {
-            let outcome = enqueue_write(&mut conn.ws, &mut conn.pending_writes, &mut conn.write_state, Message::Text(m.to_string().into()));
-            if outcome == SendOutcome::Failed { write_failed = true; }
-            outcome
-        },
-        text, &conn.ctx.options, &conn.ctx.calls, &conn.ctx.waker, &conn.ctx.shared, &conn.out, &mut conn.in_flight,
-    );
-    match action {
-        FrameAction::Initialized => conn.ready.on_initialized(),
-        FrameAction::ToolsQueued(listed_gen) => conn.ready.on_tools_queued(listed_gen),
-        FrameAction::ToolsFlushed => conn.ready.on_tools_flushed(),
-        FrameAction::ReceiverDropped => return Some(ConnExit::ReceiverDropped),
-        FrameAction::Continue => {}
-    }
-    if write_failed { return Some(ConnExit::SocketClosed); }
-    maybe_mark_ready(conn);
-    None
-}
-
-fn enqueue_write(ws: &mut PolledWebSocket, pending_writes: &mut VecDeque<Message>, write_state: &mut WriteState, msg: Message) -> SendOutcome {
-    pending_writes.push_back(msg);
-    if !flush_writes(ws, pending_writes, write_state) { return SendOutcome::Failed; }
-    match *write_state {
-        WriteState::Idle => SendOutcome::Flushed,
-        WriteState::WantWrite => SendOutcome::Queued,
-    }
-}
-
-fn flush_writes(ws: &mut PolledWebSocket, pending_writes: &mut VecDeque<Message>, write_state: &mut WriteState) -> bool {
-    loop {
-        let before = pending_writes.len();
-        while let Some(msg) = pending_writes.pop_front() {
-            match ws.write(msg) {
-                Ok(()) => {}
-                Err(tungstenite::Error::WriteBufferFull(back)) => { pending_writes.push_front(*back); break; }
-                Err(ref err) if is_retryable_io(err, false) => { *write_state = WriteState::WantWrite; return true; }
-                Err(_) => return false,
-            }
-        }
-        match ws.flush() {
-            Ok(()) => {
-                if pending_writes.is_empty() {
-                    *write_state = if ws.tls_wants_write() { WriteState::WantWrite } else { WriteState::Idle };
-                    return true;
-                }
-                // `flush()` succeeded yet could not drain a queued frame: fail cleanly rather than spin.
-                if pending_writes.len() == before { return false; }
-            }
-            Err(ref err) if is_retryable_io(err, false) => { *write_state = WriteState::WantWrite; return true; }
-            Err(_) => return false,
         }
     }
 }
