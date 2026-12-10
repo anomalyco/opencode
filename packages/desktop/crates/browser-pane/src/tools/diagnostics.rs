@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
 use std::hash::Hash;
 
 use browser_policy::extension_origin;
@@ -176,11 +177,16 @@ impl NetworkHop {
     /// Official `diagnostics-machine.ts:312`:
     /// `^(text\/|application\/(json|.*\+json|javascript|xml|.*\+xml|x-www-form-urlencoded))`, case-insensitive.
     pub fn is_text_response(&self) -> bool {
-        let m = self.mime_type.to_ascii_lowercase();
-        if m.starts_with("text/") { return true; }
-        let Some(app) = m.strip_prefix("application/") else { return false; };
-        ["json", "javascript", "xml", "x-www-form-urlencoded"].iter().any(|p| app.starts_with(p))
-            || app.contains("+json") || app.contains("+xml")
+        let m = self.mime_type.as_ref();
+        if starts_with_ascii_icase(m, "text/") { return true; }
+        if !starts_with_ascii_icase(m, "application/") { return false; }
+        let app = &m["application/".len()..];
+        starts_with_ascii_icase(app, "json")
+            || starts_with_ascii_icase(app, "javascript")
+            || starts_with_ascii_icase(app, "xml")
+            || starts_with_ascii_icase(app, "x-www-form-urlencoded")
+            || contains_ascii_icase(app, "+json")
+            || contains_ascii_icase(app, "+xml")
     }
 
     /// A hop with no response, or a WebSocket, has no body to read (`diagnostics-machine.ts:308-309`).
@@ -263,8 +269,8 @@ impl TabDiagnostics {
                 let text = params
                     .get("args")
                     .and_then(Value::as_array)
-                    .map(|args| args.iter().map(format_console_arg).collect::<Vec<_>>().join(" "))
-                    .unwrap_or_default();
+                    .map(Vec::as_slice)
+                    .map_or_else(String::new, format_console_args);
                 let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
                 self.push_console(level, &text, ts, first_frame_source(params.get("stackTrace")));
             }
@@ -381,10 +387,10 @@ impl TabDiagnostics {
             }
             "Network.loadingFailed" => {
                 let ts = params.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-                let err = params.get("errorText").and_then(Value::as_str).unwrap_or("Request failed").to_owned();
+                let err = params.get("errorText").and_then(Value::as_str).unwrap_or("Request failed");
                 self.mutate_native(params, session_id, |hop| {
                     if let HopPhase::Pending { started } = hop.phase {
-                        let failure = truncate_chars(&err, 2_048).into_boxed_str();
+                        let failure = truncate_chars(err, 2_048).into_boxed_str();
                         hop.phase = HopPhase::Failed(Box::new(FailedHop { duration_ms: elapsed_ms(started, ts), failure }));
                     }
                 });
@@ -446,17 +452,20 @@ impl TabDiagnostics {
 
     fn find_native_mut(&mut self, params: &Value, session_id: Option<&str>) -> Option<&mut NetworkHop> {
         let req_id = params.get("requestId").and_then(Value::as_str)?;
-        let pub_id = self.by_native.get(&native_key(session_id, req_id))?.clone();
+        let key = native_key(session_id, req_id);
+        let pub_id = self.by_native.get(&key)?.as_str();
         self.requests.iter_mut().rev().find(|h| h.id.as_ref() == pub_id)
     }
 
     fn push_console(&mut self, level: &'static str, raw_text: &str, timestamp_ms: f64, source: Option<(String, u64, u64)>) {
+        let text = truncate_chars(raw_text, 2_000);
+        let text_truncated = text.len() < raw_text.len();
         let entry = ConsoleEntry {
             id: self.next_id(),
             timestamp_ms,
             level,
-            text: truncate_chars(raw_text, 2_000),
-            text_truncated: raw_text.chars().count() > 2_000,
+            text,
+            text_truncated,
             source,
         };
         self.message_bytes = self.message_bytes.saturating_add(entry.approx_bytes());
@@ -466,18 +475,17 @@ impl TabDiagnostics {
 
     pub fn query_console(&self, min_level: Option<&str>, limit: Option<usize>) -> Value {
         let min_rank = level_rank(min_level.unwrap_or("info"));
-        let matching: Vec<Value> = self.messages.iter().filter(|e| level_rank(e.level) >= min_rank).map(ConsoleEntry::to_json).collect();
-        paged_json("messages", &matching, limit, self.dropped_messages)
+        let matching: Vec<&ConsoleEntry> = self.messages.iter().filter(|e| level_rank(e.level) >= min_rank).collect();
+        paged_json("messages", &matching, limit, self.dropped_messages, ConsoleEntry::to_json)
     }
 
     pub fn query_network_list(&self, url_contains: Option<&str>, resource_type: Option<&str>, limit: Option<usize>) -> Value {
-        let matching: Vec<Value> = self
+        let matching: Vec<&NetworkHop> = self
             .requests
             .iter()
             .filter(|h| !h.is_extension() && url_contains.is_none_or(|sub| h.url.contains(sub)) && resource_type.is_none_or(|rt| h.resource_type.as_str() == rt))
-            .map(NetworkHop::summary_json)
             .collect();
-        paged_json("requests", &matching, limit, self.dropped_requests)
+        paged_json("requests", &matching, limit, self.dropped_requests, NetworkHop::summary_json)
     }
 
     pub fn network_hop(&self, id: &str) -> Option<&NetworkHop> {
@@ -496,8 +504,9 @@ impl TabDiagnostics {
         };
         let unavail = |reason: &str| json!({ "state": "unavailable", "reason": reason });
         let text_body = |data: &str, pre_trunc: bool| {
-            let truncated = pre_trunc || data.chars().count() > max_body_chars;
-            json!({ "state": "text", "text": truncate_chars(data, max_body_chars), "truncated": truncated })
+            let text = truncate_chars(data, max_body_chars);
+            let truncated = pre_trunc || text.len() < data.len();
+            json!({ "state": "text", "text": text, "truncated": truncated })
         };
         let req_body = if !include_body {
             json!({ "state": "notRequested" })
@@ -551,17 +560,27 @@ pub fn redact_headers(raw: Option<&Value>) -> (HeaderSlice, bool) {
     let mut total = 0usize;
     let mut truncated = obj.len() > MAX_HEADER_COUNT;
     for (k, v) in obj.iter().take(MAX_HEADER_COUNT) {
-        let lower = k.to_ascii_lowercase();
-        let name = truncate_chars(&lower, 2_048);
-        let value_raw = if REDACTED_HEADERS.contains(&name.as_str()) {
-            "<redacted>".to_owned()
-        } else {
-            match v { Value::String(s) => s.clone(), other => other.to_string() }
-        };
+        let mut name = truncate_chars(k, 2_048);
+        name.make_ascii_lowercase();
         let remaining = MAX_HEADERS_TOTAL.saturating_sub(total + name.len());
         if remaining == 0 { truncated = true; break; }
-        let val_bound = truncate_chars(&value_raw, MAX_HEADER_VALUE.min(remaining));
-        truncated |= val_bound.len() < value_raw.len() || name.len() < k.len();
+        let value_cap = MAX_HEADER_VALUE.min(remaining);
+        let (val_bound, val_truncated) = if REDACTED_HEADERS.contains(&name.as_str()) {
+            let bound = truncate_chars("<redacted>", value_cap);
+            let tr = bound.len() < "<redacted>".len();
+            (bound, tr)
+        } else if let Value::String(s) = v {
+            let bound = truncate_chars(s, value_cap);
+            let tr = bound.len() < s.len();
+            (bound, tr)
+        } else {
+            let raw_s = v.to_string();
+            let raw_len = raw_s.len();
+            let bound = if raw_len <= value_cap { raw_s } else { truncate_chars(&raw_s, value_cap) };
+            let tr = bound.len() < raw_len;
+            (bound, tr)
+        };
+        truncated |= val_truncated || name.len() < k.len();
         total += name.len() + val_bound.len();
         out.push((name.into_boxed_str(), val_bound.into_boxed_str()));
     }
@@ -600,7 +619,7 @@ fn merge_headers(dst: &mut HeaderSlice, extra: HeaderSlice) -> bool {
         let Some((name, mut value)) = next else { break };
         let remaining = MAX_HEADERS_TOTAL.saturating_sub(total + name.len());
         if merged.len() >= MAX_HEADER_COUNT || remaining == 0 { truncated = true; continue; }
-        if value.chars().count() > remaining {
+        if value.len() > remaining && value.chars().count() > remaining {
             value = truncate_chars(&value, remaining).into_boxed_str();
             truncated = true;
         }
@@ -625,13 +644,33 @@ fn stack_is_extension(stack: Option<&Value>) -> bool {
 #[inline]
 fn elapsed_ms(started: f64, ts: f64) -> f64 { ((ts - started) * 1000.0).max(0.0) }
 
-fn format_console_arg(a: &Value) -> String {
+#[inline]
+fn starts_with_ascii_icase(s: &str, prefix: &str) -> bool {
+    s.as_bytes().get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+#[inline]
+fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() { return true; }
+    haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+fn format_console_args(args: &[Value]) -> String {
+    let mut out = String::new();
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 { out.push(' '); }
+        append_console_arg(&mut out, arg);
+    }
+    out
+}
+
+fn append_console_arg(out: &mut String, a: &Value) {
     if a.get("type").and_then(Value::as_str) == Some("string") {
-        a.get("value").and_then(Value::as_str).unwrap_or("").to_owned()
+        out.push_str(a.get("value").and_then(Value::as_str).unwrap_or(""));
     } else if let Some(v) = a.get("value") {
-        v.to_string()
+        let _ = write!(out, "{v}");
     } else {
-        a.get("description").or_else(|| a.get("unserializableValue")).or_else(|| a.get("type")).and_then(Value::as_str).unwrap_or("").to_owned()
+        out.push_str(a.get("description").or_else(|| a.get("unserializableValue")).or_else(|| a.get("type")).and_then(Value::as_str).unwrap_or(""));
     }
 }
 
@@ -665,19 +704,36 @@ fn evict_ring<T>(ring: &mut VecDeque<T>, bytes: &mut usize, min_keep: usize, max
 
 fn level_rank(level: &str) -> u8 { match level { "debug" => 0, "info" => 1, "warning" => 2, "error" => 3, _ => 1 } }
 
-fn paged_json(key: &str, matching: &[Value], limit: Option<usize>, dropped: u64) -> Value {
-    let (items, truncated) = bounded_tail(matching, limit.unwrap_or(100));
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+fn json_encoded_len(v: &Value) -> usize {
+    let mut counter = ByteCounter(0);
+    let _ = serde_json::to_writer(&mut counter, v);
+    counter.0
+}
+
+fn paged_json<T>(key: &str, matching: &[&T], limit: Option<usize>, dropped: u64, to_json: impl Fn(&T) -> Value) -> Value {
+    let (items, truncated) = bounded_tail(matching, limit.unwrap_or(100), to_json);
     json!({ key: items, "truncated": truncated, "dropped": dropped })
 }
 
-fn bounded_tail(items: &[Value], limit: usize) -> (Vec<Value>, bool) {
+fn bounded_tail<T>(items: &[&T], limit: usize, to_json: impl Fn(&T) -> Value) -> (Vec<Value>, bool) {
     let start = items.len().saturating_sub(limit);
-    let (mut selected, mut size) = (Vec::new(), 0usize);
+    let (mut selected, mut size) = (Vec::with_capacity(items.len() - start), 0usize);
     for item in items[start..].iter().rev() {
-        let len = item.to_string().len();
+        let val = to_json(item);
+        let len = json_encoded_len(&val);
         if size + len > MAX_TEXT { break; }
         size += len;
-        selected.push(item.clone());
+        selected.push(val);
     }
     selected.reverse();
     let truncated = selected.len() < items.len();

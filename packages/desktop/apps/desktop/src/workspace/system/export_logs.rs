@@ -30,7 +30,7 @@ pub(crate) use web::{EXPORT_LOGS, poll};
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::fs::File;
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::{self, TryRecvError};
 
@@ -297,13 +297,14 @@ mod native {
         engine_profile: Option<&Path>,
     ) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(downloads)?;
-        let stamp_str = stamp(now);
+        let iso = crate::motion_log::iso(now as f64);
+        let stamp_str = stamp(&iso);
         let output = unique_output(downloads, &stamp_str);
         let temp = downloads.join(format!(
             ".opencode-debug-{stamp_str}-{}-{attempt}.zip.part",
             std::process::id()
         ));
-        let write_result = write_zip(&temp, now, logs, server_logs, engine_profile);
+        let write_result = write_zip(&temp, now, &iso, logs, server_logs, engine_profile);
         if let Err(e) = write_result {
             drop(std::fs::remove_file(&temp));
             return Err(e);
@@ -338,22 +339,24 @@ mod native {
     fn write_zip(
         dest: &Path,
         now: i64,
+        iso: &str,
         logs: Option<&Path>,
         server_logs: &[PathBuf],
         engine_profile: Option<&Path>,
     ) -> std::io::Result<()> {
+        let cutoff = now - WINDOW_MS;
         let mut files = Vec::new();
         if let Some(dir) = logs {
-            collect(dir, "desktop", now, &mut files);
+            collect(dir, "desktop", cutoff, &mut files);
         }
         for (i, dir) in server_logs.iter().enumerate() {
-            collect(dir, &format!("server-{}", i + 1), now, &mut files);
+            collect(dir, &format!("server-{}", i + 1), cutoff, &mut files);
         }
         // Include only the host-side engine lifecycle logs (never Chromium debug.log / stderr, which can hold URLs).
         if let Some(profile) = engine_profile {
-            collect_named(profile, "browser-engine", &["engine-host.log", "engine-host.prev.log"], now, &mut files);
+            collect_named(profile, "browser-engine", &["engine-host.log", "engine-host.prev.log"], cutoff, &mut files);
         }
-        let mut zip = Zip::new(File::create(dest)?, dos_time(now));
+        let mut zip = Zip::new(BufWriter::new(File::create(dest)?), dos_time(iso));
         let mut truncated: Vec<&str> = Vec::new();
         let mut skipped: Vec<Value> = Vec::new();
         // Reserve one slot for `manifest.json` so `Zip::count` (u16) never overflows.
@@ -372,7 +375,7 @@ mod native {
             }
         }
         let manifest = json!({
-            "generated": crate::motion_log::iso(now as f64),
+            "generated": iso,
             "version": crate::updater::build_version(),
             "channel": crate::updater::build_channel(),
             "name": "OpenCode (Rune)",
@@ -397,7 +400,7 @@ mod native {
         if offset > 0 {
             file.seek(SeekFrom::Start(offset))?;
         }
-        let mut data = Vec::with_capacity(len.min(MAX_FILE) as usize);
+        let mut data = Vec::with_capacity((len.min(MAX_FILE) as usize).saturating_add(1));
         file.take(MAX_FILE).read_to_end(&mut data)?;
         Ok((data, offset > 0))
     }
@@ -410,22 +413,25 @@ mod native {
     /// Every regular file under `dir` changed in the last day, named `<prefix>/<path in dir>`.
     /// Skips symlinks, heap snapshots, and lock sentinels (e.g. historical `perf/.perf.lock`
     /// files or active Windows mandatory locks that fail reads with `ERROR_LOCK_VIOLATION`).
-    fn collect(dir: &Path, prefix: &str, now: i64, out: &mut Vec<Entry>) {
+    fn collect(dir: &Path, prefix: &str, cutoff: i64, out: &mut Vec<Entry>) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for e in entries.flatten() {
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_symlink() {
                 continue;
             }
-            let path = e.path();
-            let file_name = e.file_name();
-            let file_name = file_name.to_string_lossy();
-            let name = format!("{prefix}/{file_name}");
             if ft.is_dir() {
-                collect(&path, &name, now, out);
+                let file_name = e.file_name();
+                let name = format!("{prefix}/{}", file_name.to_string_lossy());
+                collect(&e.path(), &name, cutoff, out);
                 continue;
             }
-            if !ft.is_file() || should_skip(&file_name) {
+            if !ft.is_file() {
+                continue;
+            }
+            let file_name = e.file_name();
+            let file_name = file_name.to_string_lossy();
+            if should_skip(&file_name) {
                 continue;
             }
             let Ok(meta) = e.metadata() else { continue };
@@ -434,14 +440,14 @@ mod native {
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_millis() as i64);
-            if modified < now - WINDOW_MS {
+            if modified < cutoff {
                 continue;
             }
-            out.push(Entry { name, path });
+            out.push(Entry { name: format!("{prefix}/{file_name}"), path: e.path() });
         }
     }
 
-    fn collect_named(dir: &Path, prefix: &str, names: &[&str], now: i64, out: &mut Vec<Entry>) {
+    fn collect_named(dir: &Path, prefix: &str, names: &[&str], cutoff: i64, out: &mut Vec<Entry>) {
         for &file_name in names {
             let path = dir.join(file_name);
             let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
@@ -453,7 +459,7 @@ mod native {
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_millis() as i64);
-            if modified < now - WINDOW_MS {
+            if modified < cutoff {
                 continue;
             }
             out.push(Entry { name: format!("{prefix}/{file_name}"), path });
@@ -465,14 +471,19 @@ mod native {
     }
 
     /// `20261108T031502`: the UTC time without separators (`stamp()`).
-    fn stamp(now: i64) -> String {
-        let iso = crate::motion_log::iso(now as f64);
-        iso[..19].replace(['-', ':'], "")
+    fn stamp(iso: &str) -> String {
+        let prefix = &iso[..iso.len().min(19)];
+        let mut out = String::with_capacity(prefix.len());
+        for b in prefix.bytes() {
+            if b != b'-' && b != b':' {
+                out.push(b as char);
+            }
+        }
+        out
     }
 
-    /// The UTC time `now` as a zip entry's DOS time and date.
-    fn dos_time(now: i64) -> [u16; 2] {
-        let iso = crate::motion_log::iso(now as f64);
+    /// The UTC time `iso` as a zip entry's DOS time and date.
+    fn dos_time(iso: &str) -> [u16; 2] {
         let n = |r: std::ops::Range<usize>| iso.get(r).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
         let (y, mo, d, h, mi, s) = (n(0..4).max(1980), n(5..7), n(8..10), n(11..13), n(14..16), n(17..19));
         [h << 11 | mi << 5 | (s / 2), (y - 1980) << 9 | mo << 5 | d]
@@ -574,20 +585,22 @@ mod native {
                 h.extend((name.len() as u16).to_le_bytes());
                 h.extend(0u16.to_le_bytes());
             };
-            let mut local = 0x0403_4b50u32.to_le_bytes().to_vec();
+            let mut local = Vec::with_capacity(30 + name.len());
+            local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
             common(&mut local);
-            local.extend(name);
+            local.extend_from_slice(name);
             self.out.write_all(&local)?;
             self.out.write_all(&packed)?;
             self.at += (local.len() + packed.len()) as u64;
             let c = &mut self.central;
-            c.extend(0x0201_4b50u32.to_le_bytes());
-            c.extend(20u16.to_le_bytes());
+            c.reserve(46 + name.len());
+            c.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            c.extend_from_slice(&20u16.to_le_bytes());
             common(c);
             // Comment length, disk, internal and external attributes.
-            c.extend([0u8; 10]);
-            c.extend(offset.to_le_bytes());
-            c.extend(name);
+            c.extend_from_slice(&[0u8; 10]);
+            c.extend_from_slice(&offset.to_le_bytes());
+            c.extend_from_slice(name);
             self.count += 1;
             Ok(())
         }
@@ -595,13 +608,12 @@ mod native {
         fn finish(mut self) -> std::io::Result<()> {
             let size = self.central.len() as u32;
             self.out.write_all(&self.central)?;
-            let mut end = 0x0605_4b50u32.to_le_bytes().to_vec();
-            end.extend([0u8; 4]);
-            end.extend(self.count.to_le_bytes());
-            end.extend(self.count.to_le_bytes());
-            end.extend(size.to_le_bytes());
-            end.extend(u32::try_from(self.at).unwrap_or(u32::MAX).to_le_bytes());
-            end.extend(0u16.to_le_bytes());
+            let mut end = [0u8; 22];
+            end[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+            end[8..10].copy_from_slice(&self.count.to_le_bytes());
+            end[10..12].copy_from_slice(&self.count.to_le_bytes());
+            end[12..16].copy_from_slice(&size.to_le_bytes());
+            end[16..20].copy_from_slice(&u32::try_from(self.at).unwrap_or(u32::MAX).to_le_bytes());
             self.out.write_all(&end)?;
             self.out.flush()
         }

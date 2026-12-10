@@ -202,7 +202,7 @@ pub fn view_bars(s: &App, p: &Pal, tab_id: u64) -> Vec<El> {
         let req_id = queued.request.id;
         let agent = queued.agent_driven;
         let trustworthy = browser_pane::prompts::trustworthy_origin(&queued.request.origin)
-            && !queued.request.origin.to_ascii_lowercase().starts_with("oc-preview:");
+            && !starts_with_ascii_icase(&queued.request.origin, "oc-preview:");
         // Official `site-permissions.ts:116-120` & `prompts.tsx:522-555`:
         // - `Default` profile (non-agent, non-preview, trustworthy): persistent "Never allow" / "Always allow"
         // - `RemoteServer` (non-agent, non-preview, trustworthy): RAM-only "Block" / "Allow until you quit OpenCode"
@@ -524,12 +524,19 @@ fn dismiss_icon_btn(p: &Pal, key: &'static str, label: &'static str, on_press: i
         .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_muted))
 }
 
+#[inline]
+fn starts_with_ascii_icase(s: &str, prefix: &str) -> bool {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
 /// The blocked pop-up's destination row: a web address's host whole, then the rest cut short
 /// (`refusal-bar.tsx`'s `hostDisplay`); an isolated tab's or another scheme's address in full
 /// (bounded), so the scheme is never hidden.
 fn popup_target(p: &Pal, url: &str, isolated: bool) -> Option<El> {
-    let lower = url.to_ascii_lowercase();
-    let web = !isolated && (lower.starts_with("http://") || lower.starts_with("https://"));
+    let web = !isolated
+        && (starts_with_ascii_icase(url, "http://") || starts_with_ascii_icase(url, "https://"));
     let row = row().w_full().min_w(0.0).dir(rune::Direction::Ltr);
     if !web {
         let shown = bounded_origin_url(url);
@@ -589,38 +596,51 @@ fn modal_frame(
 /// Full-origin + bounded path display (max 96 chars) for blocked pop-ups from isolated/preview
 /// tabs so the user sees the complete scheme, host, and port before clicking Open.
 fn bounded_origin_url(url: &str) -> String {
-    let origin = browser_pane::policy::destination_origin(url);
-    let shown = origin.as_deref().unwrap_or(url);
-    let tail = origin
-        .as_deref()
-        .and_then(|o| url.get(o.len()..))
-        .unwrap_or("");
-    let full = if tail.is_empty() || tail == "/" {
-        shown.to_owned()
-    } else {
-        format!("{shown}{tail}")
+    let mut full = match browser_pane::policy::destination_origin(url) {
+        Some(mut o) => {
+            let tail = url.get(o.len()..).unwrap_or("");
+            if !tail.is_empty() && tail != "/" {
+                o.push_str(tail);
+            }
+            o
+        }
+        None => url.to_owned(),
     };
-    if full.chars().count() > 96 {
-        let head: String = full.chars().take(95).collect();
-        format!("{head}…")
-    } else {
-        full
+    if full.len() > 96 {
+        let mut ci = full.char_indices();
+        if let Some((idx95, _)) = ci.nth(95)
+            && ci.next().is_some()
+        {
+            full.truncate(idx95);
+            full.push('…');
+        }
     }
+    full
 }
 
 /// UTF-8 safe left-elided authority display (up to 64 characters, keeping the registrable tail),
 /// with bidi overrides and control characters stripped.
 fn short_host(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let authority = rest.find(['/', '?', '#']).map_or(rest, |i| &rest[..i]);
     let clean = browser_pane::prompts::sanitize_single_line_prompt(authority, 256);
-    let count = clean.chars().count();
-    if count > 64 {
-        let tail: String = clean.chars().skip(count - 63).collect();
-        format!("…{tail}")
-    } else {
-        clean
+    if clean.len() <= 64 {
+        return clean;
     }
+    let tail_start = if clean.is_ascii() {
+        Some(clean.len() - 63)
+    } else {
+        let mut rci = clean.char_indices().rev();
+        rci.nth(62).and_then(|(idx, _)| rci.nth(1).map(|_| idx))
+    };
+    let Some(tail_start) = tail_start else {
+        return clean;
+    };
+    let tail = &clean[tail_start..];
+    let mut out = String::with_capacity('…'.len_utf8() + tail.len());
+    out.push('…');
+    out.push_str(tail);
+    out
 }
 
 /// The site (registrable domain) of the page at `url`, which the passkey notice's import opens on
@@ -637,6 +657,9 @@ fn page_site(url: &str) -> Option<String> {
 }
 
 fn prompt_site(origin: &str, top_url: &str) -> String {
+    if starts_with_ascii_icase(origin, "file:") || starts_with_ascii_icase(origin, "oc-preview:") {
+        return t!("rune.browser.prompt.site.file").to_owned();
+    }
     let orig = browser_pane::destination_origin(origin);
     let top = browser_pane::destination_origin(top_url);
     let embedded = if orig.is_some() {
@@ -646,10 +669,6 @@ fn prompt_site(origin: &str, top_url: &str) -> String {
         // embedded/sandboxed frame rather than the top-level site (`review-rd-engine.md`).
         top.is_some() || (!origin.is_empty() && origin != top_url)
     };
-    let lower = origin.to_ascii_lowercase();
-    if lower.starts_with("file:") || lower.starts_with("oc-preview:") {
-        return t!("rune.browser.prompt.site.file").to_owned();
-    }
     if let Some(o) = orig {
         let host = short_host(&o);
         return if embedded {
@@ -666,42 +685,31 @@ fn prompt_site(origin: &str, top_url: &str) -> String {
 }
 
 fn permission_sentence(origin: &str, kinds: &[PermissionKind]) -> String {
-    let is_file = origin.to_ascii_lowercase().starts_with("oc-preview:");
-    let host = short_host(origin);
+    let is_file = starts_with_ascii_icase(origin, "oc-preview:");
     let has_cam = kinds.contains(&PermissionKind::Camera);
     let has_mic = kinds.contains(&PermissionKind::Microphone);
+    if is_file {
+        if has_cam && has_mic {
+            return t!("rune.browser.prompt.perm.file.cameraMicrophone").to_owned();
+        }
+        return match kinds.first().copied().unwrap_or(PermissionKind::Camera) {
+            PermissionKind::Camera => t!("rune.browser.prompt.perm.file.camera"),
+            PermissionKind::Microphone => t!("rune.browser.prompt.perm.file.microphone"),
+            PermissionKind::Location => t!("rune.browser.prompt.perm.file.location"),
+            PermissionKind::Notifications => t!("rune.browser.prompt.perm.file.notifications"),
+            PermissionKind::ClipboardRead => t!("rune.browser.prompt.perm.file.clipboard"),
+        }
+        .to_owned();
+    }
+    let host = short_host(origin);
     if has_cam && has_mic {
-        return if is_file {
-            t!("rune.browser.prompt.perm.file.cameraMicrophone").to_owned()
-        } else {
-            t!("rune.browser.prompt.perm.web.cameraMicrophone", host = host)
-        };
+        return t!("rune.browser.prompt.perm.web.cameraMicrophone", host = host);
     }
     match kinds.first().copied().unwrap_or(PermissionKind::Camera) {
-        PermissionKind::Camera => if is_file {
-            t!("rune.browser.prompt.perm.file.camera").to_owned()
-        } else {
-            t!("rune.browser.prompt.perm.web.camera", host = host)
-        },
-        PermissionKind::Microphone => if is_file {
-            t!("rune.browser.prompt.perm.file.microphone").to_owned()
-        } else {
-            t!("rune.browser.prompt.perm.web.microphone", host = host)
-        },
-        PermissionKind::Location => if is_file {
-            t!("rune.browser.prompt.perm.file.location").to_owned()
-        } else {
-            t!("rune.browser.prompt.perm.web.location", host = host)
-        },
-        PermissionKind::Notifications => if is_file {
-            t!("rune.browser.prompt.perm.file.notifications").to_owned()
-        } else {
-            t!("rune.browser.prompt.perm.web.notifications", host = host)
-        },
-        PermissionKind::ClipboardRead => if is_file {
-            t!("rune.browser.prompt.perm.file.clipboard").to_owned()
-        } else {
-            t!("rune.browser.prompt.perm.web.clipboard", host = host)
-        },
+        PermissionKind::Camera => t!("rune.browser.prompt.perm.web.camera", host = host),
+        PermissionKind::Microphone => t!("rune.browser.prompt.perm.web.microphone", host = host),
+        PermissionKind::Location => t!("rune.browser.prompt.perm.web.location", host = host),
+        PermissionKind::Notifications => t!("rune.browser.prompt.perm.web.notifications", host = host),
+        PermissionKind::ClipboardRead => t!("rune.browser.prompt.perm.web.clipboard", host = host),
     }
 }

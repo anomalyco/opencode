@@ -3,6 +3,8 @@
 //! change writes through its Settings row and reads the value back exactly as the panel's `sync`
 //! does after a click, then overrides are saved and the window repaints the way a drag leaves it.
 
+use std::fmt::Write as _;
+
 use rune::Tx;
 use rune_knobs::{Group, Knob};
 use serde_json::{Map, Value, json};
@@ -50,7 +52,17 @@ fn choice_index(knob: &Knob, value: f32) -> usize {
 }
 
 fn choice_labels(knob: &Knob) -> String {
-    knob.labels.iter().map(|label| format!("\"{label}\"")).collect::<Vec<_>>().join(", ")
+    let cap = knob.labels.iter().map(|label| label.len() + 4).sum();
+    let mut out = String::with_capacity(cap);
+    for (i, label) in knob.labels.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push('"');
+        out.push_str(label);
+        out.push('"');
+    }
+    out
 }
 
 /// A knob's value in its own kind: a switch is a bool and a choice its label.
@@ -81,8 +93,7 @@ fn current_value(app: &App, knob: &Knob) -> f32 {
 }
 
 /// One knob as `knobs_list` reports it.
-fn row(app: &App, group: &Group, knob: &Knob) -> Value {
-    let value = current_value(app, knob);
+fn row_for(group: &Group, knob: &Knob, value: f32, moved: bool) -> Value {
     let kind = kind(knob);
     let mut out = Map::new();
     out.insert("group".to_owned(), json!(group.name));
@@ -91,7 +102,7 @@ fn row(app: &App, group: &Group, knob: &Knob) -> Value {
     out.insert("kind".to_owned(), json!(kind_name(kind)));
     out.insert("value".to_owned(), value_json(knob, value));
     out.insert("default".to_owned(), value_json(knob, knob.default));
-    out.insert("modified".to_owned(), json!((value - knob.default).abs() > 1e-4));
+    out.insert("modified".to_owned(), json!(moved));
     match kind {
         Kind::Number => {
             out.insert("min".to_owned(), number(knob.min));
@@ -105,14 +116,22 @@ fn row(app: &App, group: &Group, knob: &Knob) -> Value {
         }
         Kind::Bool => {}
     }
-    if !knob.describe().is_empty() {
-        out.insert("description".to_owned(), json!(knob.describe()));
+    let description = knob.describe();
+    if !description.is_empty() {
+        out.insert("description".to_owned(), json!(description));
     }
     Value::Object(out)
 }
 
-fn listed(groups: &[&Group]) -> String {
-    groups.iter().map(|group| group.name).collect::<Vec<_>>().join(", ")
+fn listed<'a>(groups: impl IntoIterator<Item = &'a Group>) -> String {
+    let mut out = String::new();
+    for (i, group) in groups.into_iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(group.name);
+    }
+    out
 }
 
 /// Selects all groups in `pool`, or the one named by `group` (case-insensitive).
@@ -120,7 +139,7 @@ fn selected_from(pool: &'static [Group], group: Option<&str>) -> Result<Vec<&'st
     let Some(want) = group else { return Ok(pool.iter().collect()) };
     let found: Vec<&'static Group> = pool.iter().filter(|group| group.name.eq_ignore_ascii_case(want)).collect();
     if found.is_empty() {
-        return Err(format!("No knob group {want:?}. Groups: {}.", listed(&pool.iter().collect::<Vec<_>>())));
+        return Err(format!("No knob group {want:?}. Groups: {}.", listed(pool)));
     }
     Ok(found)
 }
@@ -130,30 +149,50 @@ fn selected(app: &App, group: Option<&str>) -> Result<Vec<&'static Group>, Strin
     selected_from(visible_groups(app), group)
 }
 
-fn matches(query: &str, group: &Group, knob: &Knob) -> bool {
-    let query = query.to_lowercase();
-    [group.name, knob.name, knob.title(), knob.describe()].iter().any(|text| text.to_lowercase().contains(&query))
+#[inline]
+fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        contains_ascii_icase(haystack, needle_lower)
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
+fn knob_matches(query_lower: &str, knob: &Knob) -> bool {
+    [knob.name, knob.title(), knob.describe()].iter().any(|text| contains_icase(text, query_lower))
 }
 
 /// The live panel's groups and knobs, with each knob's kind, value and range.
 pub(crate) fn list(app: &App, group: Option<&str>, query: Option<&str>, modified_only: bool) -> Result<Value, String> {
     let groups = selected(app, group)?;
-    let mut out = Vec::new();
+    let query_lower = query.map(str::to_lowercase);
+    let mut out = Vec::with_capacity(groups.len());
     let (mut total, mut modified) = (0usize, 0usize);
     for group in groups {
+        let group_matches = query_lower.as_deref().is_none_or(|q| contains_icase(group.name, q));
         let mut rows = Vec::new();
         for knob in group.knobs {
-            if query.is_some_and(|query| !matches(query, group, knob)) {
+            if !group_matches && query_lower.as_deref().is_some_and(|q| !knob_matches(q, knob)) {
                 continue;
             }
-            let row = row(app, group, knob);
+            let value = current_value(app, knob);
+            let moved = (value - knob.default).abs() > 1e-4;
             total += 1;
-            let moved = row.get("modified").and_then(Value::as_bool).unwrap_or(false);
             if moved {
                 modified += 1;
             }
             if !modified_only || moved {
-                rows.push(row);
+                rows.push(row_for(group, knob, value, moved));
             }
         }
         if rows.is_empty() {
@@ -196,11 +235,17 @@ fn candidates(groups: &[&'static Group], name: &str, exact: bool) -> Vec<(&'stat
 /// Knobs whose names nearly match, for a not-found error an agent can act on.
 fn near(groups: &[&'static Group], name: &str) -> Vec<String> {
     let needle = name.to_lowercase();
-    let mut found = Vec::new();
+    let needle_ascii = needle.is_ascii();
+    let mut found = Vec::with_capacity(5);
     for group in groups {
         for knob in group.knobs {
-            let key = knob.name.to_lowercase();
-            if key.contains(&needle) || needle.contains(&key) {
+            let matched = if needle_ascii && knob.name.is_ascii() {
+                contains_ascii_icase(knob.name, &needle) || contains_ascii_icase(&needle, knob.name)
+            } else {
+                let key = knob.name.to_lowercase();
+                key.contains(&needle) || needle.contains(&key)
+            };
+            if matched {
                 found.push(format!("{}/{}", group.name, knob.name));
                 if found.len() == 5 {
                     return found;
@@ -222,19 +267,35 @@ fn resolve(app: &App, group: Option<&str>, name: &str) -> Result<(&'static Group
     match found.as_slice() {
         [pair] => Ok(*pair),
         [] => {
-            let scope = group.map_or_else(|| "any group".to_owned(), |group| format!("group {group:?}"));
-            let mut message = format!("No knob named {name:?} in {scope}.");
+            let mut message = match group {
+                Some(group) => format!("No knob named {name:?} in group {group:?}."),
+                None => format!("No knob named {name:?} in any group."),
+            };
             let close = near(&groups, name);
             if !close.is_empty() {
-                message.push_str(&format!(" Close: {}.", close.join(", ")));
+                message.push_str(" Close: ");
+                for (i, item) in close.iter().enumerate() {
+                    if i > 0 {
+                        message.push_str(", ");
+                    }
+                    message.push_str(item);
+                }
+                message.push('.');
             }
-            message.push_str(&format!(" Groups: {}.", listed(&groups)));
+            let _ = write!(message, " Groups: {}.", listed(groups.iter().copied()));
             Err(message)
         }
-        many => Err(format!(
-            "Which {name:?}? {}; pass one as group.",
-            many.iter().map(|(group, knob)| format!("{}/{}", group.name, knob.name)).collect::<Vec<_>>().join(", ")
-        )),
+        many => {
+            let mut msg = format!("Which {name:?}? ");
+            for (i, (group, knob)) in many.iter().enumerate() {
+                if i > 0 {
+                    msg.push_str(", ");
+                }
+                let _ = write!(msg, "{}/{}", group.name, knob.name);
+            }
+            msg.push_str("; pass one as group.");
+            Err(msg)
+        }
     }
 }
 
@@ -243,8 +304,20 @@ fn parse_bool(knob: &Knob, value: &Value) -> Result<f32, String> {
         Value::Bool(on) => Ok(if *on { 1.0 } else { 0.0 }),
         Value::Number(n) if n.as_f64() == Some(1.0) => Ok(1.0),
         Value::Number(n) if n.as_f64() == Some(0.0) => Ok(0.0),
-        Value::String(text) if matches!(text.to_ascii_lowercase().as_str(), "on" | "true" | "yes") => Ok(1.0),
-        Value::String(text) if matches!(text.to_ascii_lowercase().as_str(), "off" | "false" | "no") => Ok(0.0),
+        Value::String(text)
+            if text.eq_ignore_ascii_case("on")
+                || text.eq_ignore_ascii_case("true")
+                || text.eq_ignore_ascii_case("yes") =>
+        {
+            Ok(1.0)
+        }
+        Value::String(text)
+            if text.eq_ignore_ascii_case("off")
+                || text.eq_ignore_ascii_case("false")
+                || text.eq_ignore_ascii_case("no") =>
+        {
+            Ok(0.0)
+        }
         _ => Err(format!("{} is a switch: pass true or false.", knob.name)),
     }
 }
@@ -339,7 +412,7 @@ fn changed_row(group: &Group, knob: &Knob, before: f32, after: f32) -> Value {
 pub(crate) fn set(app: &mut App, changes: &[Change<'_>], tx: &mut Tx) -> Value {
     pull_settings(app);
     let mut checkpointed = false;
-    let mut applied = Vec::new();
+    let mut applied = Vec::with_capacity(changes.len());
     let mut errors = Vec::new();
     for change in changes {
         let result = resolve(app, change.group, change.name).and_then(|(group, knob)| {

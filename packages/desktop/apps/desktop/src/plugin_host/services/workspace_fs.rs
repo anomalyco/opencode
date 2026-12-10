@@ -76,16 +76,18 @@ fn create_dir_confined(root: &str, raw_path: &str, recursive: bool) -> Result<()
             return Err("directory path must not be the workspace root".into());
         }
         let mut ancestor = target.as_path();
-        while std::fs::symlink_metadata(ancestor).is_err() {
+        while ancestor != canon_root && std::fs::symlink_metadata(ancestor).is_err() {
             let Some(p) = ancestor.parent() else {
                 return Err("directory escapes the active workspace".into());
             };
             ancestor = p;
         }
-        let canon_ancestor = std::fs::canonicalize(ancestor)
-            .map_err(|e| format!("cannot resolve ancestor directory: {e}"))?;
-        if !canon_ancestor.starts_with(&canon_root) {
-            return Err("directory escapes the active workspace".into());
+        if ancestor != canon_root {
+            let canon_ancestor = std::fs::canonicalize(ancestor)
+                .map_err(|e| format!("cannot resolve ancestor directory: {e}"))?;
+            if !canon_ancestor.starts_with(&canon_root) {
+                return Err("directory escapes the active workspace".into());
+            }
         }
         std::fs::create_dir_all(&target).map_err(|e| format!("failed to create directory: {e}"))
     } else {
@@ -192,7 +194,12 @@ pub(super) fn rename_file_spec(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn is_case_only_same_dir_rename(src: &Path, dst: &Path) -> bool {
+fn is_case_only_same_dir_rename(
+    src: &Path,
+    dst: &Path,
+    #[cfg_attr(not(unix), allow(unused_variables))] src_meta: &std::fs::Metadata,
+    #[cfg_attr(not(unix), allow(unused_variables))] dst_meta: &std::fs::Metadata,
+) -> bool {
     if src.parent() != dst.parent() {
         return false;
     }
@@ -208,10 +215,7 @@ fn is_case_only_same_dir_rename(src: &Path, dst: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        if let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(src), std::fs::symlink_metadata(dst)) {
-            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
-        }
-        false
+        src_meta.dev() == dst_meta.dev() && src_meta.ino() == dst_meta.ino()
     }
     #[cfg(windows)]
     {
@@ -230,15 +234,15 @@ fn rename_confined(root: &str, from: &str, to: &str, overwrite: bool) -> Result<
     // Parent-only confinement on BOTH source and destination: never follows leaf symlinks.
     let (_, src_final) = opencode_plugin_runtime::watcher::confine_parent(root, from, false)?;
     let (_, dst_final) = opencode_plugin_runtime::watcher::confine_parent(root, to, true)?;
-    if std::fs::symlink_metadata(&src_final).is_err() {
+    let Ok(src_meta) = std::fs::symlink_metadata(&src_final) else {
         return Err("source path does not exist".into());
-    }
+    };
     if src_final == dst_final {
         return Ok(());
     }
     if !overwrite
-        && std::fs::symlink_metadata(&dst_final).is_ok()
-        && !is_case_only_same_dir_rename(&src_final, &dst_final)
+        && let Ok(dst_meta) = std::fs::symlink_metadata(&dst_final)
+        && !is_case_only_same_dir_rename(&src_final, &dst_final, &src_meta, &dst_meta)
     {
         return Err("destination already exists".into());
     }
@@ -310,6 +314,22 @@ pub(super) fn read_bytes_spec(path: String, done: TypedCompleter<Option<Bytes>>)
 /// (preventing FIFO/named-pipe stalls), post-open `fstat`, and a bounded `take` against TOCTOU
 /// growth. Returns `Err((observed_size, message))` without leaking canonical host paths.
 #[cfg(not(target_arch = "wasm32"))]
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn read_bytes_confined_limit(
     root: &str,
     rel: &str,
@@ -318,14 +338,22 @@ pub(super) fn read_bytes_confined_limit(
     use std::io::Read as _;
     let (canon_root, target) =
         opencode_plugin_runtime::watcher::confine_path(root, rel, false).map_err(|e| (0, e))?;
-    let canon =
-        std::fs::canonicalize(&target).map_err(|e| (0, format!("cannot resolve file: {e}")))?;
-    if !canon.starts_with(&canon_root) {
-        return Err((0, "path escapes the active workspace".into()));
-    }
+    // `confine_path` already canonicalized existing paths inside `canon_root`; stat once via
+    // `symlink_metadata` and only re-canonicalize on symlinks or Windows reparse points.
+    let link_meta = std::fs::symlink_metadata(&target)
+        .map_err(|e| (0, format!("cannot resolve file: {e}")))?;
+    let (canon, pre_meta) = if is_symlink_or_reparse(&link_meta) {
+        let canon =
+            std::fs::canonicalize(&target).map_err(|e| (0, format!("cannot resolve file: {e}")))?;
+        if !canon.starts_with(&canon_root) {
+            return Err((0, "path escapes the active workspace".into()));
+        }
+        let meta = std::fs::metadata(&canon).map_err(|e| (0, format!("cannot stat file: {e}")))?;
+        (canon, meta)
+    } else {
+        (target, link_meta)
+    };
     // Check metadata.is_file() BEFORE opening so a FIFO/named pipe cannot block forever.
-    let pre_meta =
-        std::fs::metadata(&canon).map_err(|e| (0, format!("cannot stat file: {e}")))?;
     if !pre_meta.is_file() {
         return Err((0, "target path is not a regular file".into()));
     }
@@ -340,7 +368,7 @@ pub(super) fn read_bytes_confined_limit(
     if meta.len() > max_bytes {
         return Err((meta.len(), format!("file exceeds {max_bytes} byte limit")));
     }
-    let mut bytes = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    let mut bytes = Vec::with_capacity((meta.len().min(max_bytes) as usize).saturating_add(1));
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| (0, format!("cannot read file: {e}")))?;

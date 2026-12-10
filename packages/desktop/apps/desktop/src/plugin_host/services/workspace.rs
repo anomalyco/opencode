@@ -243,35 +243,52 @@ fn write_confined_atomic(
 ) -> Result<(), String> {
     use std::io::Write as _;
     let (canon_root, target) = opencode_plugin_runtime::watcher::confine_path(root, path, true)?;
-    if target == canon_root || target.is_dir() {
+    if target == canon_root {
         return Err("target path is a directory".into());
     }
     let parent = target
         .parent()
         .filter(|p| p.starts_with(&canon_root))
         .ok_or_else(|| "target parent escapes the active workspace".to_owned())?;
-    if !parent.exists() {
-        if !create_dirs {
-            return Err("parent directory does not exist".into());
+    let canon_parent = match std::fs::canonicalize(parent) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !create_dirs {
+                return Err("parent directory does not exist".into());
+            }
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create directories: {e}"))?;
+            std::fs::canonicalize(parent)
+                .map_err(|e| format!("cannot resolve parent directory: {e}"))?
         }
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create directories: {e}"))?;
-    }
-    let canon_parent =
-        std::fs::canonicalize(parent).map_err(|e| format!("cannot resolve parent directory: {e}"))?;
+        Err(e) => return Err(format!("cannot resolve parent directory: {e}")),
+    };
     if !canon_parent.starts_with(&canon_root) {
         return Err("parent directory escapes the active workspace".into());
     }
     let file_name = target.file_name().ok_or_else(|| "invalid file path".to_owned())?;
     let final_target = canon_parent.join(file_name);
-    if std::fs::symlink_metadata(&final_target).is_ok_and(|m| m.file_type().is_symlink()) {
-        let canon_link = std::fs::canonicalize(&final_target)
-            .map_err(|e| format!("cannot resolve symlink target: {e}"))?;
-        if !canon_link.starts_with(&canon_root) {
-            return Err("target symlink escapes the active workspace".into());
+    let existing_perms = match std::fs::symlink_metadata(&final_target) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let canon_link = std::fs::canonicalize(&final_target)
+                .map_err(|e| format!("cannot resolve symlink target: {e}"))?;
+            if !canon_link.starts_with(&canon_root) {
+                return Err("target symlink escapes the active workspace".into());
+            }
+            match std::fs::metadata(&canon_link) {
+                Ok(m) if m.is_dir() => return Err("target path is a directory".into()),
+                Ok(m) => Some(m.permissions()),
+                Err(_) => None,
+            }
         }
-    }
-    let existing_perms = std::fs::metadata(&final_target).ok().map(|m| m.permissions());
+        Ok(meta) => {
+            if meta.is_dir() {
+                return Err("target path is a directory".into());
+            }
+            Some(meta.permissions())
+        }
+        Err(_) => None,
+    };
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = canon_parent.join(format!(".opencode-tmp-{}-{seq}.tmp", std::process::id()));
     let mut file = std::fs::OpenOptions::new()
@@ -326,6 +343,38 @@ fn confined_meta(canon_root: &Path, path: &Path) -> Option<std::fs::Metadata> {
     canon.starts_with(canon_root).then(|| std::fs::metadata(&canon).ok()).flatten()
 }
 
+/// Fast-path directory-entry metadata for an already-canonicalized parent inside `canon_root`:
+/// avoids per-entry `canonicalize` + `stat` syscalls on regular files and directories while
+/// falling back to `confined_meta` for symlinks and Windows reparse points/junctions.
+#[cfg(not(target_arch = "wasm32"))]
+fn confined_entry_meta(canon_root: &Path, entry: &std::fs::DirEntry) -> Option<std::fs::Metadata> {
+    let ft = entry.file_type().ok()?;
+    if ft.is_symlink() {
+        return confined_meta(canon_root, &entry.path());
+    }
+    let meta = entry.metadata().ok()?;
+    if meta.file_type().is_symlink() {
+        return confined_meta(canon_root, &entry.path());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return confined_meta(canon_root, &entry.path());
+        }
+    }
+    Some(meta)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn cmp_ascii_icase(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+}
+
 fn list_dir(rel: String, done: TypedCompleter<Vec<spec::DirEntry>>) {
     #[cfg(not(target_arch = "wasm32"))]
     let work = move |root: String| list_dir_confined(&root, &rel);
@@ -350,28 +399,26 @@ fn list_dir_confined(root: &str, rel: &str) -> Vec<spec::DirEntry> {
     let Ok(read_dir) = std::fs::read_dir(&target) else {
         return Vec::new();
     };
-    let mut rows: Vec<(bool, String, spec::DirEntry)> = Vec::new();
+    let mut items: Vec<spec::DirEntry> = Vec::new();
     for entry in read_dir.flatten() {
-        if rows.len() >= MAX_LIST_ENTRIES {
+        if items.len() >= MAX_LIST_ENTRIES {
             break;
         }
-        let Some(meta) = confined_meta(&canon_root, &entry.path()) else { continue };
+        let Some(meta) = confined_entry_meta(&canon_root, &entry) else { continue };
         let name = entry.file_name().to_string_lossy().into_owned();
         // Report path relative to the listed directory, not an internal symlink's target.
         let rel_path = if dir_rel.is_empty() { name.clone() } else { format!("{dir_rel}/{name}") };
         let is_dir = meta.is_dir();
-        let sort_key = name.to_ascii_lowercase();
-        let item = spec::DirEntry {
+        items.push(spec::DirEntry {
             name,
             path: rel_path,
             is_dir,
             size: if is_dir { 0.0 } else { meta.len() as f64 },
             modified: mtime_ms(&meta),
-        };
-        rows.push((!is_dir, sort_key, item));
+        });
     }
-    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    rows.into_iter().map(|(_, _, item)| item).collect()
+    items.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| cmp_ascii_icase(&a.name, &b.name)));
+    items
 }
 
 fn stat_path(path: String, done: TypedCompleter<spec::StatResult>) {
@@ -429,8 +476,8 @@ fn try_live_find(
     );
     let v = server.get(&url).ok()?;
     let arr = v["data"].as_array().or_else(|| v.as_array())?;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::with_capacity(arr.len());
+    let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         if item["type"].as_str() == Some("directory") {
             continue;
@@ -439,7 +486,8 @@ fn try_live_find(
             continue;
         };
         let norm = crate::files::data::normalize_path(raw);
-        if !norm.is_empty() && seen.insert(norm.clone()) {
+        if !norm.is_empty() && !seen.contains(&norm) {
+            seen.insert(norm.clone());
             out.push(norm);
         }
     }
@@ -503,8 +551,8 @@ fn search_local_workspace(root: &str, query: &str, limit: usize) -> Vec<String> 
         return Vec::new();
     };
     let mut files = Vec::new();
-    let mut stack = vec![canon_root.clone()];
-    while let Some(dir) = stack.pop() {
+    let mut stack = vec![(canon_root, String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
         if files.len() >= MAX_LOCAL_WALK_FILES {
             break;
         }
@@ -513,29 +561,43 @@ fn search_local_workspace(root: &str, query: &str, limit: usize) -> Vec<String> 
             if files.len() >= MAX_LOCAL_WALK_FILES {
                 break;
             }
-            let name = entry.file_name();
-            let name_s = name.to_string_lossy();
-            if matches!(name_s.as_ref(), ".git" | "node_modules" | "target" | ".hg" | ".svn") {
-                continue;
-            }
-            let path = entry.path();
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_symlink() {
                 continue;
             }
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file()
-                && let Some(rel) = opencode_plugin_runtime::watcher::relative_slash(&canon_root, &path)
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|s| matches!(s, ".git" | "node_modules" | "target" | ".hg" | ".svn"))
             {
+                continue;
+            }
+            if ft.is_dir() {
+                let name_s = name.to_string_lossy();
+                let rel = if prefix.is_empty() {
+                    name_s.into_owned()
+                } else {
+                    format!("{prefix}/{name_s}")
+                };
+                stack.push((entry.path(), rel));
+            } else if ft.is_file() {
+                let name_s = name.to_string_lossy();
+                let rel = if prefix.is_empty() {
+                    name_s.into_owned()
+                } else {
+                    format!("{prefix}/{name_s}")
+                };
                 files.push(rel);
             }
         }
     }
     let q = query.trim();
     if q.is_empty() {
+        if files.len() > limit {
+            files.select_nth_unstable(limit);
+            files.truncate(limit);
+        }
         files.sort();
-        files.truncate(limit);
         return files;
     }
     let mut ranked =
