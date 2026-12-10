@@ -20,7 +20,8 @@ impl BrowserHost {
     pub(crate) fn forget_dmabuf_pool(&self, tab_id: u64) {
         #[cfg(all(feature = "engine", target_os = "linux"))]
         {
-            if let Some(pools) = self.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            let pools = self.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(pools) = pools {
                 pools.lock().unwrap_or_else(PoisonError::into_inner).forget(tab_id);
             }
         }
@@ -32,7 +33,8 @@ impl BrowserHost {
     pub(crate) fn close_dmabuf_pool(&self, tab_id: u64) {
         #[cfg(all(feature = "engine", target_os = "linux"))]
         {
-            if let Some(pools) = self.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            let pools = self.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(pools) = pools {
                 pools.lock().unwrap_or_else(PoisonError::into_inner).close(tab_id);
             }
         }

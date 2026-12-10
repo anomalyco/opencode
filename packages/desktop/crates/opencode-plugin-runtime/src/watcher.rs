@@ -353,10 +353,7 @@ struct WatchEntry {
 
 impl WatchEntry {
     fn close(&self) {
-        let effect = match self.phase.lock() {
-            Ok(mut p) => step(&mut p, WatchEvent::CloseRequested),
-            Err(_) => None,
-        };
+        let effect = self.phase.lock().ok().and_then(|mut p| step(&mut p, WatchEvent::CloseRequested));
         if effect == Some(WatchEffect::StopWatcher) {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -399,38 +396,38 @@ impl Watchers {
             return (Vec::new(), false);
         }
         let mut popped = Vec::new();
-        let (has_more, retired_queue) = match self.inbox.lock() {
-            Ok(mut q) => {
-                if q.queue.is_empty() {
-                    self.has_pending.store(false, Ordering::Release);
-                    return (Vec::new(), false);
-                }
-                let entries = self.entries.borrow();
-                let mut kept = VecDeque::new();
-                let mut remaining_for_vm = false;
-                while let Some((id, rel)) = q.queue.pop_front() {
-                    let belongs = entries.get(&id).is_some_and(|e| e.vm == vm);
-                    if !belongs {
-                        if entries.contains_key(&id) {
-                            kept.push_back((id, rel));
-                        } else {
-                            q.set.remove(&(id, rel));
-                        }
-                        continue;
-                    }
-                    if popped.len() < MAX_DRAIN_PER_POLL {
-                        q.set.remove(&(id, rel.clone()));
-                        popped.push((id, rel));
-                    } else {
-                        remaining_for_vm = true;
-                        kept.push_back((id, rel));
-                    }
-                }
-                let old_queue = std::mem::replace(&mut q.queue, kept);
-                self.has_pending.store(!q.queue.is_empty(), Ordering::Release);
-                (remaining_for_vm, old_queue)
+        let (has_more, retired_queue) = {
+            let Ok(mut q) = self.inbox.lock() else {
+                return (Vec::new(), false);
+            };
+            if q.queue.is_empty() {
+                self.has_pending.store(false, Ordering::Release);
+                return (Vec::new(), false);
             }
-            Err(_) => return (Vec::new(), false),
+            let entries = self.entries.borrow();
+            let mut kept = VecDeque::new();
+            let mut remaining_for_vm = false;
+            while let Some((id, rel)) = q.queue.pop_front() {
+                let belongs = entries.get(&id).is_some_and(|e| e.vm == vm);
+                if !belongs {
+                    if entries.contains_key(&id) {
+                        kept.push_back((id, rel));
+                    } else {
+                        q.set.remove(&(id, rel));
+                    }
+                    continue;
+                }
+                if popped.len() < MAX_DRAIN_PER_POLL {
+                    q.set.remove(&(id, rel.clone()));
+                    popped.push((id, rel));
+                } else {
+                    remaining_for_vm = true;
+                    kept.push_back((id, rel));
+                }
+            }
+            let old_queue = std::mem::replace(&mut q.queue, kept);
+            self.has_pending.store(!q.queue.is_empty(), Ordering::Release);
+            (remaining_for_vm, old_queue)
         };
         drop(retired_queue);
         let entries = self.entries.borrow();
@@ -614,16 +611,15 @@ fn install_watcher(
                 continue;
             }
             let Some(rel) = relative_slash(&root_cb, &resolved) else { continue };
-            let effect = match phase_cb.lock() {
-                Ok(mut ph) => step(&mut ph, WatchEvent::FsChanged(rel)),
-                Err(_) => None,
-            };
-            if let Some(WatchEffect::EmitChanged(rel)) = effect
-                && let Ok(mut q) = inbox.lock()
-                && q.push_dedup(id, rel)
-            {
-                has_pending.store(true, Ordering::Release);
-                pushed = true;
+            let effect = phase_cb.lock().ok().and_then(|mut ph| step(&mut ph, WatchEvent::FsChanged(rel)));
+            if let Some(WatchEffect::EmitChanged(rel)) = effect {
+                let lock = inbox.lock();
+                if let Ok(mut q) = lock
+                    && q.push_dedup(id, rel)
+                {
+                    has_pending.store(true, Ordering::Release);
+                    pushed = true;
+                }
             }
         }
         if pushed && let Some(w) = &waker {

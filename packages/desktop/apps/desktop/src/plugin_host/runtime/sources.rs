@@ -50,7 +50,7 @@ mod disk {
         static INDEX: OnceLock<Index> = OnceLock::new();
         INDEX.get_or_init(|| {
             let mut dirs: Vec<_> = std::fs::read_dir(root()).into_iter().flatten().flatten().map(|e| e.path()).collect();
-            dirs.sort();
+            dirs.sort_unstable();
             let mut out = Vec::new();
             for dir in dirs {
                 if !dir.join("plugin.toml").is_file() {
@@ -113,15 +113,18 @@ mod disk {
     }
 
     pub(super) fn message(plugin_id: &str, lang: &str, key: &str) -> Option<&'static str> {
-        use std::collections::HashMap;
+        use rustc_hash::FxHashMap;
         use std::sync::Mutex;
-        type MessageCache = Mutex<HashMap<(String, String, String), Option<&'static str>>>;
+        type LangMessages = FxHashMap<String, Option<&'static str>>;
+        type PluginMessages = FxHashMap<String, LangMessages>;
+        type MessageCache = Mutex<FxHashMap<String, PluginMessages>>;
         static CACHE: OnceLock<MessageCache> = OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        let cache_key = (plugin_id.to_owned(), lang.to_owned(), key.to_owned());
-        if let Ok(guard) = cache.lock()
-            && let Some(&cached) = guard.get(&cache_key)
-        {
+        let cache = CACHE.get_or_init(|| Mutex::new(FxHashMap::default()));
+        let cached = cache
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(plugin_id)?.get(lang)?.get(key).copied());
+        if let Some(cached) = cached {
             return cached;
         }
         let files = opencode_plugin_runtime::sources::read_files(&root().join(plugin_id));
@@ -130,8 +133,16 @@ mod disk {
             let leaked: &'static str = Box::leak(s.into_owned().into_boxed_str());
             leaked
         });
-        if let Ok(mut guard) = cache.lock() {
-            guard.insert(cache_key, text);
+        {
+            let lock = cache.lock();
+            if let Ok(mut guard) = lock {
+                guard
+                    .entry(plugin_id.to_owned())
+                    .or_default()
+                    .entry(lang.to_owned())
+                    .or_default()
+                    .insert(key.to_owned(), text);
+            }
         }
         text
     }

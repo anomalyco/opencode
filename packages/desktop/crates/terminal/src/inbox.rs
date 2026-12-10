@@ -164,7 +164,8 @@ impl SocketWait {
 
     pub(crate) fn notify(&self) {
         self.woken.store(true, std::sync::atomic::Ordering::Release);
-        if let Some(task) = self.task.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let task = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(task) = task {
             task.wake();
         }
     }
@@ -179,7 +180,8 @@ impl SocketWait {
             if self.woken.swap(false, Ordering::AcqRel) || expired.get() {
                 return Poll::Ready(());
             }
-            *self.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
+            let prev = self.task.lock().unwrap_or_else(|e| e.into_inner()).replace(cx.waker().clone());
+            drop(prev);
             if timer.is_none()
                 && let Some(delay) = timeout
             {

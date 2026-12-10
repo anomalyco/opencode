@@ -82,13 +82,35 @@ impl Sidecar {
             std::thread::Builder::new()
                 .name("office-engine-stderr".into())
                 .spawn(move || {
-                    for line in BufReader::new(err_pipe).split(b'\n').map_while(Result::ok) {
-                        let text = String::from_utf8_lossy(&line).trim_end_matches('\r').to_owned();
-                        if let Ok(mut g) = tail.lock() {
-                            if g.len() >= 8 {
-                                g.pop_front();
+                    let mut reader = BufReader::new(err_pipe);
+                    let mut buf = Vec::new();
+                    loop {
+                        buf.clear();
+                        match reader.read_until(b'\n', &mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                if buf.last() == Some(&b'\n') {
+                                    buf.pop();
+                                }
+                                while buf.last() == Some(&b'\r') {
+                                    buf.pop();
+                                }
+                                let text = String::from_utf8_lossy(&buf).into_owned();
+                                let evicted = {
+                                    let lock = tail.lock();
+                                    if let Ok(mut g) = lock {
+                                        let old = if g.len() >= 8 { g.pop_front() } else { None };
+                                        g.push_back(text);
+                                        old
+                                    } else {
+                                        None
+                                    }
+                                };
+                                drop(evicted);
+                                if buf.capacity() > 8192 {
+                                    buf.shrink_to(1024);
+                                }
                             }
-                            g.push_back(text);
                         }
                     }
                 })
@@ -166,9 +188,15 @@ impl Sidecar {
             })
             .map_err(|e| Fault::Launch(e.to_string()))?;
 
-        if let Ok(mut slot) = child_slot.lock() {
-            *slot = guard.disarm();
-        }
+        let prev = {
+            let lock = child_slot.lock();
+            if let Ok(mut slot) = lock {
+                std::mem::replace(&mut *slot, guard.disarm())
+            } else {
+                None
+            }
+        };
+        drop(prev);
 
         Ok(Self {
             requests: req_tx,

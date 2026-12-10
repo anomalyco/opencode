@@ -246,9 +246,9 @@ impl Control {
     }
 
     fn close(&self, code: u16, reason: String) {
-        let effects = match self.phase.lock() {
-            Ok(mut p) => step(&mut p, WsEvent::CloseRequested { code, reason }),
-            Err(_) => return,
+        let effects = {
+            let Ok(mut p) = self.phase.lock() else { return };
+            step(&mut p, WsEvent::CloseRequested { code, reason })
         };
         for effect in effects {
             if let WsEffect::SendClose { code, reason } = effect {
@@ -269,9 +269,8 @@ impl Control {
     }
 
     fn abort(&self) {
-        if let Ok(mut p) = self.phase.lock() {
-            let _ = step(&mut p, WsEvent::Abort);
-        }
+        let effects = self.phase.lock().ok().map(|mut p| step(&mut p, WsEvent::Abort));
+        drop(effects);
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.tx.try_send(OutboundCmd::Abort).ok();
@@ -285,30 +284,34 @@ impl Control {
     }
 
     pub(super) fn apply_event(&self, event: WsEvent) {
-        let effects = match self.phase.lock() {
-            Ok(mut p) => step(&mut p, event),
-            Err(_) => return,
+        let mut effects = {
+            let Ok(mut p) = self.phase.lock() else { return };
+            step(&mut p, event)
         };
         if effects.is_empty() {
             return;
         }
-        if let Ok(mut q) = self.inbox.state.lock() {
-            let mut pushed = false;
-            for effect in effects {
-                let item = match effect {
-                    WsEffect::EmitOpened => Inbound::Opened,
-                    WsEffect::EmitMessage { text, bytes, binary } => Inbound::Message { text, bytes, binary },
-                    WsEffect::EmitError(msg) => Inbound::Error(msg),
-                    WsEffect::EmitClosed { code, reason } => Inbound::Closed { code, reason },
-                    WsEffect::SendClose { .. } => continue,
-                };
-                q.push(self.id, item);
-                pushed = true;
-            }
-            if pushed {
-                self.inbox.has_pending.store(true, Ordering::Release);
+        {
+            let lock = self.inbox.state.lock();
+            if let Ok(mut q) = lock {
+                let mut pushed = false;
+                for effect in effects.drain(..) {
+                    let item = match effect {
+                        WsEffect::EmitOpened => Inbound::Opened,
+                        WsEffect::EmitMessage { text, bytes, binary } => Inbound::Message { text, bytes, binary },
+                        WsEffect::EmitError(msg) => Inbound::Error(msg),
+                        WsEffect::EmitClosed { code, reason } => Inbound::Closed { code, reason },
+                        WsEffect::SendClose { .. } => continue,
+                    };
+                    q.push(self.id, item);
+                    pushed = true;
+                }
+                if pushed {
+                    self.inbox.has_pending.store(true, Ordering::Release);
+                }
             }
         }
+        drop(effects);
         if let Some(w) = &self.waker {
             w();
         }
@@ -355,42 +358,42 @@ impl WebSockets {
             return (Vec::new(), false);
         }
         let mut popped = Vec::new();
-        let (has_more, retired_queue, discarded) = match self.inbox.state.lock() {
-            Ok(mut q) => {
-                if q.queue.is_empty() {
-                    self.inbox.has_pending.store(false, Ordering::Release);
-                    return (Vec::new(), false);
-                }
-                let mut kept = VecDeque::new();
-                let mut discarded = Vec::new();
-                let mut remaining_for_vm = false;
-                let conns = self.conns.borrow();
-                while let Some((id, ev)) = q.queue.pop_front() {
-                    let belongs = conns.get(&id).is_some_and(|e| e.vm == vm);
-                    if !belongs {
-                        if conns.contains_key(&id) {
-                            kept.push_back((id, ev));
-                        } else {
-                            let bytes = ev.byte_len();
-                            q.subtract_bytes(id, bytes);
-                            discarded.push(ev);
-                        }
-                        continue;
-                    }
-                    if popped.len() < MAX_DRAIN_PER_POLL {
+        let (has_more, retired_queue, discarded) = {
+            let Ok(mut q) = self.inbox.state.lock() else {
+                return (Vec::new(), false);
+            };
+            if q.queue.is_empty() {
+                self.inbox.has_pending.store(false, Ordering::Release);
+                return (Vec::new(), false);
+            }
+            let mut kept = VecDeque::new();
+            let mut discarded = Vec::new();
+            let mut remaining_for_vm = false;
+            let conns = self.conns.borrow();
+            while let Some((id, ev)) = q.queue.pop_front() {
+                let belongs = conns.get(&id).is_some_and(|e| e.vm == vm);
+                if !belongs {
+                    if conns.contains_key(&id) {
+                        kept.push_back((id, ev));
+                    } else {
                         let bytes = ev.byte_len();
                         q.subtract_bytes(id, bytes);
-                        popped.push((id, ev));
-                    } else {
-                        remaining_for_vm = true;
-                        kept.push_back((id, ev));
+                        discarded.push(ev);
                     }
+                    continue;
                 }
-                let old_queue = std::mem::replace(&mut q.queue, kept);
-                self.inbox.has_pending.store(!q.queue.is_empty(), Ordering::Release);
-                (remaining_for_vm, old_queue, discarded)
+                if popped.len() < MAX_DRAIN_PER_POLL {
+                    let bytes = ev.byte_len();
+                    q.subtract_bytes(id, bytes);
+                    popped.push((id, ev));
+                } else {
+                    remaining_for_vm = true;
+                    kept.push_back((id, ev));
+                }
             }
-            Err(_) => return (Vec::new(), false),
+            let old_queue = std::mem::replace(&mut q.queue, kept);
+            self.inbox.has_pending.store(!q.queue.is_empty(), Ordering::Release);
+            (remaining_for_vm, old_queue, discarded)
         };
         drop((retired_queue, discarded));
         #[cfg(not(target_arch = "wasm32"))]

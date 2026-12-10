@@ -73,42 +73,48 @@ impl Procs {
         if !self.has_pending.load(Ordering::Acquire) {
             return (Vec::new(), false);
         }
-        let (events, has_more) = match self.inbox.lock() {
-            Ok(mut q) => {
-                if q.is_empty() {
+        let (events, has_more, retired, discarded) = {
+            let Ok(mut q) = self.inbox.lock() else {
+                return (Vec::new(), false);
+            };
+            if q.is_empty() {
+                self.has_pending.store(false, Ordering::Release);
+                return (Vec::new(), false);
+            }
+            match limit {
+                None => {
+                    let all = std::mem::take(&mut *q);
                     self.has_pending.store(false, Ordering::Release);
-                    return (Vec::new(), false);
+                    (all, false, Vec::new(), Vec::new())
                 }
-                match limit {
-                    None => {
-                        let all = std::mem::take(&mut *q);
-                        self.has_pending.store(false, Ordering::Release);
-                        (all, false)
-                    }
-                    Some(cap) => {
-                        let procs = self.procs.borrow();
-                        let mut popped = Vec::with_capacity(cap.min(q.len()));
-                        let mut kept = Vec::new();
-                        let mut remaining_for_vm = false;
-                        for (id, event) in std::mem::take(&mut *q) {
-                            let Some(p) = procs.get(&id) else { continue };
-                            if p.vm != vm {
-                                kept.push((id, event));
-                            } else if popped.len() < cap {
-                                popped.push((id, event));
-                            } else {
-                                remaining_for_vm = true;
-                                kept.push((id, event));
-                            }
+                Some(cap) => {
+                    let procs = self.procs.borrow();
+                    let mut popped = Vec::with_capacity(cap.min(q.len()));
+                    let mut kept = Vec::new();
+                    let mut discarded = Vec::new();
+                    let mut remaining_for_vm = false;
+                    let mut old = std::mem::take(&mut *q);
+                    for (id, event) in old.drain(..) {
+                        let Some(p) = procs.get(&id) else {
+                            discarded.push((id, event));
+                            continue;
+                        };
+                        if p.vm != vm {
+                            kept.push((id, event));
+                        } else if popped.len() < cap {
+                            popped.push((id, event));
+                        } else {
+                            remaining_for_vm = true;
+                            kept.push((id, event));
                         }
-                        *q = kept;
-                        self.has_pending.store(!q.is_empty(), Ordering::Release);
-                        (popped, remaining_for_vm)
                     }
+                    *q = kept;
+                    self.has_pending.store(!q.is_empty(), Ordering::Release);
+                    (popped, remaining_for_vm, old, discarded)
                 }
             }
-            Err(_) => return (Vec::new(), false),
         };
+        drop((retired, discarded));
         let mut out = Vec::new();
         let mut procs = self.procs.borrow_mut();
         for (id, event) in events {
@@ -267,9 +273,12 @@ fn spawn(
     let has_pending = procs.has_pending.clone();
     let waker = get_waker();
     let control = launch(spec, move |event| {
-        if let Ok(mut q) = inbox.lock() {
-            q.push((id, event));
-            has_pending.store(true, Ordering::Release);
+        {
+            let lock = inbox.lock();
+            if let Ok(mut q) = lock {
+                q.push((id, event));
+                has_pending.store(true, Ordering::Release);
+            }
         }
         if let Some(w) = &waker {
             w();
@@ -336,31 +345,45 @@ fn run(
     let out: RunOutput = Arc::new(Mutex::new((String::new(), String::new(), Some(done))));
     let control: Arc<Mutex<Option<Control>>> = Arc::default();
     let held = control.clone();
-    let launched = launch(spec, move |event| {
-        let Ok(mut o) = out.lock() else { return };
-        match event {
-            Event::Output { stream: 2, text } => o.1.push_str(&text),
-            Event::Output { text, .. } => o.0.push_str(&text),
-            Event::Exit { code, error } => {
-                let (timed_out, _) =
-                    stopped(held.lock().ok().as_ref().and_then(|c| c.as_ref()));
-                let (stdout, stderr) = (std::mem::take(&mut o.0), std::mem::take(&mut o.1));
-                if let Some(done) = o.2.take() {
-                    done.resolve(spec::ProcessOutput {
-                        ok: code == Some(0) && error.is_empty(),
-                        code,
-                        stdout,
-                        stderr,
-                        error: (!error.is_empty()).then_some(error),
-                        timed_out,
-                    });
+    let launched = launch(spec, move |event| match event {
+        Event::Output { stream: 2, text } => {
+            {
+                let lock = out.lock();
+                if let Ok(mut o) = lock {
+                    o.1.push_str(&text);
                 }
+            }
+            drop(text);
+        }
+        Event::Output { text, .. } => {
+            {
+                let lock = out.lock();
+                if let Ok(mut o) = lock {
+                    o.0.push_str(&text);
+                }
+            }
+            drop(text);
+        }
+        Event::Exit { code, error } => {
+            let (stdout, stderr, done) = {
+                let Ok(mut o) = out.lock() else { return };
+                (std::mem::take(&mut o.0), std::mem::take(&mut o.1), o.2.take())
+            };
+            if let Some(done) = done {
+                let (timed_out, _) = held.lock().ok().map_or((false, false), |c| stopped(c.as_ref()));
+                done.resolve(spec::ProcessOutput {
+                    ok: code == Some(0) && error.is_empty(),
+                    code,
+                    stdout,
+                    stderr,
+                    error: (!error.is_empty()).then_some(error),
+                    timed_out,
+                });
             }
         }
     });
-    if let Ok(mut c) = control.lock() {
-        *c = Some(launched.clone());
-    }
+    let prev_control = control.lock().ok().and_then(|mut c| c.replace(launched.clone()));
+    drop(prev_control);
     if let Some(procs) = owner.upgrade() {
         let mut runs = procs.runs.borrow_mut();
         runs.retain(|(_, _, c)| c.running());

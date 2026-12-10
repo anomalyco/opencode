@@ -202,9 +202,16 @@ impl Engine {
             }
             Decision::UpToDate | Decision::RolloutDeferred { .. } => None,
         };
-        if let Ok(mut slot) = self.found.lock() {
-            slot.clone_from(&found);
-        }
+        let next = found.clone();
+        let prev = {
+            let lock = self.found.lock();
+            if let Ok(mut slot) = lock {
+                std::mem::replace(&mut *slot, next)
+            } else {
+                None
+            }
+        };
+        drop(prev);
         Ok(found)
     }
 

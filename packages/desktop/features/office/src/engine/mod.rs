@@ -80,9 +80,8 @@ fn emit(generation: u64, ev: EngineEvent) {
     if m.generation.load(Ordering::Acquire) != generation {
         return;
     }
-    if let Ok(guard) = m.events_tx.lock()
-        && let Some(tx) = guard.as_ref()
-    {
+    let tx = m.events_tx.lock().ok().and_then(|guard| guard.clone());
+    if let Some(tx) = tx {
         tx.send((generation, ev)).ok();
     }
     crate::registry::redraw();
@@ -342,17 +341,24 @@ pub(crate) fn send(req: Request, payload: Option<Arc<[u8]>>) -> bool {
 /// Drains all pending engine events for the active generation (called from registry::poll).
 pub(crate) fn drain_events() -> Vec<EngineEvent> {
     let mut out = Vec::new();
+    let mut discarded = Vec::new();
     let m = manager();
     let cur = m.generation.load(Ordering::Acquire);
-    if let Ok(guard) = m.events_rx.lock()
-        && let Some(rx) = guard.as_ref()
     {
-        while let Ok((ev_gen, ev)) = rx.try_recv() {
-            if ev_gen == cur {
-                out.push(ev);
+        let lock = m.events_rx.lock();
+        if let Ok(guard) = lock
+            && let Some(rx) = guard.as_ref()
+        {
+            while let Ok((ev_gen, ev)) = rx.try_recv() {
+                if ev_gen == cur {
+                    out.push(ev);
+                } else {
+                    discarded.push(ev);
+                }
             }
         }
     }
+    drop(discarded);
     out
 }
 

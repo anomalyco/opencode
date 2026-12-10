@@ -5,16 +5,18 @@
 //! `window.fetch` and flips `I18N` + wakes the window once the catalog is in memory, never
 //! blocking the UI thread on a synchronous `XmlHttpRequest` or flashing English in between.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::{CATALOG, I18N};
 
+type WakeFn = Arc<dyn Fn() + Send + Sync>;
+
 static WANTED: AtomicUsize = AtomicUsize::new(0);
 static LOADED_BYTES: AtomicUsize = AtomicUsize::new(0);
-static WAKER: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+static WAKER: Mutex<Option<WakeFn>> = Mutex::new(None);
 
 /// Upper-bound approximate heap bytes retained by dynamically fetched locale message tables on
 /// wasm32 (`json.len()` approximates the retained text buffer since `rune_i18n::Catalog` does
@@ -33,7 +35,12 @@ extern "C" {
 
 /// Registers the waker fired when an asynchronous locale catalog load completes.
 pub fn on_loaded(wake: impl Fn() + Send + Sync + 'static) {
-    *WAKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(wake));
+    let wake: WakeFn = Arc::new(wake);
+    let prev = WAKER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .replace(wake);
+    drop(prev);
 }
 
 /// Returns `true` when `index` is ready in `CATALOG` right now; otherwise starts an asynchronous
@@ -70,7 +77,8 @@ pub(crate) fn load_or_spawn(index: usize, id: &str) -> bool {
                     LOADED_BYTES.fetch_add(bytes, Ordering::Relaxed);
                 }
                 if WANTED.load(Ordering::SeqCst) == index && I18N.set_locale(index) {
-                    if let Some(wake) = WAKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+                    let wake = WAKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                    if let Some(wake) = wake {
                         wake();
                     }
                 }

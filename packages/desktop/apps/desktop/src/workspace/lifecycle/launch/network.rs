@@ -27,7 +27,8 @@ static BELL: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> = std::sync::
 
 #[cfg(target_os = "windows")]
 fn ring() {
-    if let Some(tx) = BELL.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    let tx = BELL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(tx) = tx {
         tx.send(()).ok();
     }
 }
@@ -141,18 +142,25 @@ pub(super) fn subscribe(wake: rune::Waker) -> Option<Arc<Change>> {
         let (tx, rx) = mpsc::channel::<()>();
         *BELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         let thread = std::thread::Builder::new().name("network-change".into()).spawn(move || {
+            let mut wake_list = Vec::new();
             while rx.recv().is_ok() {
                 while rx.recv_timeout(Duration::from_millis(150)).is_ok() {}
                 opencode_kit::client::Server::wake_reconnects();
                 // No stream that looks up can be trusted now: each is checked, and replaced unless it
                 // speaks (`client::streams`).
                 opencode_kit::client::verify_streams();
-                WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| {
-                    let Some(w) = w.upgrade() else { return false };
+                {
+                    let mut windows = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+                    windows.retain(|w| {
+                        let Some(w) = w.upgrade() else { return false };
+                        wake_list.push(w);
+                        true
+                    });
+                }
+                for w in wake_list.drain(..) {
                     w.changed.store(true, Ordering::Release);
                     (w._wake)();
-                    true
-                });
+                }
             }
         });
         if thread.is_err() {
@@ -209,18 +217,25 @@ pub(super) fn subscribe(wake: rune::Waker) -> Option<Arc<Change>> {
                 // SAFETY: `fd` is a valid non-negative descriptor opened by libnotify and kept live
                 // until `notify_cancel(token)` below; `ManuallyDrop` ensures `File` never closes it.
                 let mut file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+                let mut wake_list = Vec::new();
                 while file.read_exact(&mut [0; 4]).is_ok() {
                     opencode_kit::client::Server::wake_reconnects();
                     opencode_kit::client::verify_streams();
-                    WINDOWS.lock().unwrap().retain(|w| {
-                        if let Some(w) = w.upgrade() {
-                            w.changed.store(true, Ordering::Release);
-                            (w._wake)();
-                            true
-                        } else {
-                            false
-                        }
-                    });
+                    {
+                        let mut windows = WINDOWS.lock().unwrap();
+                        windows.retain(|w| {
+                            if let Some(w) = w.upgrade() {
+                                wake_list.push(w);
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                    }
+                    for w in wake_list.drain(..) {
+                        w.changed.store(true, Ordering::Release);
+                        (w._wake)();
+                    }
                 }
                 // SAFETY: `token` was created by `notify_register_file_descriptor` above, `file`
                 // (wrapped in `ManuallyDrop`) is no longer used, and `notify_cancel` closes `fd` once.
