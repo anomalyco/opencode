@@ -1,13 +1,12 @@
 //! Per-scope composer secret bar and attached secret chips (`packages/app/src/secrets/composer-secret-state.ts`,
 //! `composer/composer.tsx`, `composer/editor/editor.tsx`, `opencode#68325`).
 
-use std::collections::HashMap;
-
 use opencode_i18n::t;
 use opencode_kit::model::{AttachedSecret, parse_secret_command_name};
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_ui::secret_bar::{self, BarState, ProjectOption};
 use rune::{El, Tx, el};
+use rustc_hash::FxHashMap;
 use session_view::composer::attachments::{remove_button, secret_card};
 
 use crate::palette::Pal;
@@ -21,10 +20,11 @@ struct ScopedEntry {
     attached: Vec<AttachedSecret>,
 }
 
-/// Per-scope composer secret state stored in `App::kernel.slots`.
+/// Per-scope composer secret state stored in `App::kernel.slots`, keyed by the app's own
+/// `session:`/`dir:` scope keys (trusted internal strings, so `Fx` hashing).
 #[derive(Default)]
 pub(crate) struct ComposerSecrets {
-    entries: HashMap<String, ScopedEntry>,
+    entries: FxHashMap<String, ScopedEntry>,
 }
 
 pub(crate) static COMPOSER_SECRETS: opencode_kernel::Slot<ComposerSecrets> = opencode_kernel::Slot::new();
@@ -87,8 +87,8 @@ impl ComposerSecrets {
 /// Scope key matching upstream `secretScopeKey(sessionID, directory)`.
 pub(crate) fn scope_key(s: &App) -> String {
     match &*s.route {
-        Route::Session { id, .. } => format!("session:{id}"),
-        _ => format!("dir:{}", s.composer_directory()),
+        Route::Session { id, .. } => ["session:", id.as_str()].concat(),
+        _ => ["dir:", s.composer_directory().as_str()].concat(),
     }
 }
 
@@ -118,6 +118,8 @@ fn current_projects(s: &App, draft_project_id: Option<&str>) -> Vec<ProjectOptio
         .unwrap_or_default()
 }
 
+#[cold]
+#[inline(never)]
 fn format_wire_error(err: &WireError) -> String {
     match &err.kind {
         WireKind::Status { message: Some(m), .. } if !m.is_empty() => m.clone(),

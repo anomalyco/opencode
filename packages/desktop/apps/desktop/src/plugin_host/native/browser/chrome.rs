@@ -18,7 +18,7 @@ fn chrome_tab_later(
     name: &'static str,
     f: fn(&mut App, u64, &mut Tx),
 ) {
-    let what = format!("BrowserTab:{name}");
+    let what = ["BrowserTab:", name].concat();
     method(ctx, obj, name, move |ctx, _| {
         if is_builtin_chrome(ctx) {
             later(ctx, id, &what, f)?;
@@ -127,8 +127,13 @@ pub(super) fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Compl
             use base64::Engine as _;
             use std::io::Read as _;
             let mut bytes = Vec::new();
-            let read = std::fs::File::open(&path)
-                .and_then(|f| f.take(MAX + 1).read_to_end(&mut bytes));
+            // `Take<File>` gets no size hint from `read_to_end`: reserve the file's length (capped
+            // at the limit) up front so the read doesn't regrow the buffer as it doubles.
+            let read = std::fs::File::open(&path).and_then(|f| {
+                let len = f.metadata().map_or(0, |m| m.len().min(MAX + 1));
+                bytes.reserve_exact(usize::try_from(len).unwrap_or(0));
+                f.take(MAX + 1).read_to_end(&mut bytes)
+            });
             if let Err(e) = read {
                 return done.reject(format!("Couldn't read {}: {e}", file.name));
             }

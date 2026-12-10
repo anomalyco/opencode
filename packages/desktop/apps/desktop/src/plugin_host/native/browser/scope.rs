@@ -131,7 +131,7 @@ impl TabScope {
     /// downloads/navigation/close; `false` for passive metadata reads).
     pub(super) fn check_tab(&self, app: &App, id: u64, mutate: bool) -> Result<(), String> {
         if super::super::embeds::is_embed_tab(app, id) {
-            return Err(format!("Browser tab {id} is not accessible via the Browser service."));
+            return Err(tab_refusal(id, "is not accessible via the Browser service."));
         }
         self.check_local_mcp_allowed(app)?;
         // Third-party plugins may NEVER script, navigate, or attach DevTools to preview/artifact tabs
@@ -146,7 +146,7 @@ impl TabScope {
             if self.tool_sid.is_none() && self.is_builtin_browser && self.in_flight.is_empty() {
                 return Ok(());
             }
-            return Err(format!("Browser tab {id} does not belong to an open session."));
+            return Err(tab_refusal(id, "does not belong to an open session."));
         };
         let allowed = match &self.tool_sid {
             Some(caller) => caller.as_deref() == Some(owner),
@@ -160,7 +160,7 @@ impl TabScope {
             }
         };
         if !allowed {
-            return Err(format!("Browser tab {id} belongs to another session."));
+            return Err(tab_refusal(id, "belongs to another session."));
         }
         Ok(())
     }
@@ -193,6 +193,13 @@ impl TabScope {
             }
         }
     }
+}
+
+/// `Browser tab {id} {why}`: the refusal text, formatted only off the allowed hot path.
+#[cold]
+#[inline(never)]
+fn tab_refusal(id: u64, why: &str) -> String {
+    format!("Browser tab {id} {why}")
 }
 
 /// Whether a third-party plugin may hear passive signals (`Browser.Changed` / `Browser.Picked`)

@@ -63,7 +63,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                         s.kernel.slots.get_mut(&EMBEDS).focused_embed_tab = Some(tid);
                         s.workspace_panes.browser.host.focus_embed_tab(tid);
                     };
-                    let (key, zoom) = (format!("plugin-embed-{embed_id}"), *app.zoom);
+                    let (key, zoom) = (["plugin-embed-", embed_id.as_str()].concat(), *app.zoom);
                     app.workspace_panes.browser.host
                         .surface_el(key, tab_id, scale / zoom, zoom, |s: &mut App| &mut s.workspace_panes.browser.host, focus)
                         .chain_on_focus_change(move |s: &mut App, focused: bool, _| {
@@ -75,7 +75,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                             }
                         })
                 };
-                let mut frame = col().key(format!("plugin-embed-wrap-{embed_id}")).grow(1.0).min_h(0.0).w_full().fill(bg);
+                let mut frame = col().key(["plugin-embed-wrap-", embed_id.as_str()].concat()).grow(1.0).min_h(0.0).w_full().fill(bg);
                 if let Some(lbl) = label {
                     frame = frame.label(lbl);
                 }
@@ -121,11 +121,11 @@ fn on_parent(parent: &rune::AppHandle<App>, f: impl FnOnce(&mut browser_pane::Br
 #[cfg(not(target_arch = "wasm32"))]
 fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHandle<App>) -> El {
     let Some(tab) = app.workspace_panes.browser.host.tab(tab_id) else {
-        return el().key(format!("plugin-embed-aux-{embed_id}"));
+        return el().key(["plugin-embed-aux-", embed_id].concat());
     };
     let (p_layout, p_move, p_hover, p_drag) = (parent.clone(), parent.clone(), parent.clone(), parent.clone());
     let (p_sec, p_wheel, p_key_down, p_key_up) = (parent.clone(), parent.clone(), parent.clone(), parent);
-    el().key(format!("plugin-embed-aux-{embed_id}"))
+    el().key(["plugin-embed-aux-", embed_id].concat())
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
@@ -217,7 +217,7 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
 /// Clean fallback status frame when the web embed engine is unavailable, closed, or refused.
 fn fallback_frame(pal: &Pal, embed_id: &str, heading: &str, detail: &str, radius: f32, bg: rune::Color) -> El {
     let mut box_el = col()
-        .key(format!("plugin-embed-fallback-{embed_id}"))
+        .key(["plugin-embed-fallback-", embed_id].concat())
         .grow(1.0)
         .min_h(0.0)
         .w_full()

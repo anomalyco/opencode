@@ -43,7 +43,7 @@ pub fn view(
     let inner = view_inner(app, p, sid, path, bytes, size);
     let sizer = app.files().stage_size.clone();
     col()
-        .key(format!("files-pdf-wrap-{sid}-{path}"))
+        .key(["files-pdf-wrap-", sid, "-", path].concat())
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
@@ -150,7 +150,7 @@ fn view_inner(
                     .browser
                     .host
                     .surface_el(
-                        format!("files-pdf-{sid}-{path}"),
+                        ["files-pdf-", sid, "-", path].concat(),
                         tid,
                         scale / *app.zoom,
                         *app.zoom,

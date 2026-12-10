@@ -122,10 +122,10 @@ fn open(
             #[cfg(not(target_arch = "wasm32"))]
             let bytes = match super::workspace::resolve_local_workspace_root() {
                 Ok(root) => {
-                    let candidate = if directory.is_empty() {
-                        path.clone()
+                    let candidate: std::borrow::Cow<'_, str> = if directory.is_empty() {
+                        std::borrow::Cow::Borrowed(path.as_str())
                     } else {
-                        std::path::Path::new(&directory).join(&path).to_string_lossy().into_owned()
+                        std::borrow::Cow::Owned(std::path::Path::new(&directory).join(&path).to_string_lossy().into_owned())
                     };
                     super::workspace_fs::read_bytes_confined_limit(&root, &candidate, MAX_READ_BYTES)
                 }

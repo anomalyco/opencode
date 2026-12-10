@@ -258,7 +258,6 @@ impl svc_bindings::layout::Service for LayoutHost {
     fn stored_panels(&self, _ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<Encoded<Vec<String>>> {
         with_app("Layout.StoredPanels", |app| {
             let sid = session_id.as_deref().or(app.active_session_id()).unwrap_or_default().to_owned();
-            cx::read(Dep::StoredPanels(sid.clone()));
             let root = app.panel_root(&sid);
             let list: Vec<String> = app
                 .kernel
@@ -268,6 +267,8 @@ impl svc_bindings::layout::Service for LayoutHost {
                 .get(root)
                 .map(|st| st.tab_state.tabs.all.clone())
                 .unwrap_or_default();
+            // Records the same dependency as before the read, moving `sid` instead of cloning it.
+            cx::read(Dep::StoredPanels(sid));
             Ok(list.into())
         })
     }

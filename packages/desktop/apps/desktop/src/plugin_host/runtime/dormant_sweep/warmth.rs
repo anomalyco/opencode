@@ -128,8 +128,12 @@ pub(in super::super) struct ActiveSleep {
 impl ActiveSleep {
     fn note_warmth(&self, id: &str, event: WarmthEvent) {
         let mut map = self.warmth.borrow_mut();
-        let (next, _) = step_warmth(map.get(id).copied(), event);
-        map.insert(id.to_owned(), next);
+        // A known plugin steps in place: only its first note allocates the owned key.
+        if let Some(slot) = map.get_mut(id) {
+            *slot = step_warmth(Some(*slot), event).0;
+        } else {
+            map.insert(id.to_owned(), step_warmth(None, event).0);
+        }
     }
 
     pub(in super::super) fn note_started(&self, id: &str, now: f64) {

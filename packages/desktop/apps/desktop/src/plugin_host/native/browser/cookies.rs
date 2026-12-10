@@ -22,7 +22,7 @@ fn settings_method(
     name: &'static str,
     f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, &str) -> JsResult<Val> + 'static,
 ) {
-    let what = format!("Browser.{name}");
+    let what = ["Browser.", name].concat();
     method(ctx, obj, name, move |ctx, args| {
         require_settings_caller(ctx, &what)?;
         f(ctx, args, &what)
@@ -36,7 +36,7 @@ fn settings_async<A: Send + 'static>(
     parse: fn(&mut HostCtx<'_>, DirectArgs<'_>) -> JsResult<A>,
     run: fn(&mut App, A, Completer, &mut Tx),
 ) -> JsResult<()> {
-    let what = format!("Browser.{name}");
+    let what = ["Browser.", name].concat();
     async_method(ctx, obj, name, move |ctx, args, done| {
         let parsed = parse(ctx, args)?;
         require_settings_caller(ctx, &what)?;

@@ -3,6 +3,8 @@
 //! card (`editor.tsx:802-830`), and out with the next prompt as `file://<path>?start=&end=`
 //! without a mention (`request.ts:187-196`).
 
+use std::fmt::Write as _;
+
 use rune::{El, Tx, el, icon};
 
 use crate::App;
@@ -47,8 +49,13 @@ pub fn chips(s: &App, p: &Pal) -> Vec<El> {
 
 fn chip(p: &Pal, f: &ContextFile) -> El {
     let name = opencode_kit::path::basename(&f.path);
-    let lines = if f.start == f.end { format!(":{}", f.start) } else { format!(":{}-{}", f.start, f.end) };
-    let label = format!("{}{lines}", session_view::composer::attachments::type_label(name));
+    // One buffer: the type label, then the line range written straight onto it.
+    let mut label = session_view::composer::attachments::type_label(name);
+    if f.start == f.end {
+        write!(label, ":{}", f.start).ok();
+    } else {
+        write!(label, ":{}-{}", f.start, f.end).ok();
+    }
     let card = session_view::composer::attachments::context_card(p, name, icon(rune_theme_opencode::file_icons::file(&f.path), 12.0), label).help(f.path.clone());
     let gone = f.clone();
     let remove = remove_button(p, name, 160.0, move |s: &mut App| s.composer_ext.attach.context.retain(|c| *c != gone));

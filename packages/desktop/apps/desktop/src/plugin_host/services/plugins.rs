@@ -27,7 +27,7 @@ impl binding::Service for PluginsHost {
     ) -> JsResult<()> {
         run_on_server(self.app_half, Vec::new(), done, move |srv| {
             match srv.list_plugins(dir.as_deref()) {
-                Ok(PluginEndpoint::Supported(list)) => list.iter().map(plugin_info_record).collect(),
+                Ok(PluginEndpoint::Supported(list)) => list.into_iter().map(plugin_info_record).collect(),
                 _ => Vec::new(),
             }
         });
@@ -42,7 +42,7 @@ impl binding::Service for PluginsHost {
     ) -> JsResult<()> {
         run_on_server(self.app_half, Vec::new(), done, move |srv| {
             match srv.check_plugin_updates(target.as_deref()) {
-                Ok(PluginEndpoint::Supported(list)) => list.iter().map(plugin_info_record).collect(),
+                Ok(PluginEndpoint::Supported(list)) => list.into_iter().map(plugin_info_record).collect(),
                 _ => Vec::new(),
             }
         });
@@ -112,28 +112,27 @@ fn run_on_server<R: EncodeData + Send + 'static>(
     }
 }
 
-fn plugin_info_record(info: &PluginInfo) -> spec::ServerPluginInfo {
+/// Takes the entry by value: its strings move into the record instead of being cloned.
+fn plugin_info_record(info: PluginInfo) -> spec::ServerPluginInfo {
     let label = info.label();
-    let id = info.id.clone().unwrap_or_else(|| label.clone());
-    let (source, target, version, outdated, updating) = match &info.source {
+    let id = info.id.unwrap_or_else(|| label.clone());
+    let (source, target, version, outdated, updating) = match info.source {
         PluginSource::Builtin => ("builtin".to_owned(), None, None, false, None),
         PluginSource::Package { target, version, outdated, updating } => (
             "package".to_owned(),
-            (!target.is_empty()).then(|| target.clone()),
-            version.clone(),
-            *outdated,
-            Some(*updating),
+            (!target.is_empty()).then_some(target),
+            version,
+            outdated,
+            Some(updating),
         ),
         PluginSource::Local { .. } => ("local".to_owned(), None, None, false, None),
         PluginSource::Sdk => ("sdk".to_owned(), None, None, false, None),
-        PluginSource::Unknown(kind) => (kind.clone(), None, None, false, None),
+        PluginSource::Unknown(kind) => (kind, None, None, false, None),
     };
-    let (state, error) = match &info.state {
+    let (state, error) = match info.state {
         PluginState::Active => ("active".to_owned(), None),
-        PluginState::Failed { error, .. } => {
-            ("failed".to_owned(), (!error.is_empty()).then(|| error.clone()))
-        }
-        PluginState::Unknown(s) => (s.clone(), None),
+        PluginState::Failed { error, .. } => ("failed".to_owned(), (!error.is_empty()).then_some(error)),
+        PluginState::Unknown(s) => (s, None),
     };
     spec::ServerPluginInfo {
         id,

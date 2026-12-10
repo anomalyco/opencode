@@ -53,14 +53,16 @@ pub(super) fn builtin_method(
     name: &'static str,
     f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, &str) -> JsResult<Val> + 'static,
 ) {
-    let what = format!("Browser.{name}");
+    let what = ["Browser.", name].concat();
     method(ctx, obj, name, move |ctx, args| {
         require_builtin_browser(ctx, &what)?;
         f(ctx, args, &what)
     });
 }
 
-/// Why the engine can't take a DevTools call now.
+/// Why the engine can't take a DevTools call now (only on the engine-down path).
+#[cold]
+#[inline(never)]
 fn not_running(status: &EngineStatus) -> String {
     match status {
         EngineStatus::Unsupported => "The browser isn't available on this platform yet in OpenCode (Rune)".to_owned(),

@@ -23,15 +23,16 @@ fn load_capture_json(att: &SessionAttachment, host_id: u64, file_id: &str) -> Re
         .get(&host_id)
         .and_then(|list| list.iter().find(|c| c.id == file_id))
         .ok_or_else(|| "File ID not found in this tab. Call browser.files.list({tabID}).".to_owned())?;
-    let bytes = if cap.mime == "application/gzip" || cap.name.ends_with(".gz") {
+    // A plain capture parses straight from its stored bytes: no copy of a multi-MiB buffer.
+    let bytes: std::borrow::Cow<'_, [u8]> = if cap.mime == "application/gzip" || cap.name.ends_with(".gz") {
         let dec = GzDecoder::new(cap.bytes.as_slice());
         let mut out = Vec::new();
         dec.take(64 * 1024 * 1024)
             .read_to_end(&mut out)
             .map_err(|e| format!("Could not decompress capture file: {e}"))?;
-        out
+        std::borrow::Cow::Owned(out)
     } else {
-        cap.bytes.clone()
+        std::borrow::Cow::Borrowed(cap.bytes.as_slice())
     };
     serde_json::from_slice(&bytes).map_err(|e| format!("Capture file is not valid JSON: {e}"))
 }
