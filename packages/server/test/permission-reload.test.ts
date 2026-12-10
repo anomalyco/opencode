@@ -53,11 +53,7 @@ it.live("keeps configured permission denies right after a location reload", () =
       return Schema.decodeUnknownSync(AskResponse)(result.body).data.effect
     })
 
-    // Settle the cold boot first, so the checks below exercise the reload alone.
-    for (let attempt = 0; attempt < 100; attempt++) {
-      if ((yield* check("ls")) === "allow" && (yield* check("curl x")) === "deny") break
-      yield* Effect.sleep("50 millis")
-    }
+    // A check right after creating the session must already see the configured rules on a cold boot.
     expect(yield* check("curl x")).toBe("deny")
     expect(yield* check("ls")).toBe("allow")
 
