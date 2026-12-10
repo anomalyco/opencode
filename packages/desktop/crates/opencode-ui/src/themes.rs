@@ -143,35 +143,38 @@ pub type PluginThemeEntry = (String, String, [Map<String, Value>; 2]);
 /// Reconciles all plugin-owned themes against `entries`, adding/updating present themes and
 /// removing any whose plugin was disabled, unloaded, or withdrew its contribution. Moves
 /// [`generation`] only when the resolved set changes.
-pub fn sync_plugin_themes(entries: Vec<PluginThemeEntry>) {
+pub fn sync_plugin_themes(mut entries: Vec<PluginThemeEntry>) {
     if entries.is_empty() {
         let guard = LIST.read().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().is_none_or(|list| !list.iter().any(|t| t.plugin_owned)) {
             return;
         }
     }
-    let resolved: Vec<PluginThemeEntry> = entries
-        .into_iter()
-        .map(|(id, name, tokens)| (id, name, overlay_tokens(tokens)))
-        .collect();
+    for (_, _, tokens) in &mut entries {
+        *tokens = overlay_tokens(std::mem::take(tokens));
+    }
     let mut guard = LIST.write().unwrap_or_else(|e| e.into_inner());
-    let current: Vec<Arc<Info>> = guard
-        .as_ref()
-        .map(|s| s.to_vec())
-        .unwrap_or_else(|| desktop().to_vec());
-    let existing_plugins: Vec<&Arc<Info>> = current.iter().filter(|t| t.plugin_owned).collect();
-    let unchanged = existing_plugins.len() == resolved.len()
-        && existing_plugins
-            .iter()
-            .zip(resolved.iter())
-            .all(|(old, (id, name, toks))| old.id == *id && old.name == *name && *old.tokens() == *toks);
+    let slice: &[Arc<Info>] = match guard.as_deref() {
+        Some(s) => s,
+        None => desktop(),
+    };
+    let mut existing = slice.iter().filter(|t| t.plugin_owned);
+    let unchanged = entries.iter().all(|(id, name, toks)| {
+        existing
+            .next()
+            .is_some_and(|old| old.id == *id && old.name == *name && *old.tokens() == *toks)
+    }) && existing.next().is_none();
     if unchanged {
         return;
     }
-    let mut next: Vec<Arc<Info>> = current.into_iter().filter(|t| !t.plugin_owned).collect();
-    for (id, name, toks) in resolved {
-        next.push(Arc::new(Info { id, name, plugin_owned: true, tokens: Tokens::Given(toks) }));
-    }
+    let non_plugin = slice.iter().filter(|t| !t.plugin_owned).count();
+    let mut next: Vec<Arc<Info>> = Vec::with_capacity(non_plugin + entries.len());
+    next.extend(slice.iter().filter(|t| !t.plugin_owned).cloned());
+    next.extend(
+        entries
+            .into_iter()
+            .map(|(id, name, toks)| Arc::new(Info { id, name, plugin_owned: true, tokens: Tokens::Given(toks) })),
+    );
     *guard = Some(Arc::from(next.into_boxed_slice()));
     GENERATION.fetch_add(1, Ordering::Release);
     drop(guard);
@@ -180,17 +183,20 @@ pub fn sync_plugin_themes(entries: Vec<PluginThemeEntry>) {
 
 /// Removes all plugin-owned themes contributed by `plugin_id` (keyed `"<plugin_id>:*"`).
 pub fn unregister_plugin(plugin_id: &str) {
-    let prefix = format!("{plugin_id}:");
+    let matches_plugin = |t: &Arc<Info>| {
+        t.plugin_owned
+            && t.id
+                .strip_prefix(plugin_id)
+                .is_some_and(|rest| rest.starts_with(':'))
+    };
     let mut guard = LIST.write().unwrap_or_else(|e| e.into_inner());
     let Some(current) = guard.as_ref() else { return };
-    if !current.iter().any(|t| t.plugin_owned && t.id.starts_with(&prefix)) {
+    let remove_count = current.iter().filter(|t| matches_plugin(t)).count();
+    if remove_count == 0 {
         return;
     }
-    let next: Vec<Arc<Info>> = current
-        .iter()
-        .filter(|t| !(t.plugin_owned && t.id.starts_with(&prefix)))
-        .cloned()
-        .collect();
+    let mut next: Vec<Arc<Info>> = Vec::with_capacity(current.len() - remove_count);
+    next.extend(current.iter().filter(|t| !matches_plugin(t)).cloned());
     *guard = Some(Arc::from(next.into_boxed_slice()));
     GENERATION.fetch_add(1, Ordering::Release);
     drop(guard);
@@ -274,7 +280,7 @@ pub fn contrast(c: &rune::SystemContrast) -> &'static str {
     let src = json(0, crate::palette::THEME).unwrap_or_else(|| crate::palette::THEME.to_owned());
     let base: Value = serde_json::from_str(&src).unwrap_or_default();
     let mut names: Vec<String> = ["light", "dark", "palette"].iter().filter_map(|k| base[*k].as_object()).flat_map(|m| m.keys().cloned()).collect();
-    names.sort();
+    names.sort_unstable();
     names.dedup();
     let mode = |dark: bool| -> Map<String, Value> {
         let Ok(t) = rune::Theme::from_json(&src, dark) else { return Map::new() };

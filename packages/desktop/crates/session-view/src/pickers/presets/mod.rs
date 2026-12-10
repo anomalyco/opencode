@@ -115,13 +115,13 @@ pub fn effort_scale<'a>(variants: impl IntoIterator<Item = &'a str>) -> Vec<Stri
         .filter(|name| names.contains(**name))
         .map(|name| (*name).to_owned())
         .collect();
-    let mut rest: Vec<String> = names
+    let mut rest: Vec<&str> = names
         .into_iter()
         .filter(|name| !EFFORT_ORDER.contains(name))
-        .map(str::to_owned)
         .collect();
-    rest.sort();
-    out.extend(rest);
+    rest.sort_unstable();
+    out.reserve(rest.len());
+    out.extend(rest.into_iter().map(str::to_owned));
     out
 }
 
@@ -175,21 +175,35 @@ pub fn offer_of(free: bool, promotion: Option<&ModelPromotion>) -> Option<Offer>
     None
 }
 
+fn join_words<'a>(words: impl Iterator<Item = &'a str>, cap: usize) -> String {
+    let mut out = String::with_capacity(cap);
+    for w in words {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    out
+}
+
 /// Splits a search query into an offer filter ("free" or any deal), if present, and remaining text.
 pub fn offer_query(query: &str) -> (Option<OfferFilter>, String) {
-    let words: Vec<String> = query.trim().to_lowercase().split_whitespace().map(str::to_owned).collect();
+    let lowered = query.trim().to_lowercase();
     let offer_of_word = |w: &str| match w {
         "free" => Some(OfferFilter::Free),
         "deal" | "deals" | "offer" | "offers" | "discount" | "sale" | "promo" => Some(OfferFilter::Any),
         _ => None,
     };
-    let found = words.iter().find_map(|w| offer_of_word(w).map(|f| (w.clone(), f)));
+    let found = lowered.split_whitespace().find_map(|w| offer_of_word(w).map(|f| (w, f)));
     match found {
-        Some((word, filter)) => {
-            let text = words.into_iter().filter(|w| w != &word).collect::<Vec<_>>().join(" ");
-            (Some(filter), text)
-        }
-        None => (None, words.join(" ")),
+        Some((word, filter)) => (
+            Some(filter),
+            join_words(
+                lowered.split_whitespace().filter(|&w| w != word),
+                lowered.len().saturating_sub(word.len()),
+            ),
+        ),
+        None => (None, join_words(lowered.split_whitespace(), lowered.len())),
     }
 }
 
@@ -205,49 +219,47 @@ pub fn speed_query(query: &str) -> (Option<&'static [&'static str]>, String) {
     ];
     let lowered = query.trim().to_lowercase();
     let normalized = collapse_ultra_fast(&lowered);
-    let words: Vec<String> = normalized.split_whitespace().map(str::to_owned).collect();
     let match_word = |item: &str| -> Option<&'static [&'static str]> {
         SPEED_WORDS
             .iter()
             .find(|(key, _)| *key == item || (item.len() >= 3 && key.starts_with(item)))
             .map(|(_, ids)| *ids)
     };
-    let found = words.iter().find_map(|w| match_word(w).map(|ids| (w.clone(), ids)));
-    match found {
-        Some((word, speeds)) => {
-            let text = words.into_iter().filter(|w| w != &word).collect::<Vec<_>>().join(" ");
-            (Some(speeds), text)
-        }
-        None => (None, words.join(" ")),
+    if let Some((word, speeds)) = normalized.split_whitespace().find_map(|w| match_word(w).map(|ids| (w, ids))) {
+        let text = join_words(
+            normalized.split_whitespace().filter(|&w| w != word),
+            normalized.len().saturating_sub(word.len()),
+        );
+        return (Some(speeds), text);
     }
+    (None, normalized)
 }
 
 /// Collapses `"ultra fast"` / `"ultra-fast"` / `"ultra-f"` prefixes to `"ultrafast"`.
 fn collapse_ultra_fast(input: &str) -> String {
-    let raw: Vec<&str> = input.split_whitespace().collect();
-    let mut out: Vec<String> = Vec::with_capacity(raw.len());
-    let mut i = 0;
-    while i < raw.len() {
-        let tok = raw[i];
-        if tok == "ultra"
-            && i + 1 < raw.len()
-            && matches!(raw[i + 1], "f" | "fa" | "fas" | "fast")
+    let mut out = String::with_capacity(input.len());
+    let mut iter = input.split_whitespace().peekable();
+    while let Some(tok) = iter.next() {
+        let piece = if tok == "ultra"
+            && iter
+                .peek()
+                .is_some_and(|&next| matches!(next, "f" | "fa" | "fas" | "fast"))
         {
-            out.push("ultrafast".to_owned());
-            i += 2;
-            continue;
-        }
-        if let Some(rest) = tok.strip_prefix("ultra-")
+            iter.next();
+            "ultrafast"
+        } else if let Some(rest) = tok.strip_prefix("ultra-")
             && matches!(rest, "f" | "fa" | "fas" | "fast")
         {
-            out.push("ultrafast".to_owned());
-            i += 1;
-            continue;
+            "ultrafast"
+        } else {
+            tok
+        };
+        if !out.is_empty() {
+            out.push(' ');
         }
-        out.push(tok.to_owned());
-        i += 1;
+        out.push_str(piece);
     }
-    out.join(" ")
+    out
 }
 
 /// The speed a search for `speeds` turns on for a model, if the model has one of them.
@@ -260,22 +272,41 @@ pub fn speed_for(speeds: &[&str], offered: &[Speed]) -> Option<String> {
 
 /// The speed one press of the speed toggle turns on: the cheapest faster one, else the only one.
 pub fn toggle_speed(offered: &[Speed]) -> Option<String> {
-    let mut faster: Vec<&Speed> = offered.iter().filter(|s| s.faster).collect();
-    faster.sort_by(|a, b| {
-        let fa = a.factor.unwrap_or(2.0);
-        let fb = b.factor.unwrap_or(2.0);
-        fa.partial_cmp(&fb).unwrap_or(std::cmp::Ordering::Equal)
-    });
-    faster.first().copied().or_else(|| offered.first()).map(|s| s.id.clone())
+    offered
+        .iter()
+        .filter(|s| s.faster)
+        .min_by(|a, b| {
+            let fa = a.factor.unwrap_or(2.0);
+            let fb = b.factor.unwrap_or(2.0);
+            fa.partial_cmp(&fb).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .or_else(|| offered.first())
+        .map(|s| s.id.clone())
 }
 
 /// How many bolts mark a speed: 2 for the fastest of several faster speeds, 1 for another faster one, 0 for slower.
 pub fn bolts_of(speed: &str, offered: &[Speed]) -> u8 {
-    let faster: Vec<&Speed> = offered.iter().filter(|s| s.faster).collect();
-    if !faster.iter().any(|s| s.id == speed) {
+    let mut has_speed = false;
+    let mut faster_count = 0usize;
+    let mut cheapest: Option<&Speed> = None;
+    for s in offered.iter().filter(|s| s.faster) {
+        if s.id == speed {
+            has_speed = true;
+        }
+        faster_count += 1;
+        let replace = cheapest.is_none_or(|cur| {
+            let cur_f = cur.factor.unwrap_or(2.0);
+            let new_f = s.factor.unwrap_or(2.0);
+            cur_f.partial_cmp(&new_f) == Some(std::cmp::Ordering::Greater)
+        });
+        if replace {
+            cheapest = Some(s);
+        }
+    }
+    if !has_speed {
         return 0;
     }
-    if faster.len() > 1 && toggle_speed(offered).as_deref() != Some(speed) {
+    if faster_count > 1 && cheapest.is_none_or(|s| s.id != speed) {
         2
     } else {
         1
@@ -284,16 +315,13 @@ pub fn bolts_of(speed: &str, offered: &[Speed]) -> u8 {
 
 /// Moves preset from `from` to `to`, keeping order of all other items intact.
 pub fn move_preset(presets: &[Preset], from: usize, to: usize) -> Vec<Preset> {
-    if from == to || from >= presets.len() || to >= presets.len() {
-        return presets.to_vec();
+    let mut out = presets.to_vec();
+    if from == to || from >= out.len() || to >= out.len() {
+        return out;
     }
-    let mut rest: Vec<Preset> = presets
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| (i != from).then(|| p.clone()))
-        .collect();
-    rest.insert(to, presets[from].clone());
-    rest
+    let item = out.remove(from);
+    out.insert(to, item);
+    out
 }
 
 fn comparable(value: &str) -> String {

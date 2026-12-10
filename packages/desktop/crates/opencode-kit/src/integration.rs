@@ -165,8 +165,15 @@ impl Integration {
     /// The methods the dialog offers, as the TUI orders them: sign-ins first, API keys last
     /// (`connectMethods`). Environment variables connect nothing from here.
     pub fn connect_methods(&self) -> Vec<Method> {
-        let mut out: Vec<Method> = self.methods.iter().filter(|m| m.kind != MethodKind::Env).cloned().collect();
-        out.sort_by_key(|m| m.kind == MethodKind::Key);
+        let count = self.methods.iter().filter(|m| m.kind != MethodKind::Env).count();
+        let mut out = Vec::with_capacity(count);
+        out.extend(
+            self.methods
+                .iter()
+                .filter(|m| !matches!(m.kind, MethodKind::Env | MethodKind::Key))
+                .cloned(),
+        );
+        out.extend(self.methods.iter().filter(|m| m.kind == MethodKind::Key).cloned());
         out
     }
 
@@ -194,8 +201,8 @@ fn s(v: &Value, key: &str) -> Option<String> {
     v[key].as_str().map(str::to_owned)
 }
 
-fn list(v: &Value) -> Vec<Value> {
-    v["data"].as_array().or_else(|| v.as_array()).cloned().unwrap_or_default()
+fn list(v: &Value) -> &[Value] {
+    v["data"].as_array().or_else(|| v.as_array()).map_or(&[], Vec::as_slice)
 }
 
 pub fn parse_integration(v: &Value) -> Integration {
@@ -250,7 +257,7 @@ fn parse_field(v: &Value) -> Option<Field> {
         hidden: v["hidden"].as_bool().unwrap_or(false),
         custom: v["custom"].as_bool().unwrap_or(false),
         placeholder: s(v, "placeholder"),
-        default: Some(v["default"].clone()).filter(|d| !d.is_null()),
+        default: v.get("default").filter(|d| !d.is_null()).cloned(),
         options,
         when,
         min_items: v["minItems"].as_u64().map(|n| n as usize),

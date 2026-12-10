@@ -65,16 +65,26 @@ pub fn plan_row(panes: &[Pane], arrows: usize, width: f32) -> Option<Vec<f32>> {
         return None;
     }
     if panes.iter().map(|p| p.want).sum::<f32>() <= room {
-        let caps: Vec<f32> = panes.iter().map(|p| p.max).collect();
-        return Some(spread(panes.iter().map(|p| p.want).collect(), &caps, room));
+        let mut w: Vec<f32> = panes.iter().map(|p| p.want).collect();
+        spread(&mut w, panes, |p| p.max, room);
+        return Some(w);
     }
     // The lowest shared height the room allows, then the spare shared out.
     let mut tall: Vec<f32> = panes.iter().flat_map(|p| p.heights.iter().copied()).collect();
-    tall.sort_by(f32::total_cmp);
-    let caps: Vec<f32> = panes.iter().map(|p| p.want).collect();
-    let fits = tall.iter().map(|&h| panes.iter().map(|p| p.width_for(h)).collect::<Vec<_>>()).find(|w| w.iter().sum::<f32>() <= room);
-    let w = fits.unwrap_or_else(|| panes.iter().map(|p| p.floor).collect());
-    let mut w: Vec<f32> = spread(w, &caps, room).into_iter().map(f32::floor).collect();
+    tall.sort_unstable_by(f32::total_cmp);
+    tall.dedup_by(|a, b| a.to_bits() == b.to_bits());
+    let mut w: Vec<f32> = match tall
+        .iter()
+        .copied()
+        .find(|&h| panes.iter().map(|p| p.width_for(h)).sum::<f32>() <= room)
+    {
+        Some(h) => panes.iter().map(|p| p.width_for(h)).collect(),
+        None => panes.iter().map(|p| p.floor).collect(),
+    };
+    spread(&mut w, panes, |p| p.want, room);
+    for x in &mut w {
+        *x = x.floor();
+    }
     let short = (room - w.iter().sum::<f32>()).max(0.0);
     if let Some(last) = w.last_mut() {
         *last += short;
@@ -83,19 +93,24 @@ pub fn plan_row(panes: &[Pane], arrows: usize, width: f32) -> Option<Vec<f32>> {
 }
 
 /// `w` plus an even share of what's left of `room`, none past its cap.
-fn spread(mut w: Vec<f32>, caps: &[f32], room: f32) -> Vec<f32> {
+fn spread(w: &mut [f32], panes: &[Pane], cap: impl Fn(&Pane) -> f32, room: f32) {
     for _ in 0..w.len() {
         let spare = room - w.iter().sum::<f32>();
-        let open: Vec<usize> = (0..w.len()).filter(|&i| w[i] < caps[i] - 0.01).collect();
-        if open.is_empty() || spare < 0.5 {
+        if spare < 0.5 {
             break;
         }
-        let each = spare / open.len() as f32;
-        for i in open {
-            w[i] = (w[i] + each).min(caps[i]);
+        let open = w.iter().zip(panes).filter(|&(&wi, p)| wi < cap(p) - 0.01).count();
+        if open == 0 {
+            break;
+        }
+        let each = spare / open as f32;
+        for (wi, p) in w.iter_mut().zip(panes) {
+            let c = cap(p);
+            if *wi < c - 0.01 {
+                *wi = (*wi + each).min(c);
+            }
         }
     }
-    w
 }
 
 type PlanKey = (u64, u32, u64);
@@ -139,9 +154,14 @@ fn natural(n: &Node) -> (f32, f32) {
     };
     match spec.name {
         "row" => {
-            let ps: Vec<Pane> = n.kids.iter().filter(|k| k.part.name != "arrow").map(pane).collect();
-            let chrome = (n.kids.len() - ps.len()) as f32 * ARROW_SIZE + n.kids.len().saturating_sub(1) as f32 * ROW_GAP;
-            (ps.iter().map(|p| p.want).sum::<f32>() + chrome, ps.iter().map(|p| p.floor).fold(0.0, f32::max))
+            let (want, floor, count) = n
+                .kids
+                .iter()
+                .filter(|k| k.part.name != "arrow")
+                .map(pane)
+                .fold((0.0f32, 0.0f32, 0usize), |(want, floor, count), p| (want + p.want, floor.max(p.floor), count + 1));
+            let chrome = (n.kids.len() - count) as f32 * ARROW_SIZE + n.kids.len().saturating_sub(1) as f32 * ROW_GAP;
+            (want + chrome, floor)
         }
         "col" => n.kids.iter().map(natural).fold((0.0, 0.0), |a, b| (a.0.max(b.0), a.1.max(b.1))),
         "box" | "screen" | "phone" => framed(n, &n.words()),
@@ -165,8 +185,14 @@ fn natural(n: &Node) -> (f32, f32) {
             "button" => side(line(&p.text, WHO), 24.0),
             "field" => (160.0, 100.0),
             "chips" => {
-                let ws: Vec<f32> = p.text.split(',').map(str::trim).filter(|w| !w.is_empty()).map(|w| measure(w, CHIP) + 10.0).collect();
-                (ws.iter().sum::<f32>() + 6.0 * ws.len().saturating_sub(1) as f32, ws.iter().copied().fold(0.0, f32::max))
+                let (sum, max_w, count) = p
+                    .text
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|w| !w.is_empty())
+                    .map(|w| measure(w, CHIP) + 10.0)
+                    .fold((0.0f32, 0.0f32, 0usize), |(sum, max_w, count), w| (sum + w, max_w.max(w), count + 1));
+                (sum + 6.0 * count.saturating_sub(1) as f32, max_w)
             }
             _ => (0.0, 0.0),
         }),

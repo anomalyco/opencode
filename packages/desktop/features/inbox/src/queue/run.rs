@@ -241,8 +241,10 @@ fn fixture_rewrite(host: &mut dyn QueueHost, session: &str, operation: &Operatio
         let inbox = host.inboxes_mut().entry(session.to_owned()).or_default();
         match operation {
             Operation::Reorder { kind: ReorderKind::Exact(ids), .. } => {
-                let mut queued: Vec<InboxItem> = inbox.items.iter().filter(|i| i.delivery == Delivery::Queue).cloned().collect();
-                inbox.items.retain(|i| i.delivery != Delivery::Queue);
+                let mut queued: Vec<InboxItem> = inbox
+                    .items
+                    .extract_if(.., |i| i.delivery == Delivery::Queue)
+                    .collect();
                 for id in ids {
                     if let Some(at) = queued.iter().position(|i| i.id == *id) {
                         inbox.items.push(queued.remove(at));
@@ -251,8 +253,10 @@ fn fixture_rewrite(host: &mut dyn QueueHost, session: &str, operation: &Operatio
                 inbox.items.extend(queued);
             }
             Operation::Reorder { kind: ReorderKind::First { id, after }, .. } => {
-                let mut queued: Vec<InboxItem> = inbox.items.iter().filter(|i| i.delivery == Delivery::Queue).cloned().collect();
-                inbox.items.retain(|i| i.delivery != Delivery::Queue);
+                let mut queued: Vec<InboxItem> = inbox
+                    .items
+                    .extract_if(.., |i| i.delivery == Delivery::Queue)
+                    .collect();
                 if let Some(pos) = queued.iter().position(|i| i.id == *id) {
                     let target = queued.remove(pos);
                     let insert_at = queued

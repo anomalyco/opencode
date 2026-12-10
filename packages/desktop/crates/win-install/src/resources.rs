@@ -81,7 +81,7 @@ pub fn pack(version: &str) -> u64 {
     let mut parts = core.split('.').map(|p| p.parse::<u16>().unwrap_or(0));
     let mut next = || u64::from(parts.next().unwrap_or(0));
     let (major, minor, patch) = (next(), next(), next());
-    let digits: String = pre.chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
-    let build = u64::from(digits.parse::<u16>().unwrap_or(0));
+    let trim_len = pre.as_bytes().iter().rev().take_while(|b| b.is_ascii_digit()).count();
+    let build = u64::from(pre[pre.len() - trim_len..].parse::<u16>().unwrap_or(0));
     (major << 48) | (minor << 32) | (patch << 16) | build
 }
