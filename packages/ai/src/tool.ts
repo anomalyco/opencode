@@ -6,8 +6,8 @@ import type { ToolCallPart } from "./schema/messages.js"
 import {
   ToolDefinition,
   ToolEntry,
-  ToolOutput,
   type Freeform,
+  type ToolResultValue,
   type ToolDefinitionInput,
   type ToolEntryInput,
 } from "./schema/tools.js"
@@ -242,12 +242,14 @@ export const toEntry = (item: Tool | ToolEntryInput) =>
 export const toDefinitions = (tools: ReadonlyArray<Tool>): ReadonlyArray<ToolDefinition> =>
   tools.map((item) => compiled(item).definition)
 
-/** @internal The `ToolOutput` for a tool's encoded result: `toModelOutput`'s content, or a string result as text. */
-export const project = (tool: Tool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolOutput =>
-  ToolOutput.make(
-    output,
-    tool.toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : []),
-  )
+/** @internal The result for a tool's encoded output: `toModelOutput`'s content, a string result as text, or JSON. */
+export const project = (tool: Tool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolResultValue => {
+  const content: ReadonlyArray<Content> =
+    tool.toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : [])
+  if (content.length === 0) return { type: "json", value: output }
+  if (content.length === 1 && content[0]?.type === "text") return { type: "text", value: content[0].text }
+  return { type: "content", value: content }
+}
 
 const compile = (tool: Tool): CompiledTool => {
   const input: ToolInput = tool.input

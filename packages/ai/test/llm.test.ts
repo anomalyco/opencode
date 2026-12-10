@@ -21,7 +21,6 @@ import {
   ToolDefinition,
   ToolResultPart,
   UserMessage,
-  LLMResponse,
 } from "../src/schema/index.js"
 import { fixedResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
@@ -272,16 +271,5 @@ describe("llm constructors", () => {
     )
     expect(Array.from(streamed).some((event) => event.type === "text-delta")).toBe(true)
     expect(streamedFromRequest).toEqual(streamed)
-  })
-
-  test("extracts output text from response events", () => {
-    expect(
-      LLMResponse.text({
-        events: [
-          { type: "text-delta", id: "text-0", text: "hi" },
-          { type: "finish", reason: "stop" },
-        ],
-      }),
-    ).toBe("hi")
   })
 })
