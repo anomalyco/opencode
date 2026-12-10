@@ -163,12 +163,16 @@ export function scan(
 
     const output: Result = { commands: [], directories: [] }
     for (const item of scanned.commands) {
-      // Declarations are skipped as standalone permission resources, while nested substitutions remain.
-      if (item.declaration) continue
-      if (item.redirectPrefixEnd !== undefined) {
-        const head = item.resource.slice(0, item.redirectPrefixEnd)
-        const next = item.resource[item.redirectPrefixEnd]
-        const separator = next === "\t" || next === "\n" ? next : " "
+      const prefixEnd = item.redirectPrefixEnd ?? item.assignmentPrefixEnd
+      if (prefixEnd !== undefined) {
+        const head = item.resource.slice(0, prefixEnd)
+        const next = item.resource[prefixEnd]
+        const separator =
+          next === "\t" || next === "\n"
+            ? next
+            : item.redirectPrefixEnd !== undefined || next === " "
+              ? " "
+              : ""
         output.commands.push({ resource: item.resource, save: `${head}${separator}*` })
         continue
       }
