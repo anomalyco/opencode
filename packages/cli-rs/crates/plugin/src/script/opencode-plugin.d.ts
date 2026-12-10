@@ -1485,10 +1485,10 @@ declare module "opencode:plugin" {
       home_memory?: boolean
       project_overlay?: boolean
       opencode_api?: boolean
-      mcp_skills?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
       litellm?: boolean
+      go_notices?: boolean
       browser_stream_tunnel?: boolean
       identities?: boolean
       rich_media?: boolean

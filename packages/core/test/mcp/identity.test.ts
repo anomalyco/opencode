@@ -9,7 +9,7 @@ import { serve } from "./fixture/http"
 import { DIRECTORIES, remote, until, world } from "./harness"
 
 const it = testEffect(Layer.empty)
-const flags = "mcp_skills,identities"
+const flags = "identities"
 const token = (value: string) => [process.execPath, "-e", `process.stdout.write(${JSON.stringify(value)})`]
 
 // Nobody is signed in, and every registration is recorded.
