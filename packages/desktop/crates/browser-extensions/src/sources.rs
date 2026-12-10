@@ -120,7 +120,7 @@ pub fn profile_extension_dirs(profile_dir: &Path) -> Vec<(String, PathBuf)> {
                 Some((name, ve.path()))
             })
             .collect();
-        versions.sort_by(|(a, _), (b, _)| {
+        versions.sort_unstable_by(|(a, _), (b, _)| {
             // Strip Chromium's `_0` suffix when comparing version folder names.
             let va = a.split('_').next().unwrap_or(a);
             let vb = b.split('_').next().unwrap_or(b);
@@ -196,7 +196,7 @@ fn locate_profiles(def: &BrowserDef) -> Vec<(String, String, PathBuf)> {
             found.push((id, name, dir));
         }
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     found
 }
 

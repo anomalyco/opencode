@@ -203,7 +203,7 @@ impl FlattenCtx<'_> {
         out.push(SessionEntry { idx: cur, depth, parent_pos, more: Vec::new() });
         let Some(kids) = self.children.get(&cur) else { return };
         let mut all = kids.clone();
-        all.sort_by(self.cmp_recent);
+        all.sort_unstable_by(self.cmp_recent);
         let parent = &self.input.sessions[cur];
         let expanded = self.input.expanded_subagents.contains(&*parent.key);
         let filtered: Vec<usize> = all.iter().copied().filter(|&c| (self.listed_below)(c)).collect();
@@ -380,7 +380,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
 
     let flatten = FlattenCtx { input, children: &children, must_show: &must_show, listed_below: &listed_below, cmp_recent: &cmp_recent };
     let build_entries = |mut list: Vec<usize>, sort: &dyn Fn(&usize, &usize) -> Ordering| -> Vec<SessionEntry> {
-        list.sort_by(sort);
+        list.sort_unstable_by(sort);
         flatten.flatten_roots(list)
     };
 
@@ -450,7 +450,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         let mut members: Vec<usize> = body_sessions.iter().copied()
             .filter(|&idx| input.groups.membership.get(&*input.sessions[idx].key).map(String::as_str) == Some(g.id.as_str()))
             .collect();
-        members.sort_by(&cmp_manual);
+        members.sort_unstable_by(&cmp_manual);
         specs.push(Spec::sessions(format!("group:{}", g.id), SectionKind::Group, Some(SectionHeading::Group(g.clone())), flatten.flatten_roots(members)));
     }
     let ungrouped_sessions: Vec<usize> = if group_ids.is_empty() {
@@ -470,7 +470,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                 else if status_of(idx, &input.sessions[idx]) == Status::Working { run.push(idx); }
                 else { rec.push(idx); }
             }
-            attn.sort_by(|&a, &b| {
+            attn.sort_unstable_by(|&a, &b| {
                 requests.get(&a).map_or(0, |r| r.since).cmp(&requests.get(&b).map_or(0, |r| r.since))
                     .then_with(|| input.sessions[a].key.cmp(&input.sessions[b].key))
             });
@@ -493,7 +493,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                 buckets.entry(bid).or_insert_with(|| (rank, project_id, name, Vec::new())).3.push(idx);
             }
             let mut ordered: Vec<_> = buckets.into_iter().collect();
-            ordered.sort_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.2, &b.1.2)));
+            ordered.sort_unstable_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.2, &b.1.2)).then_with(|| a.0.cmp(&b.0)));
             for (id, (_, project_id, name, list)) in ordered {
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Project { project_id, name }), build_entries(list, &cmp_recent)));
             }
@@ -507,7 +507,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                 buckets.entry(format!("server:{}", s.server.as_str())).or_insert_with(|| (rank, name, Vec::new())).2.push(idx);
             }
             let mut ordered: Vec<_> = buckets.into_iter().collect();
-            ordered.sort_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.1, &b.1.1)));
+            ordered.sort_unstable_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.1, &b.1.1)).then_with(|| a.0.cmp(&b.0)));
             for (id, (_, name, list)) in ordered {
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Server { name }), build_entries(list, &cmp_recent)));
             }

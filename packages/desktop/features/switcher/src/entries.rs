@@ -230,7 +230,7 @@ pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -
     let mut all: Vec<&SessionInfo> = by_id.into_values().collect();
     // `compareSessionTime` (`shell/layout/helpers.ts`): newest `updated ?? created` first,
     // then by id, a code unit at a time.
-    all.sort_by(|a, b| b.active_ms().cmp(&a.active_ms()).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
+    all.sort_unstable_by(|a, b| b.active_ms().cmp(&a.active_ms()).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
     all
 }
 
@@ -238,7 +238,7 @@ pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -
 /// the host's recency timestamp (`SwitcherHost::session_active_ms`).
 pub fn merged_roots_for<'a>(host: &'a dyn SwitcherHost, extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
     let mut all = merged_roots(host.sessions(), extra);
-    all.sort_by(|a, b| {
+    all.sort_unstable_by(|a, b| {
         host.session_active_ms(b)
             .cmp(&host.session_active_ms(a))
             .then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16()))

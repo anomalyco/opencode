@@ -1,6 +1,7 @@
 //! Pure-Rust analyzers for Chromium performance traces, V8 CPU profiles, and V8 heap snapshots
 //! (`packages/gui-plugins/src/browser/analysis.ts`).
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
@@ -9,6 +10,20 @@ use super::truncate_chars;
 
 const MAX_NAME: usize = 2_048;
 const MAX_TEXT: usize = 100_000;
+
+/// Retains the top `keep` elements according to `cmp` in sorted order without allocating a
+/// merge-sort scratch buffer (`O(N + K log K)` when `v.len() > keep`, `O(N log N)` otherwise).
+fn top_k_unstable_by<T>(v: &mut Vec<T>, keep: usize, mut cmp: impl FnMut(&T, &T) -> Ordering) {
+    if keep == 0 {
+        v.clear();
+        return;
+    }
+    if v.len() > keep {
+        v.select_nth_unstable_by(keep - 1, &mut cmp);
+        v.truncate(keep);
+    }
+    v.sort_unstable_by(cmp);
+}
 
 /// Analyzes a Chromium performance trace JSON object (`analysis.ts:45-85`).
 pub fn analyze_trace(value: &Value, limit: usize) -> Result<Value, String> {
@@ -47,8 +62,7 @@ pub fn analyze_trace(value: &Value, limit: usize) -> Result<Value, String> {
         .into_iter()
         .map(|(name, (count, total, max))| (name, count, total, max))
         .collect();
-    rows.sort_by(|a, b| b.2.total_cmp(&a.2));
-    rows.truncate(limit.clamp(1, 500));
+    top_k_unstable_by(&mut rows, limit.clamp(1, 500), |a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     let blocking: f64 = long_tasks.iter().map(|d| d - 50.0).sum();
     let long_insight = if !long_tasks.is_empty() {
         format!(
@@ -301,8 +315,7 @@ impl HeapSnapshot {
             .iter()
             .map(|(k, &(c, b))| (k.as_str(), c, b))
             .collect();
-        list.sort_by(|a, b| b.2.cmp(&a.2));
-        list.truncate(limit.clamp(1, 500));
+        top_k_unstable_by(&mut list, limit.clamp(1, 500), |a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(b.0)));
         json!({
             "nodes": self.nodes.len() / self.width,
             "edges": self.edges.len() / self.edge_width,
@@ -325,8 +338,7 @@ impl HeapSnapshot {
         }
         let limit = limit.clamp(1, 500);
         let truncated = found.len() > limit;
-        found.sort_by(|a, b| b.0.cmp(&a.0));
-        found.truncate(limit);
+        top_k_unstable_by(&mut found, limit, |a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         json!({
             "nodes": found.into_iter().map(|(_, off)| self.node_json(off)).collect::<Vec<_>>(),
             "truncated": truncated,
@@ -400,8 +412,7 @@ impl HeapSnapshot {
             .filter(|(_, (cd, bd))| *cd != 0 || *bd != 0)
             .map(|(n, (cd, bd))| (n, cd, bd))
             .collect();
-        deltas.sort_by(|a, b| b.2.cmp(&a.2));
-        deltas.truncate(limit.clamp(1, 500));
+        top_k_unstable_by(&mut deltas, limit.clamp(1, 500), |a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(b.0)));
         json!({
             "classes": deltas.into_iter().map(|(name, count_delta, bytes_delta)| {
                 json!({ "name": name, "countDelta": count_delta, "bytesDelta": bytes_delta })

@@ -68,7 +68,7 @@ pub fn scan(cfg: &ImportConfig) -> Vec<PathBuf> {
     if let Some(updates) = &cfg.updates_dir {
         found.extend(["ready", "rollout-bucket"].into_iter().map(|n| updates.join(n)).filter(|p| p.is_file()));
     }
-    found.sort();
+    found.sort_unstable();
     found
 }
 
@@ -304,11 +304,11 @@ fn plugins_state(r: &Read) -> Source {
         source.rows.push(Row::Trust { id: id.clone(), sha256: sha256.clone() });
     }
     let mut sorted = disabled.clone();
-    sorted.sort();
+    sorted.sort_unstable();
     sorted.dedup();
     let mut original = r.value.clone();
     if let Some(list) = original.get_mut("disabled").and_then(Value::as_array_mut) {
-        list.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        list.sort_unstable_by(|a, b| a.as_str().cmp(&b.as_str()));
         list.dedup();
     }
     let trusted: Map<String, Value> = trusted.into_iter().map(|(k, v)| (k, json!(v))).collect();

@@ -208,7 +208,7 @@ pub(super) fn stop_target(
             .map_err(|e| Outcome::fail(failure_code::OPERATION_FAILED, e))?;
         resources.extend(live);
     }
-    resources.sort();
+    resources.sort_unstable();
     resources.dedup();
     Ok(TargetMeta { resources, key })
 }
@@ -218,10 +218,10 @@ pub(super) fn authorized_matches(expected: Option<&TargetMeta>, key: &str, resou
         return true;
     };
     let mut want_res = want.resources.clone();
-    want_res.sort();
+    want_res.sort_unstable();
     want_res.dedup();
     let mut have_res = resources.to_vec();
-    have_res.sort();
+    have_res.sort_unstable();
     have_res.dedup();
     want.key == key && want_res == have_res
 }
@@ -250,7 +250,7 @@ pub(super) fn finalize_trace(
         .ok_or_else(|| "Browser engine did not report a renderer process ID for trace isolation.".to_owned())?;
     let end_urls = att.source_urls(app, rec.host_id)?;
     rec.resources.extend(end_urls);
-    rec.resources.sort();
+    rec.resources.sort_unstable();
     rec.resources.dedup();
     let duration_ms = now.saturating_duration_since(rec.started_at).as_secs_f64() * 1000.0;
     let payload = serde_json::to_vec(&json!({
@@ -284,7 +284,7 @@ pub(super) fn finalize_cpu(
     let val = resp.map_err(|e| cdp_err_msg(&e))?;
     let end_urls = att.source_urls(app, host_id)?;
     rec.resources.extend(end_urls);
-    rec.resources.sort();
+    rec.resources.sort_unstable();
     rec.resources.dedup();
     let profile = val.get("profile").cloned().unwrap_or(val);
     let bytes = serde_json::to_vec(&profile).unwrap_or_default();

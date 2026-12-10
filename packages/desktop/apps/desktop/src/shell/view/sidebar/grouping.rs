@@ -76,10 +76,10 @@ pub fn view(rows: &[Row], state: &ViewState) -> Vec<Group> {
         }
     }
     for list in children.values_mut() {
-        list.sort_by(|&a, &b| rows[b].updated.cmp(&rows[a].updated).then_with(|| rows[a].key.cmp(&rows[b].key)));
+        list.sort_unstable_by(|&a, &b| rows[b].updated.cmp(&rows[a].updated).then_with(|| rows[a].key.cmp(&rows[b].key)));
     }
     let mut top: Vec<usize> = kept.iter().copied().filter(|&i| rows[i].parent.as_deref().is_none_or(|p| !keys.contains(p))).collect();
-    top.sort_by(|&a, &b| {
+    top.sort_unstable_by(|&a, &b| {
         let (a, b) = (&rows[a], &rows[b]);
         b.open.cmp(&a.open).then_with(|| compare(state.ordering, a, b)).then_with(|| a.key.cmp(&b.key))
     });

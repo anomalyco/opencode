@@ -241,7 +241,7 @@ impl App {
         let pins = &crate::tabs::pins::state(self).doc;
         let rank = |e: &Entry<'_>| pins.refs().position(|r| r.server == *e.server && r.session_id == e.session.id);
         let mut top: Vec<(usize, Entry<'_>)> = list.iter().filter_map(|e| rank(e).map(|at| (at, *e))).collect();
-        top.sort_by_key(|(at, _)| *at);
+        top.sort_unstable_by_key(|(at, _)| *at);
         // An automation's sessions (Flow's) stay out of it; the open one still shows, as `current`.
         let rest: Vec<Entry<'_>> = list.iter().filter(|e| rank(e).is_none() && !crate::view::is_automation(&e.session.title)).copied().collect();
         let active = || rest.iter().filter(|e| e.session.archived.is_none()).copied();
@@ -257,7 +257,7 @@ impl App {
         let recent: Vec<_> = top.into_iter().map(|(_, e)| e).chain(settled).collect();
         // `time.updated` moves with every message of a run, so Working keeps run-start order.
         let mut working: Vec<_> = active().filter(|e| e.status == InboxStatus::Working).collect();
-        working.sort_by(|a, b| {
+        working.sort_unstable_by(|a, b| {
             let start = |e: &Entry<'_>| working_since(e.session).unwrap_or(i64::MAX);
             start(a).cmp(&start(b)).then_with(|| a.session.id.cmp(&b.session.id))
         });

@@ -79,7 +79,7 @@ impl LegacyStores {
         }
         // Prioritize core global/settings files first, then newest mtime first so bounded caps
         // never drop `default.dat` or `opencode.global.dat` behind old draft `.dat` files.
-        candidates.sort_by(|a, b| {
+        candidates.sort_unstable_by(|a, b| {
             let rank = |n: &str| match n {
                 "default.dat" => 0u8,
                 "opencode.global.dat" => 1,
@@ -128,7 +128,7 @@ impl LegacyStores {
                 out.namespaces.insert(name, kv);
             }
         }
-        out.window_order.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        out.window_order.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         out
     }
 
@@ -283,7 +283,7 @@ impl<'a> OfficialState<'a> {
         }
 
         let mut out: Vec<(String, String)> = seen.into_iter().collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Ok(out)
     }
 
