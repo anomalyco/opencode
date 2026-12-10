@@ -5,9 +5,11 @@ The Rust client shows less around the prompt than TypeScript does and lets the s
 read and written unchanged, and either value has no effect. In a session only: the home screen keeps TypeScript's
 footer, with the directory and branch.
 
-The P-APP comparisons keep TypeScript's row under the footers blank under the route (below), so a route lays out as
-TypeScript's does at the recorded height, and in a session leave out the footer's row, which differs by design, and the
-row under it (`crates/tui/tests/all/app.rs`, `footer_masked`). What those rows no longer compare in a session: the
+The P-APP comparisons keep TypeScript's row under the footers blank under the route (below), except on a plugin route,
+which fills the screen in TypeScript too, so a route lays out as TypeScript's does at the recorded height. In a session
+they leave out the footer's row, which differs by design, and the row under it (`crates/tui/tests/all/app.rs`,
+`footer_masked`). A few recordings that row does not fit run without it or allow the cells it moves (`fit`): the
+terminal, whose PTY gets the whole height, a plugin's line under the home footer, and the fullscreen diff viewer. What those rows no longer compare in a session: the
 footer's hints, usage, live items, goal and its slot plugins. The model picker and slash list differ too:
 E16-model-picker and X03-automations-dialog.
 

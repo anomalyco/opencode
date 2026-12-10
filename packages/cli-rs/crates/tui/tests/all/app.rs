@@ -110,7 +110,13 @@ fn run(recording: &Recording) -> (bool, String) {
     // TypeScript keeps a blank row under the footers of a session, its sidebar and the home screen (Q01-quiet-chrome).
     // Keeping it under the route lays every route out as TypeScript's does at the recorded height; dialogs, toasts
     // and the rail still take the whole screen.
-    tui.frame.main().padding_edge(Edge::Bottom, 1);
+    // A plugin route fills the screen in TypeScript too, so the row goes while one shows.
+    let (padded, allowed) = fit(&recording.scenario);
+    let pad = || {
+        let plugin = matches!(*tui.route(), Route::Plugin { .. });
+        tui.frame.main().padding_edge(Edge::Bottom, u16::from(padded && !plugin));
+    };
+    pad();
     let still = std::time::Instant::now();
     tui.plugins.monitor().set_clock(move || still);
     match recording.env.get("OPENCODE_PARITY_PLUGIN").map(String::as_str) {
@@ -213,6 +219,8 @@ fn run(recording: &Recording) -> (bool, String) {
             }
             Step::Pty { .. } => {}
             Step::Checkpoint(checkpoint) => {
+                pad();
+                let checkpoint = &with_allowance(checkpoint, allowed);
                 let compare =
                     |capture: Fixture| app::compare_checkpoint(&footer_masked(checkpoint, &tui, &capture), capture);
                 let capture = settle(&app, &|| memory.in_flight(), checkpoint.until.as_deref(), |capture| {
@@ -312,7 +320,31 @@ fn run(recording: &Recording) -> (bool, String) {
     (passed, report)
 }
 
-/// In a session, the checkpoint without the footer's row, which differs by design (Q01-quiet-chrome).
+/// Whether a recording keeps the row under the route, and the cells each of its checkpoints may differ by
+/// (Q01-quiet-chrome), for the screens that row does not fit.
+fn fit(scenario: &str) -> (bool, usize) {
+    match scenario {
+        // The terminal's PTY gets the whole height; the session's prompt and footer sit a row lower.
+        "E.13a/terminal" => (false, 192),
+        // A plugin's line under the home footer keeps its place, and the footer's row sits a row lower.
+        "P.1/slot" | "P.1/p0a-composer" | "P.1/p0a-dialogs" | "P.8/select-search" => (false, 8),
+        // The fullscreen diff viewer fills the screen in TypeScript; in the shorter route its help sits a row higher.
+        "E.15a/viewer" => (true, 12),
+        _ => (true, 0),
+    }
+}
+
+fn with_allowance(checkpoint: &app::Checkpoint, cells: usize) -> app::Checkpoint {
+    let mut checkpoint = checkpoint.clone();
+    if cells > 0 {
+        let file = "Q01-quiet-chrome".to_owned();
+        checkpoint.deviation.push(app::Deviation { file, cells, style_only: false });
+    }
+    checkpoint
+}
+
+/// In a session, the checkpoint without the footer's row, which differs by design, and the row under it
+/// (Q01-quiet-chrome).
 fn footer_masked(checkpoint: &app::Checkpoint, tui: &opencode_tui::Tui, capture: &Fixture) -> app::Checkpoint {
     let mut checkpoint = checkpoint.clone();
     if matches!(*tui.route(), Route::Session { .. }) {
