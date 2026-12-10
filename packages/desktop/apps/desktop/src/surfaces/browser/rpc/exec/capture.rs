@@ -201,31 +201,34 @@ fn start_screenshot(
     })))
 }
 
-fn exec_console(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Result<StepOutcome, Outcome> {
-    let (host_id, tab) = resolve_guarded_wire_tab(att, app, cmd, "console")?;
-    let level = cmd.action.get("level").and_then(Value::as_str);
+fn exec_diag_query(
+    att: &mut SessionAttachment,
+    app: &App,
+    cmd: &Command,
+    action: &str,
+    empty_key: &str,
+    query: impl FnOnce(&TabDiagnostics, Option<usize>) -> Value,
+) -> Result<StepOutcome, Outcome> {
+    let (host_id, tab) = resolve_guarded_wire_tab(att, app, cmd, action)?;
     let limit = cmd.action.get("limit").and_then(Value::as_u64).map(|v| v as usize);
     let mut val = att
         .diagnostics
         .get(&host_id)
-        .map(|d| d.query_console(level, limit))
-        .unwrap_or_else(|| json!({ "messages": [], "truncated": false, "dropped": 0 }));
+        .map(|d| query(d, limit))
+        .unwrap_or_else(|| json!({ empty_key: [], "truncated": false, "dropped": 0 }));
     val["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
     Ok(StepOutcome::Done(Outcome::ok(val, Vec::new())))
 }
 
+fn exec_console(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+    let level = cmd.action.get("level").and_then(Value::as_str);
+    exec_diag_query(att, app, cmd, "console", "messages", |d, limit| d.query_console(level, limit))
+}
+
 fn exec_network_list(att: &mut SessionAttachment, app: &App, cmd: &Command) -> Result<StepOutcome, Outcome> {
-    let (host_id, tab) = resolve_guarded_wire_tab(att, app, cmd, "network.list")?;
     let url_contains = cmd.action.get("urlContains").and_then(Value::as_str);
     let rtype = cmd.action.get("resourceType").and_then(Value::as_str);
-    let limit = cmd.action.get("limit").and_then(Value::as_u64).map(|v| v as usize);
-    let mut val = att
-        .diagnostics
-        .get(&host_id)
-        .map(|d| d.query_network_list(url_contains, rtype, limit))
-        .unwrap_or_else(|| json!({ "requests": [], "truncated": false, "dropped": 0 }));
-    val["tab"] = serde_json::to_value(tab).unwrap_or(Value::Null);
-    Ok(StepOutcome::Done(Outcome::ok(val, Vec::new())))
+    exec_diag_query(att, app, cmd, "network.list", "requests", |d, limit| d.query_network_list(url_contains, rtype, limit))
 }
 
 fn exec_network_get(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
@@ -390,7 +393,7 @@ pub(super) fn step_screenshot(
             let val = resp.unwrap_or_default();
             // Page coordinates, as official adds `cssLayoutViewport.pageX/pageY` (`chromium.ts` `emulatedScreenshot`).
             let page = |k: &str| val.get("cssLayoutViewport").and_then(|v| v.get(k)).and_then(Value::as_f64).unwrap_or(0.0);
-            capture_clip(app, st, (rect.0 + page("pageX"), rect.1 + page("pageY"), rect.2, rect.3))
+            capture_clip(app, st, (rect.0 + page("pageX"), rect.1 + page("pageY"), rect.2, rect.3), false)
         }
         ScreenshotStage::GetBox { cdp_req } => {
             let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
@@ -400,7 +403,7 @@ pub(super) fn step_screenshot(
             let Some(rect) = box_model_rect(&val) else {
                 return Some(op_fail("Element has zero visible size."));
             };
-            capture_clip(app, st, rect)
+            capture_clip(app, st, rect, false)
         }
         ScreenshotStage::GetMetrics { cdp_req } => {
             let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
@@ -411,23 +414,7 @@ pub(super) fn step_screenshot(
             let rect = val.get("cssContentSize").or_else(|| val.get("contentSize"));
             let w = rect.and_then(|r| r.get("width")).and_then(Value::as_f64).unwrap_or(1280.0).max(1.0);
             let h = rect.and_then(|r| r.get("height")).and_then(Value::as_f64).unwrap_or(800.0).max(1.0);
-            let mut scale = (MAX_FULLPAGE_EDGE / w).min(MAX_FULLPAGE_EDGE / h).min(1.0);
-            if (w * scale) * (h * scale) > MAX_FULLPAGE_PIXELS {
-                scale *= (MAX_FULLPAGE_PIXELS / ((w * scale) * (h * scale))).sqrt();
-            }
-            let params = screenshot_params(
-                &st.format,
-                st.quality,
-                Some(json!({ "x": 0.0, "y": 0.0, "width": w, "height": h, "scale": scale })),
-                true,
-            );
-            match send_rpc_cdp(app, st.host_id, "Page.captureScreenshot", params, None) {
-                Ok(req) => {
-                    st.stage = ScreenshotStage::Capture { cdp_req: req };
-                    None
-                }
-                Err(e) => Some(op_fail(e)),
-            }
+            capture_clip(app, st, (0.0, 0.0, w, h), true)
         }
         ScreenshotStage::Capture { cdp_req } => {
             let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
@@ -576,9 +563,13 @@ fn maybe_downscale(bytes: &[u8], format: &str, max_w: u32) -> Vec<u8> {
     if resized.write_to(&mut out, fmt).is_ok() { out.into_inner() } else { bytes.to_vec() }
 }
 
-/// An element box: drawn (finite, positive; an ancestor's `scale(0)` gives none) and within the
-/// full-page pixel bounds, scaled down to fit.
-fn capture_clip(app: &mut App, st: &mut ScreenshotState, (x, y, w, h): (f64, f64, f64, f64)) -> Option<Outcome> {
+/// Captures a clipped region (element box or full page) clamped to full-page pixel bounds.
+fn capture_clip(
+    app: &mut App,
+    st: &mut ScreenshotState,
+    (x, y, w, h): (f64, f64, f64, f64),
+    beyond_viewport: bool,
+) -> Option<Outcome> {
     if ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
         return Some(op_fail("Element has zero visible size."));
     }
@@ -587,7 +578,7 @@ fn capture_clip(app: &mut App, st: &mut ScreenshotState, (x, y, w, h): (f64, f64
         &st.format,
         st.quality,
         Some(json!({ "x": x, "y": y, "width": w, "height": h, "scale": scale })),
-        false,
+        beyond_viewport,
     );
     match send_rpc_cdp(app, st.host_id, "Page.captureScreenshot", params, None) {
         Ok(req) => {
@@ -599,17 +590,7 @@ fn capture_clip(app: &mut App, st: &mut ScreenshotState, (x, y, w, h): (f64, f64
 }
 
 fn box_model_rect(v: &Value) -> Option<(f64, f64, f64, f64)> {
-    let border = v.get("model")?.get("border")?.as_array()?;
-    if border.len() < 8 {
-        return None;
-    }
-    let xs = [0, 2, 4, 6].map(|i| border[i].as_f64().unwrap_or(0.0));
-    let ys = [1, 3, 5, 7].map(|i| border[i].as_f64().unwrap_or(0.0));
-    let min_x = xs.into_iter().fold(f64::INFINITY, f64::min);
-    let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max);
-    let min_y = ys.into_iter().fold(f64::INFINITY, f64::min);
-    let max_y = ys.into_iter().fold(f64::NEG_INFINITY, f64::max);
-    let w = max_x - min_x;
-    let h = max_y - min_y;
+    let (min_x, min_y, max_x, max_y) = super::snapshot::quad_bounds(v.get("model")?.get("border")?.as_array()?)?;
+    let (w, h) = (max_x - min_x, max_y - min_y);
     (w > 0.0 && h > 0.0).then_some((min_x, min_y, w, h))
 }

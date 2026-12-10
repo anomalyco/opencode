@@ -13,21 +13,23 @@ use rune_theme_opencode::icons as ic;
 #[cfg(not(target_arch = "wasm32"))]
 use browser_pane::{ENGINE_DOWNLOAD_MB, EngineStatus};
 #[cfg(not(target_arch = "wasm32"))]
-use rune::Spring;
-#[cfg(not(target_arch = "wasm32"))]
 use rune_kit::Loader;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::PDF_PREVIEWS;
+use super::{PDF_PREVIEWS, PdfPreviewEntry};
 use crate::App;
 use crate::files::FilesHost;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::surfaces::browser::view::{ProgressKeys, engine_progress_card, fault_text};
 use crate::view::{UI, UI_MED};
+
 #[cfg(not(target_arch = "wasm32"))]
-use crate::view::UI_SMALL;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::odometer::odometer_end;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::surfaces::browser::view::fault_text;
+const PDF_PROGRESS_KEYS: ProgressKeys = ProgressKeys {
+    card: "files-pdf-installing",
+    mb: "files-pdf-dl-mb",
+    track: "files-pdf-dl-track",
+    fill: "files-pdf-dl-fill",
+};
 
 /// Renders the inline PDF viewer stage inside the Files pane.
 pub fn view(
@@ -95,6 +97,12 @@ fn view_inner(
     } else {
         app.workspace_panes.browser.host.status()
     };
+    if let Some(card) = engine_progress_card(p, &status, PDF_PROGRESS_KEYS, || {
+        let actions = fallback_actions(app, p, path, true);
+        (!actions.is_empty()).then(|| row().mt(6.0).gap(8.0).center_y().children(actions))
+    }) {
+        return card;
+    }
     match status {
         EngineStatus::Unsupported => {
             let desc = opencode_i18n::t!("rune.browser.unsupported.description").to_owned();
@@ -110,23 +118,7 @@ fn view_inner(
             let hint = opencode_i18n::t!("rune.browser.engine.needsDownload", size = ENGINE_DOWNLOAD_MB);
             fallback_card(app, p, path, &ic::GLOBE, hint, size_line, Some(dl_btn))
         }
-        EngineStatus::Downloading { downloaded_bytes, total_bytes } => {
-            let frac = total_bytes
-                .filter(|&t| t > 0)
-                .map_or(0.25, |t| (downloaded_bytes as f32 / t as f32).clamp(0.03, 1.0));
-            progress_card(
-                app,
-                p,
-                path,
-                opencode_i18n::t!("rune.browser.engine.downloading"),
-                Some((downloaded_bytes, total_bytes)),
-                frac,
-            )
-        }
-        EngineStatus::Verifying => {
-            progress_card(app, p, path, opencode_i18n::t!("rune.browser.engine.verifying"), None, 1.0)
-        }
-        EngineStatus::Paused(reason) => progress_card(app, p, path, reason.describe(), None, 0.25),
+        EngineStatus::Downloading { .. } | EngineStatus::Verifying | EngineStatus::Paused(_) => unreachable!(),
         EngineStatus::Failed(failure) => {
             let retry_btn = failure.fault.retryable().then(|| {
                 crate::widgets::button(opencode_i18n::t!("rune.home.noServer.retryShort"), ButtonVariant::Contrast)
@@ -145,10 +137,10 @@ fn view_inner(
                 .get(&PDF_PREVIEWS)
                 .entries
                 .get(&(sid.to_owned(), path.to_owned()));
-            if let Some(err) = entry.and_then(|e| e.error.as_deref()) {
+            if let Some(err) = entry.and_then(PdfPreviewEntry::error) {
                 return fallback_card(app, p, path, &ic::WARNING, unavailable, err.to_owned(), None);
             }
-            if let Some(tid) = entry.and_then(|e| e.tab_id)
+            if let Some(tid) = entry.and_then(PdfPreviewEntry::tab_id)
                 && app.workspace_panes.browser.host.tab(tid).is_some()
             {
                 let panel_sc = app.plugins.panel_scale.get();
@@ -264,59 +256,6 @@ fn fallback_card(
         .child(card)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn progress_card(
-    app: &App,
-    p: &Pal,
-    path: &str,
-    label: &str,
-    bytes: Option<(u64, Option<u64>)>,
-    frac: f32,
-) -> El {
-    let bar_w = 240.0;
-    let odometer = bytes.map(|(downloaded_bytes, total_bytes)| {
-        let done_mb = (downloaded_bytes as f64 / 1_000_000.0).floor();
-        let tot_mb = total_bytes.filter(|&t| t > 0).map(|t| (t as f64 / 1_000_000.0).round().max(1.0));
-        let odo_label = match tot_mb {
-            Some(tot) => format!("{done_mb:.0} / {tot:.0} MB"),
-            None => format!("{done_mb:.0} MB"),
-        };
-        odometer_end("files-pdf-dl-mb", odo_label, done_mb, UI_MED, p.text)
-    });
-    let actions = fallback_actions(app, p, path, true);
-    let mut card = col()
-        .key("files-pdf-installing")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .center()
-        .padding(28.0)
-        .gap(10.0)
-        .child(
-            row()
-                .w(bar_w)
-                .center_y()
-                .child(text(label.to_owned()).font(UI_SMALL).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate_fade())
-                .children(odometer),
-        )
-        .child(
-            el().key("files-pdf-dl-track")
-                .w(bar_w)
-                .h(5.0)
-                .radius(2.5)
-                .clip_rounded(2.5)
-                .fill(p.layer3)
-                .child(el().key("files-pdf-dl-fill").w(bar_w * frac).h(5.0).radius(2.5).fill(p.icon).motion(Spring::new(0.25, 0.0))),
-        );
-    if !actions.is_empty() {
-        let mut bar = row().mt(6.0).gap(8.0).center_y();
-        for btn in actions {
-            bar = bar.child(btn);
-        }
-        card = card.child(bar);
-    }
-    card
-}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn focus_pdf_tab(s: &mut App, tid: u64) {

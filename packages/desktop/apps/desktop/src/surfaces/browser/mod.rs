@@ -212,6 +212,23 @@ mod native {
         browser_pane::destination_origin(url).map(|_| url.trim())
     }
 
+    fn browser_pref_bool(key: &str) -> bool {
+        crate::storage::text("plugin.browser", "preferences")
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| v.get(key).and_then(serde_json::Value::as_bool))
+            .unwrap_or(true)
+    }
+
+    pub(crate) fn permission_store() -> browser_pane::PermissionStore {
+        browser_pane::PermissionStore {
+            read: Box::new(|| crate::storage::text("plugin.browser", "rune.sitePermissions").map(|t| t.to_string())),
+            write: Box::new(|json| {
+                crate::storage::set("plugin.browser", "rune.sitePermissions", json);
+                crate::plugin_host::services::store::store_changed("browser", "rune.sitePermissions");
+            }),
+        }
+    }
+
     /// Whether `url` is a local/loopback/unspecified HTTP(S) address (`127.0.0.0/8`, `0.0.0.0/8`,
     /// `localhost`, `*.localhost`, `[::1]`, `[::]`, IPv4-mapped IPv6, octal/hex/decimal forms).
     fn is_local_or_loopback_http_url(url: &str) -> bool {
@@ -288,13 +305,7 @@ mod native {
                     read: Box::new(|| crate::storage::text("plugin.browser", "rune.siteZoom").map(|t| t.to_string())),
                     write: Box::new(|levels| crate::storage::set("plugin.browser", "rune.siteZoom", levels)),
                 });
-                self.workspace_panes.browser.host.remember_site_permissions(browser_pane::PermissionStore {
-                    read: Box::new(|| crate::storage::text("plugin.browser", "rune.sitePermissions").map(|t| t.to_string())),
-                    write: Box::new(|json| {
-                        crate::storage::set("plugin.browser", "rune.sitePermissions", json);
-                        crate::plugin_host::services::store::store_changed("browser", "rune.sitePermissions");
-                    }),
-                });
+                self.workspace_panes.browser.host.remember_site_permissions(permission_store());
                 self.workspace_panes.browser.site_permissions_version =
                     crate::plugin_host::services::store::store_version("browser", "rune.sitePermissions");
             }
@@ -302,18 +313,12 @@ mod native {
 
         /// Whether "Open links in OpenCode" (`Settings > Browser`) is enabled (defaults to `true`).
         pub fn browser_links_enabled(&self) -> bool {
-            crate::storage::text("plugin.browser", "preferences")
-                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                .and_then(|v| v.get("links").and_then(serde_json::Value::as_bool))
-                .unwrap_or(true)
+            browser_pref_bool("links")
         }
 
         /// Whether "Open browser automatically" (`Settings > Browser`) is enabled (defaults to `true`).
         pub fn browser_agent_pages_enabled(&self) -> bool {
-            crate::storage::text("plugin.browser", "preferences")
-                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                .and_then(|v| v.get("agentPages").and_then(serde_json::Value::as_bool))
-                .unwrap_or(true)
+            browser_pref_bool("agentPages")
         }
 
         /// No engine can drive live tabs in this build (`Unsupported` or `Fault::NotPublished`).
@@ -466,10 +471,6 @@ mod native {
             }
         }
 
-        /// Default browser isolation context for tabs opened on the active server.
-        pub fn default_browser_context(&self) -> browser_pane::ContextKind {
-            self.browser_context_for_session(None)
-        }
 
         /// Context and optional `TabDriver` inherited by a pop-up or "Open link/image in new tab"
         /// triggered from `opener_tab_id`:
@@ -487,31 +488,13 @@ mod native {
                     let sid = server_id.trim();
                     browser_pane::ContextKind::RemoteServer {
                         server_id: sid.to_owned(),
-                        proxy: self
-                            .workspace_panes
-                            .browser
-                            .host
-                            .remote_proxy(sid)
-                            .cloned()
-                            .or_else(|| proxy.clone()),
+                        proxy: self.workspace_panes.browser.host.remote_proxy(sid).cloned().or_else(|| proxy.clone()),
                     }
                 }
-                browser_pane::ContextKind::Preview { .. }
-                | browser_pane::ContextKind::Artifact { .. }
-                | browser_pane::ContextKind::Private => browser_pane::ContextKind::Private,
-                browser_pane::ContextKind::Default => {
-                    if t.preview.is_some() {
-                        browser_pane::ContextKind::Private
-                    } else {
-                        browser_pane::ContextKind::Default
-                    }
-                }
+                browser_pane::ContextKind::Default if t.preview.is_none() => browser_pane::ContextKind::Default,
+                _ => browser_pane::ContextKind::Private,
             };
-            let driver = if t.prompts.agent_driven {
-                Some(t.prompts.driver.clone().unwrap_or(browser_pane::TabDriver::Agent))
-            } else {
-                None
-            };
+            let driver = t.prompts.agent_driven.then(|| t.prompts.driver.clone().unwrap_or(browser_pane::TabDriver::Agent));
             Some((driver, ctx))
         }
 
@@ -529,111 +512,69 @@ mod native {
         }
 
         pub fn open_new_browser_tab_for_session_with(
-            &mut self,
-            sid: Option<&str>,
-            url: &str,
-            target_pane: Option<SessionPane>,
-            steal_focus: bool,
-            from_address: bool,
+            &mut self, sid: Option<&str>, url: &str, target_pane: Option<SessionPane>, steal_focus: bool, from_address: bool,
         ) -> u64 {
-            let context = self.browser_context_for_session(sid);
-            self.open_new_browser_tab_with_context(sid, url, target_pane, steal_focus, from_address, context, None)
+            let ctx = self.browser_context_for_session(sid);
+            self.open_new_browser_tab_with_context(sid, url, target_pane, steal_focus, from_address, ctx, None)
         }
 
         pub fn open_new_agent_browser_tab_for_session(
-            &mut self,
-            sid: Option<&str>,
-            url: &str,
-            target_pane: Option<SessionPane>,
-            steal_focus: bool,
+            &mut self, sid: Option<&str>, url: &str, target_pane: Option<SessionPane>, steal_focus: bool,
         ) -> u64 {
-            self.open_new_controlled_browser_tab_for_session(
-                sid,
-                url,
-                target_pane,
-                steal_focus,
-                browser_pane::TabDriver::Agent,
-            )
+            self.open_new_controlled_browser_tab_for_session(sid, url, target_pane, steal_focus, browser_pane::TabDriver::Agent)
         }
 
         pub fn open_new_controlled_browser_tab_for_session(
-            &mut self,
-            sid: Option<&str>,
-            url: &str,
-            target_pane: Option<SessionPane>,
-            steal_focus: bool,
-            driver: browser_pane::TabDriver,
+            &mut self, sid: Option<&str>, url: &str, target_pane: Option<SessionPane>, steal_focus: bool, driver: browser_pane::TabDriver,
         ) -> u64 {
-            let context = self.browser_context_for_session(sid);
-            self.open_new_browser_tab_with_context(sid, url, target_pane, steal_focus, false, context, Some(driver))
+            let ctx = self.browser_context_for_session(sid);
+            self.open_new_browser_tab_with_context(sid, url, target_pane, steal_focus, false, ctx, Some(driver))
+        }
+
+        fn grant_remote_if_needed(&mut self, sid: Option<&str>, url: &str, agent: bool, ctx: &browser_pane::ContextKind) {
+            if !agent && matches!(ctx, browser_pane::ContextKind::RemoteServer { .. }) {
+                super::rpc::grant_remote_navigation(self, sid, url);
+            }
         }
 
         #[allow(clippy::too_many_arguments)]
-        pub fn open_new_browser_tab_with_context(
-            &mut self,
-            sid: Option<&str>,
-            url: &str,
-            target_pane: Option<SessionPane>,
-            steal_focus: bool,
-            from_address: bool,
-            context: browser_pane::ContextKind,
-            driver: Option<browser_pane::TabDriver>,
+        pub(crate) fn open_web_or_mock_tab(
+            &mut self, sid: Option<&str>, url: &str, candidate: &str, from_address: bool,
+            context: browser_pane::ContextKind, agent_driven: bool, bare_title: bool,
         ) -> u64 {
-            let agent_driven = driver.is_some();
-            let candidate = if from_address {
-                browser_pane::resolve_address(url)
-            } else {
-                browser_pane::with_scheme(url)
-            };
-            match self.resolve_preview_target(sid, &candidate, agent_driven) {
-                super::preview::PreviewTarget::Preview { display_url, spec } => {
-                    return self.open_resolved_preview_tab(
-                        sid,
-                        &display_url,
-                        spec,
-                        target_pane,
-                        steal_focus,
-                        driver,
-                    );
-                }
-                super::preview::PreviewTarget::Refused(code) => {
-                    let id = self.open_refused_browser_tab(sid, code, target_pane, steal_focus);
-                    if let Some(driver) = driver {
-                        self.workspace_panes.browser.host.set_tab_driver(id, driver);
-                    }
-                    return id;
-                }
-                super::preview::PreviewTarget::NotPreview => {}
-            }
-            let roots: Vec<String> = Vec::new();
-            let id = if self.use_mock_browser() {
-                let refused = browser_pane::refusal(&candidate, &roots);
-                let resolved = if refused.is_some() { "about:blank".into() } else { candidate };
-                let title = if resolved == "about:blank" { String::new() } else { bare_url(&resolved) };
-                let id = self.workspace_panes.browser.host.insert_mock_tab(&resolved, &title, EngineStatus::Ready);
-                self.workspace_panes.browser.host.set_mock_history(id, false, false);
+            if self.use_mock_browser() {
+                let refused = browser_pane::refusal(candidate, &[]);
+                let resolved = if refused.is_some() { "about:blank" } else { candidate };
+                let title = if resolved == "about:blank" { String::new() } else if bare_title { bare_url(resolved) } else { resolved.to_owned() };
+                let id = self.insert_mock_blank_tab(resolved, &title);
                 if let Some(why) = refused {
                     self.workspace_panes.browser.host.set_mock_refusal(id, why.code());
                 }
                 id
             } else {
-                if !agent_driven && matches!(context, browser_pane::ContextKind::RemoteServer { .. }) {
-                    super::rpc::grant_remote_navigation(self, sid, &candidate);
+                self.grant_remote_if_needed(sid, candidate, agent_driven, &context);
+                self.workspace_panes.browser.host.open_tab_with_context(url, Vec::new(), context, from_address, agent_driven)
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn open_new_browser_tab_with_context(
+            &mut self, sid: Option<&str>, url: &str, target_pane: Option<SessionPane>, steal_focus: bool,
+            from_address: bool, context: browser_pane::ContextKind, driver: Option<browser_pane::TabDriver>,
+        ) -> u64 {
+            let agent_driven = driver.is_some();
+            let candidate = if from_address { browser_pane::resolve_address(url) } else { browser_pane::with_scheme(url) };
+            match self.resolve_preview_target(sid, &candidate, agent_driven) {
+                super::preview::PreviewTarget::Preview { display_url, spec } => {
+                    return self.open_resolved_preview_tab(sid, &display_url, spec, target_pane, steal_focus, driver);
                 }
-                self.workspace_panes
-                    .browser
-                    .host
-                    .open_tab_with_context(url, roots, context, from_address, agent_driven)
-            };
-            let is_agent = matches!(driver, Some(browser_pane::TabDriver::Agent));
-            if let Some(driver) = driver {
-                self.workspace_panes.browser.host.set_tab_driver(id, driver);
+                super::preview::PreviewTarget::Refused(code) => {
+                    return self.open_refused_with_driver(sid, code, target_pane, steal_focus, driver);
+                }
+                super::preview::PreviewTarget::NotPreview => {}
             }
-            self.attach_browser_tab_to_session(sid, id, target_pane, steal_focus);
-            if is_agent {
-                self.mark_browser_tab_unseen(id);
-            }
-            id
+            let id = self.open_web_or_mock_tab(sid, url, &candidate, from_address, context, agent_driven, true);
+            self.finish_opened_browser_tab(sid, id, target_pane, steal_focus, driver)
         }
 
         /// Loads `url` (or a `:port`) in page `id`. Switches context cleanly between isolated
@@ -652,70 +593,42 @@ mod native {
             let resolved = browser_pane::resolve_address(url);
             match self.resolve_preview_target(sid.as_deref(), &resolved, agent) {
                 super::preview::PreviewTarget::Preview { display_url, spec } => {
-                    self.reopen_resolved_preview_tab(id, sid.as_deref(), &display_url, spec);
-                    return;
+                    return self.reopen_resolved_preview_tab(id, sid.as_deref(), &display_url, spec);
                 }
                 super::preview::PreviewTarget::Refused(code) => {
-                    self.workspace_panes.browser.host.set_mock_refusal(id, code);
-                    return;
+                    return self.workspace_panes.browser.host.set_mock_refusal(id, code);
                 }
                 super::preview::PreviewTarget::NotPreview => {}
             }
-            let was_preview = self
-                .workspace_panes
-                .browser
-                .host
-                .tab(id)
-                .is_some_and(|t| t.preview.is_some());
-            if self.use_mock_browser() {
+            let was_preview = self.workspace_panes.browser.host.tab(id).is_some_and(|t| t.preview.is_some());
+            if self.use_mock_browser() || was_preview {
                 if let Some(why) = browser_pane::refusal(&resolved, &[]) {
-                    self.workspace_panes.browser.host.set_mock_refusal(id, why.code());
-                    return;
+                    return self.workspace_panes.browser.host.set_mock_refusal(id, why.code());
                 }
                 if was_preview {
                     self.revoke_preview_binding(id);
-                    self.workspace_panes.browser.host.set_mock_preview_clear(id);
                 }
-                let title = if resolved == "about:blank" { String::new() } else { bare_url(&resolved) };
-                self.workspace_panes.browser.host.set_mock_page(id, &resolved, &title);
+                if self.use_mock_browser() {
+                    if was_preview {
+                        self.workspace_panes.browser.host.set_mock_preview_clear(id);
+                    }
+                    let title = if resolved == "about:blank" { String::new() } else { bare_url(&resolved) };
+                    self.workspace_panes.browser.host.set_mock_page(id, &resolved, &title);
+                } else {
+                    let ctx = self.browser_context_for_session(sid.as_deref());
+                    self.grant_remote_if_needed(sid.as_deref(), &resolved, agent, &ctx);
+                    self.workspace_panes.browser.host.reopen_tab_as_web(id, &resolved, ctx);
+                }
                 return;
             }
-            if was_preview {
-                if let Some(why) = browser_pane::refusal(&resolved, &[]) {
-                    self.workspace_panes.browser.host.set_mock_refusal(id, why.code());
+            let tab_ctx = self.workspace_panes.browser.host.tab(id).map(|t| (t.residency().is_hibernated(), t.context.clone()));
+            if let Some((hibernated, ctx)) = tab_ctx {
+                self.grant_remote_if_needed(sid.as_deref(), &resolved, agent, &ctx);
+                if hibernated {
+                    let focused = !agent && self.active_browser_tab_id() == Some(id);
+                    self.wake_browser_tab_to_url(id, &resolved, ctx, focused);
                     return;
                 }
-                self.revoke_preview_binding(id);
-                let ctx = self.browser_context_for_session(sid.as_deref());
-                if !agent && matches!(ctx, browser_pane::ContextKind::RemoteServer { .. }) {
-                    super::rpc::grant_remote_navigation(self, sid.as_deref(), &resolved);
-                }
-                self.workspace_panes.browser.host.reopen_tab_as_web(id, &resolved, ctx);
-                return;
-            }
-            let hibernated_ctx = self
-                .workspace_panes
-                .browser
-                .host
-                .tab(id)
-                .and_then(|t| t.residency().is_hibernated().then(|| t.context.clone()));
-            if let Some(ctx) = hibernated_ctx {
-                if !agent && matches!(ctx, browser_pane::ContextKind::RemoteServer { .. }) {
-                    super::rpc::grant_remote_navigation(self, sid.as_deref(), &resolved);
-                }
-                let focused = !agent && self.active_browser_tab_id() == Some(id);
-                self.wake_browser_tab_to_url(id, &resolved, ctx, focused);
-                return;
-            }
-            if !agent
-                && self
-                    .workspace_panes
-                    .browser
-                    .host
-                    .tab(id)
-                    .is_some_and(|t| matches!(t.context, browser_pane::ContextKind::RemoteServer { .. }))
-            {
-                super::rpc::grant_remote_navigation(self, sid.as_deref(), &resolved);
             }
             self.workspace_panes.browser.host.navigate_with_policy(id, &resolved, false);
         }
@@ -751,11 +664,7 @@ mod native {
             if routed {
                 self.close_side_tab(&key, tx);
             } else {
-                let st = self.session_side_mut(sid);
-                st.tab_state = crate::panels::tabs::close_session_tab(&st.tab_state, &key);
-                if st.tab_state.tabs.all.is_empty() {
-                    st.visibility.step(false);
-                }
+                super::poll::close_empty_side_tab(self.session_side_mut(sid), &key);
             }
             self.forget_browser_tab(id);
             // The keyboard stays where it was, unless it was in the panel this just closed: then it
@@ -771,18 +680,22 @@ mod native {
             }
         }
 
-        /// Page `id`'s tab left its strip: the page closes and any preview server binding revokes.
-        pub fn forget_browser_tab(&mut self, id: u64) {
+        pub(crate) fn purge_browser_tab_state(&mut self, id: u64) {
             self.workspace_panes.browser.proxy_wake_tried.remove(&id);
-            self.prune_panel_surface_tab(id);
             self.forget_tab_marks(id);
             self.workspace_panes.browser.active_app_reviews.borrow_mut().remove(&id);
-            self.workspace_panes.browser.openers.on_close(id);
-            crate::plugin_host::services::browser_contract::revoke_tab(self, id);
+            self.prune_panel_surface_tab(id);
             self.revoke_preview_binding(id);
             for ids in self.workspace_panes.browser.session_tabs.values_mut() {
                 ids.retain(|&x| x != id);
             }
+        }
+
+        /// Page `id`'s tab left its strip: the page closes and any preview server binding revokes.
+        pub fn forget_browser_tab(&mut self, id: u64) {
+            self.workspace_panes.browser.openers.on_close(id);
+            crate::plugin_host::services::browser_contract::revoke_tab(self, id);
+            self.purge_browser_tab_state(id);
             if self.workspace_panes.browser.host.tab(id).is_some() {
                 self.workspace_panes.browser.host.close_tab(id);
             }
@@ -796,3 +709,5 @@ mod native {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{BrowserPane, PendingDevtools, claims_app_shortcut};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native::permission_store;

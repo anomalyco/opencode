@@ -54,6 +54,16 @@ struct BoundFetch {
     abort: PreviewAbort,
 }
 
+impl BoundFetch {
+    fn is_active(&self) -> bool {
+        self.alive.load(Ordering::Acquire) && !self.abort.is_aborted()
+    }
+}
+
+fn reject_head(responder: &PreviewResponder, req_id: u64, status: u16) {
+    responder.send_head(req_id, false, status, "application/octet-stream".into(), None, None);
+}
+
 pub enum PreviewTarget {
     NotPreview,
     Refused(&'static str),
@@ -328,66 +338,29 @@ impl App {
         if !self.browser_plugin_ready() {
             return false;
         }
-        match self.resolve_preview_target(Some(sid), href, false) {
-            PreviewTarget::Preview {
-                display_url,
-                spec: spec @ PreviewSpec::Artifact { .. },
-            } => {
-                if !self.browser_preview_supported() {
-                    self.open_refused_browser_tab(Some(sid), "browser.preview.unsupported", None, true);
-                } else {
-                    self.open_resolved_preview_tab(Some(sid), &display_url, spec, None, true, None);
-                }
-                true
-            }
-            _ => false,
+        if let PreviewTarget::Preview { display_url, spec: spec @ PreviewSpec::Artifact { .. } } =
+            self.resolve_preview_target(Some(sid), href, false)
+        {
+            self.open_resolved_preview_tab(Some(sid), &display_url, spec, None, true, None);
+            return true;
         }
+        false
     }
 
-    pub(crate) fn open_resolved_preview_tab(
-        &mut self,
-        sid: Option<&str>,
-        display_url: &str,
-        spec: PreviewSpec,
-        target_pane: Option<SessionPane>,
-        steal_focus: bool,
-        driver: Option<browser_pane::TabDriver>,
+    pub(crate) fn insert_mock_blank_tab(&mut self, url: &str, title: &str) -> u64 {
+        let id = self.workspace_panes.browser.host.insert_mock_tab(url, title, EngineStatus::Ready);
+        self.workspace_panes.browser.host.set_mock_history(id, false, false);
+        id
+    }
+
+    pub(crate) fn finish_opened_browser_tab(
+        &mut self, sid: Option<&str>, id: u64, target_pane: Option<SessionPane>,
+        steal_focus: bool, driver: Option<browser_pane::TabDriver>,
     ) -> u64 {
-        if !self.browser_preview_supported() {
-            let id = self.open_refused_browser_tab(
-                sid,
-                "browser.preview.unsupported",
-                target_pane,
-                steal_focus,
-            );
-            if let Some(d) = driver {
-                self.workspace_panes.browser.host.set_tab_driver(id, d);
-            }
-            return id;
-        }
-        let agent_driven = driver.is_some();
-        let id = if self.use_mock_browser() {
-            let tag = spec.tag();
-            let title = preview_title(display_url);
-            let id = self
-                .workspace_panes
-                .browser
-                .host
-                .insert_mock_tab(display_url, &title, EngineStatus::Ready);
-            self.workspace_panes.browser.host.set_mock_history(id, false, false);
-            self.workspace_panes.browser.host.set_mock_preview(id, tag, spec);
-            id
-        } else {
-            self.workspace_panes
-                .browser
-                .host
-                .open_preview_tab(display_url, spec, agent_driven)
-        };
         let is_agent = matches!(driver, Some(browser_pane::TabDriver::Agent));
         if let Some(d) = driver {
             self.workspace_panes.browser.host.set_tab_driver(id, d);
         }
-        self.bind_preview_tab(id, sid);
         self.attach_browser_tab_to_session(sid, id, target_pane, steal_focus);
         if is_agent {
             self.mark_browser_tab_unseen(id);
@@ -395,19 +368,41 @@ impl App {
         id
     }
 
-    pub(crate) fn reopen_resolved_preview_tab(
-        &mut self,
-        id: u64,
-        sid: Option<&str>,
-        display_url: &str,
-        spec: PreviewSpec,
-    ) {
+    pub(crate) fn open_refused_with_driver(
+        &mut self, sid: Option<&str>, code: &str, target_pane: Option<SessionPane>,
+        steal_focus: bool, driver: Option<browser_pane::TabDriver>,
+    ) -> u64 {
+        let id = self.open_refused_browser_tab(sid, code, target_pane, steal_focus);
+        if let Some(d) = driver {
+            self.workspace_panes.browser.host.set_tab_driver(id, d);
+        }
+        id
+    }
+
+    pub(crate) fn open_resolved_preview_tab(
+        &mut self, sid: Option<&str>, display_url: &str, spec: PreviewSpec,
+        target_pane: Option<SessionPane>, steal_focus: bool, driver: Option<browser_pane::TabDriver>,
+    ) -> u64 {
+        if !self.browser_preview_supported() {
+            return self.open_refused_with_driver(sid, "browser.preview.unsupported", target_pane, steal_focus, driver);
+        }
+        let id = if self.use_mock_browser() {
+            let tag = spec.tag();
+            let title = preview_title(display_url);
+            let id = self.insert_mock_blank_tab(display_url, &title);
+            self.workspace_panes.browser.host.set_mock_preview(id, tag, spec);
+            id
+        } else {
+            self.workspace_panes.browser.host.open_preview_tab(display_url, spec, driver.is_some())
+        };
+        self.bind_preview_tab(id, sid);
+        self.finish_opened_browser_tab(sid, id, target_pane, steal_focus, driver)
+    }
+
+    pub(crate) fn reopen_resolved_preview_tab(&mut self, id: u64, sid: Option<&str>, display_url: &str, spec: PreviewSpec) {
         if !self.browser_preview_supported() {
             self.revoke_preview_binding(id);
-            self.workspace_panes
-                .browser
-                .host
-                .set_mock_refusal(id, "browser.preview.unsupported");
+            self.workspace_panes.browser.host.set_mock_refusal(id, "browser.preview.unsupported");
             return;
         }
         self.bind_preview_tab(id, sid);
@@ -417,28 +412,16 @@ impl App {
             self.workspace_panes.browser.host.set_mock_page(id, display_url, &title);
             self.workspace_panes.browser.host.set_mock_preview(id, tag, spec);
         } else {
-            self.workspace_panes
-                .browser
-                .host
-                .reopen_tab_as_preview(id, display_url, spec);
+            self.workspace_panes.browser.host.reopen_tab_as_preview(id, display_url, spec);
         }
     }
 
     /// Opens a locally refused tab WITHOUT sending any `HostMsg::OpenTab` to the engine.
     pub(crate) fn open_refused_browser_tab(
-        &mut self,
-        sid: Option<&str>,
-        code: &str,
-        target_pane: Option<SessionPane>,
-        steal_focus: bool,
+        &mut self, sid: Option<&str>, code: &str, target_pane: Option<SessionPane>, steal_focus: bool,
     ) -> u64 {
         let id = if self.use_mock_browser() {
-            let id = self
-                .workspace_panes
-                .browser
-                .host
-                .insert_mock_tab("about:blank", "", EngineStatus::Ready);
-            self.workspace_panes.browser.host.set_mock_history(id, false, false);
+            let id = self.insert_mock_blank_tab("about:blank", "");
             self.workspace_panes.browser.host.set_mock_refusal(id, code);
             id
         } else {
@@ -596,12 +579,10 @@ fn dispatch_preview_fetch(
 ) {
     let method_ok = req.method.eq_ignore_ascii_case("GET") || req.method.eq_ignore_ascii_case("HEAD");
     if !method_ok {
-        responder.send_head(req.req_id, false, 405, "application/octet-stream".into(), None, None);
-        return;
+        return reject_head(&responder, req.req_id, 405);
     }
     let Some(bound) = bound else {
-        responder.send_head(req.req_id, false, 403, "application/octet-stream".into(), None, None);
-        return;
+        return reject_head(&responder, req.req_id, 403);
     };
     let (route, max_bytes, prefer_server_mime, mime_hint, is_artifact_entry, is_artifact) =
         match (req.kind, spec) {
@@ -609,57 +590,34 @@ fn dispatch_preview_fetch(
                 let is_win = root_is_windows(&root);
                 // `PreviewFetch.path` arrives per-segment percent-encoded from the engine (#281);
                 // decode ONCE to validate and re-encode ONCE so paths are never double-encoded.
-                let Some(decoded_rel) = parse_prefixed_path(&req.path, "", is_win) else {
-                    responder.send_head(req.req_id, false, 403, "application/octet-stream".into(), None, None);
-                    return;
+                let Some(decoded_rel) = parse_prefixed_path(&req.path, "", is_win)
+                    .filter(|rel| preview_path_valid(rel, is_win) && preview_allowed(&root, &document, rel, rel == &document, None))
+                else {
+                    return reject_head(&responder, req.req_id, 403);
                 };
-                if !preview_path_valid(&decoded_rel, is_win)
-                    || !preview_allowed(&root, &document, &decoded_rel, decoded_rel == document, None)
-                {
-                    responder.send_head(req.req_id, false, 403, "application/octet-stream".into(), None, None);
-                    return;
-                }
                 let encoded = encode_rel_path(&decoded_rel);
                 let query = opencode_kit::integration::location_query(Some(&root));
-                (
-                    format!("/api/fs/read/{encoded}{query}"),
-                    MAX_PREVIEW_FILE_BYTES,
-                    false,
-                    decoded_rel,
-                    false,
-                    false,
-                )
+                (format!("/api/fs/read/{encoded}{query}"), MAX_PREVIEW_FILE_BYTES, false, decoded_rel, false, false)
             }
             (PreviewKindTag::Artifact, Some(PreviewSpec::Artifact { artifact_id, path: entry_path })) => {
-                if !is_valid_artifact_id(&artifact_id) {
-                    responder.send_head(req.req_id, false, 403, "application/octet-stream".into(), None, None);
-                    return;
-                }
                 let expected_prefix = format!("/api/experimental/artifacts/{artifact_id}/view/");
-                let Some(tail) = req.path.strip_prefix(&expected_prefix) else {
-                    responder.send_head(req.req_id, false, 403, "application/octet-stream".into(), None, None);
-                    return;
+                let Some(tail) = is_valid_artifact_id(&artifact_id)
+                    .then(|| req.path.strip_prefix(&expected_prefix))
+                    .flatten()
+                    .filter(|t| !t.contains(['?', '#', '\\']))
+                else {
+                    return reject_head(&responder, req.req_id, 403);
                 };
-                if tail.contains(['?', '#', '\\']) {
-                    responder.send_head(req.req_id, false, 403, "application/octet-stream".into(), None, None);
-                    return;
-                }
                 let rebuilt_tail = if tail.is_empty() {
                     String::new()
                 } else {
                     let Some(decoded_tail) = parse_prefixed_path(tail, "", true) else {
-                        responder.send_head(req.req_id, false, 403, "application/octet-stream".into(), None, None);
-                        return;
+                        return reject_head(&responder, req.req_id, 403);
                     };
                     encode_rel_path(&decoded_tail)
                 };
-                let encoded_entry = if entry_path.is_empty() {
-                    String::new()
-                } else {
-                    encode_rel_path(&entry_path)
-                };
-                // Match official `packages/gui-plugins/src/browser/artifact-preview.ts:14-16`:
-                // scope artifact view requests with `?location[directory]=…` for the owning session.
+                let encoded_entry = if entry_path.is_empty() { String::new() } else { encode_rel_path(&entry_path) };
+                // Match official `packages/gui-plugins/src/browser/artifact-preview.ts:14-16`.
                 let query = opencode_kit::integration::location_query(bound.directory.as_deref());
                 (
                     format!("{expected_prefix}{rebuilt_tail}{query}"),
@@ -670,45 +628,25 @@ fn dispatch_preview_fetch(
                     true,
                 )
             }
-            _ => {
-                responder.send_head(req.req_id, false, 403, "application/octet-stream".into(), None, None);
-                return;
-            }
+            _ => return reject_head(&responder, req.req_id, 403),
         };
 
-    let range = if is_artifact {
-        None
-    } else {
-        normalize_range_header(req.range.as_deref())
-    };
+    let range = (!is_artifact).then(|| normalize_range_header(req.range.as_deref())).flatten();
     let method = if req.method.eq_ignore_ascii_case("HEAD") { "HEAD" } else { "GET" };
-    let req_id = req.req_id;
-    let tab_id = req.tab_id;
-    let responder_cancel = responder.clone();
-    let responder_panic = responder.clone();
-    let responder_full = responder.clone();
-    let alive_pool = Arc::clone(&bound.alive);
-    let abort_pool = bound.abort.clone();
-    let server_id = bound.server_id.clone();
+    let (req_id, tab_id) = (req.req_id, req.tab_id);
+    let (responder_cancel, responder_panic, responder_full) = (responder.clone(), responder.clone(), responder.clone());
     let spawned = PreviewFetchPool::global().try_spawn(
         tab_id,
-        server_id,
-        alive_pool,
-        abort_pool,
+        bound.server_id.clone(),
+        Arc::clone(&bound.alive),
+        bound.abort.clone(),
+        move || reject_head(&responder_cancel, req_id, 403),
+        move || reject_head(&responder_panic, req_id, 500),
         move || {
-            responder_cancel.send_head(req_id, false, 403, "application/octet-stream".into(), None, None);
-        },
-        move || {
-            responder_panic.send_head(req_id, false, 500, "application/octet-stream".into(), None, None);
-        },
-        move || {
-            if !bound.alive.load(Ordering::Acquire) || bound.abort.is_aborted() {
-                responder.send_head(req_id, false, 403, "application/octet-stream".into(), None, None);
-                return;
+            if !bound.is_active() {
+                return reject_head(&responder, req_id, 403);
             }
-            let mut head_sent = false;
-            let mut accepted = false;
-            let mut is_416 = false;
+            let (mut head_sent, mut accepted, mut is_416) = (false, false, false);
             let ok = bound.server.preview_stream(
                 method,
                 &route,
@@ -717,55 +655,41 @@ fn dispatch_preview_fetch(
                 &bound.abort,
                 |head| {
                     head_sent = true;
-                    if !bound.alive.load(Ordering::Acquire) || bound.abort.is_aborted() {
-                        responder.send_head(req_id, false, 403, "application/octet-stream".into(), None, None);
+                    if !bound.is_active() {
+                        reject_head(&responder, req_id, 403);
                         return false;
                     }
                     if is_artifact_entry && head.status == 404 {
                         let _ = err_tx.send((tab_id, bound.generation, "browser.artifact.missing".into()));
-                        if let Some(w) = &waker {
-                            w();
-                        }
+                        if let Some(w) = &waker { w(); }
                     }
                     let over_cap = head.content_length.is_some_and(|n| n > max_bytes);
-                    let valid_status = if is_artifact {
+                    let valid_status = if is_artifact || range.is_none() {
                         head.status == 200
-                    } else if range.is_some() {
+                    } else {
                         match head.status {
                             200 => head.content_length.is_some(),
                             416 => true,
-                            206 => parse_content_range(head.content_range.as_deref())
-                                .is_some_and(|(start, end, total)| {
-                                    total <= max_bytes
-                                        && matches!(
-                                            parse_range(range.as_deref(), total),
-                                            RangeSpec::Partial { start: ws, end: we, length: wl, .. }
-                                                if start == ws
-                                                    && end == we
-                                                    && head.content_length == Some(wl)
-                                        )
-                                }),
+                            206 => parse_content_range(head.content_range.as_deref()).is_some_and(|(start, end, total)| {
+                                total <= max_bytes
+                                    && matches!(
+                                        parse_range(range.as_deref(), total),
+                                        RangeSpec::Partial { start: ws, end: we, length: wl, .. }
+                                            if start == ws && end == we && head.content_length == Some(wl)
+                                    )
+                            }),
                             _ => false,
                         }
-                    } else {
-                        head.status == 200
                     };
                     let head_ok = valid_status && !over_cap;
                     is_416 = head_ok && head.status == 416;
                     let mime = sanitize_response_mime(&head.content_type, &mime_hint, prefer_server_mime);
-                    let sent = responder.send_head(
-                        req_id,
-                        head_ok,
-                        head.status,
-                        mime,
-                        head.content_length,
-                        head.content_range.clone(),
-                    );
+                    let sent = responder.send_head(req_id, head_ok, head.status, mime, head.content_length, head.content_range.clone());
                     accepted = sent && head_ok && !is_416;
                     accepted
                 },
                 |chunk| {
-                    if !bound.alive.load(Ordering::Acquire) || bound.abort.is_aborted() {
+                    if !bound.is_active() {
                         return false;
                     }
                     let b64 = base64::engine::general_purpose::STANDARD.encode(chunk);
@@ -773,18 +697,18 @@ fn dispatch_preview_fetch(
                 },
             );
             if !head_sent {
-                responder.send_head(req_id, false, 502, "application/octet-stream".into(), None, None);
+                reject_head(&responder, req_id, 502);
             } else if is_416 {
                 responder.send_end(req_id, true);
             } else if accepted {
-                responder.send_end(req_id, ok && bound.alive.load(Ordering::Acquire) && !bound.abort.is_aborted());
+                responder.send_end(req_id, ok && bound.is_active());
             } else {
                 responder.finish_request(req_id);
             }
         },
     );
     if !spawned {
-        responder_full.send_head(req_id, false, 429, "application/octet-stream".into(), None, None);
+        reject_head(&responder_full, req_id, 429);
     }
 }
 

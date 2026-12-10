@@ -13,6 +13,41 @@ pub const FREEZE_AFTER: Duration = Duration::from_secs(120);
 /// How long an eligible hidden/frozen browser tab stays inactive before Tier 3 Hibernation triggers.
 pub const HIBERNATE_AFTER: Duration = Duration::from_secs(15 * 60);
 
+enum ResidencyCacheLookup {
+    Skip,
+    Hit(Option<Instant>),
+    Miss(Option<super::poll_fast::ResidencyWakeStamp>),
+}
+
+/// Blockers common to Tier 2 freeze and both idle and session-close Tier 3 hibernation.
+fn has_common_tab_blockers(browser: &super::BrowserPane, t: &browser_pane::BrowserTab, tab_id: u64) -> bool {
+    let host = &browser.host;
+    !t.has_engine_tab()
+        || !t.engine_confirmed()
+        || t.loading
+        || t.prompts.waiting_on_user()
+        || t.files.iter().any(|f| f.state == DownloadState::Pending)
+        || browser.save_dialog_open
+        || host.has_download_save_requests()
+        || browser.devtools.values().any(|p| p.tab_id == tab_id)
+        || host.has_extension_popup_for(tab_id)
+        || host.is_tab_unthrottled(tab_id)
+}
+
+/// Additional O(1) blockers for idle background freeze and hibernation.
+fn has_idle_tab_blockers(browser: &super::BrowserPane, t: &browser_pane::BrowserTab, tab_id: u64) -> bool {
+    let host = &browser.host;
+    host.visible_tabs().contains(&tab_id)
+        || t.audible
+        || t.inspecting
+        || browser.overlay.active_for(tab_id)
+        || browser.active_app_reviews.borrow().contains_key(&tab_id)
+        || host.tab_has_notification_grant(tab_id)
+        || t.prompts.visit_permissions.iter().any(|((_, kind), setting)| {
+            *setting == SiteSetting::Allow && matches!(kind, PermissionKind::Camera | PermissionKind::Microphone)
+        })
+}
+
 /// Pure eligibility predicate for Tier 2 CDP Freeze on `tab_id`.
 pub fn can_freeze_tab(app: &App, tab_id: u64) -> bool {
     let browser = &app.workspace_panes.browser;
@@ -20,44 +55,8 @@ pub fn can_freeze_tab(app: &App, tab_id: u64) -> bool {
     if !host.has_live_sidecar() {
         return false;
     }
-    let Some(t) = host.tab(tab_id) else {
-        return false;
-    };
-    if host.visible_tabs().contains(&tab_id) || host.is_tab_unthrottled(tab_id) {
-        return false;
-    }
-    if !t.has_engine_tab() || !t.engine_confirmed() || t.loading || t.audible || t.inspecting {
-        return false;
-    }
-    if t.prompts.waiting_on_user() {
-        return false;
-    }
-    if t.files.iter().any(|f| f.state == DownloadState::Pending) {
-        return false;
-    }
-    if browser.save_dialog_open || host.has_download_save_requests() {
-        return false;
-    }
-    if browser.devtools.values().any(|p| p.tab_id == tab_id) {
-        return false;
-    }
-    if browser.overlay.active_for(tab_id) {
-        return false;
-    }
-    if browser.active_app_reviews.borrow().contains_key(&tab_id) {
-        return false;
-    }
-    if host.has_extension_popup_for(tab_id) {
-        return false;
-    }
-    if host.tab_has_notification_grant(tab_id) {
-        return false;
-    }
-    let has_media_grant = t.prompts.visit_permissions.iter().any(|((_, kind), setting)| {
-        *setting == SiteSetting::Allow
-            && matches!(kind, PermissionKind::Camera | PermissionKind::Microphone)
-    });
-    !has_media_grant
+    let Some(t) = host.tab(tab_id) else { return false };
+    !has_common_tab_blockers(browser, t, tab_id) && !has_idle_tab_blockers(browser, t, tab_id)
 }
 
 /// Pure eligibility predicate for Tier 3 Hibernation (`HostMsg::HibernateTab`) on `tab_id`.
@@ -67,60 +66,18 @@ pub fn can_hibernate_tab(app: &App, tab_id: u64, for_session_close: bool) -> boo
     if !host.has_live_sidecar() || !host.engine_tab_hibernation() {
         return false;
     }
-    let Some(t) = host.tab(tab_id) else {
-        return false;
-    };
-    if !t.has_engine_tab()
-        || !t.engine_confirmed()
-        || matches!(t.residency(), TabResidency::Hibernated { .. } | TabResidency::Waking)
+    let Some(t) = host.tab(tab_id) else { return false };
+    if matches!(t.residency(), TabResidency::Hibernated { .. } | TabResidency::Waking)
+        || t.refusal.is_some()
+        || has_common_tab_blockers(browser, t, tab_id)
+        || t.url.is_empty()
+        || t.url.eq_ignore_ascii_case("about:blank")
+        || browser.openers.is_unnamed(tab_id)
     {
         return false;
     }
-    // Hard blockers (apply even on session close / archive).
-    if t.loading || t.prompts.waiting_on_user() || t.refusal.is_some() {
+    if !for_session_close && (matches!(t.context, ContextKind::Private) || has_idle_tab_blockers(browser, t, tab_id)) {
         return false;
-    }
-    if t.files.iter().any(|f| f.state == DownloadState::Pending)
-        || browser.save_dialog_open
-        || host.has_download_save_requests()
-    {
-        return false;
-    }
-    if browser.devtools.values().any(|p| p.tab_id == tab_id) {
-        return false;
-    }
-    if host.has_extension_popup_for(tab_id) {
-        return false;
-    }
-    if host.is_tab_unthrottled(tab_id) {
-        return false;
-    }
-    if t.url.is_empty() || t.url.eq_ignore_ascii_case("about:blank") || browser.openers.is_unnamed(tab_id) {
-        return false;
-    }
-    if !for_session_close {
-        // Additional O(1) blockers for idle background hibernation before scanning RPC sessions.
-        if host.visible_tabs().contains(&tab_id) || t.audible || t.inspecting {
-            return false;
-        }
-        if matches!(t.context, ContextKind::Private) {
-            return false;
-        }
-        if browser.overlay.active_for(tab_id)
-            || browser.active_app_reviews.borrow().contains_key(&tab_id)
-        {
-            return false;
-        }
-        if host.tab_has_notification_grant(tab_id) {
-            return false;
-        }
-        let has_media_grant = t.prompts.visit_permissions.iter().any(|((_, kind), setting)| {
-            *setting == SiteSetting::Allow
-                && matches!(kind, PermissionKind::Camera | PermissionKind::Microphone)
-        });
-        if has_media_grant {
-            return false;
-        }
     }
     if super::rpc::is_tab_or_session_busy(app, tab_id) {
         return false;
@@ -319,21 +276,11 @@ impl App {
             .wake_tab_to_url(tab_id, url, context, focused)
     }
 
-    /// Freezes eligible `Hidden` tabs reaching [`FREEZE_AFTER`] and hibernates eligible
-    /// `Hidden`/`Frozen` tabs reaching [`HIBERNATE_AFTER`]. Read-only fast exit when disconnected
-    /// or when no tab is due so `Tracked<BrowserPane>` is never dirtied needlessly.
-    pub fn tick_browser_residency(&mut self) {
-        let connected = rune::Tracked::untracked(&self.workspace_panes.browser)
-            .host
-            .has_live_sidecar();
-        self.tick_browser_residency_at(Instant::now(), connected);
-    }
-
-    pub(crate) fn tick_browser_residency_at(&mut self, now: Instant, connected: bool) {
+    fn lookup_residency_cache(&self, now: Instant, connected: bool) -> ResidencyCacheLookup {
         let browser = rune::Tracked::untracked(&self.workspace_panes.browser);
         let host = &browser.host;
         if !connected || !host.engine_tab_hibernation() || host.tabs().is_empty() {
-            return;
+            return ResidencyCacheLookup::Skip;
         }
         let reviews_empty = browser.active_app_reviews.borrow().is_empty();
         let stamp = reviews_empty.then(|| super::poll_fast::residency_wake_stamp(self, connected));
@@ -342,11 +289,21 @@ impl App {
                 && prev == s
                 && wake.is_none_or(|at| now < at)
             {
-                return;
+                return ResidencyCacheLookup::Hit(wake);
             }
         } else {
             browser.visibility.cache.residency_wake.set(None);
         }
+        ResidencyCacheLookup::Miss(stamp)
+    }
+
+    /// Freezes eligible `Hidden` tabs reaching [`FREEZE_AFTER`] and hibernates eligible
+    /// `Hidden`/`Frozen` tabs reaching [`HIBERNATE_AFTER`]. Read-only fast exit when disconnected
+    /// or when no tab is due so `Tracked<BrowserPane>` is never dirtied needlessly.
+    pub(crate) fn tick_browser_residency_at(&mut self, now: Instant, connected: bool) {
+        let ResidencyCacheLookup::Miss(stamp) = self.lookup_residency_cache(now, connected) else { return };
+        let browser = rune::Tracked::untracked(&self.workspace_panes.browser);
+        let host = &browser.host;
         let floor = now + Duration::from_secs(1);
         let mut earliest: Option<Instant> = None;
         let mut to_hibernate = Vec::new();
@@ -401,31 +358,14 @@ impl App {
     /// Earliest deadline at which an eligible hidden/frozen browser tab reaches [`FREEZE_AFTER`]
     /// or [`HIBERNATE_AFTER`]. Strictly gated on `has_live_sidecar() && engine_tab_hibernation()`
     /// and eligibility predicates so it never spins.
-    pub fn browser_residency_wake(&self) -> Option<Instant> {
-        let connected = rune::Tracked::untracked(&self.workspace_panes.browser)
-            .host
-            .has_live_sidecar();
-        self.browser_residency_wake_at(Instant::now(), connected)
-    }
-
     pub(crate) fn browser_residency_wake_at(&self, now: Instant, connected: bool) -> Option<Instant> {
+        let stamp = match self.lookup_residency_cache(now, connected) {
+            ResidencyCacheLookup::Skip => return None,
+            ResidencyCacheLookup::Hit(wake) => return wake,
+            ResidencyCacheLookup::Miss(stamp) => stamp,
+        };
         let browser = rune::Tracked::untracked(&self.workspace_panes.browser);
         let host = &browser.host;
-        if !connected || !host.engine_tab_hibernation() || host.tabs().is_empty() {
-            return None;
-        }
-        let reviews_empty = browser.active_app_reviews.borrow().is_empty();
-        let stamp = reviews_empty.then(|| super::poll_fast::residency_wake_stamp(self, connected));
-        if let Some(s) = stamp {
-            if let Some((prev, wake)) = browser.visibility.cache.residency_wake.get()
-                && prev == s
-                && wake.is_none_or(|at| now < at)
-            {
-                return wake;
-            }
-        } else {
-            browser.visibility.cache.residency_wake.set(None);
-        }
         let floor = now + Duration::from_secs(1);
         let mut earliest: Option<Instant> = None;
         for t in host.tabs() {

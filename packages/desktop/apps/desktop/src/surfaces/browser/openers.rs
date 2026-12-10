@@ -110,11 +110,6 @@ impl TabOpeners {
         self.unnamed.contains_key(&tab)
     }
 
-    pub fn unnamed_ids_sorted(&self) -> Vec<u64> {
-        let mut ids: Vec<u64> = self.unnamed.keys().copied().collect();
-        ids.sort_unstable();
-        ids
-    }
 
     fn is_unnamed_resolved(before: &UnnamedSnap, tab: &BrowserTab) -> bool {
         let blank = tab.url.is_empty() || tab.url == "about:blank";
@@ -198,22 +193,7 @@ impl App {
             }
             super::preview::PreviewTarget::NotPreview => {}
         }
-        let id = if self.use_mock_browser() {
-            let refused = browser_pane::refusal(&candidate, &[]);
-            let resolved = if refused.is_some() { "about:blank".into() } else { candidate };
-            let title = if resolved == "about:blank" { String::new() } else { resolved.clone() };
-            let id = self.workspace_panes.browser.host.insert_mock_tab(&resolved, &title, browser_pane::EngineStatus::Ready);
-            self.workspace_panes.browser.host.set_mock_history(id, false, false);
-            if let Some(why) = refused {
-                self.workspace_panes.browser.host.set_mock_refusal(id, why.code());
-            }
-            id
-        } else {
-            if !agent_driven && matches!(context, browser_pane::ContextKind::RemoteServer { .. }) {
-                super::rpc::grant_remote_navigation(self, sid, &candidate);
-            }
-            self.workspace_panes.browser.host.open_tab_with_context(url, Vec::new(), context, false, agent_driven)
-        };
+        let id = self.open_web_or_mock_tab(sid, url, &candidate, false, context, agent_driven, false);
         if let Some(d) = driver {
             self.workspace_panes.browser.host.set_tab_driver(id, d);
         }
@@ -466,11 +446,11 @@ impl App {
                 self.workspace_panes.browser.host.close_extension_popup();
                 let own_prefix = format!("chrome-extension://{ext_id}/");
                 let allowed_ext = !ext_id.is_empty() && popup.url.starts_with(&own_prefix);
+                let sid = about_tab
+                    .and_then(|t| self.browser_tab_session(t).map(str::to_owned))
+                    .or_else(|| self.active_session_id().map(str::to_owned));
                 if allowed_ext {
                     let new_id = self.workspace_panes.browser.host.open_extension_page_tab(&popup.url);
-                    let sid = about_tab
-                        .and_then(|t| self.browser_tab_session(t).map(str::to_owned))
-                        .or_else(|| self.active_session_id().map(str::to_owned));
                     if let Some(sid) = sid {
                         if let Some(opener) = about_tab {
                             self.attach_browser_tab_beside(&sid, new_id, opener, !popup.background);
@@ -480,25 +460,13 @@ impl App {
                     }
                     changed = true;
                 } else if browser_policy::destination_origin(&popup.url).is_some() {
-                    let sid = about_tab
-                        .and_then(|t| self.browser_tab_session(t).map(str::to_owned))
-                        .or_else(|| self.active_session_id().map(str::to_owned));
                     if let Some(opener) = about_tab {
                         let _ = self.open_new_browser_tab_beside(
-                            sid.as_deref(),
-                            &popup.url,
-                            opener,
-                            !popup.background,
-                            browser_pane::ContextKind::Default,
-                            None,
+                            sid.as_deref(), &popup.url, opener, !popup.background, browser_pane::ContextKind::Default, None,
                         );
                     } else if let Some(sid) = sid {
                         let new_id = self.workspace_panes.browser.host.open_tab_with_context(
-                            &popup.url,
-                            Vec::new(),
-                            browser_pane::ContextKind::Default,
-                            false,
-                            false,
+                            &popup.url, Vec::new(), browser_pane::ContextKind::Default, false, false,
                         );
                         self.attach_browser_tab_to_session(Some(&sid), new_id, None, !popup.background);
                     }

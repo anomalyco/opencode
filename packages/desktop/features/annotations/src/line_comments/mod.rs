@@ -32,7 +32,7 @@ pub use saved::poll as poll_saved;
 
 use crate::quote::QuoteHost;
 use crate::quote::comment::{self as field, Config, FieldEffect, FieldEvent, Mention};
-use crate::quote::editor::PathSearch;
+use crate::quote::editor::{dispatch_path_search, insert_mention, mod_only, prepare_path_search};
 
 /// Callback invoked when a line-comment card's popup menu closes.
 pub type CommentMenuPick = Rc<dyn Fn(&mut dyn LineCommentsHost, Option<&str>, &mut Tx)>;
@@ -369,27 +369,16 @@ pub fn line_comment_field(host: &mut dyn LineCommentsHost, spot: &Spot, event: F
     for effect in effects {
         match effect {
             FieldEffect::Search { attempt, query, due } => {
-                tx.wake_at(due);
-                host.line_comments_mut().mention_for = Some(spot.clone());
-                match crate::quote::editor::prepare_path_search(host, &query) {
-                    PathSearch::Immediate(items) => {
-                        line_comment_field(host, spot, FieldEvent::Loaded { attempt, items }, tx);
-                    }
-                    PathSearch::Live { server, directory } => {
-                        crate::quote::editor::request_path_search(
-                            &mut host.line_comments_mut().mention_fetch,
-                            server,
-                            directory,
-                            attempt,
-                            query,
-                        );
-                    }
+                let ps = prepare_path_search(host, &query);
+                let lc = host.line_comments_mut();
+                lc.mention_for = Some(spot.clone());
+                if let Some(items) = dispatch_path_search(ps, &mut lc.mention_fetch, attempt, query, due, tx) {
+                    line_comment_field(host, spot, FieldEvent::Loaded { attempt, items }, tx);
                 }
             }
             FieldEffect::Insert { path, token } => {
                 if let Some(d) = host.line_comments_mut().mode_mut(spot).and_then(Mode::draft_mut) {
-                    d.text.set_selection(token.start, token.end);
-                    d.text.insert(&format!("@{path} "));
+                    insert_mention(&mut d.text, &path, &token);
                 }
             }
             FieldEffect::Submit { alternate } => {
@@ -415,7 +404,7 @@ pub fn line_comment_field(host: &mut dyn LineCommentsHost, spot: &Spot, event: F
 /// Tracks held `Ctrl` / `Cmd` so open file and review comment editors flip live between Comment/Save
 /// and Send/Steer/Queue comment (`UP-137` `#65264`).
 pub fn modifiers(host: &mut dyn LineCommentsHost, mods: rune::Mods, tx: &mut Tx) -> bool {
-    let held = (mods.ctrl || mods.cmd) && !mods.alt && !mods.shift;
+    let held = mod_only(mods);
     let has_change = host.line_comments().sessions.values().any(|s| {
         s.modes
             .values()
@@ -455,36 +444,63 @@ pub(crate) fn sync_view_selection(host: &mut dyn LineCommentsHost, spot: &Spot, 
     host.set_view_selection(spot, range);
 }
 
+fn step_focus(lc: &mut LineComments, sid: &str, event: focus::Event, tx: &mut Tx) {
+    let session = lc.sessions.entry(sid.to_owned()).or_default();
+    for focus::Effect::WakeAt(due) in focus::step(&mut lc.focus_seq, &mut session.focus, event) {
+        tx.wake_at(due);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_and_attach_comment(
+    host: &mut dyn LineCommentsHost, sid: &str, id: String, file: String, selection: Range,
+    comment: String, preview: Option<String>, origin: Option<CommentOrigin>, tx: &mut Tx,
+) -> u64 {
+    let (time, now) = (host.now_ms(), tx.clock());
+    {
+        let lc = host.line_comments_mut();
+        lc.sessions.entry(sid.to_owned()).or_default().list.push(LineComment {
+            id: id.clone(), file: file.clone(), selection, comment: comment.clone(), time,
+        });
+        lc.saved.touch(sid);
+        step_focus(lc, sid, focus::Event::Set(Some(focus::Target { file: file.clone(), id: id.clone() }), now), tx);
+    }
+    host.quotes_mut().push(FileComment {
+        path: file, lines: Some(selection.ordered()), comment, preview, origin, id: Some(id),
+    })
+}
+
+fn update_card_comment(host: &mut dyn LineCommentsHost, id: &str, comment: &str, preview: Option<&str>) -> Option<u64> {
+    let mut key = None;
+    for item in &mut host.quotes_mut().items {
+        if let PromptComment::File(f) = &mut item.comment
+            && f.id.as_deref() == Some(id)
+        {
+            f.comment = comment.to_owned();
+            if let Some(p) = preview {
+                f.preview = Some(p.to_owned());
+            }
+            key = Some(item.key);
+        }
+    }
+    key
+}
+
 /// `comment.add` and `composer.attach`: the comment shows under its lines and waits in the
 /// composer as a card, and the view that wrote it reveals it (`focus.set`). When `send` is true
 /// (`Mod+Enter`, `UP-137`), sends it straight to the session and drops it once sent.
 fn add_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, selection: Range, comment: String, send: bool, tx: &mut Tx) {
-    let time = host.now_ms();
     let preview = host.line_preview(spot, selection);
-    let now = tx.clock();
+    let time = host.now_ms();
     let id = {
         let lc = host.line_comments_mut();
         lc.next += 1;
         // Unique across launches, for the store that will keep comments across them.
-        let id = format!("lc-{time}-{}", lc.next);
-        let session = lc.sessions.entry(spot.session.clone()).or_default();
-        session.list.push(LineComment { id: id.clone(), file: spot.path.clone(), selection, comment: comment.clone(), time });
-        lc.saved.touch(&spot.session);
-        let target = focus::Target { file: spot.path.clone(), id: id.clone() };
-        for effect in focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Set(Some(target), now)) {
-            let focus::Effect::WakeAt(due) = effect;
-            tx.wake_at(due);
-        }
-        id
+        format!("lc-{time}-{}", lc.next)
     };
-    let key = host.quotes_mut().push(FileComment {
-        path: spot.path.clone(),
-        lines: Some(selection.ordered()),
-        comment,
-        preview,
-        origin: Some(spot.surface.origin()),
-        id: Some(id.clone()),
-    });
+    let key = store_and_attach_comment(
+        host, &spot.session, id.clone(), spot.path.clone(), selection, comment, preview, Some(spot.surface.origin()), tx,
+    );
     let from = spot.field_key();
     if send && host.send_comment(key, Some(&from), tx).is_some() {
         remove_line_comment(host, &spot.session, &id);
@@ -502,18 +518,7 @@ fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, id: &str, s
             lc.saved.touch(&spot.session);
         }
     }
-    let mut key = None;
-    for item in &mut host.quotes_mut().items {
-        if let PromptComment::File(f) = &mut item.comment
-            && f.id.as_deref() == Some(id)
-        {
-            f.comment = comment.clone();
-            if preview.is_some() {
-                f.preview = preview.clone();
-            }
-            key = Some(item.key);
-        }
-    }
+    let key = update_card_comment(host, id, &comment, preview.as_deref());
     let from = spot.field_key();
     if send && let Some(key) = key && host.send_comment(key, Some(&from), tx).is_some() {
         remove_line_comment(host, &spot.session, id);
@@ -524,62 +529,27 @@ fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, id: &str, s
 /// cards, persisting it and revealing it via the focus machine.
 #[allow(clippy::too_many_arguments)]
 pub fn add_comment_with_id(
-    host: &mut dyn LineCommentsHost,
-    sid: &str,
-    id: String,
-    file: String,
-    selection: Range,
-    comment: String,
-    origin: Option<CommentOrigin>,
-    tx: &mut Tx,
+    host: &mut dyn LineCommentsHost, sid: &str, id: String, file: String,
+    selection: Range, comment: String, origin: Option<CommentOrigin>, tx: &mut Tx,
 ) {
-    let time = host.now_ms();
     let surface = if origin == Some(CommentOrigin::Review) { Surface::Review } else { Surface::Files };
     let preview = host.line_preview(&Spot { session: sid.to_owned(), surface, path: file.clone() }, selection);
-    let now = tx.clock();
-    {
-        let lc = host.line_comments_mut();
-        let session = lc.sessions.entry(sid.to_owned()).or_default();
-        session.list.push(LineComment { id: id.clone(), file: file.clone(), selection, comment: comment.clone(), time });
-        lc.saved.touch(sid);
-        let target = focus::Target { file: file.clone(), id: id.clone() };
-        for effect in focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Set(Some(target), now)) {
-            let focus::Effect::WakeAt(due) = effect;
-            tx.wake_at(due);
-        }
-    }
-    host.quotes_mut().push(FileComment {
-        path: file,
-        lines: Some(selection.ordered()),
-        comment,
-        preview,
-        origin: origin.or(Some(CommentOrigin::File)),
-        id: Some(id),
-    });
+    store_and_attach_comment(host, sid, id, file, selection, comment, preview, origin.or(Some(CommentOrigin::File)), tx);
 }
 
 /// Updates draft line comment `id` on session `sid` in both the unified comment store and its
 /// matching composer card. Returns `true` when found.
 pub fn update_comment_by_id(host: &mut dyn LineCommentsHost, sid: &str, id: &str, comment: String) -> bool {
-    let found = {
+    {
         let lc = host.line_comments_mut();
         let Some(c) = lc.sessions.get_mut(sid).and_then(|s| s.list.iter_mut().find(|c| c.id == id)) else {
             return false;
         };
         c.comment = comment.clone();
         lc.saved.touch(sid);
-        true
-    };
-    if found {
-        for item in &mut host.quotes_mut().items {
-            if let PromptComment::File(f) = &mut item.comment
-                && f.id.as_deref() == Some(id)
-            {
-                f.comment = comment.clone();
-            }
-        }
     }
-    found
+    update_card_comment(host, id, &comment, None);
+    true
 }
 
 /// Returns the active or pending-focus draft comment id for session `sid`.
@@ -618,11 +588,7 @@ pub fn set_focused_comment(host: &mut dyn LineCommentsHost, sid: &str, id: Optio
     let now = tx.clock();
     let lc = host.line_comments_mut();
     lc.active_card = card_key;
-    let session = lc.sessions.entry(sid.to_owned()).or_default();
-    for effect in focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Opened(focus::Target { file, id: id.to_owned() }, now)) {
-        let focus::Effect::WakeAt(due) = effect;
-        tx.wake_at(due);
-    }
+    step_focus(lc, sid, focus::Event::Opened(focus::Target { file, id: id.to_owned() }, now), tx);
 }
 
 /// `comment.remove` and `composer.detach`.
@@ -670,12 +636,7 @@ pub fn open_line_comment_card(host: &mut dyn LineCommentsHost, key: u64, tx: &mu
     let (Some(id), Some(sid)) = (f.id.clone(), host.active_session_id().map(str::to_owned)) else { return };
     host.open_comment_source(&sid, &f.path, f.origin, tx);
     let now = tx.clock();
-    let lc = host.line_comments_mut();
-    let session = lc.sessions.entry(sid).or_default();
-    for effect in focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Opened(focus::Target { file: f.path, id }, now)) {
-        let focus::Effect::WakeAt(due) = effect;
-        tx.wake_at(due);
-    }
+    step_focus(host.line_comments_mut(), &sid, focus::Event::Opened(focus::Target { file: f.path, id }, now), tx);
 }
 
 /// The composer card's remove (`onContextRemove`): the comment goes too.

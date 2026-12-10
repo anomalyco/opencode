@@ -35,19 +35,26 @@ fn requested_url(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
     Some(text(url).key("browser-requested-url").font(UI_SMALL).color(p.text).wrap().align(rune::Align::Center).max_w(360.0))
 }
 
+const BROWSER_PROGRESS_KEYS: ProgressKeys = ProgressKeys {
+    card: "browser-installing",
+    mb: "browser-dl-mb",
+    track: "browser-dl-track",
+    fill: "browser-dl-fill",
+};
+
 /// Page `tab_id`'s surface, `scale` device pixels a point, or the engine's state while it can't
 /// show pages; `None` when the engine is ready and the page isn't open.
 pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
-    let ext_btn = open_external_btn(s, p, tab_id);
-    Some(match s.workspace_panes.browser.host.status() {
-        EngineStatus::Unsupported => unsupported(p, requested_url(s, p, tab_id), ext_btn),
-        // The background download, when the pane opens on it, shows here and goes on.
-        EngineStatus::Downloading { downloaded_bytes, total_bytes } => {
-            let frac = total_bytes.filter(|&t| t > 0).map_or(0.25, |t| (downloaded_bytes as f32 / t as f32).clamp(0.03, 1.0));
-            progress(p, opencode_i18n::t!("rune.browser.engine.downloading"), Some((downloaded_bytes, total_bytes)), frac, ext_btn)
-        }
-        EngineStatus::Verifying => progress(p, opencode_i18n::t!("rune.browser.engine.verifying"), None, 1.0, ext_btn),
-        EngineStatus::Paused(reason) => progress(p, reason.describe(), None, 0.25, ext_btn),
+    let status = s.workspace_panes.browser.host.status();
+    // The background download, when the pane opens on it, shows here and goes on.
+    if let Some(card) = engine_progress_card(p, &status, BROWSER_PROGRESS_KEYS, || {
+        open_external_btn(s, p, tab_id).map(|b| b.mt(4.0))
+    }) {
+        return Some(card);
+    }
+    Some(match status {
+        EngineStatus::Unsupported => unsupported(p, requested_url(s, p, tab_id), open_external_btn(s, p, tab_id)),
+        EngineStatus::Downloading { .. } | EngineStatus::Verifying | EngineStatus::Paused(_) => unreachable!(),
         EngineStatus::NotInstalled => {
             let dl_btn = crate::widgets::button(opencode_i18n::t!("plugin.file.view.download"), ButtonVariant::Contrast)
                 .on_press(|s: &mut App| s.start_browser_install())
@@ -64,9 +71,10 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                 .gap(14.0)
                 .child(icon(&ic::GLOBE, 20.0).color(p.icon_muted))
                 .child(text(opencode_i18n::t!("rune.browser.engine.needsDownload", size = ENGINE_DOWNLOAD_MB)).font(UI_MED).color(p.text).truncate_fade())
-                .child(row().gap(8.0).center_y().child(dl_btn).children(ext_btn))
+                .child(row().gap(8.0).center_y().child(dl_btn).children(open_external_btn(s, p, tab_id)))
         }
         EngineStatus::Failed(failure) => {
+            let ext_btn = open_external_btn(s, p, tab_id);
             let retry_btn = failure.fault.retryable().then(|| {
                 crate::widgets::button(opencode_i18n::t!("rune.home.noServer.retryShort"), ButtonVariant::Neutral)
                     .on_press(|s: &mut App| s.start_browser_install())
@@ -234,9 +242,32 @@ pub fn fault_text(fault: &Fault) -> String {
     }
 }
 
-/// The engine download's progress: a label, the megabytes so far (rolling) when known, and a bar
-/// filled to `frac`.
-fn progress(p: &Pal, label: &str, bytes: Option<(u64, Option<u64>)>, frac: f32, ext_btn: Option<El>) -> El {
+/// Element keys for the shared engine download/verify/pause progress card.
+pub struct ProgressKeys {
+    pub card: &'static str,
+    pub mb: &'static str,
+    pub track: &'static str,
+    pub fill: &'static str,
+}
+
+/// Renders the shared engine download/verify/pause progress card when `status` is in progress.
+pub fn engine_progress_card(
+    p: &Pal,
+    status: &EngineStatus,
+    keys: ProgressKeys,
+    footer: impl FnOnce() -> Option<El>,
+) -> Option<El> {
+    let (label, bytes, frac) = match status {
+        EngineStatus::Downloading { downloaded_bytes, total_bytes } => {
+            let frac = total_bytes
+                .filter(|&t| t > 0)
+                .map_or(0.25, |t| (*downloaded_bytes as f32 / t as f32).clamp(0.03, 1.0));
+            (opencode_i18n::t!("rune.browser.engine.downloading"), Some((*downloaded_bytes, *total_bytes)), frac)
+        }
+        EngineStatus::Verifying => (opencode_i18n::t!("rune.browser.engine.verifying"), None, 1.0),
+        EngineStatus::Paused(reason) => (reason.describe(), None, 0.25),
+        _ => return None,
+    };
     let bar_w = 240.0;
     let odometer = bytes.map(|(downloaded_bytes, total_bytes)| {
         let done_mb = (downloaded_bytes as f64 / 1_000_000.0).floor();
@@ -245,26 +276,29 @@ fn progress(p: &Pal, label: &str, bytes: Option<(u64, Option<u64>)>, frac: f32, 
             Some(tot) => format!("{done_mb:.0} / {tot:.0} MB"),
             None => format!("{done_mb:.0} MB"),
         };
-        odometer_end("browser-dl-mb", odo_label, done_mb, UI_MED, p.text)
+        odometer_end(keys.mb, odo_label, done_mb, UI_MED, p.text)
     });
-    col()
-        .key("browser-installing")
-        .grow(1.0)
-        .w_full()
-        .center()
-        .padding(28.0)
-        .gap(10.0)
-        .child(row().w(bar_w).center_y().child(text(label.to_owned()).font(UI_SMALL).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate_fade()).children(odometer))
-        .child(
-            el().key("browser-dl-track")
-                .w(bar_w)
-                .h(5.0)
-                .radius(2.5)
-                .clip_rounded(2.5)
-                .fill(p.layer3)
-                .child(el().key("browser-dl-fill").w(bar_w * frac).h(5.0).radius(2.5).fill(p.icon).motion(Spring::new(0.25, 0.0))),
-        )
-        .children(ext_btn.map(|b| b.mt(4.0)))
+    Some(
+        col()
+            .key(keys.card)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .center()
+            .padding(28.0)
+            .gap(10.0)
+            .child(row().w(bar_w).center_y().child(text(label.to_owned()).font(UI_SMALL).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate_fade()).children(odometer))
+            .child(
+                el().key(keys.track)
+                    .w(bar_w)
+                    .h(5.0)
+                    .radius(2.5)
+                    .clip_rounded(2.5)
+                    .fill(p.layer3)
+                    .child(el().key(keys.fill).w(bar_w * frac).h(5.0).radius(2.5).fill(p.icon).motion(Spring::new(0.25, 0.0))),
+            )
+            .children(footer()),
+    )
 }
 
 /// This build has no browser engine for its platform: no address bar, nothing to download.

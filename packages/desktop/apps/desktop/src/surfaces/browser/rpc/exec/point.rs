@@ -39,6 +39,20 @@ enum Stage {
     MobileVisualOffset { cdp_req: u64, scale: f64 },
 }
 
+impl Stage {
+    fn cdp_req(&self) -> u64 {
+        match self {
+            Self::Scroll { cdp_req }
+            | Self::ResolveElem { cdp_req }
+            | Self::MeasureElem { cdp_req, .. }
+            | Self::OwnerFrame { cdp_req, .. }
+            | Self::ResolveOwner { cdp_req, .. }
+            | Self::MeasureOwner { cdp_req, .. }
+            | Self::MobileVisualOffset { cdp_req, .. } => *cdp_req,
+        }
+    }
+}
+
 pub(super) struct PointResolver {
     host_id: u64,
     target: ElementRef,
@@ -47,30 +61,52 @@ pub(super) struct PointResolver {
     stage: Stage,
 }
 
+fn stale_ref_fail(msg: impl Into<String>) -> Outcome {
+    Outcome::fail(failure_code::STALE_REF, msg)
+}
+
+fn op_failed(msg: impl Into<String>) -> Outcome {
+    Outcome::fail(failure_code::OPERATION_FAILED, msg)
+}
+
+fn call_fn_params(oid: &str, decl: &str) -> Value {
+    json!({ "objectId": oid, "functionDeclaration": decl, "returnByValue": true, "userGesture": false })
+}
+
+fn extract_object_id(val: &Value, err_msg: &str) -> Result<String, Outcome> {
+    val.get("object")
+        .and_then(|o| o.get("objectId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| stale_ref_fail(err_msg))
+}
+
+fn send_point_cdp(app: &mut App, host_id: u64, method: &str, params: Value, sid: Option<String>) -> Result<u64, Outcome> {
+    app.workspace_panes.browser.host.send_typed_cdp(host_id, method, params, sid).map_err(op_failed)
+}
+
+fn send_point_cdp_in_frame(
+    app: &mut App, host_id: u64, method: &str, params: Value, sid: Option<String>, frame: Option<String>,
+) -> Result<u64, Outcome> {
+    app.workspace_panes.browser.host.send_typed_cdp_in_frame(host_id, method, params, sid, frame).map_err(op_failed)
+}
+
+fn release_point_obj(app: &mut App, host_id: u64, oid: String, sid: Option<String>) {
+    let _ = app.workspace_panes.browser.host.send_typed_cdp(host_id, "Runtime.releaseObject", json!({ "objectId": oid }), sid);
+}
+
 impl PointResolver {
-    pub fn start(
-        att: &SessionAttachment,
-        app: &mut App,
-        host_id: u64,
-        target: ElementRef,
-    ) -> Result<Self, Outcome> {
+    pub fn start(att: &SessionAttachment, app: &mut App, host_id: u64, target: ElementRef) -> Result<Self, Outcome> {
         Self::start_with_scroll(att, app, host_id, target, true)
     }
 
     pub fn start_with_scroll(
-        att: &SessionAttachment,
-        app: &mut App,
-        host_id: u64,
-        target: ElementRef,
-        scroll: bool,
+        att: &SessionAttachment, app: &mut App, host_id: u64, target: ElementRef, scroll: bool,
     ) -> Result<Self, Outcome> {
         let effective_frame = target.2.clone().or_else(|| {
             let sid = target.1.as_deref()?;
             att.frames.get(&host_id).and_then(|f| {
-                f.frame_sessions
-                    .iter()
-                    .find(|(_, s)| s.as_str() == sid)
-                    .map(|(fid, _)| fid.clone())
+                f.frame_sessions.iter().find(|(_, s)| s.as_str() == sid).map(|(fid, _)| fid.clone())
             })
         });
         let ancestors = att
@@ -78,35 +114,11 @@ impl PointResolver {
             .get(&host_id)
             .map(|f| f.ancestor_owners(effective_frame.as_deref()))
             .unwrap_or_default();
-        let stage = if scroll {
-            let cdp_req = app
-                .workspace_panes
-                .browser
-                .host
-                .send_typed_cdp_in_frame(
-                    host_id,
-                    "DOM.scrollIntoViewIfNeeded",
-                    json!({ "backendNodeId": target.0 }),
-                    target.1.clone(),
-                    effective_frame.clone(),
-                )
-                .map_err(|e| Outcome::fail(failure_code::OPERATION_FAILED, e))?;
-            Stage::Scroll { cdp_req }
-        } else {
-            let cdp_req = app
-                .workspace_panes
-                .browser
-                .host
-                .send_typed_cdp_in_frame(
-                    host_id,
-                    "DOM.resolveNode",
-                    json!({ "backendNodeId": target.0 }),
-                    target.1.clone(),
-                    effective_frame.clone(),
-                )
-                .map_err(|e| Outcome::fail(failure_code::OPERATION_FAILED, e))?;
-            Stage::ResolveElem { cdp_req }
-        };
+        let method = if scroll { "DOM.scrollIntoViewIfNeeded" } else { "DOM.resolveNode" };
+        let cdp_req = send_point_cdp_in_frame(
+            app, host_id, method, json!({ "backendNodeId": target.0 }), target.1.clone(), effective_frame.clone(),
+        )?;
+        let stage = if scroll { Stage::Scroll { cdp_req } } else { Stage::ResolveElem { cdp_req } };
         Ok(Self {
             host_id,
             target: (target.0, target.1, effective_frame),
@@ -122,242 +134,119 @@ impl PointResolver {
     }
 
     pub fn cancel_cleanup(&mut self, app: &mut App) {
-        let (req, obj) = match &self.stage {
-            Stage::Scroll { cdp_req }
-            | Stage::ResolveElem { cdp_req }
-            | Stage::OwnerFrame { cdp_req, .. }
-            | Stage::ResolveOwner { cdp_req, .. }
-            | Stage::MobileVisualOffset { cdp_req, .. } => (*cdp_req, None),
-            Stage::MeasureElem { cdp_req, object_id } => (*cdp_req, Some((object_id.clone(), self.target.1.clone()))),
-            Stage::MeasureOwner { cdp_req, object_id, parent_session } => {
-                (*cdp_req, Some((object_id.clone(), parent_session.clone())))
-            }
+        app.workspace_panes.browser.host.cancel_cdp(self.stage.cdp_req());
+        let obj = match &self.stage {
+            Stage::MeasureElem { object_id, .. } => Some((object_id.clone(), self.target.1.clone())),
+            Stage::MeasureOwner { object_id, parent_session, .. } => Some((object_id.clone(), parent_session.clone())),
+            _ => None,
         };
-        app.workspace_panes.browser.host.cancel_cdp(req);
         if let Some((oid, sid)) = obj {
-            let _ = app
-                .workspace_panes
-                .browser
-                .host
-                .send_typed_cdp(self.host_id, "Runtime.releaseObject", json!({ "objectId": oid }), sid);
+            release_point_obj(app, self.host_id, oid, sid);
         }
     }
 
     pub fn step(&mut self, app: &mut App) -> Option<Result<(f64, f64), Outcome>> {
+        let resp = app.workspace_panes.browser.host.take_cdp_response(self.stage.cdp_req())?;
         let prev = std::mem::replace(&mut self.stage, Stage::Scroll { cdp_req: 0 });
         match prev {
-            Stage::Scroll { cdp_req } => {
-                let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
-                    self.stage = Stage::Scroll { cdp_req };
-                    return None;
-                };
+            Stage::Scroll { .. } => {
                 if let Err(e) = resp {
-                    return Some(Err(Outcome::fail(failure_code::STALE_REF, cdp_err_msg(&e))));
+                    return Some(Err(stale_ref_fail(cdp_err_msg(&e))));
                 }
-                match app.workspace_panes.browser.host.send_typed_cdp_in_frame(
-                    self.host_id,
-                    "DOM.resolveNode",
-                    json!({ "backendNodeId": self.target.0 }),
-                    self.target.1.clone(),
-                    self.target.2.clone(),
+                match send_point_cdp_in_frame(
+                    app, self.host_id, "DOM.resolveNode", json!({ "backendNodeId": self.target.0 }),
+                    self.target.1.clone(), self.target.2.clone(),
                 ) {
-                    Ok(next) => {
-                        self.stage = Stage::ResolveElem { cdp_req: next };
-                        None
-                    }
-                    Err(e) => Some(Err(Outcome::fail(failure_code::OPERATION_FAILED, e))),
+                    Ok(cdp_req) => { self.stage = Stage::ResolveElem { cdp_req }; None }
+                    Err(o) => Some(Err(o)),
                 }
             }
-            Stage::ResolveElem { cdp_req } => {
-                let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
-                    self.stage = Stage::ResolveElem { cdp_req };
-                    return None;
-                };
+            Stage::ResolveElem { .. } => {
                 let val = match resp {
                     Ok(v) => v,
-                    Err(e) => return Some(Err(Outcome::fail(failure_code::STALE_REF, cdp_err_msg(&e)))),
+                    Err(e) => return Some(Err(stale_ref_fail(cdp_err_msg(&e)))),
                 };
-                let Some(oid) = val.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str) else {
-                    return Some(Err(Outcome::fail(
-                        failure_code::STALE_REF,
-                        "Element ref could not be resolved. Refresh the snapshot first.",
-                    )));
+                let oid = match extract_object_id(&val, "Element ref could not be resolved. Refresh the snapshot first.") {
+                    Ok(id) => id,
+                    Err(o) => return Some(Err(o)),
                 };
-                let oid = oid.to_owned();
-                match app.workspace_panes.browser.host.send_typed_cdp_in_frame(
-                    self.host_id,
-                    "Runtime.callFunctionOn",
-                    json!({
-                        "objectId": oid,
-                        "functionDeclaration": ELEMENT_RECT_JS,
-                        "returnByValue": true,
-                        "userGesture": false,
-                    }),
-                    self.target.1.clone(),
-                    self.target.2.clone(),
+                match send_point_cdp_in_frame(
+                    app, self.host_id, "Runtime.callFunctionOn", call_fn_params(&oid, ELEMENT_RECT_JS),
+                    self.target.1.clone(), self.target.2.clone(),
                 ) {
-                    Ok(next) => {
-                        self.stage = Stage::MeasureElem { cdp_req: next, object_id: oid };
-                        None
-                    }
-                    Err(e) => {
-                        let _ = app.workspace_panes.browser.host.send_typed_cdp(
-                            self.host_id,
-                            "Runtime.releaseObject",
-                            json!({ "objectId": oid }),
-                            self.target.1.clone(),
-                        );
-                        Some(Err(Outcome::fail(failure_code::OPERATION_FAILED, e)))
-                    }
+                    Ok(cdp_req) => { self.stage = Stage::MeasureElem { cdp_req, object_id: oid }; None }
+                    Err(o) => { release_point_obj(app, self.host_id, oid, self.target.1.clone()); Some(Err(o)) }
                 }
             }
-            Stage::MeasureElem { cdp_req, object_id } => {
-                let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
-                    self.stage = Stage::MeasureElem { cdp_req, object_id };
-                    return None;
-                };
-                let _ = app.workspace_panes.browser.host.send_typed_cdp(
-                    self.host_id,
-                    "Runtime.releaseObject",
-                    json!({ "objectId": object_id }),
-                    self.target.1.clone(),
-                );
+            Stage::MeasureElem { object_id, .. } => {
+                release_point_obj(app, self.host_id, object_id, self.target.1.clone());
                 let val = match check_call_val(resp) {
                     Ok(v) => v,
                     Err(o) => return Some(Err(o)),
                 };
                 let (Some(x), Some(y), Some(w), Some(h)) = (
-                    finite_f64(&val, "x"),
-                    finite_f64(&val, "y"),
-                    finite_f64(&val, "width"),
-                    finite_f64(&val, "height"),
+                    finite_f64(&val, "x"), finite_f64(&val, "y"), finite_f64(&val, "width"), finite_f64(&val, "height"),
                 ) else {
-                    return Some(Err(Outcome::fail(
-                        failure_code::STALE_REF,
-                        "Element has no visible layout box. Refresh the snapshot first.",
-                    )));
+                    return Some(Err(stale_ref_fail("Element has no visible layout box. Refresh the snapshot first.")));
                 };
                 if w <= 0.0 || h <= 0.0 {
-                    return Some(Err(Outcome::fail(
-                        failure_code::STALE_REF,
-                        "Element has no visible layout box. Refresh the snapshot first.",
-                    )));
+                    return Some(Err(stale_ref_fail("Element has no visible layout box. Refresh the snapshot first.")));
                 }
                 self.rect = (x, y, w, h);
                 self.advance_ancestor(app)
             }
-            Stage::OwnerFrame { cdp_req, parent_frame, parent_session } => {
-                let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
-                    self.stage = Stage::OwnerFrame { cdp_req, parent_frame, parent_session };
-                    return None;
-                };
+            Stage::OwnerFrame { parent_frame, parent_session, .. } => {
                 let val = match resp {
                     Ok(v) => v,
-                    Err(e) => return Some(Err(Outcome::fail(failure_code::STALE_REF, cdp_err_msg(&e)))),
+                    Err(e) => return Some(Err(stale_ref_fail(cdp_err_msg(&e)))),
                 };
                 let Some(owner_bid) = val.get("backendNodeId").and_then(Value::as_i64) else {
-                    return Some(Err(Outcome::fail(
-                        failure_code::STALE_REF,
-                        "Iframe owner element could not be resolved. Refresh the snapshot first.",
-                    )));
+                    return Some(Err(stale_ref_fail("Iframe owner element could not be resolved. Refresh the snapshot first.")));
                 };
-                match app.workspace_panes.browser.host.send_typed_cdp_in_frame(
-                    self.host_id,
-                    "DOM.resolveNode",
-                    json!({ "backendNodeId": owner_bid }),
-                    parent_session.clone(),
-                    Some(parent_frame),
+                match send_point_cdp_in_frame(
+                    app, self.host_id, "DOM.resolveNode", json!({ "backendNodeId": owner_bid }),
+                    parent_session.clone(), Some(parent_frame),
                 ) {
-                    Ok(next) => {
-                        self.stage = Stage::ResolveOwner { cdp_req: next, parent_session };
-                        None
-                    }
-                    Err(e) => Some(Err(Outcome::fail(failure_code::OPERATION_FAILED, e))),
+                    Ok(cdp_req) => { self.stage = Stage::ResolveOwner { cdp_req, parent_session }; None }
+                    Err(o) => Some(Err(o)),
                 }
             }
-            Stage::ResolveOwner { cdp_req, parent_session } => {
-                let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
-                    self.stage = Stage::ResolveOwner { cdp_req, parent_session };
-                    return None;
-                };
+            Stage::ResolveOwner { parent_session, .. } => {
                 let val = match resp {
                     Ok(v) => v,
-                    Err(e) => return Some(Err(Outcome::fail(failure_code::STALE_REF, cdp_err_msg(&e)))),
+                    Err(e) => return Some(Err(stale_ref_fail(cdp_err_msg(&e)))),
                 };
-                let Some(oid) = val.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str) else {
-                    return Some(Err(Outcome::fail(
-                        failure_code::STALE_REF,
-                        "Iframe owner element could not be resolved. Refresh the snapshot first.",
-                    )));
+                let oid = match extract_object_id(&val, "Iframe owner element could not be resolved. Refresh the snapshot first.") {
+                    Ok(id) => id,
+                    Err(o) => return Some(Err(o)),
                 };
-                let oid = oid.to_owned();
-                match app.workspace_panes.browser.host.send_typed_cdp(
-                    self.host_id,
-                    "Runtime.callFunctionOn",
-                    json!({
-                        "objectId": oid,
-                        "functionDeclaration": IFRAME_BOX_JS,
-                        "returnByValue": true,
-                        "userGesture": false,
-                    }),
-                    parent_session.clone(),
-                ) {
-                    Ok(next) => {
-                        self.stage = Stage::MeasureOwner { cdp_req: next, object_id: oid, parent_session };
-                        None
-                    }
-                    Err(e) => {
-                        let _ = app.workspace_panes.browser.host.send_typed_cdp(
-                            self.host_id,
-                            "Runtime.releaseObject",
-                            json!({ "objectId": oid }),
-                            parent_session,
-                        );
-                        Some(Err(Outcome::fail(failure_code::OPERATION_FAILED, e)))
-                    }
+                match send_point_cdp(app, self.host_id, "Runtime.callFunctionOn", call_fn_params(&oid, IFRAME_BOX_JS), parent_session.clone()) {
+                    Ok(cdp_req) => { self.stage = Stage::MeasureOwner { cdp_req, object_id: oid, parent_session }; None }
+                    Err(o) => { release_point_obj(app, self.host_id, oid, parent_session); Some(Err(o)) }
                 }
             }
-            Stage::MeasureOwner { cdp_req, object_id, parent_session } => {
-                let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
-                    self.stage = Stage::MeasureOwner { cdp_req, object_id, parent_session };
-                    return None;
-                };
-                let _ = app.workspace_panes.browser.host.send_typed_cdp(
-                    self.host_id,
-                    "Runtime.releaseObject",
-                    json!({ "objectId": object_id }),
-                    parent_session,
-                );
+            Stage::MeasureOwner { object_id, parent_session, .. } => {
+                release_point_obj(app, self.host_id, object_id, parent_session);
                 let val = match check_call_val(resp) {
                     Ok(v) => v,
                     Err(o) => return Some(Err(o)),
                 };
                 let (Some(bx), Some(by), Some(sx), Some(sy)) = (
-                    finite_f64(&val, "x"),
-                    finite_f64(&val, "y"),
-                    finite_f64(&val, "scaleX"),
-                    finite_f64(&val, "scaleY"),
+                    finite_f64(&val, "x"), finite_f64(&val, "y"), finite_f64(&val, "scaleX"), finite_f64(&val, "scaleY"),
                 ) else {
-                    return Some(Err(Outcome::fail(
-                        failure_code::STALE_REF,
-                        "Iframe layout box could not be measured. Refresh the snapshot first.",
-                    )));
+                    return Some(Err(stale_ref_fail("Iframe layout box could not be measured. Refresh the snapshot first.")));
                 };
                 self.rect = (bx + self.rect.0 * sx, by + self.rect.1 * sy, self.rect.2 * sx, self.rect.3 * sy);
                 self.advance_ancestor(app)
             }
-            Stage::MobileVisualOffset { cdp_req, scale } => {
-                let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
-                    self.stage = Stage::MobileVisualOffset { cdp_req, scale };
-                    return None;
-                };
+            Stage::MobileVisualOffset { scale, .. } => {
                 let val = match resp {
                     Ok(v) => v,
-                    Err(e) => return Some(Err(Outcome::fail(failure_code::OPERATION_FAILED, cdp_err_msg(&e)))),
+                    Err(e) => return Some(Err(op_failed(cdp_err_msg(&e)))),
                 };
                 let vp = val.get("cssVisualViewport");
-                let off_x = vp.and_then(|v| v.get("offsetX")).and_then(Value::as_f64).filter(|n| n.is_finite()).unwrap_or(0.0);
-                let off_y = vp.and_then(|v| v.get("offsetY")).and_then(Value::as_f64).filter(|n| n.is_finite()).unwrap_or(0.0);
+                let off_x = vp.and_then(|v| finite_f64(v, "offsetX")).unwrap_or(0.0);
+                let off_y = vp.and_then(|v| finite_f64(v, "offsetY")).unwrap_or(0.0);
                 let (x, y, w, h) = self.rect;
                 Some(Ok((((x - off_x) + w / 2.0) * scale, ((y - off_y) + h / 2.0) * scale)))
             }
@@ -366,46 +255,25 @@ impl PointResolver {
 
     fn advance_ancestor(&mut self, app: &mut App) -> Option<Result<(f64, f64), Outcome>> {
         let Some((child_fid, parent_fid, parent_session)) = self.ancestors.pop_front() else {
-            let (scale, is_mobile) = app
-                .workspace_panes
-                .browser
-                .host
-                .tab(self.host_id)
-                .map_or((1.0, false), |t| t.emulation_info());
+            let (scale, is_mobile) = app.workspace_panes.browser.host.tab(self.host_id).map_or((1.0, false), |t| t.emulation_info());
             if is_mobile {
-                match app.workspace_panes.browser.host.send_typed_cdp(
-                    self.host_id,
-                    "Page.getLayoutMetrics",
-                    json!({}),
-                    None,
-                ) {
-                    Ok(cdp_req) => {
-                        self.stage = Stage::MobileVisualOffset { cdp_req, scale };
-                        return None;
-                    }
-                    Err(e) => return Some(Err(Outcome::fail(failure_code::OPERATION_FAILED, e))),
-                }
+                return match send_point_cdp(app, self.host_id, "Page.getLayoutMetrics", json!({}), None) {
+                    Ok(cdp_req) => { self.stage = Stage::MobileVisualOffset { cdp_req, scale }; None }
+                    Err(o) => Some(Err(o)),
+                };
             }
             let (x, y, w, h) = self.rect;
             return Some(Ok(((x + w / 2.0) * scale, (y + h / 2.0) * scale)));
         };
-        match app.workspace_panes.browser.host.send_typed_cdp(
-            self.host_id,
-            "DOM.getFrameOwner",
-            json!({ "frameId": child_fid }),
-            parent_session.clone(),
-        ) {
-            Ok(next) => {
-                self.stage = Stage::OwnerFrame { cdp_req: next, parent_frame: parent_fid, parent_session };
-                None
-            }
-            Err(e) => Some(Err(Outcome::fail(failure_code::OPERATION_FAILED, e))),
+        match send_point_cdp(app, self.host_id, "DOM.getFrameOwner", json!({ "frameId": child_fid }), parent_session.clone()) {
+            Ok(cdp_req) => { self.stage = Stage::OwnerFrame { cdp_req, parent_frame: parent_fid, parent_session }; None }
+            Err(o) => Some(Err(o)),
         }
     }
 }
 
 fn check_call_val(resp: Result<Value, Value>) -> Result<Value, Outcome> {
-    let val = resp.map_err(|e| Outcome::fail(failure_code::STALE_REF, cdp_err_msg(&e)))?;
+    let val = resp.map_err(|e| stale_ref_fail(cdp_err_msg(&e)))?;
     if let Some(ex) = val.get("exceptionDetails") {
         let desc = ex
             .get("exception")
@@ -414,15 +282,11 @@ fn check_call_val(resp: Result<Value, Value>) -> Result<Value, Outcome> {
             .or_else(|| ex.get("text").and_then(Value::as_str))
             .unwrap_or("Page script error");
         if super::is_detached_ref(desc) {
-            return Err(Outcome::fail(
-                failure_code::STALE_REF,
-                "Element is no longer attached to the page. Refresh the snapshot first.",
-            ));
+            return Err(stale_ref_fail("Element is no longer attached to the page. Refresh the snapshot first."));
         }
-        return Err(Outcome::fail(
-            failure_code::OPERATION_FAILED,
-            super::page_exception(desc, "The page's JavaScript threw while the browser tool located the element.", false),
-        ));
+        return Err(op_failed(super::page_exception(
+            desc, "The page's JavaScript threw while the browser tool located the element.", false,
+        )));
     }
     Ok(val.get("result").and_then(|r| r.get("value")).cloned().unwrap_or(Value::Null))
 }

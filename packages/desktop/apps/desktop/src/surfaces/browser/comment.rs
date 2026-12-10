@@ -8,14 +8,15 @@ use std::rc::Rc;
 use browser_pane::PickedElement;
 use opencode_feature_annotations::quote::comment::{self, Config, Field, FieldEffect, FieldEvent, Mention};
 use opencode_feature_annotations::quote::editor::{
-    self, CHECK, FollowUp, PathSearch, key_of, mention_rows, neutral_lift, prepare_path_search,
-    request_path_search,
+    self, CompactAction, FollowUp, compact_action_shell, compact_field_scroller, compact_input_field,
+    dispatch_path_search, insert_mention, key_of, mention_rows, mod_only, prepare_path_search,
+    preview_bar,
 };
 use opencode_feature_annotations::quote::QuoteHost as _;
 use opencode_ui::palette::Elevate as _;
 use rune::machine::{Attempt, Seq};
 use rune::{
-    Color, Cursor, El, KeyEvent, Mods, Spring, TextEdit, TextStyle, Transition, Tx, Waker, col, el,
+    Cursor, El, KeyEvent, Mods, Spring, TextEdit, TextStyle, Transition, Tx, Waker, col, el,
     icon, row, text,
 };
 use rune_theme_opencode::icons as ic;
@@ -127,30 +128,19 @@ impl BrowserOverlay {
     /// `@file` mention updates, and held-Ctrl submit-button flips.
     pub fn hash_state(&self, h: &mut impl std::hash::Hasher) {
         use std::hash::Hash as _;
+        fn hash_editor(h: &mut impl std::hash::Hasher, draft: &TextEdit, field: &Field) {
+            (draft, field.alternate, field.mention.items(), field.mention.active()).hash(h);
+        }
         match &self.state {
             Overlay::Idle => 0u8.hash(h),
             Overlay::Commenting { tab_id, element, draft, field, editor_h, editor_initial_h, .. } => {
-                1u8.hash(h);
-                tab_id.hash(h);
-                element.selector.hash(h);
-                element.label.hash(h);
-                element.rect.map(f32::to_bits).hash(h);
-                editor_h.get().to_bits().hash(h);
-                editor_initial_h.get().to_bits().hash(h);
-                draft.hash(h);
-                field.alternate.hash(h);
-                field.mention.items().hash(h);
-                field.mention.active().hash(h);
+                (1u8, tab_id, &element.selector, &element.label, element.rect.map(f32::to_bits)).hash(h);
+                (editor_h.get().to_bits(), editor_initial_h.get().to_bits()).hash(h);
+                hash_editor(h, draft, field);
             }
             Overlay::Noting { tab_id, url, title, draft, field } => {
-                2u8.hash(h);
-                tab_id.hash(h);
-                url.hash(h);
-                title.hash(h);
-                draft.hash(h);
-                field.alternate.hash(h);
-                field.mention.items().hash(h);
-                field.mention.active().hash(h);
+                (2u8, tab_id, url, title).hash(h);
+                hash_editor(h, draft, field);
             }
         }
     }
@@ -202,18 +192,10 @@ impl App {
         }
         // Hide Chromium's blue DevTools overlay so only our dimmed spotlight + focus outline shows.
         self.workspace_panes.browser.host.highlight_node(tab_id, None);
-        let mut draft = TextEdit::new("");
-        draft.focused = true;
-        self.composer.focused = false;
-        crate::plugin_host::blur_fields(self);
+        let draft = begin_overlay_draft(self);
         self.workspace_panes.browser.overlay.state = Overlay::Commenting {
-            tab_id,
-            url,
-            element,
-            draft,
-            field: Field::default(),
-            editor_h: Cell::new(0.0),
-            editor_initial_h: Cell::new(0.0),
+            tab_id, url, element, draft, field: Field::default(),
+            editor_h: Cell::new(0.0), editor_initial_h: Cell::new(0.0),
         };
         if needs_describe && backend_id > 0 {
             super::comment_describe::PendingDescribe::start(self, tab_id, backend_id);
@@ -234,16 +216,9 @@ impl App {
         if inspecting {
             self.workspace_panes.browser.host.toggle_inspect(tab_id);
         }
-        let mut draft = TextEdit::new("");
-        draft.focused = true;
-        self.composer.focused = false;
-        crate::plugin_host::blur_fields(self);
+        let draft = begin_overlay_draft(self);
         self.workspace_panes.browser.overlay.state = Overlay::Noting {
-            tab_id,
-            url,
-            title,
-            draft,
-            field: Field::default(),
+            tab_id, url, title, draft, field: Field::default(),
         };
     }
 
@@ -308,9 +283,17 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
+fn begin_overlay_draft(app: &mut App) -> TextEdit {
+    let mut draft = TextEdit::new("");
+    draft.focused = true;
+    app.composer.focused = false;
+    crate::plugin_host::blur_fields(app);
+    draft
+}
+
 /// Tracks held `Ctrl` / `Cmd` so the compact comment action flips live between Add and Send/Steer/Queue.
 pub fn modifiers(app: &mut App, mods: Mods, tx: &mut Tx) -> bool {
-    let held = (mods.ctrl || mods.cmd) && !mods.alt && !mods.shift;
+    let held = mod_only(mods);
     let cfg = field_config(app);
     if app.workspace_panes.browser.overlay.field().is_none_or(|f| f.alternate == (held && cfg.alternate.is_some())) {
         return false;
@@ -355,27 +338,21 @@ fn step_field(app: &mut App, event: FieldEvent, tx: &mut Tx) -> bool {
     for effect in effects {
         match effect {
             FieldEffect::Search { attempt, query, due } => {
-                tx.wake_at(due);
-                match prepare_path_search(app, &query) {
-                    PathSearch::Immediate(items) => {
-                        step_field(app, FieldEvent::Loaded { attempt, items }, tx);
-                    }
-                    PathSearch::Live { server, directory } => {
-                        request_path_search(
-                            &mut app.workspace_panes.browser.overlay.mention_fetch,
-                            server,
-                            directory,
-                            attempt,
-                            query,
-                        );
-                    }
+                let ps = prepare_path_search(app, &query);
+                if let Some(items) = dispatch_path_search(
+                    ps,
+                    &mut app.workspace_panes.browser.overlay.mention_fetch,
+                    attempt,
+                    query,
+                    due,
+                    tx,
+                ) {
+                    step_field(app, FieldEvent::Loaded { attempt, items }, tx);
                 }
             }
             FieldEffect::Insert { path, token } => {
                 if let Some(draft) = app.workspace_panes.browser.overlay.draft_mut() {
-                    let insert = format!("@{path} ");
-                    draft.set_selection(token.start, token.end);
-                    draft.insert(&insert);
+                    insert_mention(draft, &path, &token);
                 }
             }
             FieldEffect::Submit { alternate } => submit_overlay(app, alternate, tx),
@@ -438,14 +415,10 @@ fn on_input_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     step_field(app, FieldEvent::Key { key, config: cfg }, tx)
 }
 
-fn on_action_press(app: &mut App, force_alternate: Option<bool>, tx: &mut Tx) {
+fn on_action_press(app: &mut App, tx: &mut Tx) {
     tx.instant();
-    let modified = force_alternate.unwrap_or_else(|| {
-        let m = tx.mods();
-        (m.ctrl || m.cmd) && !m.alt && !m.shift
-    });
     let cfg = field_config(app);
-    step_field(app, FieldEvent::Clicked { modified, config: cfg }, tx);
+    step_field(app, FieldEvent::Clicked { modified: mod_only(tx.mods()), config: cfg }, tx);
 }
 
 fn on_backdrop_press(app: &mut App) {
@@ -528,108 +501,37 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
             } else {
                 element.selector.clone()
             };
-            let preview = row()
-                .key("browser-comment-preview")
-                .w_full()
-                .child(el().w(2.0).h_full().fill(p.layer3))
-                .child(
-                    text(selector.clone())
-                        .font(MONO)
-                        .color(p.muted)
-                        .wrap_anywhere()
-                        .max_lines(2)
-                        .dir(rune::Direction::Ltr)
-                        .pl(10.0)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .help(selector)
-                        .help_above(),
-                );
-
-            let input_field = session_view::style::field(draft, FIELD)
-                .key("browser-comment-field")
-                .label_static(opencode_i18n::t!("rune.browser.comment.label"))
-                .color(p.text)
-                .w_full()
-                .min_h(20.0)
-                .placeholder(opencode_i18n::t!("plugin.browser.comment.placeholder"), p.faint)
-                .caret(p.text, p.selection)
-                .selection_style(p.field_selection)
-                .spellcheck(s.settings.spellcheck)
-                .dir(rune::Direction::Auto)
-                .dir_by_paragraph()
-                .on_edit(on_edit_draft)
-                .on_input_change(on_input_change)
-                .on_input_key(on_input_key);
-            let input = session_view::scroller::scroller("browser-comment-field-scroll")
-                .stable_gutter()
-                .build::<App>(p, col().w_full().min_h(20.0).max_h(160.0), input_field);
-            let mentions = mention_rows::<App>(p, &field.mention, act);
-            let field_col = col().grow(1.0).shrink().min_w(0.0).gap(8.0).child(input).children(mentions);
+            let preview = preview_bar(
+                p,
+                "browser-comment-preview",
+                text(selector.clone())
+                    .font(MONO).color(p.muted).wrap_anywhere().max_lines(2)
+                    .dir(rune::Direction::Ltr).pl(10.0).grow(1.0).shrink().min_w(0.0)
+                    .help(selector).help_above(),
+            );
+            let input_field = compact_input_field(
+                draft, FIELD, "browser-comment-field", opencode_i18n::t!("rune.browser.comment.label"),
+                opencode_i18n::t!("plugin.browser.comment.placeholder"), 20.0, s.settings.spellcheck, p,
+            )
+            .on_edit(on_edit_draft)
+            .on_input_change(on_input_change)
+            .on_input_key(on_input_key);
+            let input = compact_field_scroller::<App>(p, "browser-comment-field-scroll", 20.0, true, input_field);
+            let field_col = col().grow(1.0).shrink().min_w(0.0).gap(8.0).child(input).children(mention_rows::<App>(p, &field.mention, act));
 
             let empty = draft.text.trim().is_empty();
-            let alternate = field.alternate;
-            let available = s.can_send_comment();
-            let primary_label = if empty {
-                opencode_i18n::t!("rune.browser.comment.attach")
-            } else {
-                opencode_i18n::t!("rune.browser.comment.submit")
-            };
-            let alt_label = delivery_label(s);
-            let alt_keys = mod_enter_keys();
-            let label = if alternate { alt_label } else { primary_label };
-            let glyph = if alternate {
-                icon(&ic::ARROW_UP, 16.0).color(p.q.submit_text)
-            } else {
-                icon(&CHECK, 16.0).color(if empty { p.icon_muted } else { p.text })
-            };
-            let face = if alternate {
-                session_view::composer::submit_button(p, true).key("browser-comment-submit").size(20.0, 20.0).radius(4.0)
-            } else if empty {
-                el().key("browser-comment-submit").role("button").size(20.0, 20.0).radius(4.0).center().hover(p.hover).press(p.pressed)
-            } else {
-                el().key("browser-comment-submit")
-                    .role("button")
-                    .size(20.0, 20.0)
-                    .radius(4.0)
-                    .center()
-                    .fill(if p.dark && p.theme == 0 { Color::WHITE.alpha(0.06) } else { p.q.neutral })
-                    .elevate(neutral_lift(p))
-                    .hover(p.hover)
-                    .press(p.pressed)
-            };
-            let tip = if alternate {
-                face.help(label).help_keys(alt_keys)
-            } else {
-                face.help(label).help_keys(["⏎".to_owned()]).help_row(alt_label).help_keys(alt_keys)
-            };
-            let disabled = alternate && !available;
-            let mut action = tip.label(label).help_above().motion(Spring::NONE).child(glyph);
-            if disabled {
-                action = action.opacity(0.5).focusable(false);
-            } else {
-                action = action.on_press(|app: &mut App, tx: &mut Tx| on_action_press(app, None, tx));
-            }
+            let primary_label = if empty { opencode_i18n::t!("rune.browser.comment.attach") } else { opencode_i18n::t!("rune.browser.comment.submit") };
+            let (action_el, enabled) = compact_action_shell(p, CompactAction {
+                key: "browser-comment-submit", empty, alternate: field.alternate, sending: false,
+                available: s.can_send_comment(), primary_label, alt_label: delivery_label(s), alt_keys: mod_enter_keys(),
+            });
+            let action = if enabled { action_el.on_press(on_action_press) } else { action_el };
 
             let input_row = row().w_full().gap(12.0).items_end().min_h(20.0).child(field_col).child(action);
             let shell = col().w_full().padding(12.0).gap(10.0).child(preview).child(input_row);
-            let body = session_view::scroller::scroller("browser-comment-scroll")
-                .bar(session_view::scroller::Bar::MenuScroll)
-                .build::<App>(p, col().w_full().max_h(max_h), shell);
-            let card = col()
-                .key("browser-comment-editor")
+            let card = overlay_card(p, "browser-comment-editor", "browser-comment-scroll", width, max_h, 8.0, p.floating, shell)
                 .absolute(left, top)
                 .unmirrored()
-                .paint_contained_self()
-                .w(width)
-                .radius(8.0)
-                .fill(p.layer1)
-                .elevate(p.floating)
-                .clip_soft(0.0)
-                .transition(Transition::none())
-                .motion(Spring::NONE)
-                .preserve_focus_on_press(true)
                 .on_layout(|app: &mut App, [_, _, _, h]| {
                     if let Overlay::Commenting { editor_h, editor_initial_h, .. } = &app.workspace_panes.browser.overlay.state {
                         let ch = h.ceil();
@@ -638,84 +540,36 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
                             editor_initial_h.set(ch);
                         }
                     }
-                })
-                .on_press(|_: &mut App| {})
-                .child(body);
-
-            Some(
-                el().key("browser-comment-backdrop")
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .on_layout(|app: &mut App, [_, _, w, h]| {
-                        app.workspace_panes.browser.overlay.pane_size.set([w, h]);
-                    })
-                    .on_press(on_backdrop_press)
-                    .child(spotlight_layer)
-                    .child(card),
-            )
+                });
+            Some(overlay_backdrop("browser-comment-backdrop", Some(spotlight_layer), card))
         }
         Overlay::Noting { url, title, draft, field, .. } => {
             let width = (pane_w - GAP * 2.0).clamp(180.0, PAGE_EDITOR_W);
             let max_h = (pane_h - GAP * 2.0).max(120.0);
-            let host = url
-                .split("://")
-                .nth(1)
-                .and_then(|rest| rest.split(['/', '?', '#']).next())
-                .unwrap_or("");
-            let heading = if !title.is_empty() {
-                title.clone()
-            } else if !host.is_empty() {
-                host.to_owned()
-            } else {
-                url.clone()
-            };
+            let host = url.split("://").nth(1).and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or("");
+            let heading = if !title.is_empty() { title.clone() } else if !host.is_empty() { host.to_owned() } else { url.clone() };
             let footer_meta = row()
-                .key("browser-note-header")
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(4.0)
-                .center_y()
-                .dir(rune::Direction::Ltr)
+                .key("browser-note-header").grow(1.0).shrink().min_w(0.0).gap(4.0).center_y().dir(rune::Direction::Ltr)
                 .child(icon(&ic::GLOBE, 14.0).color(p.icon_faint))
-                .child(
-                    text(heading)
-                        .font(META)
-                        .color(p.faint)
-                        .truncate()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0),
-                );
+                .child(text(heading).font(META).color(p.faint).truncate().grow(1.0).shrink().min_w(0.0));
 
-            let input_field = session_view::style::field(draft, NOTE_FIELD)
-                .key("browser-note-field")
-                .label_static(opencode_i18n::t!("plugin.browser.page.add"))
-                .color(p.text)
-                .w_full()
-                .min_h(64.0)
-                .placeholder(opencode_i18n::t!("rune.browser.page.placeholder"), p.faint)
-                .caret(p.text, p.selection)
-                .selection_style(p.field_selection)
-                .spellcheck(s.settings.spellcheck)
-                .dir(rune::Direction::Auto)
-                .dir_by_paragraph()
-                .on_edit(on_edit_draft)
-                .on_input_change(on_input_change)
-                .on_input_key(on_input_key);
-            let input = session_view::scroller::scroller("browser-note-field-scroll")
-                .build::<App>(p, col().w_full().min_h(64.0).max_h(160.0), input_field);
-            let mentions = mention_rows::<App>(p, &field.mention, act);
-            let field_col = col().w_full().gap(8.0).child(input).children(mentions);
+            let input_field = compact_input_field(
+                draft, NOTE_FIELD, "browser-note-field", opencode_i18n::t!("plugin.browser.page.add"),
+                opencode_i18n::t!("rune.browser.page.placeholder"), 64.0, s.settings.spellcheck, p,
+            )
+            .on_edit(on_edit_draft)
+            .on_input_change(on_input_change)
+            .on_input_key(on_input_key);
+            let input = compact_field_scroller::<App>(p, "browser-note-field-scroll", 64.0, false, input_field);
+            let field_col = col().w_full().gap(8.0).child(input).children(mention_rows::<App>(p, &field.mention, act));
 
             let k = &kit(p);
             let empty = draft.text.trim().is_empty();
             let alternate = field.alternate;
-            let can_send = s.can_send_comment();
             let primary_label = opencode_i18n::t!("ui.lineComment.submit");
             let alt_label = delivery_label(s);
-            let alt_keys = mod_enter_keys();
             let submit_label = if alternate { alt_label } else { primary_label };
-            let submit_disabled = empty || (alternate && !can_send);
+            let submit_disabled = empty || (alternate && !s.can_send_comment());
             #[allow(deprecated)]
             let cancel_btn = crate::widgets::button(opencode_i18n::t!("ui.lineComment.cancel"), rune_kit::ButtonVariant::Ghost)
                 .size(rune_kit::ButtonSize::Small)
@@ -726,50 +580,47 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
             let submit_btn = crate::widgets::button(submit_label, rune_kit::ButtonVariant::Contrast)
                 .size(rune_kit::ButtonSize::Small)
                 .disabled(submit_disabled)
-                .on_press(|app: &mut App, tx: &mut Tx| on_action_press(app, None, tx))
+                .on_press(|app: &mut App, tx: &mut Tx| on_action_press(app, tx))
                 .build(k)
                 .key("browser-note-submit")
                 .help(primary_label)
                 .help_keys(["⏎".to_owned()])
                 .help_row(alt_label)
-                .help_keys(alt_keys)
+                .help_keys(mod_enter_keys())
                 .help_above();
             let footer = row()
-                .w_full()
-                .gap(4.0)
-                .center_y()
+                .w_full().gap(4.0).center_y()
                 .child(footer_meta)
                 .child(row().gap(8.0).center_y().child(cancel_btn).child(submit_btn));
 
             let shell = col().w_full().padding(12.0).gap(12.0).child(field_col).child(footer);
-            let body = session_view::scroller::scroller("browser-note-scroll")
-                .bar(session_view::scroller::Bar::MenuScroll)
-                .build::<App>(p, col().w_full().max_h(max_h), shell);
-            let card = col()
-                .key("browser-note-editor")
+            let card = overlay_card(p, "browser-note-editor", "browser-note-scroll", width, max_h, 6.0, p.raised, shell)
                 .pin(None, Some(GAP), Some(GAP), None)
-                .paint_contained_self()
-                .w(width)
-                .radius(6.0)
-                .fill(p.layer1)
-                .elevate(p.raised)
-                .clip_soft(0.0)
-                .cursor(Cursor::Default)
-                .transition(Transition::none())
-                .motion(Spring::NONE)
-                .preserve_focus_on_press(true)
-                .on_press(|_: &mut App| {})
-                .child(body);
-
-            Some(
-                el().key("browser-note-backdrop")
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .on_layout(|app: &mut App, [_, _, w, h]| {
-                        app.workspace_panes.browser.overlay.pane_size.set([w, h]);
-                    })
-                    .on_press(on_backdrop_press)
-                    .child(card),
-            )
+                .cursor(Cursor::Default);
+            Some(overlay_backdrop("browser-note-backdrop", None, card))
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn overlay_card(
+    p: &Pal, key: &'static str, scroll_key: &'static str, width: f32, max_h: f32,
+    radius: f32, elevation: [rune::Shadow; 4], shell: El,
+) -> El {
+    let body = session_view::scroller::scroller(scroll_key)
+        .bar(session_view::scroller::Bar::MenuScroll)
+        .build::<App>(p, col().w_full().max_h(max_h), shell);
+    col()
+        .key(key).paint_contained_self().w(width).radius(radius).fill(p.layer1)
+        .elevate(elevation).clip_soft(0.0).transition(Transition::none()).motion(Spring::NONE)
+        .preserve_focus_on_press(true).on_press(|_: &mut App| {}).child(body)
+}
+
+fn overlay_backdrop(key: &'static str, spotlight: Option<El>, card: El) -> El {
+    el().key(key)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .on_layout(|app: &mut App, [_, _, w, h]| { app.workspace_panes.browser.overlay.pane_size.set([w, h]); })
+        .on_press(on_backdrop_press)
+        .children(spotlight)
+        .child(card)
 }

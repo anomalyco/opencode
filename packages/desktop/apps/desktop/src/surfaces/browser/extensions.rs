@@ -72,24 +72,15 @@ struct DirStamp {
     manifest_len: Option<u64>,
 }
 
-fn mtime_ns(path: &Path) -> Option<u128> {
-    std::fs::symlink_metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
+fn meta_mtime_ns(meta: &std::fs::Metadata) -> Option<u128> {
+    meta.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_nanos())
 }
 
 fn dir_stamp(dir: &Path) -> DirStamp {
-    let manifest = dir.join("manifest.json");
-    let manifest_meta = std::fs::symlink_metadata(&manifest).ok();
+    let manifest_meta = std::fs::symlink_metadata(dir.join("manifest.json")).ok();
     DirStamp {
-        dir_mtime_ns: mtime_ns(dir),
-        manifest_mtime_ns: manifest_meta
-            .as_ref()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos()),
+        dir_mtime_ns: std::fs::symlink_metadata(dir).ok().and_then(|m| meta_mtime_ns(&m)),
+        manifest_mtime_ns: manifest_meta.as_ref().and_then(meta_mtime_ns),
         manifest_len: manifest_meta.map(|m| m.len()),
     }
 }
@@ -109,6 +100,16 @@ struct PendingApply {
 }
 
 #[derive(Default)]
+enum VerifyWorkerState {
+    #[default]
+    Idle,
+    Running {
+        started_gen: u64,
+        queued: Option<VerifyRequest>,
+    },
+}
+
+#[derive(Default)]
 struct ExtCacheInner {
     stored_fp: Vec<StoredFingerprint>,
     dir_stamps: Vec<(String, DirStamp)>,
@@ -118,11 +119,65 @@ struct ExtCacheInner {
     profiles: Vec<ProfileExtension>,
     verified_at: Option<Instant>,
     swept_staging: bool,
-    in_flight: bool,
-    dirty: bool,
     dirty_gen: u64,
-    queued: Option<VerifyRequest>,
+    verified_gen: u64,
+    worker: VerifyWorkerState,
     pending_apply: Option<PendingApply>,
+}
+
+impl ExtCacheInner {
+    fn is_dirty(&self) -> bool {
+        self.dirty_gen != self.verified_gen
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty_gen = self.dirty_gen.wrapping_add(1);
+    }
+
+    fn enqueue_or_start(&mut self, req: VerifyRequest) -> Option<VerifyRequest> {
+        match &mut self.worker {
+            VerifyWorkerState::Idle => {
+                self.worker = VerifyWorkerState::Running { started_gen: self.dirty_gen, queued: None };
+                Some(req)
+            }
+            VerifyWorkerState::Running { queued, .. } => {
+                let force_rehash = req.force_rehash || queued.as_ref().is_some_and(|q| q.force_rehash);
+                let restart_if_live = req.restart_if_live || queued.as_ref().is_some_and(|q| q.restart_if_live);
+                *queued = Some(VerifyRequest { force_rehash, restart_if_live, ..req });
+                None
+            }
+        }
+    }
+
+    fn started_gen(&self) -> u64 {
+        match self.worker {
+            VerifyWorkerState::Running { started_gen, .. } => started_gen,
+            VerifyWorkerState::Idle => self.dirty_gen,
+        }
+    }
+
+    fn finish_pass(&mut self, started_gen: u64) {
+        self.swept_staging = true;
+        self.verified_at = Some(Instant::now());
+        if self.dirty_gen == started_gen {
+            self.verified_gen = started_gen;
+        }
+    }
+
+    fn take_next_or_idle(&mut self) -> Option<VerifyRequest> {
+        if let VerifyWorkerState::Running { started_gen, queued } = &mut self.worker
+            && let Some(next) = queued.take()
+        {
+            *started_gen = self.dirty_gen;
+            return Some(next);
+        }
+        self.worker = VerifyWorkerState::Idle;
+        None
+    }
+}
+
+fn lock_cache(cache: &Mutex<ExtCacheInner>) -> std::sync::MutexGuard<'_, ExtCacheInner> {
+    cache.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Synchronized install/review state shared safely between the UI thread and blocking worker threads.
@@ -234,10 +289,7 @@ fn fallback_profile(rec: &StoredExtension, changed: bool) -> ProfileExtension {
 /// Marks the in-memory extension UI cache dirty so the next read or sync triggers a fresh
 /// background worker pass. Never touches disk on the UI thread.
 pub fn invalidate_cache(app: &App) {
-    let cache = &app.kernel.slots.get(&BROWSER_EXTENSIONS).cache;
-    let mut inner = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    inner.dirty = true;
-    inner.dirty_gen = inner.dirty_gen.wrapping_add(1);
+    lock_cache(&app.kernel.slots.get(&BROWSER_EXTENSIONS).cache).mark_dirty();
 }
 
 /// Non-blocking UI-thread read for `Browser:ExtList` and `Browser:ExtActions` inside `render()`.
@@ -253,16 +305,13 @@ pub fn cached_ext_list(app: &App, stored: &[StoredExtension]) -> Vec<ProfileExte
     let engine_failed = rt.integrity_failed.clone();
 
     let (should_spawn, mut out) = {
-        let inner = rt.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let inner = lock_cache(&rt.cache);
         let stale = inner.verified_at.is_none_or(|at| at.elapsed() >= EXT_VERIFY_FRESH);
-        let need_worker = inner.dirty || inner.stored_fp != fp || stale;
-
-        let mut list: Vec<ProfileExtension> = stored
+        let need_worker = inner.is_dirty() || inner.stored_fp != fp || stale;
+        let list: Vec<ProfileExtension> = stored
             .iter()
             .map(|rec| {
-                let eng_bad = engine_failed.contains(&rec.id);
-                let cache_bad = inner.changed_ids.contains(&rec.id);
-                let is_changed = eng_bad || cache_bad;
+                let is_changed = engine_failed.contains(&rec.id) || inner.changed_ids.contains(&rec.id);
                 let cached_match = inner
                     .stored_fp
                     .iter()
@@ -279,14 +328,12 @@ pub fn cached_ext_list(app: &App, stored: &[StoredExtension]) -> Vec<ProfileExte
                 }
             })
             .collect();
-        list.sort_by_key(|e| e.name.to_ascii_lowercase());
         (need_worker, list)
     };
 
     if should_spawn {
         schedule_startup_sync(app, stored.to_vec(), false, false);
     }
-    // Keep stable sort even if fallback names matched IDs.
     out.sort_by_key(|e| e.name.to_ascii_lowercase());
     out
 }
@@ -294,38 +341,12 @@ pub fn cached_ext_list(app: &App, stored: &[StoredExtension]) -> Vec<ProfileExte
 /// Schedules off-thread SHA-256 verification + manifest/icon description for `stored`.
 /// Never performs filesystem hashing on the UI thread and serializes at most one worker thread per
 /// window; the worker wakes the UI via `app.waker` only when verified specs or rows change.
-pub fn schedule_startup_sync(
-    app: &App,
-    stored: Vec<StoredExtension>,
-    force_rehash: bool,
-    restart_if_live: bool,
-) {
-    let Ok(mgr) = manager() else {
-        return;
-    };
+pub fn schedule_startup_sync(app: &App, stored: Vec<StoredExtension>, force_rehash: bool, restart_if_live: bool) {
+    let Ok(mgr) = manager() else { return };
     let rt = app.kernel.slots.get(&BROWSER_EXTENSIONS);
     let cache = rt.cache.clone();
-    let req = VerifyRequest {
-        stored,
-        engine_failed: rt.integrity_failed.clone(),
-        force_rehash,
-        restart_if_live,
-    };
-    {
-        let mut inner = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if inner.in_flight {
-            let merged_force = force_rehash || inner.queued.as_ref().is_some_and(|q| q.force_rehash);
-            let merged_restart = restart_if_live || inner.queued.as_ref().is_some_and(|q| q.restart_if_live);
-            inner.queued = Some(VerifyRequest {
-                stored: req.stored,
-                engine_failed: req.engine_failed,
-                force_rehash: merged_force,
-                restart_if_live: merged_restart,
-            });
-            return;
-        }
-        inner.in_flight = true;
-    }
+    let req = VerifyRequest { stored, engine_failed: rt.integrity_failed.clone(), force_rehash, restart_if_live };
+    let Some(req) = ({ lock_cache(&cache).enqueue_or_start(req) }) else { return };
     let waker = (*app.waker).clone();
     let worker_cache = cache.clone();
     let worker_pending = app.kernel.slots.untracked(&BROWSER_EXTENSIONS).has_pending_apply.clone();
@@ -333,8 +354,7 @@ pub fn schedule_startup_sync(
         .name("browser-ext-verify".into())
         .spawn(move || run_verify_worker(worker_cache, worker_pending, mgr, req, waker));
     if spawned.is_err() {
-        let mut inner = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.in_flight = false;
+        lock_cache(&cache).worker = VerifyWorkerState::Idle;
     }
 }
 
@@ -347,41 +367,23 @@ fn run_verify_worker(
 ) {
     loop {
         let (swept, prev_fp, prev_stamps, had_verified, started_gen) = {
-            let inner = cache.lock().unwrap_or_else(PoisonError::into_inner);
-            (
-                inner.swept_staging,
-                inner.stored_fp.clone(),
-                inner.dir_stamps.clone(),
-                inner.verified_at.is_some(),
-                inner.dirty_gen,
-            )
+            let inner = lock_cache(&cache);
+            (inner.swept_staging, inner.stored_fp.clone(), inner.dir_stamps.clone(), inner.verified_at.is_some(), inner.started_gen())
         };
         if !swept {
             mgr.sweep_staging();
         }
         let fp = stored_fingerprint(&req.stored);
-        let stamps: Vec<(String, DirStamp)> = req
-            .stored
-            .iter()
-            .map(|r| (r.id.clone(), dir_stamp(Path::new(&r.directory))))
-            .collect();
+        let stamps: Vec<(String, DirStamp)> = req.stored.iter().map(|r| (r.id.clone(), dir_stamp(Path::new(&r.directory)))).collect();
 
-        let stamp_unchanged =
-            had_verified && !req.force_rehash && !req.restart_if_live && prev_fp == fp && prev_stamps == stamps;
+        let stamp_unchanged = had_verified && !req.force_rehash && !req.restart_if_live && prev_fp == fp && prev_stamps == stamps;
         let should_wake = if stamp_unchanged {
-            let mut inner = cache.lock().unwrap_or_else(PoisonError::into_inner);
-            inner.swept_staging = true;
-            inner.verified_at = Some(Instant::now());
-            if inner.dirty_gen == started_gen {
-                inner.dirty = false;
-            }
+            lock_cache(&cache).finish_pass(started_gen);
             false
         } else {
             let verified = mgr.verify_enabled_for_startup(&req.stored);
             let mut changed_ids = req.engine_failed.clone();
-            for id in verified.changed_ids {
-                changed_ids.insert(id);
-            }
+            changed_ids.extend(verified.changed_ids);
             let mut specs: Vec<StartupExtensionSpec> = Vec::with_capacity(verified.specs.len());
             let mut has_filters = false;
             for spec in verified.specs {
@@ -390,10 +392,7 @@ fn run_verify_worker(
                 }
                 if !has_filters
                     && let Some(manifest) = read_manifest(Path::new(&spec.dir))
-                    && manifest
-                        .permissions
-                        .iter()
-                        .any(|p| p == "declarativeNetRequest" || p == "declarativeNetRequestWithHostAccess")
+                    && manifest.permissions.iter().any(|p| p == "declarativeNetRequest" || p == "declarativeNetRequestWithHostAccess")
                 {
                     has_filters = true;
                 }
@@ -402,27 +401,20 @@ fn run_verify_worker(
             let mut profiles: Vec<ProfileExtension> = req
                 .stored
                 .iter()
-                .filter_map(|rec| {
-                    let is_changed = changed_ids.contains(&rec.id);
-                    mgr.describe(rec, is_changed, None)
-                })
+                .filter_map(|rec| mgr.describe(rec, changed_ids.contains(&rec.id), None))
                 .collect();
             profiles.sort_by_key(|e| e.name.to_ascii_lowercase());
 
-            let mut inner = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut inner = lock_cache(&cache);
             let profiles_changed = !had_verified || inner.profiles != profiles || inner.changed_ids != changed_ids;
             let specs_changed = !had_verified || inner.specs != specs || inner.has_filters != has_filters;
-            inner.swept_staging = true;
             inner.stored_fp = fp;
             inner.dir_stamps = stamps;
             inner.changed_ids = changed_ids;
             inner.specs = specs.clone();
             inner.has_filters = has_filters;
             inner.profiles = profiles;
-            inner.verified_at = Some(Instant::now());
-            if inner.dirty_gen == started_gen {
-                inner.dirty = false;
-            }
+            inner.finish_pass(started_gen);
             if profiles_changed || specs_changed || req.restart_if_live {
                 let prev_restart = inner.pending_apply.as_ref().is_some_and(|p| p.restart_if_live);
                 let prev_prof = inner.pending_apply.as_ref().is_some_and(|p| p.profiles_changed);
@@ -442,20 +434,8 @@ fn run_verify_worker(
         if should_wake && let Some(w) = &waker {
             w();
         }
-
-        let next = {
-            let mut inner = cache.lock().unwrap_or_else(PoisonError::into_inner);
-            match inner.queued.take() {
-                Some(q) => Some(q),
-                None => {
-                    inner.in_flight = false;
-                    None
-                }
-            }
-        };
-        let Some(next_req) = next else {
-            break;
-        };
+        let next = { lock_cache(&cache).take_next_or_idle() };
+        let Some(next_req) = next else { break };
         req = next_req;
     }
 }
@@ -489,7 +469,7 @@ pub fn poll(app: &mut App, mut engine_ready: bool) -> bool {
     let pending = {
         let rt = app.kernel.slots.untracked(&BROWSER_EXTENSIONS);
         if rt.has_pending_apply.load(Ordering::Acquire) {
-            let mut inner = rt.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut inner = lock_cache(&rt.cache);
             let taken = inner.pending_apply.take();
             rt.has_pending_apply.store(false, Ordering::Release);
             taken
@@ -499,23 +479,13 @@ pub fn poll(app: &mut App, mut engine_ready: bool) -> bool {
     };
     if let Some(apply) = pending {
         let failed = app.kernel.slots.get(&BROWSER_EXTENSIONS).integrity_failed.clone();
-        let specs: Vec<_> = apply
-            .specs
-            .into_iter()
-            .filter(|s| !failed.contains(&s.id))
-            .collect();
+        let specs: Vec<_> = apply.specs.into_iter().filter(|s| !failed.contains(&s.id)).collect();
         let has_filters = apply.has_filters && !specs.is_empty();
-        let specs_changed = app
-            .workspace_panes
-            .browser
-            .host
-            .set_startup_extensions(specs, has_filters);
-        if apply.restart_if_live
-            && app.workspace_panes.browser.host.has_live_sidecar()
-            && app.workspace_panes.browser.host.engine_extensions()
-        {
-            app.workspace_panes.browser.host.restart_engine_for_extensions();
-            engine_ready = app.workspace_panes.browser.host.engine_state_flags().1;
+        let host = &mut app.workspace_panes.browser.host;
+        let specs_changed = host.set_startup_extensions(specs, has_filters);
+        if apply.restart_if_live && host.has_live_sidecar() && host.engine_extensions() {
+            host.restart_engine_for_extensions();
+            engine_ready = host.engine_state_flags().1;
         }
         changed |= specs_changed || apply.profiles_changed;
     }
@@ -527,69 +497,31 @@ pub fn poll(app: &mut App, mut engine_ready: bool) -> bool {
         return changed;
     }
 
-    let integrity_ids: Vec<String> = app
-        .workspace_panes
-        .browser
-        .host
-        .drain_extension_integrity_failures()
-        .collect();
+    let integrity_ids: Vec<String> = app.workspace_panes.browser.host.drain_extension_integrity_failures().collect();
     if !integrity_ids.is_empty() {
         let rt = app.kernel.slots.get_mut(&BROWSER_EXTENSIONS);
-        for id in integrity_ids {
-            rt.integrity_failed.insert(id);
-        }
-        let mut inner = rt.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.dirty = true;
-        inner.dirty_gen = inner.dirty_gen.wrapping_add(1);
+        rt.integrity_failed.extend(integrity_ids);
+        lock_cache(&rt.cache).mark_dirty();
         changed = true;
     }
 
-    let open_reqs: Vec<_> = app
-        .workspace_panes
-        .browser
-        .host
-        .drain_extension_open_requests()
-        .collect();
+    let open_reqs: Vec<_> = app.workspace_panes.browser.host.drain_extension_open_requests().collect();
     for req in open_reqs {
         if let Some(sid) = app.active_session_id().map(str::to_owned) {
-            let tab_id = app
-                .workspace_panes
-                .browser
-                .host
-                .answer_extension_open_tab(req.request_id, &req.url, Vec::new());
-            app.workspace_panes
-                .browser
-                .session_tabs
-                .entry(sid)
-                .or_default()
-                .push(tab_id);
+            let tab_id = app.workspace_panes.browser.host.answer_extension_open_tab(req.request_id, &req.url, Vec::new());
+            app.workspace_panes.browser.session_tabs.entry(sid).or_default().push(tab_id);
             changed = true;
         } else {
-            app.workspace_panes
-                .browser
-                .host
-                .cancel_extension_open_tab(req.request_id);
+            app.workspace_panes.browser.host.cancel_extension_open_tab(req.request_id);
         }
     }
 
-    let focus_ids: Vec<u64> = app
-        .workspace_panes
-        .browser
-        .host
-        .drain_extension_focus_tabs()
-        .collect();
+    let focus_ids: Vec<u64> = app.workspace_panes.browser.host.drain_extension_focus_tabs().collect();
     for tab_id in focus_ids {
         app.workspace_panes.browser.host.focus_tab(tab_id);
         changed = true;
     }
-
-    let _ = app
-        .workspace_panes
-        .browser
-        .host
-        .drain_extension_lifecycle_events()
-        .count();
-
+    let _ = app.workspace_panes.browser.host.drain_extension_lifecycle_events().count();
     changed
 }
 
@@ -597,20 +529,12 @@ pub fn poll(app: &mut App, mut engine_ready: bool) -> bool {
 /// (`chrome.notifications`, `extension-api/notifications.ts:18-92`) via `opencode-feature-notifications`.
 fn poll_extension_notifications(app: &mut App, engine_ready: bool) {
     let allowed = crate::notifications::extension_notifications_allowed(app);
-    if rune::Tracked::untracked(&app.workspace_panes.browser)
-        .host
-        .extension_notifications_enabled()
-        != Some(allowed)
-    {
-        app.workspace_panes
-            .browser
-            .host
-            .set_extension_notifications_enabled(allowed);
+    if rune::Tracked::untracked(&app.workspace_panes.browser).host.extension_notifications_enabled() != Some(allowed) {
+        app.workspace_panes.browser.host.set_extension_notifications_enabled(allowed);
     }
     // Settings > Notifications off takes this window's extension toasts down; an engine that
     // idled out or crashed can't hear their clicks, so its toasts go too.
-    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
-    let engine = host.engine_extensions() && engine_ready;
+    let engine = rune::Tracked::untracked(&app.workspace_panes.browser).host.engine_extensions() && engine_ready;
     if !allowed || !engine {
         let cleared = crate::notifications::clear_all_extensions(app);
         if engine {
@@ -619,15 +543,8 @@ fn poll_extension_notifications(app: &mut App, engine_ready: bool) {
             }
         }
     }
-    let ops: Vec<_> = if rune::Tracked::untracked(&app.workspace_panes.browser)
-        .host
-        .has_extension_notification_ops()
-    {
-        app.workspace_panes
-            .browser
-            .host
-            .drain_extension_notification_ops()
-            .collect()
+    let ops: Vec<_> = if rune::Tracked::untracked(&app.workspace_panes.browser).host.has_extension_notification_ops() {
+        app.workspace_panes.browser.host.drain_extension_notification_ops().collect()
     } else {
         Vec::new()
     };
@@ -635,12 +552,7 @@ fn poll_extension_notifications(app: &mut App, engine_ready: bool) {
         match op {
             // A toast from an engine that is no longer up couldn't hear its click.
             browser_pane::extensions::ExtensionNotificationOp::Show { .. } if !engine => {}
-            browser_pane::extensions::ExtensionNotificationOp::Show {
-                ext_id,
-                ext_name,
-                notif_id,
-                body,
-            } => {
+            browser_pane::extensions::ExtensionNotificationOp::Show { ext_id, ext_name, notif_id, body } => {
                 let os_id = format!("ext-{ext_id}-{notif_id}");
                 // A web page's own (`page:<tab>`, the engine's notification gate) reads as the
                 // page wrote it, as official's Electron shows it; its site is the body's last line.
@@ -650,9 +562,7 @@ fn poll_extension_notifications(app: &mut App, engine_ready: bool) {
                     opencode_i18n::t!("rune.browser.extension.notification.title", name = ext_name).to_string()
                 };
                 if !crate::notifications::post_extension(app, &os_id, &title, &body, &ext_id, &notif_id) {
-                    app.workspace_panes.browser.host.send_extension_notification_event(
-                        ext_id, notif_id, false, false,
-                    );
+                    app.workspace_panes.browser.host.send_extension_notification_event(ext_id, notif_id, false, false);
                 }
             }
             browser_pane::extensions::ExtensionNotificationOp::Clear { ext_id, notif_id } => {
@@ -716,33 +626,22 @@ pub fn dismiss_popup_preserving_focus(app: &mut App, focused_key: Option<&str>) 
 /// Focuses a newly opened extension popup immediately, keeps popup focus state synced with Rune's
 /// real focus target, and restores focus to the page on close.
 pub fn poll_popup_focus(app: &mut App, tx: &mut rune::Tx) -> bool {
-    if rune::Tracked::untracked(&app.workspace_panes.browser)
-        .host
-        .popup_needs_focus()
-        && app.workspace_panes.browser.host.take_popup_needs_focus()
-    {
+    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+    let (needs_focus, has_popup, popup_focused, refocus_page) =
+        (host.popup_needs_focus(), host.popup_tab_id().is_some(), host.popup_focused(), host.popup_refocus_page());
+    if needs_focus && app.workspace_panes.browser.host.take_popup_needs_focus() {
         tx.focus("browser-ext-popup", false);
         app.workspace_panes.browser.host.set_popup_focused(true);
         return true;
     }
-    if rune::Tracked::untracked(&app.workspace_panes.browser)
-        .host
-        .popup_tab_id()
-        .is_some()
-    {
+    if has_popup {
         let want = tx.focused() == Some("browser-ext-popup");
-        if rune::Tracked::untracked(&app.workspace_panes.browser)
-            .host
-            .popup_focused()
-            != want
-        {
+        if popup_focused != want {
             app.workspace_panes.browser.host.set_popup_focused(want);
         }
         return false;
     }
-    if rune::Tracked::untracked(&app.workspace_panes.browser)
-        .host
-        .popup_refocus_page()
+    if refocus_page
         && app.workspace_panes.browser.host.take_popup_refocus_page()
         && tx.focused() == Some("browser-ext-popup")
     {

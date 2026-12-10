@@ -437,155 +437,82 @@ pub(super) fn step_snapshot(
                 Some(finish_snapshot(att, app, st, prepared, &HashMap::new(), &HashMap::new(), ref_counter))
             }
         }
-        SnapshotStage::ResolveFields { .. } => {
-            let SnapshotStage::ResolveFields {
-                prepared,
-                mut queue,
-                mut readable,
-                boxes,
-                box_queue,
-                step,
-            } = std::mem::replace(&mut st.stage, SnapshotStage::FetchAx { cdp_req: 0 })
-            else {
-                return None;
+        SnapshotStage::ResolveFields { queue, readable, step, .. } => {
+            let cdp_req = match step {
+                FieldResolveStep::ResolveNode { cdp_req, .. } | FieldResolveStep::CallDescribe { cdp_req, .. } => *cdp_req,
             };
+            let resp = app.workspace_panes.browser.host.take_cdp_response(cdp_req)?;
             match step {
-                FieldResolveStep::ResolveNode { id, name, cdp_req } => {
-                    let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
-                        st.stage = SnapshotStage::ResolveFields {
-                            prepared,
-                            queue,
-                            readable,
-                            boxes,
-                            box_queue,
-                            step: FieldResolveStep::ResolveNode { id, name, cdp_req },
-                        };
-                        return None;
-                    };
+                FieldResolveStep::ResolveNode { id, name, .. } => {
+                    let elem_id = *id;
                     let object_id = resp.ok().and_then(|v| {
-                        v.get("object")
-                            .and_then(|o| o.get("objectId"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
+                        v.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str).map(str::to_owned)
                     });
                     if let Some(oid) = object_id
                         && let Ok(next_req) = send_rpc_cdp(
                             app,
                             st.host_id,
                             "Runtime.callFunctionOn",
-                            json!({
-                                "objectId": oid,
-                                "functionDeclaration": DESCRIBE_FIELD_JS,
-                                "returnByValue": true,
-                                "userGesture": false,
-                            }),
+                            json!({ "objectId": oid, "functionDeclaration": DESCRIBE_FIELD_JS, "returnByValue": true, "userGesture": false }),
                             st.cdp_session.clone(),
                         )
                     {
-                        st.stage = SnapshotStage::ResolveFields {
-                            prepared,
-                            queue,
-                            readable,
-                            boxes,
-                            box_queue,
-                            step: FieldResolveStep::CallDescribe { id, name, object_id: oid, cdp_req: next_req },
-                        };
+                        let elem_name = std::mem::take(name);
+                        *step = FieldResolveStep::CallDescribe { id: elem_id, name: elem_name, object_id: oid, cdp_req: next_req };
                         return None;
                     }
-                    readable.insert(id, false);
+                    readable.insert(elem_id, false);
                 }
-                FieldResolveStep::CallDescribe { id, name, object_id, cdp_req } => {
-                    let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
-                        st.stage = SnapshotStage::ResolveFields {
-                            prepared,
-                            queue,
-                            readable,
-                            boxes,
-                            box_queue,
-                            step: FieldResolveStep::CallDescribe { id, name, object_id, cdp_req },
-                        };
-                        return None;
-                    };
-                    let _ = send_rpc_cdp(
-                        app,
-                        st.host_id,
-                        "Runtime.releaseObject",
-                        json!({ "objectId": object_id }),
-                        st.cdp_session.clone(),
-                    );
+                FieldResolveStep::CallDescribe { id, name, object_id, .. } => {
+                    let _ = send_rpc_cdp(app, st.host_id, "Runtime.releaseObject", json!({ "objectId": object_id }), st.cdp_session.clone());
                     let ok_read = resp
                         .ok()
                         .and_then(|v| v.get("result").and_then(|r| r.get("value")).and_then(FieldInfo::from_value))
-                        .is_some_and(|fi| readable_field(&fi, &name));
-                    readable.insert(id, ok_read);
+                        .is_some_and(|fi| readable_field(&fi, name));
+                    readable.insert(*id, ok_read);
                 }
             }
             if let Some((next_id, next_name)) = queue.pop()
                 && let Ok(req) = send_rpc_cdp_in_frame(
-                    app,
-                    st.host_id,
-                    "DOM.resolveNode",
-                    json!({ "backendNodeId": next_id }),
-                    st.cdp_session.clone(),
-                    st.frame_id.clone(),
+                    app, st.host_id, "DOM.resolveNode", json!({ "backendNodeId": next_id }),
+                    st.cdp_session.clone(), st.frame_id.clone(),
                 )
             {
-                st.stage = SnapshotStage::ResolveFields {
-                    prepared,
-                    queue,
-                    readable,
-                    boxes,
-                    box_queue,
-                    step: FieldResolveStep::ResolveNode { id: next_id, name: next_name, cdp_req: req },
-                };
+                *step = FieldResolveStep::ResolveNode { id: next_id, name: next_name, cdp_req: req };
                 return None;
             }
-            advance_boxes_or_finish(att, app, st, prepared, readable, boxes, box_queue, ref_counter)
-        }
-        SnapshotStage::FetchBoxes { .. } => {
-            let SnapshotStage::FetchBoxes {
-                prepared,
-                readable,
-                mut boxes,
-                box_queue,
-                current_id,
-                cdp_req,
-            } = std::mem::replace(&mut st.stage, SnapshotStage::FetchAx { cdp_req: 0 })
-            else {
-                return None;
-            };
-            let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(cdp_req) else {
-                st.stage = SnapshotStage::FetchBoxes {
-                    prepared,
-                    readable,
-                    boxes,
-                    box_queue,
-                    current_id,
-                    cdp_req,
-                };
-                return None;
-            };
-            if let Ok(v) = resp
-                && let Some(rect_str) = format_quad_box(&v)
-            {
-                boxes.insert(current_id, rect_str);
-            }
-            advance_boxes_or_finish(att, app, st, prepared, readable, boxes, box_queue, ref_counter)
-        }
-        SnapshotStage::VerifyPost { .. } => {
-            let SnapshotStage::VerifyPost { mut pending, prepared, readable, boxes } =
+            let SnapshotStage::ResolveFields { prepared, readable, boxes, box_queue, .. } =
                 std::mem::replace(&mut st.stage, SnapshotStage::FetchAx { cdp_req: 0 })
             else {
                 return None;
             };
-            match step_live_frame_refresh(att, app, st.host_id, &mut pending, None) {
-                Ok(false) => {
-                    st.stage = SnapshotStage::VerifyPost { pending, prepared, readable, boxes };
-                    return None;
-                }
+            advance_boxes_or_finish(att, app, st, prepared, readable, boxes, box_queue, ref_counter)
+        }
+        SnapshotStage::FetchBoxes { boxes, current_id, cdp_req, .. } => {
+            let resp = app.workspace_panes.browser.host.take_cdp_response(*cdp_req)?;
+            if let Ok(v) = resp
+                && let Some(rect_str) = format_quad_box(&v)
+            {
+                boxes.insert(*current_id, rect_str);
+            }
+            let SnapshotStage::FetchBoxes { prepared, readable, boxes, box_queue, .. } =
+                std::mem::replace(&mut st.stage, SnapshotStage::FetchAx { cdp_req: 0 })
+            else {
+                return None;
+            };
+            advance_boxes_or_finish(att, app, st, prepared, readable, boxes, box_queue, ref_counter)
+        }
+        SnapshotStage::VerifyPost { pending, .. } => {
+            match step_live_frame_refresh(att, app, st.host_id, pending, None) {
+                Ok(false) => return None,
                 Ok(true) => {}
                 Err(msg) => return Some(op_fail(msg)),
             }
+            let SnapshotStage::VerifyPost { prepared, readable, boxes, .. } =
+                std::mem::replace(&mut st.stage, SnapshotStage::FetchAx { cdp_req: 0 })
+            else {
+                return None;
+            };
             Some(finish_snapshot(att, app, st, prepared, &readable, &boxes, ref_counter))
         }
     }
@@ -669,18 +596,23 @@ fn finish_snapshot(
     Outcome::ok(json!({ "tab": tab, "content": out.content, "truncated": out.truncated }), Vec::new())
 }
 
-fn format_quad_box(v: &Value) -> Option<String> {
-    let quad = v.get("quads")?.as_array()?.first()?.as_array()?;
+pub(super) fn quad_bounds(quad: &[Value]) -> Option<(f64, f64, f64, f64)> {
     if quad.len() < 8 {
         return None;
     }
     let xs = [0, 2, 4, 6].map(|i| quad[i].as_f64().unwrap_or(0.0));
     let ys = [1, 3, 5, 7].map(|i| quad[i].as_f64().unwrap_or(0.0));
-    let min_x = xs.into_iter().fold(f64::INFINITY, f64::min).round() as i64;
-    let min_y = ys.into_iter().fold(f64::INFINITY, f64::min).round() as i64;
-    let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max).round() as i64;
-    let max_y = ys.into_iter().fold(f64::NEG_INFINITY, f64::max).round() as i64;
-    let w = (max_x - min_x).max(0);
-    let h = (max_y - min_y).max(0);
-    Some(format!("{min_x},{min_y} {w}x{h}"))
+    Some((
+        xs.into_iter().fold(f64::INFINITY, f64::min),
+        ys.into_iter().fold(f64::INFINITY, f64::min),
+        xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
+        ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
+    ))
+}
+
+fn format_quad_box(v: &Value) -> Option<String> {
+    let (min_x, min_y, max_x, max_y) = quad_bounds(v.get("quads")?.as_array()?.first()?.as_array()?)?;
+    let (min_x, min_y) = (min_x.round() as i64, min_y.round() as i64);
+    let (max_x, max_y) = (max_x.round() as i64, max_y.round() as i64);
+    Some(format!("{min_x},{min_y} {}x{}", (max_x - min_x).max(0), (max_y - min_y).max(0)))
 }

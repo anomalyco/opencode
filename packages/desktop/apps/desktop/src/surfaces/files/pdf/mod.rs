@@ -31,14 +31,78 @@ pub use view::view;
 pub(crate) static PDF_PREVIEWS: Slot<PdfPreviews> = Slot::new();
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(super) enum PdfPreviewPhase {
+    Spawning,
+    Attached {
+        tab_id: u64,
+        last_loading: bool,
+        last_load_error: Option<String>,
+    },
+    Failed(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum PdfPhaseEvent {
+    BytesRefreshed,
+    TabAttached(u64),
+    TabDetached(u64),
+    SnapshotSynced { loading: bool, load_error: Option<String> },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct PdfPreviewEntry {
     pub(super) token: String,
     pub(super) url: String,
-    pub(super) tab_id: Option<u64>,
     pub(super) bytes_rev: u64,
-    pub(super) last_loading: bool,
-    pub(super) last_load_error: Option<String>,
-    pub(super) error: Option<String>,
+    pub(super) phase: PdfPreviewPhase,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PdfPreviewEntry {
+    pub(super) fn tab_id(&self) -> Option<u64> {
+        match &self.phase {
+            PdfPreviewPhase::Attached { tab_id, .. } => Some(*tab_id),
+            PdfPreviewPhase::Spawning | PdfPreviewPhase::Failed(_) => None,
+        }
+    }
+
+    pub(super) fn error(&self) -> Option<&str> {
+        match &self.phase {
+            PdfPreviewPhase::Failed(err) => Some(err.as_str()),
+            PdfPreviewPhase::Spawning | PdfPreviewPhase::Attached { .. } => None,
+        }
+    }
+
+    fn step(&mut self, event: PdfPhaseEvent) -> Option<u64> {
+        match event {
+            PdfPhaseEvent::BytesRefreshed => {
+                if matches!(self.phase, PdfPreviewPhase::Failed(_)) {
+                    self.phase = PdfPreviewPhase::Spawning;
+                }
+                None
+            }
+            PdfPhaseEvent::TabAttached(tab_id) => {
+                let old = self.tab_id();
+                self.phase = PdfPreviewPhase::Attached { tab_id, last_loading: true, last_load_error: None };
+                old
+            }
+            PdfPhaseEvent::TabDetached(closed) => {
+                if self.tab_id() == Some(closed) {
+                    self.phase = PdfPreviewPhase::Spawning;
+                    Some(closed)
+                } else {
+                    None
+                }
+            }
+            PdfPhaseEvent::SnapshotSynced { loading, load_error } => {
+                if let PdfPreviewPhase::Attached { last_loading, last_load_error, .. } = &mut self.phase {
+                    *last_loading = loading;
+                    *last_load_error = load_error;
+                }
+                None
+            }
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -99,7 +163,7 @@ pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
     let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
     let mut out = Vec::new();
     for entry in pdfs.entries.values() {
-        if let Some(tid) = entry.tab_id
+        if let Some(tid) = entry.tab_id()
             && host.tab(tid).is_some_and(|t| t.loading)
             && !out.contains(&tid)
         {
@@ -107,17 +171,14 @@ pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
         }
     }
     let parent_visible = !app.window.hidden
-        && !rune::Tracked::untracked(&app.workspace_panes.browser)
-            .visibility
-            .window
-            .is_hidden()
+        && !rune::Tracked::untracked(&app.workspace_panes.browser).visibility.window.is_hidden()
         && !app.settings_open();
     if !parent_visible {
         return out;
     }
     for (sid, path) in app.visible_file_tabs() {
         if let Some(entry) = pdfs.entries.get(&(sid, path))
-            && let Some(tid) = entry.tab_id
+            && let Some(tid) = entry.tab_id()
             && host.tab(tid).is_some()
             && !out.contains(&tid)
         {
@@ -143,10 +204,8 @@ pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
         if pdfs.focused_tab == Some(tab_id) {
             pdfs.focused_tab = None;
         }
-        if let Some(entry) = pdfs.entries.get_mut(&key)
-            && entry.tab_id == Some(tab_id)
-        {
-            entry.tab_id = None;
+        if let Some(entry) = pdfs.entries.get_mut(&key) {
+            entry.step(PdfPhaseEvent::TabDetached(tab_id));
         }
         pdfs.rev = pdfs.rev.wrapping_add(1);
         crate::plugin_host::bump();
@@ -177,7 +236,7 @@ pub fn close_all(app: &mut App) {
             if let Some(ref s) = srv {
                 s.revoke(&entry.token);
             }
-            if let Some(tid) = entry.tab_id
+            if let Some(tid) = entry.tab_id()
                 && app.workspace_panes.browser.host.tab(tid).is_some()
             {
                 app.workspace_panes.browser.host.close_tab(tid);
@@ -239,20 +298,12 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                         entry.token = token;
                         entry.url = url.clone();
                         entry.bytes_rev = entry.bytes_rev.wrapping_add(1);
-                        entry.error = None;
-                        entry.tab_id
+                        entry.step(PdfPhaseEvent::BytesRefreshed);
+                        entry.tab_id()
                     } else {
                         pdfs.entries.insert(
                             key.clone(),
-                            PdfPreviewEntry {
-                                token,
-                                url: url.clone(),
-                                tab_id: None,
-                                bytes_rev: 1,
-                                last_loading: true,
-                                last_load_error: None,
-                                error: None,
-                            },
+                            PdfPreviewEntry { token, url: url.clone(), bytes_rev: 1, phase: PdfPreviewPhase::Spawning },
                         );
                         None
                     }
@@ -260,17 +311,14 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                 if let Some(tid) = existing_tab
                     && app.workspace_panes.browser.host.tab(tid).is_some()
                 {
-                    if app.use_mock_browser() {
-                        let title = opencode_kit::path::basename(path);
-                        app.workspace_panes.browser.host.set_mock_page(tid, &url, title);
-                    } else {
-                        app.workspace_panes.browser.host.navigate_with_policy(tid, &url, false);
-                    }
+                    navigate_pdf_tab(app, tid, &url, opencode_kit::path::basename(path));
                 } else if can_open_pdf_tab(app) {
                     let tid = open_pdf_tab(app, &url, path);
                     let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
-                    if let Some(entry) = pdfs.entries.get_mut(&key) {
-                        entry.tab_id = Some(tid);
+                    if let Some(entry) = pdfs.entries.get_mut(&key)
+                        && let Some(old) = entry.step(PdfPhaseEvent::TabAttached(tid))
+                    {
+                        pdfs.tab_to_file.remove(&old);
                     }
                     pdfs.tab_to_file.insert(tid, key);
                 }
@@ -289,15 +337,7 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                 let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
                 pdfs.entries.insert(
                     key,
-                    PdfPreviewEntry {
-                        token: String::new(),
-                        url: String::new(),
-                        tab_id: None,
-                        bytes_rev: 0,
-                        last_loading: false,
-                        last_load_error: None,
-                        error: Some(err),
-                    },
+                    PdfPreviewEntry { token: String::new(), url: String::new(), bytes_rev: 0, phase: PdfPreviewPhase::Failed(err) },
                 );
                 pdfs.rev = pdfs.rev.wrapping_add(1);
                 crate::plugin_host::bump();
@@ -396,28 +436,27 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             }
             let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
             for ((sid, path), entry) in &pdfs.entries {
-                if entry.error.is_some() || entry.url.is_empty() {
+                if entry.url.is_empty() {
                     continue;
                 }
-                match entry.tab_id {
-                    Some(tid) => match host.tab(tid) {
+                match &entry.phase {
+                    PdfPreviewPhase::Failed(_) => {}
+                    PdfPreviewPhase::Spawning if can_open => {
+                        need_open.push((sid.clone(), path.clone(), entry.url.clone()));
+                    }
+                    PdfPreviewPhase::Spawning => {}
+                    PdfPreviewPhase::Attached { tab_id, last_loading, last_load_error } => match host.tab(*tab_id) {
                         Some(tab) => {
-                            if tab.loading != entry.last_loading || tab.load_error != entry.last_load_error {
+                            if tab.loading != *last_loading || tab.load_error != *last_load_error {
                                 state_changed = true;
                             }
                             if is_drifted_url(&tab.url, &entry.url) {
-                                drifted.push((sid.clone(), tid, entry.url.clone(), tab.url.clone()));
+                                drifted.push((sid.clone(), *tab_id, entry.url.clone(), tab.url.clone()));
                             }
                         }
-                        None if can_open => {
-                            need_open.push((sid.clone(), path.clone(), entry.url.clone()));
-                        }
+                        None if can_open => need_open.push((sid.clone(), path.clone(), entry.url.clone())),
                         None => {}
                     },
-                    None if can_open => {
-                        need_open.push((sid.clone(), path.clone(), entry.url.clone()));
-                    }
-                    None => {}
                 }
             }
         }
@@ -429,18 +468,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             let key = (sid, path);
             let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
             if let Some(entry) = pdfs.entries.get_mut(&key) {
-                if let Some(old) = entry.tab_id.replace(tid) {
+                if let Some(old) = entry.step(PdfPhaseEvent::TabAttached(tid)) {
                     pdfs.tab_to_file.remove(&old);
                 }
                 pdfs.tab_to_file.insert(tid, key);
             }
         }
         for (sid, tid, own_url, clicked_url) in drifted {
-            if app.use_mock_browser() {
-                app.workspace_panes.browser.host.set_mock_page(tid, &own_url, "");
-            } else {
-                app.workspace_panes.browser.host.navigate_with_policy(tid, &own_url, false);
-            }
+            navigate_pdf_tab(app, tid, &own_url, "");
             if app.external_url_allowed_for_session(Some(&sid), &clicked_url) {
                 app.route_web_or_app_link(Some(&sid), &clicked_url, LinkSource::FileViewer, None, tx);
             }
@@ -451,7 +486,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             pdfs.entries
                 .iter()
                 .filter_map(|(k, e)| {
-                    let tab = host.tab(e.tab_id?)?;
+                    let tab = host.tab(e.tab_id()?)?;
                     Some((k.clone(), tab.loading, tab.load_error.clone()))
                 })
                 .collect()
@@ -461,8 +496,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             pdfs.last_status_seq = status_seq;
             for (k, loading, load_error) in snaps {
                 if let Some(e) = pdfs.entries.get_mut(&k) {
-                    e.last_loading = loading;
-                    e.last_load_error = load_error;
+                    e.step(PdfPhaseEvent::SnapshotSynced { loading, load_error });
                 }
             }
             pdfs.rev = pdfs.rev.wrapping_add(1);
@@ -493,8 +527,8 @@ pub fn doc_version_stamp(app: &App, sid: &str, path: &str) -> u64 {
         if let Some(pdfs) = app.kernel.slots.try_untracked(&PDF_PREVIEWS)
             && let Some(entry) = pdfs.entries.get(&(sid.to_owned(), path.to_owned()))
         {
-            (entry.bytes_rev, entry.tab_id, entry.error.as_deref()).hash(&mut h);
-            if let Some(tid) = entry.tab_id {
+            (entry.bytes_rev, entry.tab_id(), entry.error()).hash(&mut h);
+            if let Some(tid) = entry.tab_id() {
                 if let Some(tab) = browser.host.tab(tid) {
                     (tab.loading, tab.load_error.as_deref()).hash(&mut h);
                 }
@@ -550,11 +584,20 @@ fn open_pdf_tab(app: &mut App, url: &str, path: &str) -> u64 {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn navigate_pdf_tab(app: &mut App, tid: u64, url: &str, title: &str) {
+    if app.use_mock_browser() {
+        app.workspace_panes.browser.host.set_mock_page(tid, url, title);
+    } else {
+        app.workspace_panes.browser.host.navigate_with_policy(tid, url, false);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn cleanup_removed_entry(app: &mut App, entry: PdfPreviewEntry) {
     if let Ok(srv) = PdfHttpServer::global() {
         srv.revoke(&entry.token);
     }
-    if let Some(tid) = entry.tab_id {
+    if let Some(tid) = entry.tab_id() {
         let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
         pdfs.tab_to_file.remove(&tid);
         if pdfs.focused_tab == Some(tid) {

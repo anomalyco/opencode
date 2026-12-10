@@ -56,19 +56,51 @@ fn tab_rejected_and_loading(app: &App, host_id: u64) -> (u64, bool) {
     app.workspace_panes.browser.host.tab(host_id).map_or((0, false), |t| (t.rejected, t.loading))
 }
 
+impl WaitLoadState {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        host_id: u64, wire_tab_id: String, preview_path: Option<String>, close_on_fail: bool,
+        saw_loading: bool, commit_base: settle::CommitBaseline, prev_rejected: u64, now: Instant,
+    ) -> Self {
+        Self {
+            host_id, wire_tab_id, preview_path, close_on_fail, saw_loading, commit_base,
+            history_from: None, same_doc: None, prev_rejected, started_at: now, deadline: now + LOAD_TIMEOUT,
+        }
+    }
+}
+
 fn ok_wire_tab(att: &SessionAttachment, app: &App, host_id: u64, missing: &str) -> Result<StepOutcome, Outcome> {
     let tab = att.wire_tab(app, host_id).ok_or_else(|| op_fail(missing))?;
     Ok(StepOutcome::Done(Outcome::ok(serde_json::to_value(tab).unwrap_or(Value::Null), Vec::new())))
 }
 
+fn ok_tabs_state(att: &mut SessionAttachment, app: &mut App) -> Result<StepOutcome, Outcome> {
+    let (state, _) = att.sync_tabs(app);
+    Ok(StepOutcome::Done(Outcome::ok(serde_json::to_value(state).unwrap_or(Value::Null), Vec::new())))
+}
+
+fn require_preview_path(cmd: &Command) -> Result<&str, Outcome> {
+    cmd.action
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, "Missing path."))
+}
+
+fn prepare_agent_nav(
+    att: &SessionAttachment, app: &mut App, host_id: u64, mark_unseen: bool,
+) -> (settle::CommitBaseline, u64) {
+    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    if mark_unseen {
+        app.mark_browser_tab_unseen(host_id);
+    }
+    let commit_base = commit_baseline(att, app, host_id, super::wake::is_fresh_residency(app, host_id));
+    let (prev_rejected, _) = tab_rejected_and_loading(app, host_id);
+    (commit_base, prev_rejected)
+}
+
 fn tab_or_preview_outcome(
-    att: &SessionAttachment,
-    app: &App,
-    host_id: u64,
-    wire_tab_id: &str,
-    preview_path: Option<&str>,
-    missing_code: &'static str,
-    missing_msg: &str,
+    att: &SessionAttachment, app: &App, host_id: u64, wire_tab_id: &str,
+    preview_path: Option<&str>, missing_code: &'static str, missing_msg: &str,
 ) -> Outcome {
     let Some(wire) = att.wire_tab(app, host_id) else {
         return Outcome::fail(missing_code, missing_msg);
@@ -82,60 +114,29 @@ fn tab_or_preview_outcome(
 
 #[allow(clippy::too_many_arguments)]
 fn finish_mock_or_wait_load(
-    att: &mut SessionAttachment,
-    app: &mut App,
-    host_id: u64,
-    wire_tab_id: String,
-    preview_path: Option<String>,
-    close_on_fail: bool,
-    commit_base: settle::CommitBaseline,
-    prev_rejected: u64,
-    now: Instant,
-    missing_code: &'static str,
-    missing_msg: &str,
+    att: &mut SessionAttachment, app: &mut App, host_id: u64, wire_tab_id: String,
+    preview_path: Option<String>, close_on_fail: bool, commit_base: settle::CommitBaseline,
+    prev_rejected: u64, now: Instant, missing_code: &'static str, missing_msg: &str,
 ) -> StepOutcome {
     if app.use_mock_browser() {
         let _ = att.sync_tabs(app);
         return StepOutcome::Done(tab_or_preview_outcome(
-            att,
-            app,
-            host_id,
-            &wire_tab_id,
-            preview_path.as_deref(),
-            missing_code,
-            missing_msg,
+            att, app, host_id, &wire_tab_id, preview_path.as_deref(), missing_code, missing_msg,
         ));
     }
     let (_, saw_loading) = tab_rejected_and_loading(app, host_id);
-    StepOutcome::Pending(ExecPhase::WaitLoad(WaitLoadState {
-        host_id,
-        wire_tab_id,
-        preview_path,
-        close_on_fail,
-        saw_loading,
-        commit_base,
-        history_from: None,
-        same_doc: None,
-        prev_rejected,
-        started_at: now,
-        deadline: now + LOAD_TIMEOUT,
-    }))
+    StepOutcome::Pending(ExecPhase::WaitLoad(WaitLoadState::new(
+        host_id, wire_tab_id, preview_path, close_on_fail, saw_loading, commit_base, prev_rejected, now,
+    )))
 }
 
 /// Dispatches navigation and tab-lifecycle actions. Returns `None` if the action belongs to
 /// another family.
 pub(super) fn try_start(
-    att: &mut SessionAttachment,
-    app: &mut App,
-    cmd: &Command,
-    now: Instant,
-    tx: &mut Tx,
+    att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant, tx: &mut Tx,
 ) -> Option<StepOutcome> {
     let res = match cmd.action_type()? {
-        "tabs.list" => {
-            let (state, _) = att.sync_tabs(app);
-            Ok(StepOutcome::Done(Outcome::ok(serde_json::to_value(state).unwrap_or(Value::Null), Vec::new())))
-        }
+        "tabs.list" => ok_tabs_state(att, app),
         "tabs.open" => start_tabs_open(att, app, cmd, now),
         "tabs.focus" => exec_tabs_focus(att, app, cmd),
         "tabs.close" => exec_tabs_close(att, app, cmd, tx),
@@ -224,23 +225,15 @@ fn start_tabs_open(
     if focus {
         att.agent_tab_id = Some(wire_tab_id.clone());
     }
-    if target_url == "about:blank" || app.use_mock_browser() {
+    if target_url == "about:blank" {
         return ok_wire_tab(att, app, host_id, "Tab disappeared.");
     }
-    let (prev_rejected, saw_loading) = tab_rejected_and_loading(app, host_id);
-    Ok(StepOutcome::Pending(ExecPhase::WaitLoad(WaitLoadState {
-        host_id,
-        wire_tab_id,
-        preview_path: None,
-        close_on_fail: true,
-        saw_loading,
-        commit_base: commit_baseline(att, app, host_id, true),
-        history_from: None,
-        same_doc: None,
-        prev_rejected,
-        started_at: now,
-        deadline: now + LOAD_TIMEOUT,
-    })))
+    let (prev_rejected, _) = tab_rejected_and_loading(app, host_id);
+    let commit_base = commit_baseline(att, app, host_id, true);
+    Ok(finish_mock_or_wait_load(
+        att, app, host_id, wire_tab_id, None, true, commit_base, prev_rejected, now,
+        failure_code::OPERATION_FAILED, "Tab disappeared.",
+    ))
 }
 
 /// Whether an agent's show request (`tabs.open` with `focus`, `tabs.focus`) selects its tab. Not
@@ -297,34 +290,20 @@ fn exec_tabs_focus(att: &mut SessionAttachment, app: &mut App, cmd: &Command) ->
     ok_wire_tab(att, app, host_id, "Tab unavailable.")
 }
 
-fn exec_tabs_close(
-    att: &mut SessionAttachment,
-    app: &mut App,
-    cmd: &Command,
-    tx: &mut Tx,
-) -> Result<StepOutcome, Outcome> {
+fn exec_tabs_close(att: &mut SessionAttachment, app: &mut App, cmd: &Command, tx: &mut Tx) -> Result<StepOutcome, Outcome> {
     let (_, host_id) = resolve_tab_id(att, app, cmd)?;
     let sid = att.session_id.clone();
     app.close_browser_tab_for_session(&sid, host_id, tx);
-    let (state, _) = att.sync_tabs(app);
-    Ok(StepOutcome::Done(Outcome::ok(serde_json::to_value(state).unwrap_or(Value::Null), Vec::new())))
+    ok_tabs_state(att, app)
 }
 
-fn start_navigate(
-    att: &mut SessionAttachment,
-    app: &mut App,
-    cmd: &Command,
-    now: Instant,
-) -> Result<StepOutcome, Outcome> {
+fn start_navigate(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
     require_remote_proxy_if_remote(att, app)?;
     let wire_id = cmd_tab_id(cmd)?;
     let raw_url = require_str_arg(cmd, "url", "Missing url.")?;
     let host_id = resolve_tab_and_guard(att, app, wire_id, "navigate")?;
     let candidate = normalize_nav_url(att, app, raw_url)?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
-    app.mark_browser_tab_unseen(host_id);
-    let commit_base = commit_baseline(att, app, host_id, super::wake::is_fresh_residency(app, host_id));
-    let (prev_rejected, _) = tab_rejected_and_loading(app, host_id);
+    let (commit_base, prev_rejected) = prepare_agent_nav(att, app, host_id, true);
     match app.resolve_preview_target(Some(&att.session_id), &candidate, true) {
         crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
             app.reopen_resolved_preview_tab(host_id, Some(&att.session_id), &display_url, spec);
@@ -390,33 +369,16 @@ fn start_history(
         let _ = att.sync_tabs(app);
         return ok_wire_tab(att, app, host_id, "Tab unavailable.");
     }
-    Ok(StepOutcome::Pending(ExecPhase::WaitLoad(WaitLoadState {
-        host_id,
-        wire_tab_id: wire_id.to_owned(),
-        preview_path: None,
-        close_on_fail: false,
-        saw_loading: false,
-        commit_base,
-        history_from,
-        same_doc,
-        prev_rejected,
-        started_at: now,
-        deadline: now + LOAD_TIMEOUT,
-    })))
+    let mut state = WaitLoadState::new(host_id, wire_id.to_owned(), None, false, false, commit_base, prev_rejected, now);
+    state.history_from = history_from;
+    state.same_doc = same_doc;
+    Ok(StepOutcome::Pending(ExecPhase::WaitLoad(state)))
 }
 
-fn start_reload(
-    att: &mut SessionAttachment,
-    app: &mut App,
-    cmd: &Command,
-    now: Instant,
-) -> Result<StepOutcome, Outcome> {
+fn start_reload(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
     let (wire_id, host_id) = resolve_guarded_tab(att, app, cmd, "reload")?;
     let ignore_cache = cmd.action.get("ignoreCache").and_then(Value::as_bool).unwrap_or(false);
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
-    app.mark_browser_tab_unseen(host_id);
-    let commit_base = commit_baseline(att, app, host_id, super::wake::is_fresh_residency(app, host_id));
-    let (prev_rejected, _) = tab_rejected_and_loading(app, host_id);
+    let (commit_base, prev_rejected) = prepare_agent_nav(att, app, host_id, true);
     super::wake::reload_or_wake(app, host_id, ignore_cache)?;
     Ok(finish_mock_or_wait_load(
         att, app, host_id, wire_id.to_owned(), None, false, commit_base, prev_rejected, now,
@@ -432,18 +394,8 @@ fn exec_stop(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Resul
     ok_wire_tab(att, app, host_id, "Tab unavailable.")
 }
 
-fn start_preview(
-    att: &mut SessionAttachment,
-    app: &mut App,
-    cmd: &Command,
-    now: Instant,
-    tx: &mut Tx,
-) -> Result<StepOutcome, Outcome> {
-    let path = cmd
-        .action
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, "Missing path."))?;
+fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant, tx: &mut Tx) -> Result<StepOutcome, Outcome> {
+    let path = require_preview_path(cmd)?;
     if !super::super::pending_previews::is_html_preview_request(att, app, path) {
         return Ok(StepOutcome::Done(super::super::pending_previews::request(att, app, path, tx)));
     }
@@ -495,24 +447,13 @@ fn start_preview(
     ))
 }
 
-fn start_navigate_path(
-    att: &mut SessionAttachment,
-    app: &mut App,
-    cmd: &Command,
-    now: Instant,
-) -> Result<StepOutcome, Outcome> {
+fn start_navigate_path(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
     let wire_id = cmd_tab_id(cmd)?;
-    let path = cmd
-        .action
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, "Missing path."))?;
+    let path = require_preview_path(cmd)?;
     let host_id = resolve_tab_and_guard(att, app, wire_id, "navigate")?;
     let (display_url, spec) = resolve_workspace_preview(att, app, path)
         .map_err(|msg| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, msg))?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
-    let commit_base = commit_baseline(att, app, host_id, super::wake::is_fresh_residency(app, host_id));
-    let (prev_rejected, _) = tab_rejected_and_loading(app, host_id);
+    let (commit_base, prev_rejected) = prepare_agent_nav(att, app, host_id, false);
     app.reopen_resolved_preview_tab(host_id, Some(&att.session_id), &display_url, spec);
     att.agent_tab_id = Some(wire_id.to_owned());
     Ok(finish_mock_or_wait_load(

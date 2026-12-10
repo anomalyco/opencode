@@ -21,12 +21,3 @@ impl KeyMatch for DesktopKeys {
         Bind::CopySelection.matches_tx(ev, tx)
     }
 }
-
-/// Desktop frame-trace hooks for `CodeViewer::trace`.
-pub fn trace_hooks() -> TraceHooks {
-    TraceHooks {
-        on: crate::files::trace::on,
-        view: crate::files::trace::view,
-        row: crate::files::trace::row,
-    }
-}
