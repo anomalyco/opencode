@@ -287,7 +287,7 @@ fn save(host: &mut dyn TerminalSurfaceHost, r: Field, tx: &mut Tx) {
         }
         let before = (tab.title.clone(), tab.custom_title);
         if let Some(t) = &title {
-            tab.title = t.clone();
+            tab.title.clone_from(t);
             tab.custom_title = true;
         }
         before

@@ -245,7 +245,7 @@ pub fn scroll_to_heading(
                 }
                 PreparedDoc::Eager(eager) => {
                     let h = eager.headings.iter().find(|h| h.slug.as_ref() == want)?;
-                    let scoped = format!("{}/{}", flat_scope_key(sid, path), heading_key(&h.slug));
+                    let scoped = [flat_scope_key(sid, path).as_str(), "/", heading_key(&h.slug).as_str()].concat();
                     Some((None, scoped))
                 }
             }

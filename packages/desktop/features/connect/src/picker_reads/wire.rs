@@ -213,6 +213,8 @@ pub(crate) struct PickerReadReply {
     pub client_error: bool,
 }
 
+#[cold]
+#[inline(never)]
 fn json_err(e: serde_json::Error) -> String { e.to_string() }
 
 /// Zero-DOM streaming RFC 8259 JSON scanner shared by picker slim encoders and `/api/integration`.

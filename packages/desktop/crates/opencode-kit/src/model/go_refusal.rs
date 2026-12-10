@@ -4,6 +4,8 @@
 //! Any provider can send an error body, so only HTTPS actions pointing at `opencode.ai` (or a
 //! subdomain of `opencode.ai`) without embedded credentials are accepted.
 
+use std::fmt::Write as _;
+
 use serde_json::Value;
 
 /// The next step OpenCode Console offers on a Go refusal; clients label it by kind and open its URL.
@@ -273,7 +275,7 @@ fn sanitize_console_https_url(raw: &str) -> Option<String> {
     out.push_str(&host);
     if let Some(p) = port {
         out.push(':');
-        out.push_str(&p.to_string());
+        write!(out, "{p}").ok();
     }
     if tail.is_empty() || tail.starts_with('?') || tail.starts_with('#') {
         out.push('/');

@@ -75,7 +75,7 @@ impl LabelDoc for Table {
         let Some((r, c)) = self.coordinates(hit.row) else { return };
         let scope = delimited::scroll_key(sid, path);
         tx.scroll_center_in_instant(&scope, delimited::row_key(r));
-        tx.scroll_into_view_in(scope, format!("{}/{}", delimited::row_key(r), delimited::cell_key(r, c)));
+        tx.scroll_into_view_in(scope, [delimited::row_key(r).as_str(), "/", delimited::cell_key(r, c).as_str()].concat());
     }
 }
 

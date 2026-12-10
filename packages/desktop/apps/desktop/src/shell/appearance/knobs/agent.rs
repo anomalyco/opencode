@@ -230,7 +230,7 @@ fn near(groups: &[&'static Group], name: &str) -> Vec<String> {
         key.contains(&needle) || needle.contains(&key)
     };
     let pairs = groups.iter().flat_map(|group| group.knobs.iter().map(move |knob| (group, knob)));
-    pairs.filter(|(_, knob)| matched(knob.name)).take(5).map(|(group, knob)| format!("{}/{}", group.name, knob.name)).collect()
+    pairs.filter(|(_, knob)| matched(knob.name)).take(5).map(|(group, knob)| [group.name, "/", knob.name].concat()).collect()
 }
 
 /// The one knob `name` names, in `group` when given; an error lists the groups when it can't
@@ -261,7 +261,7 @@ fn not_found(groups: &[&'static Group], group: Option<&str>, name: &str) -> Stri
 #[cold]
 #[inline(never)]
 fn ambiguous(name: &str, many: &[(&'static Group, &'static Knob)]) -> String {
-    let pairs: Vec<String> = many.iter().map(|(group, knob)| format!("{}/{}", group.name, knob.name)).collect();
+    let pairs: Vec<String> = many.iter().map(|(group, knob)| [group.name, "/", knob.name].concat()).collect();
     format!("Which {name:?}? {}; pass one as group.", join(pairs.iter().map(String::as_str), ""))
 }
 

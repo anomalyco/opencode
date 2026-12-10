@@ -45,7 +45,7 @@ impl ImportConfig {
     /// The groups the running build has cut over: only their files are scanned, imported,
     /// verified and retired; every other file is left as it is, unread.
     pub fn groups(mut self, groups: &[ImportGroup]) -> ImportConfig {
-        self.groups = groups.to_vec();
+        groups.clone_into(&mut self.groups);
         self
     }
 

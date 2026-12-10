@@ -282,8 +282,8 @@ impl SessionReview {
             drop_off_ui((prepared, diffs, narrow));
             return AppliedPrepared { changed: false, within_budget, reopen: Vec::new(), cache, focus };
         }
-        self.branch_current = branch_current.clone();
-        self.branch_default = branch_default.clone();
+        self.branch_current.clone_from(&branch_current);
+        self.branch_default.clone_from(&branch_default);
         let reopen: Vec<String> = prepared.folders.iter().filter(|p| self.tree.is_expanded(p)).cloned().collect();
         self.generation += 1;
         let mut next_diffs = diffs.into_state_reusing(existing_cache.map(|c| &c.files));

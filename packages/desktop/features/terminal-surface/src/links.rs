@@ -395,7 +395,7 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
             let abs = if opencode_kit::path::is_absolute(&path) || folder.is_empty() {
                 path
             } else {
-                format!("{}/{}", folder.replace('\\', "/").trim_end_matches('/'), path.trim_start_matches("./"))
+                [folder.replace('\\', "/").trim_end_matches('/'), "/", path.trim_start_matches("./")].concat()
             };
             match line {
                 Some(n) => format!("{abs}:{n}"),

@@ -247,7 +247,7 @@ fn build_menu(s: &dyn SettingsHost, agent_id: &str, select_label: &str, default_
         let group_label = items.first().map_or_else(|| provider.clone(), |m| m.group.to_string());
         let mut sub = Menu::new(group_label.clone());
         for m in items {
-            let base = format!("{}/{}", m.provider(), m.id());
+            let base = [m.provider(), "/", m.id()].concat();
             if m.variants.is_empty() {
                 let checked = current == base;
                 sub = sub.item(Item::new(base, m.name.to_string()).checked(checked));

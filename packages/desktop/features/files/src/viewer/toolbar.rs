@@ -169,6 +169,8 @@ fn on_copy_content(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx)
     host.toast_succeed(opencode_i18n::t!("common.copied").to_owned(), String::new());
 }
 
+#[cold]
+#[inline(never)]
 fn plain_error(raw: &str) -> String {
     let e = raw.trim();
     let e = match e.rfind(" (os error ") {

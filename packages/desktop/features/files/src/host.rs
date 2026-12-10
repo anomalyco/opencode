@@ -158,6 +158,8 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         String::new()
     }
     /// Formats a failed file read into a user-facing description.
+    #[cold]
+    #[inline(never)]
     fn format_wire_error(&self, what: &str, error: &WireError) -> String {
         let server = self.server_label();
         if server.is_empty() {

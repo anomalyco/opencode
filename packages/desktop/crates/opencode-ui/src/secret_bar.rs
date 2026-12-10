@@ -98,6 +98,8 @@ impl BarState {
         self.value.focused = false;
     }
 
+    #[cold]
+    #[inline(never)]
     fn fail(&mut self, msg: &str, focus: Option<bool>) -> String {
         let owned = msg.to_owned();
         self.error = Some(owned.clone());
