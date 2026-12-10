@@ -317,8 +317,9 @@ fn help() -> Vec<MenuItem<App>> {
         act_item(m, "Help/SupportForum", t!("desktop.menu.supportForum"), Act::Open("https://discord.com/invite/opencode")),
         act_item(m, "Help/ExportLogs", t!("desktop.menu.exportLogs"), Act::ExportLogs),
         MenuItem::separator().menu("Help"),
-        act_item(m, "Help/ShareFeedback", t!("desktop.menu.shareFeedback"), Act::Open("https://github.com/anomalyco/opencode/issues/new?template=feature_request.yml")),
-        act_item(m, "Help/ReportBug", t!("desktop.menu.reportBug"), Act::Open("https://github.com/anomalyco/opencode/issues/new?template=bug_report.yml")),
+        // Unlike Desktop (`packages/app/src/shell/commands/desktop-menu.ts`), feedback and bugs go to this repo.
+        act_item(m, "Help/ShareFeedback", t!("desktop.menu.shareFeedback"), Act::Open("https://github.com/anomalyco/opencode-rune/issues/new?labels=enhancement")),
+        act_item(m, "Help/ReportBug", t!("desktop.menu.reportBug"), Act::Open("https://github.com/anomalyco/opencode-rune/issues/new?labels=bug")),
     ]
 }
 

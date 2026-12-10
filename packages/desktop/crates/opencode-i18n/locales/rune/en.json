@@ -161,6 +161,8 @@
   "rune.command.diag.saveCapture": "Save diagnostic capture",
   "rune.command.diag.saveCapture.description": "Freeze a privacy-safe .runecap v1 snapshot (no text, dynamic keys, or secrets)",
   "rune.command.edit.pastePlain": "Paste as plain text",
+  "rune.command.feedback": "Send feedback",
+  "rune.command.feedback.description": "Report a bug or share an idea on GitHub",
   "rune.command.file.browse": "Browse files",
   "rune.command.file.tab.new": "New tab in the pane",
   "rune.command.file.tab.next": "Next tab in the pane",

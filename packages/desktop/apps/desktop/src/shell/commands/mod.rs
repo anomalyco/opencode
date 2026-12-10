@@ -404,6 +404,14 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
         CommandEntry::<App>::from_key("zoom-reset", opencode_i18n::key!("desktop.menu.actualSize"), order::ZOOM_RESET, |s, tx| s.zoom_by(0, tx))
             .bind_id(Bind::ZoomReset.id()),
     );
+    // Beyond Desktop: the same link as Help & feedback (`settings/general/general.tsx`), from the composer.
+    b.add_command(
+        CommandEntry::<App>::from_key("feedback", opencode_i18n::key!("rune.command.feedback"), order::FEEDBACK, |_, tx| {
+            crate::open_in::open_external(tx, "https://opencode.ai/desktop-feedback");
+        })
+        .describe(opencode_i18n::key!("rune.command.feedback.description"))
+        .slash("feedback"),
+    );
     // Desktop's `logs.export` (`shell/commands/desktop.tsx`), beside the app menu's Export Logs….
     #[cfg(not(target_arch = "wasm32"))]
     b.add_command(CommandEntry::<App>::from_key(

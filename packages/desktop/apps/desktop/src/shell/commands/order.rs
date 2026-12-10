@@ -98,6 +98,7 @@ pub const PROMPT_STOP: u16 = 505;
 pub const PROVIDER_CONNECT: u16 = 510;
 pub const SECRET_SET: u16 = 515;
 pub const EGG_PLAY: u16 = 520;
+pub const FEEDBACK: u16 = 525;
 #[cfg(not(target_arch = "wasm32"))]
 pub const LOGS_EXPORT: u16 = 530;
 #[cfg(not(target_arch = "wasm32"))]
