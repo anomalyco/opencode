@@ -19,8 +19,9 @@ use super::super::http::AbortHandle;
 use super::super::stream_mux::{ClientMux, MuxConfig, MuxStream, ReadOutcome};
 use super::super::stream_wire::ResetCode;
 use super::super::types::{
-    LocationRef, MuxCloseInfo, STREAM_CAPABILITY, STREAM_PROTOCOL_VERSION, TUNNEL_CHUNK_BYTES,
-    TunnelTarget, TunnelUpgradeError, TunnelUpgradeFailureKind,
+    LocationRef, MuxCloseInfo, RpcCallError, STREAM_CAPABILITY, STREAM_PROTOCOL_VERSION,
+    TUNNEL_CHUNK_BYTES, TunnelRead, TunnelTarget, TunnelTicket, TunnelUpgradeError,
+    TunnelUpgradeFailureKind,
 };
 use super::client::{PREWARM_WAIT_TIMEOUT, open_authenticated_websocket};
 use super::diag::{
@@ -44,6 +45,50 @@ fn wait_slice<'a, T>(cv: &Condvar, guard: std::sync::MutexGuard<'a, T>, until: I
     }
     let wait = until.saturating_duration_since(now).min(MODE_WAIT_SLICE);
     Some(cv.wait_timeout(guard, wait).unwrap_or_else(PoisonError::into_inner).0)
+}
+
+/// Shared remote attachment RPC endpoint coordinates (`server`, `location`, `session_id`, `connection_id`).
+struct AttachmentEndpoint {
+    server: Server,
+    location: LocationRef,
+    session_id: String,
+    connection_id: String,
+}
+
+impl AttachmentEndpoint {
+    fn ticket(&self, abort: &AbortHandle) -> Result<TunnelTicket, TunnelUpgradeError> {
+        self.server.browser_rpc_tunnel_ticket(
+            &self.location, &self.session_id, &self.connection_id, STREAM_PROTOCOL_VERSION, abort,
+        )
+    }
+
+    fn open_ws(&self, ticket: &TunnelTicket) -> Result<tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>, TunnelUpgradeError> {
+        open_authenticated_websocket(&self.server, &self.location, &self.session_id, &self.connection_id, ticket)
+    }
+
+    fn grant(&self, target: &TunnelTarget, extra_ports: &[u16]) {
+        let _ = self.server.browser_rpc_tunnel_grant(
+            &self.location, &self.session_id, &self.connection_id, target, extra_ports,
+        );
+    }
+
+    fn open(&self, target: &TunnelTarget, abort: &AbortHandle) -> Result<String, RpcCallError> {
+        self.server.browser_rpc_tunnel_open(&self.location, &self.session_id, &self.connection_id, target, abort)
+    }
+
+    fn read(&self, tunnel_id: &str, abort: &AbortHandle) -> Result<TunnelRead, RpcCallError> {
+        self.server.browser_rpc_tunnel_read(&self.location, &self.session_id, &self.connection_id, tunnel_id, abort)
+    }
+
+    fn write(&self, tunnel_id: &str, data: &[u8], end: bool, abort: &AbortHandle) -> Result<(), RpcCallError> {
+        self.server.browser_rpc_tunnel_write_abortable(
+            &self.location, &self.session_id, &self.connection_id, tunnel_id, data, end, abort,
+        )
+    }
+
+    fn close(&self, tunnel_id: &str) {
+        let _ = self.server.browser_rpc_tunnel_close(&self.location, &self.session_id, &self.connection_id, tunnel_id);
+    }
 }
 
 /// Explicit negotiated transport state machine for one remote attachment.
@@ -79,10 +124,7 @@ impl TransportState {
 
     fn advertises_stream(&self) -> bool {
         match self {
-            Self::Prewarming { .. }
-            | Self::Retrying { .. }
-            | Self::Stream(_)
-            | Self::Failed(_) => true,
+            Self::Prewarming { .. } | Self::Retrying { .. } | Self::Stream(_) | Self::Failed(_) => true,
             Self::Legacy { advertised_stream } => *advertised_stream,
             Self::Pending | Self::Disposed => false,
         }
@@ -180,7 +222,6 @@ fn step_transport(state: &mut TransportState, event: TransportEvent) -> Transpor
     }
 }
 
-/// Thread-safe controller for negotiated transport state and per-target `tunnel.grant` gates.
 type StreamClosedSlot = Arc<Mutex<Option<Box<dyn FnOnce(MuxCloseInfo) + Send + 'static>>>>;
 
 enum PrewarmAttempt {
@@ -189,11 +230,9 @@ enum PrewarmAttempt {
     Failed(UpgradePhase, TunnelUpgradeError),
 }
 
+/// Thread-safe controller for negotiated transport state and per-target `tunnel.grant` gates.
 pub(super) struct TransportController {
-    server: Server,
-    location: LocationRef,
-    session_id: String,
-    connection_id: String,
+    endpoint: Arc<AttachmentEndpoint>,
     diag: Option<TunnelDiagSink>,
     prewarm_abort: AbortHandle,
     state: Mutex<TransportState>,
@@ -210,10 +249,7 @@ impl TransportController {
         diag: Option<TunnelDiagSink>,
     ) -> Self {
         Self {
-            server,
-            location,
-            session_id,
-            connection_id,
+            endpoint: Arc::new(AttachmentEndpoint { server, location, session_id, connection_id }),
             diag,
             prewarm_abort: AbortHandle::new(),
             state: Mutex::new(TransportState::Pending),
@@ -231,10 +267,22 @@ impl TransportController {
     pub fn mode_tag(&self) -> TransportModeTag { lock(&self.state).tag() }
 
     pub fn stream_active(&self) -> bool {
-        matches!(&*lock(&self.state), TransportState::Stream(m) if !m.is_closed())
+        let g = lock(&self.state);
+        matches!(&*g, TransportState::Stream(m) if !m.is_closed())
     }
 
     pub fn advertises_stream(&self) -> bool { lock(&self.state).advertises_stream() }
+
+    fn is_disposed(&self) -> bool {
+        let g = lock(&self.state);
+        matches!(*g, TransportState::Disposed)
+    }
+
+    fn step(&self, event: TransportEvent) -> TransportEffect {
+        let effect = step_transport(&mut lock(&self.state), event);
+        self.cv.notify_all();
+        effect
+    }
 
     /// Activates the negotiated transport once `attached` arrives (`network.ts:179-194`).
     pub fn activate(
@@ -249,12 +297,10 @@ impl TransportController {
         let forced_legacy = std::env::var("OPENCODE_BROWSER_TUNNEL_TRANSPORT")
             .ok()
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("legacy"));
-        let effect = {
-            let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            step_transport(&mut g, TransportEvent::Activate { server_advertised, forced_legacy })
-        };
-        self.cv.notify_all();
-        if matches!(effect, TransportEffect::SpawnPrewarm) {
+        if matches!(
+            self.step(TransportEvent::Activate { server_advertised, forced_legacy }),
+            TransportEffect::SpawnPrewarm
+        ) {
             let ctrl = self.clone();
             std::thread::Builder::new()
                 .name("browser-tunnel-prewarm".into())
@@ -274,20 +320,18 @@ impl TransportController {
         let mut ready_cb = Some(on_stream_ready);
         let closed_slot: StreamClosedSlot = Arc::new(Mutex::new(Some(on_stream_closed)));
         loop {
-            let attempt = match *self.state.lock().unwrap_or_else(PoisonError::into_inner) {
-                TransportState::Prewarming { attempt } => attempt,
-                _ => return,
+            let attempt = {
+                let g = lock(&self.state);
+                match *g {
+                    TransportState::Prewarming { attempt } => attempt,
+                    _ => return,
+                }
             };
             self.emit_diag(TunnelDiag::PrewarmStarted { attempt });
             match self.attempt_prewarm_once(&closed_slot, &on_reset_pools) {
                 PrewarmAttempt::Disposed => return,
                 PrewarmAttempt::Connected(mux) => {
-                    let effect = {
-                        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                        step_transport(&mut g, TransportEvent::StreamReady(mux))
-                    };
-                    self.cv.notify_all();
-                    if let TransportEffect::CloseMux(m) = effect {
+                    if let TransportEffect::CloseMux(m) = self.step(TransportEvent::StreamReady(mux)) {
                         m.close(1000, "desktop detached");
                         return;
                     }
@@ -298,23 +342,15 @@ impl TransportController {
                     return;
                 }
                 PrewarmAttempt::Failed(phase, err) => {
-                    let kind = err.kind;
-                    let status = err.status_code;
+                    let (kind, status) = (err.kind, err.status_code);
                     let cause = classify_upgrade_cause(kind, status, &err.message);
                     let retryable = is_retryable_upgrade_error(&err);
                     let effect = {
-                        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        let mut g = lock(&self.state);
                         if matches!(*g, TransportState::Disposed) {
                             return;
                         }
-                        step_transport(
-                            &mut g,
-                            TransportEvent::PrewarmAttemptFailed {
-                                attempt,
-                                error: err,
-                                now: Instant::now(),
-                            },
-                        )
+                        step_transport(&mut g, TransportEvent::PrewarmAttemptFailed { attempt, error: err, now: Instant::now() })
                     };
                     self.cv.notify_all();
                     match effect {
@@ -331,17 +367,15 @@ impl TransportController {
                             if !self.wait_until_retry_or_disposed() {
                                 return;
                             }
-                            let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                            let _ = step_transport(&mut g, TransportEvent::RetryReady);
-                            drop(g);
-                            self.cv.notify_all();
+                            let _ = self.step(TransportEvent::RetryReady);
                         }
                         other => {
                             self.emit_diag(TunnelDiag::PrewarmFailed { attempt, kind, phase, status, cause, retryable });
-                            if let TransportEffect::NotifyStreamClosed(info) = other
-                                && let Some(cb) = lock(&closed_slot).take()
-                            {
-                                cb(info);
+                            if let TransportEffect::NotifyStreamClosed(info) = other {
+                                let cb = lock(&closed_slot).take();
+                                if let Some(cb) = cb {
+                                    cb(info);
+                                }
                             }
                             return;
                         }
@@ -365,40 +399,30 @@ impl TransportController {
         closed_slot: &StreamClosedSlot,
         on_reset_pools: &Arc<dyn Fn() + Send + Sync + 'static>,
     ) -> PrewarmAttempt {
-        let issued = match self.server.browser_rpc_tunnel_ticket(
-            &self.location,
-            &self.session_id,
-            &self.connection_id,
-            STREAM_PROTOCOL_VERSION,
-            &self.prewarm_abort,
-        ) {
+        let issued = match self.endpoint.ticket(&self.prewarm_abort) {
             Ok(t) => t,
             Err(err) => {
-                if self.prewarm_abort.is_aborted() {
-                    return PrewarmAttempt::Disposed;
-                }
-                return PrewarmAttempt::Failed(UpgradePhase::Ticket, err);
+                return if self.prewarm_abort.is_aborted() {
+                    PrewarmAttempt::Disposed
+                } else {
+                    PrewarmAttempt::Failed(UpgradePhase::Ticket, err)
+                };
             }
         };
-        if matches!(*self.state.lock().unwrap_or_else(PoisonError::into_inner), TransportState::Disposed) {
+        if self.is_disposed() {
             return PrewarmAttempt::Disposed;
         }
-        let ws = match open_authenticated_websocket(
-            &self.server,
-            &self.location,
-            &self.session_id,
-            &self.connection_id,
-            &issued,
-        ) {
+        let ws = match self.endpoint.open_ws(&issued) {
             Ok(ws) => ws,
             Err(err) => {
-                if self.prewarm_abort.is_aborted() {
-                    return PrewarmAttempt::Disposed;
-                }
-                return PrewarmAttempt::Failed(UpgradePhase::Handshake, err);
+                return if self.prewarm_abort.is_aborted() {
+                    PrewarmAttempt::Disposed
+                } else {
+                    PrewarmAttempt::Failed(UpgradePhase::Handshake, err)
+                };
             }
         };
-        if matches!(*self.state.lock().unwrap_or_else(PoisonError::into_inner), TransportState::Disposed) {
+        if self.is_disposed() {
             return PrewarmAttempt::Disposed;
         }
 
@@ -410,19 +434,14 @@ impl TransportController {
             MuxConfig::default(),
             Box::new(move |info| {
                 reset_pools();
-                ctrl_closed.emit_diag(TunnelDiag::StreamClosed {
-                    code: info.code,
-                    replaced: info.replaced,
-                });
-                let effect = {
-                    let mut g = ctrl_closed.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    step_transport(&mut g, TransportEvent::StreamClosed(info))
-                };
-                ctrl_closed.cv.notify_all();
-                if let TransportEffect::NotifyStreamClosed(notify_info) = effect
-                    && let Some(cb) = slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+                ctrl_closed.emit_diag(TunnelDiag::StreamClosed { code: info.code, replaced: info.replaced });
+                if let TransportEffect::NotifyStreamClosed(notify_info) =
+                    ctrl_closed.step(TransportEvent::StreamClosed(info))
                 {
-                    cb(notify_info);
+                    let cb = lock(&slot).take();
+                    if let Some(cb) = cb {
+                        cb(notify_info);
+                    }
                 }
             }),
         ) {
@@ -442,25 +461,16 @@ impl TransportController {
         }
         let key = (target.host.to_ascii_lowercase(), target.port);
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        self.grants
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), gate.clone());
+        lock(&self.grants).insert(key.clone(), gate.clone());
         let ctrl = self.clone();
         std::thread::Builder::new()
             .name("browser-tunnel-grant".into())
             .spawn(move || {
-                let _ = ctrl.server.browser_rpc_tunnel_grant(
-                    &ctrl.location,
-                    &ctrl.session_id,
-                    &ctrl.connection_id,
-                    &target,
-                    &extra_ports,
-                );
-                let (lock, cv) = &*gate;
-                *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+                ctrl.endpoint.grant(&target, &extra_ports);
+                let (done_lock, cv) = &*gate;
+                *lock(done_lock) = true;
                 cv.notify_all();
-                let mut map = ctrl.grants.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut map = lock(&ctrl.grants);
                 if map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &gate)) {
                     map.remove(&key);
                 }
@@ -470,7 +480,8 @@ impl TransportController {
 
     fn wait_pending_grant(&self, target: &TunnelTarget, abort: &AbortHandle) {
         let key = (target.host.to_ascii_lowercase(), target.port);
-        let Some(gate) = lock(&self.grants).get(&key).cloned() else { return };
+        let gate = lock(&self.grants).get(&key).cloned();
+        let Some(gate) = gate else { return };
         let deadline = Instant::now() + GRANT_WAIT_TIMEOUT;
         let (done_lock, cv) = &*gate;
         let mut done = lock(done_lock);
@@ -482,15 +493,11 @@ impl TransportController {
 
     /// Opens one upstream stream via the negotiated transport (waiting up to 15 s while
     /// `Pending`, `Prewarming`, or `Retrying`).
-    pub fn open_stream(
-        &self,
-        target: &TunnelTarget,
-        abort: &AbortHandle,
-    ) -> Result<UpstreamStream, String> {
+    pub fn open_stream(&self, target: &TunnelTarget, abort: &AbortHandle) -> Result<UpstreamStream, String> {
         self.wait_pending_grant(target, abort);
         let deadline = Instant::now() + PREWARM_WAIT_TIMEOUT;
         let chosen = {
-            let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut g = lock(&self.state);
             loop {
                 if abort.is_aborted() {
                     return Err("Browser tunnel open was cancelled.".into());
@@ -513,23 +520,8 @@ impl TransportController {
         match chosen {
             Some(mux) => mux.open_stream(target, abort).map(UpstreamStream::Mux),
             None => {
-                let tunnel_id = self
-                    .server
-                    .browser_rpc_tunnel_open(
-                        &self.location,
-                        &self.session_id,
-                        &self.connection_id,
-                        target,
-                        abort,
-                    )
-                    .map_err(|e| e.to_string())?;
-                Ok(UpstreamStream::Legacy(LegacyStream::new(
-                    self.server.clone(),
-                    self.location.clone(),
-                    self.session_id.clone(),
-                    self.connection_id.clone(),
-                    tunnel_id,
-                )))
+                let tunnel_id = self.endpoint.open(target, abort).map_err(|e| e.to_string())?;
+                Ok(UpstreamStream::Legacy(LegacyStream::new(self.endpoint.clone(), tunnel_id)))
             }
         }
     }
@@ -537,12 +529,7 @@ impl TransportController {
     /// Cleanly detaches and closes any live [`ClientMux`] (`1000`, `"desktop detached"`).
     pub fn dispose(&self) {
         self.prewarm_abort.abort();
-        let effect = {
-            let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            step_transport(&mut g, TransportEvent::Dispose)
-        };
-        self.cv.notify_all();
-        if let TransportEffect::CloseMux(m) = effect {
+        if let TransportEffect::CloseMux(m) = self.step(TransportEvent::Dispose) {
             m.close(1000, "desktop detached");
         }
     }
@@ -555,10 +542,7 @@ pub(super) struct LegacyStream {
 }
 
 struct LegacyInner {
-    server: Server,
-    location: LocationRef,
-    session_id: String,
-    connection_id: String,
+    endpoint: Arc<AttachmentEndpoint>,
     tunnel_id: String,
     closed: AtomicBool,
     eof_seen: AtomicBool,
@@ -566,19 +550,10 @@ struct LegacyInner {
 }
 
 impl LegacyStream {
-    fn new(
-        server: Server,
-        location: LocationRef,
-        session_id: String,
-        connection_id: String,
-        tunnel_id: String,
-    ) -> Self {
+    fn new(endpoint: Arc<AttachmentEndpoint>, tunnel_id: String) -> Self {
         Self {
             inner: Arc::new(LegacyInner {
-                server,
-                location,
-                session_id,
-                connection_id,
+                endpoint,
                 tunnel_id,
                 closed: AtomicBool::new(false),
                 eof_seen: AtomicBool::new(false),
@@ -589,10 +564,9 @@ impl LegacyStream {
 
     fn read(&self, buf: &mut [u8], abort: &AbortHandle) -> Result<usize, String> {
         {
-            let mut rb = self.inner.read_buf.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut rb = lock(&self.inner.read_buf);
             if rb.1 < rb.0.len() {
-                let avail = rb.0.len() - rb.1;
-                let take = avail.min(buf.len());
+                let take = (rb.0.len() - rb.1).min(buf.len());
                 buf[..take].copy_from_slice(&rb.0[rb.1..rb.1 + take]);
                 rb.1 += take;
                 if rb.1 >= rb.0.len() {
@@ -605,28 +579,17 @@ impl LegacyStream {
         if self.inner.eof_seen.load(Ordering::Acquire) {
             return Ok(0);
         }
-        let chunk = self
-            .inner
-            .server
-            .browser_rpc_tunnel_read(
-                &self.inner.location,
-                &self.inner.session_id,
-                &self.inner.connection_id,
-                &self.inner.tunnel_id,
-                abort,
-            )
-            .map_err(|e| e.to_string())?;
-        if chunk.eof && chunk.data.is_empty() {
-            self.inner.eof_seen.store(true, Ordering::Release);
-            return Ok(0);
-        }
+        let chunk = self.inner.endpoint.read(&self.inner.tunnel_id, abort).map_err(|e| e.to_string())?;
         if chunk.eof {
             self.inner.eof_seen.store(true, Ordering::Release);
+            if chunk.data.is_empty() {
+                return Ok(0);
+            }
         }
         let take = chunk.data.len().min(buf.len());
         buf[..take].copy_from_slice(&chunk.data[..take]);
         if take < chunk.data.len() {
-            let mut rb = self.inner.read_buf.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut rb = lock(&self.inner.read_buf);
             rb.0 = chunk.data;
             rb.1 = take;
         }
@@ -635,10 +598,7 @@ impl LegacyStream {
 
     fn write_all(&self, data: &[u8], end: bool, abort: &AbortHandle) -> Result<(), String> {
         let send = |chunk: &[u8], last: bool| {
-            self.inner.server.browser_rpc_tunnel_write_abortable(
-                &self.inner.location, &self.inner.session_id, &self.inner.connection_id,
-                &self.inner.tunnel_id, chunk, last, abort,
-            ).map_err(|e| e.to_string())
+            self.inner.endpoint.write(&self.inner.tunnel_id, chunk, last, abort).map_err(|e| e.to_string())
         };
         if data.is_empty() {
             return send(&[], end);
@@ -660,7 +620,7 @@ impl LegacyStream {
 impl LegacyInner {
     fn close_once(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
-            let _ = self.server.browser_rpc_tunnel_close(&self.location, &self.session_id, &self.connection_id, &self.tunnel_id);
+            self.endpoint.close(&self.tunnel_id);
         }
     }
 }

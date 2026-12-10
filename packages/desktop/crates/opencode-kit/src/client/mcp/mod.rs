@@ -7,7 +7,7 @@
 //! `notifications/initialized`) and backs off quietly when the server lacks the experimental route.
 
 use std::net::{Shutdown, TcpStream};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -121,7 +121,7 @@ pub enum ClientMcpStatus {
     Closed,
 }
 
-/// Configuration for [`Server::connect_client_mcp`].
+/// Configuration for [`Server::connect_client_mcp_with`].
 #[derive(Clone, Debug)]
 pub struct ClientMcpOptions {
     pub name: String,
@@ -292,12 +292,6 @@ impl ClientMcp {
         self.status() == ClientMcpStatus::Ready
     }
 
-    /// True when `tools/list` has been answered for at least `min_age` (useful for waiting past the
-    /// server's 100 ms tool-registry debounce in tests or automated launches).
-    pub fn ready_for(&self, min_age: Duration) -> bool {
-        matches!(lock(&self.shared.state).conn, Conn::Open { ready: Some(at), .. } if at.elapsed() >= min_age)
-    }
-
     /// Replaces the advertised tool list and notifies the server (`notifications/tools/list_changed`)
     /// once this socket has listed tools. False only when an open socket negotiated a client
     /// protocol without `notifications/tools/list_changed`, so the caller can reconnect it.
@@ -373,13 +367,6 @@ impl Server {
         }
         params.push(format!("name={}", encode_component(name)));
         format!("{ws_base}/api/experimental/client-mcp?{}", params.join("&"))
-    }
-
-    /// Connects a client MCP WebSocket for `options.directory` and returns its handle and call receiver.
-    pub fn connect_client_mcp(&self, options: ClientMcpOptions, waker: Waker) -> (ClientMcp, Receiver<McpCall>) {
-        let (tx, rx) = channel();
-        let mcp = self.connect_client_mcp_with(options, tx, waker);
-        (mcp, rx)
     }
 
     /// Connects a client MCP WebSocket forwarding incoming `tools/call` requests into `calls`.

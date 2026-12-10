@@ -226,7 +226,10 @@ pub(crate) fn retain_user_files_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc
     evicted
 }
 
-/// Like [`retain_user_files_grace`], returning evicted attachment slices for off-UI-thread drops.
+/// Two-sweep grace retention for `USER_FILES` on active periodic sweeps: an unreferenced entry
+/// moves from `Live` to `GraceOnce` on the first sweep and is evicted only if still unreferenced
+/// on a later grace sweep (callers enforce the inter-sweep delay). Returns whether any entry
+/// remains in `GraceOnce` awaiting confirmation, plus evicted attachment slices for off-UI drops.
 pub fn retain_user_files_grace_detached(keep: &dyn Fn(&str) -> bool) -> (bool, Vec<Arc<[Attachment]>>) {
     let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if store.is_empty() {
@@ -252,14 +255,6 @@ pub fn retain_user_files_grace_detached(keep: &dyn Fn(&str) -> bool) -> (bool, V
         extras_changed();
     }
     (has_graced, evicted)
-}
-
-/// Two-sweep grace retention for `USER_FILES` on active periodic sweeps: an unreferenced entry
-/// moves from `Live` to `GraceOnce` on the first sweep and is evicted only if still unreferenced
-/// on a later grace sweep (callers enforce the inter-sweep delay). Returns `true` when at least
-/// one entry remains in `GraceOnce` awaiting confirmation.
-pub fn retain_user_files_grace(keep: &dyn Fn(&str) -> bool) -> bool {
-    retain_user_files_grace_detached(keep).0
 }
 
 /// Moves whenever a prompt's files, comments or path attachments change: what a prompt's row

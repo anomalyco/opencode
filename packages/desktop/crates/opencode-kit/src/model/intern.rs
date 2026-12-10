@@ -329,11 +329,6 @@ impl SessionMetadata {
         matches!(value, Value::Null) || value.as_object().is_some_and(serde_json::Map::is_empty)
     }
 
-    /// Borrows the compact canonical JSON string when present.
-    pub fn as_json(&self) -> Option<&str> {
-        self.0.as_deref().map(|m| &*m.json)
-    }
-
     /// Materializes an owned `Value` (`Value::Null` when absent).
     pub fn to_value(&self) -> Value {
         self.0

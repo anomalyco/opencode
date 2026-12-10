@@ -124,23 +124,16 @@ pub(super) fn stream_step(state: &mut StreamState, event: StreamEvent) -> Effect
             *state = StreamState::Open { connected_at, attempt };
             Effects::one(StreamEffect::DeliverFrame)
         }
-        (StreamState::Open { connected_at, attempt }, StreamEvent::Failed { error, loopback, now }) => {
-            // Reset attempt counter only when the stream stayed connected >= reconnectDelay
-            // (`packages/client/src/solid/connection.ts:158-159`).
-            let base = if now.duration_since(connected_at) >= Duration::from_millis(RECONNECT_DELAY_MS) { 0 } else { attempt };
+        (prev @ (StreamState::Open { .. } | StreamState::Initial | StreamState::Reconnecting { .. }), StreamEvent::Failed { error, loopback, now }) => {
+            let (base, wake) = match prev {
+                // Reset attempt counter only when the stream stayed connected >= reconnectDelay
+                // (`packages/client/src/solid/connection.ts:158-159`).
+                StreamState::Open { connected_at, attempt } => (if now.duration_since(connected_at) >= Duration::from_millis(RECONNECT_DELAY_MS) { 0 } else { attempt }, true),
+                StreamState::Initial => (0, true),
+                StreamState::Reconnecting { attempt, last_error } => (attempt, last_error.as_ref() != Some(&error)),
+                _ => unreachable!(),
+            };
             let next_attempt = base.saturating_add(1);
-            let delay_ms = reconnect_delay_ms(loopback, next_attempt, &error);
-            *state = StreamState::Waiting { attempt: next_attempt, last_error: error.clone() };
-            Effects::two(StreamEffect::ReportDown { error, wake: true }, StreamEffect::Wait { delay_ms })
-        }
-        (StreamState::Initial, StreamEvent::Failed { error, loopback, .. }) => {
-            let delay_ms = reconnect_delay_ms(loopback, 1, &error);
-            *state = StreamState::Waiting { attempt: 1, last_error: error.clone() };
-            Effects::two(StreamEffect::ReportDown { error, wake: true }, StreamEffect::Wait { delay_ms })
-        }
-        (StreamState::Reconnecting { attempt, last_error }, StreamEvent::Failed { error, loopback, .. }) => {
-            let wake = last_error.as_ref() != Some(&error);
-            let next_attempt = attempt.saturating_add(1);
             let delay_ms = reconnect_delay_ms(loopback, next_attempt, &error);
             *state = StreamState::Waiting { attempt: next_attempt, last_error: error.clone() };
             Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms })
@@ -350,26 +343,18 @@ fn released(gate: &mut Option<std::sync::mpsc::Receiver<bool>>) -> bool {
     gate.take().is_none_or(|g| g.recv().unwrap_or(false))
 }
 
+fn fail_msg(prompt_id: Option<(String, String)>, error: WireError) -> Incoming {
+    match prompt_id {
+        Some((session, id)) => Incoming::SendFailed { session, id, error },
+        None => Incoming::Failed(error),
+    }
+}
+
 /// Delivers the settlement of a handed-off `/shell` or `/command` execution POST to the inbox.
-fn deliver_exec_result(
-    result: Result<(), WireError>,
-    prompt_id: Option<(String, String)>,
-    inbox_tx: &Sender<Incoming>,
-    wake: &Waker,
-) {
+fn deliver_exec_result(result: Result<(), WireError>, prompt_id: Option<(String, String)>, inbox_tx: &Sender<Incoming>, wake: &Waker) {
     match result {
-        Ok(()) => {
-            if let Some((session, id)) = prompt_id {
-                inbox_tx.send(Incoming::PromptAccepted { session, id }).ok();
-            }
-        }
-        Err(e) => {
-            let msg = match prompt_id {
-                Some((session, id)) => Incoming::SendFailed { session, id, error: e },
-                None => Incoming::Failed(e),
-            };
-            inbox_tx.send(msg).ok();
-        }
+        Ok(()) => if let Some((session, id)) = prompt_id { inbox_tx.send(Incoming::PromptAccepted { session, id }).ok(); },
+        Err(e) => { inbox_tx.send(fail_msg(prompt_id, e)).ok(); }
     }
     wake();
 }
@@ -395,9 +380,9 @@ fn handoff_exec(
     #[cfg(not(target_arch = "wasm32"))]
     let (done_tx, done_rx) = channel::<()>();
     let spawned = rune_core::task::spawn("opencode-write-exec", move || {
-        let Some(run) = task_slot.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        let res = run();
-        deliver_exec_result(res, task_pid, &task_inbox, &task_wake);
+        let run = task_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(run) = run else { return };
+        deliver_exec_result(run(), task_pid, &task_inbox, &task_wake);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = done_tx.send(());
     });
@@ -500,16 +485,10 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                                 return ControlFlow::Continue(());
                             }
                             if prompt.command.is_some() && ticket.is_none() {
-                                match server.apply_choice(&session, &prompt) {
-                                    Err(e) => Err(e),
-                                    Ok(()) => {
-                                        let srv = server.clone();
-                                        let Some(res) = handoff_exec(move || srv.post_prepared(&session, &prompt, request).map(|_| ()), prompt_id.clone(), &inbox_tx, &wake) else {
-                                            return ControlFlow::Continue(());
-                                        };
-                                        res
-                                    }
-                                }
+                                let applied = server.apply_choice(&session, &prompt);
+                                let srv = server.clone();
+                                let Some(res) = applied.map_or_else(|e| Some(Err(e)), |()| handoff_exec(move || srv.post_prepared(&session, &prompt, request).map(|_| ()), prompt_id.clone(), &inbox_tx, &wake)) else { return ControlFlow::Continue(()); };
+                                res
                             } else {
                                 server.send_prepared(&session, &prompt, request).map(|_| ())
                             }
@@ -531,16 +510,10 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                                 wake();
                                 if prompt.command.is_some() && ticket.is_none() {
                                     let request = server.prepare(&info.id, &prompt);
-                                    match server.apply_choice(&info.id, &prompt) {
-                                        Err(e) => Err(e),
-                                        Ok(()) => {
-                                            let (srv, sid) = (server.clone(), info.id);
-                                            let Some(res) = handoff_exec(move || srv.post_prepared(&sid, &prompt, request).map(|_| ()), prompt_id.clone(), &inbox_tx, &wake) else {
-                                                return ControlFlow::Continue(());
-                                            };
-                                            res
-                                        }
-                                    }
+                                    let applied = server.apply_choice(&info.id, &prompt);
+                                    let (srv, sid) = (server.clone(), info.id);
+                                    let Some(res) = applied.map_or_else(|e| Some(Err(e)), |()| handoff_exec(move || srv.post_prepared(&sid, &prompt, request).map(|_| ()), prompt_id.clone(), &inbox_tx, &wake)) else { return ControlFlow::Continue(()); };
+                                    res
                                 } else {
                                     server.send(&info.id, &prompt).map(|_| ())
                                 }
@@ -591,16 +564,10 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Write::TakeBack { session, message } => server.take_back(&session, &message),
                         Write::SendFromRevert { session, prompt } if prompt.command.is_some() && ticket.is_none() => {
                             let body = prompt.command_body().to_string().into_bytes();
-                            match server.prepare_from_revert(&session, &prompt) {
-                                Err(e) => Err(e),
-                                Ok(()) => {
-                                    let srv = server.clone();
-                                    let Some(res) = handoff_exec(move || srv.write_bytes(&format!("/api/session/{session}/command"), body, super::Expect::Command).map(|_| ()), prompt_id.clone(), &inbox_tx, &wake) else {
-                                        return ControlFlow::Continue(());
-                                    };
-                                    res
-                                }
-                            }
+                            let applied = server.prepare_from_revert(&session, &prompt);
+                            let srv = server.clone();
+                            let Some(res) = applied.map_or_else(|e| Some(Err(e)), |()| handoff_exec(move || srv.write_bytes(&format!("/api/session/{session}/command"), body, super::Expect::Command).map(|_| ()), prompt_id.clone(), &inbox_tx, &wake)) else { return ControlFlow::Continue(()); };
+                            res
                         }
                         Write::SendFromRevert { session, prompt } => server.send_from_revert(&session, &prompt).map(|_| ()),
                         Write::Fork { session, before } => server.fork_session(&session, before.as_deref()).map(|session| forked = Some(session)),
@@ -626,11 +593,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         return finish(Incoming::SessionWrite { data, error: result.err() });
                     }
                     if let Err(e) = result {
-                        let msg = match prompt_id {
-                            Some((session, id)) => Incoming::SendFailed { session, id, error: e },
-                            None => Incoming::Failed(e),
-                        };
-                        return finish(msg);
+                        return finish(fail_msg(prompt_id, e));
                     }
                     wake();
                     ControlFlow::Continue(())

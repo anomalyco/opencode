@@ -71,12 +71,7 @@ pub enum AttachState {
     /// started lists no plugin until its plugins have loaded, the browser's among them, so the
     /// plugin list is asked until it names one, for at most ten seconds; then one more attach
     /// decides (`pane.ts`, opencode#65720). Still connecting, as far as anything else can tell.
-    Loading {
-        attempt: u64,
-        failures: u32,
-        until: Instant,
-        poll: PluginsPoll,
-    },
+    Loading { attempt: u64, failures: u32, until: Instant, poll: PluginsPoll },
     /// Server completed permission grant and emitted `attached` v4; commands and state sync run.
     Attached {
         attempt: u64,
@@ -90,11 +85,7 @@ pub enum AttachState {
         published_hash: Option<u64>,
     },
     /// Transient disconnect or timeout; waiting until `next_at` to retry.
-    Backoff {
-        attempt: u64,
-        failures: u32,
-        next_at: Instant,
-    },
+    Backoff { attempt: u64, failures: u32, next_at: Instant },
     /// Server returned `rpc.unavailable` (browser plugin not loaded/enabled yet; `PRE-08` `#63500`).
     /// Retries immediately on `PluginUpdated` or `ServerConnected`.
     Unavailable,
@@ -182,13 +173,9 @@ pub struct AttachMachine {
 }
 
 impl AttachMachine {
-    pub fn new() -> Self {
-        Self::default()
-    }
+    pub fn new() -> Self { Self::default() }
 
-    pub fn is_attached(&self) -> bool {
-        matches!(self.state, AttachState::Attached { .. })
-    }
+    pub fn is_attached(&self) -> bool { matches!(self.state, AttachState::Attached { .. }) }
 
     /// Whether local `rune_mcp` `browser_*` / `browser_cdp` tools must stay suppressed for this
     /// session: true while attached (`Attached`), held by another desktop window
@@ -207,9 +194,7 @@ impl AttachMachine {
             AttachState::Idle
             | AttachState::Unavailable
             | AttachState::Unsupported
-            | AttachState::Blocked {
-                reason: BlockReason::Missing | BlockReason::RemoteUnproxied,
-            }
+            | AttachState::Blocked { reason: BlockReason::Missing | BlockReason::RemoteUnproxied }
             | AttachState::Closed => false,
         }
     }
@@ -252,9 +237,7 @@ impl AttachMachine {
         }
     }
 
-    pub fn advertises_stream(&self) -> bool {
-        self.capabilities().iter().any(|c| c == STREAM_CAPABILITY)
-    }
+    pub fn advertises_stream(&self) -> bool { self.capabilities().iter().any(|c| c == STREAM_CAPABILITY) }
 
     pub fn is_request_in_flight(&self, connection_id: &str, request_id: &str) -> bool {
         matches!(
@@ -335,7 +318,7 @@ impl AttachMachine {
                 _ => self.start_attach_throttled(now),
             },
             AttachEvent::Control { frame } => self.handle_control(frame),
-            AttachEvent::AttachEnded { attempt, outcome } => self.handle_ended(attempt, outcome, now),
+            AttachEvent::AttachEnded { attempt, outcome } => self.handle_ended_inner(attempt, outcome, now, false),
             AttachEvent::StreamActivated { attempt } => {
                 if let AttachState::Attached { attempt: cur, stream_active, .. } = &mut self.state
                     && *cur == attempt
@@ -365,10 +348,9 @@ impl AttachMachine {
                 Vec::new()
             }
             AttachEvent::StateChanged { hash } => {
-                if let AttachState::Attached { connection_id, published_hash, .. } = &mut self.state {
-                    if *published_hash == Some(hash) {
-                        return Vec::new();
-                    }
+                if let AttachState::Attached { connection_id, published_hash, .. } = &mut self.state
+                    && *published_hash != Some(hash)
+                {
                     *published_hash = Some(hash);
                     return vec![AttachEffect::SendState { connection_id: connection_id.clone() }];
                 }
@@ -377,9 +359,7 @@ impl AttachMachine {
         }
     }
 
-    fn start_attach(&mut self, now: Instant) -> Vec<AttachEffect> {
-        self.start_attach_with_failures(now, 0)
-    }
+    fn start_attach(&mut self, now: Instant) -> Vec<AttachEffect> { self.start_attach_as(now, 0, false) }
 
     fn start_attach_throttled(&mut self, now: Instant) -> Vec<AttachEffect> {
         if let Some(prev) = self.last_attach_at
@@ -395,10 +375,6 @@ impl AttachMachine {
         }
         self.rapid_retries = 0;
         self.start_attach(now)
-    }
-
-    fn start_attach_with_failures(&mut self, now: Instant, failures: u32) -> Vec<AttachEffect> {
-        self.start_attach_as(now, failures, false)
     }
 
     /// The plugin list answered while the Location's plugins load (`AttachState::Loading`): once
@@ -467,11 +443,7 @@ impl AttachMachine {
                     published_hash: None,
                 };
                 vec![
-                    AttachEffect::ActivateTunnel {
-                        attempt,
-                        connection_id: connection_id.clone(),
-                        capabilities,
-                    },
+                    AttachEffect::ActivateTunnel { attempt, connection_id: connection_id.clone(), capabilities },
                     AttachEffect::SetMcpSuppressed { suppressed: true },
                     AttachEffect::SendState { connection_id },
                     AttachEffect::SettlePromptGates,
@@ -487,10 +459,7 @@ impl AttachMachine {
                 {
                     return Vec::new();
                 }
-                vec![AttachEffect::FetchCommand {
-                    connection_id: connection_id.clone(),
-                    request_id,
-                }]
+                vec![AttachEffect::FetchCommand { connection_id: connection_id.clone(), request_id }]
             }
             ControlFrame::Cancel { request_id } => {
                 let AttachState::Attached { in_flight, recent, .. } = &mut self.state else {
@@ -506,8 +475,12 @@ impl AttachMachine {
         }
     }
 
-    fn handle_ended(&mut self, attempt: u64, outcome: AttachOutcome, now: Instant) -> Vec<AttachEffect> {
-        self.handle_ended_inner(attempt, outcome, now, false)
+    fn settle_unattached(&mut self, next: AttachState, was_attached: bool, effects: &mut Vec<AttachEffect>) {
+        self.ever_attached = false;
+        self.state = next;
+        if was_attached {
+            effects.push(AttachEffect::SetMcpSuppressed { suppressed: false });
+        }
     }
 
     fn handle_ended_inner(
@@ -521,10 +494,7 @@ impl AttachMachine {
         // timeout or drop on the silent HTTP attach request must not tear down the attachment:
         // the WebSocket's own outcome (`StreamEnded`) governs it (`pane.ts:460-465`).
         if !from_stream
-            && matches!(
-                &self.state,
-                AttachState::Attached { attempt: cur, stream_active: true, .. } if *cur == attempt
-            )
+            && matches!(&self.state, AttachState::Attached { attempt: cur, stream_active: true, .. } if *cur == attempt)
             && matches!(outcome, AttachOutcome::Closed | AttachOutcome::Transport(_))
         {
             return Vec::new();
@@ -533,7 +503,6 @@ impl AttachMachine {
         // same attempt into `Backoff`; honour it so two windows never steal an attachment in a loop.
         if !from_stream
             && matches!(&self.state, AttachState::Backoff { attempt: cur, .. } if *cur == attempt)
-            && matches!(outcome, AttachOutcome::Replaced | AttachOutcome::Missing)
         {
             match outcome {
                 AttachOutcome::Replaced => {
@@ -573,13 +542,7 @@ impl AttachMachine {
             effects.push(AttachEffect::CancelCommands { request_ids: in_flight });
         }
         match outcome {
-            AttachOutcome::Unsupported => {
-                self.ever_attached = false;
-                self.state = AttachState::Unsupported;
-                if was_attached {
-                    effects.push(AttachEffect::SetMcpSuppressed { suppressed: false });
-                }
-            }
+            AttachOutcome::Unsupported => self.settle_unattached(AttachState::Unsupported, was_attached, &mut effects),
             AttachOutcome::Unavailable if saw_plugin_update => {
                 // `plugin.updated` arrived while this cold attach was in flight (`PRE-08`):
                 // retry via throttled path so repeated rapid events cannot spin at 0 ms.
@@ -599,29 +562,16 @@ impl AttachMachine {
                 effects.push(AttachEffect::ListPlugins { attempt });
                 return effects;
             }
-            AttachOutcome::Unavailable => {
-                self.ever_attached = false;
-                self.state = AttachState::Unavailable;
-                if was_attached {
-                    effects.push(AttachEffect::SetMcpSuppressed { suppressed: false });
-                }
-            }
-            AttachOutcome::Replaced => {
-                self.state = AttachState::Blocked { reason: BlockReason::Replaced };
-            }
+            AttachOutcome::Unavailable => self.settle_unattached(AttachState::Unavailable, was_attached, &mut effects),
+            AttachOutcome::Replaced => self.state = AttachState::Blocked { reason: BlockReason::Replaced },
             AttachOutcome::Missing => {
-                self.ever_attached = false;
-                self.state = AttachState::Blocked { reason: BlockReason::Missing };
-                if was_attached {
-                    effects.push(AttachEffect::SetMcpSuppressed { suppressed: false });
-                }
+                self.settle_unattached(AttachState::Blocked { reason: BlockReason::Missing }, was_attached, &mut effects);
             }
             AttachOutcome::Closed | AttachOutcome::Transport(_) => {
                 // Keep `ever_attached` sticky across transient Backoff/Connecting so reconnect
                 // glitches never re-advertise raw `browser_cdp` on a modern server.
                 let failures = prev_failures.saturating_add(1);
-                let delay = backoff_delay(failures);
-                let next_at = now + delay;
+                let next_at = now + backoff_delay(failures);
                 self.state = AttachState::Backoff { attempt, failures, next_at };
                 effects.push(AttachEffect::ScheduleTimer { at: next_at });
             }
@@ -644,8 +594,7 @@ impl AttachMachine {
                 ]
             }
             AttachState::Backoff { failures, next_at, .. } if now >= *next_at => {
-                let prev_failures = *failures;
-                self.start_attach_with_failures(now, prev_failures)
+                self.start_attach_as(now, *failures, false)
             }
             AttachState::Loading { attempt, poll: PluginsPoll::Waiting { next_at }, .. } if now >= *next_at => {
                 let attempt = *attempt;
@@ -705,6 +654,5 @@ fn record_recent(recent: &mut VecDeque<String>, request_id: String) {
 
 fn backoff_delay(failures: u32) -> Duration {
     let shift = failures.saturating_sub(1).min(5);
-    let ms = RETRY_BASE_MS.saturating_mul(1u64 << shift).min(RETRY_MAX_MS);
-    Duration::from_millis(ms)
+    Duration::from_millis(RETRY_BASE_MS.saturating_mul(1u64 << shift).min(RETRY_MAX_MS))
 }

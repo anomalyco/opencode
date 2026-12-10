@@ -14,7 +14,7 @@
 //! Global per-user stores (`USER_FILES`, `user_created`, `user_mentions`, `user_path_attachments`,
 //! `user_comments`, `inbox_payloads`) stay untouched while a `Message::User` is cold-packed: every
 //! live [`ColdChunk`] registers its `user_ids` in a process-global refcounted map and removes them
-//! on `Drop`, so both `retain_user_messages` and `retain_user_files_grace` never evict attachments
+//! on `Drop`, so both `retain_user_messages` and `retain_user_files_grace_detached` never evict attachments
 //! for cold-packed user messages and never leak once a transcript is evicted.
 
 #![forbid(unsafe_code)]
@@ -83,13 +83,6 @@ fn unregister_user_ids(ids: &[Box<str>]) {
 pub(super) fn is_live_user_id(id: &str) -> bool {
     if LIVE_COLD_USER_COUNT.load(Ordering::Acquire) == 0 { return false; }
     live_cold_users().lock().unwrap_or_else(PoisonError::into_inner).contains_key(id)
-}
-
-/// Snapshot of every user message ID currently held inside live [`ColdChunk`]s across transcripts.
-pub fn cold_user_message_ids() -> Vec<String> {
-    if LIVE_COLD_USER_COUNT.load(Ordering::Acquire) == 0 { return Vec::new(); }
-    let map = live_cold_users().lock().unwrap_or_else(PoisonError::into_inner);
-    map.keys().map(|id| id.as_ref().to_owned()).collect()
 }
 
 #[derive(Debug)]

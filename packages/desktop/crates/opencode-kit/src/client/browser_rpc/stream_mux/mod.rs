@@ -8,7 +8,7 @@ mod worker;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::TcpStream;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tungstenite::WebSocket;
@@ -24,6 +24,7 @@ use super::types::{CLOSE_ATTACHMENT_REPLACED, MuxCloseInfo, TunnelTarget};
 pub use stream::{MuxStream, ReadOutcome};
 
 pub(super) const POLL_SLICE: Duration = Duration::from_millis(200);
+const DEFAULT_CLOSE_REASON: &str = "Browser tunnel disconnected.";
 
 #[derive(Clone, Copy, Debug)]
 pub struct MuxConfig {
@@ -68,6 +69,21 @@ pub(super) enum StreamStatus {
     Closed,
 }
 
+/// Explicit outbound half-close (`FIN`) lifecycle for one multiplexed stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OutboundFin {
+    None,
+    Pending,
+    Sent,
+}
+
+/// Explicit teardown lifecycle for one [`ClientMux`] connection.
+pub(super) enum MuxLifecycle {
+    Open,
+    Closing { code: u16, reason: String, send_goaway: bool },
+    Closed { reason: String },
+}
+
 pub(super) struct ClientStreamState {
     pub status: StreamStatus,
     pub send_window: u32,
@@ -80,8 +96,7 @@ pub(super) struct ClientStreamState {
     pub outbound_chunks: VecDeque<Vec<u8>>,
     pub outbound_offset: usize,
     pub outbound_bytes: usize,
-    pub outbound_fin_pending: bool,
-    pub outbound_fin_sent: bool,
+    pub outbound_fin: OutboundFin,
     pub in_round_robin: bool,
     pub error: Option<String>,
 }
@@ -91,18 +106,25 @@ impl ClientStreamState {
         if self.status != StreamStatus::Open {
             return false;
         }
-        if self.outbound_bytes > 0 && self.send_window > 0 {
-            return true;
-        }
-        self.outbound_bytes == 0 && self.outbound_fin_pending && !self.outbound_fin_sent
+        (self.outbound_bytes > 0 && self.send_window > 0)
+            || (self.outbound_bytes == 0 && self.outbound_fin == OutboundFin::Pending)
+    }
+
+    pub(super) fn clear_closed(&mut self) {
+        self.status = StreamStatus::Closed;
+        self.outbound_chunks.clear();
+        self.outbound_offset = 0;
+        self.outbound_bytes = 0;
+        self.inbound_chunks.clear();
+        self.inbound_offset = 0;
+        self.inbound_bytes = 0;
+        self.in_round_robin = false;
     }
 }
 
 pub(super) struct MuxState {
     pub cfg: MuxConfig,
-    pub closed: bool,
-    pub close_reason: String,
-    pub pending_close: Option<(u16, String, bool)>,
+    pub lifecycle: MuxLifecycle,
     pub next_stream_id: u32,
     pub attachment_bytes: usize,
     pub pending_connects: usize,
@@ -112,6 +134,31 @@ pub(super) struct MuxState {
 }
 
 impl MuxState {
+    pub(super) fn is_closed(&self) -> bool {
+        matches!(self.lifecycle, MuxLifecycle::Closed { .. })
+    }
+
+    pub(super) fn is_closing(&self) -> bool {
+        matches!(self.lifecycle, MuxLifecycle::Closing { .. })
+    }
+
+    pub(super) fn close_reason(&self) -> String {
+        match &self.lifecycle {
+            MuxLifecycle::Closed { reason } => reason.clone(),
+            MuxLifecycle::Open | MuxLifecycle::Closing { .. } => DEFAULT_CLOSE_REASON.to_owned(),
+        }
+    }
+
+    pub(super) fn take_pending_close(&mut self) -> Option<(u16, String, bool)> {
+        if !self.is_closing() {
+            return None;
+        }
+        match std::mem::replace(&mut self.lifecycle, MuxLifecycle::Open) {
+            MuxLifecycle::Closing { code, reason, send_goaway } => Some((code, reason, send_goaway)),
+            _ => unreachable!(),
+        }
+    }
+
     pub(super) fn reserve_bytes(&mut self, bytes: usize) -> bool {
         if bytes == 0 {
             return true;
@@ -128,7 +175,7 @@ impl MuxState {
     }
 
     pub(super) fn enqueue_control(&mut self, frame: &Frame) {
-        if self.closed {
+        if self.is_closed() {
             return;
         }
         if let Ok(bytes) = encode_frame(frame) {
@@ -137,7 +184,7 @@ impl MuxState {
     }
 
     pub(super) fn mark_writable(&mut self, id: u32) {
-        if self.closed {
+        if self.is_closed() {
             return;
         }
         if let Some(s) = self.streams.get_mut(&id)
@@ -163,16 +210,10 @@ impl MuxState {
         }
         let to_release = s.outbound_bytes.saturating_add(s.inbound_bytes);
         self.release_bytes(to_release);
-        s.status = StreamStatus::Closed;
-        s.outbound_chunks.clear();
-        s.outbound_offset = 0;
-        s.outbound_bytes = 0;
-        s.inbound_chunks.clear();
-        s.inbound_offset = 0;
-        s.inbound_bytes = 0;
+        s.clear_closed();
         s.error = error;
         if let Some((code, reason)) = send_reset
-            && !self.closed
+            && !self.is_closed()
         {
             self.enqueue_control(&Frame::Reset { stream_id: id, code, reason });
         }
@@ -186,7 +227,7 @@ impl MuxState {
             && s.status == StreamStatus::Open
             && s.inbound_fin_received
             && s.inbound_bytes == 0
-            && s.outbound_fin_sent
+            && s.outbound_fin == OutboundFin::Sent
         {
             s.status = StreamStatus::Closed;
         }
@@ -214,8 +255,8 @@ impl MuxState {
                 self.release_bytes(len);
                 return encode_frame(&Frame::Data { stream_id: id, data: chunk }).ok();
             }
-            if s.outbound_bytes == 0 && s.outbound_fin_pending && !s.outbound_fin_sent {
-                s.outbound_fin_sent = true;
+            if s.outbound_bytes == 0 && s.outbound_fin == OutboundFin::Pending {
+                s.outbound_fin = OutboundFin::Sent;
                 self.maybe_finish_stream(id);
                 return encode_frame(&Frame::Fin { stream_id: id }).ok();
             }
@@ -224,37 +265,25 @@ impl MuxState {
     }
 
     pub(super) fn finish_shutdown(&mut self, code: u16, reason: String) -> Option<MuxCloseInfo> {
-        if self.closed {
+        if self.is_closed() {
             return None;
         }
-        self.closed = true;
-        self.close_reason = if reason.is_empty() {
-            "Browser tunnel disconnected.".to_owned()
-        } else {
-            reason.clone()
-        };
+        let final_reason = if reason.is_empty() { DEFAULT_CLOSE_REASON.to_owned() } else { reason.clone() };
+        self.lifecycle = MuxLifecycle::Closed { reason: final_reason.clone() };
         self.control_queue.clear();
         self.round_robin.clear();
         self.pending_connects = 0;
         self.attachment_bytes = 0;
-        let err = self.close_reason.clone();
         for s in self.streams.values_mut() {
-            s.status = StreamStatus::Closed;
-            s.outbound_chunks.clear();
-            s.outbound_offset = 0;
-            s.outbound_bytes = 0;
-            s.inbound_chunks.clear();
-            s.inbound_offset = 0;
-            s.inbound_bytes = 0;
-            s.in_round_robin = false;
+            s.clear_closed();
             if s.error.is_none() {
-                s.error = Some(err.clone());
+                s.error = Some(final_reason.clone());
             }
         }
         Some(MuxCloseInfo {
             code,
             replaced: code == CLOSE_ATTACHMENT_REPLACED || reason == "replaced",
-            reason: self.close_reason.clone(),
+            reason: final_reason,
         })
     }
 }
@@ -267,6 +296,10 @@ pub struct ClientMux {
 }
 
 impl ClientMux {
+    pub(super) fn lock(&self) -> MutexGuard<'_, MuxState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Spawns the dedicated `browser-stream-mux` I/O worker thread for `ws`.
     pub fn spawn(
         ws: WebSocket<MaybeTlsStream<TcpStream>>,
@@ -279,9 +312,7 @@ impl ClientMux {
         let mux = Arc::new(Self {
             state: Mutex::new(MuxState {
                 cfg,
-                closed: false,
-                close_reason: "Browser tunnel disconnected.".to_owned(),
-                pending_close: None,
+                lifecycle: MuxLifecycle::Open,
                 next_stream_id: 1,
                 attachment_bytes: 0,
                 pending_connects: 0,
@@ -301,14 +332,14 @@ impl ClientMux {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).closed
+        self.lock().is_closed()
     }
 
     pub fn ping(&self) {
         let mut token = [0u8; 8];
         let _ = getrandom::fill(&mut token);
-        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if g.closed {
+        let mut g = self.lock();
+        if g.is_closed() {
             return;
         }
         g.enqueue_control(&Frame::Ping { token });
@@ -319,9 +350,9 @@ impl ClientMux {
     /// Requests clean detach closure: sends best-effort `GOAWAY` + WS close, settles every
     /// pending opener / reader / credit-starved writer with a cancellation error.
     pub fn close(&self, code: u16, reason: &str) {
-        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if !g.closed && g.pending_close.is_none() {
-            g.pending_close = Some((code, reason.to_owned(), true));
+        let mut g = self.lock();
+        if matches!(g.lifecycle, MuxLifecycle::Open) {
+            g.lifecycle = MuxLifecycle::Closing { code, reason: reason.to_owned(), send_goaway: true };
         }
         drop(g);
         let _ = self.poller.notify();
@@ -337,9 +368,9 @@ impl ClientMux {
             return Err("Browser tunnel open was cancelled.".into());
         }
         let id = {
-            let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if g.closed {
-                return Err(g.close_reason.clone());
+            let mut g = self.lock();
+            if g.is_closed() {
+                return Err(g.close_reason());
             }
             let live_count = g.streams.values().filter(|s| s.status != StreamStatus::Closed).count();
             if live_count >= g.cfg.max_streams || g.pending_connects >= g.cfg.max_pending_connects {
@@ -373,8 +404,7 @@ impl ClientMux {
                     outbound_chunks: VecDeque::new(),
                     outbound_offset: 0,
                     outbound_bytes: 0,
-                    outbound_fin_pending: false,
-                    outbound_fin_sent: false,
+                    outbound_fin: OutboundFin::None,
                     in_round_robin: false,
                     error: None,
                 },
@@ -389,7 +419,7 @@ impl ClientMux {
         };
         let _ = self.poller.notify();
 
-        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = self.lock();
         loop {
             if abort.is_aborted() {
                 if g.streams.get(&id).is_some_and(|s| s.status == StreamStatus::Opening) {
@@ -417,18 +447,14 @@ impl ClientMux {
                     return Err(err);
                 }
                 None => {
-                    return Err(if g.closed {
-                        g.close_reason.clone()
+                    return Err(if g.is_closed() {
+                        g.close_reason()
                     } else {
                         "Browser tunnel stream closed while opening.".into()
                     });
                 }
                 Some(_) => {
-                    let (next_g, _) = self
-                        .cv
-                        .wait_timeout(g, POLL_SLICE)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    g = next_g;
+                    g = self.cv.wait_timeout(g, POLL_SLICE).unwrap_or_else(PoisonError::into_inner).0;
                 }
             }
         }

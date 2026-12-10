@@ -102,10 +102,6 @@ impl WireError {
             || matches!(&self.kind, WireKind::Status { status: 502..=504, tag, .. } if tag.as_deref() != Some("SkillLoadError"))
     }
 
-    /// Something other than OpenCode answered (`Redirected`, `NotOpenCode`).
-    pub fn intercepted(&self) -> bool {
-        matches!(self.kind, WireKind::Redirected { .. } | WireKind::NotOpenCode { .. })
-    }
 }
 
 impl fmt::Display for WireError {

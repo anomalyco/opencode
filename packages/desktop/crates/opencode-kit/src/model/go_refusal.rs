@@ -164,15 +164,6 @@ pub fn decode_go_limit_legacy(body: Option<&str>) -> Option<(Option<String>, Opt
     Some((workspace, limit_name))
 }
 
-/// The workspace's Go page in OpenCode Console, or Console's own Go page when no workspace is
-/// named (`GoRefusal.goPage`, `packages/schema/src/go-refusal.ts:74-78`).
-pub fn go_page(workspace: Option<&str>) -> String {
-    match workspace.filter(|w| !w.is_empty()) {
-        Some(w) => format!("https://opencode.ai/console/{}/go", encode_uri_component(w)),
-        None => "https://opencode.ai/console/go".to_owned(),
-    }
-}
-
 /// Legacy Extra Usage link (`go-limit-tray.tsx:60`): falls back to `https://opencode.ai/console`
 /// when the refusal names no workspace.
 pub fn legacy_go_link(workspace: Option<&str>) -> String {

@@ -2,14 +2,14 @@
 //! outbound backpressure, half-close FIN, and automatic RESET on drop.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rune_core::time::Instant;
 
 use super::super::http::AbortHandle;
 use super::super::stream_wire::{FRAME_DATA_CHUNK_BYTES, Frame, ResetCode};
-use super::{ClientMux, POLL_SLICE, StreamStatus};
+use super::{ClientMux, ClientStreamState, MuxConfig, MuxState, OutboundFin, POLL_SLICE, StreamStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadOutcome {
@@ -29,10 +29,10 @@ impl StreamInner {
         if self.finished.swap(true, Ordering::AcqRel) {
             return;
         }
-        let mut g = self.mux.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = self.mux.lock();
         let should_reset = g.streams.get(&self.id).is_some_and(|s| {
             s.status != StreamStatus::Closed
-                && !(s.inbound_fin_received && s.inbound_bytes == 0 && s.outbound_fin_sent)
+                && !(s.inbound_fin_received && s.inbound_bytes == 0 && s.outbound_fin == OutboundFin::Sent)
         });
         g.cleanup_stream(
             self.id,
@@ -65,6 +65,33 @@ impl MuxStream {
         Self { inner: Arc::new(StreamInner { mux, id, finished: AtomicBool::new(false) }) }
     }
 
+    fn lock_for_write(
+        &self,
+        abort: &AbortHandle,
+        ready: impl Fn(&ClientStreamState, &MuxConfig) -> bool,
+    ) -> Result<MutexGuard<'_, MuxState>, String> {
+        let id = self.inner.id;
+        let mut g = self.inner.mux.lock();
+        loop {
+            if abort.is_aborted() {
+                return Err("Browser tunnel write was cancelled.".into());
+            }
+            if g.is_closed() {
+                return Err(g.close_reason());
+            }
+            let Some(s) = g.streams.get(&id) else {
+                return Err(g.close_reason());
+            };
+            if s.status != StreamStatus::Open {
+                return Err(s.error.clone().unwrap_or_else(|| "Browser tunnel stream closed.".into()));
+            }
+            if ready(s, &g.cfg) {
+                return Ok(g);
+            }
+            g = self.inner.mux.cv.wait_timeout(g, POLL_SLICE).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
     /// Reads available inbound bytes, replenishing `WINDOW_UPDATE` credits in 128 KiB batches.
     pub fn read_timeout(
         &self,
@@ -77,7 +104,7 @@ impl MuxStream {
         }
         let deadline = timeout.map(|t| Instant::now() + t);
         let id = self.inner.id;
-        let mut g = self.inner.mux.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = self.inner.mux.lock();
         loop {
             if abort.is_aborted() {
                 return Err("Browser tunnel stream read was cancelled.".into());
@@ -124,14 +151,11 @@ impl MuxStream {
                     return Ok(ReadOutcome::Eof);
                 }
                 if s.status == StreamStatus::Closed {
-                    let err = s
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "Browser tunnel stream closed.".into());
+                    let err = s.error.clone().unwrap_or_else(|| "Browser tunnel stream closed.".into());
                     return Err(err);
                 }
             } else {
-                return Err(g.close_reason.clone());
+                return Err(g.close_reason());
             }
             let wait = match deadline {
                 Some(dl) => {
@@ -143,13 +167,7 @@ impl MuxStream {
                 }
                 None => POLL_SLICE,
             };
-            let (next_g, _) = self
-                .inner
-                .mux
-                .cv
-                .wait_timeout(g, wait)
-                .unwrap_or_else(PoisonError::into_inner);
-            g = next_g;
+            g = self.inner.mux.cv.wait_timeout(g, wait).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
@@ -160,47 +178,12 @@ impl MuxStream {
             return Ok(());
         }
         let id = self.inner.id;
+        let chunk_cap = self.inner.mux.lock().cfg.stream_outbound_high_water_bytes.max(FRAME_DATA_CHUNK_BYTES);
         let mut offset = 0usize;
         while offset < data.len() {
-            let chunk_cap = self
-                .inner
-                .mux
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .cfg
-                .stream_outbound_high_water_bytes
-                .max(FRAME_DATA_CHUNK_BYTES);
             let end = (offset + chunk_cap).min(data.len());
             let slice = &data[offset..end];
-            let mut g = self.inner.mux.state.lock().unwrap_or_else(PoisonError::into_inner);
-            loop {
-                if abort.is_aborted() {
-                    return Err("Browser tunnel write was cancelled.".into());
-                }
-                if g.closed {
-                    return Err(g.close_reason.clone());
-                }
-                let Some(s) = g.streams.get(&id) else {
-                    return Err(g.close_reason.clone());
-                };
-                if s.status != StreamStatus::Open {
-                    return Err(s
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "Browser tunnel stream closed.".into()));
-                }
-                if s.outbound_bytes < g.cfg.stream_outbound_high_water_bytes {
-                    break;
-                }
-                let (next_g, _) = self
-                    .inner
-                    .mux
-                    .cv
-                    .wait_timeout(g, POLL_SLICE)
-                    .unwrap_or_else(PoisonError::into_inner);
-                g = next_g;
-            }
+            let mut g = self.lock_for_write(abort, |s, cfg| s.outbound_bytes < cfg.stream_outbound_high_water_bytes)?;
             if !g.reserve_bytes(slice.len()) {
                 let err = "Browser tunnel attachment buffer limit exceeded.".to_owned();
                 g.cleanup_stream(
@@ -224,34 +207,7 @@ impl MuxStream {
             drop(g);
             let _ = self.inner.mux.poller.notify();
             if need_wait {
-                let mut g = self.inner.mux.state.lock().unwrap_or_else(PoisonError::into_inner);
-                loop {
-                    if abort.is_aborted() {
-                        return Err("Browser tunnel write was cancelled.".into());
-                    }
-                    if g.closed {
-                        return Err(g.close_reason.clone());
-                    }
-                    let Some(s) = g.streams.get(&id) else {
-                        return Err(g.close_reason.clone());
-                    };
-                    if s.status != StreamStatus::Open {
-                        return Err(s
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| "Browser tunnel stream closed.".into()));
-                    }
-                    if s.outbound_bytes <= g.cfg.stream_outbound_low_water_bytes {
-                        break;
-                    }
-                    let (next_g, _) = self
-                        .inner
-                        .mux
-                        .cv
-                        .wait_timeout(g, POLL_SLICE)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    g = next_g;
-                }
+                drop(self.lock_for_write(abort, |s, cfg| s.outbound_bytes <= cfg.stream_outbound_low_water_bytes)?);
             }
             offset = end;
         }
@@ -263,63 +219,55 @@ impl MuxStream {
     pub fn finish_write(&self, abort: &AbortHandle) -> Result<(), String> {
         let id = self.inner.id;
         {
-            let mut g = self.inner.mux.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if g.closed {
-                return Err(g.close_reason.clone());
+            let mut g = self.inner.mux.lock();
+            if g.is_closed() {
+                return Err(g.close_reason());
             }
             let Some(s) = g.streams.get_mut(&id) else {
-                return Err(g.close_reason.clone());
+                return Err(g.close_reason());
             };
             if s.status != StreamStatus::Open {
-                if s.outbound_fin_sent {
+                if s.outbound_fin == OutboundFin::Sent {
                     return Ok(());
                 }
-                return Err(s
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "Browser tunnel stream closed.".into()));
+                return Err(s.error.clone().unwrap_or_else(|| "Browser tunnel stream closed.".into()));
             }
-            s.outbound_fin_pending = true;
+            if s.outbound_fin == OutboundFin::None {
+                s.outbound_fin = OutboundFin::Pending;
+            }
             g.mark_writable(id);
         }
         let _ = self.inner.mux.poller.notify();
 
-        let mut g = self.inner.mux.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = self.inner.mux.lock();
         loop {
             if abort.is_aborted() {
                 return Err("Browser tunnel stream close was cancelled.".into());
             }
             let Some(s) = g.streams.get(&id) else {
-                return Err(g.close_reason.clone());
+                return Err(g.close_reason());
             };
-            if s.outbound_fin_sent {
+            if s.outbound_fin == OutboundFin::Sent {
                 return Ok(());
             }
-            if g.closed || s.status == StreamStatus::Closed {
-                return Err(s.error.clone().unwrap_or_else(|| g.close_reason.clone()));
+            if g.is_closed() || s.status == StreamStatus::Closed {
+                return Err(s.error.clone().unwrap_or_else(|| g.close_reason()));
             }
-            let (next_g, _) = self
-                .inner
-                .mux
-                .cv
-                .wait_timeout(g, POLL_SLICE)
-                .unwrap_or_else(PoisonError::into_inner);
-            g = next_g;
+            g = self.inner.mux.cv.wait_timeout(g, POLL_SLICE).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
     /// Whether this stream is open, error-free, and idle for HTTP/1.1 keep-alive pool reuse.
     pub fn is_reusable(&self) -> bool {
-        let g = self.inner.mux.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if g.closed {
+        let g = self.inner.mux.lock();
+        if g.is_closed() {
             return false;
         }
         g.streams.get(&self.inner.id).is_some_and(|s| {
             s.status == StreamStatus::Open
                 && s.error.is_none()
                 && !s.inbound_fin_received
-                && !s.outbound_fin_pending
-                && !s.outbound_fin_sent
+                && s.outbound_fin == OutboundFin::None
                 && s.inbound_bytes == 0
                 && s.outbound_bytes == 0
         })

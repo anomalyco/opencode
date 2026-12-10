@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::{Outcome, i, s};
+use super::{i, s};
 
 /// Lifecycle state of a background job (`Job.Status` in `packages/schema/src/job.ts`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,16 +45,6 @@ impl JobStatus {
 
     pub fn is_running(&self) -> bool {
         matches!(self, Self::Running)
-    }
-
-    /// Terminal outcome for timeline notices (`None` while running or unknown).
-    pub fn to_outcome(&self) -> Option<Outcome> {
-        match self {
-            Self::Completed => Some(Outcome::Completed),
-            Self::Error => Some(Outcome::Error),
-            Self::Cancelled => Some(Outcome::Cancelled),
-            Self::Running | Self::Unknown(_) => None,
-        }
     }
 }
 
