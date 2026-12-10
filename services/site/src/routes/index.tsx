@@ -234,8 +234,9 @@ export default function Home() {
           with the carousel, and the hero would otherwise resize once it has painted. */}
       <style>{carouselCss()}</style>
       {/* Rendered while the default settings keep it on: production folds settings to their defaults, so a
-          later "off" leaves it out of the build, as it was before. */}
-      {siteSettings.homeAnnouncement === "on" && <Announcement />}
+          later "off" leaves it out of the build, as it was before. The development server always renders
+          it, as a saved "off" loads before hydration and only hides it (data-home-announcement). */}
+      {(import.meta.env.DEV || siteSettings.homeAnnouncement === "on") && <Announcement />}
       <section
         data-component="hero"
         data-section="hero"
