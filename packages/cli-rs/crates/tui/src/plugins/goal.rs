@@ -27,6 +27,8 @@ pub struct Goal {
     pub status: Status,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub queue: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -225,12 +227,13 @@ fn color(goal: &Goal) -> &'static str {
     }
 }
 
-fn label(goal: &Goal) -> &'static str {
-    match goal.status {
+fn label(goal: &Goal) -> String {
+    let text = match goal.status {
         Status::Paused => "goal paused",
         Status::Complete => "goal met",
         Status::Active => "goal",
-    }
+    };
+    if goal.queue.is_empty() { text.to_owned() } else { format!("{text} +{}", goal.queue.len()) }
 }
 
 pub fn status(session: &str, goal: &Goal) -> abi::v2::Node {
@@ -242,8 +245,8 @@ pub fn status(session: &str, goal: &Goal) -> abi::v2::Node {
         .on_click(Click::command(SHOW).input(session))
 }
 
-/// `GoalDialog`: the objective, the status and its reason, and pause, resume, and clear. Its body scrolls within the
-/// screen (`fit_screen`).
+/// `GoalDialog`: the objective, the status and its reason, the queued objectives, and pause, resume, and clear. Its
+/// body scrolls within the screen (`fit_screen`).
 fn panel(session: &str, goal: &Goal) -> Panel {
     let run = |name: &str| Action::command(name).input(session);
     let mut keys = Vec::new();
@@ -275,14 +278,18 @@ fn panel(session: &str, goal: &Goal) -> Panel {
     if let Some(reason) = &goal.reason {
         details.push(Node::text([Span::new(reason.clone())]).fg("text.muted"));
     }
-    Panel::new(
-        PANEL.to_owned(),
-        vec![Span::new("Goal")],
-        Node::column(vec![Node::text([Span::new(goal.objective.clone())]).fg("text.base"), Node::column(details)])
-            .gap(1),
-    )
-    .size(PanelSize::Medium)
-    .actions(actions)
-    .binds(binds)
-    .fit_screen()
+    let mut body = vec![Node::text([Span::new(goal.objective.clone())]).fg("text.base"), Node::column(details)];
+    if !goal.queue.is_empty() {
+        let mut queued =
+            vec![Node::text([Span::new(format!("{} queued", goal.queue.len()))]).fg("text.muted").wrap(Wrap::None)];
+        queued.extend(
+            goal.queue.iter().map(|objective| Node::text([Span::new(format!("• {objective}"))]).fg("text.muted")),
+        );
+        body.push(Node::column(queued));
+    }
+    Panel::new(PANEL.to_owned(), vec![Span::new("Goal")], Node::column(body).gap(1))
+        .size(PanelSize::Medium)
+        .actions(actions)
+        .binds(binds)
+        .fit_screen()
 }
