@@ -9,10 +9,7 @@ mod boot;
 pub mod drive;
 #[cfg(target_os = "windows")]
 pub mod compat_layer;
-#[cfg(target_os = "windows")]
-pub mod image_pages;
-#[cfg(target_os = "linux")]
-#[path = "image_pages_linux.rs"]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub mod image_pages;
 #[cfg(target_os = "windows")]
 pub mod io_trace;
@@ -27,9 +24,7 @@ pub mod trace;
 pub use boot::start_first_reads;
 pub use saved::{catalog as saved_catalog, gutters as saved_gutters, list as saved_list};
 #[cfg(windows)]
-pub use boot::leave_install_folder;
-#[cfg(windows)]
-pub use boot::warm_gpu_if_asked;
+pub use boot::{leave_install_folder, warm_gpu_if_asked};
 pub use boot::{
     Accepted, FIRST_PATIENCE, First, GRACE, Ready, defer, deferred, initial_server, window_title,
 };
@@ -125,6 +120,13 @@ pub enum LaunchEffect {
 impl Phase {
     pub fn step(&mut self, event: LaunchEvent, grace: Duration) -> Effects<LaunchEffect> {
         use LaunchEffect::*;
+        let quiet_probe = |retries| {
+            Effects::one(Probe { beta_tabs: false, fallback_fixture: false, again: Some(Again { retries, quiet: true }), grace: Duration::ZERO })
+        };
+        let with_plugins = |mut effects: Effects<LaunchEffect>, defer_plugins: bool| {
+            effects.extend(defer_plugins.then_some(StartPlugins));
+            effects
+        };
         match (std::mem::take(self), event) {
             (Phase::Waiting { beta_tabs, fallback_fixture }, LaunchEvent::Start) => {
                 Effects::one(Probe { beta_tabs, fallback_fixture, again: None, grace })
@@ -134,50 +136,33 @@ impl Phase {
                 *self = Phase::Probing { rx, again, accepted, defer_plugins: true };
                 Effects::none()
             }
-            (Phase::Offline { retries, .. }, LaunchEvent::Retry { quiet }) => {
-                Effects::two(Repaint, Probe { beta_tabs: false, fallback_fixture: false, again: Some(Again { retries, quiet }), grace: if quiet { Duration::ZERO } else { grace } })
-            }
-            (Phase::Offline { .. }, LaunchEvent::NetworkUp) => Effects::one(Probe { beta_tabs: false, fallback_fixture: false, again: Some(Again { retries: 0, quiet: true }), grace: Duration::ZERO }),
-            (Phase::Offline { retries, .. }, LaunchEvent::Answering) => {
-                Effects::one(Probe { beta_tabs: false, fallback_fixture: false, again: Some(Again { retries, quiet: true }), grace: Duration::ZERO })
-            }
-            (Phase::Offline { retries, retry_at, .. }, LaunchEvent::Tick { now }) if now + 1e-3 >= retry_at => {
-                Effects::one(Probe { beta_tabs: false, fallback_fixture: false, again: Some(Again { retries, quiet: true }), grace: Duration::ZERO })
-            }
+            (Phase::Offline { retries, .. }, LaunchEvent::Retry { quiet }) => Effects::two(
+                Repaint,
+                Probe { beta_tabs: false, fallback_fixture: false, again: Some(Again { retries, quiet }), grace: if quiet { Duration::ZERO } else { grace } },
+            ),
+            (Phase::Offline { .. }, LaunchEvent::NetworkUp) => quiet_probe(0),
+            (Phase::Offline { retries, .. }, LaunchEvent::Answering) => quiet_probe(retries),
+            (Phase::Offline { retries, retry_at, .. }, LaunchEvent::Tick { now }) if now + 1e-3 >= retry_at => quiet_probe(retries),
             (Phase::Offline { retries, retry_at, health_version }, LaunchEvent::Tick { .. }) => {
                 *self = Phase::Offline { retries, retry_at, health_version };
                 Effects::none()
             }
-            (Phase::Probing { again, defer_plugins, .. }, LaunchEvent::Landed { reached: Some(true), .. }) => {
+            (Phase::Probing { defer_plugins, .. }, LaunchEvent::Landed { reached: Some(true), .. }) => {
                 *self = Phase::Connected;
-                let _ = again;
-                let mut effects = Effects::two(Repaint, Connect);
-                effects.extend(defer_plugins.then_some(StartPlugins));
-                effects
+                with_plugins(Effects::two(Repaint, Connect), defer_plugins)
             }
             (Phase::Probing { defer_plugins, .. }, LaunchEvent::Landed { reached: None, .. }) => {
                 *self = Phase::Connected;
-                let mut effects = Effects::two(Repaint, Fixture);
-                effects.extend(defer_plugins.then_some(StartPlugins));
-                effects
+                with_plugins(Effects::two(Repaint, Fixture), defer_plugins)
             }
             (Phase::Probing { again, defer_plugins, .. }, LaunchEvent::Landed { reached: Some(false), now, health_version }) => {
                 let retries = again.map_or(0, |a| a.retries);
                 let retry_at = now + retry_delay(retries);
                 *self = Phase::Offline { retries: retries.saturating_add(1), retry_at, health_version };
-                let wake = Some(WakeAt(retry_at));
-                let plugins = defer_plugins.then_some(StartPlugins);
                 // A try the app made on its own that misses again changes nothing on screen.
-                if again.is_some_and(|a| a.quiet) {
-                    let mut effects = Effects::none();
-                    effects.extend(wake);
-                    effects.extend(plugins);
-                    return effects;
-                }
-                let mut effects = Effects::two(Repaint, Unreachable);
-                effects.extend(wake);
-                effects.extend(plugins);
-                effects
+                let mut effects = if again.is_some_and(|a| a.quiet) { Effects::none() } else { Effects::two(Repaint, Unreachable) };
+                effects.extend(Some(WakeAt(retry_at)));
+                with_plugins(effects, defer_plugins)
             }
             (phase, _) => {
                 *self = phase;
@@ -443,34 +428,7 @@ pub fn checking(s: &App) -> bool {
     window_phase(s).is_some_and(Phase::checking)
 }
 
-/// Coalesce a burst into one quiet poll. An ordinary window wake requests a drawable even
-/// when the batch only updated a background session; a timer lets Rune skip that present.
-pub fn inbox_waker(handle: rune::AppHandle<App>) -> rune::Waker {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-    let pending = Arc::new(AtomicBool::new(false));
-    Arc::new(move || {
-        if pending.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let pending = pending.clone();
-        handle.update_if(move |_, tx| {
-            pending.store(false, Ordering::Release);
-            tx.wake_after(Duration::ZERO);
-            false
-        });
-    })
-}
-
-/// What the browser engine's messages wake: a quiet poll that reads them and steps the agent's
-/// browser commands waiting on them, in the turn they arrive. Woken like any other thread, a
-/// shown window would poll only in its next frame, so each DevTools round trip of a command
-/// waited a frame (17-45 ms as measured); a frame now follows only when the pane changed. The
-/// server's announcements of an agent's commands wake it too (`rpc::express`).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
+fn coalescing_waker(handle: rune::AppHandle<App>, poll: fn(&mut App, &mut Tx) -> bool) -> rune::Waker {
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -483,17 +441,38 @@ pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
         let pending = pending.clone();
         handle.update_if(move |s, tx| {
             pending.store(false, Ordering::Release);
-            crate::surfaces::browser::rpc::express::poll(s);
-            let changed = s.poll_browser();
-            let rpc_changed = crate::surfaces::browser::rpc::poll(s, tx);
-            if !changed
-                && !rpc_changed
-                && let Some(at) = s.workspace_panes.browser.host.scroll_cursor_wake_at()
-            {
-                tx.wake_after(at.saturating_duration_since(rune::time::Instant::now()));
-            }
-            changed | rpc_changed
+            poll(s, tx)
         });
+    })
+}
+
+/// Coalesce a burst into one quiet poll. An ordinary window wake requests a drawable even
+/// when the batch only updated a background session; a timer lets Rune skip that present.
+pub fn inbox_waker(handle: rune::AppHandle<App>) -> rune::Waker {
+    coalescing_waker(handle, |_, tx| {
+        tx.wake_after(Duration::ZERO);
+        false
+    })
+}
+
+/// What the browser engine's messages wake: a quiet poll that reads them and steps the agent's
+/// browser commands waiting on them, in the turn they arrive. Woken like any other thread, a
+/// shown window would poll only in its next frame, so each DevTools round trip of a command
+/// waited a frame (17-45 ms as measured); a frame now follows only when the pane changed. The
+/// server's announcements of an agent's commands wake it too (`rpc::express`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
+    coalescing_waker(handle, |s, tx| {
+        crate::surfaces::browser::rpc::express::poll(s);
+        let changed = s.poll_browser();
+        let rpc_changed = crate::surfaces::browser::rpc::poll(s, tx);
+        if !changed
+            && !rpc_changed
+            && let Some(at) = s.workspace_panes.browser.host.scroll_cursor_wake_at()
+        {
+            tx.wake_after(at.saturating_duration_since(rune::time::Instant::now()));
+        }
+        changed | rpc_changed
     })
 }
 
@@ -551,7 +530,6 @@ pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
     }
     started
 }
-
 
 /// Re-probes the local OpenCode server (including any fresh `service.json` written since launch).
 pub fn retry(s: &mut App, tx: &mut Tx) {
