@@ -25,8 +25,8 @@ pub const SIM_TOK_S: Knob = Knob::new("Model tok/s", 10.0, 240.0, 65.0)
     .about("Simulated model throughput in tokens per second");
 
 const KEYS: &[Trigger] = &[
-    replay(open),
-    Trigger::key('g', "Replay keeping current knobs", open_with_knobs),
+    replay(|s, tx| open(s, tx, true)),
+    Trigger::key('g', "Replay keeping current knobs", |s, tx| open(s, tx, false)),
     Trigger::key('p', "Toggle Drip / Off pacer", cycle_pacer),
     Trigger::key('b', "Toggle 100ms / 32ms batch", toggle_batch),
     Trigger::key('t', "Toggle tool disclosure (0.20s)", toggle_last_tool_group),
@@ -36,13 +36,8 @@ const KEYS: &[Trigger] = &[
 ];
 
 pub const VARIANTS: &[(&str, usize)] = &[
-    ("Smooth 65 tok/s (100ms batch)", 0),
-    ("Fast 180 tok/s (32ms batch)", 1),
-    ("Slow 18 tok/s (100ms batch)", 2),
-    ("Bursty + stalls (100ms batch)", 3),
-    ("Table column resize (live)", 4),
-    ("All transitions (end-to-end)", 5),
-    ("Ultra-fast 5s multi-tool (220 tok/s)", 6),
+    ("Smooth 65 tok/s (100ms batch)", 0), ("Fast 180 tok/s (32ms batch)", 1), ("Slow 18 tok/s (100ms batch)", 2), ("Bursty + stalls (100ms batch)", 3),
+    ("Table column resize (live)", 4), ("All transitions (end-to-end)", 5), ("Ultra-fast 5s multi-tool (220 tok/s)", 6),
 ];
 
 const PROSE_TURN_1: &str = concat!(
@@ -130,15 +125,7 @@ fn tokenize(text: &str) -> Vec<&str> {
 
 /// Emits `session.text.delta` events batched at `batch_ms` intervals (simulating the server's
 /// `deltaBatchInterval` flush) with optional model stalls when `bursty` is true.
-fn stream_batched(
-    out: &mut Vec<(f64, &'static str, Value)>,
-    msg: &'static str,
-    text: &str,
-    start_t: f64,
-    tok_per_sec: f64,
-    batch_ms: f64,
-    bursty: bool,
-) -> f64 {
+fn stream_batched(out: &mut Vec<Ev>, msg: &'static str, text: &str, start_t: f64, tok_per_sec: f64, batch_ms: f64, bursty: bool) -> f64 {
     let words = tokenize(text);
     let sec_per_word = (1.0 / (tok_per_sec * 0.75).max(1.0)).clamp(0.004, 0.25);
     let batch_s = (batch_ms / 1000.0).max(0.0);
@@ -152,7 +139,7 @@ fn stream_batched(
         f64::from(seed >> 16) / 65_536.0
     };
 
-    out.push((start_t, "session.text.started", json!({ "assistantMessageID": msg, "ordinal": 0 })));
+    out.push((start_t, "session.text.started", on(msg, json!({ "ordinal": 0 }))));
     for (idx, w) in words.iter().enumerate() {
         if bursty && idx > 0 && idx % 14 == 0 {
             t += 0.24 + rand() * 0.42;
@@ -163,15 +150,15 @@ fn stream_batched(
         }
         buf.push_str(w);
         if batch_s <= 0.001 || t >= next_flush {
-            out.push((t, "session.text.delta", json!({ "assistantMessageID": msg, "ordinal": 0, "delta": std::mem::take(&mut buf) })));
+            out.push((t, "session.text.delta", on(msg, json!({ "ordinal": 0, "delta": std::mem::take(&mut buf) }))));
             next_flush = t + batch_s;
         }
     }
     if !buf.is_empty() {
-        out.push((t + batch_s * 0.5, "session.text.delta", json!({ "assistantMessageID": msg, "ordinal": 0, "delta": buf })));
         t += batch_s * 0.5;
+        out.push((t, "session.text.delta", on(msg, json!({ "ordinal": 0, "delta": buf }))));
     }
-    out.push((t + 0.02, "session.text.ended", json!({ "assistantMessageID": msg, "ordinal": 0 })));
+    out.push((t + 0.02, "session.text.ended", on(msg, json!({ "ordinal": 0 }))));
     t + 0.02
 }
 
@@ -227,10 +214,7 @@ fn script(tok_per_sec: f64, batch_ms: f64, bursty: bool, two_turns: bool) -> Vec
         json!({ "id": "call_sim_3", "name": "read", "input": { "filePath": "crates/rune-kit/src/markdown/table.rs" }, "output": "ok", "title": "table.rs" }),
         json!({ "id": "call_sim_4", "name": "grep", "input": { "pattern": "wrap_greedy" }, "output": "4 matches", "title": "wrap_greedy" }),
         json!({ "id": "call_sim_5", "name": "grep", "input": { "pattern": "growth_card" }, "output": "6 matches", "title": "growth_card" }),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ].into_iter().enumerate() {
         push_tool(&mut v, m1, 1.48 + i as f64 * 0.28, 0.02, 0.20, tool);
     }
     v.push((2.92, "session.step.ended", on(m1, json!({ "finish": "tool-calls" }))));
@@ -275,10 +259,7 @@ fn all_transitions_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
         json!({ "id": "call_tr_r1", "name": "read", "input": { "filePath": "crates/session-view/src/working.rs" }, "output": "ok", "title": "working.rs" }),
         json!({ "id": "call_tr_r2", "name": "read", "input": { "filePath": "crates/session-view/src/turns/view.rs" }, "output": "ok", "title": "view.rs" }),
         json!({ "id": "call_tr_g1", "name": "grep", "input": { "pattern": "odometer" }, "output": "3 matches", "title": "odometer" }),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ].into_iter().enumerate() {
         push_tool(&mut v, m1, 1.46 + i as f64 * 0.28, 0.02, 0.20, tool);
     }
     push_tool(&mut v, m1, 2.32, 0.02, 0.63, json!({ "id": "call_tr_bash", "name": "bash", "input": { "command": "cargo test -p rune-core growth" }, "output": "20 passed; 0 failed", "title": "cargo test" }));
@@ -336,31 +317,20 @@ fn flash_multi_tool_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
     v
 }
 
-fn settle(s: &mut App) {
-    crate::stories::scenes::open_settled(s);
-}
-
-fn open_with_knobs(s: &mut App, tx: &mut Play<App>) {
-    open_inner(s, tx, false);
-}
-
-fn open(s: &mut App, tx: &mut Play<App>) {
-    open_inner(s, tx, true);
-}
-
-fn open_inner(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
+/// Plays the variant's script; `apply_variant_defaults` first resets the pacer and sim knobs to its defaults.
+fn open(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
     if s.fixture_run.fixture["stream"]["played"] != true {
         s.finish_stream();
     }
     let v = *s.fixture_run.variant;
-    let (def_tok, def_batch, bursty, two_turns) = match v {
-        1 => (180.0, 32.0, false, true),
-        2 => (18.0, 100.0, false, false),
-        3 => (65.0, 100.0, true, false),
-        4 => (65.0, 32.0, false, false),
-        5 => (95.0, 32.0, false, false),
-        6 => (220.0, 24.0, false, false),
-        _ => (65.0, 100.0, false, true),
+    let (def_tok, def_batch, build): (f64, f64, fn(f64, f64) -> Vec<Ev>) = match v {
+        1 => (180.0, 32.0, |tok, batch| script(tok, batch, false, true)),
+        2 => (18.0, 100.0, |tok, batch| script(tok, batch, false, false)),
+        3 => (65.0, 100.0, |tok, batch| script(tok, batch, true, false)),
+        4 => (65.0, 32.0, table_resize_script),
+        5 => (95.0, 32.0, all_transitions_script),
+        6 => (220.0, 24.0, flash_multi_tool_script),
+        _ => (65.0, 100.0, |tok, batch| script(tok, batch, false, true)),
     };
     if apply_variant_defaults {
         s.diag.knobs.set(&PACER, 0.0);
@@ -372,13 +342,7 @@ fn open_inner(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
 
     let id = sid(s);
     let at = *s.clock + 0.15;
-    let events = match v {
-        4 => table_resize_script(tok_s, batch_ms),
-        5 => all_transitions_script(tok_s, batch_ms),
-        6 => flash_multi_tool_script(tok_s, batch_ms),
-        _ => script(tok_s, batch_ms, bursty, two_turns),
-    };
-    for (t, ty, mut d) in events {
+    for (t, ty, mut d) in build(tok_s, batch_ms) {
         d["sessionID"] = id.clone().into();
         s.schedule(at + t, ty, d);
     }
@@ -422,18 +386,12 @@ fn toggle_batch(s: &mut App, tx: &mut Play<App>) {
     let cur = s.diag.knobs.get(&SIM_BATCH_MS);
     let next = if cur > 50.0 { 32.0 } else if cur > 5.0 { 0.0 } else { 100.0 };
     s.diag.knobs.set(&SIM_BATCH_MS, next);
-    open_with_knobs(s, tx);
+    open(s, tx, false);
 }
 
-const SIM_GROUP: Group = Group::new(
-    "Timeline simulator",
-    "real-timeline",
-    &[PACER, FEATHER, WORD_FADE_S, ROW_GROWTH, SIM_TOK_S, SIM_BATCH_MS, FOLD_MOTION, FOLD_FEATHER],
-)
-.under("Prototypes");
+const SIM_GROUP: Group =
+    Group::new("Timeline simulator", "real-timeline", &[PACER, FEATHER, WORD_FADE_S, ROW_GROWTH, SIM_TOK_S, SIM_BATCH_MS, FOLD_MOTION, FOLD_FEATHER]).under("Prototypes");
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
-    Story { path: "Prototypes/Timeline (real)", scene: settle, knobs: &[], keys: KEYS, variants: &[] }
-        .knobs(&[SIM_GROUP, session_view::experiments::GROUP])
-        .variants(VARIANTS),
+    Story { path: "Prototypes/Timeline (real)", scene: crate::stories::scenes::open_settled, knobs: &[SIM_GROUP, session_view::experiments::GROUP], keys: KEYS, variants: VARIANTS },
 ]);

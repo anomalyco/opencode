@@ -2,40 +2,20 @@
 //! experimental High-readability timeline mode across prose, lists, inline code, headings, and
 //! fenced code blocks.
 
-use rune::Play;
 use serde_json::json;
 
 use crate::App;
+use crate::settings::Scheme;
 use crate::stories::{Trigger, replay, sid};
 
-const VARIANTS: &[(&str, usize)] = &[
-    ("Standard (oc-2)", 0),
-    ("Readable (oc-2)", 1),
-    ("Standard (TokyoNight)", 2),
-    ("Readable (TokyoNight)", 3),
-];
+const VARIANTS: &[(&str, usize)] = &[("Standard (oc-2)", 0), ("Readable (oc-2)", 1), ("Standard (TokyoNight)", 2), ("Readable (TokyoNight)", 3)];
 
 const KEYS: &[Trigger] = &[
-    replay(open),
-    Trigger {
-        key: 't',
-        label: "Toggle readability",
-        run: |s, _| {
-            let next = !s.settings.readability();
-            s.settings.readability = Some(next);
-        },
-    },
-    Trigger {
-        key: 'm',
-        label: "Light / Dark",
-        run: |s, _| {
-            let next = match s.settings.scheme {
-                crate::settings::Scheme::Light => crate::settings::Scheme::Dark,
-                _ => crate::settings::Scheme::Light,
-            };
-            s.settings.scheme = next;
-        },
-    },
+    replay(|s, _| setup(s)),
+    Trigger::key('t', "Toggle readability", |s, _| s.settings.readability = Some(!s.settings.readability())),
+    Trigger::key('m', "Light / Dark", |s, _| {
+        s.settings.scheme = if matches!(s.settings.scheme, Scheme::Light) { Scheme::Dark } else { Scheme::Light };
+    }),
 ];
 
 fn setup(s: &mut App) {
@@ -45,11 +25,7 @@ fn setup(s: &mut App) {
     let v = *s.fixture_run.variant;
     s.settings.readability = Some(v % 2 == 1);
     s.settings.smooth_timeline = Some(false);
-    if v >= 2 {
-        s.settings.theme = "tokyonight".into();
-    } else {
-        s.settings.theme = crate::themes::DEFAULT.into();
-    }
+    s.settings.theme = if v >= 2 { "tokyonight" } else { crate::themes::DEFAULT }.into();
 
     let id = sid(s);
     let reply = "msg_zzzzreadability_reply";
@@ -82,10 +58,6 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
     s.apply_event("session.text.ended", &json!({ "sessionID": id, "assistantMessageID": reply, "ordinal": 0 }));
     s.apply_event("session.step.succeeded", &json!({ "sessionID": id, "assistantMessageID": reply }));
     s.apply_event("session.execution.succeeded", &json!({ "sessionID": id, "assistantMessageID": reply }));
-}
-
-fn open(s: &mut App, _: &mut Play<App>) {
-    setup(s);
 }
 
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [

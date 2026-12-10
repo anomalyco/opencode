@@ -3,7 +3,7 @@
 
 use opencode_kit::model::{Project, ProjectIcon};
 use opencode_kit::servers::ServerKey;
-use rune::{El, Play, TextEdit, Tx};
+use rune::{El, TextEdit, Tx};
 
 use crate::App;
 use crate::palette::Pal;
@@ -15,15 +15,11 @@ const VARIANTS: &[(&str, usize)] = &[("Recent", 0), ("Searched", 1), ("Two serve
 const QUERY: &str = "kiln";
 
 const KEYS: &[Trigger] = &[
-    replay(setup),
-    Trigger {
-        key: 'c',
-        label: "Clear or fill query",
-        run: |s, tx| {
-            let typed = s.kernel.slots.get(&SWITCHER).query().is_empty();
-            type_query(s, if typed { QUERY } else { "" }, tx);
-        },
-    },
+    replay(|s, _| init(s)),
+    Trigger::key('c', "Clear or fill query", |s, tx| {
+        let typed = s.kernel.slots.get(&SWITCHER).query().is_empty();
+        type_query(s, if typed { QUERY } else { "" }, tx);
+    }),
 ];
 
 fn init(s: &mut App) {
@@ -37,10 +33,6 @@ fn init(s: &mut App) {
     if *s.fixture_run.variant % 2 == 1 {
         type_query(s, QUERY, &mut tx);
     }
-}
-
-fn setup(s: &mut App, _: &mut Play<'_, App>) {
-    init(s);
 }
 
 fn type_query(s: &mut App, q: &str, tx: &mut Tx) {
@@ -72,14 +64,5 @@ fn view(_: &App, _: &Pal) -> El {
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
-    Story {
-        path: "Projects/Quick open (⌘O)",
-        scene: |s| {
-            init(s);
-            stage(s, view);
-        },
-        knobs: &[],
-        keys: KEYS,
-        variants: VARIANTS,
-    },
+    Story { path: "Projects/Quick open (⌘O)", scene: |s| { init(s); stage(s, view) }, knobs: &[], keys: KEYS, variants: VARIANTS },
 ]);
