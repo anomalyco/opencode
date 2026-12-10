@@ -814,7 +814,7 @@ it.live("finds ios appiconset past busy docs dir and never clears icon_url on a 
         dir.endsWith("docs") ? Effect.succeed(docsEntries as never) : filesystem.readDirectoryEntries(dir),
     }
     const found = yield* ProjectIcon.discover(busyDocsFs, repo)
-    expect(found?.path).toBe("ios/App/Assets.xcassets/AppIcon.appiconset/icon.svg")
+    expect(found?.path).toBe(path.join("ios", "App", "Assets.xcassets", "AppIcon.appiconset", "icon.svg"))
 
     // When a walk truly truncates past MAX_WALK_ENTRIES (no icon found), stored icon_url must be preserved.
     const hugeRepo = path.join(tmp.path, "huge-repo")
