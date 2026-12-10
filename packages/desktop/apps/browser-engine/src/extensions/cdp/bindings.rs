@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::super::manifest::extension_id_from_url;
-use super::super::{ExpectedTarget, ExtEffect, ExtensionHost, PendingRpc, ProbeInFlight, SessionKind, rpc, sw_wake};
+use super::super::{
+    ExpectedTarget, ExtEffect, ExtensionHost, PendingRpc, ProbeInFlight, SessionKind, rpc, sw_wake,
+};
 use super::valid_chromium_id;
 
 const MAX_PENDING_RPCS: usize = 256;
@@ -72,7 +74,7 @@ impl ExtensionHost {
         match op {
             "shim_ready" => {
                 if let Some(sess) = self.sessions.get_mut(sid) {
-                    sess.shimmed = true;
+                    sess.shim.mark_ready();
                 }
                 if let Some(cid) = self.active_chromium_tab_id_for(&sess_ext_id) {
                     self.push_to_session(sid, &json!({ "kind": "active_tab", "tabId": cid }));
@@ -293,7 +295,7 @@ impl ExtensionHost {
             .iter()
             .find(|(id, s)| {
                 s.ext_id == ext_id
-                    && s.shimmed
+                    && s.is_shimmed()
                     && !matches!(s.kind, SessionKind::SeedProbe | SessionKind::FileGuardOnly)
                     && !self.failed_probe_sessions.contains(*id)
             })

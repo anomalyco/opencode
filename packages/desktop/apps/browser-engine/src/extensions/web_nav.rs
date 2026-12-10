@@ -142,38 +142,31 @@ impl WebNavTracker {
         let (frame_id, parent_frame_id) = (frame.frame_id, frame.parent_frame_id);
         let url = sig.url;
 
+        let base = |u: &str| {
+            json!({
+                "url": u, "processId": 0, "frameId": frame_id,
+                "parentFrameId": parent_frame_id, "timeStamp": now_ms,
+            })
+        };
+        let committed_json = |u: &str| {
+            let mut v = base(u);
+            v["transitionType"] = json!("link");
+            v["transitionQualifiers"] = json!([]);
+            v
+        };
+
         match sig.kind {
             WebNavKind::BeforeNavigate => {
                 frame.loading = true;
-                let frame_type = if sig.is_main { "outermost_frame" } else { "sub_frame" };
-                vec![(
-                    "webNavigation.onBeforeNavigate",
-                    json!({
-                        "url": url,
-                        "processId": 0,
-                        "frameId": frame_id,
-                        "parentFrameId": parent_frame_id,
-                        "frameType": frame_type,
-                        "timeStamp": now_ms,
-                    }),
-                )]
+                let mut v = base(&url);
+                v["frameType"] = json!(if sig.is_main { "outermost_frame" } else { "sub_frame" });
+                vec![("webNavigation.onBeforeNavigate", v)]
             }
             WebNavKind::Committed => {
                 frame.url = url.clone();
                 frame.loading = true;
                 frame.error_occurred = false;
-                vec![(
-                    "webNavigation.onCommitted",
-                    json!({
-                        "url": url,
-                        "processId": 0,
-                        "frameId": frame_id,
-                        "parentFrameId": parent_frame_id,
-                        "transitionType": "link",
-                        "transitionQualifiers": [],
-                        "timeStamp": now_ms,
-                    }),
-                )]
+                vec![("webNavigation.onCommitted", committed_json(&url))]
             }
             WebNavKind::Completed => {
                 if !url.is_empty() {
@@ -185,26 +178,8 @@ impl WebNavTracker {
                     return Vec::new();
                 }
                 vec![
-                    (
-                        "webNavigation.onDOMContentLoaded",
-                        json!({
-                            "url": final_url,
-                            "processId": 0,
-                            "frameId": frame_id,
-                            "parentFrameId": parent_frame_id,
-                            "timeStamp": now_ms,
-                        }),
-                    ),
-                    (
-                        "webNavigation.onCompleted",
-                        json!({
-                            "url": final_url,
-                            "processId": 0,
-                            "frameId": frame_id,
-                            "parentFrameId": parent_frame_id,
-                            "timeStamp": now_ms,
-                        }),
-                    ),
+                    ("webNavigation.onDOMContentLoaded", base(&final_url)),
+                    ("webNavigation.onCompleted", base(&final_url)),
                 ]
             }
             WebNavKind::ErrorOccurred { error } => {
@@ -214,17 +189,9 @@ impl WebNavTracker {
                 frame.loading = false;
                 frame.error_occurred = true;
                 let clean_err: String = error.chars().filter(|c| !c.is_control()).take(256).collect();
-                vec![(
-                    "webNavigation.onErrorOccurred",
-                    json!({
-                        "url": url,
-                        "processId": 0,
-                        "frameId": frame_id,
-                        "parentFrameId": parent_frame_id,
-                        "error": clean_err,
-                        "timeStamp": now_ms,
-                    }),
-                )]
+                let mut v = base(&url);
+                v["error"] = json!(clean_err);
+                vec![("webNavigation.onErrorOccurred", v)]
             }
             WebNavKind::AddressChanged => {
                 if url.is_empty() {
@@ -237,18 +204,7 @@ impl WebNavTracker {
                         "webNavigation.onHistoryStateUpdated"
                     };
                     frame.url = url.clone();
-                    vec![(
-                        ev,
-                        json!({
-                            "url": url,
-                            "processId": 0,
-                            "frameId": frame_id,
-                            "parentFrameId": parent_frame_id,
-                            "transitionType": "link",
-                            "transitionQualifiers": [],
-                            "timeStamp": now_ms,
-                        }),
-                    )]
+                    vec![(ev, committed_json(&url))]
                 } else {
                     frame.url = url;
                     Vec::new()
@@ -260,6 +216,9 @@ impl WebNavTracker {
 
     /// Returns all non-private, non-extension frames for `engine_tab_id` (`web-navigation.ts:127-137`).
     pub fn all_frames(&self, engine_tab_id: u64, tab_url: &str) -> Vec<Value> {
+        let frame_json = |url: &str, err: bool, fid: i32, pid: i32| {
+            json!({ "url": url, "errorOccurred": err, "processId": 0, "frameId": fid, "parentFrameId": pid })
+        };
         if is_private_url(tab_url) || is_extension_scheme(tab_url) {
             return Vec::new();
         }
@@ -269,13 +228,7 @@ impl WebNavTracker {
             if is_private_url(main_url) || is_extension_scheme(main_url) {
                 return Vec::new();
             }
-            out.push(json!({
-                "url": main_url,
-                "errorOccurred": tab.main.error_occurred,
-                "processId": 0,
-                "frameId": 0,
-                "parentFrameId": -1,
-            }));
+            out.push(frame_json(main_url, tab.main.error_occurred, 0, -1));
             let mut subs: Vec<&FrameNavState> = tab
                 .subframes
                 .values()
@@ -283,22 +236,10 @@ impl WebNavTracker {
                 .collect();
             subs.sort_by_key(|f| f.frame_id);
             for f in subs {
-                out.push(json!({
-                    "url": f.url,
-                    "errorOccurred": f.error_occurred,
-                    "processId": 0,
-                    "frameId": f.frame_id,
-                    "parentFrameId": f.parent_frame_id,
-                }));
+                out.push(frame_json(&f.url, f.error_occurred, f.frame_id, f.parent_frame_id));
             }
         } else {
-            out.push(json!({
-                "url": tab_url,
-                "errorOccurred": false,
-                "processId": 0,
-                "frameId": 0,
-                "parentFrameId": -1,
-            }));
+            out.push(frame_json(tab_url, false, 0, -1));
         }
         out
     }

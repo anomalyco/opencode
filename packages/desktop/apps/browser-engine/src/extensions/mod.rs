@@ -24,8 +24,8 @@ pub mod integrity;
 mod lifecycle;
 pub mod manifest;
 pub mod pipe;
-mod png;
 mod rpc;
+mod shared;
 pub mod sw_wake;
 mod tab_lifecycle;
 mod tabs;
@@ -177,35 +177,23 @@ pub(super) struct ExecutionContextMeta {
     pub frame_id: Option<String>,
 }
 
+use self::cdp::{AttachGate, AttachGateEffect, AttachGateEvent, ShimState};
+
 #[derive(Debug)]
 pub(super) struct AttachedSession {
     pub ext_id: String,
     pub target_id: String,
     pub kind: SessionKind,
     pub url: String,
+    /// True when this `FileGuardOnly` session is an extension `iframe` (so crash-reload re-applies
+    /// `Page.enable` + `IFRAME_LOCKDOWN_JS`, READER-7 #592 R2).
+    pub is_iframe: bool,
     pub chromium_tab_id: Option<i32>,
     pub main_frame_id: Option<String>,
     pub last_popup_size: Option<(u32, u32)>,
     pub attach_started: Instant,
-    pub pause_started: Option<Instant>,
-    pub pending_shim_eval_id: Option<i64>,
-    pub was_paused: bool,
-    /// True when this `FileGuardOnly` session is an extension `iframe` (so crash-reload re-applies
-    /// `Page.enable` + `IFRAME_LOCKDOWN_JS`, READER-7 #592 R2).
-    pub is_iframe: bool,
-    /// Set to `true` if ANY pre-resume setup command replies with an error; forces fail-closed
-    /// hold even if `Fetch.enable` succeeds (READER-7 #592 R1).
-    pub setup_failed: bool,
-    /// Number of pre-resume setup commands still awaiting Chromium's reply for this session.
-    pub setup_pending: u8,
-    /// Set to `Some(send_resume)` once `Fetch.enable` replies cleanly; consumed when
-    /// `setup_pending == 0 && !setup_failed`.
-    pub resume_when_ready: Option<bool>,
-    /// Becomes `true` strictly when `Fetch.enable` AND every pre-resume setup command reply with
-    /// no error. Stays `false` forever if any setup command or `Fetch.enable` errors or never
-    /// replies, so duplicate SW attaches can never bypass a fail-closed hold.
-    pub fetch_confirmed: bool,
-    pub shimmed: bool,
+    pub gate: AttachGate,
+    pub shim: ShimState,
 }
 
 impl AttachedSession {
@@ -218,21 +206,21 @@ impl AttachedSession {
         is_iframe: bool,
     ) -> Self {
         Self {
-            ext_id, target_id, kind, url, was_paused, is_iframe,
+            ext_id, target_id, kind, url, is_iframe,
             chromium_tab_id: None, main_frame_id: None, last_popup_size: None,
-            attach_started: Instant::now(), pause_started: None, pending_shim_eval_id: None,
-            setup_failed: false, setup_pending: 0, resume_when_ready: None,
-            fetch_confirmed: false, shimmed: false,
+            attach_started: Instant::now(),
+            gate: AttachGate::new(was_paused),
+            shim: ShimState::Unshimmed,
         }
     }
 
-    pub(super) fn reset_setup(&mut self) {
-        self.pending_shim_eval_id = None;
-        self.setup_failed = false;
-        self.setup_pending = 0;
-        self.resume_when_ready = None;
-        self.fetch_confirmed = false;
-        self.shimmed = false;
+    pub(super) fn reset_setup(&mut self, was_paused: bool) {
+        self.gate.step(AttachGateEvent::Reset { was_paused });
+        self.shim = ShimState::Unshimmed;
+    }
+
+    pub(super) fn is_shimmed(&self) -> bool {
+        self.shim.is_ready()
     }
 }
 
@@ -366,18 +354,12 @@ pub struct ExtensionHost {
     pub(super) pending_stub_cleanup: HashMap<i64, String>,
     pub(super) pending_uninstall_cmd: HashMap<i64, String>,
     pub(super) pending_reload_cmd: HashMap<i64, String>,
-    /// Pre-resume setup CDP command IDs mapped to their session ID so any setup error marks
-    /// `sess.setup_failed = true` and blocks resume when `Fetch.enable` replies (READER-7 R1).
+    /// Pre-resume setup CDP command IDs mapped to their session ID so any setup error transitions
+    /// `sess.gate` to `AttachGate::FailedHold` (READER-7 R1).
     pub(super) pending_setup_cmds: HashMap<i64, String>,
-    /// Tracks `Fetch.enable` command IDs waiting for Chromium's reply (`UpdateSubresourceLoaderFactories`
-    /// completed) before sending `Runtime.runIfWaitingForDebugger` (`review-rd274.md` Round-2 §1c).
+    /// Tracks `Fetch.enable` command IDs waiting for Chromium's reply before advancing `AttachGate`.
     /// Value is `(session_id, send_resume_when_confirmed)`.
     pub(super) pending_fetch_resume: HashMap<i64, (String, bool)>,
-    /// Sessions whose `Fetch.enable` confirmed cleanly while their extension was still awaiting
-    /// post-load `verify_extension_file_access_disabled` (`ext.loaded == false`, READER-7 F2).
-    /// Value is `(session_id, send_resume_when_loaded)`. Resumed strictly after
-    /// `verify_extension_file_access_disabled` passes and `ext.loaded = true`.
-    pub(super) pending_loaded_resume: Vec<(String, bool)>,
     /// Duplicate SW `Target.attachedToTarget` sessions held quiet while the primary SW session is
     /// still waiting on `Fetch.enable` or post-load verification (`ext.loaded`), keyed by `targetId`.
     /// Released only after BOTH confirm (fail-closed if either fails; avoids waitForDebugger deadlock).
@@ -429,7 +411,7 @@ impl ExtensionHost {
             pending_uninstall_upgrade: HashMap::new(), pending_stub_cleanup: HashMap::new(),
             pending_uninstall_cmd: HashMap::new(), pending_reload_cmd: HashMap::new(),
             pending_setup_cmds: HashMap::new(), pending_fetch_resume: HashMap::new(),
-            pending_loaded_resume: Vec::new(), deferred_dup_sw_detaches: HashMap::new(),
+            deferred_dup_sw_detaches: HashMap::new(),
             sw_wake: sw_wake::SwWakeState::with_storage_dir(listener_storage_dir),
             pipe_closed: false, open_tab_rates: HashMap::new(), action_rates: HashMap::new(),
             popup_resize_rates: HashMap::new(), notification_rates: HashMap::new(),
@@ -595,7 +577,7 @@ impl ExtensionHost {
             .iter()
             .filter(|(_, s)| {
                 s.ext_id == ext_id
-                    && s.shimmed
+                    && s.is_shimmed()
                     && !matches!(s.kind, SessionKind::SeedProbe | SessionKind::FileGuardOnly)
             })
             .map(|(sid, _)| sid.clone())

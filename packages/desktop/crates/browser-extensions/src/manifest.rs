@@ -1,27 +1,26 @@
-//! Manifest parsing, `__MSG_*__` localization, verified raster icon reading, match-pattern
-//! algebra, compatibility classification, and strict Chrome version comparison.
+//! Manifest parsing, `__MSG_*__` localization, verified raster icon reading, extension ID
+//! derivation, match-pattern algebra, and strict Chrome version comparison.
 //!
-//! Mirrors upstream `packages/gui-plugins/src/browser/profile/{extensions,compatibility,extension-api/match-pattern}.ts`
-//! with stricter guarantees for Rune Desktop (Chromium 156):
-//! - MV2 classified `Unsupported(ManifestV2)` (Chromium 156 refuses MV2).
-//! - Strict Chrome dotted-integer version validation (1–4 segments, ASCII digits only).
-//! - Surfaces `proxy`, `declarativeNetRequest*`, `management`, `externally_connectable`, and
-//!   `web_accessible_resources` in review grants (where upstream omits them).
-//! - Handles port-wildcard all-sites patterns (`https://*:*/*`, `*://*:443/*`).
-//! - Sniffs icon magic bytes AND raster header dimensions (`1..=1024`) via bounded non-symlink reads.
+//! Shared across `browser-extensions` and `opencode-browser-engine`, mirroring upstream
+//! `packages/gui-plugins/src/browser/profile/{extensions,extension-api/match-pattern}.ts`.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
+use base64::Engine as _;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
-use crate::crx::is_valid_ext_id;
 #[cfg(not(target_arch = "wasm32"))]
-pub use crate::icon::{extension_icon_data_url, inspect_raster_icon, within_root};
-use crate::{
-    CompatibilityLevel, ExtensionAccess, ExtensionCompatibility, ExtensionFeature, UnsupportedCause,
+pub use super::icon::{
+    closest_icon, extension_icon_data_url, inspect_raster_icon, read_icon_data_url,
+    rgba_to_png_data_url, within_root,
+};
+#[cfg(feature = "install")]
+pub use super::review::{
+    extension_access, extension_compatibility, is_all_sites_pattern, review_hosts,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,6 +38,48 @@ pub const DISALLOWED_REQUIRED_PERMS: &[&str] = &[
     "debugger",
     "proxy",
 ];
+
+/// Constant-time byte slice equality (used for SHA-256 digests and single-use review tokens).
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Whether `id` is a valid 32-character Chromium extension ID (`a..p`).
+pub fn is_valid_ext_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
+}
+
+/// Derives the 32-character Chromium extension ID (`a..p`) from an SPKI DER public key
+/// (`extensions.ts:219-228`).
+pub fn extension_id(spki_der: &[u8]) -> String {
+    let digest = Sha256::digest(spki_der);
+    encode_id(&digest[..16])
+}
+
+/// Encodes a 16-byte CRX3 `crx_id` into Chromium's 32-char `a..p` alphabet.
+pub fn encode_id(bytes_16: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes_16.len() * 2);
+    for &b in bytes_16 {
+        out.push((b'a' + (b >> 4)) as char);
+        out.push((b'a' + (b & 0x0f)) as char);
+    }
+    out
+}
+
+/// Derives the 32-character Chromium extension ID (`a..p`) from a base64-encoded manifest `key`.
+pub fn derive_id_from_key_b64(key_b64: &str) -> Option<String> {
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(key_b64.trim())
+        .ok()?;
+    Some(extension_id(&der))
+}
 
 /// Parsed fields of an extension's `manifest.json` (`extensions.ts:15-44`).
 #[derive(Clone, Debug)]
@@ -84,8 +125,6 @@ pub fn parse_manifest(raw: &str) -> Option<Manifest> {
     let manifest_version = u32::try_from(obj.get("manifest_version")?.as_u64()?).ok()?;
     let name = obj.get("name")?.as_str()?.to_owned();
     let version = obj.get("version")?.as_str()?.trim().to_owned();
-    // Enforce strict Chrome dotted-integer version (prevents bidi/newline UI spoofing and
-    // zero-coercion downgrade bypasses).
     parse_version(&version)?;
     let default_locale = obj.get("default_locale").and_then(Value::as_str).map(str::to_owned);
     let key = obj.get("key").and_then(Value::as_str).map(str::to_owned);
@@ -168,47 +207,58 @@ pub fn parse_manifest(raw: &str) -> Option<Manifest> {
 /// Reads and parses `dir/manifest.json` using a bounded non-symlink handle (`<= 1 MiB`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_manifest(dir: &Path) -> Option<Manifest> {
-    let bytes = crate::integrity::read_regular_file_bounded(&dir.join("manifest.json"), MAX_MANIFEST_BYTES)?;
+    let bytes = super::integrity::read_regular_file_bounded(&dir.join("manifest.json"), MAX_MANIFEST_BYTES)?;
     let text = std::str::from_utf8(&bytes).ok()?;
     parse_manifest(text)
+}
+
+/// Loads `_locales/<default_locale>/messages.json` once into a lowercase-keyed message map
+/// (bounded `<= 1 MiB`, symlink-free).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_locale_messages(
+    dir: &Path,
+    default_locale: Option<&str>,
+) -> Option<HashMap<String, String>> {
+    let locale = default_locale?;
+    if locale.is_empty()
+        || locale.len() > 16
+        || !locale.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let msg_path = within_root(dir, &format!("_locales/{locale}/messages.json"))?;
+    let bytes = super::integrity::read_regular_file_bounded(&msg_path, MAX_MANIFEST_BYTES)?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let Value::Object(map) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok()? else {
+        return None;
+    };
+    let mut out = HashMap::with_capacity(map.len().min(256));
+    for (k, v) in map {
+        if let Some(msg) = v.get("message").and_then(Value::as_str) {
+            out.entry(k.to_ascii_lowercase()).or_insert_with(|| extension_label(msg));
+        }
+    }
+    Some(out)
+}
+
+/// Resolves an optional `__MSG_<key>__` token against `messages`, sanitizing via [`extension_label`].
+pub fn resolve_locale_message(raw: &str, messages: Option<&HashMap<String, String>>) -> String {
+    if let Some(key) = raw.strip_prefix("__MSG_").and_then(|s| s.strip_suffix("__"))
+        && let Some(msg) = messages.and_then(|m| m.get(&key.to_ascii_lowercase()))
+    {
+        return msg.clone();
+    }
+    extension_label(raw)
 }
 
 /// Resolves a `__MSG_key__` display name from `_locales/<default_locale>/messages.json`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn display_name(dir: &Path, manifest: &Manifest) -> String {
-    let Some(key) = manifest.name.strip_prefix("__MSG_").and_then(|s| s.strip_suffix("__")) else {
-        return extension_label(&manifest.name);
-    };
-    let Some(locale) = manifest.default_locale.as_deref() else {
-        return extension_label(&manifest.name);
-    };
-    if locale.is_empty()
-        || locale.len() > 16
-        || !locale.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
+    if !manifest.name.starts_with("__MSG_") || !manifest.name.ends_with("__") {
         return extension_label(&manifest.name);
     }
-    let Some(msg_path) = within_root(dir, &format!("_locales/{locale}/messages.json")) else {
-        return extension_label(&manifest.name);
-    };
-    let Some(bytes) = crate::integrity::read_regular_file_bounded(&msg_path, MAX_MANIFEST_BYTES) else {
-        return extension_label(&manifest.name);
-    };
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return extension_label(&manifest.name);
-    };
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
-        return extension_label(&manifest.name);
-    };
-    let key_lower = key.to_ascii_lowercase();
-    for (k, v) in map {
-        if k.to_ascii_lowercase() == key_lower
-            && let Some(msg) = v.get("message").and_then(Value::as_str)
-        {
-            return extension_label(msg);
-        }
-    }
-    extension_label(&manifest.name)
+    let messages = load_locale_messages(dir, manifest.default_locale.as_deref());
+    resolve_locale_message(&manifest.name, messages.as_ref())
 }
 
 /// Sanitizes extension-supplied labels for browser-owned surfaces (single line, no bidi/control, <= 128 chars).
@@ -285,244 +335,6 @@ pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
     Some(pa.cmp(&pb))
 }
 
-/// Permissions supported natively in CEF 156 or via our extension host shim (`compatibility.ts:14-33`
-/// minus `management`, `proxy`, `declarativeNetRequestFeedback`, and MV3 `webRequest*`, which are
-/// stripped in C++ so extensions can never observe `Default` agent tabs or bypass Rune guards).
-const SUPPORTED_PERMS: &[&str] = &[
-    "activeTab",
-    "alarms",
-    "background",
-    "clipboardRead",
-    "clipboardWrite",
-    "contextMenus",
-    "cookies",
-    "declarativeNetRequest",
-    "declarativeNetRequestWithHostAccess",
-    "idle",
-    "notifications",
-    "offscreen",
-    "power",
-    "scripting",
-    "storage",
-    "system.display",
-    "tabs",
-    "unlimitedStorage",
-    "webNavigation",
-];
-
-const STARTUP_FATAL_PERMS: &[&str] = &[
-    "readingList",
-    "tabGroups",
-    "gcm",
-    "declarativeContent",
-    "debugger",
-    "ttsEngine",
-];
-
-const FEATURE_ORDER: &[ExtensionFeature] = &[
-    ExtensionFeature::Native,
-    ExtensionFeature::PageSync,
-    ExtensionFeature::Shortcuts,
-    ExtensionFeature::SidePanel,
-    ExtensionFeature::Devtools,
-    ExtensionFeature::Signin,
-    ExtensionFeature::Network,
-    ExtensionFeature::BrowserData,
-    ExtensionFeature::Management,
-    ExtensionFeature::Settings,
-    ExtensionFeature::AddressBar,
-    ExtensionFeature::NewTab,
-    ExtensionFeature::Access,
-    ExtensionFeature::UserScripts,
-    ExtensionFeature::Other,
-];
-
-/// Classifies extension compatibility for Rune Desktop's Chromium 156 engine (`compatibility.ts:93-120`).
-pub fn extension_compatibility(manifest: &Manifest) -> ExtensionCompatibility {
-    let mut declared = HashSet::new();
-    for perm in manifest.permissions.iter().chain(manifest.optional_permissions.iter()) {
-        if let Some(feat) = permission_feature(perm) {
-            declared.insert(feat);
-        }
-    }
-    if manifest.has_commands { declared.insert(ExtensionFeature::Shortcuts); }
-    if manifest.has_devtools_page { declared.insert(ExtensionFeature::Devtools); }
-    if manifest.has_side_panel { declared.insert(ExtensionFeature::SidePanel); }
-    if manifest.has_omnibox { declared.insert(ExtensionFeature::AddressBar); }
-    if manifest.has_oauth2 { declared.insert(ExtensionFeature::Signin); }
-    if manifest.has_url_overrides { declared.insert(ExtensionFeature::NewTab); }
-    if manifest.has_settings_overrides { declared.insert(ExtensionFeature::Settings); }
-    if !manifest.optional_permissions.is_empty() || !manifest.optional_host_permissions.is_empty() {
-        declared.insert(ExtensionFeature::Access);
-    }
-
-    let missing: Vec<ExtensionFeature> = FEATURE_ORDER
-        .iter()
-        .copied()
-        .filter(|f| declared.contains(f))
-        .collect();
-
-    if manifest.manifest_version != 3 {
-        return ExtensionCompatibility {
-            level: CompatibilityLevel::Unsupported,
-            cause: Some(UnsupportedCause::ManifestV2),
-            missing,
-        };
-    }
-    if manifest
-        .permissions
-        .iter()
-        .any(|p| DISALLOWED_REQUIRED_PERMS.contains(&p.as_str()))
-    {
-        return ExtensionCompatibility {
-            level: CompatibilityLevel::Unsupported,
-            cause: Some(UnsupportedCause::DisallowedPermission),
-            missing,
-        };
-    }
-    if manifest.has_background && manifest.permissions.iter().any(|p| STARTUP_FATAL_PERMS.contains(&p.as_str())) {
-        return ExtensionCompatibility {
-            level: CompatibilityLevel::Unsupported,
-            cause: Some(UnsupportedCause::Startup),
-            missing,
-        };
-    }
-    let level = if missing.is_empty() {
-        CompatibilityLevel::Supported
-    } else {
-        CompatibilityLevel::Partial
-    };
-    ExtensionCompatibility { level, cause: None, missing }
-}
-
-fn permission_feature(perm: &str) -> Option<ExtensionFeature> {
-    if SUPPORTED_PERMS.contains(&perm) || perm == "<all_urls>" || perm.contains("://") {
-        return None;
-    }
-    Some(match perm {
-        "webRequest" | "webRequestBlocking" | "webRequestAuthProvider" | "proxy" => ExtensionFeature::Network,
-        "nativeMessaging" => ExtensionFeature::Native,
-        "identity" | "identity.email" => ExtensionFeature::Signin,
-        "sidePanel" => ExtensionFeature::SidePanel,
-        "history"
-        | "bookmarks"
-        | "sessions"
-        | "topSites"
-        | "readingList"
-        | "tabGroups"
-        | "favicon"
-        | "downloads"
-        | "downloads.open"
-        | "downloads.ui"
-        | "downloads.shelf" => ExtensionFeature::BrowserData,
-        "management" => ExtensionFeature::Management,
-        "privacy" | "fontSettings" | "contentSettings" | "browsingData" => ExtensionFeature::Settings,
-        "userScripts" => ExtensionFeature::UserScripts,
-        _ => ExtensionFeature::Other,
-    })
-}
-
-/// Deduplicated, breadth-sorted host patterns from `host_permissions`, `permissions`, and
-/// `content_scripts[].matches` (`compatibility.ts:130-142`). Never truncates — `parse_manifest`
-/// fails closed if any source list exceeds `MAX_LIST_ITEMS`.
-pub fn review_hosts(manifest: &Manifest) -> Vec<String> {
-    let mut set = HashSet::new();
-    for item in manifest
-        .host_permissions
-        .iter()
-        .chain(manifest.permissions.iter())
-        .chain(manifest.content_script_matches.iter())
-    {
-        if item == "<all_urls>" || item.contains("://") {
-            set.insert(item.clone());
-        }
-    }
-    let mut list: Vec<String> = set.into_iter().collect();
-    list.sort_by(|a, b| host_breadth(a).cmp(&host_breadth(b)).then_with(|| a.cmp(b)));
-    list
-}
-
-fn host_breadth(pattern: &str) -> u8 {
-    if is_all_sites_pattern(pattern) {
-        0
-    } else if pattern.contains("://*.") {
-        1
-    } else {
-        2
-    }
-}
-
-/// Matches `<all_urls>`, `*://*/*`, `https://*/*`, AND port-wildcard equivalents like
-/// `https://*:*/*` and `*://*:443/*`.
-pub fn is_all_sites_pattern(pattern: &str) -> bool {
-    if pattern == "<all_urls>" {
-        return true;
-    }
-    let Some((_, rest)) = pattern.split_once("://") else {
-        return false;
-    };
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = match authority.split_once(':') {
-        Some((h, port)) if port == "*" || (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())) => h,
-        Some(_) => return false,
-        None => authority,
-    };
-    host == "*"
-}
-
-/// High-level access badges for the extension list & review dialog (`compatibility.ts:144-161`,
-/// plus Rune Desktop's additional disclosures for `proxy`, `declarativeNetRequest*`, `management`,
-/// `externally_connectable`, and `web_accessible_resources`).
-pub fn extension_access(manifest: &Manifest) -> Vec<ExtensionAccess> {
-    let sites = review_hosts(manifest);
-    let all = sites.iter().any(|p| is_all_sites_pattern(p));
-    let mut out = Vec::new();
-    if all {
-        out.push(ExtensionAccess::AllSites);
-    } else if !sites.is_empty() || manifest.permissions.iter().any(|p| p == "scripting") {
-        out.push(ExtensionAccess::SomeSites);
-    }
-    if manifest.permissions.iter().any(|p| p == "cookies") {
-        out.push(ExtensionAccess::Cookies);
-    }
-    if manifest.permissions.iter().any(|p| p == "proxy") {
-        out.push(ExtensionAccess::Proxy);
-    }
-    if manifest.permissions.iter().any(|p| {
-        matches!(
-            p.as_str(),
-            "declarativeNetRequest"
-                | "declarativeNetRequestWithHostAccess"
-                | "declarativeNetRequestFeedback"
-                | "webRequest"
-                | "webRequestBlocking"
-        )
-    }) {
-        out.push(ExtensionAccess::BlockRequests);
-    }
-    if manifest
-        .permissions
-        .iter()
-        .any(|p| matches!(p.as_str(), "tabs" | "webNavigation" | "history"))
-    {
-        out.push(ExtensionAccess::Activity);
-    }
-    if manifest
-        .permissions
-        .iter()
-        .any(|p| matches!(p.as_str(), "clipboardRead" | "clipboardWrite"))
-    {
-        out.push(ExtensionAccess::Clipboard);
-    }
-    if !manifest.externally_connectable.is_empty() {
-        out.push(ExtensionAccess::ExternalConnect);
-    }
-    if !manifest.web_accessible_resources.is_empty() {
-        out.push(ExtensionAccess::WebAccessible);
-    }
-    out
-}
-
 /// Whether match pattern `granted` covers every URL covered by `requested` (`match-pattern.ts:43-54`).
 /// Bounded on pattern length (`<= 256` bytes) to guarantee zero worst-case CPU DoS.
 pub fn covers_pattern(granted: &str, requested: &str) -> bool {
@@ -538,11 +350,94 @@ pub fn covers_pattern(granted: &str, requested: &str) -> bool {
         && glob_match(&outer.path, &inner.path)
 }
 
+/// Chrome match-pattern matching restricted strictly to web (`http`/`https`) targets
+/// (never matches `chrome-extension://` or `file://` URLs; `review-rd274.md` §6).
+pub fn matches_host(patterns: &[String], input: &str) -> bool {
+    let Some((scheme, rest)) = input.split_once("://") else {
+        return false;
+    };
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if !matches!(scheme_lower.as_str(), "http" | "https") {
+        return false;
+    }
+    let (authority, path_and_query) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let (target_host, target_port) = if let Some(after_open) = host_port.strip_prefix('[') {
+        match after_open.split_once(']') {
+            Some((inner, trailing)) => {
+                let host = inner
+                    .parse::<std::net::Ipv6Addr>()
+                    .map_or_else(|_| format!("[{}]", inner.to_ascii_lowercase()), |ip| format!("[{ip}]"));
+                (host, trailing.strip_prefix(':'))
+            }
+            None => (host_port.to_ascii_lowercase(), None),
+        }
+    } else {
+        match host_port.split_once(':') {
+            Some((h, p)) => (h.to_ascii_lowercase(), Some(p)),
+            None => (host_port.to_ascii_lowercase(), None),
+        }
+    };
+    let path_no_hash = path_and_query.split('#').next().unwrap_or(path_and_query);
+
+    patterns.iter().any(|pat| {
+        if pat.len() > MAX_ITEM_CHARS {
+            return false;
+        }
+        if pat == "<all_urls>" {
+            return true;
+        }
+        let Some((p_scheme, p_rest)) = pat.split_once("://") else {
+            return false;
+        };
+        if p_scheme != "*" && !p_scheme.eq_ignore_ascii_case(&scheme_lower) {
+            return false;
+        }
+        let Some(slash) = p_rest.find('/') else {
+            return false;
+        };
+        let Some((pat_host, pat_port)) = parse_pattern_authority(&p_rest[..slash]) else {
+            return false;
+        };
+        host_covers(&pat_host, &target_host)
+            && port_covers(pat_port.as_deref(), target_port)
+            && glob_match(&p_rest[slash..], path_no_hash)
+    })
+}
+
 struct ParsedPattern {
     schemes: Vec<String>,
     host: String,
     port: Option<String>,
     path: String,
+}
+
+fn parse_pattern_authority(authority: &str) -> Option<(String, Option<String>)> {
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let (inner, trailing) = after_open.split_once(']')?;
+        let ip = inner.parse::<std::net::Ipv6Addr>().ok()?;
+        let port = if trailing.is_empty() {
+            None
+        } else {
+            let p = trailing.strip_prefix(':')?;
+            if p != "*" && (p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+                return None;
+            }
+            Some(p.to_owned())
+        };
+        Some((format!("[{ip}]"), port))
+    } else {
+        match authority.split_once(':') {
+            Some((h, p)) if p == "*" || (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) => {
+                Some((h.to_ascii_lowercase(), Some(p.to_owned())))
+            }
+            Some(_) => None,
+            None => Some((authority.to_ascii_lowercase(), None)),
+        }
+    }
 }
 
 fn parse_pattern(pattern: &str) -> Option<ParsedPattern> {
@@ -563,31 +458,7 @@ fn parse_pattern(pattern: &str) -> Option<ParsedPattern> {
         return None;
     };
     let slash = rest.find('/')?;
-    let authority = &rest[..slash];
-    let (raw_host, port) = if let Some(after_open) = authority.strip_prefix('[') {
-        let (inner, trailing) = after_open.split_once(']')?;
-        let ip = inner.parse::<std::net::Ipv6Addr>().ok()?;
-        let port = if trailing.is_empty() {
-            None
-        } else {
-            let p = trailing.strip_prefix(':')?;
-            if p == "*" || (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
-                Some(p.to_owned())
-            } else {
-                return None;
-            }
-        };
-        (format!("[{ip}]"), port)
-    } else {
-        match authority.split_once(':') {
-            Some((h, p)) if p == "*" || (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) => {
-                (h.to_ascii_lowercase(), Some(p.to_owned()))
-            }
-            Some(_) => return None,
-            None => (authority.to_ascii_lowercase(), None),
-        }
-    };
-    let host = raw_host;
+    let (host, port) = parse_pattern_authority(&rest[..slash])?;
     let path = rest[slash..].to_owned();
     Some(ParsedPattern { schemes, host, port, path })
 }
@@ -613,8 +484,10 @@ fn host_covers(outer: &str, inner: &str) -> bool {
     outer == inner
 }
 
-fn glob_match(pattern: &str, text: &str) -> bool {
-    if pattern.len() > MAX_ITEM_CHARS || text.len() > MAX_ITEM_CHARS {
+/// Linear-backtracking glob match (`*` matches any substring), bounded on length (`pattern <= 256`,
+/// `text <= 4096`) with zero heap allocation.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    if pattern.len() > MAX_ITEM_CHARS || text.len() > 4096 {
         return false;
     }
     let p = pattern.as_bytes();
@@ -622,13 +495,13 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star_p, mut star_t) = (None, 0usize);
     while ti < t.len() {
-        if pi < p.len() && p[pi] == t[ti] {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
+        if pi < p.len() && p[pi] == b'*' {
             star_p = Some(pi);
             star_t = ti;
             pi += 1;
+        } else if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
         } else if let Some(sp) = star_p {
             pi = sp + 1;
             star_t += 1;
@@ -724,7 +597,7 @@ fn parse_web_accessible_resources(v: Option<&Value>) -> Option<Vec<String>> {
 /// Strictly validates a security-relevant manifest string array: NEVER silently truncates.
 /// Returns `None` (refusing the package) if the field is not an array, exceeds `MAX_LIST_ITEMS`,
 /// or contains any non-string, overlong (`> MAX_ITEM_CHARS`), empty, or control/bidi element.
-fn checked_string_array(v: Option<&Value>) -> Option<Vec<String>> {
+pub fn checked_string_array(v: Option<&Value>) -> Option<Vec<String>> {
     let Some(v) = v.filter(|v| !v.is_null()) else {
         return Some(Vec::new());
     };
@@ -752,13 +625,13 @@ fn checked_item_str(s: &str) -> Option<String> {
 }
 
 fn string_map(v: Option<&Value>) -> HashMap<String, String> {
-    v.and_then(Value::as_object)
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(obj) = v.and_then(Value::as_object) else {
+        return HashMap::new();
+    };
+    obj.iter()
+        .take(32)
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+        .collect()
 }
 
 fn parse_icon_spec(v: &Value) -> Option<IconSpec> {

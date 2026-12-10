@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::time::Instant;
+
 use serde_json::{Value, json};
 
 use super::super::integrity;
@@ -10,9 +12,161 @@ use super::super::manifest::is_valid_ext_id;
 use super::super::{ExtEffect, ExtensionHost, SessionKind};
 use super::{push_bounded, valid_chromium_id};
 
+/// Explicit pre-resume debugger & `Fetch.enable` hold state machine (`AGENTS.md`).
+/// Any pre-resume setup or `Fetch.enable` error transitions irreversibly to `FailedHold`
+/// (`READER-7 #592 R1`), and debugger resume waits until post-load verification marks
+/// `ext.loaded = true` (`READER-7 F2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum AttachGate {
+    SettingUp {
+        pending_cmds: u8,
+        fetch_resume: Option<bool>,
+        was_paused: bool,
+    },
+    AwaitingExtLoaded {
+        should_resume: bool,
+        was_paused: bool,
+    },
+    FailedHold {
+        was_paused: bool,
+    },
+    Confirmed {
+        was_paused: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum AttachGateEvent {
+    QueueSetupCmd,
+    SetupCmdReply { ok: bool, ext_loaded: bool },
+    FetchEnableReply { ok: bool, should_resume: bool, ext_loaded: bool },
+    ExtLoaded,
+    AbortLoad,
+    Reset { was_paused: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum AttachGateEffect {
+    None,
+    ResumeSession { send_debugger_resume: bool },
+}
+
+impl AttachGate {
+    pub(in super::super) fn new(was_paused: bool) -> Self {
+        Self::SettingUp { pending_cmds: 0, fetch_resume: None, was_paused }
+    }
+
+    pub(in super::super) fn was_paused(self) -> bool {
+        match self {
+            Self::SettingUp { was_paused, .. }
+            | Self::AwaitingExtLoaded { was_paused, .. }
+            | Self::FailedHold { was_paused }
+            | Self::Confirmed { was_paused } => was_paused,
+        }
+    }
+
+    pub(in super::super) fn is_confirmed(self) -> bool {
+        matches!(self, Self::Confirmed { .. })
+    }
+
+    fn complete(should_resume: bool, was_paused: bool, ext_loaded: bool) -> (Self, AttachGateEffect) {
+        if ext_loaded {
+            (Self::Confirmed { was_paused }, AttachGateEffect::ResumeSession { send_debugger_resume: should_resume })
+        } else {
+            (Self::AwaitingExtLoaded { should_resume, was_paused }, AttachGateEffect::None)
+        }
+    }
+
+    pub(in super::super) fn step(&mut self, event: AttachGateEvent) -> AttachGateEffect {
+        let was_paused = self.was_paused();
+        match event {
+            AttachGateEvent::QueueSetupCmd => {
+                if let Self::SettingUp { pending_cmds, .. } = self {
+                    *pending_cmds = pending_cmds.saturating_add(1);
+                }
+                AttachGateEffect::None
+            }
+            AttachGateEvent::SetupCmdReply { ok: false, .. }
+            | AttachGateEvent::FetchEnableReply { ok: false, .. } => {
+                *self = Self::FailedHold { was_paused };
+                AttachGateEffect::None
+            }
+            AttachGateEvent::SetupCmdReply { ok: true, ext_loaded } => {
+                if let Self::SettingUp { pending_cmds, fetch_resume, .. } = self {
+                    *pending_cmds = pending_cmds.saturating_sub(1);
+                    if *pending_cmds == 0
+                        && let Some(should_resume) = fetch_resume.take()
+                    {
+                        let (next, eff) = Self::complete(should_resume, was_paused, ext_loaded);
+                        *self = next;
+                        return eff;
+                    }
+                }
+                AttachGateEffect::None
+            }
+            AttachGateEvent::FetchEnableReply { ok: true, should_resume, ext_loaded } => {
+                if let Self::SettingUp { pending_cmds, fetch_resume, .. } = self {
+                    if *pending_cmds == 0 {
+                        let (next, eff) = Self::complete(should_resume, was_paused, ext_loaded);
+                        *self = next;
+                        return eff;
+                    }
+                    *fetch_resume = Some(should_resume);
+                }
+                AttachGateEffect::None
+            }
+            AttachGateEvent::ExtLoaded => {
+                if let Self::AwaitingExtLoaded { should_resume, .. } = *self {
+                    *self = Self::Confirmed { was_paused };
+                    return AttachGateEffect::ResumeSession { send_debugger_resume: should_resume };
+                }
+                AttachGateEffect::None
+            }
+            AttachGateEvent::AbortLoad => {
+                if matches!(self, Self::AwaitingExtLoaded { .. }) {
+                    *self = Self::FailedHold { was_paused };
+                }
+                AttachGateEffect::None
+            }
+            AttachGateEvent::Reset { was_paused: next_paused } => {
+                *self = Self::new(next_paused);
+                AttachGateEffect::None
+            }
+        }
+    }
+}
+
+/// Explicit shim evaluation lifecycle for an attached CDP session.
+/// `shim.js` posts `{ op: "shim_ready" }` synchronously before `Runtime.evaluate` replies, so
+/// `EvaluatingReady` marks the session shimmed while preserving `(eval_id, started_at)` for the
+/// subsequent `Runtime.evaluate` reply (`Debugger.resume` on paused MV3 service workers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum ShimState {
+    Unshimmed,
+    Evaluating { eval_id: i64, started_at: Instant },
+    EvaluatingReady { eval_id: i64, started_at: Instant },
+    Ready,
+}
+
+impl ShimState {
+    pub(in super::super) fn mark_ready(&mut self) {
+        *self = match *self {
+            Self::Evaluating { eval_id, started_at }
+            | Self::EvaluatingReady { eval_id, started_at } => {
+                Self::EvaluatingReady { eval_id, started_at }
+            }
+            Self::Unshimmed | Self::Ready => Self::Ready,
+        };
+    }
+
+    pub(in super::super) fn is_ready(self) -> bool {
+        matches!(self, Self::Ready | Self::EvaluatingReady { .. })
+    }
+}
+
 impl ExtensionHost {
     fn purge_extension_core(&mut self, ext_id: &str) -> Vec<ExtEffect> {
-        self.drop_loaded_resumes_for(ext_id);
+        self.abort_loaded_resumes_for(ext_id);
         self.sw_wake.remove_extension(ext_id, true);
         if let Some(removed) = self.extensions.remove(ext_id)
             && let Some(staged) = removed.staged_dir
@@ -48,37 +202,26 @@ impl ExtensionHost {
         self.resume_sessions_loaded_for(ext_id);
     }
 
-    fn fail_session_setup(&mut self, sid: &str) {
-        if let Some(sess) = self.sessions.get_mut(sid) {
-            sess.setup_failed = true;
-            sess.resume_when_ready = None;
-        }
-    }
-
     pub(super) fn handle_cdp_reply(&mut self, id: i64, msg: &Value) -> Vec<ExtEffect> {
         let mut effects = Vec::new();
         if let Some(sid) = self.pending_setup_cmds.remove(&id) {
-            if let Some(sess) = self.sessions.get_mut(&sid) {
-                sess.setup_pending = sess.setup_pending.saturating_sub(1);
-            }
-            if msg.get("error").is_some() {
-                self.fail_session_setup(&sid);
-            }
-            self.try_complete_session_setup(&sid);
+            let ext_loaded = self.session_ext_loaded(&sid);
+            self.step_session_gate(
+                &sid,
+                AttachGateEvent::SetupCmdReply { ok: msg.get("error").is_none(), ext_loaded },
+            );
             return effects;
         }
         if let Some((sid, should_resume)) = self.pending_fetch_resume.remove(&id) {
-            // Fail closed if `Fetch.enable` OR any earlier setup command returned an error:
-            // NEVER resume an unguarded target (`review-rd274.md` Round-3 §1, #592 R1), and
-            // hold resume until `ext.loaded == true` (READER-7 F2).
-            if msg.get("error").is_some() {
-                self.fail_session_setup(&sid);
-            } else if let Some(sess) = self.sessions.get_mut(&sid)
-                && !sess.setup_failed
-            {
-                sess.resume_when_ready = Some(should_resume);
-            }
-            self.try_complete_session_setup(&sid);
+            let ext_loaded = self.session_ext_loaded(&sid);
+            self.step_session_gate(
+                &sid,
+                AttachGateEvent::FetchEnableReply {
+                    ok: msg.get("error").is_none(),
+                    should_resume,
+                    ext_loaded,
+                },
+            );
             return effects;
         }
         if let Some(bad_id) = self.pending_stub_cleanup.remove(&id) {
@@ -195,17 +338,20 @@ impl ExtensionHost {
             return effects;
         }
 
-        let matching_sid = self
-            .sessions
-            .iter()
-            .find(|(_, s)| s.pending_shim_eval_id == Some(id))
-            .map(|(sid, _)| sid.clone());
-        if let Some(sid) = matching_sid {
+        let matching = self.sessions.iter().find_map(|(sid, s)| match s.shim {
+            ShimState::Evaluating { eval_id, started_at }
+            | ShimState::EvaluatingReady { eval_id, started_at }
+                if eval_id == id =>
+            {
+                Some((sid.clone(), started_at, s.gate.was_paused()))
+            }
+            _ => None,
+        });
+        if let Some((sid, started_at, was_paused)) = matching {
             let val = msg.pointer("/result/result/value").and_then(Value::as_str).unwrap_or("");
-            let was_paused = self.sessions.get(&sid).is_some_and(|s| s.was_paused);
             if val == "WAIT" {
                 if let Some(s) = self.sessions.get_mut(&sid) {
-                    s.pending_shim_eval_id = None;
+                    s.shim = ShimState::Unshimmed;
                 }
                 if was_paused {
                     self.send_cdp("Debugger.resume", json!({}), Some(&sid));
@@ -223,10 +369,9 @@ impl ExtensionHost {
                 let mut is_sw = false;
                 let mut ext_id = String::new();
                 if let Some(sess) = self.sessions.get_mut(&sid) {
-                    sess.pending_shim_eval_id = None;
-                    sess.shimmed = true;
+                    sess.shim = ShimState::Ready;
                     let total_us = sess.attach_started.elapsed().as_micros() as u64;
-                    let eval_us = sess.pause_started.map_or(0, |t| t.elapsed().as_micros() as u64);
+                    let eval_us = started_at.elapsed().as_micros() as u64;
                     is_sw = sess.kind == SessionKind::ServiceWorker;
                     ext_id = sess.ext_id.clone();
                     let (boots, attach_us, eval_samples) = if is_sw {

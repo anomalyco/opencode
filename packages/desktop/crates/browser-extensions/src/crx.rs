@@ -4,8 +4,10 @@
 //! Mirrors `packages/gui-plugins/src/browser/profile/{extensions,install}.ts` and Chromium
 //! `components/crx_file/{crx3.proto,crx_verifier.cc}`.
 
+#[cfg(not(target_arch = "wasm32"))]
 use sha2::{Digest, Sha256};
 
+pub use crate::manifest::{constant_time_eq, encode_id, extension_id, is_valid_ext_id};
 use crate::StoreKind;
 
 /// Maximum CRX3 header size (1 MiB, matching `extensions.ts:265`).
@@ -42,40 +44,6 @@ pub struct StoreTarget {
 pub struct VerifiedCrx<'a> {
     pub zip: &'a [u8],
     pub key: Vec<u8>,
-}
-
-/// Constant-time byte slice equality (used for SHA-256 digests and single-use review tokens).
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-/// Whether `id` is a valid 32-character Chromium extension ID (`a..p`).
-pub fn is_valid_ext_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
-}
-
-/// Derives the 32-character Chromium extension ID (`a..p`) from an SPKI DER public key
-/// (`extensions.ts:219-228`).
-pub fn extension_id(spki_der: &[u8]) -> String {
-    let digest = Sha256::digest(spki_der);
-    encode_id(&digest[..16])
-}
-
-/// Encodes a 16-byte CRX3 `crx_id` into Chromium's 32-char `a..p` alphabet.
-pub fn encode_id(bytes_16: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes_16.len() * 2);
-    for &b in bytes_16 {
-        out.push((b'a' + (b >> 4)) as char);
-        out.push((b'a' + (b & 0x0f)) as char);
-    }
-    out
 }
 
 /// Parses a bare 32-char extension ID or HTTPS Chrome Web Store / Edge Add-ons URL

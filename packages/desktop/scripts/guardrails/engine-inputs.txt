@@ -1,6 +1,5 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
-# Inputs: apps/browser-engine, crates/browser-policy, crates/browser-pane/src/device.rs
-# same-revision: refactor preview state machines and dedup unix local_fs helpers without behavior change
+# Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
 revision 44
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
@@ -47,22 +46,23 @@ a7d83769728e9873f0cffe63c31663e5634f5f93 apps/browser-engine/src/engine/open_tab
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
 1604a21152716638b4244818eb53a88593f2025d apps/browser-engine/src/engine/profile_cookies.rs
 22fc50b715114f1debd374d59e68b26925e94401 apps/browser-engine/src/engine/sign_in_gate.rs
-91edc6cd52c49cb0647a88efa9b55deb2f837b56 apps/browser-engine/src/extensions/cdp/bindings.rs
-ba8bdcf8d6739b4e9104fe63629cdbe3dca37361 apps/browser-engine/src/extensions/cdp/mod.rs
-d8c78b0c0c839dd9434103632771a65b42edc58e apps/browser-engine/src/extensions/cdp/replies.rs
-bdef5b628abce239143f17c1cc7e5c8cdf5cb61b apps/browser-engine/src/extensions/context_menus.rs
-ebfb88e99491c006aacfb39989a26e843e98b91e apps/browser-engine/src/extensions/integrity.rs
+30a5fec09db01a0f2de5ad4d86da1472d592ae41 apps/browser-engine/src/extensions/cdp/bindings.rs
+49baedaeb1f44e899b1e21501e809b2ec8858c47 apps/browser-engine/src/extensions/cdp/mod.rs
+95f2a74d7545d3cf15f5288cbd8637cd4df96384 apps/browser-engine/src/extensions/cdp/replies.rs
+7fb08a988f464e95030a07b6e560a05f74cd6edc apps/browser-engine/src/extensions/context_menus.rs
+cbee06e3b0331fe86af42e7ba90b4633a840db08 apps/browser-engine/src/extensions/integrity.rs
 d55066b70c4368df327c79281f8eb0be67c29795 apps/browser-engine/src/extensions/lifecycle.rs
-d88f00d7440156bd620b62046767db8b91738094 apps/browser-engine/src/extensions/manifest.rs
-fd9ccb111cdc7a09aa46b1a9b3ec7619d0593648 apps/browser-engine/src/extensions/mod.rs
+c934b48c9502578e33441e717638f9b6062e28b3 apps/browser-engine/src/extensions/manifest.rs
+4c4e9abca473c1e7ea3d956a0e5e5eb6f0e2bd9b apps/browser-engine/src/extensions/mod.rs
 c5f98834329a49745039b6b50e4ab5c2a4380751 apps/browser-engine/src/extensions/pipe.rs
-35acd01ab321839f4ffd501d90696ab3bbb16e8e apps/browser-engine/src/extensions/png.rs
-3f0a51c9f81af106a3c2225c769c231385c6bfcc apps/browser-engine/src/extensions/rpc.rs
+9ab29702e9bea95cba5fb4ae4a6ae9003b7bfbdc apps/browser-engine/src/extensions/rpc/actions.rs
+a41e266eac112d84876c9338b38a59bfc71299d1 apps/browser-engine/src/extensions/rpc/mod.rs
+dedf2df41aff9164ceabcb9f1b47fa0430fef3df apps/browser-engine/src/extensions/shared.rs
 5335ff50466e5d28cc3b7a831ca37c32fdf789f6 apps/browser-engine/src/extensions/shim.js
-adc20d1720abda0fac35905dccdc1510c2691a93 apps/browser-engine/src/extensions/sw_wake.rs
+e57c7e2679fd7fc08082ed6a4e0204de7a7d6a9b apps/browser-engine/src/extensions/sw_wake.rs
 69f0ff0896829cf33b33044e4fdd19fb7d1e3697 apps/browser-engine/src/extensions/tab_lifecycle.rs
 657688c5eab4e3526b19fad64c981134a0fa9e55 apps/browser-engine/src/extensions/tabs.rs
-b6baf0115f183568b0e5ed0d3b8daaaf94dbce47 apps/browser-engine/src/extensions/web_nav.rs
+ff7bdb451b1f4b80b008e63996a008fcbf4e626f apps/browser-engine/src/extensions/web_nav.rs
 d43ab49400f86ef0ba36cf62f2a156c50b179a4a apps/browser-engine/src/favicon.rs
 d771373a8d6f5f11c6450842287976e9c8455256 apps/browser-engine/src/find.rs
 20f52a77216efb1c6ebee46813ada1fb4c0c761d apps/browser-engine/src/frame_authority.rs
@@ -104,6 +104,9 @@ d70dc28e9dda7c5760247976664746bec58ee6e5 apps/browser-engine/src/preview/scheme.
 1091c7a9688596360ddf3099af143e5d5a3905c7 apps/browser-engine/src/tab_client.rs
 a06ab7d55e4de31551afec50cd50d0da2aff42fb apps/browser-engine/src/wire.rs
 895c3e81fa9b2bb3d89ec8e0566987aa87883279 apps/browser-engine/win/engine.exe.manifest
+d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs
+79da357c05fdce19b397999b0f4a7b21a5d70a26 crates/browser-extensions/src/integrity.rs
+3192952d22e6ab18cdac187f314da3ddac1c5636 crates/browser-extensions/src/manifest.rs
 9b0a94467948a9200609963e2e66a80ffba78482 crates/browser-pane/src/device.rs
 1703019419e7c515d72c1c0d40fb524d92e98339 crates/browser-policy/Cargo.toml
 74744afa9faf7203f0b5b94f89b1cbf7c4d9255d crates/browser-policy/src/agent.rs

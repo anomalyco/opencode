@@ -1,26 +1,33 @@
-//! Safe extension raster icon reading, magic-byte sniffing, pixel-dimension bounds, and
-//! symlink-free path containment (`within_root`).
+//! Safe extension raster icon reading, magic-byte sniffing, pixel-dimension bounds, RGBA -> PNG
+//! `chrome.action.setIcon({ imageData })` encoding, and symlink-free path containment (`within_root`).
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use crate::integrity::read_regular_file_bounded;
-use crate::manifest::{IconSpec, Manifest};
+use base64::Engine as _;
+
+use super::integrity::{is_reparse_or_symlink, read_regular_file_bounded};
+use super::manifest::{IconSpec, Manifest};
 
 const ICON_TARGET: u32 = 40;
 const ICON_MAX_BYTES: u64 = 65_536;
 const ICON_MAX_DIM: u32 = 1024;
+const MAX_IMAGE_DATA_SIDE: u32 = 128;
 
 /// Reads the manifest's declared raster icon as a `data:` URL (`<= 64 KiB`, no symlinks, no SVG,
 /// verified magic bytes matching file extension, and bounded pixel dimensions `1..=1024`).
 pub fn extension_icon_data_url(dir: &Path, manifest: &Manifest) -> Option<String> {
-    use base64::Engine as _;
-
     let file = closest_icon(&manifest.icons).or_else(|| match manifest.action_default_icon.as_ref()? {
         IconSpec::Single(s) => Some(s.clone()),
         IconSpec::Sized(map) => closest_icon(map),
     })?;
-    let path = within_root(dir, &file)?;
+    read_icon_data_url(dir, &file)
+}
+
+/// Reads `file` inside `dir` as a verified raster `data:` URL (`<= 64 KiB`, non-symlink, verified
+/// magic bytes matching file extension, and bounded pixel dimensions `1..=1024`).
+pub fn read_icon_data_url(dir: &Path, file: &str) -> Option<String> {
+    let path = within_root(dir, file)?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let expected_mime = match ext.as_str() {
         "png" => "image/png",
@@ -209,7 +216,7 @@ pub fn within_root(root: &Path, rel: &str) -> Option<PathBuf> {
             Component::Normal(seg) => {
                 pushed = true;
                 cur.push(seg);
-                if crate::integrity::is_reparse_or_symlink(&std::fs::symlink_metadata(&cur).ok()?) {
+                if is_reparse_or_symlink(&std::fs::symlink_metadata(&cur).ok()?) {
                     return None;
                 }
             }
@@ -224,7 +231,8 @@ pub fn within_root(root: &Path, rel: &str) -> Option<PathBuf> {
     (canon_target != canon_root && canon_target.starts_with(&canon_root)).then_some(canon_target)
 }
 
-fn closest_icon(sizes: &HashMap<String, String>) -> Option<String> {
+/// Picks the smallest declared icon `>= 40 px`, falling back to the largest declared size.
+pub fn closest_icon(sizes: &HashMap<String, String>) -> Option<String> {
     let mut list: Vec<(u32, &String)> = sizes
         .iter()
         .filter_map(|(k, v)| Some((k.parse::<u32>().ok()?, v)))
@@ -234,4 +242,70 @@ fn closest_icon(sizes: &HashMap<String, String>) -> Option<String> {
         .find(|(sz, _)| *sz >= ICON_TARGET)
         .or_else(|| list.last())
         .map(|(_, v)| (*v).clone())
+}
+
+/// Pure-Rust uncompressed RGBA -> PNG `data:` URL encoder for `chrome.action.setIcon({ imageData })`,
+/// bounded to Chrome's toolbar icon limits (`1..=128 px` per side, exact `width * height * 4` bytes).
+pub fn rgba_to_png_data_url(width: u32, height: u32, rgba: &[u8]) -> Option<String> {
+    if width == 0 || height == 0 || width > MAX_IMAGE_DATA_SIDE || height > MAX_IMAGE_DATA_SIDE {
+        return None;
+    }
+    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if rgba.len() != expected {
+        return None;
+    }
+    let stride = (width as usize) * 4;
+    let mut raw = Vec::with_capacity((height as usize) * (1 + stride));
+    for y in 0..height as usize {
+        raw.push(0);
+        raw.extend_from_slice(&rgba[y * stride..(y + 1) * stride]);
+    }
+    let mut zlib = Vec::with_capacity(raw.len() + 32);
+    zlib.extend_from_slice(&[0x78, 0x01]);
+    let mut offset = 0;
+    while offset < raw.len() {
+        let take = (raw.len() - offset).min(65_535);
+        zlib.push(u8::from(offset + take == raw.len()));
+        let len = take as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(&raw[offset..offset + take]);
+        offset += take;
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = Vec::with_capacity(zlib.len() + 64);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    write_png_chunk(&mut png, b"IHDR", &ihdr);
+    write_png_chunk(&mut png, b"IDAT", &zlib);
+    write_png_chunk(&mut png, b"IEND", &[]);
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png)))
+}
+
+fn write_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(tag);
+    out.extend_from_slice(data);
+    let mut crc = 0xffff_ffffu32;
+    for &byte in tag.iter().chain(data.iter()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+        }
+    }
+    out.extend_from_slice(&(!crc).to_be_bytes());
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    (b << 16) | a
 }

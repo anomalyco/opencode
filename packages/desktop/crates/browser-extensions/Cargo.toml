@@ -5,6 +5,10 @@ description = "Pure-Rust MV3 browser extension verifier, safe unpacker, compatib
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["install"]
+install = ["dep:crc32fast", "dep:flate2", "dep:icu_normalizer", "dep:net-trust", "dep:ring", "dep:ureq"]
+
 [dependencies]
 base64.workspace = true
 browser-policy = { path = "../browser-policy" }
@@ -13,12 +17,12 @@ serde_json.workspace = true
 sha2 = "0.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-crc32fast = "1"
-flate2 = "1"
-icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
-net-trust = { path = "../net-trust" }
-ring = "0.17"
-ureq = { workspace = true, features = ["rustls", "platform-verifier"] }
+crc32fast = { version = "1", optional = true }
+flate2 = { version = "1", optional = true }
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"], optional = true }
+net-trust = { path = "../net-trust", optional = true }
+ring = { version = "0.17", optional = true }
+ureq = { workspace = true, features = ["rustls", "platform-verifier"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

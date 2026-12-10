@@ -7,12 +7,17 @@
 mod bindings;
 mod replies;
 
+pub(super) use replies::{AttachGate, AttachGateEffect, AttachGateEvent, ShimState};
+
 use std::time::Instant;
 
 use serde_json::{Value, json};
 
 use super::manifest::{extension_id_from_target_url, extension_id_from_url};
-use super::{AttachedSession, ExecutionContextMeta, ExpectedTarget, ExtEffect, ExtensionHost, SessionKind, shim_source};
+use super::{
+    AttachGateEffect, AttachGateEvent, AttachedSession, ExecutionContextMeta, ExpectedTarget,
+    ExtEffect, ExtensionHost, SessionKind, ShimState, shim_source,
+};
 
 const MAX_METRIC_SAMPLES: usize = 256;
 
@@ -148,7 +153,8 @@ impl ExtensionHost {
                 if let Some(sid) = session_id
                     && let Some(sess) = self.sessions.get_mut(&sid)
                 {
-                    sess.reset_setup();
+                    let was_paused = sess.gate.was_paused();
+                    sess.reset_setup(was_paused);
                     self.clear_session_tracking(&sid);
                 }
             }
@@ -156,9 +162,7 @@ impl ExtensionHost {
                 if let Some(sid) = session_id
                     && let Some((kind, is_iframe)) = self.sessions.get_mut(&sid).map(|sess| {
                         sess.attach_started = Instant::now();
-                        sess.pause_started = None;
-                        sess.was_paused = true;
-                        sess.reset_setup();
+                        sess.reset_setup(true);
                         (sess.kind, sess.is_iframe)
                     })
                 {
@@ -174,15 +178,14 @@ impl ExtensionHost {
                 {
                     let perms = self.extensions.get(&ext_id).map(|e| e.manifest.permissions.as_slice()).unwrap_or(&[]);
                     let code = shim_source(kind == SessionKind::PopupPage, perms);
-                    let pause_now = Instant::now();
+                    let started_at = Instant::now();
                     let eval_id = self.send_cdp(
                         "Runtime.evaluate",
                         json!({ "expression": code, "returnByValue": true }),
                         Some(&sid),
                     );
                     if let Some(s) = self.sessions.get_mut(&sid) {
-                        s.pause_started = Some(pause_now);
-                        s.pending_shim_eval_id = Some(eval_id);
+                        s.shim = ShimState::Evaluating { eval_id, started_at };
                     }
                 }
             }
@@ -291,19 +294,19 @@ impl ExtensionHost {
             // Never attach a second concurrent CDP session to the same service-worker target
             // (e.g. from a child page's `Target.setAutoAttach` when the browser target already
             // attached it), which causes competing `Debugger`/`Runtime.evaluate` races.
-            // Until BOTH the primary session's `Fetch.enable` confirms (`fetch_confirmed == true`)
-            // AND post-load `verify_extension_file_access_disabled` passes (`ext.loaded == true`),
-            // hold this duplicate quiet (never resuming it); if either fails or never confirms,
-            // the worker stays paused forever (fail closed).
+            // Until BOTH the primary session's `AttachGate` reaches `Confirmed` AND post-load
+            // `verify_extension_file_access_disabled` passes (`ext.loaded == true`), hold this
+            // duplicate quiet (never resuming it); if either fails or never confirms, the worker
+            // stays paused forever (fail closed).
             if !target_id.is_empty()
-                && let Some(primary_fetch_confirmed) = self
+                && let Some(primary_confirmed) = self
                     .sessions
                     .values()
                     .find(|s| s.kind == SessionKind::ServiceWorker && s.target_id == target_id)
-                    .map(|s| s.fetch_confirmed)
+                    .map(|s| s.gate.is_confirmed())
             {
                 let ext_loaded = self.extensions.get(ext_id).is_some_and(|e| e.loaded);
-                if !primary_fetch_confirmed || !ext_loaded {
+                if !primary_confirmed || !ext_loaded {
                     let list = self.deferred_dup_sw_detaches.entry(target_id).or_default();
                     if list.len() < 64 {
                         list.push((sid.to_owned(), waiting));
@@ -327,8 +330,7 @@ impl ExtensionHost {
                 self.pending_fetch_resume.insert(fetch_id, (sid.to_owned(), false));
                 let eval_id = self.alloc_id();
                 if let Some(s) = self.sessions.get_mut(sid) {
-                    s.pause_started = Some(Instant::now());
-                    s.pending_shim_eval_id = Some(eval_id);
+                    s.shim = ShimState::Evaluating { eval_id, started_at: Instant::now() };
                 }
                 let perms = self.extensions.get(&ext_id).map(|e| e.manifest.permissions.as_slice()).unwrap_or(&[]);
                 let code = shim_source(false, perms);
@@ -454,7 +456,6 @@ impl ExtensionHost {
         self.execution_contexts.retain(|(s, _), _| s != sid);
         self.pending_setup_cmds.retain(|_, s| s != sid);
         self.pending_fetch_resume.retain(|_, (s, _)| s != sid);
-        self.pending_loaded_resume.retain(|(s, _)| s != sid);
         self.remove_session_subscribers(sid);
     }
 
@@ -496,7 +497,7 @@ impl ExtensionHost {
         let id = self.alloc_id();
         self.pending_setup_cmds.insert(id, sid.to_owned());
         if let Some(sess) = self.sessions.get_mut(sid) {
-            sess.setup_pending = sess.setup_pending.saturating_add(1);
+            sess.gate.step(AttachGateEvent::QueueSetupCmd);
         }
         id
     }
@@ -522,21 +523,18 @@ impl ExtensionHost {
         self.pipe.send_batch(&batch);
     }
 
-    fn try_complete_session_setup(&mut self, sid: &str) {
-        let ready = self.sessions.get_mut(sid).and_then(|sess| {
-            if sess.setup_failed || sess.setup_pending > 0 {
-                return None;
-            }
-            let should_resume = sess.resume_when_ready.take()?;
-            sess.fetch_confirmed = true;
-            Some((sess.ext_id.clone(), should_resume))
-        });
-        if let Some((ext_id, should_resume)) = ready {
-            if self.extensions.get(&ext_id).is_some_and(|e| e.loaded) {
-                self.resume_confirmed_session(sid, should_resume);
-            } else if !self.pending_loaded_resume.iter().any(|(s, _)| s == sid) {
-                self.pending_loaded_resume.push((sid.to_owned(), should_resume));
-            }
+    pub(super) fn session_ext_loaded(&self, sid: &str) -> bool {
+        self.sessions
+            .get(sid)
+            .and_then(|s| self.extensions.get(&s.ext_id))
+            .is_some_and(|e| e.loaded)
+    }
+
+    pub(super) fn step_session_gate(&mut self, sid: &str, event: AttachGateEvent) {
+        if let Some(AttachGateEffect::ResumeSession { send_debugger_resume }) =
+            self.sessions.get_mut(sid).map(|s| s.gate.step(event))
+        {
+            self.resume_confirmed_session(sid, send_debugger_resume);
         }
     }
 
@@ -549,9 +547,6 @@ impl ExtensionHost {
         if should_resume {
             let _ = self.send_cdp("Runtime.runIfWaitingForDebugger", json!({}), Some(sid));
         }
-        // Now that BOTH `Fetch.enable` + `scriptFirstStatement` AND post-load verification
-        // (`ext.loaded == true`) have confirmed, safely release and detach any duplicate SW
-        // sessions held for this target so Chromium's waitForDebugger throttle never deadlocks.
         if let Some(tid) = sw_tid
             && let Some(dups) = self.deferred_dup_sw_detaches.remove(&tid)
         {
@@ -564,24 +559,21 @@ impl ExtensionHost {
     }
 
     fn resume_sessions_loaded_for(&mut self, ext_id: &str) {
-        let mut remaining = Vec::new();
-        let mut to_resume = Vec::new();
-        for (sid, should_resume) in std::mem::take(&mut self.pending_loaded_resume) {
-            if self.sessions.get(&sid).is_some_and(|s| s.ext_id == ext_id) {
-                to_resume.push((sid, should_resume));
-            } else if self.sessions.contains_key(&sid) {
-                remaining.push((sid, should_resume));
-            }
-        }
-        self.pending_loaded_resume = remaining;
-        for (sid, should_resume) in to_resume {
-            self.resume_confirmed_session(&sid, should_resume);
+        let sids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.ext_id == ext_id)
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        for sid in sids {
+            self.step_session_gate(&sid, AttachGateEvent::ExtLoaded);
         }
     }
 
-    fn drop_loaded_resumes_for(&mut self, ext_id: &str) {
-        self.pending_loaded_resume
-            .retain(|(sid, _)| self.sessions.get(sid).is_some_and(|s| s.ext_id != ext_id));
+    fn abort_loaded_resumes_for(&mut self, ext_id: &str) {
+        for sess in self.sessions.values_mut().filter(|s| s.ext_id == ext_id) {
+            sess.gate.step(AttachGateEvent::AbortLoad);
+        }
     }
 }
 

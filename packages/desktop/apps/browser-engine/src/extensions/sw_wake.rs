@@ -10,12 +10,14 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::integrity::read_regular_file_bounded;
+use super::integrity::{
+    delete_ext_json, ext_json_path, read_regular_file_bounded, write_ext_json_atomic,
+};
 use super::manifest::is_valid_ext_id;
 
 pub const SW_WAKE_ID_BASE: i32 = 1_590_000_000;
@@ -67,7 +69,7 @@ impl SwWakeState {
             return;
         }
         let mut loaded = HashSet::new();
-        if let Some(path) = self.file_path(ext_id)
+        if let Some(path) = ext_json_path(self.storage_dir.as_deref(), ext_id)
             && let Some(bytes) = read_regular_file_bounded(&path, MAX_PERSIST_BYTES)
             && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
             && val.get("version").and_then(Value::as_str) == Some(version)
@@ -193,68 +195,28 @@ impl SwWakeState {
     pub fn remove_extension(&mut self, ext_id: &str, remove_persisted: bool) {
         self.pending.remove(ext_id);
         self.known_listeners.remove(ext_id);
-        if remove_persisted && let Some(path) = self.file_path(ext_id) {
-            if let Ok(meta) = std::fs::symlink_metadata(&path)
-                && meta.is_file()
-                && !meta.file_type().is_symlink()
-            {
-                let _ = std::fs::remove_file(path);
-            }
+        if remove_persisted {
+            delete_ext_json(self.storage_dir.as_deref(), ext_id);
         }
-    }
-
-    fn file_path(&self, ext_id: &str) -> Option<PathBuf> {
-        if !is_valid_ext_id(ext_id) {
-            return None;
-        }
-        Some(self.storage_dir.as_ref()?.join(format!("{ext_id}.json")))
     }
 
     fn persist(&self, ext_id: &str) {
-        let Some(dir) = &self.storage_dir else { return };
-        let Some(path) = self.file_path(ext_id) else { return };
         let Some((version, set)) = self.known_listeners.get(ext_id) else {
-            self.delete_persisted(&path);
+            delete_ext_json(self.storage_dir.as_deref(), ext_id);
             return;
         };
         if set.is_empty() || version.is_empty() {
-            self.delete_persisted(&path);
-            return;
-        }
-        if std::fs::create_dir_all(dir).is_err() || !is_safe_dir(dir) {
+            delete_ext_json(self.storage_dir.as_deref(), ext_id);
             return;
         }
         let mut events: Vec<&String> = set.iter().collect();
         events.sort();
         let payload = json!({ "version": version, "events": events }).to_string();
-        if payload.len() as u64 > MAX_PERSIST_BYTES {
-            return;
-        }
-        let tmp = dir.join(format!("{ext_id}.json.tmp.{}", std::process::id()));
-        if std::fs::symlink_metadata(&tmp).is_ok_and(|m| m.file_type().is_symlink()) {
-            return;
-        }
-        if std::fs::write(&tmp, payload.as_bytes()).is_ok() {
-            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-                let _ = std::fs::remove_file(&tmp);
-                return;
-            }
-            if std::fs::rename(&tmp, &path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
+        write_ext_json_atomic(
+            self.storage_dir.as_deref(),
+            ext_id,
+            payload.as_bytes(),
+            MAX_PERSIST_BYTES as usize,
+        );
     }
-
-    fn delete_persisted(&self, path: &Path) {
-        if let Ok(meta) = std::fs::symlink_metadata(path)
-            && meta.is_file()
-            && !meta.file_type().is_symlink()
-        {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-fn is_safe_dir(dir: &Path) -> bool {
-    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
