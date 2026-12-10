@@ -127,87 +127,44 @@ struct FocusStop {
 
 fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
     let mut out = Vec::with_capacity(view.order.len() + view.sections.len() * 2);
-    for sec in &view.sections {
-        if running_at_bottom && sec.kind == SectionKind::Working {
-            continue;
-        }
-        if sec.heading.is_some() {
-            out.push(FocusStop {
-                scroll_key: SCROLL_KEY,
-                vkey: sec.vhdr_key.clone(),
-                elem_key: format!("nav-sec-hdr-{}", sec.id),
-                is_row: false,
-            });
-        }
-        for r in &sec.rows {
-            out.push(FocusStop {
-                scroll_key: SCROLL_KEY,
-                vkey: r.vkey().to_owned(),
-                elem_key: r.element_key(),
-                is_row: true,
-            });
-            if let Row::Session(sr) = r
-                && !sr.more.is_empty()
-            {
-                let mut mores = sr.more.clone();
-                mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
-                for m in mores {
-                    out.push(FocusStop {
-                        scroll_key: SCROLL_KEY,
-                        vkey: r.vkey().to_owned(),
-                        elem_key: m.element_key(),
-                        is_row: false,
-                    });
-                }
-            }
-        }
-        if sec.more > 0 {
-            out.push(FocusStop {
-                scroll_key: SCROLL_KEY,
-                vkey: sec.vmore_key.clone(),
-                elem_key: format!("nav-more-{}", sec.id),
-                is_row: false,
-            });
-        }
+    for sec in view.sections.iter().filter(|sec| !(running_at_bottom && sec.kind == SectionKind::Working)) {
+        push_section_stops(&mut out, sec, false);
     }
     if running_at_bottom
         && let Some(sec) = view.sections.iter().find(|s| s.kind == SectionKind::Working)
     {
-        if sec.heading.is_some() {
-            let hk = format!("nav-sec-hdr-{}", sec.id);
-            out.push(FocusStop {
-                scroll_key: SHELF_SCROLL_KEY,
-                vkey: hk.clone(),
-                elem_key: hk,
-                is_row: false,
-            });
-        }
-        for r in &sec.rows {
-            let ek = r.element_key();
-            out.push(FocusStop {
-                scroll_key: SHELF_SCROLL_KEY,
-                vkey: ek.clone(),
-                elem_key: ek,
-                is_row: true,
-            });
-            if let Row::Session(sr) = r
-                && !sr.more.is_empty()
-            {
-                let mut mores = sr.more.clone();
-                mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
-                for m in mores {
-                    let mk = m.element_key();
-                    out.push(FocusStop {
-                        scroll_key: SHELF_SCROLL_KEY,
-                        vkey: mk.clone(),
-                        elem_key: mk,
-                        is_row: false,
-                    });
-                }
+        push_section_stops(&mut out, sec, true);
+    }
+    out
+}
+
+/// Appends `sec`'s stops: its heading, rows (each followed by its "more" toggles, deepest first)
+/// and, in the list, its Show more row. Shelf stops scroll to their own element, list stops to
+/// their virtual row.
+fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
+    let scroll_key = if shelf { SHELF_SCROLL_KEY } else { SCROLL_KEY };
+    let mut push = |vkey: &dyn Fn() -> String, elem_key: String, is_row: bool| {
+        let vkey = if shelf { elem_key.clone() } else { vkey() };
+        out.push(FocusStop { scroll_key, vkey, elem_key, is_row });
+    };
+    if sec.heading.is_some() {
+        push(&|| sec.vhdr_key.clone(), format!("nav-sec-hdr-{}", sec.id), false);
+    }
+    for r in &sec.rows {
+        push(&|| r.vkey().to_owned(), r.element_key(), true);
+        if let Row::Session(sr) = r
+            && !sr.more.is_empty()
+        {
+            let mut mores = sr.more.clone();
+            mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
+            for m in mores {
+                push(&|| r.vkey().to_owned(), m.element_key(), false);
             }
         }
     }
-    out
+    if !shelf && sec.more > 0 {
+        push(&|| sec.vmore_key.clone(), format!("nav-more-{}", sec.id), false);
+    }
 }
 
 fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -239,11 +196,7 @@ fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 let Some(pos) = stops.iter().position(|st| Some(st.elem_key.as_str()) == cur) else {
                     return false;
                 };
-                let next = if ev.key == Key::Up {
-                    pos.saturating_sub(1)
-                } else {
-                    (pos + 1).min(stops.len() - 1)
-                };
+                let next = if ev.key == Key::Up { pos.saturating_sub(1) } else { (pos + 1).min(stops.len() - 1) };
                 if next == pos && pending.is_none() {
                     return true;
                 }
@@ -281,41 +234,24 @@ pub fn view(s: &App, p: &Pal) -> El {
     let home_active = *s.route == Route::Home && !s.settings_open();
     let auto_active = *s.route == Route::Automations && !s.settings_open();
     let (_, home_glyph) = crate::view::sidebar::pinned_area::home_label(s);
+    let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false);
+    // Under New navigation Sessions mode, Home hosts inline search (`homeSearch`, `opencode#67795`).
+    let home = action_btn(p, "nav-home", home_glyph, t!("navigation.allSessions"), home_active);
+    let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active);
+    let settings_btn = action_btn(p, "nav-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), s.settings_open());
     let actions = col()
         .key("nav-sessions-actions")
         .w_full()
         .gap(3.0)
-        .child(
-            action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false)
-                .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)),
-        )
-        // Under New navigation Sessions mode, Home hosts inline search (`homeSearch`, `opencode#67795`).
-        .child(
-            action_btn(p, "nav-home", home_glyph, t!("navigation.allSessions"), home_active)
-                .on_press(|s: &mut App, tx: &mut Tx| {
-                    s.toggle_home(tx);
-                }),
-        )
-        .child(
-            action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active)
-                .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)),
-        )
-        .child(
-            action_btn(p, "nav-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), s.settings_open())
-                .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)),
-        );
+        .child(new_btn.on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)))
+        .child(home.on_press(|s: &mut App, tx: &mut Tx| {
+            s.toggle_home(tx);
+        }))
+        .child(automations.on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)))
+        .child(settings_btn.on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)));
 
-    let bar = row()
-        .key("nav-sessions-bar")
-        .w_full()
-        .h(28.0)
-        .mt(10.0)
-        .mb(4.0)
-        .px(8.0)
-        .center_y()
-        .justify_between()
-        .child(text(t!("navigation.setting.mode.sessions")).font(SECTION_HEAD).color(p.faint))
-        .child(customize::button(s, p));
+    let bar = row().key("nav-sessions-bar").w_full().h(28.0).mt(10.0).mb(4.0).px(8.0).center_y().justify_between();
+    let bar = bar.child(text(t!("navigation.setting.mode.sessions")).font(SECTION_HEAD).color(p.faint)).child(customize::button(s, p));
 
     let mut shelf_idx: Option<usize> = None;
     let mut lines: Vec<NavLine> = Vec::new();
@@ -329,14 +265,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                 lines.push(NavLine::Header { sec: sec_idx as u32 });
             }
             let size = sec.rows.len() as u32;
-            for (row_idx, _) in sec.rows.iter().enumerate() {
-                lines.push(NavLine::Row {
-                    sec: sec_idx as u32,
-                    row: row_idx as u32,
-                    pos: (row_idx + 1) as u32,
-                    size,
-                });
-            }
+            lines.extend((0..size).map(|row| NavLine::Row { sec: sec_idx as u32, row, pos: row + 1, size }));
             if sec.more > 0 {
                 lines.push(NavLine::More { sec: sec_idx as u32 });
             }
@@ -344,17 +273,11 @@ pub fn view(s: &App, p: &Pal) -> El {
     }
 
     let body = if list_view.empty {
-        col().key("nav-sessions-body").w_full().gap(10.0).pb(8.0).child(
-            col()
-                .key("nav-empty")
-                .w_full()
-                .py(28.0)
-                .px(12.0)
-                .gap(4.0)
-                .center()
-                .child(text(t!("navigation.empty.title")).font(UI_MED).color(p.muted))
-                .child(text(t!("navigation.empty.description")).font(UI_SMALL).color(p.faint)),
-        )
+        let empty = col().key("nav-empty").w_full().py(28.0).px(12.0).gap(4.0).center();
+        let empty = empty
+            .child(text(t!("navigation.empty.title")).font(UI_MED).color(p.muted))
+            .child(text(t!("navigation.empty.description")).font(UI_SMALL).color(p.faint));
+        col().key("nav-sessions-body").w_full().gap(10.0).pb(8.0).child(empty)
     } else if lines.is_empty() {
         col().key("nav-sessions-body").w_full().pb(8.0)
     } else {
@@ -392,19 +315,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                             });
                             let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
                             let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
-                            render_row(
-                                s,
-                                &pal,
-                                &section.rows[row_idx],
-                                next_depth,
-                                pos as usize,
-                                size as usize,
-                                built_layout.as_ref(),
-                                &built_input.servers,
-                                under_project,
-                                under_server,
-                                &built_actions,
-                            )
+                            let (row, pos, size) = (&section.rows[row_idx], pos as usize, size as usize);
+                            let (layout, servers) = (built_layout.as_ref(), &built_input.servers);
+                            render_row(s, &pal, row, next_depth, pos, size, layout, servers, under_project, under_server, &built_actions)
                         }
                         NavLine::More { sec } => render_more_row(&pal, &built_view.sections[sec as usize]),
                     };
@@ -422,11 +335,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                             NavLine::Header { .. } => false,
                         };
                         let rail_top = if is_first { above } else { 0.0 };
-                        let rail_bottom = if is_last {
-                            if built_layout.is_some() { 8.0 } else { 6.0 }
-                        } else {
-                            0.0
-                        };
+                        let rail_bottom = if !is_last { 0.0 } else if built_layout.is_some() { 8.0 } else { 6.0 };
                         el().w_full()
                             .child(el().w_full().pt(above).pl(18.0).child(child))
                             .child(
@@ -569,11 +478,8 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         HiddenMark::Unread => el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent),
         HiddenMark::Working => session_view::style::activity_ring_sized(p, 12.0),
     });
-    let title_el = if has_leading {
-        text(label.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate().ml(4.0)
-    } else {
-        text(label.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate()
-    };
+    let title_el = text(label.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate();
+    let title_el = if has_leading { title_el.ml(4.0) } else { title_el };
     let mut hdr = row()
         .key(format!("nav-sec-hdr-{}", sec.id))
         .role("button")
@@ -618,14 +524,8 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             .children(hidden_mark);
     }
     let has_marks = !sec.unread.is_empty() || !sec.read.is_empty();
-    let group_id = match heading {
-        SectionHeading::Group(g) => Some(g.id.clone()),
-        _ => None,
-    };
-    let project_id = match heading {
-        SectionHeading::Project { project_id: Some(pid), .. } => Some(pid.clone()),
-        _ => None,
-    };
+    let group_id = if let SectionHeading::Group(g) = heading { Some(g.id.clone()) } else { None };
+    let project_id = if let SectionHeading::Project { project_id: Some(pid), .. } = heading { Some(pid.clone()) } else { None };
     if let Some(rename_id) = group_id.clone() {
         hdr = hdr.on_double_press(move |s: &mut App, tx: &mut Tx| {
             groups::start_rename(s, &rename_id, tx);

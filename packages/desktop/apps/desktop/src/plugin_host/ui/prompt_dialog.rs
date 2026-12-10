@@ -102,10 +102,6 @@ impl PromptDialogRequest {
         Self { meta: PromptDialogMeta { plugin, title, body, done }, kind }
     }
 
-    fn plugin(&self) -> &Rc<str> {
-        &self.meta.plugin
-    }
-
     fn cancel_resolution(self) -> (Completer, Data) {
         let val = if matches!(self.kind, PromptDialogRequestKind::Confirm(_)) { Data::Bool(false) } else { Data::Nil };
         (self.meta.done, val)
@@ -122,20 +118,14 @@ impl PromptDialogRequest {
             PromptDialogRequestKind::Confirm(spec) => ActivePromptDialogKind::Confirm(spec),
             PromptDialogRequestKind::Alert(spec) => ActivePromptDialogKind::Alert(spec),
             PromptDialogRequestKind::Prompt { spec, initial } => {
-                let mut input = TextEdit::new(&initial);
-                input.focused = true;
-                ActivePromptDialogKind::Prompt { spec, input: Box::new(input) }
+                ActivePromptDialogKind::Prompt { spec, input: focused(TextEdit::new(&initial)) }
             }
             PromptDialogRequestKind::Select { spec, initial_value } => {
                 let selected = initial_value
                     .as_deref()
                     .and_then(|v| spec.options.iter().position(|o| o.value == v))
                     .unwrap_or(0);
-                let filter = spec.placeholder.as_ref().map(|_| {
-                    let mut ed = TextEdit::default();
-                    ed.focused = true;
-                    Box::new(ed)
-                });
+                let filter = spec.placeholder.as_ref().map(|_| focused(TextEdit::default()));
                 ActivePromptDialogKind::Select { spec, selected, filter }
             }
         };
@@ -155,6 +145,11 @@ pub enum ActivePromptDialogKind {
 pub struct ActivePromptDialog {
     pub meta: PromptDialogMeta,
     pub kind: ActivePromptDialogKind,
+}
+
+fn focused(mut ed: TextEdit) -> Box<TextEdit> {
+    ed.focused = true;
+    Box::new(ed)
 }
 
 fn contains_ignore_ascii_case(hay: &str, needle: &str) -> bool {
@@ -182,10 +177,6 @@ fn filtered_indices(options: &[SelectOption], filter: Option<&TextEdit>) -> Vec<
 }
 
 impl ActivePromptDialog {
-    fn plugin(&self) -> &Rc<str> {
-        &self.meta.plugin
-    }
-
     fn focus_key(&self) -> Option<&'static str> {
         match &self.kind {
             ActivePromptDialogKind::Prompt { .. } => Some(PROMPT_INPUT_KEY),
@@ -279,24 +270,19 @@ pub fn step(state: &mut PromptDialogState, event: PromptDialogEvent) -> Vec<Prom
                 queue.push_back(req);
             }
         },
-        PromptDialogEvent::Accept => {
-            if let PromptDialogState::Open {
-                active: ActivePromptDialog { kind: ActivePromptDialogKind::Select { spec, filter, .. }, .. },
-                ..
-            } = state
+        event @ (PromptDialogEvent::Accept | PromptDialogEvent::Cancel) => {
+            let accept = matches!(event, PromptDialogEvent::Accept);
+            if accept
+                && let PromptDialogState::Open {
+                    active: ActivePromptDialog { kind: ActivePromptDialogKind::Select { spec, filter, .. }, .. },
+                    ..
+                } = state
                 && filtered_indices(&spec.options, filter.as_deref()).is_empty()
             {
                 return effects;
             }
             if let PromptDialogState::Open { active, queue, return_focus } = std::mem::take(state) {
-                let (done, value) = active.accept_resolution();
-                effects.push(PromptDialogEffect::Resolve { done, value });
-                advance_or_close(state, queue, return_focus, &mut effects);
-            }
-        }
-        PromptDialogEvent::Cancel => {
-            if let PromptDialogState::Open { active, queue, return_focus } = std::mem::take(state) {
-                let (done, value) = active.cancel_resolution();
+                let (done, value) = if accept { active.accept_resolution() } else { active.cancel_resolution() };
                 effects.push(PromptDialogEffect::Resolve { done, value });
                 advance_or_close(state, queue, return_focus, &mut effects);
             }
@@ -317,20 +303,15 @@ pub fn step(state: &mut PromptDialogState, event: PromptDialogEvent) -> Vec<Prom
             }
         }
         PromptDialogEvent::ChooseIndex(idx) => {
-            if matches!(
-                state,
-                PromptDialogState::Open { active: ActivePromptDialog { kind: ActivePromptDialogKind::Select { .. }, .. }, .. }
-            ) {
-                let PromptDialogState::Open {
-                    active: ActivePromptDialog { meta, kind: ActivePromptDialogKind::Select { spec, .. } },
-                    queue,
-                    return_focus,
-                } = std::mem::take(state)
-                else {
-                    return effects;
-                };
-                let value = spec.options.get(idx).map_or(Data::Nil, |o| Data::String(o.value.clone()));
-                effects.push(PromptDialogEffect::Resolve { done: meta.done, value });
+            let PromptDialogState::Open {
+                active: ActivePromptDialog { kind: ActivePromptDialogKind::Select { spec, .. }, .. }, ..
+            } = state
+            else {
+                return effects;
+            };
+            let value = spec.options.get(idx).map_or(Data::Nil, |o| Data::String(o.value.clone()));
+            if let PromptDialogState::Open { active, queue, return_focus } = std::mem::take(state) {
+                effects.push(PromptDialogEffect::Resolve { done: active.meta.done, value });
                 advance_or_close(state, queue, return_focus, &mut effects);
             }
         }
@@ -340,14 +321,14 @@ pub fn step(state: &mut PromptDialogState, event: PromptDialogEvent) -> Vec<Prom
             };
             let mut kept = VecDeque::with_capacity(queue.len());
             while let Some(req) = queue.pop_front() {
-                if *req.plugin() == plugin {
+                if req.meta.plugin == plugin {
                     let (done, value) = req.cancel_resolution();
                     effects.push(PromptDialogEffect::Resolve { done, value });
                 } else {
                     kept.push_back(req);
                 }
             }
-            if *active.plugin() == plugin {
+            if active.meta.plugin == plugin {
                 let (done, value) = active.cancel_resolution();
                 effects.push(PromptDialogEffect::Resolve { done, value });
                 advance_or_close(state, kept, return_focus, &mut effects);
@@ -441,10 +422,6 @@ fn run_effects(app: &mut App, effects: Vec<PromptDialogEffect>, mut tx: Option<&
     }
 }
 
-fn step_tx(app: &mut App, event: PromptDialogEvent, tx: &mut Tx) {
-    dispatch(app, event, Some(tx));
-}
-
 /// Key handler registered with `OverlayDispatcher`.
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let PromptDialogState::Open { active, .. } = &app.kernel.slots.get(&PROMPT_DIALOG).state else {
@@ -460,40 +437,31 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let unmodified = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
     let on_cancel = tx.focused() == Some(CANCEL_BTN_KEY);
     match &active.kind {
-        ActivePromptDialogKind::Confirm(_) | ActivePromptDialogKind::Alert(_) => {
-            if unmodified && ev.key == Key::Enter && !on_cancel {
-                step_tx(app, PromptDialogEvent::Accept, tx);
-                return true;
-            }
-            false
-        }
-        ActivePromptDialogKind::Prompt { input, .. } => {
-            if unmodified && ev.key == Key::Enter && !on_cancel && !input.is_composing() {
-                step_tx(app, PromptDialogEvent::Accept, tx);
-                return true;
-            }
-            false
-        }
         ActivePromptDialogKind::Select { spec, filter, .. } => {
             if unmodified && !filter.as_deref().is_some_and(TextEdit::is_composing) {
                 let visible = filtered_indices(&spec.options, filter.as_deref());
                 match ev.key {
-                    Key::Up if !ev.mods.shift => {
-                        step_tx(app, PromptDialogEvent::MoveSelection(-1), tx);
-                        return true;
-                    }
-                    Key::Down if !ev.mods.shift => {
-                        step_tx(app, PromptDialogEvent::MoveSelection(1), tx);
+                    Key::Up | Key::Down if !ev.mods.shift => {
+                        let delta = if ev.key == Key::Up { -1 } else { 1 };
+                        dispatch(app, PromptDialogEvent::MoveSelection(delta), Some(tx));
                         return true;
                     }
                     Key::Enter if !on_cancel => {
                         if !visible.is_empty() {
-                            step_tx(app, PromptDialogEvent::Accept, tx);
+                            dispatch(app, PromptDialogEvent::Accept, Some(tx));
                         }
                         return true;
                     }
                     _ => {}
                 }
+            }
+            false
+        }
+        kind => {
+            let composing = if let ActivePromptDialogKind::Prompt { input, .. } = kind { input.is_composing() } else { false };
+            if unmodified && ev.key == Key::Enter && !on_cancel && !composing {
+                dispatch(app, PromptDialogEvent::Accept, Some(tx));
+                return true;
             }
             false
         }
@@ -510,21 +478,14 @@ fn cancel_btn(label: String, k: &Kit) -> El {
 fn accept_btn(label: String, variant: ButtonVariant, disabled: bool, autofocus: bool, btn_key: &'static str, k: &Kit) -> El {
     let btn = button(label, variant)
         .disabled(disabled)
-        .on_press(|s: &mut App, tx: &mut Tx| step_tx(s, PromptDialogEvent::Accept, tx))
+        .on_press(|s: &mut App, tx: &mut Tx| dispatch(s, PromptDialogEvent::Accept, Some(tx)))
         .build(k)
         .key(btn_key);
     if autofocus { btn.autofocus() } else { btn }
 }
 
 fn footer_row(cancel: Option<El>, primary: El) -> El {
-    row()
-        .key("plugin-prompt-footer")
-        .w_full()
-        .padding(16.0)
-        .gap(8.0)
-        .child(spacer())
-        .children(cancel)
-        .child(primary)
+    row().key("plugin-prompt-footer").w_full().padding(16.0).gap(8.0).child(spacer()).children(cancel).child(primary)
 }
 
 /// Renders the active host prompt dialog using `DialogSize::Normal`.
@@ -559,7 +520,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                     } => Some(input.as_mut()),
                     _ => None,
                 })
-                .on_submit(|s: &mut App, tx: &mut Tx| step_tx(s, PromptDialogEvent::Accept, tx));
+                .on_submit(|s: &mut App, tx: &mut Tx| dispatch(s, PromptDialogEvent::Accept, Some(tx)));
             if spec.secret {
                 input_builder = input_builder.secure().dir(rune::Direction::Ltr);
             }
@@ -580,15 +541,8 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 if grp != last_group {
                     last_group = grp;
                     if let Some(g) = grp {
-                        list = list.child(
-                            row()
-                                .key(format!("plugin-prompt-grp-{idx}"))
-                                .w_full()
-                                .px(10.0)
-                                .pt(8.0)
-                                .pb(2.0)
-                                .child(text(g.to_owned()).font(GROUP_LABEL).color(p.faint)),
-                        );
+                        let label = text(g.to_owned()).font(GROUP_LABEL).color(p.faint);
+                        list = list.child(row().key(format!("plugin-prompt-grp-{idx}")).w_full().px(10.0).pt(8.0).pb(2.0).child(label));
                     }
                 }
                 let mut item = col()
@@ -602,7 +556,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                     .radius(6.0)
                     .hover(p.hover)
                     .press(p.pressed)
-                    .on_press(move |s: &mut App, tx: &mut Tx| step_tx(s, PromptDialogEvent::ChooseIndex(idx), tx))
+                    .on_press(move |s: &mut App, tx: &mut Tx| dispatch(s, PromptDialogEvent::ChooseIndex(idx), Some(tx)))
                     .child(text(opt.label.clone()).font(OPTION_LABEL).color(p.text).w_full());
                 if Some(idx) == active_idx {
                     item = item.fill(p.row_active);
@@ -615,14 +569,8 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
             let scroll = session_view::scroller::scroller("plugin-prompt-select-scroll")
                 .build::<App>(p, col().w_full().max_h(220.0).px(12.0), list);
             let cancel = cancel_btn(opencode_i18n::t!("common.cancel").to_owned(), k);
-            let confirm = accept_btn(
-                opencode_i18n::t!("common.ok").to_owned(),
-                ButtonVariant::Contrast,
-                visible.is_empty(),
-                false,
-                "plugin-prompt-confirm",
-                k,
-            );
+            let ok = opencode_i18n::t!("common.ok").to_owned();
+            let confirm = accept_btn(ok, ButtonVariant::Contrast, visible.is_empty(), false, "plugin-prompt-confirm", k);
             let mut content = Vec::new();
             if let (Some(ph), Some(ed)) = (spec.placeholder.as_ref(), filter.as_deref()) {
                 let search = TextInput::new(ed)
@@ -637,7 +585,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                         _ => None,
                     })
                     .on_key(|s: &mut App, ev, tx| key(s, ev, tx))
-                    .on_submit(|s: &mut App, tx: &mut Tx| step_tx(s, PromptDialogEvent::Accept, tx))
+                    .on_submit(|s: &mut App, tx: &mut Tx| dispatch(s, PromptDialogEvent::Accept, Some(tx)))
                     .build(k)
                     .key(SELECT_FILTER_KEY)
                     .autofocus();

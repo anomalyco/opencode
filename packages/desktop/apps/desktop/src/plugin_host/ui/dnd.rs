@@ -173,6 +173,11 @@ const _: () = {
     assert!(std::mem::size_of::<DragEffect>() <= 64);
 };
 
+fn over_effect(z: &OverZone, group: &str, data: &str) -> DragEffect {
+    let (zone_key, group, data) = (z.zone_key.clone(), group.to_owned(), data.to_owned());
+    DragEffect::Over(Box::new(DragOverEffect { zone_key, group, data, placement: z.placement, local: z.local }))
+}
+
 /// Pure transition function for [`DragState`].
 pub fn step(state: &mut DragState, event: DragEvent) -> Vec<DragEffect> {
     let mut effects = Vec::new();
@@ -188,15 +193,7 @@ pub fn step(state: &mut DragState, event: DragEvent) -> Vec<DragEffect> {
                     let DragState::Armed(armed) = std::mem::take(state) else { unreachable!() };
                     let ArmedDrag { plugin, group, data, label, .. } = *armed;
                     effects.push(DragEffect::Start { group: group.clone(), data: data.clone(), pointer });
-                    if let Some(ref z) = hit {
-                        effects.push(DragEffect::Over(Box::new(DragOverEffect {
-                            zone_key: z.zone_key.clone(),
-                            group: group.clone(),
-                            data: data.clone(),
-                            placement: z.placement,
-                            local: z.local,
-                        })));
-                    }
+                    effects.extend(hit.as_ref().map(|z| over_effect(z, &group, &data)));
                     *state = DragState::Dragging(Box::new(ActiveDrag { plugin, group, data, label, over_zone: hit }));
                 }
             }
@@ -206,39 +203,22 @@ pub fn step(state: &mut DragState, event: DragEvent) -> Vec<DragEffect> {
                     (None, Some(_)) => true,
                     _ => false,
                 };
-                drag.over_zone = hit.clone();
-                if changed_target && let Some(z) = hit {
-                    effects.push(DragEffect::Over(Box::new(DragOverEffect {
-                        zone_key: z.zone_key,
-                        group: drag.group.clone(),
-                        data: drag.data.clone(),
-                        placement: z.placement,
-                        local: z.local,
-                    })));
+                if changed_target && let Some(z) = &hit {
+                    effects.push(over_effect(z, &drag.group, &drag.data));
                 }
+                drag.over_zone = hit;
             }
             DragState::Idle => {}
         },
-        DragEvent::Release { cancelled } => {
-            let prev = std::mem::take(state);
-            if let DragState::Dragging(drag) = prev {
+        event @ (DragEvent::Release { .. } | DragEvent::Cancel) => {
+            let cancelled = !matches!(event, DragEvent::Release { cancelled: false });
+            if let DragState::Dragging(drag) = std::mem::take(state) {
                 let ActiveDrag { group, data, over_zone, .. } = *drag;
                 if !cancelled && let Some(z) = over_zone {
-                    effects.push(DragEffect::Drop(Box::new(DragDropEffect {
-                        zone_key: z.zone_key,
-                        group: group.clone(),
-                        data: data.clone(),
-                        placement: z.placement,
-                    })));
+                    let (zone_key, placement, group, data) = (z.zone_key, z.placement, group.clone(), data.clone());
+                    effects.push(DragEffect::Drop(Box::new(DragDropEffect { zone_key, group, data, placement })));
                 }
                 effects.push(DragEffect::End { group, data, cancelled });
-            }
-        }
-        DragEvent::Cancel => {
-            let prev = std::mem::take(state);
-            if let DragState::Dragging(drag) = prev {
-                let ActiveDrag { group, data, .. } = *drag;
-                effects.push(DragEffect::End { group, data, cancelled: true });
             }
         }
         DragEvent::ClearPlugin(id) => {
@@ -330,19 +310,11 @@ impl DragRuntime {
         let [px, py] = pointer;
         let mut best: Option<(f32, OverZone)> = None;
         for (zone_key, entry) in zones.iter() {
-            if entry.disabled
-                || entry.alive.upgrade().is_none()
-                || entry.plugin.as_ref() != plugin
-                || entry.group != group
-            {
+            if entry.disabled || entry.alive.upgrade().is_none() || entry.plugin.as_ref() != plugin || entry.group != group {
                 continue;
             }
-            let Some(rect) = entry.rect else { continue };
-            let [rx, ry, rw, rh] = rect;
-            if rw <= 0.0 || rh <= 0.0 {
-                continue;
-            }
-            if px < rx || px > rx + rw || py < ry || py > ry + rh {
+            let Some(rect @ [rx, ry, rw, rh]) = entry.rect else { continue };
+            if rw <= 0.0 || rh <= 0.0 || px < rx || px > rx + rw || py < ry || py > ry + rh {
                 continue;
             }
             let rel_y = (py - ry) / rh;
@@ -355,106 +327,60 @@ impl DragRuntime {
             };
             let area = rw * rh;
             if best.as_ref().is_none_or(|(best_area, _)| area < *best_area) {
-                best = Some((
-                    area,
-                    OverZone {
-                        zone_key: zone_key.clone(),
-                        rect,
-                        placement,
-                        local: [px - rx, py - ry],
-                    },
-                ));
+                best = Some((area, OverZone { zone_key: zone_key.clone(), rect, placement, local: [px - rx, py - ry] }));
             }
         }
         best.map(|(_, hit)| hit)
     }
 }
 
-fn run_effects(
-    app: &mut App,
-    effects: Vec<DragEffect>,
-    on_start: Option<&Press>,
-    on_end: Option<&Press>,
-    tx: &mut Tx,
-) {
+/// The `pick`ed callback of drop zone `zone_key`, if it is still registered.
+fn zone_callback(app: &App, zone_key: &str, pick: impl FnOnce(&ZoneEntry) -> Option<Press>) -> Option<Press> {
+    app.kernel.slots.untracked(&DRAG).zones.borrow().get(zone_key).and_then(pick)
+}
+
+fn point(name: &'static str, v: f32) -> (&'static str, Data) {
+    (name, Data::Number(f64::from(v)))
+}
+
+fn run_effects(app: &mut App, effects: Vec<DragEffect>, on_start: Option<&Press>, on_end: Option<&Press>, tx: &mut Tx) {
     for effect in effects {
         match effect {
             DragEffect::Start { group, data, pointer } => {
                 if let Some(cb) = on_start {
-                    cb.run(
-                        app,
-                        tx,
-                        vec![
-                            ("group", Data::String(group)),
-                            ("data", Data::String(data)),
-                            ("x", Data::Number(f64::from(pointer[0]))),
-                            ("y", Data::Number(f64::from(pointer[1]))),
-                        ],
-                    );
+                    let args = vec![("group", Data::String(group)), ("data", Data::String(data)), point("x", pointer[0]), point("y", pointer[1])];
+                    cb.run(app, tx, args);
                 }
             }
             DragEffect::Over(over) => {
                 let DragOverEffect { zone_key, group, data, placement, local } = *over;
-                let cb = app
-                    .kernel
-                    .slots
-                    .untracked(&DRAG)
-                    .zones
-                    .borrow()
-                    .get(&zone_key)
-                    .and_then(|z| z.on_drag_over.clone());
-                if let Some(cb) = cb {
-                    cb.run(
-                        app,
-                        tx,
-                        vec![
-                            ("data", Data::String(data)),
-                            ("group", Data::String(group)),
-                            ("placement", Data::String(placement.as_str().to_owned())),
-                            ("x", Data::Number(f64::from(local[0]))),
-                            ("y", Data::Number(f64::from(local[1]))),
-                        ],
-                    );
+                if let Some(cb) = zone_callback(app, &zone_key, |z| z.on_drag_over.clone()) {
+                    let placement = ("placement", Data::String(placement.as_str().to_owned()));
+                    let args = vec![("data", Data::String(data)), ("group", Data::String(group)), placement, point("x", local[0]), point("y", local[1])];
+                    cb.run(app, tx, args);
                 }
             }
             DragEffect::Drop(drop) => {
                 let DragDropEffect { zone_key, group, data, placement } = *drop;
-                let cb = app
-                    .kernel
-                    .slots
-                    .untracked(&DRAG)
-                    .zones
-                    .borrow()
-                    .get(&zone_key)
-                    .and_then(|z| z.on_drop.clone());
-                if let Some(cb) = cb {
-                    cb.run(
-                        app,
-                        tx,
-                        vec![
-                            ("data", Data::String(data)),
-                            ("group", Data::String(group)),
-                            ("placement", Data::String(placement.as_str().to_owned())),
-                        ],
-                    );
+                if let Some(cb) = zone_callback(app, &zone_key, |z| z.on_drop.clone()) {
+                    let placement = ("placement", Data::String(placement.as_str().to_owned()));
+                    cb.run(app, tx, vec![("data", Data::String(data)), ("group", Data::String(group)), placement]);
                 }
             }
             DragEffect::End { group, data, cancelled } => {
                 let fallback = app.kernel.slots.untracked(&DRAG).active_end.borrow_mut().take();
                 if let Some(cb) = on_end.or(fallback.as_ref()) {
-                    cb.run(
-                        app,
-                        tx,
-                        vec![
-                            ("group", Data::String(group)),
-                            ("data", Data::String(data)),
-                            ("cancelled", Data::Bool(cancelled)),
-                        ],
-                    );
+                    cb.run(app, tx, vec![("group", Data::String(group)), ("data", Data::String(data)), ("cancelled", Data::Bool(cancelled))]);
                 }
             }
         }
     }
+}
+
+/// Bumps the overlay's visual generation so the drop indicator and ghost redraw.
+fn bump_visual(app: &mut App) {
+    let rt = app.kernel.slots.get_mut(&DRAG);
+    rt.visual_gen = rt.visual_gen.wrapping_add(1);
 }
 
 /// `ui.dragItem({ key, group, data, label?, disabled?, onDragStart?, onDragEnd? }, children)`.
@@ -481,17 +407,8 @@ pub(crate) fn drag_item(a: &mut NodeArgs) -> Result<El, String> {
             Phase::Down => {
                 let rt = app.kernel.slots.untracked(&DRAG);
                 *rt.active_end.borrow_mut() = on_end.clone();
-                let eff = step(
-                    &mut rt.state.borrow_mut(),
-                    DragEvent::Press {
-                        plugin: plugin.clone(),
-                        group: group.clone(),
-                        data: data.clone(),
-                        label: label.clone(),
-                        pointer,
-                    },
-                );
-                (eff, false)
+                let (plugin, group, data, label) = (plugin.clone(), group.clone(), data.clone(), label.clone());
+                (step(&mut rt.state.borrow_mut(), DragEvent::Press { plugin, group, data, label, pointer }), false)
             }
             Phase::Move => {
                 let rt = app.kernel.slots.untracked(&DRAG);
@@ -517,13 +434,12 @@ pub(crate) fn drag_item(a: &mut NodeArgs) -> Result<El, String> {
             }
         };
         if visual_changed {
-            let rt = app.kernel.slots.get_mut(&DRAG);
-            rt.visual_gen = rt.visual_gen.wrapping_add(1);
+            bump_visual(app);
+        }
+        if visual_changed || !effects.is_empty() {
             tx.instant();
-        } else if effects.is_empty() {
-            tx.live_only();
         } else {
-            tx.instant();
+            tx.live_only();
         }
         if !effects.is_empty() {
             run_effects(app, effects, on_start.as_ref(), on_end.as_ref(), tx);
@@ -564,19 +480,9 @@ pub(crate) fn drop_zone(a: &mut NodeArgs) -> Result<El, String> {
         let mut zones = rt.zones.borrow_mut();
         zones.retain(|k, z| k == &full_key || z.alive.upgrade().is_some());
         let prev_rect = zones.get(&full_key).and_then(|z| z.rect);
-        zones.insert(
-            full_key.clone(),
-            ZoneEntry {
-                plugin: plugin.clone(),
-                surface,
-                group: group.clone(),
-                disabled,
-                rect: prev_rect,
-                alive: Rc::downgrade(&live_token),
-                on_drag_over,
-                on_drop,
-            },
-        );
+        let (plugin, group, alive) = (plugin.clone(), group.clone(), Rc::downgrade(&live_token));
+        let entry = ZoneEntry { plugin, surface, group, disabled, rect: prev_rect, alive, on_drag_over, on_drop };
+        zones.insert(full_key.clone(), entry);
     });
 
     let layout_key = full_key;
@@ -598,7 +504,7 @@ pub(crate) fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
     }
-    let (was_active, was_dragging, effects) = {
+    let (was_dragging, effects) = {
         let rt = app.kernel.slots.untracked(&DRAG);
         let mut state = rt.state.borrow_mut();
         if state.is_idle() {
@@ -609,15 +515,11 @@ pub(crate) fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !dragging {
             *rt.active_end.borrow_mut() = None;
         }
-        (true, dragging, eff)
+        (dragging, eff)
     };
-    if !was_active {
-        return false;
-    }
     tx.cancel_pointer();
     if was_dragging {
-        let rt = app.kernel.slots.get_mut(&DRAG);
-        rt.visual_gen = rt.visual_gen.wrapping_add(1);
+        bump_visual(app);
         tx.instant();
     }
     if !effects.is_empty() {
@@ -635,15 +537,14 @@ pub(crate) fn clear_plugin(app: &mut App, plugin: &str) {
         if state.plugin() == Some(plugin) {
             let dragging = state.is_dragging();
             *rt.active_end.borrow_mut() = None;
-            let _ = step(&mut state, DragEvent::ClearPlugin(Rc::from(plugin)));
+            drop(step(&mut state, DragEvent::ClearPlugin(Rc::from(plugin))));
             dragging
         } else {
             false
         }
     };
     if was_dragging {
-        let rt = app.kernel.slots.get_mut(&DRAG);
-        rt.visual_gen = rt.visual_gen.wrapping_add(1);
+        bump_visual(app);
     }
 }
 
@@ -658,37 +559,15 @@ pub(crate) fn overlay(app: &App, p: &Pal) -> Vec<El> {
     let mut out = Vec::new();
     if let Some(z) = over_zone {
         let [rx, ry, rw, rh] = z.rect;
+        let line = |y: f32| el().absolute(rx, y.max(0.0)).size(rw.max(4.0), 2.0).radius(1.0).fill(p.bg_accent);
         let indicator = match z.placement {
-            DropPlacement::Before => el()
-                .key("plugin-dnd-indicator")
-                .absolute(rx, (ry - 1.0).max(0.0))
-                .size(rw.max(4.0), 2.0)
-                .radius(1.0)
-                .fill(p.bg_accent)
-                .inert()
-                .unmirrored()
-                .a11y_hidden(),
-            DropPlacement::After => el()
-                .key("plugin-dnd-indicator")
-                .absolute(rx, (ry + rh - 1.0).max(0.0))
-                .size(rw.max(4.0), 2.0)
-                .radius(1.0)
-                .fill(p.bg_accent)
-                .inert()
-                .unmirrored()
-                .a11y_hidden(),
-            DropPlacement::Inside => el()
-                .key("plugin-dnd-indicator")
-                .absolute(rx, ry)
-                .size(rw.max(4.0), rh.max(4.0))
-                .radius(6.0)
-                .fill(p.selection)
-                .border(1.5, p.bg_accent)
-                .inert()
-                .unmirrored()
-                .a11y_hidden(),
+            DropPlacement::Before => line(ry - 1.0),
+            DropPlacement::After => line(ry + rh - 1.0),
+            DropPlacement::Inside => {
+                el().absolute(rx, ry).size(rw.max(4.0), rh.max(4.0)).radius(6.0).fill(p.selection).border(1.5, p.bg_accent)
+            }
         };
-        out.push(indicator);
+        out.push(indicator.key("plugin-dnd-indicator").inert().unmirrored().a11y_hidden());
     }
 
     let mut ghost = row()
@@ -708,13 +587,7 @@ pub(crate) fn overlay(app: &App, p: &Pal) -> Vec<El> {
         .a11y_hidden()
         .child(rune_icon(&DRAG_GRIP_ICON, 14.0).color(p.icon_muted));
     if let Some(raw_label) = label {
-        let shown: String = if raw_label.chars().count() > 28 {
-            let mut s: String = raw_label.chars().take(27).collect();
-            s.push('\u{2026}');
-            s
-        } else {
-            raw_label.clone()
-        };
+        let shown: String = if raw_label.chars().count() > 28 { raw_label.chars().take(27).chain(['\u{2026}']).collect() } else { raw_label.clone() };
         ghost = ghost.child(text(shown).font(TextStyle::new(12.0, 500.0).lh(16.0)).color(p.text).single_line());
     }
     out.push(ghost);
