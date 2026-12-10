@@ -46,6 +46,7 @@ export interface Listed {
   readonly tools?: boolean
   readonly reasoning?: boolean
   readonly efforts?: readonly string[]
+  readonly defaultEffort?: string
   readonly cost?: Model.Info["cost"][number]
 }
 
@@ -141,6 +142,8 @@ const Deployment = Schema.Struct({
         supports_vision: Supports,
         supports_pdf_input: Supports,
         supports_reasoning: Supports,
+        reasoning_effort_levels: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+        default_reasoning_effort: Schema.optional(Schema.NullOr(Schema.String)),
         input_cost_per_token: Count,
         output_cost_per_token: Count,
         cache_read_input_token_cost: Count,
@@ -493,7 +496,23 @@ export function fetchModels(
     Effect.flatMap((response) => {
       const deployments = response.data.flatMap((raw) => Option.toArray(decodeDeployment(raw)))
       // A gateway in front of the proxy may answer every path with a plain list.
-      return deployments.length === 0 && response.data.length > 0 ? listed : Effect.succeed(litellm(deployments))
+      if (deployments.length === 0 && response.data.length > 0) return listed
+      const grouped = litellm(deployments)
+      return Effect.tap(Effect.succeed(grouped), (kept) => {
+        const known = new Set(kept.filter((item) => item.chat !== false).map((item) => item.id))
+        const partial = [...Map.groupBy(deployments, (deployment) => deployment.model_name)]
+          .filter(([id, items]) => {
+            if (!known.has(id)) return false
+            const declared = items.map((item) => item.model_info?.reasoning_effort_levels)
+            return declared.some(Array.isArray) && declared.some((levels) => !Array.isArray(levels))
+          })
+          .map(([id]) => id)
+        return partial.length === 0
+          ? Effect.void
+          : Effect.logDebug("LiteLLM declares reasoning efforts for only some deployments of these models", {
+              models: partial,
+            })
+      })
     }),
     Effect.catchIf(
       (error) => !SharedCache.transient(error),
@@ -569,6 +588,25 @@ function litellm(deployments: readonly (typeof Deployment.Type)[]) {
     const pdf = all((info) => info.supports_pdf_input)
     const tools = all((info) => info.supports_function_calling)
     const reasoning = all((info) => info.supports_reasoning)
+    const levels = infos.map((info) => info.reasoning_effort_levels)
+    const declared = levels.filter((levels): levels is string[] => Array.isArray(levels))
+    const efforts =
+      declared.length === 0
+        ? undefined
+        : declared.length === infos.length
+          ? [
+              ...new Set(
+                declared[0].filter((effort) => effort !== "default" && declared.every((list) => list.includes(effort))),
+              ),
+            ]
+          : []
+    const defaults = infos.map((info) => info.default_reasoning_effort)
+    const defaultEffort =
+      new Set(defaults).size === 1 &&
+      typeof defaults[0] === "string" &&
+      (efforts === undefined || efforts.includes(defaults[0]))
+        ? defaults[0]
+        : undefined
     const input = typeof first?.input_cost_per_token === "number" ? perToken(first.input_cost_per_token) : undefined
     const output = typeof first?.output_cost_per_token === "number" ? perToken(first.output_cost_per_token) : undefined
     const upstream = items[0]?.litellm_params?.model
@@ -597,6 +635,8 @@ function litellm(deployments: readonly (typeof Deployment.Type)[]) {
         : { modalities: ["text" as const, ...(vision ? ["image" as const] : []), ...(pdf ? ["pdf" as const] : [])] }),
       ...(tools === undefined ? {} : { tools }),
       ...(reasoning === undefined ? {} : { reasoning }),
+      ...(efforts !== undefined ? { efforts } : {}),
+      ...(defaultEffort !== undefined ? { defaultEffort } : {}),
       ...(input !== undefined && output !== undefined
         ? {
             cost: {
