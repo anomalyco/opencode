@@ -1,0 +1,312 @@
+//! Memoized titlebar items and composer pills: each plugin's dependency-memoized `show()` answer,
+//! re-evaluated only when its VM, epoch, directory or a recorded `cx::Dep` moved.
+
+use std::hash::{Hash, Hasher};
+
+use rune::{El, Tx, col, row, text, el};
+use rune_psychoscript::{Data, JsFn, Script};
+
+use super::{CachedView, hash_of};
+use crate::App;
+use crate::palette::Pal;
+use crate::plugin_host::services::map;
+use crate::plugin_host::ui::surfaces::stamp_surface_deps;
+use crate::plugin_host::ui::{dep_stamps, titlebar_pill};
+use crate::plugin_host::{Half, Overlay, Plugin, commands, cx, dormant, epoch, requests};
+
+/// Hashes every listed plugin's adopted VM and `$items` keys into `plugins.$vms`; when that moves,
+/// drops `$answers` entries whose VM or key went away. Evaluates to whether any plugin has `$items`.
+macro_rules! sync_answer_vms {
+    ($plugins:expr, $items:ident, $vms:ident, $answers:ident, $key:pat, $k:ident) => {{
+        let plugins = $plugins;
+        let (mut vm_h, mut has_any) = (std::hash::DefaultHasher::new(), false);
+        for (_, pl) in plugins.listed() {
+            let c = pl.half.contribs.borrow();
+            if !c.$items.is_empty() {
+                has_any = true;
+                (pl.half.id.as_ref(), pl.half.adopted_vm.get(), c.$items.len()).hash(&mut vm_h);
+                for item in &c.$items {
+                    item.key.hash(&mut vm_h);
+                }
+            }
+        }
+        let vms = if has_any { vm_h.finish().max(1) } else { 0 };
+        if plugins.$vms.replace(vms) != vms {
+            plugins.$answers.borrow_mut().retain(|($key, e)| {
+                plugins.listed().any(|(_, pl)| {
+                    pl.half.adopted_vm.get() == e.vm && pl.half.contribs.borrow().$items.iter().any(|item| item.key == *$k)
+                })
+            });
+            crate::plugin_host::services::timeline::invalidate_reader_cache();
+        }
+        has_any
+    }};
+}
+
+#[track_caller]
+fn view_stamp(app: &App, half: &Half, script: &Script, extra: u64, deps: &[cx::Dep]) -> u64 {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    hash_of(&(half.surface_version(Some(script)), epoch(), extra, stamp_surface_deps(app, plugins, deps)))
+}
+
+/// Whether `entry` in `pill_answers` is still fresh for `pl`'s adopted VM on `directory`,
+/// matching [`cached_composer_pill`]'s exact cache key.
+pub(crate) fn composer_pill_fresh(
+    app: &App,
+    pl: &Plugin,
+    directory: &str,
+    entry: &CachedView<opencode_plugin_spec::ComposerPillView>,
+) -> bool {
+    let Some(script) = pl.adopted_script() else {
+        return false;
+    };
+    entry.vm == script.vm_id()
+        && entry.version == view_stamp(app, &pl.half, script, hash_of(&directory), &entry.deps)
+}
+
+/// Titlebar items: each plugin's dependency-memoized `show()` answer as a
+/// [`titlebar_pill`](titlebar_pill), in the titlebar or, `vertical`, the sidebar's footer.
+fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
+    // A check for updates someone asked for and closed the toast of runs on behind a pill drawn
+    // here, natively, so the `updater` plugin's VM sleeps through it; a press opens the toast.
+    let mut out: Vec<El> = crate::updater::progress_pill(app)
+        .map(|label| {
+            let title = crate::updater::msg("pill.title", "Show update progress");
+            let icon = (&titlebar_pill::DOWNLOAD).into();
+            let pill = titlebar_pill::Pill { key: "updater.progress", label, title: Some(title), icon, busy: false, working: true, pressed: false, popover_backed: false, popover_open: false };
+            titlebar_pill::view(app, p, vertical, pill, Some(crate::updater::progress_pill_pressed))
+        })
+        .into_iter()
+        .collect();
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if !sync_answer_vms!(plugins, titlebar_items, titlebar_vms, titlebar_answers, k, k) {
+        return out;
+    }
+    let open_pill = titlebar_pill::overlay_owner(plugins);
+    for (i, pl) in plugins.listed() {
+        let c = pl.half.contribs.borrow();
+        let count = c.titlebar_items.len();
+        if count == 0 {
+            continue;
+        }
+        if !pl.running() {
+            drop(c);
+            if pl.manifest.id != "updater" || crate::updater::pending_version_untracked(app).is_some() {
+                dormant::want(app, &pl.manifest.id);
+            }
+            continue;
+        }
+        let Some(script) = pl.adopted_script() else { continue };
+        let vm = script.vm_id();
+        drop(c);
+        for idx in 0..count {
+            let Some(key) = pl.half.contribs.borrow().titlebar_items.get(idx).map(|t| t.key) else { continue };
+            // One updater pill at a time: the progress pill stands in for Update while a ready
+            // update's refresh stages a newer one.
+            if key == "updater.update" && !out.is_empty() && crate::updater::progress_pill(app).is_some() {
+                continue;
+            }
+            let hit = plugins
+                .titlebar_answers
+                .borrow()
+                .iter()
+                .find(|(k, e)| *k == key && e.vm == vm && e.version == view_stamp(app, &pl.half, script, 0, &e.deps))
+                .map(|(_, e)| (e.value.clone(), e.deps.iter().any(|d| matches!(d, cx::Dep::Popover(..)))));
+            dep_stamps::lookup(hit.is_some());
+            let (view, reads_popover) = match hit {
+                Some(v) => v,
+                None => {
+                    let show = pl.half.contribs.borrow().titlebar_items.get(idx).and_then(|t| t.f("show").cloned());
+                    let Some(show) = show else { continue };
+                    let (raw, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(&show, &[]).ok()));
+                    let value: Option<opencode_plugin_spec::TitlebarItemView> = raw.and_then(|d| d.decode().ok());
+                    let reads_popover = deps.iter().any(|d| matches!(d, cx::Dep::Popover(..)));
+                    let entry = CachedView { vm, version: view_stamp(app, &pl.half, script, 0, &deps), deps, value: value.clone() };
+                    let mut cache = plugins.titlebar_answers.borrow_mut();
+                    if let Some(slot) = cache.iter_mut().find(|(k, _)| *k == key) {
+                        slot.1 = entry;
+                    } else {
+                        cache.push((key, entry));
+                    }
+                    crate::plugin_host::services::timeline::invalidate_reader_cache();
+                    (value, reads_popover)
+                }
+            };
+            let Some(view) = view else { continue };
+            let run = pl.half.contribs.borrow().titlebar_items.get(idx).and_then(|t| t.f("run").cloned());
+            let icon = view
+                .icon
+                .as_deref()
+                .map_or_else(|| (&titlebar_pill::DOWNLOAD).into(), |name| crate::plugin_host::icons::resolve(&pl.manifest.id, name));
+            let pressed = view.pressed == Some(true);
+            let popover_backed = open_pill == Some(key) || reads_popover || plugins.titlebar_popovers.contains(key);
+            let popover_open = open_pill == Some(key) || (popover_backed && pressed);
+            let pill = titlebar_pill::Pill { key, label: view.label, title: view.title, icon, busy: view.busy == Some(true), working: false, pressed, popover_backed, popover_open };
+            let press = run.map(|run| move |s: &mut App, tx: &mut Tx| commands::spawn(s, i, &run, &[], tx));
+            out.push(titlebar_pill::view(app, p, vertical, pill, press));
+        }
+    }
+    out
+}
+
+/// Titlebar items at the trailing end of the horizontal titlebar row (`WindowTitlebar::trailing`),
+/// including narrow windows regardless of tab layout (`shell.tsx:61`, `titlebar.tsx:1049-1053`).
+/// In wide side tabs and the inbox, they belong in the sidebar's footer ([`sidebar_items`]).
+pub fn titlebar_items(app: &App, p: &Pal) -> Option<El> {
+    let chrome = crate::view::chrome();
+    if chrome.row_h <= 0.0 || chrome.layout != crate::layout_state::TabLayout::Horizontal {
+        return None;
+    }
+    let items = titlebar_pills(app, p, false);
+    if items.is_empty() {
+        return None;
+    }
+    Some(row().key("plugin-titlebar-items").gap(6.0).center_y().no_window_drag().children(items))
+}
+
+/// The sidebar's footer of titlebar items, in side tabs and the inbox (`vertical-tabs-footer`):
+/// 8 under the list, a column of pills.
+pub fn sidebar_items(app: &App, p: &Pal) -> Option<El> {
+    let items = titlebar_pills(app, p, true);
+    (!items.is_empty()).then(|| col().key("vertical-tabs-footer").mt(8.0).w_full().items_start().children(items))
+}
+
+/// Returns `(version, view)` for composer pill `key` on `(session, directory)`, running `show()`
+/// only when the plugin's `surface_version`, `epoch()`, `directory`, or a recorded `cx::Dep` moved.
+pub(in crate::plugin_host::ui) fn cached_composer_pill(
+    app: &App,
+    pl: &Plugin,
+    script: &Script,
+    key: &'static str,
+    session: &str,
+    directory: &str,
+    get_show: impl FnOnce() -> Option<JsFn>,
+) -> Option<(u64, opencode_plugin_spec::ComposerPillView)> {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let vm = script.vm_id();
+    let dir_h = hash_of(&directory);
+    let hit = plugins
+        .pill_answers
+        .borrow()
+        .iter()
+        .find(|((k, sid), e)| *k == key && sid == session && e.vm == vm && e.version == view_stamp(app, &pl.half, script, dir_h, &e.deps))
+        .map(|(_, e)| (e.version, e.value.clone()));
+    dep_stamps::lookup(hit.is_some());
+    if let Some((ver, val)) = hit {
+        return val.map(|v| (ver, v));
+    }
+    let show = get_show()?;
+    let props = map([("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
+    let (raw, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(&show, std::slice::from_ref(&props)).ok()));
+    let value: Option<opencode_plugin_spec::ComposerPillView> = raw.and_then(|d| d.decode().ok());
+    let ver = view_stamp(app, &pl.half, script, dir_h, &deps);
+    let entry = CachedView { vm, version: ver, deps, value: value.clone() };
+    crate::plugin_host::services::timeline::invalidate_reader_cache();
+    let mut cache = plugins.pill_answers.borrow_mut();
+    if let Some(slot) = cache.iter_mut().find(|((k, sid), _)| *k == key && sid == session) {
+        slot.1 = entry;
+    } else {
+        if cache.len() > 32 {
+            let open_sid = match &plugins.overlay {
+                Overlay::PillMenu { data: Data::Map(m), .. } => match m.get("sessionId") {
+                    Some(Data::String(s)) => Some(s.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            cache.retain(|((_, sid), _)| sid == session || app.tab(sid).is_some() || open_sid == Some(sid.as_str()));
+        }
+        cache.push(((key, session.to_owned()), entry));
+    }
+    value.map(|v| (ver, v))
+}
+
+/// The pills plugins put in the composer lane after the app's own (`SessionPluginPills`): their
+/// dependency-memoized `show()` answer in the lane's capsule; a pill with `renderMenu` opens it as
+/// a popover above, one without runs `run`. Unchanged frames enter zero JS VMs.
+pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if !sync_answer_vms!(plugins, composer_pills, pill_vms, pill_answers, (k, _), k) {
+        return Vec::new();
+    }
+    let directory = app.session(session).map_or("", |s| s.directory.as_str());
+    let mut out = Vec::new();
+    for (i, pl) in plugins.listed() {
+        let c = pl.half.contribs.borrow();
+        let count = c.composer_pills.len();
+        if count == 0 {
+            continue;
+        }
+        // A pill's plugin starts at the next turn: at a launch that is just after the first frame
+        // (`first_screen`), so the pill comes as soon as its plugin can answer.
+        if !pl.running() {
+            drop(c);
+            if pl.tier != crate::plugin_host::Tier::Bundled
+                || pl.manifest.id != "goal"
+                || dormant::goal_needs_wake(app, session)
+            {
+                dormant::want_now(app, &pl.manifest.id);
+            }
+            continue;
+        }
+        let Some(script) = pl.adopted_script() else { continue };
+        drop(c);
+        for idx in 0..count {
+            let Some(key) = pl.half.contribs.borrow().composer_pills.get(idx).map(|cp| cp.key) else { continue };
+            let Some((ver, view)) = cached_composer_pill(app, pl, script, key, session, directory, || {
+                pl.half.contribs.borrow().composer_pills.get(idx).and_then(|cp| cp.f("show").cloned())
+            }) else {
+                continue;
+            };
+            let (id, menu, run) = {
+                let c = pl.half.contribs.borrow();
+                let Some(cp) = c.composer_pills.get(idx) else { continue };
+                (cp.spec.id.clone(), cp.f("renderMenu").is_some(), cp.f("run").cloned())
+            };
+            let anchor = format!("plugin-pill-{session}-{key}");
+            let plugin = pl.half.id.clone();
+            let open = matches!(
+                &plugins.overlay,
+                Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
+                    if *pl_id == plugin && pill_id == &id && a == &anchor
+            );
+            let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, ver);
+            out.push(rune::region_with(anchor.clone(), inputs, || {
+                let name = view.title.clone().unwrap_or_else(|| view.label.clone());
+                let ink = match view.tone {
+                    Some(opencode_plugin_spec::Tone::Accent) => p.v2.icon_accent,
+                    Some(t) => session_view::palette::token(p.dark, &format!("state-fg-{}", t.as_str())).unwrap_or(p.icon_muted),
+                    None => p.icon_muted,
+                };
+                let mut pill = crate::subagents::chip(app, p, &anchor, name, open).shrink().min_w(0.0);
+                // A leading icon sits 8 pt from the edge and 6 pt from its label, in a 16 pt box
+                // (`composer-lane.css:62-66`, `plugin-pills.tsx`'s `PillIcon`).
+                if let Some(icon) = &view.icon {
+                    let glyph = rune::icon(crate::plugin_host::icons::resolve(&plugin, icon), 14.0).color(ink);
+                    pill = pill.pl(8.0).gap(6.0).child(el().size(16.0, 16.0).center().child(glyph));
+                }
+                let sid = session.to_owned();
+                pill.child(text(view.label).font(crate::view::UI).color(p.text).truncate().max_w(260.0).shrink().min_w(0.0))
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        tx.instant();
+                        let dir = s.session(&sid).map_or("", |info| info.directory.as_str()).to_owned();
+                        let props = map([("sessionId", Data::String(sid.clone())), ("directory", Data::String(dir))]);
+                        if menu {
+                            if matches!(
+                                &s.plugins.overlay,
+                                Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
+                                    if *pl_id == plugin && pill_id == &id && a == &anchor
+                            ) {
+                                return requests::close_popover(s, tx);
+                            }
+                            s.plugins.overlay = Overlay::PillMenu { plugin: plugin.clone(), id: id.clone(), anchor: anchor.clone(), data: props };
+                            crate::popover::motion::opening(&s.diag.knobs, tx);
+                        } else if let Some(run) = &run {
+                            commands::spawn(s, i, run, std::slice::from_ref(&props), tx);
+                        }
+                    })
+            }));
+        }
+    }
+    out
+}
