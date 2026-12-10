@@ -6,6 +6,7 @@ import { Effect, Schema } from "effect"
 import { Mcp } from "../../mcp/index.js"
 import { Permission } from "../../permission.js"
 import { Mime } from "../../mime.js"
+import { Skill } from "../../skill.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 
 export const Plugin = {
@@ -13,6 +14,7 @@ export const Plugin = {
   effect: Effect.fn("McpResourceTools.Plugin")(function* (ctx: Context) {
     const mcp = yield* Mcp.Service
     const permission = yield* Permission.Service
+    const skills = yield* Skill.Service
 
     yield* ctx.tool
       .transform((editor) => {
@@ -69,6 +71,13 @@ export const Plugin = {
           output: Mcp.ResourceContent,
           execute: (input, context) =>
             Effect.gen(function* () {
+              // A skill's `skill://<id>/<file>` path isn't the server's resource URI, so point the model at `read`.
+              const address = Skill.parseAddress(input.uri)
+              const skill = address && (yield* skills.get(address.id))
+              if (skill && Skill.locate(skill)._tag === "virtual")
+                return yield* new ToolFailure({
+                  message: `${input.uri} is a file of skill ${skill.id}, not an MCP resource. Read it with the read tool at that exact path.`,
+                })
               yield* permission.assert({
                 action: "opencode_read_mcp_resource",
                 resources: [`${input.server}:${input.uri}`],

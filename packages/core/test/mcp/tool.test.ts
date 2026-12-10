@@ -3,6 +3,7 @@ import fs from "node:fs/promises"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
+import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { McpEventTools } from "@opencode/core/tool/plugin/mcp-events"
@@ -219,6 +220,7 @@ describe("MCP tools", () => {
       yield* registerToolPlugin(McpResourceTools.Plugin).pipe(
         Effect.provideService(Tool.Service, tools),
         Effect.provideService(Mcp.Service, place.mcp),
+        Effect.provideService(Skill.Service, place.skills),
         Effect.provide(permission),
       )
       yield* registerToolPlugin(McpEventTools.Plugin).pipe(
