@@ -1,6 +1,6 @@
-// opencode:plugin: host-marked plugin API module so errors locate at the plugin's call frame and opencode:host stays
-// unreachable from plugin code.
+// opencode:plugin: the plugin API module, the only importer of opencode:host besides the entry.
 import {
+  clientKeys,
   done,
   fail,
   memoSame,
@@ -8,11 +8,14 @@ import {
   parkTry,
   rawChanged,
   rawClient,
+  rawFetch,
+  rawForeground,
   rawHost,
   rawLocate,
   rawOwner,
   rawRead,
   rawSetOwner,
+  rawSetup,
   rawSleep,
   regCodeBlock,
   regCommand,
@@ -26,8 +29,6 @@ import {
   regStorageKey,
   regSurface,
   setCanWait,
-  setupId,
-  setupOptions,
   taskEnded,
 } from "opencode:host"
 
@@ -39,12 +40,39 @@ export const FENCE_NODE = "fence-node"
 export const KEEP = Object.freeze({ type: "keep" })
 export const HIDE = Object.freeze({ type: "hide" })
 
-export const client = rawClient
-export const sleep = rawSleep
-
 const SLOTS = 64
 const CHANGED_LISTS = ["sessions", "lists", "messages", "locations"]
 const handlers = []
+// The promises of waits the host started, by its id; `dispatch` settles them.
+const waits = new Map()
+
+// A wait's promise: `started` is its id, or why the host could not start it.
+function wait(started) {
+  if (typeof started === "string") return Promise.reject(hostError("HostError", started))
+  return new Promise((resolve, reject) => waits.set(started, { resolve, reject }))
+}
+
+function hostError(name, message) {
+  const err = new Error(message)
+  err.name = name
+  return err
+}
+
+// Each path of `client` calls its operation, and lists the paths under it.
+function clientNode(prefix, node) {
+  for (const key of clientKeys(prefix)) {
+    const path = prefix ? prefix + "." + key : key
+    let child = null
+    Object.defineProperty(node, key, {
+      enumerable: true,
+      get: () => child || (child = clientNode(path, (input) => wait(rawClient(path, input)))),
+    })
+  }
+  return Object.freeze(node)
+}
+
+export const client = clientNode("", {})
+export const sleep = (ms) => wait(rawSleep(ms))
 
 let activeHost = null
 
@@ -119,6 +147,12 @@ function reportTaskError(token, err) {
 }
 
 export function dispatch(call) {
+  if (call[1] < 0) {
+    const asked = waits.get(call[2])
+    waits.delete(call[2])
+    if (asked) call[3] ? asked.resolve(call[4]) : asked.reject(hostError(call[5], call[4]))
+    return
+  }
   const token = call[0]
   const entry = handlers[call[1]]
   setCanWait(entry.syncKind === null)
@@ -230,6 +264,7 @@ export function define(setup) {
 
 export function tasked() {
   setCanWait(false)
+  const [setupId, setupOptions] = rawSetup()
   const readObj = Object.freeze({ ...rawRead })
   const dialogs = new Map()
   const slots = new Array(SLOTS).fill(null)
@@ -271,6 +306,8 @@ export function tasked() {
 
   const hostObj = Object.freeze({
     ...rawHost,
+    fetch: (spec) => wait(rawFetch(spec)),
+    foreground: (spec) => wait(rawForeground(spec)),
     select: (spec) => askDialog("host.select", "select", spec),
     prompt: (spec) => askDialog("host.prompt", "prompt", spec),
     confirm: (spec) => askDialog("host.confirm", "confirm", spec),

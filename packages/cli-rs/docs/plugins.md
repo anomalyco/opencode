@@ -282,8 +282,12 @@ export default function shout(_read, fence) {
 - **A specifier names a file of the plugin**, relative to the importer and with its extension: `./shout.js`,
   `../lib/util.js`. `opencode:plugin` is the host's module. Anything else is a load error: a package name, an
   absolute path, a path that leaves the plugin, a path without its extension.
-- **Modules are linked as the plugin loads**, from the bytes read then. Each runs once, before the modules that
-  import it, and a cycle is a load error that names its files.
+- **Modules are compiled as the plugin loads**, from the bytes read then, by psychoscript-std's ES modules. Each
+  runs once, before the modules that import it. Modules may import each other, as ES modules do: one that reads the
+  other's binding before it is set fails the activation where it reads it (`ReferenceError: Cannot access 'a' before
+  initialization`).
+- **A file nested more than 256 levels deep is refused** before it is parsed, counting its brackets, including those
+  in strings and comments.
 - **Only `.js` modules:** an import of a `.ts` file is refused ([The files](#the-files)).
 
 ### Types
@@ -293,7 +297,8 @@ where the checker needs one (`/** @param {Read} read */`).
 
 The client embeds both declaration files: `opencode-plugin.d.ts` (generated into
 `crates/plugin/src/script/opencode-plugin.d.ts` from `v2.json`, `openapi.json` and `operations.json`) and
-`psychoscript.d.ts` (`psychoscript::GLOBALS_DTS`, replacing TypeScript's default libs under `noLib`).
+`psychoscript.d.ts` (`crates/plugin/src/script/psychoscript.d.ts`, replacing TypeScript's default libs under `noLib`,
+which a test holds to the VM's globals).
 
 | Command | What it does |
 | --- | --- |
@@ -330,8 +335,8 @@ stack traceback:
 	init.js:11:51: in function '<anonymous>'
 ```
 
-- **Build errors** (syntax, a `.ts` entry or import, bad import, cycle) fail before `setup`; on reload the prior
-  build stays.
+- **Build errors** (syntax, a `.ts` entry or import, bad import, a refused regular expression, nesting past 256
+  levels) fail before `setup`; on reload the prior build stays.
 - **Runtime errors** (thrown `Error`, `TypeError`, effect in a render, wait outside a task) fail the plugin and show
   in `/plugins` and the log ([Failures](#failures)). Throw `new Error(..)` for a location.
 - **Uncaught `HostError` / `AbortError`** in a task ends only that task and logs it; the plugin keeps running.
@@ -479,17 +484,23 @@ system, network, process or `eval`, and `import` reaches only the plugin's own f
 
 ### What stops a script plugin
 
-The CPU slice (`used over 100 ms of CPU: stopped by the script budget`, moved by `OPENCODE_PLUGIN_LIMITS=overrun=…`),
-the 32 MiB live-value heap cap (`out of memory: an allocation went past its 32 MiB script heap cap`), and host-side
-crossing refusals (`the plugin's value is refused: …`) are uncatchable: `try` cannot swallow them, no effects of that
-call apply, and the plugin fails.
+The CPU slice (`command hello.greet: used over 100 ms of CPU: stopped by the script budget`, naming the registration
+that ran and moved by `OPENCODE_PLUGIN_LIMITS=overrun=…`), the 32 MiB live-value heap cap (`out of memory: an
+allocation went past its 32 MiB script heap cap`), and host-side crossing refusals (`the plugin's value is refused:
+…`) are uncatchable: `try` cannot swallow them, no effects apply after them, and the plugin fails.
 
-- **CPU slice:** resets after each wait; stops infinite loops, backtracking regexes, and heavy built-ins (`repeat`,
-  `replace`, `sort`). The host's outer 100 ms overrun check also counts time spent inside host functions
-  ([`script-gates.md`](script-gates.md)).
-- **Crossing & waits:** the VM checks crossing bounds first (throwing `RangeError`), then the host re-checks on
-  decode. Exceeding 256 pending waits throws; a 65th concurrent dialog resolves to `undefined` at once. Sources
-  compile off the UI thread.
+- **CPU slice:** resets after each wait; stops infinite loops and the built-ins that call back or loop over matches
+  (`sort`, `replace`). It cannot interrupt one regular expression match or one other built-in call: a loop of large
+  ones (`repeat` of 512 KiB) runs past it. The host's outer 100 ms overrun check also counts time spent inside host
+  functions ([`script-gates.md`](script-gates.md)).
+- **Regular expressions** in the source, literals and `RegExp(...)` of a string literal, are refused at load in the
+  shapes whose one match can backtrack without end, naming the file, line and column: a repeat inside a repeat
+  unless each outer turn needs a character the inner cannot match (`(a+)+`, not `(\w+,)*`), a repeated choice
+  whose branches can start alike (`(a|a)*`), a repeated back-reference, and two repeats side by side that can match
+  the same text (`.*.*`, not `.*x.*`). A pattern built at runtime is not screened.
+- **Crossing & waits:** the host copies a value as it crosses, within the message bounds above, and re-checks it on
+  decode; after a refusal every host call throws it again and the run stops at its next wait. Exceeding 256 pending
+  waits throws; a 65th concurrent dialog resolves to `undefined` at once. Sources compile off the UI thread.
 
 ## Running plugins
 

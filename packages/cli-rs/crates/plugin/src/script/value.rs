@@ -2,13 +2,15 @@
 //!
 //! - Rust -> script ([`to_host`]): `Option::None` becomes `HostValue::Undefined` and is omitted from objects and maps;
 //!   JSON `null` (`serialize_unit`) stays `HostValue::Null`. Fails as it builds once the value passes what crosses
-//!   into the VM ([`super::vm`]), so a read past it is never built whole.
+//!   into the VM ([`super::vm`]), so a read past it is never built whole. [`to_val`] then makes it in the run.
+//! - Script -> host ([`copy`]): reads the program's value in place and copies it within the crossing bounds, so a
+//!   shared DAG or a sparse array is refused before it is built whole.
 //! - Script -> Rust ([`from_host`]): enforces parts ([`parts_limit`]), text byte, and nesting depth ([`MAX_DEPTH`])
 //!   budgets directly on [`HostValue`], charging skipped/ignored values so nothing bypasses the bounds.
 
 use std::fmt;
 
-use psychoscript::{HostString, HostValue};
+use psychoscript::{HostCtx, HostString, HostValue, Val};
 use serde::de::{
     self, DeserializeOwned, DeserializeSeed, Deserializer, EnumAccess, IntoDeserializer, MapAccess, SeqAccess,
     VariantAccess, Visitor,
@@ -75,6 +77,112 @@ pub(crate) fn to_host<T: Serialize + ?Sized>(value: &T) -> Result<HostValue, Err
 pub(crate) fn from_host<T: DeserializeOwned>(value: &HostValue) -> Result<T, Error> {
     let mut budget = Budget::new(parts_limit(), crate::limits::get().plugin_content, MAX_DEPTH);
     T::deserialize(HostDeserializer { value, budget: &mut budget, depth: 0 })
+}
+
+/// The budget one host call's arguments cross within: [`to_host`]'s parts and text, nested as deep as a value and the
+/// call's envelope.
+pub(crate) fn crossing() -> Budget {
+    let nodes = parts_limit().saturating_add(super::vm::VALUE_NODES_SLACK);
+    Budget::new(nodes, super::vm::VALUE_STRING_BYTES as u64, super::vm::VALUE_DEPTH)
+}
+
+/// Copies the program's `value` for the host, charging each part as it reads it. Program getters run as the program
+/// reads them; a function or a symbol cannot cross.
+pub(crate) fn copy<'a>(
+    ctx: &mut HostCtx<'a>,
+    value: Val<'a>,
+    budget: &mut Budget,
+    depth: usize,
+) -> Result<HostValue, Error> {
+    budget.charge()?;
+    if value.is_undefined() {
+        return Ok(HostValue::Undefined);
+    }
+    if value.is_null() {
+        return Ok(HostValue::Null);
+    }
+    if let Some(b) = value.as_bool() {
+        return Ok(HostValue::Bool(b));
+    }
+    if let Some(n) = value.as_f64() {
+        return Ok(HostValue::Number(n));
+    }
+    if let Some(text) = ctx.text(value) {
+        budget.charge_bytes(text.len())?;
+        return Ok(HostValue::String(HostString::from(text.into_owned())));
+    }
+    let kind = ctx.type_of(value);
+    if kind != "object" {
+        return Err(Error::Message(format!("a {kind} cannot cross to the host")));
+    }
+    if let Some(bytes) = ctx.bytes(value) {
+        budget.charge_bytes(bytes.len())?;
+        return Ok(HostValue::Bytes(bytes.to_vec()));
+    }
+    let next = budget.enter(depth)?;
+    if ctx.is_array(value) {
+        let len = ctx.get(value, "length").map_err(|e| failed_read(ctx, e))?.as_f64().unwrap_or(0.0);
+        budget.check_room(len as usize)?;
+        let mut items = Vec::with_capacity(len as usize);
+        for at in 0..len as u32 {
+            let item = ctx.get_index(value, at).map_err(|e| failed_read(ctx, e))?;
+            items.push(Some(copy(ctx, item, budget, next)?));
+        }
+        return Ok(HostValue::Array(items));
+    }
+    let (mut fields, mut over) = (Vec::new(), None);
+    let walked =
+        ctx.for_each_own(value, |key, field| match budget.charge().and_then(|()| budget.charge_bytes(key.len())) {
+            Ok(()) => {
+                fields.push((HostString::from(key), field));
+                Ok(())
+            }
+            Err(error) => {
+                over = Some(error);
+                Err(Val::undefined())
+            }
+        });
+    if let Some(error) = over {
+        return Err(error);
+    }
+    walked.map_err(|e| failed_read(ctx, e))?;
+    let mut entries = Vec::with_capacity(fields.len());
+    for (key, field) in fields {
+        entries.push((key, copy(ctx, field, budget, next)?));
+    }
+    Ok(HostValue::Object(entries))
+}
+
+/// What a getter threw while its object crossed.
+fn failed_read<'a>(ctx: &HostCtx<'a>, error: Val<'a>) -> Error {
+    Error::Message(ctx.format_val(error))
+}
+
+/// Makes `value`, as [`to_host`] builds it, in the run.
+pub(crate) fn to_val<'a>(ctx: &mut HostCtx<'a>, value: &HostValue) -> Result<Val<'a>, Val<'a>> {
+    Ok(match value {
+        HostValue::Null => Val::null(),
+        HostValue::Bool(b) => Val::bool(*b),
+        HostValue::Number(n) => Val::num(*n),
+        HostValue::String(s) => ctx.string(&s.to_string_lossy()),
+        HostValue::Bytes(b) => ctx.new_bytes(b),
+        HostValue::Array(items) => {
+            let mut made = Vec::with_capacity(items.len());
+            for item in items {
+                made.push(item.as_ref().map_or(Ok(Val::undefined()), |item| to_val(ctx, item))?);
+            }
+            ctx.array(&made)
+        }
+        HostValue::Object(fields) => {
+            let object = ctx.object();
+            for (key, field) in fields {
+                let field = to_val(ctx, field)?;
+                ctx.set(object, &key.to_string_lossy(), field)?;
+            }
+            object
+        }
+        _ => Val::undefined(),
+    })
 }
 
 // --- Serializer ---
@@ -367,7 +475,7 @@ impl SerializeStructVariant for ObjectSer<'_> {
 
 // --- Deserializer ---
 
-struct Budget {
+pub(crate) struct Budget {
     left: usize,
     limit: usize,
     bytes: u64,
@@ -430,7 +538,7 @@ fn charge_tree(value: &HostValue, budget: &mut Budget, depth: usize) -> Result<(
     budget.charge()?;
     match value {
         HostValue::String(s) => budget.charge_host_str(s)?,
-        HostValue::Bytes(b) | HostValue::Buffer(b) => budget.charge_bytes(b.len())?,
+        HostValue::Bytes(b) => budget.charge_bytes(b.len())?,
         HostValue::Array(items) => {
             let next = budget.enter(depth)?;
             budget.check_room(items.len())?;
@@ -448,21 +556,6 @@ fn charge_tree(value: &HostValue, budget: &mut Budget, depth: usize) -> Result<(
                 budget.charge()?;
                 budget.charge_host_str(k)?;
                 charge_tree(v, budget, next)?;
-            }
-        }
-        HostValue::Map(entries) => {
-            let next = budget.enter(depth)?;
-            budget.check_room(entries.len())?;
-            for (k, v) in entries {
-                charge_tree(k, budget, next)?;
-                charge_tree(v, budget, next)?;
-            }
-        }
-        HostValue::Set(items) => {
-            let next = budget.enter(depth)?;
-            budget.check_room(items.len())?;
-            for item in items {
-                charge_tree(item, budget, next)?;
             }
         }
         _ => {}
@@ -513,7 +606,7 @@ impl<'de> Deserializer<'de> for HostDeserializer<'de, '_> {
                 if n.is_finite() { visitor.visit_f64(n) } else { visitor.visit_unit() }
             }
             HostValue::String(s) => Self::visit_str(s, self.budget, visitor),
-            HostValue::Bytes(b) | HostValue::Buffer(b) => {
+            HostValue::Bytes(b) => {
                 self.budget.charge_bytes(b.len())?;
                 visitor.visit_borrowed_bytes(b)
             }
@@ -727,6 +820,7 @@ impl<'de> VariantAccess<'de> for HostDeserializer<'de, '_> {
 }
 
 fn unexpected(value: &HostValue, expected: &str) -> Error {
+    // What crosses from script ([`copy`]) is plain data.
     let kind = match value {
         HostValue::Undefined => "undefined",
         HostValue::Null => "null",
@@ -735,20 +829,8 @@ fn unexpected(value: &HostValue, expected: &str) -> Error {
         HostValue::String(_) => "a string",
         HostValue::Array(_) => "an array",
         HostValue::Object(_) => "an object",
-        HostValue::Map(_) => "a Map",
-        HostValue::Set(_) => "a Set",
-        HostValue::Function(_) | HostValue::Durable(_) | HostValue::Namespace(_) | HostValue::FunctionMarker => {
-            "a function"
-        }
-        HostValue::Error(_) | HostValue::Located(_) | HostValue::Failure(_) => "an Error",
-        HostValue::Date(_) => "a Date",
-        HostValue::RegExp { .. } => "a RegExp",
-        HostValue::Url(_) => "a URL",
-        HostValue::SearchParams(_) => "URLSearchParams",
-        HostValue::Headers(_) => "Headers",
-        HostValue::Bytes(_) | HostValue::Buffer(_) | HostValue::TypedArray(_) => "bytes",
-        HostValue::Response(_) => "a Response",
-        HostValue::Interrupt => "an interrupt",
+        HostValue::Bytes(_) => "bytes",
+        _ => "a host value",
     };
     Error::Message(format!("invalid type: {kind}, expected {expected}"))
 }
