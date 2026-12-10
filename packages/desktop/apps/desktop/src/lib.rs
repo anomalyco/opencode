@@ -252,23 +252,33 @@ pub(crate) fn init_features() {
 }
 
 /// The app's fonts (`packages/app/src/index.css`, `opencode#64797`): Inter (variable) for UI,
-/// and OpenMono Regular (weights below 600), Bold (600 and up), Italic, and Nerd Fonts icons for
-/// both code and the terminal, plus optional CommitMono cuts. Packaged macOS builds map them from
-/// the bundle (`bundle_assets`); browsers embed only the default faces and fetch `LATE_FONTS` /
-/// `TERMINAL_FONTS` on demand (`scripts/web.ps1`).
+/// and OpenMono Regular (weights below 600), Bold (600 and up), and Italic eagerly at launch;
+/// Nerd Fonts icons (`OpenMono-Icons.ttf`, 2.03 MiB) defer via `App::lazy_pua_fonts` until a PUA
+/// glyph is shaped; optional raw OTF `CommitMono` cuts (1.05 MiB) register on demand via
+/// zero-copy `Tx::add_static_font` only when selected. Packaged macOS builds (`bundle_assets`)
+/// `mmap` eager and lazy PUA files from the bundle at launch (with PUA pages unfaulted and
+/// unparsed until first PUA glyph) and open/`mmap` `CommitMono` files only when selected;
+/// browsers embed only the default faces and fetch `LATE_FONTS` / `TERMINAL_FONTS` on demand
+/// (`scripts/web.ps1`).
 macro_rules! define_fonts {
     (eager: [$($e:literal),+], italic: [$($i:literal),+], terminal: [$($t:literal),+], commit: [$($c:literal),+]) => {
         #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
-        const FONTS: &[&[u8]] = &[
+        static FONTS: &[&[u8]] = &[
             $(include_bytes!(concat!("../assets/fonts/", $e)),)+
             $(include_bytes!(concat!("../assets/fonts/", $i)),)+
-            $(include_bytes!(concat!("../assets/fonts/", $t)),)+
-            $(include_bytes!(concat!("../assets/fonts/", $c)),)+
         ];
-        #[cfg(bundle_assets)]
-        const FONT_FILES: &[&str] = &[$($e,)+ $($i,)+ $($t,)+ $($c,)+];
+        #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
+        static LAZY_PUA_FONTS: &[&[u8]] = &[$(include_bytes!(concat!("../assets/fonts/", $t)),)+];
+        #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
+        static COMMIT_FONTS: &[&[u8]] = &[$(include_bytes!(concat!("../assets/fonts/", $c)),)+];
+        #[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
+        const FONT_FILES: &[&str] = &[$($e,)+ $($i,)+];
+        #[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
+        const LAZY_PUA_FONT_FILES: &[&str] = &[$($t,)+];
+        #[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
+        const COMMIT_FONT_FILES: &[&str] = &[$($c,)+];
         #[cfg(target_arch = "wasm32")]
-        const FONTS: &[&[u8]] = &[$(include_bytes!(concat!("../assets/fonts/", $e)),)+];
+        static FONTS: &[&[u8]] = &[$(include_bytes!(concat!("../assets/fonts/", $e)),)+];
         #[cfg(target_arch = "wasm32")]
         pub(crate) const LATE_FONTS: &[&str] = &[$(concat!("fonts/", $i),)+ $(concat!("fonts/", $c),)+];
         #[cfg(target_arch = "wasm32")]
@@ -281,13 +291,31 @@ define_fonts!(
     terminal: ["OpenMono-Icons.ttf"],
     commit: ["CommitMono-400-Regular.otf", "CommitMono-700-Regular.otf", "CommitMono-400-Italic.otf", "CommitMono-700-Italic.otf"]
 );
-#[cfg(bundle_assets)]
-pub(crate) fn fonts() -> &'static [&'static [u8]] {
-    static MAPPED: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
-    MAPPED.get_or_init(|| FONT_FILES.iter().filter_map(|file| crate::bundle::map(&format!("fonts/{file}"))).collect())
+#[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
+fn map_font_files(files: &[&str]) -> Box<[&'static [u8]]> {
+    files.iter().filter_map(|file| crate::bundle::map(&format!("fonts/{file}"))).collect()
 }
-#[cfg(not(bundle_assets))]
+#[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
+pub(crate) fn fonts() -> &'static [&'static [u8]] {
+    static MAPPED: std::sync::OnceLock<Box<[&'static [u8]]>> = std::sync::OnceLock::new();
+    MAPPED.get_or_init(|| map_font_files(FONT_FILES))
+}
+#[cfg(any(target_arch = "wasm32", not(bundle_assets)))]
 pub(crate) fn fonts() -> &'static [&'static [u8]] { FONTS }
+#[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
+pub(crate) fn lazy_pua_fonts() -> &'static [&'static [u8]] {
+    static MAPPED: std::sync::OnceLock<Box<[&'static [u8]]>> = std::sync::OnceLock::new();
+    MAPPED.get_or_init(|| map_font_files(LAZY_PUA_FONT_FILES))
+}
+#[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
+pub(crate) fn lazy_pua_fonts() -> &'static [&'static [u8]] { LAZY_PUA_FONTS }
+#[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
+pub(crate) fn commit_mono_fonts() -> &'static [&'static [u8]] {
+    static MAPPED: std::sync::OnceLock<Box<[&'static [u8]]>> = std::sync::OnceLock::new();
+    MAPPED.get_or_init(|| map_font_files(COMMIT_FONT_FILES))
+}
+#[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
+pub(crate) fn commit_mono_fonts() -> &'static [&'static [u8]] { COMMIT_FONTS }
 
 /// The app's spec: `init` makes its state (`App::new`, or `App::empty`).
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
@@ -359,7 +387,10 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             }),
     );
     #[cfg(not(target_arch = "wasm32"))]
-    let app = app.on_open_files(diag_viewer::on_open_files).on_active_trim(App::active_trim);
+    let app = app
+        .lazy_pua_fonts(lazy_pua_fonts())
+        .on_open_files(diag_viewer::on_open_files)
+        .on_active_trim(App::active_trim);
     app
 }
 

@@ -348,6 +348,7 @@ pub(crate) fn set(app: &mut App, changes: &[Change<'_>], tx: &mut Tx) -> Value {
         }
     }
     if checkpointed {
+        crate::appearance::fonts::ensure_for_knobs(rune::Tracked::untracked(&app.diag.knobs).as_ref(), Some(tx));
         finish(app);
     }
     json!({ "applied": applied, "errors": errors })

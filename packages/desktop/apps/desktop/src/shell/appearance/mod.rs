@@ -5,6 +5,7 @@
 //! which Rune loads from the system by name.
 
 pub mod background;
+pub mod fonts;
 pub mod knobs;
 pub mod language;
 pub mod text_rendering;
@@ -88,6 +89,7 @@ pub fn launch_families() -> (&'static str, &'static str) {
     crate::init_features();
     let mut settings = if crate::arg("--fixture").is_some() { Default::default() } else { crate::settings::load() };
     apply_font_args(&mut settings);
+    fonts::ensure_for_settings(&settings, None);
     let (sans, mono) = families(&settings);
     (intern_family(sans, &UI_FONTS), intern_family(mono, &CODE_FONTS))
 }
@@ -142,8 +144,10 @@ pub fn apply_args(app: &mut App) {
     apply_font_args(&mut app.settings);
 }
 
-/// Picks up a change in macOS's Reduce motion.
-pub fn poll(s: &mut App) -> bool {
+/// Picks up a change in macOS's Reduce motion and registers on-demand bundled fonts when the
+/// `Terminal font` knob selects Commit Mono (redraw is triggered via `Tx::add_static_font`).
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    fonts::ensure_for_knobs(rune::Tracked::untracked(&s.diag.knobs).as_ref(), Some(tx));
     let system = s.appearance_state.motion.system.get();
     if system == s.appearance_state.motion.applied {
         return false;
@@ -160,26 +164,34 @@ impl App {
         crate::themes::set_active(&self.settings.theme);
         crate::keymap::overrides::apply(&self.settings.keybinds);
         self.apply_reduce_motion();
+        fonts::ensure_for_settings(&self.settings, None);
         self.diag.knobs.set(&crate::terminal::TERM_FONT, self.settings.terminal_font as f32);
         crate::terminal::set_custom_font(&self.settings.terminal_font_name);
         rune::spell::set_languages(&self.settings.spellcheck_languages);
     }
 
-    /// Applies the terminal's font: choice `i`, or `name`, an installed family, before the default.
-    pub fn apply_terminal_font(&mut self, i: usize, name: &str) {
+    fn apply_terminal_font_with(&mut self, i: usize, name: &str, tx: Option<&mut Tx>) {
         let name = name.to_owned();
         crate::terminal::set_custom_font(&name);
         self.change_settings(|s| {
             s.terminal_font = i;
             s.terminal_font_name = name;
         });
+        fonts::ensure_for_settings(&self.settings, tx);
         self.diag.knobs.set(&crate::terminal::TERM_FONT, i as f32);
+    }
+
+    /// Applies the terminal's font: choice `i`, or `name`, an installed family, before the default.
+    /// Called without a `Tx` (e.g. on Settings leave); any on-demand font registration updates
+    /// Rune's process-wide registry so windows adopt it on their next frame.
+    pub fn apply_terminal_font(&mut self, i: usize, name: &str) {
+        self.apply_terminal_font_with(i, name, None);
     }
 
     /// The terminal's font: choice `i`, or `name`, an installed family, before the default.
     pub fn set_terminal_font(&mut self, i: usize, name: &str, tx: &mut Tx) {
         tx.instant();
-        self.apply_terminal_font(i, name);
+        self.apply_terminal_font_with(i, name, Some(tx));
     }
 
     /// Switches the UI font in this frame: every window lays its text out again in it.
@@ -195,6 +207,7 @@ impl App {
             s.ui_font = i.min(UI_FONTS.len() - 1);
             s.ui_font_name = name;
         });
+        fonts::ensure_for_settings(&self.settings, Some(tx));
         let (sans, mono) = families(&self.settings);
         tx.set_font_families(sans, mono);
     }
@@ -212,6 +225,7 @@ impl App {
             s.code_font = i.min(CODE_FONTS.len() - 1);
             s.code_font_name = name;
         });
+        fonts::ensure_for_settings(&self.settings, Some(tx));
         let (sans, mono) = families(&self.settings);
         tx.set_font_families(sans, mono);
     }

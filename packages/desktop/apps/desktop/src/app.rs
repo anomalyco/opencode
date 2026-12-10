@@ -305,6 +305,7 @@ impl App {
             for pair in all.iter().zip(all.iter().skip(1)).filter(|(k, _)| *k == "--knob").map(|(_, v)| v) {
                 knobs::apply_arg(self, pair);
             }
+            appearance::fonts::ensure_for_knobs(rune::Tracked::untracked(&self.diag.knobs).as_ref(), None);
         }
         knobs::mark_synced(self);
         session_view::scroller::set_device_scale(windows::view_scale(self));

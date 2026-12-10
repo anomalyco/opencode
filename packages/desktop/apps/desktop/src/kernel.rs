@@ -434,7 +434,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::INGEST_LOCAL, "knobs.sync", |s, _, tx| crate::knobs::sync(s, tx));
     b.schedule(stage::INGEST_LOCAL, "glitch.poll", |s, _, tx| crate::glitch::poll(s, tx)).after("knobs.sync");
     // Precaution: `egg.poll` reads `reduced_motion`, which `appearance.poll` updates.
-    b.schedule(stage::INGEST_LOCAL, "appearance.poll", |s, _, _| crate::appearance::poll(s)).after("egg.poll");
+    b.schedule(stage::INGEST_LOCAL, "appearance.poll", |s, _, tx| crate::appearance::poll(s, tx)).after("egg.poll");
     b.schedule(stage::INGEST_LOCAL, "text_rendering.poll", |s, _, tx| { crate::text_rendering::poll(s, tx); false });
     // Precaution: `updater.poll` reads `I18N` via `t!("common.requestFailed")` before locale changes.
     let language_poll = b.schedule(stage::INGEST_LOCAL, "language.poll", |s, _, tx| crate::language::poll(s, tx));

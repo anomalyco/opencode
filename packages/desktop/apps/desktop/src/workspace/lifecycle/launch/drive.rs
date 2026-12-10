@@ -76,6 +76,7 @@ pub fn run() {
     // The server's first reads wait for `ready`, after the first frame, as a window's do.
     super::defer();
     let spec = AppSpec { families: crate::appearance::launch_families(), ..crate::spec(App::new) };
+    rune::text::register_lazy_pua_fonts(crate::lazy_pua_fonts());
     let m = drive.manifest().clone();
     let text = rune::text::TextSystem::for_window(spec.fonts, spec.families);
     let mut rt = rune::Runtime::with_text((spec.init)(), spec.view, m.size, rune::Env::new(m.dark, m.scale), text);

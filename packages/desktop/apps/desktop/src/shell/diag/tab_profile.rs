@@ -33,6 +33,8 @@ impl Drop for Scope {
 pub(crate) fn run() {
     assert!(crate::arg("--fixture").is_some(), "--profile-tabs requires --fixture (give --snap its own filename)");
     let spec = crate::spec(App::new);
+    #[cfg(not(target_arch = "wasm32"))]
+    rune::text::register_lazy_pua_fonts(crate::lazy_pua_fonts());
     let text = rune::text::TextSystem::for_window(spec.fonts, spec.families);
     let mut rt = Runtime::with_text((spec.init)(), spec.view, (1280.0, 820.0), Env::new(true, 2.0), text);
     assert_eq!(rt.state.tabs.len(), 3, "expected the generated three-tab workload");

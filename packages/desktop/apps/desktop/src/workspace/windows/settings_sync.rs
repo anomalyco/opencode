@@ -89,6 +89,7 @@ impl App {
         if prev.theme != self.settings.theme {
             crate::themes::set_active(&self.settings.theme);
         }
+        crate::appearance::fonts::ensure_for_settings(&self.settings, Some(tx));
         let next_fonts = crate::settings::families(&self.settings);
         if crate::settings::families(prev) != next_fonts {
             tx.set_font_families(next_fonts.0, next_fonts.1);
