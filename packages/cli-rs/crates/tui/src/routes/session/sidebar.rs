@@ -64,7 +64,7 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
         .width(width)
         .height(Length::percent(100.0))
         .shrink(0.0)
-        .padding_y(1)
+        .padding_edge(Edge::Top, 1)
         .padding_x(2)
         .child(&View::new(app).shrink(0.0).padding_edge(Edge::Right, 2).padding_edge(Edge::Bottom, 1).child(&title))
         .child(&scroll)
