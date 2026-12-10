@@ -116,7 +116,7 @@ fn list_db_files(dir: &Path) -> Result<Vec<(String, u64)>, String> {
             return Err(format!("leveldb exceeds {MAX_LDB_FILES} file cap"));
         }
     }
-    files.sort();
+    files.sort_unstable();
     Ok(files)
 }
 

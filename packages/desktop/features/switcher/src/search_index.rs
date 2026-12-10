@@ -205,7 +205,7 @@ impl Built {
         {
             let mut hits = self.query(&Scope::Palette { archived: false }, q, limit);
             hits.extend(self.query(&Scope::Palette { archived: true }, q, limit));
-            hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+            hits.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
             return hits;
         }
         if let (Scope::Palette { archived: false } | Scope::CommandTitles, Some(first), [b]) = (scope, &self.first, q.trim().as_bytes())
@@ -484,7 +484,7 @@ fn recent_sessions(host: &dyn SwitcherHost, archived: bool, limit: usize) -> Vec
         rows.select_nth_unstable_by_key(limit, |r| std::cmp::Reverse(r.0));
         rows.truncate(limit);
     }
-    rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+    rows.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     rows.into_iter().map(|(active, id)| (0, active, id.into())).collect()
 }
 

@@ -151,7 +151,7 @@ fn read(web: &Rc<RefCell<Web>>, server: String, adopt: Vec<String>, done: super:
             return done(Err(e));
         }
         let mut rows = std::mem::take(&mut *found.borrow_mut());
-        rows.sort_by_key(|r| r.seq);
+        rows.sort_unstable_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
         with_blobs(&web, rows, done);
     });
 }
@@ -165,7 +165,7 @@ fn with_blobs(web: &Rc<RefCell<Web>>, rows: Vec<OutboxRow>, done: super::OutboxR
             ids.extend(p["files"].as_array().into_iter().flatten().filter_map(|f| f["uri"].as_str()?.strip_prefix("blob:").map(str::to_owned)));
         }
     }
-    ids.sort();
+    ids.sort_unstable();
     ids.dedup();
     let finish = move |loaded: Vec<(String, Arc<[u8]>)>| {
         let entries = rows

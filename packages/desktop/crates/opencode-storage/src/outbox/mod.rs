@@ -77,7 +77,7 @@ pub(crate) fn cached(outbox: &mut OutboxCache, write: &Written) {
                 Some(r) => *r = row.clone(),
                 None => list.push(row.clone()),
             }
-            list.sort_by_key(|r| r.seq);
+            list.sort_unstable_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
         }
         Written::Update { server, id, update } => {
             if let Some(r) = all.get_mut(server).and_then(|l| l.iter_mut().find(|r| r.id == *id)) {

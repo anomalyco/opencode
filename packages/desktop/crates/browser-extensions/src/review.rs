@@ -178,7 +178,7 @@ pub fn review_hosts(manifest: &Manifest) -> Vec<String> {
         }
     }
     let mut list: Vec<String> = set.into_iter().collect();
-    list.sort_by(|a, b| host_breadth(a).cmp(&host_breadth(b)).then_with(|| a.cmp(b)));
+    list.sort_unstable_by(|a, b| host_breadth(a).cmp(&host_breadth(b)).then_with(|| a.cmp(b)));
     list
 }
 
@@ -285,7 +285,7 @@ pub fn review_access(manifest: &Manifest, previous: Option<&ReviewedGrants>) -> 
         }
     }
     let mut sites: Vec<String> = site_set.into_iter().collect();
-    sites.sort();
+    sites.sort_unstable();
 
     let added = previous.and_then(|prev| {
         let delta = ReviewedGrants {

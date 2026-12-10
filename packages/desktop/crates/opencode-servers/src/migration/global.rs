@@ -67,7 +67,7 @@ fn json_strings(v: &Value) -> Vec<String> { opt_strings(Some(v)).unwrap_or_defau
 impl Organize {
     fn parse(v: &Value) -> Organize {
         let mut expanded = json_strings(&v["expanded"]);
-        expanded.sort();
+        expanded.sort_unstable();
         expanded.dedup();
         Organize { collapsed: v["projectsCollapsed"].as_bool().unwrap_or(false), expanded, order: json_strings(&v["order"]) }
     }
@@ -226,7 +226,7 @@ fn derive(doc: &Value, key: &ServerKey, active: bool) -> Entry {
     let organize = &doc["sidebar.organize"];
     let prefix = format!("{key}:");
     let mut expanded: Vec<String> = organize["expanded"].as_object().into_iter().flatten().filter(|(_, v)| **v == true).filter_map(|(k, _)| k.strip_prefix(&prefix).map(str::to_owned)).collect();
-    expanded.sort();
+    expanded.sort_unstable();
     let order = json_strings(&organize["order"][key.as_str()]);
     let projects = opt_strings(doc["server"]["usedProjectIDs"].get(key.scope().as_str()));
     Entry {

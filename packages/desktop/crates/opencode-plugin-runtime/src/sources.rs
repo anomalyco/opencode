@@ -145,7 +145,7 @@ pub fn scan(tier: Tier, dir: &Path) -> Vec<Found> {
         .map(|e| e.path())
         .filter(|p| p.join("plugin.toml").is_file())
         .collect();
-    dirs.sort();
+    dirs.sort_unstable();
     dirs.iter().filter_map(|d| read(tier, d)).collect()
 }
 
@@ -311,7 +311,7 @@ impl Origin {
 pub fn read_files(dir: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     walk(dir, dir, &mut out);
-    out.sort();
+    out.sort_unstable();
     out
 }
 

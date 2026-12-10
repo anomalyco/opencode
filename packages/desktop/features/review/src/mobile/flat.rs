@@ -83,7 +83,7 @@ struct NarrowPlan {
 impl NarrowPlan {
     fn build(sr: &SessionReview) -> Self {
         let mut order: Vec<usize> = (0..sr.meta.len()).collect();
-        order.sort_by_key(|&i| sr.meta[i].listed);
+        order.sort_unstable_by_key(|&i| (sr.meta[i].listed, i));
         let open_diffs = sr.narrow.open_diffs();
         let open_map: Option<HashMap<&str, usize>> = (open_diffs.len() > 8)
             .then(|| open_diffs.iter().enumerate().map(|(i, (p, _))| (p.as_str(), i)).collect());
@@ -469,9 +469,10 @@ fn list_unwrapped<H: ReviewHost + 'static>(
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
     let n = sr.meta.len();
-    let mut listed: Vec<_> = sr.meta.iter().collect();
-    listed.sort_by_key(|m| m.listed);
-    let items = listed.into_iter().enumerate().fold(col().key("narrow-review-list").w_full(), |list, (i, m)| {
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by_key(|&i| (sr.meta[i].listed, i));
+    let items = order.into_iter().enumerate().fold(col().key("narrow-review-list").w_full(), |list, (i, meta_idx)| {
+        let m = &sr.meta[meta_idx];
         let open = sr.narrow.is_open(&m.path);
         let item = col()
             .key(format!("narrow-review-item-{}", m.path))
