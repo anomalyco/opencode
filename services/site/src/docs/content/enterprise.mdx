@@ -16,8 +16,10 @@ Put the policies in the system configuration file:
 | Linux    | `/etc/opencode/opencode.json`                         |
 | Windows  | `C:\ProgramData\opencode\opencode.json`               |
 
-On macOS, you can also deploy them with MDM as managed preferences for the `ai.opencode.managed` domain. See
-[config locations](/config#locations).
+On macOS, you can also deploy them with MDM as managed preferences for the `ai.opencode.managed` domain. On Windows,
+deploy them with Intune or Group Policy as the `Config` string value of `HKLM\SOFTWARE\Policies\opencode` instead: only
+administrators can change it, while any user can write to `C:\ProgramData\opencode` unless you restrict its permissions.
+See [config locations](/config#locations).
 
 ```jsonc title="/etc/opencode/opencode.json"
 {

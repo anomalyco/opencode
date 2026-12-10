@@ -4,6 +4,12 @@ import { Usage, type Cost } from "../src/schema/index.js"
 
 const cases: ReadonlyArray<readonly [name: string, cost: Cost, usage: Usage, usd: number]> = [
   [
+    "an override with unset combinators",
+    { text: { input: { price: 2, overrides: [{ when: { all: undefined, context: { gt: 1000 } }, price: 4 }] } } },
+    new Usage({ inputTokens: 2000 }),
+    (2000 * 4) / 1_000_000,
+  ],
+  [
     "per-token prices with cache reads, the first cache write lifetime and reasoning at the output price",
     { text: { input: { price: 2, cache: { read: 0.2, write: { "5m": 2.5, "1h": 4 } } }, output: { price: 10 } } },
     new Usage({

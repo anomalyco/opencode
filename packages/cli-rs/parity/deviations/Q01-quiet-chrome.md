@@ -26,7 +26,8 @@ slot plugins. The model picker and slash list differ too: E16-model-picker and X
   live items keep their room, the palette hint takes what fits beside them, and the indicator gets the rest, so on
   a narrow screen the indicator's parts go before the hint (`crates/tui/src/plugins/prompt_footer.rs`, `view`).
   `shift+tab agents` shows while nothing else does and goes before the palette hint. With `prompt.hints` off, both
-  hints go.
+  hints go. A hint whose command has no key, such as `"agent.cycle": "none"`, goes too, where TypeScript shows its
+  bare label, `agents`, on the home screen and in a session before its first reply.
 - Reason: the palette key is the one a new user needs to find everything else.
 
 ## A context indicator: a ring and compact tokens, the percent only near full

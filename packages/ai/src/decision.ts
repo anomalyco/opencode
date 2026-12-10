@@ -1,9 +1,17 @@
+import type { MediaInput } from "@opencode/schema/model-compatibility"
 import { Effect, Schema } from "effect"
 import { AI } from "./ai.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
-import { AIError, type BaseRequest, NativeMetadata, NativeOptions, Usage } from "./schema/index.js"
+import {
+  AIError,
+  type BaseRequest,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
+  type NativeOptionsOf,
+} from "./schema/index.js"
 
 // ---------------------------------------------------------------------------
 // Input
@@ -165,22 +173,13 @@ export type DecisionAnswersFor<Questions extends DecisionQuestions> = {
 export type DecisionOptions = Record<string, unknown>
 
 /** Host quirks a protocol adapts to, like `LanguageModelCompatibility` for language models. */
-export class DecisionModelCompatibility extends Schema.Class<DecisionModelCompatibility>("Decision.ModelCompatibility")(
-  {
-    /**
-     * Where a System One host reads media, from models.dev `[api.systemone] compatibility.media_input`, named after
-     * where the media goes in the body: `assets` (TypeSafe's assets map, referenced from the state), `state` (items
-     * inside a state list) or `root` (one top-level list per kind: `images`, `audio`, `videos`).
-     */
-    mediaInput: Schema.optional(Schema.Literals(["assets", "state", "root"])),
-  },
-) {}
-
-export namespace DecisionModelCompatibility {
-  export type Input = DecisionModelCompatibility | ConstructorParameters<typeof DecisionModelCompatibility>[0]
-
-  export const make = (input: Input) =>
-    input instanceof DecisionModelCompatibility ? input : new DecisionModelCompatibility(input)
+export interface DecisionModelCompatibility {
+  /**
+   * Where a System One host reads media, from models.dev `[api.systemone] compatibility.media_input`, named after
+   * where the media goes in the body: `assets` (TypeSafe's assets map, referenced from the state), `state` (items
+   * inside a state list) or `root` (one top-level list per kind: `images`, `audio`, `videos`).
+   */
+  readonly mediaInput?: MediaInput
 }
 
 /** A model on a decision API: the plain `Model` record of kind `decision`. */
@@ -189,8 +188,6 @@ export type DecisionModel<Options extends DecisionOptions = DecisionOptions> = M
 export const DecisionModelSchema = Schema.declare((value): value is DecisionModel => isModel(value, "decision"), {
   expected: "Decision.Model",
 })
-
-export type DecisionModelOptions<Model> = Model extends DecisionModel<infer Options> ? Options : never
 
 // ---------------------------------------------------------------------------
 // Request and response
@@ -207,7 +204,7 @@ const DecisionRequestSchema = Schema.Struct({
 export interface DecisionRequest<
   Model extends DecisionModel = DecisionModel,
   Questions extends DecisionQuestions = DecisionQuestions,
-> extends BaseRequest<Model, DecisionModelOptions<Model>> {
+> extends BaseRequest<Model, NativeOptionsOf<Model>> {
   readonly input: ReadonlyArray<DecisionPart>
   readonly questions: Questions
 }
@@ -216,7 +213,7 @@ export interface DecisionRequest<
 export interface DecisionRequestInput<
   Model extends DecisionModel = DecisionModel,
   Questions extends DecisionQuestions = DecisionQuestions,
-> extends BaseRequest<Model, NoInfer<DecisionModelOptions<Model>>> {
+> extends BaseRequest<Model, NoInfer<NativeOptionsOf<Model>>> {
   readonly input: DecisionInput
   readonly questions: Questions
 }

@@ -1,5 +1,6 @@
 import { Data, Match, Predicate } from "effect"
 import { isScriptFilePartID } from "./facts"
+import type { TurnLimitKind } from "./turn-phase-machine"
 
 export type PartRef = {
   messageID: string
@@ -70,14 +71,20 @@ export namespace TimelineRow {
   /**
    * `free-limit` marks OpenCode Zen's daily free allowance running out and `go-limit` an OpenCode Go subscription's
    * usage limit. `budget-limit` marks an OpenCode Console budget
-   * on all spend pausing paid models, and `model-budget-limit` one pausing only the models it covers. `resetAt` is when
-   * the allowance or budget comes back, if known.
+   * on all spend pausing paid models, and `model-budget-limit` one pausing only the models it covers. `go-ended`,
+   * `go-lapsed` and `go-paused` mark OpenCode Go refusing for its subscription's standing with a step to offer.
+   * `resetAt` is when the allowance, budget or paused Go comes back, if known.
    */
   export class Error extends Data.TaggedClass("Error")<{
     userMessageID: string
     text: string
-    kind?: "free-limit" | "go-limit" | "budget-limit" | "model-budget-limit"
+    kind?: TurnLimitKind
     resetAt?: number
+    goWindow?: "5 hour" | "weekly" | "monthly"
+    goUpgrade?: string
+    goTeams?: boolean
+    goActionKind?: "renew" | "pay" | "update_payment" | "resume"
+    goActionURL?: string
   }> {}
 
   /** The active turn waits to retry its step: `attempt` counts tries, `next` is when the next one starts. */
@@ -179,7 +186,12 @@ export namespace TimelineRow {
       Predicate.isTagged(other, "Error") &&
       other.text === row.text &&
       other.kind === row.kind &&
-      other.resetAt === row.resetAt,
+      other.resetAt === row.resetAt &&
+      other.goWindow === row.goWindow &&
+      other.goUpgrade === row.goUpgrade &&
+      other.goTeams === row.goTeams &&
+      other.goActionKind === row.goActionKind &&
+      other.goActionURL === row.goActionURL,
     Retry: (row) => (other: TimelineRow) =>
       Predicate.isTagged(other, "Retry") &&
       other.attempt === row.attempt &&
@@ -250,8 +262,13 @@ export type TimelineRowMap = {
   Error: {
     userMessageID: string
     text: string
-    kind?: "free-limit" | "go-limit" | "budget-limit" | "model-budget-limit"
+    kind?: TurnLimitKind
     resetAt?: number
+    goWindow?: "5 hour" | "weekly" | "monthly"
+    goUpgrade?: string
+    goTeams?: boolean
+    goActionKind?: "renew" | "pay" | "update_payment" | "resume"
+    goActionURL?: string
   }
   CompactionQueued: { userMessageID: string; inboxID: string }
   TurnDiff: { userMessageID: string; messageID: string; from: string; files: readonly string[] }

@@ -1478,6 +1478,8 @@ declare module "opencode:plugin" {
       media_blob?: boolean
       artifacts?: boolean
       console_watches?: boolean
+      model_promotions?: boolean
+      model_speeds?: boolean
       full_codemode?: boolean
       codemode_repl?: boolean
       codemode_agents?: boolean
@@ -1485,14 +1487,15 @@ declare module "opencode:plugin" {
       home_memory?: boolean
       project_overlay?: boolean
       opencode_api?: boolean
-      mcp_skills?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
       litellm?: boolean
+      go_notices?: boolean
       browser_stream_tunnel?: boolean
       identities?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
+      sidebar_multi_select?: boolean
       env_secrets?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
@@ -2134,6 +2137,7 @@ declare module "opencode:plugin" {
     cost?: MoneyUSD
     tokens?: GenerateUsage
     native?: GenerateNative
+    warnings?: string[]
   }
 
   /** Provider-specific data the shared fields do not cover */
@@ -2245,6 +2249,7 @@ declare module "opencode:plugin" {
     instructions: string
     mode: "auto" | "code"
     paste?: true
+    notice?: string
     time: {
       created: number | "Infinity" | "-Infinity" | "NaN"
       expires: number | "Infinity" | "-Infinity" | "NaN"
@@ -2702,6 +2707,10 @@ declare module "opencode:plugin" {
     body?: Record<string, unknown>
     capabilities: ModelCapabilities
     variants: ModelVariant[]
+    experimental?: {
+      speed?: ModelSpeed
+      promotion?: ModelPromotion
+    }
     time: {
       released: number
     }
@@ -2719,6 +2728,11 @@ declare module "opencode:plugin" {
 
   export type ModelMediaInput = "assets" | "state" | "root"
 
+  export type ModelPromotion = {
+    factor: number
+    until: string
+  }
+
   export type ModelReasoningField = "reasoning" | "reasoning_content" | "reasoning_text" | string
 
   export type ModelRef = {
@@ -2728,6 +2742,12 @@ declare module "opencode:plugin" {
   }
 
   export type ModelSettings = Record<string, unknown>
+
+  export type ModelSpeed = {
+    base: string
+    id: string
+    faster: boolean
+  }
 
   export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | string
 

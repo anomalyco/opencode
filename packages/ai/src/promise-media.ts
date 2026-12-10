@@ -4,7 +4,6 @@ import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
 import { Media } from "./media.js"
 
 // `Media` for the Promise API: the Effect constructors with download `middleware` typed like `RunOptions.middleware`.
-// `Media.file` and `Media.write` stay Effect-only; Promise callers use `ai.file`, `ai.write`, `ai.bytes` and friends.
 
 export {
   AspectRatio,

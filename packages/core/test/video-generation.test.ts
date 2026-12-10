@@ -33,6 +33,8 @@ const mp4 = Uint8Array.from([0, 0, 0, 0x14, ...new TextEncoder().encode("ftypmp4
 const provider = () => ({
   submitted: 0,
   status: new Map<string, VideoStatus>(),
+  refused: new Map<string, Generate.ProviderRequestError>(),
+  downloads: [] as string[],
   cancelled: [] as string[],
 })
 type State = ReturnType<typeof provider>
@@ -57,11 +59,15 @@ const app = (dir: string, state: State) =>
               video: {
                 start: () => Effect.sync(() => ({ id: `remote_${++state.submitted}` })),
                 status: (_, remote) => Effect.sync(() => state.status.get(remote) ?? { status: "running" }),
-                result: () =>
-                  Effect.succeed([
+                result: (_, remote) => {
+                  state.downloads.push(remote)
+                  const refused = state.refused.get(remote)
+                  if (refused) return Effect.fail(refused)
+                  return Effect.succeed([
                     { mime: "video/mp4", stream: Stream.make(mp4) },
                     { mime: "video/mp4", stream: Stream.make(mp4, mp4) },
-                  ]),
+                  ])
+                },
                 cancel: (_, remote) => Effect.sync(() => void state.cancelled.push(remote)),
               },
             }),
@@ -149,6 +155,16 @@ it.effect("waits for a job to finish and cancels a running one", () =>
       yield* generations.cancel(slow.id)
       expect(yield* generations.wait(slow.id)).toMatchObject({ status: "error", reason: "cancelled" })
       expect(state.cancelled).toEqual(["remote_2"])
+
+      // A refusal won't change on a second download, so it isn't retried.
+      const refused = yield* generations.start({ model, prompt: "a riot" })
+      state.refused.set(
+        "remote_3",
+        new Generate.ProviderRequestError({ providerID: "test", reason: "content_filter", message: "blocked" }),
+      )
+      state.status.set("remote_3", { status: "completed" })
+      expect(yield* settled(refused.id)).toMatchObject({ status: "error", reason: "failed", error: "blocked" })
+      expect(state.downloads.filter((remote) => remote === "remote_3")).toEqual(["remote_3"])
       expect(yield* generations.wait(VideoID.create()).pipe(Effect.flip)).toMatchObject({
         _tag: "VideoGeneration.NotFoundError",
       })

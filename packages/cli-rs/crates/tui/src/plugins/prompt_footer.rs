@@ -191,7 +191,7 @@ impl Glyphs {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Keys {
     child: Option<String>,
-    agents: String,
+    agents: Option<String>,
     commands: Option<String>,
 }
 
@@ -236,7 +236,7 @@ impl Footer {
             // runs.
             keys: Keys {
                 child: live.then(|| read.shortcut("session.child.first")).flatten(),
-                agents: read.shortcut("agent.cycle").unwrap_or_default(),
+                agents: read.shortcut("agent.cycle"),
                 commands: read.shortcut("command.palette.show"),
             },
             hints: self.hints,
@@ -318,8 +318,9 @@ fn view(model: &Model, session: &str) -> Node {
     };
     let busy = model.goal.is_some() || !live.is_empty() || usage;
     // The agents hint shows while nothing else does, and goes before the palette hint.
-    let agents_width = format!("{} agents", model.keys.agents).width();
-    let agents_fit = hint_fits && agents_width + 2 + hint_width <= budget;
+    let agents = model.keys.agents.as_ref();
+    let agents_width = agents.map_or(0, |key| format!("{key} agents").width());
+    let agents_fit = model.hints && agents_width + commands.map_or(0, |_| hint_width + 2) <= budget;
     let mut children = Vec::new();
     let shrink = !busy || !(details && usage);
     if busy {
@@ -378,11 +379,11 @@ fn view(model: &Model, session: &str) -> Node {
             }
         }
         children.push(Node::row(status).layout(Layout::default().shrink(shrink).min_width(0)));
-    } else if details && shortcuts && (model.home || agents_fit) {
-        children.push(hint(&model.keys.agents, "agents"));
+    } else if let Some(key) = agents.filter(|_| details && if model.home { shortcuts } else { agents_fit }) {
+        children.push(hint(key, "agents"));
     }
-    if details && shortcuts && (commands.is_some() || model.home) {
-        children.push(hint(commands.map(String::as_str).unwrap_or_default(), "commands"));
+    if let Some(key) = commands.filter(|_| details && shortcuts) {
+        children.push(hint(key, "commands"));
     }
     root(busy && shrink, children)
 }

@@ -111,7 +111,7 @@ const DevicePreview = import.meta.env.DEV ? lazy(() => import("./device-preview"
 // The announcement's "banner" style, where it can open: production renders the default settings, so
 // while they keep it off the banner, its scripts and its CSS leave the build.
 const SiteBanner =
-  import.meta.env.DEV || (siteSettings.homeAnnouncement === "on" && siteSettings.announcementStyle === "banner")
+  siteSettings.homeAnnouncement === "on" && siteSettings.announcementStyle === "banner"
     ? lazy(() => import("./site-banner").then((module) => ({ default: module.SiteBanner })))
     : undefined
 

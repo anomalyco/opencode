@@ -12,7 +12,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect, Stream } from "effect"
+import { Context, DateTime, Effect } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
@@ -42,7 +42,7 @@ const model = SessionRunnerModel.resolved(
   },
 )
 const transport = SessionModelTransport.Service.of({
-  bind: () => ({ execute: () => Effect.die("unused WebSocket execution") }),
+  context: () => Context.empty(),
   close: () => Effect.void,
   closeAll: Effect.void,
 })
@@ -327,7 +327,7 @@ describe("SessionModelRequest HTTP hooks", () => {
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
-  it.effect("offers the WebSocket executor alongside HTTP hooks and routes the WebSocket hooks", () =>
+  it.effect("offers WebSocket alongside HTTP hooks and routes the WebSocket hooks", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
       const seen: string[] = []
@@ -351,22 +351,12 @@ describe("SessionModelRequest HTTP hooks", () => {
           event.frame = event.frame.toUpperCase()
         }),
       )
-      const bound: Array<{ url: string; headers: Record<string, string> }> = []
-      const frames: string[] = []
+      let interceptor: SessionModelTransport.Interceptor | undefined
       const websocketTransport = SessionModelTransport.Service.of({
-        bind: (_sessionID, interceptor) => ({
-          execute: () =>
-            Effect.gen(function* () {
-              if (!interceptor?.handshake || !interceptor.send || !interceptor.receive)
-                throw new Error("Expected a full WebSocket interceptor")
-              bound.push(
-                yield* interceptor.handshake({ url: "wss://example.test/v1/responses", headers: { "api-key": "k" } }),
-              )
-              frames.push(yield* interceptor.send("create"))
-              frames.push(yield* interceptor.receive("created"))
-              return { frames: Stream.empty, complete: Effect.void }
-            }),
-        }),
+        context: (given) => {
+          interceptor = given
+          return Context.empty()
+        },
         close: () => Effect.void,
         closeAll: Effect.void,
       })
@@ -397,7 +387,12 @@ describe("SessionModelRequest HTTP hooks", () => {
 
       expect(prepared.options.http).toBeDefined()
       expect(prepared.options.webSocket).toBeDefined()
-      yield* prepared.options.webSocket!.execute({} as never)
+      if (!interceptor?.handshake || !interceptor.send || !interceptor.receive)
+        throw new Error("Expected a full WebSocket interceptor")
+      const bound = [
+        yield* interceptor.handshake({ url: "wss://example.test/v1/responses", headers: { "api-key": "k" } }),
+      ]
+      const frames = [yield* interceptor.send("create"), yield* interceptor.receive("created")]
       expect(bound).toEqual([{ url: "wss://example.test/v1/responses", headers: { authorization: "Bearer minted" } }])
       expect(frames).toEqual(["create+plugin", "CREATED"])
       expect(seen).toEqual([

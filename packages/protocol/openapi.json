@@ -13519,9 +13519,19 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
           }
         },
-        "description": "Delete a blob and its bytes. Experimental: may change without compatibility guarantees.",
+        "description": "Delete a blob and its bytes. Returns 409 if it is still referenced by a session. Experimental: may change without compatibility guarantees.",
         "summary": "Delete blob"
       }
     },
@@ -21251,6 +21261,12 @@
               "console_watches": {
                 "type": "boolean"
               },
+              "model_promotions": {
+                "type": "boolean"
+              },
+              "model_speeds": {
+                "type": "boolean"
+              },
               "full_codemode": {
                 "type": "boolean"
               },
@@ -21272,9 +21288,6 @@
               "opencode_api": {
                 "type": "boolean"
               },
-              "mcp_skills": {
-                "type": "boolean"
-              },
               "compaction_jobs": {
                 "type": "boolean"
               },
@@ -21282,6 +21295,9 @@
                 "type": "boolean"
               },
               "litellm": {
+                "type": "boolean"
+              },
+              "go_notices": {
                 "type": "boolean"
               },
               "browser_stream_tunnel": {
@@ -21294,6 +21310,9 @@
                 "type": "boolean"
               },
               "mcp_apps": {
+                "type": "boolean"
+              },
+              "sidebar_multi_select": {
                 "type": "boolean"
               },
               "env_secrets": {
@@ -23852,6 +23871,12 @@
           },
           "native": {
             "$ref": "#/components/schemas/Generate.Native"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": ["images"],
@@ -24290,6 +24315,9 @@
           "paste": {
             "type": "boolean",
             "enum": [true]
+          },
+          "notice": {
+            "type": "string"
           },
           "time": {
             "type": "object",
@@ -26188,6 +26216,18 @@
               "$ref": "#/components/schemas/Model.Variant"
             }
           },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "speed": {
+                "$ref": "#/components/schemas/Model.Speed"
+              },
+              "promotion": {
+                "$ref": "#/components/schemas/Model.Promotion"
+              }
+            },
+            "additionalProperties": false
+          },
           "time": {
             "type": "object",
             "properties": {
@@ -26257,6 +26297,19 @@
         "type": "string",
         "enum": ["assets", "state", "root"]
       },
+      "Model.Promotion": {
+        "type": "object",
+        "properties": {
+          "factor": {
+            "type": "number"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": ["factor", "until"],
+        "additionalProperties": false
+      },
       "Model.ReasoningField": {
         "anyOf": [
           {
@@ -26303,6 +26356,22 @@
             "additionalProperties": {}
           }
         ]
+      },
+      "Model.Speed": {
+        "type": "object",
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "faster": {
+            "type": "boolean"
+          }
+        },
+        "required": ["base", "id", "faster"],
+        "additionalProperties": false
       },
       "Model.Type": {
         "anyOf": [

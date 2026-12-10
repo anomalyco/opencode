@@ -3,7 +3,6 @@ import {
   AIError,
   AssistantMessage,
   InvalidProviderOutputError,
-  type LLMResponse,
   type TextResponse,
   ResponseFold,
   Message,
@@ -23,10 +22,13 @@ import type { DispatchResult, PendingCall } from "./tool-runtime.js"
  * when `answerTool` is its only client call. Called alongside other tools, `answerTool` gets a success result, so
  * every call in the history has one.
  */
-export const pendingCalls = (response: LLMResponse, answerTool?: string): ReadonlyArray<PendingCall> => {
+export const pendingCalls = (
+  response: TextResponse,
+  invalid: ReadonlyArray<ToolInputError>,
+  answerTool?: string,
+): ReadonlyArray<PendingCall> => {
   if (response.finish.reason === "length") return []
-  const calls = response.toolCalls.filter((call) => call.providerExecuted !== true)
-  const invalid = response.events.filter((event) => event.type === "tool-input-error")
+  const calls = Message.toolCalls(response.message).filter((call) => call.providerExecuted !== true)
   if (
     answerTool !== undefined &&
     invalid.length === 0 &&
@@ -54,7 +56,7 @@ const withInvalidCalls = (message: AssistantMessage, calls: ReadonlyArray<ToolCa
   calls.length === 0 ? message : new AssistantMessage({ ...message, content: [...message.content, ...calls] })
 
 /** The step's assistant message, with the replayed calls for invalid input. */
-export const stepAssistant = (response: LLMResponse, calls: ReadonlyArray<PendingCall>) =>
+export const stepAssistant = (response: TextResponse, calls: ReadonlyArray<PendingCall>) =>
   withInvalidCalls(
     response.message,
     calls.flatMap((item) => (item.error === undefined ? [] : [item.call])),
@@ -62,7 +64,7 @@ export const stepAssistant = (response: LLMResponse, calls: ReadonlyArray<Pendin
 
 /** The step's assistant message followed by one tool message per call, in call order. */
 export const stepMessages = (
-  response: LLMResponse,
+  response: TextResponse,
   calls: ReadonlyArray<PendingCall>,
   results: ReadonlyArray<DispatchResult>,
 ): ReadonlyArray<Message> => [
@@ -84,7 +86,7 @@ export const stepMessages = (
  */
 export const nextRequest = (
   request: LLMRequest,
-  response: LLMResponse,
+  response: TextResponse,
   calls: ReadonlyArray<PendingCall>,
   results: ReadonlyArray<DispatchResult>,
   keepForcedChoice: boolean,

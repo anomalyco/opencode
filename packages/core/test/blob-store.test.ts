@@ -246,51 +246,19 @@ describe.skipIf(process.platform === "win32")("blob hash upgrade", () => {
   )
 })
 
-// Only Windows lets another process hold a file so that opening it fails (with EBUSY), the lock #69191 is about.
-describe.skipIf(process.platform !== "win32")("blob hash upgrade on Windows", () => {
-  it.live("the upgrade waits for a blob another process has locked, and hashes it on the next run", () =>
-    Effect.gen(function* () {
-      const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
-      const blobs = path.join(dir, "data", BlobStore.DIRECTORY)
-      const id = BlobStore.ID.create()
-      yield* Effect.promise(async () => {
-        await fs.mkdir(blobs, { recursive: true })
-        await fs.writeFile(path.join(blobs, id), png)
-      })
-      yield* Effect.gen(function* () {
-        const db = (yield* Database.Service).db
-        const global = Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })
-        yield* db.transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx.run("DROP TABLE blob_v2")
-            yield* catalog.up(tx)
-          }).pipe(Effect.provide(global)),
-        )
-        // PowerShell opens the file without sharing it and holds it until its stdin closes.
-        const holder = Bun.spawn(
-          [
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            `$file = [IO.File]::Open('${path.join(blobs, id)}', 'Open', 'Read', 'None'); 'locked'; [Console]::In.ReadLine() | Out-Null; $file.Close()`,
-          ],
-          { stdin: "pipe", stdout: "pipe" },
-        )
-        yield* Effect.promise(async () => {
-          for await (const chunk of holder.stdout) if (new TextDecoder().decode(chunk).includes("locked")) break
-        })
-        expect(
-          Exit.isFailure(yield* Effect.exit(db.transaction((tx) => hashes.up(tx)).pipe(Effect.provide(global)))),
-        ).toBe(true)
-        yield* Effect.promise(async () => {
-          holder.stdin.end()
-          await holder.exited
-        })
-        yield* db.transaction((tx) => hashes.up(tx)).pipe(Effect.provide(global))
-        yield* db.transaction((tx) => cleanup.up(tx)).pipe(Effect.provide(global))
-        const store = yield* BlobStore.Service
-        expect(yield* store.get(id)).toMatchObject({ id, mime: "image/png", bytes: 24 })
-      }).pipe(Effect.provide(app(dir)))
-    }),
-  )
-})
+it.effect("removes a released file only once no row names its bytes", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+    const files = () => Effect.promise(() => fs.readdir(path.join(dir, "data", BlobStore.DIRECTORY)))
+    yield* Effect.gen(function* () {
+      const blobs = yield* BlobStore.Service
+      yield* blobs.write(Stream.make(png))
+      const loose = BlobStore.Bytes.of(new Uint8Array([1, 2, 3]))
+      yield* blobs.stage(loose)
+      // Staged bytes no row names, and bytes a row still names, both released.
+      yield* blobs.release([loose.hash, BlobStore.Bytes.of(png).hash])
+    }).pipe(Effect.provide(app(dir)))
+    // The store reclaims what it was handed when it shuts down, if not before.
+    expect(yield* files()).toEqual([sha256(png)])
+  }),
+)

@@ -1,10 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import type { BunPlugin } from "bun"
 import { join } from "node:path"
-import { WebSocketTransport } from "@opencode/ai/internal"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { Effect } from "effect"
-import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
 import { layer } from "../src/effect/websocket-constructor/websocket-constructor.workerd.js"
 
@@ -100,10 +98,14 @@ describe("WebSocket network policy", () => {
         )
         const constructor = yield* Socket.WebSocketConstructor
 
-        yield* WebSocketTransport.open({
-          url: redirect.url.toString().replace(/^http/, "ws"),
-          headers: Headers.fromInput({ authorization: "Bearer secret" }),
-        }).pipe(Effect.provideService(Socket.WebSocketConstructor, constructor), Effect.flip)
+        const socket = constructor(redirect.url.toString().replace(/^http/, "ws"), {
+          headers: { authorization: "Bearer secret" },
+        })
+        // The redirected handshake fails instead of opening.
+        yield* Effect.callback<void>((resume) => {
+          socket.addEventListener("error", () => resume(Effect.void), { once: true })
+          socket.addEventListener("close", () => resume(Effect.void), { once: true })
+        })
 
         expect(destinationRequests).toBe(0)
       }).pipe(Effect.scoped, Effect.provide(WebSocketConstructor.layer)),

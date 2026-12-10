@@ -79,6 +79,10 @@ export interface Inline<Request, Response> {
   }
 }
 
+/** The `native` namespace a model's API emits and reads. */
+export const metadataKey = (model: { readonly provider: string; readonly api: { readonly metadataKey?: string } }) =>
+  model.api.metadataKey ?? model.provider
+
 export const inline = <Request, Response>(
   route: Identity,
   input: Omit<Inline<Request, Response>, "kind" | "id" | "provider">,

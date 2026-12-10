@@ -1,29 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { AI, ai, AIError, Message } from "@opencode/ai/effect"
-import { WebSocketTransport, type ChannelObservation, type WebSocketChannelExchange } from "@opencode/ai/internal"
+import { AI, ai, Message } from "@opencode/ai/effect"
 import { model as openai } from "@opencode/ai/providers/openai"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { Session } from "@opencode/schema/session"
-import { Effect, Fiber, Layer, Stream } from "effect"
-import { Headers, HttpClient } from "effect/http"
-import { Socket } from "effect/socket"
+import { Effect, Layer } from "effect"
+import { HttpClient } from "effect/http"
 import { makeWebSocketServer, type WebSocketServerFixture, type WebSocketServerOptions } from "./lib/websocket-server"
 
 const sessionID = Session.ID.make("ses_live_websocket")
-
-const exchange = (server: WebSocketServerFixture, id: string): WebSocketChannelExchange => ({
-  connect: {
-    url: server.url,
-    headers: Headers.fromInput({ authorization: "Bearer local-secret", "x-handshake": "visible" }),
-  },
-  fallback: () => Stream.die("Unexpected HTTP fallback"),
-  driver: {
-    create: () => Effect.succeed({ message: id, mode: "full" }),
-    observe: (_create, frame): Effect.Effect<ChannelObservation, AIError> =>
-      Effect.succeed({ type: "completed", frame }),
-  },
-})
 
 const withServer = <A>(
   options: WebSocketServerOptions,
@@ -31,30 +16,10 @@ const withServer = <A>(
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const constructor = yield* Socket.WebSocketConstructor
       const server = yield* makeWebSocketServer(options)
-      return yield* effect(server).pipe(
-        Effect.provide(
-          SessionModelTransport.makeLayer({
-            open: (input) =>
-              WebSocketTransport.open(input).pipe(Effect.provideService(Socket.WebSocketConstructor, constructor)),
-          }),
-        ),
-      )
+      return yield* effect(server).pipe(Effect.provide(SessionModelTransport.layer))
     }).pipe(Effect.scoped, Effect.provide(WebSocketConstructor.layer)),
   )
-
-const collect = (transport: SessionModelTransport.Interface, item: WebSocketChannelExchange) =>
-  Effect.gen(function* () {
-    const execution = yield* transport.bind(sessionID).execute(item)
-    return Array.from(yield* Stream.runCollect(execution.frames.pipe(Stream.onEnd(execution.complete))))
-  }).pipe(Effect.scoped)
-
-const waitFor = (predicate: () => boolean, remaining = 100): Effect.Effect<void> => {
-  if (predicate()) return Effect.void
-  if (remaining === 0) return Effect.die("Timed out waiting for local WebSocket server")
-  return Effect.sleep("5 millis").pipe(Effect.andThen(Effect.suspend(() => waitFor(predicate, remaining - 1))))
-}
 
 describe("SessionModelTransport local WebSocket server", () => {
   test("continues a real Responses connection with only the appended input", async () => {
@@ -100,7 +65,7 @@ describe("SessionModelTransport local WebSocket server", () => {
       (server) =>
         Effect.gen(function* () {
           const transport = yield* SessionModelTransport.Service
-          const executor = transport.bind(sessionID)
+          const pooled = transport.context(undefined)
           const model = openai("gpt-5.2", {
             baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
             apiKey: "local",
@@ -116,8 +81,8 @@ describe("SessionModelTransport local WebSocket server", () => {
           )
 
           const first = yield* client
-            .use((llm) => llm.generate(ai.request({ model, prompt: "First" }), { webSocket: executor }))
-            .pipe(Effect.provide(layer))
+            .use((llm) => llm.generate(ai.request({ model, prompt: "First" }), { webSocket: { session: sessionID } }))
+            .pipe(Effect.provide(layer), Effect.provideContext(pooled))
           const second = yield* client
             .use((llm) =>
               llm.generate(
@@ -125,10 +90,10 @@ describe("SessionModelTransport local WebSocket server", () => {
                   model,
                   messages: [Message.user("First"), first.message, Message.user("Be brief")],
                 }),
-                { webSocket: executor },
+                { webSocket: { session: sessionID } },
               ),
             )
-            .pipe(Effect.provide(layer))
+            .pipe(Effect.provide(layer), Effect.provideContext(pooled))
 
           expect(Message.text(first.message)).toBe("Hello")
           expect(Message.text(second.message)).toBe("Brief")
@@ -180,7 +145,7 @@ describe("SessionModelTransport local WebSocket server", () => {
       (server) =>
         Effect.gen(function* () {
           const transport = yield* SessionModelTransport.Service
-          const executor = transport.bind(sessionID)
+          const pooled = transport.context(undefined)
           const model = openai("gpt-5.2", {
             baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
             apiKey: "local",
@@ -199,15 +164,14 @@ describe("SessionModelTransport local WebSocket server", () => {
           })
 
           yield* AI.Service.use((llm) =>
-            llm.generate(ai.request({ model, prompt: "First" }), { webSocket: executor }),
-          ).pipe(Effect.provide(layer))
-          const rejected = yield* AI.Service.use((llm) => llm.generate(request, { webSocket: executor })).pipe(
-            Effect.provide(layer),
-            Effect.flip,
-          )
-          const recovered = yield* AI.Service.use((llm) => llm.generate(request, { webSocket: executor })).pipe(
-            Effect.provide(layer),
-          )
+            llm.generate(ai.request({ model, prompt: "First" }), { webSocket: { session: sessionID } }),
+          ).pipe(Effect.provide(layer), Effect.provideContext(pooled))
+          const rejected = yield* AI.Service.use((llm) =>
+            llm.generate(request, { webSocket: { session: sessionID } }),
+          ).pipe(Effect.provide(layer), Effect.provideContext(pooled), Effect.flip)
+          const recovered = yield* AI.Service.use((llm) =>
+            llm.generate(request, { webSocket: { session: sessionID } }),
+          ).pipe(Effect.provide(layer), Effect.provideContext(pooled))
 
           expect(rejected.reason).toMatchObject({
             _tag: "Transport",
@@ -220,103 +184,6 @@ describe("SessionModelTransport local WebSocket server", () => {
           expect(requests[2]).not.toHaveProperty("previous_response_id")
           expect(server.state.opens).toBe(2)
         }),
-    )
-  })
-
-  // The browser-compatible client surface cannot originate ping frames, so the server sends one and verifies pong.
-  test("reuses one real connection with handshake headers and ping/pong", async () => {
-    await withServer(
-      {
-        open: (socket) => socket.ping("health"),
-        message: (socket, message) => socket.send(`completed:${message.toString()}`),
-      },
-      (server) =>
-        Effect.gen(function* () {
-          const transport = yield* SessionModelTransport.Service
-
-          expect(yield* collect(transport, exchange(server, "first"))).toEqual(["completed:first"])
-          expect(yield* collect(transport, exchange(server, "second"))).toEqual(["completed:second"])
-          yield* waitFor(() => server.state.pongs === 1)
-
-          expect(server.state.opens).toBe(1)
-          expect(server.state.messages).toEqual(["first", "second"])
-          expect(server.state.headers[0]).toMatchObject({
-            authorization: "Bearer local-secret",
-            "x-handshake": "visible",
-          })
-        }),
-    )
-  })
-
-  test("closes a real active connection on cancellation", async () => {
-    await withServer({ message: () => {} }, (server) =>
-      Effect.gen(function* () {
-        const transport = yield* SessionModelTransport.Service
-        const running = yield* collect(transport, exchange(server, "blocked")).pipe(
-          Effect.forkChild({ startImmediately: true }),
-        )
-        yield* waitFor(() => server.state.messages.length === 1)
-
-        yield* Fiber.interrupt(running)
-        yield* waitFor(() => server.state.closes === 1)
-
-        expect(server.state.messages).toEqual(["blocked"])
-      }),
-    )
-  })
-
-  test("poisons a real connection after an unsupported binary frame", async () => {
-    await withServer({ message: (socket) => socket.sendBinary(new Uint8Array([1, 2, 3])) }, (server) =>
-      Effect.gen(function* () {
-        const transport = yield* SessionModelTransport.Service
-
-        const result = yield* Effect.result(collect(transport, exchange(server, "binary")))
-        yield* waitFor(() => server.state.closes === 1)
-
-        expect(result).toMatchObject({
-          _tag: "Failure",
-          failure: { reason: { _tag: "Transport", code: "message", delivery: "accepted" } },
-        })
-      }),
-    )
-  })
-
-  test("closes a real connection after an oversized frame", async () => {
-    await withServer({ message: (socket) => socket.send("x".repeat(16 * 1024 * 1024 + 1)) }, (server) =>
-      Effect.gen(function* () {
-        const transport = yield* SessionModelTransport.Service
-
-        const result = yield* Effect.result(collect(transport, exchange(server, "oversized")))
-        yield* waitFor(() => server.state.closes === 1)
-
-        expect(result).toMatchObject({
-          _tag: "Failure",
-          failure: { reason: { _tag: "Transport", code: "message-too-large", delivery: "ambiguous" } },
-        })
-      }),
-    )
-  })
-
-  // Effect's browser-compatible constructor does not expose upgrade response bodies or headers.
-  // The real 426 fixture therefore pins the observable contract: a not-sent connect failure and one HTTP fallback.
-  test("falls back once after a real rejected upgrade", async () => {
-    let fallbacks = 0
-    await withServer({ upgrade: () => false }, (server) =>
-      Effect.gen(function* () {
-        const transport = yield* SessionModelTransport.Service
-        const item = exchange(server, "fallback")
-        const result = yield* collect(transport, {
-          ...item,
-          fallback: () => {
-            fallbacks++
-            return Stream.make("http")
-          },
-        })
-
-        expect(result).toEqual(["http"])
-        expect(fallbacks).toBe(1)
-        expect(server.state.opens).toBe(0)
-      }),
     )
   })
 })

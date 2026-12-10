@@ -6,6 +6,7 @@ import type { LanguageModelCompatibility, Capabilities } from "../schema/index.j
 import { OpenAIChat } from "./openai-chat.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 import { cacheControl } from "./utils/cache.js"
+import { QWEN } from "../cache-policy.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
 
 export type ReasoningEffort = OpenResponsesOptions.ReasoningEffort
@@ -87,8 +88,8 @@ export const api = Api.http({
   protocol,
   path: OpenAIChat.PATH,
   framing: Framing.sse,
-  capabilities,
-  cachePolicy: "qwen",
+  capabilities: (modelID) =>
+    modelID.toLowerCase().startsWith("qwen") ? { ...capabilities, cache: { explicit: QWEN } } : capabilities,
 })
 
 export * as AlibabaChat from "./alibaba-chat.js"

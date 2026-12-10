@@ -1,6 +1,11 @@
+import { createMemo } from "solid-js"
 import { useCommand, type CommandOption } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
+import { createModelPresets, toggleModelPresetMenu } from "@/providers/models/preset-menu"
+import { PRESET_SLOTS, toggleSpeed } from "@/providers/models/presets"
+import { useSettings } from "@/settings/model"
+import { createMediaQuery } from "@solid-primitives/media"
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useSessionLayout } from "@/session/session-layout"
@@ -97,7 +102,16 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
     })
   }
 
+  const settings = useSettings()
+  const mobile = createMediaQuery("(max-width: 767px)")
+  // The preset menu (Settings › Experimental) stands in for the model dialog on wider screens.
+  const presetMenu = () => settings.general.modelPresets() !== "off" && !mobile()
+
+  // Read only while the menu is on, so the experiment costs nothing when it is off.
+  const presets = createMemo(() => (presetMenu() ? createModelPresets({ model }) : undefined))
+
   const chooseModel = () => {
+    if (presetMenu()) return toggleModelPresetMenu()
     void dialog.show(() => <DialogSelectModel model={model} />)
   }
 
@@ -136,6 +150,48 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       keybind: "shift+mod+d",
       onSelect: () => model.variant.cycle(),
     }),
+    // Each saved preset switches from the keyboard without opening the menu.
+    ...(presets()
+      ?.valid()
+      .slice(0, PRESET_SLOTS)
+      .map((_, index) =>
+        modelCommand({
+          id: `model.preset.${index + 1}`,
+          title: language.t("model.presets.switch", { number: index + 1 }),
+          description: language.t("model.presets.switch.description", { number: index + 1 }),
+          keybind: `alt+${index + 1}`,
+          onSelect: () => presets()?.switchTo(index + 1),
+        }),
+      ) ?? []),
+    // With the preset menu on, /fast turns the fast speed on or off, as ⌥F does in the menu: from any other speed it
+    // goes back to standard.
+    ...(presetMenu() && model.speed?.list().some((speed) => speed.faster)
+      ? [
+          modelCommand({
+            id: "model.speed.fast",
+            title: language.t("command.model.speed.fast"),
+            description: language.t("command.model.speed.fast.description"),
+            slash: "fast",
+            onSelect: () => {
+              const speed = model.speed
+
+              if (speed) speed.set(speed.current() ? undefined : toggleSpeed(speed.list()))
+            },
+          }),
+        ]
+      : []),
+    // Only for a model that has other speeds, so nothing about speeds shows for the rest.
+    ...(model.speed?.list().length
+      ? [
+          modelCommand({
+            id: "model.speed.cycle",
+            title: language.t("command.model.speed.cycle"),
+            description: language.t("command.model.speed.cycle.description"),
+            slash: "speed",
+            onSelect: () => model.speed?.cycle(),
+          }),
+        ]
+      : []),
     viewCommand({
       id: "usage.view",
       title: language.t("command.usage.view"),

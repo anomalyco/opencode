@@ -28,7 +28,7 @@ const bodyWithOverlay = <Body>(body: Body, request: LLMRequest, encodeBody: (bod
 
 export const jsonRequestParts = <Body>(input: JsonRequestInput<Body>) =>
   Effect.gen(function* () {
-    const endpoint = renderEndpoint(input.endpoint, { request: input.request, body: input.body })
+    const endpoint = yield* renderEndpoint(input.endpoint, { request: input.request, body: input.body })
     if (input.request.http?.query) {
       Object.entries(input.request.http.query).forEach(([key, value]) => endpoint.searchParams.set(key, value))
     }

@@ -13,6 +13,7 @@ import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { session, unused } from "../lib/websocket.js"
 
 it.effect("Moonshot composes shared protocols with explicit endpoints and bearer authentication", () =>
   Effect.gen(function* () {
@@ -31,7 +32,7 @@ it.effect("Moonshot composes shared protocols with explicit endpoints and bearer
     ]) {
       const request = ai.request({ model: item.model, prompt: "Hello" })
       const compiled = yield* compileRequest(request)
-      const url = Endpoint.render(internal(item.model.api), { request, body: compiled.body }).toString()
+      const url = (yield* Endpoint.render(internal(item.model.api), { request, body: compiled.body })).toString()
       expect(url).toBe(`https://api.moonshot.ai${item.path}`)
       expect(item.model.provider).toBe("moonshotai")
       expect(item.model.api.metadataKey).toBe("moonshot")
@@ -213,11 +214,10 @@ it.effect("Moonshot Responses uses HTTP even with a WebSocket executor", () =>
         model: Moonshot.moonshot({ apiKey: "fixture" }).model("kimi-k3", { api: "responses" }),
         prompt: "Hello",
       }),
-      {
-        webSocket: { execute: () => Effect.die("Unexpected WebSocket request") },
-      },
+      { webSocket: session },
     )
     .pipe(
+      Effect.provideContext(unused("Unexpected WebSocket request")),
       Effect.provide(
         dynamicResponse((input) =>
           Effect.sync(() => {

@@ -2,8 +2,8 @@ import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClient } from "effect/http"
-import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
-import { Api, RequestExecutor, WebSocketTransport } from "@opencode/ai/internal"
+import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent, WebSocket } from "@opencode/ai/effect"
+import { Api, RequestExecutor } from "@opencode/ai/internal"
 import {
   alibaba,
   assemblyai,
@@ -60,6 +60,10 @@ describe("public exports", () => {
     expect(AIError).toBeFunction()
     expect(LanguageModel.make).toBeFunction()
     expect(Media.bytes).toBeFunction()
+    expect(WebSocket.pool).toBeFunction()
+    expect(WebSocket.layer).toBeFunction()
+    expect(WebSocket.Service).toBeFunction()
+    expect(promise.WebSocket.pool).toBeFunction()
     expect(ai.image.generate).toBeFunction()
     expect(ai.video.generate).toBeFunction()
     expect(ai.video.stream).toBeFunction()
@@ -147,13 +151,11 @@ describe("public exports", () => {
     expect(Api.http).toBeFunction()
     expect(Api.make).toBeFunction()
     expect(Provider.make).toBeFunction()
-    expect(WebSocketTransport.makeDirect).toBeFunction()
   })
 
   test("internal entrypoints expose what other workspace packages use", async () => {
     const internal = await import("@opencode/ai/internal")
     expect(internal.RequestExecutor.httpFailure).toBe(RequestExecutor.httpFailure)
-    expect(internal.WebSocketTransport).toBe(WebSocketTransport)
   })
 
   test("providers entry exports Provider and one function per provider", async () => {

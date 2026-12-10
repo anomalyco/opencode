@@ -237,6 +237,10 @@ export type ModelMediaInput = "assets" | "state" | "root"
 
 export type ToolFreeformFormat = "text" | "regex" | "lark"
 
+export type ModelSpeed = { base: string; id: string; faster: boolean }
+
+export type ModelPromotion = { factor: number; until: string }
+
 export type MoneyUSDPerMillionTokens = number
 
 export type GenerateTextResponse = { data: { text: string } }
@@ -1018,6 +1022,7 @@ export type IntegrationAttempt = {
   instructions: string
   mode: "auto" | "code"
   paste?: true
+  notice?: string
   time: { created: number; expires: number }
 }
 
@@ -1431,6 +1436,7 @@ export type GenerateImageResult = {
   cost?: MoneyUSD
   tokens?: GenerateUsage
   native?: GenerateNative
+  warnings?: Array<string>
 }
 
 export type SessionInboxUserPayload = {
@@ -2785,6 +2791,7 @@ export type ModelInfo = {
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
   variants: Array<ModelVariant>
+  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion }
   time: { released: number }
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
@@ -3057,6 +3064,8 @@ export type ConfigEntry =
           media_blob?: boolean
           artifacts?: boolean
           console_watches?: boolean
+          model_promotions?: boolean
+          model_speeds?: boolean
           full_codemode?: boolean
           codemode_repl?: boolean
           codemode_agents?: boolean
@@ -3064,14 +3073,15 @@ export type ConfigEntry =
           home_memory?: boolean
           project_overlay?: boolean
           opencode_api?: boolean
-          mcp_skills?: boolean
           compaction_jobs?: boolean
           sqlite_fts?: boolean
           litellm?: boolean
+          go_notices?: boolean
           browser_stream_tunnel?: boolean
           identities?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
+          sidebar_multi_select?: boolean
           env_secrets?: boolean
           video_generate?:
             | boolean

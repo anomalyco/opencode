@@ -149,6 +149,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "experimental",
+    label: "settings.experimental.row.modelPresets.title",
+    target: "settings-model-presets",
+    description: "settings.experimental.row.modelPresets.description",
+    keywords: "model picker selector presets effort variant speed fast provider loadout",
+  },
+  {
+    tab: "experimental",
     label: "settings.experimental.row.newTimeline.title",
     target: "settings-new-timeline",
     description: "settings.experimental.row.newTimeline.description",

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onMount, Show, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import type { SessionInfo } from "@opencode/client/promise"
 import { ActivityRing } from "@opencode/ui/activity-ring"
 import { useDialog } from "@opencode/ui/context/dialog"
@@ -14,6 +14,13 @@ import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
 import { draftHref, tabHref } from "@/shell/tabs/tabs"
 import { GroupSquare } from "@/shell/titlebar/pinned-area"
 import { DeleteSessionDialog } from "@/shell/titlebar/recent-sessions"
+import {
+  isSidebarSelectionModifier,
+  SidebarBulkMenuItems,
+  sidebarSelectableItem,
+  useSidebarSelection,
+  type SidebarSelectableHandlers,
+} from "@/shell/titlebar/sidebar-selection"
 import { DraftTabItem, TabNavItem } from "@/shell/titlebar/tab-nav"
 import { sessionTabTitle } from "@/shell/titlebar/tab-title"
 import type {
@@ -46,6 +53,12 @@ export type NavigationRowActions = {
   /** After the confirmation dialog. */
   onDelete: (key: NavigationKey) => void
   onCloseDraft: (key: DraftKey) => void
+  /** Archives with `archived: true`, restores otherwise; for sidebar multi-select's bulk actions. */
+  onArchive?: (key: NavigationKey, archived: boolean) => void
+  /** Hide until reply; for sidebar multi-select's bulk actions. */
+  onHide?: (key: NavigationKey) => void
+  /** For sidebar multi-select's bulk actions. */
+  onMarkRead?: (key: NavigationKey, read: boolean) => void
   /** The row menu's Hide until reply and Archive items, each placed in `ROW_ACTIONS` order. */
   rowMenu?: (row: SessionRow, item: "hideUntilReply" | "archive") => JSX.Element
   /** Inline row buttons at the row's end. */
@@ -291,6 +304,7 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
             active={props.row.selected}
             orientation="vertical"
             menu={menu}
+            selection={navigationSelection(props.ctx, props.row)}
           />
         }
       >
@@ -430,8 +444,29 @@ function DetailedRow(props: {
   menu: (rename: () => void) => JSX.Element
 }) {
   const language = useLanguage()
+  const sidebarSelection = useSidebarSelection()
 
   const [renaming, setRenaming] = createSignal(false)
+
+  const selectionKey = () => `nav:${props.row.key}`
+
+  createEffect(() => {
+    if (!sidebarSelection) return
+    const key = selectionKey()
+
+    onCleanup(
+      sidebarSelection.register(
+        sidebarSelectableItem({
+          key,
+          active: () => props.row.selected,
+          handlers: () => navigationSelection(props.ctx, props.row),
+          session: () => ({ server: props.row.session.server, session: props.info }),
+        }),
+      ),
+    )
+  })
+
+  const multiSelected = () => !!sidebarSelection?.isSelected(selectionKey())
 
   const stopRenaming = () => {
     setRenaming(false)
@@ -460,14 +495,25 @@ function DetailedRow(props: {
           as="button"
           type="button"
           data-slot="navigation-row-link"
+          data-sidebar-select-key={sidebarSelection ? selectionKey() : undefined}
+          data-selected={multiSelected() ? "true" : undefined}
           aria-current={props.row.selected ? "page" : undefined}
           data-status={props.row.status}
           data-state={props.row.selected ? "active" : undefined}
           class="group flex w-full min-w-0 shrink-0 rounded-[6px] text-start hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2 data-[state=active]:bg-v2-overlay-simple-overlay-pressed"
           classList={{
+            "select-none": !!sidebarSelection,
             "opacity-50 hover:opacity-100 focus-visible:opacity-100": props.row.archived && !props.row.selected,
           }}
-          onClick={() => props.ctx.actions.onOpen(props.row.key)}
+          onContextMenu={() => sidebarSelection?.prepareContextMenu(selectionKey())}
+          onMouseDown={(event: MouseEvent) => {
+            if (event.button === 0 && sidebarSelection && isSidebarSelectionModifier(event)) event.preventDefault()
+          }}
+          onClick={(event: MouseEvent) => {
+            if (sidebarSelection?.handleClick(selectionKey(), event)) return
+            sidebarSelection?.clear()
+            props.ctx.actions.onOpen(props.row.key)
+          }}
         >
           <RowLines
             ctx={props.ctx}
@@ -481,7 +527,14 @@ function DetailedRow(props: {
           />
         </Menu.Context.Trigger>
         <Menu.Context.Portal>
-          <Menu.Context.Content>{props.menu(() => setRenaming(true))}</Menu.Context.Content>
+          <Menu.Context.Content>
+            <Show
+              when={sidebarSelection?.isBulkMenu(selectionKey())}
+              fallback={props.menu(() => setRenaming(true))}
+            >
+              <SidebarBulkMenuItems />
+            </Show>
+          </Menu.Context.Content>
         </Menu.Context.Portal>
       </Menu.Context>
     </Show>
@@ -851,4 +904,30 @@ function RenameField(props: { value: string; label: string; onCommit: (value: st
       onBlur={() => finish(true)}
     />
   )
+}
+
+// Bulk actions go through the list's own archive, hide and read paths, which skip what the row menu skips.
+function navigationSelection(ctx: NavigationRowContext, row: SessionRow): SidebarSelectableHandlers {
+  const actions = ctx.actions
+  const key = row.key
+  // Archived, or hidden in the Archived section: archiving restores it.
+  const away = row.session.archived || row.archived
+
+  return {
+    key: `nav:${key}`,
+    archived: away,
+    // Only roots archive; a hidden subagent in Archived still restores.
+    canArchive: !!actions.onArchive && (row.session.parentID === undefined || (row.archived && !row.session.archived)),
+    onArchive: () => actions.onArchive?.(key, true),
+    onUnarchive: () => actions.onArchive?.(key, false),
+    onHide: actions.onHide && !away && !row.surfaced ? () => actions.onHide?.(key) : undefined,
+    onMarkRead: actions.onMarkRead ? (read) => actions.onMarkRead?.(key, read) : undefined,
+    pin: {
+      pinned: () => row.pinned,
+      pin: () => actions.onPin(key, true),
+      unpin: () => actions.onPin(key, false),
+    },
+    canMute: true,
+    onDelete: () => ctx.remove(key),
+  }
 }

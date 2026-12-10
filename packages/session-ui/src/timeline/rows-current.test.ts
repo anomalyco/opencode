@@ -1224,7 +1224,12 @@ describe("current session timeline rows", () => {
     {
       name: "default",
       grouped: false,
-      groups: [["context", "read", "grep"], ["part", "agent_1"], ["part", "agent_2"], ["context", "glob", "read_2"]],
+      groups: [
+        ["context", "read", "grep"],
+        ["part", "agent_1"],
+        ["part", "agent_2"],
+        ["context", "glob", "read_2"],
+      ],
     },
     { name: "opted in", grouped: true, groups: [["context", "read", "grep", "agent_1", "agent_2", "glob", "read_2"]] },
   ])("gives each subagent its own row unless subagent grouping is enabled ($name)", (input) => {
@@ -1778,6 +1783,80 @@ describe("current session timeline rows", () => {
     ).toMatchObject({ kind: "budget-limit", resetAt: Date.UTC(2026, 10, 1) })
     expect(refused("provider.budget-limit")).toEqual(
       new TimelineRow.Error({ userMessageID: "msg_user", text: "Budget reached.", kind: "budget-limit" }),
+    )
+  })
+
+  test("marks OpenCode Go refusing for its standing when Console offers a step", () => {
+    const user = { id: "msg_user", type: "user", text: "prompt", time: { created: 1 } } satisfies SessionMessageInfo
+    const message = "An active OpenCode Go subscription is required to use OpenCode Go models."
+
+    const refused = (metadata: {
+      workspace: string
+      reason: string
+      product?: string
+      resumesAt?: string
+      action?: { kind: string; url: string }
+    }) =>
+      Timeline.constructSessionMessageRows(
+        [
+          user,
+          {
+            id: "msg_assistant",
+            type: "assistant",
+            agent: "build",
+            model: { id: "glm-5", providerID: "opencode-go" },
+            content: [],
+            finish: "error",
+            error: {
+              type: "provider.go-access",
+              message,
+              status: 403,
+              response: { body: JSON.stringify({ error: { type: "permission_error", message }, metadata }) },
+            },
+            time: { created: 2, completed: 3 },
+          },
+        ],
+        true,
+        { type: "idle" },
+      ).rows.at(-1)
+
+    const action = { kind: "renew", url: "https://opencode.ai/console/wrk_go/go?comeback=1" }
+
+    expect(refused({ workspace: "wrk_go", reason: "ended", action })).toEqual(
+      new TimelineRow.Error({
+        userMessageID: "msg_user",
+        text: message,
+        kind: "go-ended",
+        goActionKind: "renew",
+        goActionURL: "https://opencode.ai/console/wrk_go/go?comeback=1",
+      }),
+    )
+    // The step is kept so the line links it after a reload, but only when it opens OpenCode Console over HTTPS.
+    expect(
+      refused({
+        workspace: "wrk_go",
+        reason: "lapsed",
+        action: { kind: "pay", url: "https://opencode.ai/console/wrk_go/go?pay=next-month" },
+      }),
+    ).toMatchObject({
+      kind: "go-lapsed",
+      goActionKind: "pay",
+      goActionURL: "https://opencode.ai/console/wrk_go/go?pay=next-month",
+    })
+    expect(
+      refused({ workspace: "wrk_go", reason: "ended", action: { kind: "renew", url: "https://example.com/go" } }),
+    ).toEqual(new TimelineRow.Error({ userMessageID: "msg_user", text: message }))
+    expect(refused({ workspace: "wrk_go", reason: "lapsed", action })).toMatchObject({ kind: "go-lapsed" })
+    expect(refused({ workspace: "wrk_go", reason: "ended", product: "go-teams", action })).toMatchObject({
+      kind: "go-ended",
+      goTeams: true,
+    })
+    expect(
+      refused({ workspace: "wrk_go", reason: "paused", resumesAt: "2027-01-10T00:00:00.000Z", action }),
+    ).toMatchObject({ kind: "go-paused", resetAt: Date.UTC(2027, 0, 10) })
+    // Without an offered step it stays the plain error.
+    expect(refused({ workspace: "wrk_go", reason: "none" })).toEqual(
+      new TimelineRow.Error({ userMessageID: "msg_user", text: message }),
     )
   })
 

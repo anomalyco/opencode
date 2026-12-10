@@ -6,6 +6,7 @@ import { OpenAI } from "../../src/providers/openai.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { session, through } from "../lib/websocket.js"
 
 const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
 const request = ai.request({
@@ -301,23 +302,24 @@ testEffect(fixedResponse("must not use HTTP")).effect(
   () =>
     Effect.gen(function* () {
       let completed = 0
-      const operation = ai.compact(request, {
-        mechanism: "trigger",
-        webSocket: {
-          execute: () =>
-            Effect.succeed({
-              frames: Stream.make(
-                JSON.stringify({
-                  type: "response.completed",
-                  response: { id: "resp_1", output: [] },
+      const operation = ai.compact(request, { mechanism: "trigger", webSocket: session }).pipe(
+        Effect.provideContext(
+          through({
+            execute: () =>
+              Effect.succeed({
+                frames: Stream.make(
+                  JSON.stringify({
+                    type: "response.completed",
+                    response: { id: "resp_1", output: [] },
+                  }),
+                ),
+                complete: Effect.sync(() => {
+                  completed++
                 }),
-              ),
-              complete: Effect.sync(() => {
-                completed++
               }),
-            }),
-        },
-      })
+          }),
+        ),
+      )
       const error = yield* operation.pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(completed).toBe(0)

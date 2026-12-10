@@ -63,9 +63,7 @@ describe("Auth", () => {
 
   it.effect("composes header auth in sequence", () =>
     Effect.gen(function* () {
-      const headers = yield* Auth.header("x-tenant-id", "tenant-1")
-        .andThen(Auth.bearer("gateway-token"))
-        .apply(input)
+      const headers = yield* Auth.header("x-tenant-id", "tenant-1").andThen(Auth.bearer("gateway-token")).apply(input)
 
       expect(headers["x-tenant-id"]).toBe("tenant-1")
       expect(headers.authorization).toBe("Bearer gateway-token")

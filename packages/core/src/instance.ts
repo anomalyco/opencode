@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect"
 import { Agent } from "./agent.js"
+import { BlobStore } from "./blob-store.js"
 import { App } from "./app.js"
 import { Artifact } from "./artifact.js"
 import { AISDK } from "./aisdk.js"
@@ -124,6 +125,8 @@ const nodes = [
   SessionRunnerLLM.node,
   ServerHandoff.node,
   CodeModeRepl.node,
+  // Session media are stored while admitting a prompt inside its Location.
+  BlobStore.node,
   Vcs.node,
   // Start repository watches only after boot-critical filesystem and Git work.
   LocationWatcher.node,
