@@ -21294,9 +21294,6 @@
               "litellm": {
                 "type": "boolean"
               },
-              "go_notices": {
-                "type": "boolean"
-              },
               "browser_stream_tunnel": {
                 "type": "boolean"
               },

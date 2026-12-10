@@ -7,7 +7,6 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
-import { useData } from "@/runtime/server/current"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { isFreeModel } from "@/providers/models/models"
 import type { ModelSelection } from "@/providers/models/selection"
@@ -43,7 +42,7 @@ type GoLimit = {
   name?: string
   reset?: string
   link: string
-  /** With `go_notices`: what the gateway's metadata says, and the steps it offers. */
+  /** What the gateway's metadata says, and the steps it offers. */
   next?: GoNext
 }
 
@@ -129,14 +128,12 @@ export function SessionGoLimitTray(props: {
   const language = useLanguage()
   const platform = usePlatform()
   const location = useWorkspaceLocation()
-  const data = useData()
   const [limit, setLimit] = createSignal<GoLimit>()
 
-  // With `go_notices`, a Go refusal, limit or empty balance names what happened and links the steps OpenCode Console
-  // offers in its metadata. Console offers no step to a plain member or a service key, so a limit or empty balance then
-  // says who can take it; other refusals without a step keep the tray out of the way.
+  // A Go refusal, limit or empty balance names what happened and links the steps OpenCode Console offers in its
+  // metadata. Console offers no step to a plain member or a service key, so a limit or empty balance then says who can
+  // take it; other refusals without a step keep the tray out of the way.
   const next = (event: StepFailure): GoNext | undefined => {
-    if (!data.location.flag("go_notices", { directory: location().directory })) return
     const refusal = GoRefusal.decode(event.data.error.response?.body)
 
     if (!refusal) return
@@ -298,8 +295,8 @@ export function SessionGoLimitTray(props: {
           class="relative z-0 -mb-3 flex items-center gap-2.5 rounded-xl bg-v2-background-bg-base ps-3 pe-1.5 pt-1.5 pb-[18px] shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)]"
           classList={{ "flex-wrap gap-y-1": !!current.next }}
         >
-          {/* With `go_notices` the title and the sentence that says when Go comes back each get a line and never
-              truncate: the buttons wrap below them instead. */}
+          {/* The title and the sentence that says when Go comes back each get a line and never truncate: the buttons
+              wrap below them instead. */}
           <div
             data-slot="session-go-limit-message"
             class="min-w-0 flex-1 text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted [font-variant-numeric:tabular-nums]"
