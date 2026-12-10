@@ -569,6 +569,8 @@ fn reveal_entry(s: &mut dyn SettingsHost, e: &Entry, tx: &mut Tx) {
     }
     if s.settings_pages().page != e.page || moved {
         pages::show_page(s, e.page.clone());
+    } else if s.settings_open() {
+        s.wake_settings_plugins();
     }
     if let Some(tab) = e.subtab {
         s.settings_pages_mut().tab = tab;

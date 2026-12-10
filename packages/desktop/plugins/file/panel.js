@@ -73,23 +73,105 @@ panel.found = function (env, directory, text) {
     return found.length > 0 ? found[0] : null;
 };
 
-// Each changed path's kind, while the review provides them.
-function kinds(env, sid) {
-    const changes = env.changes.Get();
-    if (changes == null) {
-        return null;
+// Each changed file's kind (`add`, `del`, `mix`) and its ancestor folders' rolled-up kind,
+// matching `plugins/review/kinds.js` so git status badges render without waking `plugins/review`.
+function kindsOf(files) {
+    const out = {};
+    for (const f of files) {
+        const kind = f.status === "added" ? "add" : f.status === "deleted" ? "del" : "mix";
+        out[f.path] = kind;
+        const parts = f.path.split("/");
+        let dir = "";
+        for (let i = 0; i < parts.length - 1; i++) {
+            dir = dir === "" ? parts[i] : `${dir}/${parts[i]}`;
+            const was = out[dir];
+            out[dir] = was == null || was === kind ? kind : "mix";
+        }
     }
-    return changes.kinds(sid);
+    return out;
 }
 
-function kindsVersion(env, sid) {
+// Small bounded per-session snapshot cache of `Diff.Files(sid)` path/status pairs (prevents
+// thrashing when multiple Files panels for different sessions are open) and bumps `diffVer` only
+// when the changed-file path or status set actually changes.
+const MAX_DIFF_CACHE = 4;
+
+function touchDiffOrder(env, sid) {
+    let order = env.diffOrder;
+    if (order == null) {
+        order = [];
+        env.diffOrder = order;
+    }
+    const idx = order.indexOf(sid);
+    if (idx !== -1) {
+        order.splice(idx, 1);
+    }
+    order.push(sid);
+    while (order.length > MAX_DIFF_CACHE) {
+        const evicted = order.shift();
+        if (env.diffCache != null) {
+            delete env.diffCache[evicted];
+        }
+    }
+}
+
+function diffSnapshot(env, sid) {
+    const files = env.Diff.Files(sid);
+    let cache = env.diffCache;
+    if (cache == null) {
+        cache = {};
+        env.diffCache = cache;
+    }
+    const prev = cache[sid];
+    if (prev != null && prev.files.length === files.length) {
+        let same = true;
+        for (let i = 0; i < files.length; i++) {
+            if (prev.files[i].path !== files[i].path || prev.files[i].status !== files[i].status) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            touchDiffOrder(env, sid);
+            return prev;
+        }
+    }
+    const ver = (env.diffVer || 0) + 1;
+    env.diffVer = ver;
+    const compact = [];
+    for (const f of files) {
+        compact.push({ path: f.path, status: f.status });
+    }
+    const snap = {
+        ver,
+        files: compact,
+        kinds: compact.length > 0 ? kindsOf(compact) : null,
+    };
+    cache[sid] = snap;
+    touchDiffOrder(env, sid);
+    return snap;
+}
+
+// Resolves change badges and their memo version: prefers an active `review.changes` provider
+// (third-party or already-awake `review`), and falls back directly to host `Diff.Files(sid)`
+// when no provider is running.
+function resolveKinds(env, sid) {
     const gen = env.changes.Generation();
     const changes = env.changes.Get();
-    if (changes == null) {
-        return `${gen}:nil`;
+    if (changes != null) {
+        env.diffCache = null;
+        env.diffOrder = null;
+        const kv = changes.kindsVersion ? changes.kindsVersion(sid) : 0;
+        return {
+            version: `${gen}:${kv}`,
+            read: () => changes.kinds(sid),
+        };
     }
-    const kv = changes.kindsVersion ? changes.kindsVersion(sid) : 0;
-    return `${gen}:${kv}`;
+    const snap = diffSnapshot(env, sid);
+    return {
+        version: `${gen}:diff:${snap.ver}`,
+        read: () => snap.kinds,
+    };
 }
 
 // The folder's name (`title()`): the last part of the session's folder.
@@ -149,13 +231,13 @@ function sidebar(env, view, props, tree, path, side) {
         ])
     );
     const query = env.filter.Text();
-    const kv = kindsVersion(env, props.sessionId);
+    const resolved = resolveKinds(env, props.sessionId);
     const list = view.Memo(
         "files-tree-slot",
-        `${props.sessionId}:${path || ""}:${tree.Version()}:${query}:${kv}:${look}`,
+        `${props.sessionId}:${path || ""}:${tree.Version()}:${query}:${resolved.version}:${look}`,
         () => {
             const treeProps = { tree, filter: query, pt: 4, grow: 1 };
-            const k = kinds(env, props.sessionId);
+            const k = resolved.read();
             if (k != null) {
                 treeProps.kinds = k;
             }

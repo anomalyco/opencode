@@ -144,7 +144,6 @@ fn app_half_only_record<'a>(
     if crate::flag("--plugins-eager")
         || found.tier != crate::plugin_host::Tier::Bundled
         || found.manifest.app.is_none()
-        || app.settings_open()
     {
         return None;
     }
@@ -157,6 +156,9 @@ fn app_half_only_record<'a>(
     }
     let hash = sources::files_hash(id, &found.origin, found.tier)?;
     let rec = app.plugins.dormant.kept(id, &hash)?;
+    if super::dormant_sweep::record_matches_active_settings_page(app, id, rec) {
+        return None;
+    }
     if is_server_source && super::dormant_sweep::route_on_non_ready_server_cover(app, id, Some(rec)) {
         return None;
     }

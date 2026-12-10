@@ -246,6 +246,21 @@ pub fn upgrade_compiled(id: &str, origin: &Origin, compiled: &Compiled) -> bool 
     })
 }
 
+/// Drops cached post-boot [`Compiled`] bytecode bundles on running app halves whose window
+/// halves no longer need them (`keep(id)` is `false`). Any window half that later wakes or
+/// loads compiles on demand via `lifecycle::compile_sources` or `precompile`.
+pub(super) fn evict_compiled(keep: impl Fn(&str) -> bool) -> usize {
+    HALVES.with_borrow(|h| {
+        let mut evicted = 0usize;
+        for a in h {
+            if !keep(&a.half.id) && a.compiled.borrow_mut().take().is_some() {
+                evicted += 1;
+            }
+        }
+        evicted
+    })
+}
+
 /// Whether plugin `id`'s app half runs.
 pub fn runs(id: &str) -> bool {
     HALVES.with_borrow(|h| h.iter().any(|a| &*a.half.id == id))

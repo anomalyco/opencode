@@ -222,6 +222,7 @@ impl<'a> DepDeduper<'a> {
             cx::Dep::TerminalScreen(s) => (10, s),
             cx::Dep::TimelineTurns(s) => (11, s),
             cx::Dep::Comments(s) => (12, s),
+            cx::Dep::DiffView(s) => (13, s),
             _ => return None,
         })
     }

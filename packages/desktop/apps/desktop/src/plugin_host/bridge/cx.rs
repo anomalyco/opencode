@@ -258,6 +258,9 @@ pub enum Dep {
     Perf,
     /// A session's changes (`Diff`).
     Diff(String),
+    /// A rendered `ui.diffView` over session `sid` (kept separate from read-only `Diff.Files`
+    /// so `plugins/file` never pins `ReviewPane`'s `ClosedRelease` lifetime).
+    DiffView(String),
     /// Whether `Diff` draws split or unified (`Diff:Mode`).
     DiffMode,
     /// A session's changed file count and line totals (`DiffDocument:Totals`).

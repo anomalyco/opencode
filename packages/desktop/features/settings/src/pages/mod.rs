@@ -212,6 +212,11 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         about::close_notices(host);
     }
     host.settings_pages_mut().page = page;
+    // Wake plugins contributing to the newly selected page synchronously so Frame N renders the
+    // page (and any search reveal target) immediately without dropping `Tx::scroll_center`.
+    if host.settings_open() {
+        host.wake_settings_plugins();
+    }
 }
 
 /// Navigates to `page` inside Settings, scrolling to top and starting the About scramble when appropriate.

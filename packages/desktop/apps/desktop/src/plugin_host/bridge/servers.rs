@@ -219,6 +219,16 @@ pub fn authenticating(key: &str) -> bool {
     ACTIONS.with_borrow(|a| a.get(key).is_some_and(|s| matches!(s.machine, plugin_server::State::Authenticating { .. })))
 }
 
+/// Whether any server owned by `plugin_id` currently has an in-flight sign-in / connect flow.
+pub(crate) fn authenticating_plugin(plugin_id: &str) -> bool {
+    ACTIONS.with_borrow(|a| {
+        a.iter().any(|(k, s)| {
+            k.split_once(':').is_some_and(|(owner, _)| owner == plugin_id)
+                && matches!(s.machine, plugin_server::State::Authenticating { .. })
+        })
+    })
+}
+
 /// A managed plugin server's SSE stream opened/reconnected: mark `Link::Up` so any later
 /// drop triggers `reconnect` again.
 pub fn on_stream_up(app: &App, key: &opencode_kit::servers::ServerKey) {

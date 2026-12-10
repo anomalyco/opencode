@@ -636,7 +636,7 @@ pub fn settings_page(app: &App, p: &Pal, key: &str) -> Option<(String, String, E
                 page_error_card(p, &plugin.manifest.id, &plugin.manifest.name, plugin.life.why())
             } else {
                 want_asleep(app, &[(i, ())], true);
-                return None;
+                el()
             }
         }
     };

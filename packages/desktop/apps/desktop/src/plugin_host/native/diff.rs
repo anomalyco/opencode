@@ -33,6 +33,14 @@ fn bundled_review_running(app: &App) -> bool {
         .any(|(_, p)| p.tier == super::super::Tier::Bundled && p.manifest.id == "review")
 }
 
+/// Whether the bundled `review` plugin is active (running or dormant, not disabled or shadowed
+/// by a third-party plugin), so cold sessions read its saved change mode even while it sleeps.
+fn bundled_review_listed(app: &App) -> bool {
+    app.plugins
+        .listed()
+        .any(|(_, p)| p.tier == super::super::Tier::Bundled && p.manifest.id == "review")
+}
+
 fn session_review<'a>(app: &'a App, sid: &str) -> Option<&'a SessionReview> {
     app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid)
 }
@@ -67,10 +75,10 @@ fn stored_mode(app: &App, sid: &str) -> Option<ChangeMode> {
         .and_then(|v| ChangeMode::parse(v.get("mode")?.as_str()?))
 }
 
-/// [`stored_mode`] for the review engine (`ReviewHost::saved_mode`): only the bundled Review's
-/// store is read, as in [`prepare_route`].
+/// [`stored_mode`] for the review engine (`ReviewHost::saved_mode`): reads the bundled Review's
+/// saved change mode even while `review` is dormant (never for disabled or third-party panels).
 pub(crate) fn stored_review_mode(app: &App, sid: &str) -> Option<ChangeMode> {
-    bundled_review_running(app).then(|| stored_mode(app, sid)).flatten()
+    bundled_review_listed(app).then(|| stored_mode(app, sid)).flatten()
 }
 
 /// A routed session with the built-in Review already on screen needs its saved source in
@@ -220,7 +228,11 @@ impl binding::Service for DiffServiceHost {
             if sid.is_empty() {
                 return Ok(Encoded::Value(Vec::new()));
             }
-            cx::read(Dep::Diff(sid.to_owned()));
+            // Subscribe to change-tree path/status and line totals without recording `Dep::DiffView`
+            // (so read-only consumers like `plugins/file` stay reactive without pinning `ReviewPane`
+            // or re-rendering on Review UI-only changes such as find bar / sticky headers).
+            cx::read(Dep::DiffTree(sid.to_owned()));
+            cx::read(Dep::DiffTotals(sid.to_owned()));
             ensure_loaded_for_summary(app, sid);
             Ok(session_review(app, sid).map_or_else(Vec::new, files).into())
         })
@@ -507,7 +519,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 as Rc<dyn crate::code_view::notes::LineNotes<App>>;
             return Ok(crate::review::mobile::view(app, &pal, &sid, title, Some(notes)));
         }
-        cx::read(Dep::Diff(sid.clone()));
+        cx::read(Dep::DiffView(sid.clone()));
         let review = app.kernel.slots.get(&crate::review::REVIEW);
         let sr = review.sessions.get(&sid);
         let shown = sr.and_then(|sr| sr.diffs.only().and_then(|f| sr.diffs.files().get(f)).map(|f| f.path().to_owned()));

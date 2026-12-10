@@ -231,7 +231,6 @@ fn collect_file_viewers(app: &App, file_instances: &[&str], plugins: &mut Vec<St
     if file_instances.is_empty() {
         return;
     }
-    push_unique(plugins, "review");
     let host = rune::Tracked::untracked(&app.plugins);
     for (id, a) in &host.dormant.asleep {
         if super::first_screen::needs_file_viewer(&a.record, file_instances) {
@@ -255,7 +254,7 @@ fn collect_file_viewers(app: &App, file_instances: &[&str], plugins: &mut Vec<St
     }
 }
 
-/// Wakes dormant or deferred plugins owning stored tabs (plus `review` and matching file viewers
+/// Wakes dormant or deferred plugins owning stored tabs (plus matching file viewers
 /// for `file` tabs) in `session`'s side/split or (`bottom`) bottom pane before it opens.
 pub(crate) fn wake_for_pane(app: &mut App, session: &str, bottom: bool) {
     let side_state = app.kernel.slots.untracked(&crate::panels::SIDE);
@@ -291,7 +290,7 @@ pub(crate) fn wake_for_pane(app: &mut App, session: &str, bottom: bool) {
 /// session (safety net for pane opens outside `features/panels`, e.g. `restore_rest`).
 pub(super) fn has_shown_dormant_pane(app: &App) -> bool {
     let asleep = &rune::Tracked::untracked(&app.plugins).dormant.asleep;
-    if asleep.is_empty() || app.narrow() {
+    if asleep.is_empty() || app.narrow() || app.settings_open() {
         return false;
     }
     let crate::Route::Session { id: session, .. } = rune::Tracked::untracked(&app.route) else {
@@ -324,9 +323,6 @@ pub(super) fn has_shown_dormant_pane(app: &App) -> bool {
                 return true;
             }
             if owner == "file" {
-                if asleep.contains_key("review") {
-                    return true;
-                }
                 file_instances.push(inst);
             }
         }
@@ -336,7 +332,7 @@ pub(super) fn has_shown_dormant_pane(app: &App) -> bool {
 }
 
 /// Wakes any dormant plugin owning a currently visible side/split/bottom pane tab on the active
-/// session (including `review` and matching `file_viewers` when a `file` tab is visible).
+/// session (including matching `file_viewers` when a `file` tab is visible).
 pub(super) fn wake_shown_pane_plugins(app: &mut App) -> bool {
     if !has_shown_dormant_pane(app) {
         return false;
@@ -354,9 +350,6 @@ pub(super) fn wake_shown_pane_plugins(app: &mut App) -> bool {
             push_unique(&mut ids, owner);
         }
         if owner == "file" {
-            if asleep.contains_key("review") {
-                push_unique(&mut ids, "review");
-            }
             file_instances.push(inst);
         }
     }

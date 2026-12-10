@@ -544,6 +544,7 @@ fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
             | Dep::Contract(s)
             | Dep::Dev(s)
             | Dep::Diff(s)
+            | Dep::DiffView(s)
             | Dep::DiffTotals(s)
             | Dep::DiffTree(s)
             | Dep::DiffMeta(s)

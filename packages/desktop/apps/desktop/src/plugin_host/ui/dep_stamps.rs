@@ -95,7 +95,7 @@ dep_kinds! {
     Plugin(..), Office(..), Updater, Browser, EmbedEngine, Embed(..), AuxWindow(..), AuxWindows(..),
     Image(..), Video(..), VideoHandle(..), VideoControls(..), Composer, ComposerText, Tabs,
     PeerSessions(..), AllSessions, TimelineTurns(..), TimelineActive, ComposerFocus, Comments(..),
-    CustomDiff(..),
+    CustomDiff(..), DiffView(..),
 }
 
 static SITE_LOCS: [OnceLock<&'static Location<'static>>; SITES] =

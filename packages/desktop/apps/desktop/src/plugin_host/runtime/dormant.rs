@@ -34,7 +34,7 @@ use opencode_plugin_runtime::dormant::{Records, RecordsEffect, RecordsEvent, con
 use rune::Tx;
 
 pub(crate) use super::dormant_sweep::poll_active_sleep;
-pub use super::dormant_sweep::{note_in_use, sleep_unused};
+pub use super::dormant_sweep::{note_in_use, sleep_unused, wake_settings};
 pub(crate) use super::event_wakes::{
     bump_goal_epoch, goal_epoch, goal_needs_wake, invalidate_goal_server, launchers_visible,
     note_badge_scope, note_goal_settled, on_server_event, prune_mismatched_badges, wake_for_pane,
@@ -274,7 +274,7 @@ pub fn each_app_half<R>(mut f: impl FnMut(&str, &Contribs) -> Option<R>) -> Vec<
 }
 
 /// Debug-only scratch-root hold used to keep `updater` dormant while proving the Settings fallback.
-fn debug_held(id: &str) -> bool {
+pub(super) fn debug_held(id: &str) -> bool {
     #[cfg(debug_assertions)]
     {
         id == "updater"
@@ -333,7 +333,7 @@ pub fn forget(app: &mut App, id: &str) {
     }
 }
 
-fn wake_owners_with_id(app: &mut App, owns: impl Fn(&str, &Contribs) -> bool) -> bool {
+pub(super) fn wake_owners_with_id(app: &mut App, owns: impl Fn(&str, &Contribs) -> bool) -> bool {
     let ids: Vec<String> = app.plugins.dormant.asleep.keys().filter(|id| app.plugins.half(id).is_some_and(|h| owns(id, &h.contribs.borrow()))).cloned().collect();
     let app_ids: Vec<String> = each_app_half(|id, c| owns(id, c).then(|| id.to_owned()));
     let mut any = false;
@@ -391,53 +391,6 @@ pub fn wake_kind(app: &mut App, kind: &str, fns: &[&str]) -> bool {
         woke |= wake(app, &id, Why::Use);
     }
     adopted || woke
-}
-
-/// Settings is opening: adopts any queued built-ins contributing commands or settings surfaces,
-/// wakes dormant ones, and retries any bundled settings plugin killed by a startup watchdog so
-/// Settings › Preferences, Shortcuts and plugin pages are complete immediately.
-pub fn wake_settings(app: &mut App) -> bool {
-    super::boot::doze_owed(app);
-    let adopted = super::boot::adopt_later_kinds(app, &["Command", "Setting", "SettingsPage"]);
-    let woke = wake_owners_with_id(app, |id, c| {
-        !c.settings.is_empty()
-            || !c.settings_pages.is_empty()
-            || (!c.server_sources.is_empty() && super::dormant_sweep::source_active(id))
-    });
-    let retried = retry_timed_out_settings(app);
-    adopted || woke || retried
-}
-
-/// Retries bundled settings plugins that hit a transient startup watchdog timeout (at most once
-/// per launch), so a CPU burst during boot never permanently drops a built-in Settings section.
-/// It runs beside the general restart (`lifecycle::restart_later`, one restart 2 s after a timed-out
-/// start): this one comes later, when Settings opens, which still matters where the watchdog's
-/// budget is wall time (Windows on ARM, web).
-fn retry_timed_out_settings(app: &mut App) -> bool {
-    const MAX_RETRIES: u8 = 1;
-    let ids: Vec<(usize, String)> = app
-        .plugins
-        .list
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| {
-            p.tier == Tier::Bundled
-                && !app.plugins.disabled.contains(&p.manifest.id)
-                && matches!(&p.life, Life::Errored { error, .. } if error.contains("watchdog"))
-                && super::sources::contributions(&p.manifest.id).iter().any(|k| matches!(*k, "Setting" | "SettingsPage"))
-                && app.plugins.dormant.watchdog_retries.get(&p.manifest.id).copied().unwrap_or(0) < MAX_RETRIES
-        })
-        .map(|(i, p)| (i, p.manifest.id.clone()))
-        .collect();
-    let mut any = false;
-    for (i, id) in ids {
-        let n = app.plugins.dormant.watchdog_retries.entry(id.clone()).or_insert(0);
-        *n += 1;
-        eprintln!("plugins: retrying {id} on Settings open after startup watchdog (attempt {n}/{MAX_RETRIES})");
-        drive(app, i, LifeEvent::Load);
-        any = true;
-    }
-    any
 }
 
 /// Whether dormant plugin `id`'s recorded contribution `key` of `kind` handed over function `name`.
@@ -532,7 +485,6 @@ fn for_session(app: &App, session: &str, include_goal: bool) -> Vec<String> {
     let split_tabs = super::first_screen::shown_panel_tabs(app, session);
     let with_tabs: Vec<&str> = split_tabs.iter().map(|&(plugin, _)| plugin).collect();
     let file_instances: Vec<&str> = split_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
-    let has_file = !file_instances.is_empty();
     let on_new_tab = shows_launchers(app, session);
     let mobile = app.narrow();
     let has = |a: &Asleep, kind: &str| a.record.window.get(kind).is_some_and(|es| !es.is_empty());
@@ -547,7 +499,7 @@ fn for_session(app: &App, session: &str, include_goal: bool) -> Vec<String> {
             let launcher = on_new_tab && launcher_needs(&a.record);
             let mobile_panel = mobile && a.record.window.get("panels").is_some_and(|es| es.iter().any(|e| e.spec.get("mobile").is_some_and(|v| !v.is_null())));
             let pills = has(a, "composer_pills") && (id.as_str() != "goal" || (include_goal && super::event_wakes::goal_needs_wake(app, session)));
-            slot || pills || with_tabs.contains(&id.as_str()) || (has_file && id.as_str() == "review") || super::first_screen::needs_file_viewer(&a.record, &file_instances) || launcher || mobile_panel
+            slot || pills || with_tabs.contains(&id.as_str()) || super::first_screen::needs_file_viewer(&a.record, &file_instances) || launcher || mobile_panel
         })
         .map(|(id, _)| id.clone())
         .collect()
@@ -629,6 +581,7 @@ pub fn has_work(app: &App) -> bool {
     !d.asked.borrow().is_empty()
         || d.asleep.values().any(|a| a.wait > Wait::FirstUse)
         || super::event_wakes::has_shown_dormant_pane(app)
+        || super::dormant_sweep::has_shown_dormant_settings(app)
 }
 
 fn kick_precompiles(app: &App, wait: Wait, now: rune::time::Instant) {
@@ -746,17 +699,24 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             a.wait = to;
         }
     }
-    if rune::Tracked::untracked(&app.plugins).dormant.asleep.is_empty() {
+    let needs_settings = super::dormant_sweep::has_shown_dormant_settings(app);
+    if rune::Tracked::untracked(&app.plugins).dormant.asleep.is_empty() && !needs_settings {
         return false;
     }
     // A launch trace's hold (`--launch-trace-hold`): nothing sleeping starts until it's over.
     if let Some(left) = crate::launch::trace::held() {
-        if rune::Tracked::untracked(&app.plugins).dormant.asleep.values().any(|a| a.wait > Wait::FirstUse) {
+        if needs_settings
+            || rune::Tracked::untracked(&app.plugins).dormant.asleep.values().any(|a| a.wait > Wait::FirstUse)
+        {
             tx.wake_after(left);
         }
         return false;
     }
     let now = rune::time::now();
+    if needs_settings && wake_settings(app) {
+        arm_next_wake(app, tx, now, Duration::ZERO);
+        return true;
+    }
     if super::event_wakes::wake_shown_pane_plugins(app) {
         arm_next_wake(app, tx, now, Duration::ZERO);
         return true;

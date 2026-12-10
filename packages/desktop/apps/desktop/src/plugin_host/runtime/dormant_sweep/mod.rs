@@ -5,15 +5,18 @@
 //! most [`MAX_SLEEP_PER_SWEEP`] unused, non-busy, cold bundled plugin VM to sleep after its grace
 //! window, with zero idle wake timers so `App::on_rest` remains undisturbed).
 
+mod settings;
 mod warmth;
 
-use opencode_plugin_runtime::dormant::{Entry, Record};
+use opencode_plugin_runtime::dormant::{Entry, Record, Wait};
 use rune::Tx;
 
 use super::dormant::{code_block_languages, doze, is_new_tab_slot, launcher_needs, shows_launchers};
 use super::first_screen::{CODE_BLOCK_SCAN_BUDGET_BYTES, messages_have_code_block, needs_file_viewer};
 use crate::App;
 use crate::plugin_host::{Life, LifeEvent, Overlay, Tier, drive};
+pub use settings::wake_settings;
+pub(super) use settings::{has_shown_dormant_settings, record_matches_active_settings_page};
 pub(super) use warmth::ActiveSleep;
 use warmth::{
     SweepEffect, SweepEvent, WarmthEffect, WarmthEvent, btree_key_bytes, step_sweep, step_warmth,
@@ -26,7 +29,7 @@ impl super::dormant::Dormant {
     /// Approximate heap bytes retained by dormant contribution records, sleeping plugin buffers,
     /// catch-up event queues, warmth tables, and precompile metadata.
     pub(crate) fn estimated_bytes(&self) -> usize {
-        use opencode_plugin_runtime::dormant::{Wait, json_value_bytes};
+        use opencode_plugin_runtime::dormant::json_value_bytes;
 
         let mut total = self
             .records
@@ -95,7 +98,6 @@ pub(super) fn sleep_recorded(app: &mut App, id: &str) -> bool {
     let slots = &app.kernel.slots;
     if crate::flag("--plugins-eager")
         || crate::headless()
-        || app.settings_open()
         || super::boot::background(id)
         || !rune::Tracked::untracked(&app.plugins).events.borrow().is_empty()
         || slots.try_untracked(&crate::switcher::SWITCHER).is_some_and(|s| s.is_open())
@@ -127,9 +129,6 @@ pub(super) fn sleep_recorded(app: &mut App, id: &str) -> bool {
 /// active work (`app_half_busy`, including `pairing` holding `Power.KeepAwake`).
 pub fn sleep_unused(app: &mut App) {
     rune::Tracked::untracked(&app.plugins).dormant.active.reset_sweep();
-    if app.settings_open() {
-        return;
-    }
     let now = *app.clock;
     let running: Vec<(usize, String)> = app
         .plugins
@@ -140,7 +139,10 @@ pub fn sleep_unused(app: &mut App) {
         .map(|(i, p)| (i, p.manifest.id.clone()))
         .collect();
     for (i, id) in running {
-        if busy(app, i, &id) || has_visible_titlebar_item(app, i, &id) {
+        if busy(app, i, &id)
+            || has_visible_titlebar_item(app, i, &id)
+            || settings::shown_on_active_settings_page(app, i, &id)
+        {
             continue;
         }
         let p = &app.plugins.list[i];
@@ -149,6 +151,7 @@ pub fn sleep_unused(app: &mut App) {
         sleep_one(app, i, &id, record, now, "nothing shows it");
     }
     reclaim_orphaned_app_halves(app);
+    let _ = evict_idle_app_half_compiled(app);
 }
 
 /// Runs at the end of `lifecycle::poll` (after server event delivery and `requests::carry_out`):
@@ -165,7 +168,6 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
     plugins.dormant.active.sweep.set(phase);
     if !matches!(effect, SweepEffect::Check)
         || crate::headless()
-        || app.settings_open()
         || !plugins.boot.later().is_empty()
         || !plugins.events.borrow().is_empty()
     {
@@ -216,7 +218,9 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
         if let Some(hash) = super::sources::files_hash(&id, &p.origin, p.tier)
             && let Some(record) = app.plugins.dormant.record(&id, &hash)
         {
-            if id == "goal" {
+            // Only mark the routed session confirmed empty when `goal` slept on a visible
+            // composer (never when Settings simply covered the composer).
+            if id == "goal" && !app.settings_open() {
                 super::event_wakes::note_goal_slept(app);
             }
             sleep_one(app, i, &id, record, now, "cold while active");
@@ -225,12 +229,13 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
     }
     super::precompile::evict_loaded(app);
     let reclaimed = reclaim_orphaned_app_halves(app);
-    if !slept && !reclaimed {
+    let evicted_compiled = evict_idle_app_half_compiled(app);
+    if !slept && !reclaimed && !evicted_compiled {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
     crate::purge_free_pages_soft();
-    true
+    slept || reclaimed
 }
 
 fn slot_at(e: &Entry) -> Option<&str> {
@@ -342,12 +347,27 @@ fn shown_in_window(app: &App, i: usize, id: &str, record: &Record) -> bool {
     {
         return true;
     }
+    let slots = record.window.get("slots").map(Vec::as_slice).unwrap_or(&[]);
+    let own_slot = id != "debug";
+    if app.settings_open() {
+        // While Settings covers the main region, keep window-level slots, sidebar slots still
+        // drawn beside inline Settings (`!app.window.is_settings()`), and plugins drawn on the
+        // active Settings page pinned; hidden session panels and inactive Settings pages can sleep.
+        if own_slot
+            && slots.iter().any(|e| match slot_at(e) {
+                Some("window.bottom" | "window.right" | "window.overlay") => true,
+                Some("sidebar.section" | "sidebar.header") => !app.window.is_settings(),
+                _ => false,
+            })
+        {
+            return true;
+        }
+        return settings::shown_on_active_settings_page(app, i, id);
+    }
     let more_tab = app.layout.narrow.more.drawn_view().and_then(crate::panels::tabs::split_panel_key);
     if more_tab.is_some_and(|(owner, _)| owner == id) {
         return true;
     }
-    let slots = record.window.get("slots").map(Vec::as_slice).unwrap_or(&[]);
-    let own_slot = id != "debug";
     if own_slot
         && slots.iter().any(|e| {
             matches!(
@@ -390,11 +410,11 @@ fn shown_in_window(app: &App, i: usize, id: &str, record: &Record) -> bool {
                     file_instances.push(inst);
                 }
             }
-            // `plugins/file` consumes `Contracts.Use("review.changes")` provided by `plugins/review`
-            // for git status badges (`M`/`A`/`D`); keep `review` awake whenever `file` is open.
-            // `file_viewers` (e.g. `microsoft-office`) only need a live VM when an open `file://`
-            // tab matches their recorded extensions; opening one later wakes via `surfaces::file_viewer`.
-            (!file_instances.is_empty() && id == "review") || needs_file_viewer(record, &file_instances)
+            // `plugins/file` reads `Diff.Files(sid)` directly when no `review.changes` provider is
+            // active, so open `file://` tabs do not pin `review`. `file_viewers` (e.g. `microsoft-office`)
+            // only need a live VM when an open `file://` tab matches their recorded extensions; opening
+            // one later wakes via `surfaces::file_viewer`.
+            needs_file_viewer(record, &file_instances)
         }
     }
 }
@@ -525,6 +545,25 @@ fn reclaim_orphaned_app_halves(app: &App) -> bool {
     stopped
 }
 
+/// Drops post-boot cached `Compiled` bytecode on running app halves whenever no queued boot plugin
+/// or waking window half needs it; future window-half wakes compile on demand from `Sources`.
+fn evict_idle_app_half_compiled(app: &App) -> bool {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let asked = plugins.dormant.asked.borrow();
+    super::app_half::evict_compiled(|id| {
+        plugins.boot.later().iter().any(|f| f.manifest.id == id)
+            || plugins
+                .find(id)
+                .is_some_and(|i| matches!(plugins.list[i].life, Life::Loading | Life::Reloading(_)))
+            || plugins
+                .dormant
+                .asleep
+                .get(id)
+                .is_some_and(|a| a.wait > Wait::FirstUse)
+            || asked.iter().any(|(k, _)| k == id)
+    }) > 0
+}
+
 /// Whether plugin `i`'s private `window_half` VM is doing something a stop would end.
 fn busy(app: &App, i: usize, id: &str) -> bool {
     let plugins = rune::Tracked::untracked(&app.plugins);
@@ -550,9 +589,16 @@ fn busy(app: &App, i: usize, id: &str) -> bool {
     // open, the active route views a non-`Ready` server with a `cover` renderer, `app_half` has
     // transient async work (not long-lived `Process.Spawn` tunnels/sidecars), or any entry is
     // `Starting`. Window-only server-source plugins stay pinned whenever `source_active(id)`.
+    let on_servers_page = app.settings_open()
+        && app
+            .kernel
+            .slots
+            .try_untracked(&crate::settings::SETTINGS_PAGES)
+            .is_some_and(|st| matches!(st.page, crate::settings::pages::Page::Servers));
     let source_busy = !half.contribs.borrow().server_sources.is_empty()
         && if plugins.list[i].manifest.app.is_some() {
-            (app.settings_open() && source_active(id))
+            (on_servers_page && source_active(id))
+                || crate::plugin_host::servers::authenticating_plugin(id)
                 || route_on_non_ready_server_cover(app, id, None)
                 || any_app_half(id, |a| a.half.has_in_flight_async())
                 || source_starting(id)

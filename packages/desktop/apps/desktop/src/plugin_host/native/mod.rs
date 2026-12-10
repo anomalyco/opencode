@@ -156,7 +156,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
     }
 }
 
-/// Visits every session ID referenced by `Dep::Diff(sid)` or `Dep::NarrowReview(sid)` on any
+/// Visits every session ID referenced by `Dep::DiffView(sid)` or `Dep::NarrowReview(sid)` on any
 /// currently visible plugin surface (panel, mobile view, file/code/label view, dialog, popover,
 /// pill, auxiliary window, settings page, or slot), short-circuiting when `visit` returns `true`.
 fn visit_visible_diff_sessions(s: &App, mut visit: impl FnMut(&str) -> bool) -> bool {
@@ -192,7 +192,7 @@ fn visit_visible_diff_sessions(s: &App, mut visit: impl FnMut(&str) -> bool) -> 
         let Ok(failed) = p.half.failed.try_borrow() else { continue };
         let Ok(contribs) = p.half.contribs.try_borrow() else { continue };
         for (surface, deps) in reads.iter() {
-            if !deps.iter().any(|d| matches!(d, Dep::Diff(_) | Dep::NarrowReview(_)))
+            if !deps.iter().any(|d| matches!(d, Dep::DiffView(_) | Dep::NarrowReview(_)))
                 || empty.contains(surface.as_str())
                 || failed.contains(surface.as_str())
             {
@@ -271,7 +271,7 @@ fn visit_visible_diff_sessions(s: &App, mut visit: impl FnMut(&str) -> bool) -> 
                 continue;
             }
             for dep in deps {
-                if let Dep::Diff(sid) | Dep::NarrowReview(sid) = dep
+                if let Dep::DiffView(sid) | Dep::NarrowReview(sid) = dep
                     && visit(sid)
                 {
                     return true;

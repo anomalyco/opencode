@@ -557,31 +557,31 @@ impl models_binding::Service for ModelsHost {
         Ok(m.into())
     }
 
-    fn list(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ModelEntry>>> {
+    fn list(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ModelEntry>>> {
+        // Encode directly instead of rooting a per-server `TypedVal::snapshot("models:<srv>")`
+        // array in the VM heap; callers (`plugins/usage`) scan transiently and drop the list.
         let list = with_app("Models.List", |app| {
-            let ver = models_version(app);
-            active_server_snapshot(ctx, app, "models", None, ver, || {
-                let p = &app.composer_ext.pickers.catalog;
-                let infos = app.provider_infos(None).unwrap_or_default();
-                Ok(p.models
-                    .iter()
-                    .map(|m| spec::ModelEntry {
-                        provider_id: m.provider.clone(),
-                        model_id: m.id.clone(),
-                        name: m.name.clone(),
-                        provider_name: p.providers.get(&m.provider).cloned(),
-                        integration: infos
-                            .iter()
-                            .find(|i| i.id == m.provider)
-                            .and_then(|i| i.integration.as_deref().map(str::to_owned)),
-                        free: m.free,
-                        paid: p.paid.contains(&m.key),
-                    })
-                    .collect())
-            })
+            let p = &app.composer_ext.pickers.catalog;
+            let infos = app.provider_infos(None).unwrap_or_default();
+            let integrations: rustc_hash::FxHashMap<&str, &str> = infos
+                .iter()
+                .filter_map(|i| Some((i.id.as_str(), i.integration.as_deref()?)))
+                .collect();
+            Ok(p.models
+                .iter()
+                .map(|m| spec::ModelEntry {
+                    provider_id: m.provider.clone(),
+                    model_id: m.id.clone(),
+                    name: m.name.clone(),
+                    provider_name: p.providers.get(&m.provider).cloned(),
+                    integration: integrations.get(m.provider.as_str()).map(|s| (*s).to_owned()),
+                    free: m.free,
+                    paid: p.paid.contains(&m.key),
+                })
+                .collect())
         })?;
         cx::read(Dep::Models);
-        Ok(Encoded::Ready(list))
+        Ok(Encoded::Value(list))
     }
 }
 

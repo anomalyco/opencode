@@ -623,8 +623,6 @@ fn open_settings_inner(host: &mut dyn SettingsHost, page: pages::Page, return_fo
         let desired = host.desired_server_key();
         host.settings_pages_mut().server.key = desired;
     }
-    // What plugins show in Settings (their rows on Plugins, their own pages) draws from their VMs.
-    host.wake_settings_plugins();
     host.set_settings_open(true);
     if !was_open {
         host.on_overlay_opened(OVERLAY_ID, return_focus);
