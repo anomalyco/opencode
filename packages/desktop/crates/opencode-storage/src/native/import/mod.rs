@@ -321,7 +321,7 @@ fn import(d: &mut Driver<'_>) -> ImportEvent {
     let Some(cfg) = d.cfg else { return ImportEvent::ImportFailed { error: "no import config".into() } };
     d.plan = shapes::plan(cfg, &d.files);
     d.summary.files = d.plan.sources.iter().map(|s| s.paths.len()).sum();
-    d.summary.unreadable = d.plan.unreadable.clone();
+    d.summary.unreadable.clone_from(&d.plan.unreadable);
     d.summary.rows = d.plan.rows();
     let now = d.now_ms;
     let result = (|| -> rusqlite::Result<Vec<bool>> {
@@ -424,7 +424,7 @@ fn verify_with(d: &mut Driver<'_>, ro: &Connection) -> ImportEvent {
         }
     }
     d.summary.verified_files = matched.len();
-    d.summary.mismatched = mismatched.clone();
+    d.summary.mismatched.clone_from(&mismatched);
     ImportEvent::Verified { matched, mismatched }
 }
 

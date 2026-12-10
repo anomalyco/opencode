@@ -29,7 +29,7 @@ pub fn running_under(root: &Path) -> Vec<u32> {
         let mut more = Process32FirstW(snap, &mut entry).is_ok();
         while more {
             let pid = entry.th32ProcessID;
-            if pid != me && image(pid).is_some_and(|p| p.to_lowercase().starts_with(&prefix)) {
+            if pid != me && image(pid).is_some_and(|p| starts_with_folded(&p, &prefix)) {
                 found.push(pid);
             }
             more = Process32NextW(snap, &mut entry).is_ok();
@@ -37,6 +37,15 @@ pub fn running_under(root: &Path) -> Vec<u32> {
         _ = CloseHandle(snap);
     }
     found
+}
+
+/// `path.to_lowercase().starts_with(lower_prefix)`, without the allocation when `path` is ASCII
+/// (its Unicode lowercase is then its ASCII lowercase, byte for byte).
+fn starts_with_folded(path: &str, lower_prefix: &str) -> bool {
+    if !path.is_ascii() {
+        return path.to_lowercase().starts_with(lower_prefix);
+    }
+    path.as_bytes().get(..lower_prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(lower_prefix.as_bytes()))
 }
 
 fn image(pid: u32) -> Option<String> {

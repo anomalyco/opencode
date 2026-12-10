@@ -98,7 +98,8 @@ pub fn remove_scheme_if_ours(scheme: &str, root: &Path) -> Option<String> {
     let path = format!(r"Software\Classes\{scheme}");
     let command = CURRENT_USER.open(format!(r"{path}\shell\open\command")).ok()?.get_string("").ok()?;
     let root = root.to_string_lossy().trim_end_matches('\\').to_lowercase();
-    if !command.to_lowercase().trim_start_matches('"').starts_with(&format!("{root}\\")) {
+    // `starts_with(&format!("{root}\\"))` without building the prefix.
+    if !command.to_lowercase().trim_start_matches('"').strip_prefix(root.as_str()).is_some_and(|rest| rest.starts_with('\\')) {
         return None;
     }
     CURRENT_USER.remove_tree(&path).ok().map(|()| format!("removed HKCU\\{path}"))

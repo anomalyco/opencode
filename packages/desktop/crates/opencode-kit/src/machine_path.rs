@@ -73,6 +73,10 @@ impl MachineFile<'_> {
             None => parsed.path,
         };
         if self.windows || drive_prefix(parsed.path) {
+            // ASCII names fold byte for byte (no allocations); others keep the Unicode fold.
+            if entry_name.is_ascii() && self.name.is_ascii() {
+                return entry_name.eq_ignore_ascii_case(self.name);
+            }
             return entry_name.to_lowercase() == self.name.to_lowercase();
         }
         entry_name == self.name

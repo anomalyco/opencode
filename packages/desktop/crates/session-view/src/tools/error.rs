@@ -142,7 +142,7 @@ fn subtitle<S: TimelineHost>(s: &S, session: &str, c: &Call) -> Option<String> {
     let text = match c.name {
         "shell" | "bash" => sum.command()?.to_owned(),
         "read" | "edit" | "multiedit" | "write" => file_name(sum.input.path()?).to_owned(),
-        "list" | "glob" | "grep" => directory(s, session, sum.input.path().unwrap_or(s.session_directory(session).unwrap_or("/")))?,
+        "list" | "glob" | "grep" => directory(s, session, sum.input.path().unwrap_or_else(|| s.session_directory(session).unwrap_or("/")))?,
         "webfetch" => non_empty(sum.input.url())?.to_owned(),
         "websearch" => sum.query()?.to_owned(),
         "skill" => super::lists::skill_name(c)?.to_owned(),

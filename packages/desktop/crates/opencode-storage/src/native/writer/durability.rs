@@ -557,7 +557,7 @@ impl Writer {
         let t = Instant::now();
         // Through the storage's kept descriptor (`dbfile`): one opened and closed here would drop the
         // connection's locks on POSIX.
-        let synced = self.conn.path().map(std::path::PathBuf::from).ok_or(std::io::ErrorKind::NotFound.into()).and_then(|p| super::super::dbfile::get(&p)).and_then(|f| f.sync_all());
+        let synced = self.conn.path().map(std::path::PathBuf::from).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)).and_then(|p| super::super::dbfile::get(&p)).and_then(|f| f.sync_all());
         rune_core::marks::mark("storage.reservation.synced");
         match synced {
             Ok(()) => self.reservation = Reservation::Durable,

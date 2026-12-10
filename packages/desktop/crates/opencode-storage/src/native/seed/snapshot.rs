@@ -52,12 +52,19 @@ pub(super) fn encode_uri_path(path: &Path) -> String {
     out
 }
 
+/// `"{verb}{path}: {e}"`: an I/O failure's message, outlined off the read and copy paths.
+#[cold]
+#[inline(never)]
+fn path_err(verb: &str, path: &Path, e: &dyn std::fmt::Display) -> String {
+    format!("{verb}{}: {e}", path.display())
+}
+
 /// Bounded plain shared read of a UTF-8 file (never follows symlinks, never reads past `max_bytes`).
 pub(super) fn read_capped(path: &Path, max_bytes: usize) -> Result<Option<String>, String> {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => return Err(path_err("", path, &e)),
     };
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(format!("{}: not a regular file", path.display()));
@@ -65,11 +72,11 @@ pub(super) fn read_capped(path: &Path, max_bytes: usize) -> Result<Option<String
     if meta.len() > max_bytes as u64 {
         return Err(format!("{}: exceeds {} B cap ({} B)", path.display(), max_bytes, meta.len()));
     }
-    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = File::open(path).map_err(|e| path_err("", path, &e))?;
     let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
     file.take(max_bytes as u64 + 1)
         .read_to_end(&mut buf)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(|e| path_err("", path, &e))?;
     if buf.len() > max_bytes {
         return Err(format!("{}: grew past {} B cap", path.display(), max_bytes));
     }
@@ -82,7 +89,7 @@ fn copy_file_capped(src: &Path, dst: &Path, max_bytes: u64) -> Result<bool, Stri
     let meta = match fs::symlink_metadata(src) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(format!("stat {}: {e}", src.display())),
+        Err(e) => return Err(path_err("stat ", src, &e)),
     };
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(format!("{}: not a regular file", src.display()));
@@ -90,7 +97,7 @@ fn copy_file_capped(src: &Path, dst: &Path, max_bytes: u64) -> Result<bool, Stri
     if meta.len() > max_bytes {
         return Err(format!("{}: exceeds {} B cap ({} B)", src.display(), max_bytes, meta.len()));
     }
-    let mut reader = File::open(src).map_err(|e| format!("open {}: {e}", src.display()))?.take(max_bytes + 1);
+    let mut reader = File::open(src).map_err(|e| path_err("open ", src, &e))?.take(max_bytes + 1);
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -98,7 +105,7 @@ fn copy_file_capped(src: &Path, dst: &Path, max_bytes: u64) -> Result<bool, Stri
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.mode(0o600);
     }
-    let mut writer = opts.open(dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
+    let mut writer = opts.open(dst).map_err(|e| path_err("create ", dst, &e))?;
     // 1 MiB a read: `io::copy` moves 8 KiB at a time here (a `Take` has no fast path), 16,000
     // reads and as many writes for a 128 MB database.
     let mut chunk = vec![0u8; 1 << 20];
@@ -108,15 +115,15 @@ fn copy_file_capped(src: &Path, dst: &Path, max_bytes: u64) -> Result<bool, Stri
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(format!("copy {}: {e}", src.display())),
+            Err(e) => return Err(path_err("copy ", src, &e)),
         };
-        writer.write_all(&chunk[..n]).map_err(|e| format!("copy {}: {e}", src.display()))?;
+        writer.write_all(&chunk[..n]).map_err(|e| path_err("copy ", src, &e))?;
         copied += n as u64;
     }
     if copied > max_bytes {
         return Err(format!("{}: grew past {} B cap during copy", src.display(), max_bytes));
     }
-    writer.flush().map_err(|e| format!("flush {}: {e}", dst.display()))?;
+    writer.flush().map_err(|e| path_err("flush ", dst, &e))?;
     Ok(true)
 }
 
@@ -133,7 +140,7 @@ fn read_prefix<const N: usize>(path: &Path) -> Result<Option<(u64, [u8; N])>, St
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("stat {}: {e}", path.display())),
+        Err(e) => return Err(path_err("stat ", path, &e)),
     };
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(format!("{}: not a regular file", path.display()));
@@ -141,8 +148,8 @@ fn read_prefix<const N: usize>(path: &Path) -> Result<Option<(u64, [u8; N])>, St
     let len = meta.len();
     let mut buf = [0u8; N];
     if len >= N as u64 {
-        let mut f = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-        f.read_exact(&mut buf).map_err(|e| format!("read header {}: {e}", path.display()))?;
+        let mut f = File::open(path).map_err(|e| path_err("open ", path, &e))?;
+        f.read_exact(&mut buf).map_err(|e| path_err("read header ", path, &e))?;
     }
     Ok(Some((len, buf)))
 }
@@ -311,7 +318,7 @@ fn has_nonempty_rollback_journal(db: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(&journal) {
         Ok(m) => Ok(m.len() > 0),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("stat {}: {e}", journal.display())),
+        Err(e) => Err(path_err("stat ", &journal, &e)),
     }
 }
 
@@ -323,7 +330,7 @@ pub(super) fn open_snapshot(official_dir: &Path, scratch_parent: &Path) -> Resul
     let meta = match fs::symlink_metadata(&db) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(SnapshotErr::NotFound),
-        Err(e) => return Err(SnapshotErr::retryable(format!("stat {}: {e}", db.display()))),
+        Err(e) => return Err(SnapshotErr::retryable(path_err("stat ", &db, &e))),
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(SnapshotErr::retryable(format!("{}: not a regular file", db.display())));
@@ -448,7 +455,7 @@ fn probe_dir(dir: &Path) -> DirProbe {
     match fs::symlink_metadata(&db) {
         Ok(_) => return DirProbe::HasDb,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return DirProbe::Error(format!("stat {}: {e}", db.display())),
+        Err(e) => return DirProbe::Error(path_err("stat ", &db, &e)),
     }
     match super::legacy::has_legacy_dat_files(dir) {
         Ok(true) => return DirProbe::LegacyOnly,
@@ -460,7 +467,7 @@ fn probe_dir(dir: &Path) -> DirProbe {
         Ok(m) if m.is_file() && !m.file_type().is_symlink() => DirProbe::LegacyOnly,
         Ok(_) => DirProbe::Absent,
         Err(e) if e.kind() == io::ErrorKind::NotFound => DirProbe::Absent,
-        Err(e) => DirProbe::Error(format!("stat {}: {e}", settings.display())),
+        Err(e) => DirProbe::Error(path_err("stat ", &settings, &e)),
     }
 }
 

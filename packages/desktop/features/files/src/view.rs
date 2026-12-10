@@ -13,6 +13,7 @@ use rune::{Anim, Color, Direction, El, GrowthSpec, KeyEvent, PointerPress, Scrol
 use rune_kit::diff::FileStatus;
 use rune_theme_opencode::icons as ic;
 use rune_theme_opencode::tree_icons;
+use rustc_hash::FxHashMap;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI_MED, UI_SMALL};
 
@@ -573,14 +574,15 @@ pub fn tree_scroll<H: 'static>(p: &Pal, key: &str, sid: &str, rows: El) -> El {
     col().w_full().grow(1.0).min_h(0.0).child(scroll)
 }
 
+// Fx: the slots are this crate's own `{key}\0{sid}` strings (`scroll_slot`), not outside input.
 thread_local! {
     /// Each tree scroller's last offset, viewport height and end, by key and session, for
     /// [`page_tree`].
-    static TREE_SCROLLS: std::cell::RefCell<HashMap<String, [f32; 3]>> = std::cell::RefCell::default();
+    static TREE_SCROLLS: std::cell::RefCell<FxHashMap<String, [f32; 3]>> = std::cell::RefCell::default();
     /// Each tree scroller's last measured viewport width, by key and session.
-    static TREE_VIEWPORT_W: std::cell::RefCell<HashMap<String, f32>> = std::cell::RefCell::default();
+    static TREE_VIEWPORT_W: std::cell::RefCell<FxHashMap<String, f32>> = std::cell::RefCell::default();
     /// Each virtualized tree's high-water width state for its current visible row set.
-    static TREE_WIDTHS: std::cell::RefCell<HashMap<String, TreeWidthState>> = std::cell::RefCell::default();
+    static TREE_WIDTHS: std::cell::RefCell<FxHashMap<String, TreeWidthState>> = std::cell::RefCell::default();
     /// Bumped whenever any tree widens past its high-water width.
     static TREE_WIDTH_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }

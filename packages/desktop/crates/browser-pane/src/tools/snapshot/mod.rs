@@ -379,9 +379,11 @@ pub fn prepare_snapshot(
             let matches_query = match &query {
                 None => true,
                 Some(q) => {
-                    label.to_lowercase().contains(q)
-                        || name.to_lowercase().contains(q)
-                        || known.as_ref().is_some_and(|k| format!("@{k}").contains(q))
+                    contains_folded(&label, q)
+                        || contains_folded(&name, q)
+                        // `format!("@{k}").contains(q)` without the string: `q` sits inside `k`, or
+                        // starts at the `@` and `k` begins with the rest.
+                        || known.as_deref().is_some_and(|k| k.contains(q.as_str()) || q.strip_prefix('@').is_some_and(|rest| k.starts_with(rest)))
                 }
             };
             if matches_query {
@@ -599,6 +601,21 @@ fn is_control(role: &str) -> bool {
             | "treeitem"
             | "scrollbar"
     )
+}
+
+/// `hay.to_lowercase().contains(lower_needle)` for an already lowercased needle, without the
+/// allocation when `hay` is ASCII (its Unicode lowercase is then its ASCII lowercase, byte for
+/// byte); other text keeps the Unicode fold. An empty needle matches, as `str::contains` does.
+fn contains_folded(hay: &str, lower_needle: &str) -> bool {
+    if !hay.is_ascii() {
+        return hay.to_lowercase().contains(lower_needle);
+    }
+    let needle = lower_needle.as_bytes();
+    needle.is_empty()
+        || hay
+            .as_bytes()
+            .windows(needle.len())
+            .any(|w| w.iter().zip(needle).all(|(a, b)| a.to_ascii_lowercase() == *b))
 }
 
 fn is_collection(role: &str) -> bool {

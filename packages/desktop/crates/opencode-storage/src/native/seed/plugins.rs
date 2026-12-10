@@ -394,7 +394,7 @@ fn canonical_persistable_origin(raw: &str) -> Option<String> {
             url::Host::Ipv6(v6) => v6.is_loopback(),
             url::Host::Domain(d) => {
                 d.eq_ignore_ascii_case("localhost")
-                    || (d.len() > ".localhost".len() && d.to_ascii_lowercase().ends_with(".localhost") && !d.starts_with('.'))
+                    || (d.len() > ".localhost".len() && d.as_bytes()[d.len() - ".localhost".len()..].eq_ignore_ascii_case(b".localhost") && !d.starts_with('.'))
             }
         },
         _ => false,

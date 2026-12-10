@@ -64,7 +64,7 @@ impl Product {
             (false, None) => dev.to_owned(),
         };
         Product {
-            name: set(title).unwrap_or(default_name(channel)).to_owned(),
+            name: set(title).unwrap_or_else(|| default_name(channel)).to_owned(),
             id: set(bundle_id).map_or_else(|| own(FAMILY, '.'), str::to_owned),
             scheme: set(scheme).map_or_else(|| own("opencode-rune", '-'), str::to_owned).to_ascii_lowercase(),
             version: version.to_owned(),

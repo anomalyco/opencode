@@ -70,7 +70,9 @@ fn install_in(
 
     let unpacked = staging.join("unpacked");
     std::fs::create_dir_all(&unpacked).map_err(|e| err_write(&e))?;
-    let unpack_res = if cfg!(target_os = "macos") && release.url.to_ascii_lowercase().ends_with(".zip") {
+    // `url.to_ascii_lowercase().ends_with(".zip")` without the copy.
+    let zip = release.url.len().checked_sub(4).is_some_and(|at| release.url.as_bytes()[at..].eq_ignore_ascii_case(b".zip"));
+    let unpack_res = if cfg!(target_os = "macos") && zip {
         unpack_zip_macos(partial, &unpacked)
     } else {
         unpack_tar_zst(partial, &unpacked)

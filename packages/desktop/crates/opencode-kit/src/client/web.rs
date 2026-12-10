@@ -469,7 +469,8 @@ async fn events(
         return Err(down(WireKind::Status { status: response.status(), tag: None, message: None }));
     }
     let content_type = response.headers().get("content-type").ok().flatten().unwrap_or_default();
-    if !content_type.trim_start().to_ascii_lowercase().starts_with("text/event-stream") {
+    let event_stream = b"text/event-stream";
+    if !content_type.trim_start().as_bytes().get(..event_stream.len()).is_some_and(|head| head.eq_ignore_ascii_case(event_stream)) {
         let what = super::http::kind_of(&content_type, false);
         return Err(down(WireKind::NotOpenCode { status: response.status(), what }));
     }
