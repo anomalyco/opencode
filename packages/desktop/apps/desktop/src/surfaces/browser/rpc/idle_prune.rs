@@ -24,13 +24,13 @@
 //! and re-attach lazily on focus (`reconcile_sessions`) or background agent wake
 //! (`comes_back::unopened`).
 
-use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use opencode_kit::browser_rpc::AttachState;
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rune::time::Instant;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::comes_back::{
     GrantOnDispose, MAX_ANCESTOR_DEPTH, dispose_keys, has_active_engine_browser_tab,
@@ -195,27 +195,27 @@ struct SweepContext<'a> {
     active_srv: &'a ServerKey,
     active_synced: bool,
     /// Session (and its root) visible in THIS window (`app.route`) only.
-    self_visible: HashSet<Key>,
+    self_visible: FxHashSet<Key>,
     /// Per-sweep cached SSE readiness for parked servers represented in `st.sessions`.
-    parked_sse_ready: HashMap<ServerKey, bool>,
+    parked_sse_ready: FxHashMap<ServerKey, bool>,
     /// Ancestors of running/busy descendants on parked servers (active server uses `subtree_busy`).
-    parked_busy_ancestors: HashMap<ServerKey, HashSet<String>>,
+    parked_busy_ancestors: FxHashMap<ServerKey, FxHashSet<String>>,
     /// Remote `ServerKey` strings that currently own at least one active-engine remote browser tab.
-    remote_servers_with_tabs: HashSet<String>,
+    remote_servers_with_tabs: FxHashSet<String>,
 }
 
 impl<'a> SweepContext<'a> {
     fn build(app: &'a App, st: &BrowserRpcState) -> Self {
         let active_srv = crate::servers::runtime::active(app);
         let active_synced = Tracked::untracked(&app.stops).active_sync.synced();
-        let mut self_visible = HashSet::new();
+        let mut self_visible = FxHashSet::default();
         if let crate::Route::Session { server, id } = Tracked::untracked(&app.route) {
             let root = session_root_on(app, server, id);
             self_visible.insert((server.clone(), id.clone()));
             self_visible.insert((server.clone(), root));
         }
 
-        let mut parked_sse_ready: HashMap<ServerKey, bool> = HashMap::new();
+        let mut parked_sse_ready: FxHashMap<ServerKey, bool> = FxHashMap::default();
         for (srv, _) in st.sessions.keys() {
             if srv != active_srv {
                 parked_sse_ready
@@ -226,7 +226,7 @@ impl<'a> SweepContext<'a> {
 
         let parked_busy_ancestors = collect_parked_busy_ancestors(app, st, active_srv);
         let browser = Tracked::untracked(&app.workspace_panes.browser);
-        let mut remote_servers_with_tabs = HashSet::new();
+        let mut remote_servers_with_tabs = FxHashSet::default();
         for t in browser.host.tabs() {
             if let browser_pane::ContextKind::RemoteServer { server_id, .. } = &t.context
                 && t.has_engine_tab()
@@ -291,17 +291,17 @@ fn collect_parked_busy_ancestors(
     app: &App,
     st: &BrowserRpcState,
     active_srv: &ServerKey,
-) -> HashMap<ServerKey, HashSet<String>> {
+) -> FxHashMap<ServerKey, FxHashSet<String>> {
     let starts = Tracked::untracked(&app.queue.starts);
-    let mut parked_srvs: HashSet<ServerKey> = HashSet::new();
+    let mut parked_srvs: FxHashSet<ServerKey> = FxHashSet::default();
     for (srv, _) in st.sessions.keys() {
         if srv != active_srv {
             parked_srvs.insert(srv.clone());
         }
     }
-    let mut out: HashMap<ServerKey, HashSet<String>> = HashMap::new();
+    let mut out: FxHashMap<ServerKey, FxHashSet<String>> = FxHashMap::default();
     for srv in parked_srvs {
-        let mut seeds: HashSet<String> = HashSet::new();
+        let mut seeds: FxHashSet<String> = FxHashSet::default();
         for (k_srv, sid) in st.sessions.keys() {
             if *k_srv == srv && starts.has(sid) {
                 seeds.insert(sid.clone());
@@ -333,7 +333,7 @@ fn collect_parked_busy_ancestors(
         if seeds.is_empty() {
             continue;
         }
-        let mut ancestors: HashSet<String> = HashSet::new();
+        let mut ancestors: FxHashSet<String> = FxHashSet::default();
         crate::servers::runtime::with_parked_session_data(app, &srv, |sessions, _| {
             for seed in &seeds {
                 let mut cur = seed.as_str();
@@ -431,7 +431,8 @@ fn observe_sessions(app: &App, st: &BrowserRpcState, now: Instant, allow_prune: 
 
     let base_cap = MAX_OFFSCREEN_TEXT_ATTACHMENTS.saturating_sub(offscreen_busy_text);
     if eligible_kept.len() > base_cap {
-        eligible_kept.sort_by(|a, b| {
+        // `key` is unique per attachment, so the unstable sort stays deterministic.
+        eligible_kept.sort_unstable_by(|a, b| {
             a.idle_since
                 .cmp(&b.idle_since)
                 .then_with(|| a.last_activity.cmp(&b.last_activity))

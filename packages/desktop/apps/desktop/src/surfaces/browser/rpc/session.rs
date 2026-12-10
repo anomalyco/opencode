@@ -585,7 +585,7 @@ impl SessionAttachment {
                             .and_then(|fr| fr.source_urls(&tab.url).ok())
                             .unwrap_or_else(|| if tab.url.is_empty() { Vec::new() } else { vec![tab.url.clone()] })
                     };
-                    origins.sort();
+                    origins.sort_unstable();
                     origins.dedup();
                     origins
                 });

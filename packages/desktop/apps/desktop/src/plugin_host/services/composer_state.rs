@@ -378,7 +378,7 @@ pub fn apply_update_attachment(app: &mut App, plugin: &str, id: String, patch: C
             match &mut item.comment {
                 PromptComment::File(f) => {
                     if let Some(c) = patch.comment {
-                        f.comment = c.clone();
+                        f.comment.clone_from(&c);
                         linked_lc_id = f.id.clone();
                         new_comment = Some(c);
                     }

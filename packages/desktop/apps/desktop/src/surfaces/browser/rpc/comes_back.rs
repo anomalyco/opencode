@@ -9,6 +9,7 @@ use opencode_kit::model::{BrowserGrant, Inbox, Pending};
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rune::time::Instant;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::reconcile::{session_browser_grant_on, session_directory_for, session_root_on, session_running_on};
 use super::session::SessionAttachment;
@@ -365,7 +366,7 @@ pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
     let active_synced = Tracked::untracked(&app.stops).active_sync.synced();
     let starts = Tracked::untracked(&app.queue.starts);
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
-    let mut sse_cache: HashMap<ServerKey, bool> = HashMap::new();
+    let mut sse_cache: FxHashMap<ServerKey, bool> = FxHashMap::default();
     let mut parked_sse_ready = |srv: &ServerKey| -> bool {
         if srv == active_srv {
             return true;
@@ -624,7 +625,7 @@ pub(super) fn dispose_keys(app: &mut App, drop_keys: Vec<Key>, grant: GrantOnDis
 /// captures, and active recordings/commands stay attached, while pruned tabs re-attach lazily on
 /// focus or authoritative background execution (`unopened`).
 pub(super) fn prune_offscreen(app: &mut App, server_key: &ServerKey) {
-    let mut visible: std::collections::HashSet<String> = crate::windows::other_windows_shown(&app.window.id, server_key)
+    let mut visible: FxHashSet<String> = crate::windows::other_windows_shown(&app.window.id, server_key)
         .into_iter()
         .collect();
     if let crate::Route::Session { server, id } = &*app.route

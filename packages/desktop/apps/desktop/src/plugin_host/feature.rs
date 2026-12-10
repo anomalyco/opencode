@@ -72,7 +72,7 @@ pub(crate) fn notify_updater_state_changed(app: &mut App, tx: &mut Tx) {
     if !has_waiting {
         return;
     }
-    let already_running: std::collections::HashSet<String> = app
+    let already_running: rustc_hash::FxHashSet<String> = app
         .plugins
         .running()
         .map(|(_, p)| p.manifest.id.clone())
@@ -484,7 +484,7 @@ impl PluginHostFeature {
             let mut command_answers = plugins.command_answers.borrow_mut();
             let before = command_answers.len();
             if before > 0 {
-                let mut live_cmds = std::collections::HashSet::new();
+                let mut live_cmds = rustc_hash::FxHashSet::default();
                 for p in &plugins.list {
                     if p.adopted_script().is_some() {
                         for c in &p.half.contribs.borrow().commands {

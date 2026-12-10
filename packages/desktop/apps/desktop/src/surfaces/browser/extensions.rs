@@ -424,7 +424,7 @@ fn run_verify_worker(
             inner.stored_fp = fp;
             inner.dir_stamps = stamps;
             inner.changed_ids = changed_ids;
-            inner.specs = specs.clone();
+            inner.specs.clone_from(&specs);
             inner.has_filters = has_filters;
             inner.profiles = profiles;
             inner.finish_pass(started_gen);

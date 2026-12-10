@@ -403,7 +403,7 @@ pub(super) fn step_snapshot(
             if !tracked_known || (!tree.frames.iter().any(|f| f.id == want) && oopif_session.is_none()) {
                 return Some(op_fail("Frame ID not found in tracked frames. Call browser.frames({tabID})."));
             }
-            st.cdp_session = oopif_session.clone();
+            st.cdp_session.clone_from(&oopif_session);
             let ax_params = json!({ "frameId": want });
             match send_rpc_cdp(app, st.host_id, "Accessibility.getFullAXTree", ax_params, oopif_session) {
                 Ok(req) => {

@@ -481,9 +481,7 @@ impl TabFrameState {
     /// overflowed [`MAX_TRACKED_FRAMES`] so a 257th iframe cannot evade server authorization.
     pub fn source_urls(&self, main_url: &str) -> Result<Vec<String>, String> {
         if self.frame_cap_exceeded {
-            return Err(format!(
-                "Tab exceeded {MAX_TRACKED_FRAMES} tracked frames; cannot verify authorization targets safely."
-            ));
+            return Err(frame_cap_exceeded_error());
         }
         let mut urls: Vec<String> = Vec::with_capacity(self.frame_urls.len() + 1);
         if !main_url.is_empty() {
@@ -608,4 +606,11 @@ fn collect_frame_tree(
             collect_frame_tree(child, Some(fid), is_ext, out);
         }
     }
+}
+
+/// Builds the fail-closed frame-cap error off the hot `source_urls` path.
+#[cold]
+#[inline(never)]
+fn frame_cap_exceeded_error() -> String {
+    format!("Tab exceeded {MAX_TRACKED_FRAMES} tracked frames; cannot verify authorization targets safely.")
 }

@@ -181,10 +181,10 @@ fn request_box_fallback(app: &mut App, tab_id: u64) {
 
 pub fn apply_object(el: &mut PickedElement, obj: &serde_json::Map<String, Value>) -> bool {
     if let Some(s) = obj.get("selector").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        el.selector = s.to_owned();
+        s.clone_into(&mut el.selector);
     }
     if let Some(s) = obj.get("label").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        el.label = s.to_owned();
+        s.clone_into(&mut el.label);
     }
     if let Some(s) = obj.get("role").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         el.role = Some(s.to_owned());

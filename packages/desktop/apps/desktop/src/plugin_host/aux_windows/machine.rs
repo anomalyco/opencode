@@ -53,7 +53,7 @@ impl AuxWindowAttrs {
     ) {
         let mut moved = false;
         if self.title != req.title {
-            self.title = req.title.clone();
+            self.title.clone_from(&req.title);
             effects.push(AuxWindowEffect::ApplyTitle(req.title));
             moved = true;
         }
@@ -253,7 +253,7 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
         AuxWindowEvent::SetTitle(title) => match phase {
             AuxWindowPhase::Opening { attrs, .. } | AuxWindowPhase::Open { attrs, .. } => {
                 if attrs.title != title {
-                    attrs.title = title.clone();
+                    attrs.title.clone_from(&title);
                     effects.push(AuxWindowEffect::ApplyTitle(title));
                     effects.push(AuxWindowEffect::EmitChanged);
                 }

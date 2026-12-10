@@ -423,7 +423,14 @@ fn list_dir_confined(root: &str, rel: &str) -> Vec<spec::DirEntry> {
             modified: mtime_ms(&meta),
         });
     }
-    items.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| cmp_ascii_icase(&a.name, &b.name)));
+    // Names are unique within one directory, so the byte-order tie-break keeps the unstable
+    // sort deterministic for names that only differ in ASCII case.
+    items.sort_unstable_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| cmp_ascii_icase(&a.name, &b.name))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     items
 }
 

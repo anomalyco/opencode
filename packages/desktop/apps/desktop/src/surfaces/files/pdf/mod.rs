@@ -339,7 +339,7 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                     if let Some(entry) = pdfs.entries.get_mut(&key) {
                         srv.revoke(&entry.token);
                         entry.token = token;
-                        entry.url = url.clone();
+                        entry.url.clone_from(&url);
                         entry.bytes_rev = entry.bytes_rev.wrapping_add(1);
                         entry.step(PdfPhaseEvent::BytesRefreshed);
                         entry.tab_id()
