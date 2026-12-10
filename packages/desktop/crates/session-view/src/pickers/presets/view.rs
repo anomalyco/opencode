@@ -187,6 +187,8 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 
     let pk = s.pickers();
     let view = effective_view(pk);
+    // One list (`super::list`): no views to switch between, and every row shows its star.
+    let single = s.picker_presets_single_list();
     let query = pk.search.text.trim();
     let entry_list = entries(s);
     let row_count = entry_list.iter().filter(|e| matches!(e, Entry::Row { .. })).count();
@@ -198,12 +200,12 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         .map(|r| pk.speeds_for(&r.model.key))
         .unwrap_or_default();
 
-    let search_bar = search_header::<S>(s, p, view, query, row_count, active.as_ref().map(|r| r.id.as_str()));
-    let list_body = list_section::<S>(s, p, view, query, &entry_list, active.as_ref(), current.as_ref(), scroll_max_h);
+    let search_bar = search_header::<S>(s, p, view, single, query, row_count, active.as_ref().map(|r| r.id.as_str()));
+    let list_body = list_section::<S>(s, p, view, single, query, &entry_list, active.as_ref(), current.as_ref(), scroll_max_h);
     let tune = active
         .as_ref()
         .map(|row| super::tune::tune_bar::<S>(s, p, row, has_any_speeds, &active_speeds));
-    let hints = super::tune::hints_footer(p, view, active.as_ref(), !active_speeds.is_empty());
+    let hints = super::tune::hints_footer(p, view, single, active.as_ref(), !active_speeds.is_empty());
 
     let surface = col()
         .key("model-presets")
@@ -240,11 +242,12 @@ fn search_header<S: PickerHost>(
     s: &S,
     p: &Pal,
     view: PresetView,
+    single: bool,
     query: &str,
     row_count: usize,
     active_id: Option<&str>,
 ) -> El {
-    let placeholder = if view == PresetView::All {
+    let placeholder = if view == PresetView::All && !single {
         opencode_i18n::t!("model.presets.searchAll")
     } else {
         opencode_i18n::t!("dialog.model.search.placeholder")
@@ -312,7 +315,7 @@ fn search_header<S: PickerHost>(
         .preserve_focus_on_press(true)
         .child(field)
         .children(count)
-        .child(views)
+        .children((!single).then_some(views))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -320,6 +323,7 @@ fn list_section<S: PickerHost>(
     s: &S,
     p: &Pal,
     view: PresetView,
+    single: bool,
     query: &str,
     entry_list: &[Entry<'_>],
     active: Option<&Row<'_>>,
@@ -351,7 +355,7 @@ fn list_section<S: PickerHost>(
                 Entry::Heading { label, count } => {
                     let h = if idx == 0 { 24.0 } else { 30.0 };
                     row()
-                        .key(format!("preset-heading-{idx}"))
+                        .key(heading_key(label))
                         .w_full()
                         .h(h)
                         .px(10.0)
@@ -451,6 +455,7 @@ fn list_section<S: PickerHost>(
                         *number,
                         host.as_deref(),
                         view,
+                        single,
                         is_active,
                         is_cur,
                         highlight_q,
@@ -466,6 +471,12 @@ fn list_section<S: PickerHost>(
 
     let viewport = col().w_full().max_h(max_h).shrink().min_h(0.0);
     crate::scroller::scroller("model-presets-scroll").hidden(viewport, body)
+}
+
+/// A heading's key, by what it says (a list never says one thing twice), so it is the same
+/// element when rows come and go above it and the list can be held by it (`Tx::keep_on_screen`).
+pub(super) fn heading_key(label: &str) -> String {
+    format!("preset-heading-{label}")
 }
 
 fn note_banner(p: &Pal, key: &'static str, glyph: &'static rune::Icon, msg: String) -> El {
@@ -492,6 +503,7 @@ fn preset_row<S: PickerHost>(
     number: Option<usize>,
     host: Option<&str>,
     view: PresetView,
+    single: bool,
     is_active: bool,
     is_cur: bool,
     query: &str,
@@ -545,7 +557,7 @@ fn preset_row<S: PickerHost>(
     } else {
         opencode_i18n::t!("model.presets.favorite")
     };
-    let star_visible = is_active || (view == PresetView::All && is_preset);
+    let star_visible = is_active || single || (view == PresetView::All && is_preset);
     let star_id = r.id.clone();
     let star_glyph = if is_preset { &STAR_FILLED } else { &STAR };
     let star_color = if is_preset { p.icon_muted } else { p.icon_faint };
@@ -566,7 +578,7 @@ fn preset_row<S: PickerHost>(
         .child(icon(star_glyph, 14.0).color(star_color))
         .on_press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
-            toggle_favorite_row(s, &star_id);
+            toggle_favorite_row(s, &star_id, tx);
         });
     if !star_visible {
         star_btn = star_btn.group_opacity(0.0, 1.0);

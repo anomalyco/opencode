@@ -317,6 +317,13 @@ impl crate::Settings {
         self.model_presets.unwrap_or(false)
     }
 
+    /// Experimental › Model favorites in one list (`modelPresetsList`, Rune's own): the preset
+    /// menu without its Favorites and All views. On by default while the design is tried; it
+    /// shows only with Model favorites on.
+    pub fn model_presets_list(&self) -> bool {
+        self.model_presets_list.unwrap_or(true)
+    }
+
     /// Experimental › Model roles (`general.modelRoles`, `opencode#69420`): dedicated Settings ›
     /// Roles page for subagent and background task models (off by default).
     pub fn model_roles(&self) -> bool {

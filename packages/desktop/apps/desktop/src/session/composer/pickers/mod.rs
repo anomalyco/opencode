@@ -75,6 +75,9 @@ impl PickerHost for App {
             && !self.composer_ext.pickers.catalog.models.is_empty()
             && self.composer_ext.pickers.has_paid_provider()
     }
+    fn picker_presets_single_list(&self) -> bool {
+        self.settings.model_presets_list()
+    }
     fn picker_search_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut(ev, tx)
     }

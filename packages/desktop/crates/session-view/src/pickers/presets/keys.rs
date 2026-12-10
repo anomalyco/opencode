@@ -98,6 +98,10 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
     // Mod+Enter toggles between Favorites and All views.
     if mod_down && !ev.mods.alt && !ev.mods.shift && ev.key == Key::Enter {
+        // The one list has no other view.
+        if s.picker_presets_single_list() {
+            return true;
+        }
         let next = if effective_view(s.pickers()) == PresetView::All {
             PresetView::Presets
         } else {
@@ -111,7 +115,7 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if mod_down && !ev.mods.alt && !ev.mods.shift && letter_key(ev, 'f') {
         let active_id = active_row(s).map(|r| r.id);
         if let Some(id) = active_id {
-            toggle_favorite_row(s, &id);
+            toggle_favorite_row(s, &id, tx);
         }
         return true;
     }

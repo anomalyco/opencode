@@ -3,9 +3,10 @@
 
 use rune::Tx;
 
+use super::list::CATALOG;
 use super::state::{
     PresetView, Row, RowKind, active_row, current_preset, effective_view, is_favorite_model,
-    listed_models, model_account, presets_list, rows, valid_presets,
+    listed_models, model_account, own_id, presets_list, rows, valid_presets,
 };
 use super::{Preset, move_preset, ordered_speeds, same_models, same_preset, toggle_speed};
 use crate::pickers::{Effort, Kind, PickerHost, menu};
@@ -17,6 +18,10 @@ pub fn init_open<S: PickerHost>(s: &mut S) {
         s.pickers_mut().presets_store.save(initial);
     }
     s.pickers_mut().preset_menu.reset();
+    if s.picker_presets_single_list() {
+        let recent = super::list::recent_at_open(s);
+        s.pickers_mut().preset_menu.recent = recent;
+    }
     let start = {
         let cur = current_preset(s);
         let list = rows(s);
@@ -124,7 +129,7 @@ pub fn adjust_row<S: PickerHost>(
             }
         }
         RowKind::Model => {
-            let tid = row_id.strip_prefix("offer:").unwrap_or(row_id).to_owned();
+            let tid = own_id(row_id).to_owned();
             s.pickers_mut().preset_menu.tweak.insert(tid, next.clone());
         }
     }
@@ -191,7 +196,8 @@ pub fn open_speeds<S: PickerHost>(s: &mut S, open: bool) {
 
 pub fn next_provider<S: PickerHost>(s: &mut S) {
     let change = active_row(s).and_then(|row| {
-        if row.kind == RowKind::Model {
+        // A row among an account's models is that provider's own row.
+        if row.kind == RowKind::Model || row.is_catalog_row() {
             return None;
         }
         let pk = s.pickers();
@@ -227,15 +233,19 @@ pub fn next_provider<S: PickerHost>(s: &mut S) {
     }
 }
 
-pub fn toggle_favorite_row<S: PickerHost>(s: &mut S, row_id: &str) {
+pub fn toggle_favorite_row<S: PickerHost>(s: &mut S, row_id: &str, tx: &mut Tx) {
     let info = rows(s)
         .into_iter()
         .find(|r| r.id == row_id)
         .map(|r| {
             let tid = r.tweak_id().to_owned();
-            (r.kind, r.model.key.to_string(), r.preset, tid)
+            let group = super::state::model_account_name(s.pickers(), r.model);
+            (r.kind, r.model.key.to_string(), r.preset, tid, group)
         });
-    let Some((kind, item_key, preset, tid)) = info else { return };
+    let Some((kind, item_key, preset, tid, group)) = info else { return };
+    if s.picker_presets_single_list() && effective_view(s.pickers()) == PresetView::Presets {
+        return toggle_favorite_in_list(s, row_id, kind, &item_key, preset, &tid, &group, tx);
+    }
     match kind {
         RowKind::Preset(index) => {
             unfavorite_at(s, index);
@@ -258,6 +268,52 @@ pub fn toggle_favorite_row<S: PickerHost>(s: &mut S, row_id: &str) {
             pm.active = format!("preset:{index}");
         }
     }
+}
+
+/// Stars or unstars a row of the one list (`super::list`), keeping the highlight where the person
+/// is. A model's row among its account's models stays in place and takes the highlight with it;
+/// a Recent row moves up to the end of Favorites and the highlight follows it; a favorite that is
+/// unstarred leaves the list's top, and the highlight takes the row that moves into its place.
+#[allow(clippy::too_many_arguments)]
+fn toggle_favorite_in_list<S: PickerHost>(
+    s: &mut S,
+    row_id: &str,
+    kind: RowKind,
+    model_key: &str,
+    preset: Preset,
+    tid: &str,
+    group: &str,
+    tx: &mut Tx,
+) {
+    let in_catalog = row_id.starts_with(CATALOG);
+    // Starring a model among its account's models adds a row to Favorites, above it: the list
+    // holds its account's heading where it is, so the row stays under the pointer.
+    if in_catalog {
+        tx.keep_on_screen(super::view::heading_key(group));
+    }
+    let place = rows(s).iter().position(|r| r.id == row_id).unwrap_or(0);
+    match kind {
+        RowKind::Preset(index) => unfavorite_at(s, index),
+        RowKind::Model => {
+            favorite_at(s, preset);
+            s.pickers_mut().preset_menu.tweak.remove(tid);
+        }
+    }
+    let next = {
+        let list = rows(s);
+        let same = list.iter().find(|r| r.is_catalog_row() == in_catalog && r.model.key.as_ref() == model_key);
+        let fallback = list.get(place.min(list.len().saturating_sub(1)));
+        let pick = match kind {
+            // Unstarred at the top: its model may not be listed there any more.
+            RowKind::Preset(_) if !in_catalog => fallback,
+            _ => same.or(fallback),
+        };
+        pick.map(|r| r.id.clone()).unwrap_or_default()
+    };
+    if !in_catalog && !next.is_empty() {
+        tx.scroll_into_view_in("model-presets-scroll", format!("model-presets-row-{next}"));
+    }
+    s.pickers_mut().preset_menu.active = next;
 }
 
 fn favorite_at<S: PickerHost>(s: &mut S, preset: Preset) {
@@ -291,6 +347,10 @@ pub fn remove_active_preset<S: PickerHost>(s: &mut S) {
         let list = rows(s);
         let Some(row) = active_row(s) else { return };
         let RowKind::Preset(index) = row.kind else { return };
+        // The one list: Backspace takes a favorite out of Favorites, not a model out of its account.
+        if row.is_catalog_row() {
+            return;
+        }
         let place = list.iter().position(|r| r.id == row.id).unwrap_or(0);
         let next_id = match list.get(place + 1).or_else(|| place.checked_sub(1).and_then(|i| list.get(i))) {
             Some(Row { kind: RowKind::Preset(ni), .. }) => {
@@ -309,6 +369,10 @@ pub fn reorder_active_preset<S: PickerHost>(s: &mut S, delta: i32, tx: &mut Tx) 
     let plan = {
         let Some(row) = active_row(s) else { return };
         let RowKind::Preset(index) = row.kind else { return };
+        if row.is_catalog_row() {
+            return;
+        }
+        let single = s.picker_presets_single_list();
         let valid = valid_presets(s);
         let Some(pos) = valid.iter().position(|e| e.index == index) else { return };
         let target_pos = pos as i32 + delta;
@@ -317,7 +381,8 @@ pub fn reorder_active_preset<S: PickerHost>(s: &mut S, delta: i32, tx: &mut Tx) 
         }
         let target = &valid[target_pos as usize];
         let pk = s.pickers();
-        if model_account(pk, target.model) != model_account(pk, row.model) {
+        // Under account headings a favorite moves only within its account; the one list has none.
+        if !single && model_account(pk, target.model) != model_account(pk, row.model) {
             return;
         }
         let target_index = target.index;

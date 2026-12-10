@@ -4,7 +4,9 @@
 //! free models, OpenCode Go and a Claude plan beside it, with speeds and offers. Each variant is a
 //! state of the menu: its favorites (several, one beside another model in use, none), every
 //! model, and searches whose rows name who serves them, a slip of the fingers, what's free and a
-//! speed. R replays.
+//! speed. R replays. `Pickers/Model presets, one list` is the same catalog as the one list
+//! (`presets::list`, Settings › Experimental › Model favorites in one list): a new user, one
+//! favorite beside another model in use, several favorites and a search.
 
 use crate::pickers::PickerHost as _;
 use rune::Play;
@@ -114,10 +116,25 @@ fn preset(provider: &str, id: &str, variant: &str) -> Preset {
     Preset { provider_id: provider.into(), model_id: id.into(), variant: Some(variant.into()), speed: None }
 }
 
+const LIST_VARIANTS: &[(&str, usize)] = &[
+    ("New user", 2),
+    ("One favorite, another in use", 1),
+    ("Favorites", 0),
+    ("Search", 4),
+];
+
 fn open(s: &mut App, play: &mut Play<App>) {
-    let _ = play;
+    open_as(s, play, false);
+}
+
+fn open_list(s: &mut App, play: &mut Play<App>) {
+    open_as(s, play, true);
+}
+
+fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
     s.finish_stream();
     s.settings.model_presets = Some(true);
+    s.settings.model_presets_list = Some(one_list);
     let (models, providers) = catalog();
     let pk = &mut s.composer_ext.pickers;
     pk.load_live(&models, &json!([{ "id": "build" }]));
@@ -144,6 +161,11 @@ fn open(s: &mut App, play: &mut Play<App>) {
     pk.presets_store.save(favorites);
     // The model in use: a favorite, or beside the favorites when it is not one.
     apply_preset(s, if matches!(variant, 1 | 2) { &console_opus } else { &fable });
+    // What was used before it, for the one list's Recent. A new user has used nothing else.
+    if variant != 2 {
+        let used = ["claude-agent:sonnet", "opencode:gpt-6.2-sol", "console-z-ai:glm-5.3", "opencode-go:kimi-k3"];
+        s.composer_ext.pickers.prefs.recent.extend(used.map(str::to_owned));
+    }
     s.composer.focused = false;
     s.open_picker(Kind::Model);
     let mut tx = rune::Tx::default();
@@ -170,4 +192,5 @@ fn open(s: &mut App, play: &mut Play<App>) {
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
     Story::composer("Pickers/Model presets", KEYS).variants(VARIANTS),
+    Story::composer("Pickers/Model presets, one list", &[replay(open_list)]).variants(LIST_VARIANTS),
 ]);

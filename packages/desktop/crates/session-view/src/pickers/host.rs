@@ -78,6 +78,8 @@ pub trait PickerHost: ComposerHost {
     fn picker_open_unpaid(&mut self, _tx: &mut Tx) -> bool { false }
     /// Whether the experimental model preset menu stands in for the model dialog (`opencode#69456`).
     fn picker_model_presets(&self) -> bool { false }
+    /// Whether the preset menu is one list (`presets::list`), with no Favorites and All views.
+    fn picker_presets_single_list(&self) -> bool { false }
     /// A provider's mark beside its name in the narrow window's model drawer.
     fn picker_provider_mark(&self, _p: &Pal, _provider: &str) -> Option<El> { None }
     /// The project picker's rows (a host without one lists none).

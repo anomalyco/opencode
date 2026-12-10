@@ -330,7 +330,7 @@ fn hint_item(p: &Pal, keys: &str, label: &str) -> El {
         .child(text(label.to_owned()).font(HINT_TEXT).color(p.faint))
 }
 
-pub(super) fn hints_footer(p: &Pal, view: PresetView, active: Option<&Row<'_>>, has_speeds: bool) -> El {
+pub(super) fn hints_footer(p: &Pal, view: PresetView, single: bool, active: Option<&Row<'_>>, has_speeds: bool) -> El {
     let mut strip = row()
         .key("model-presets-hints")
         .w_full()
@@ -350,15 +350,18 @@ pub(super) fn hints_footer(p: &Pal, view: PresetView, active: Option<&Row<'_>>, 
         ));
     }
 
-    strip = strip.child(hint_item(
-        p,
-        &keys_label(&[mod_label(), "↵"]),
-        if view == PresetView::All {
-            opencode_i18n::t!("model.presets.hint.presets")
-        } else {
-            opencode_i18n::t!("model.presets.hint.all")
-        },
-    ));
+    // The one list has no other view for ⌘↵ to show.
+    if !single {
+        strip = strip.child(hint_item(
+            p,
+            &keys_label(&[mod_label(), "↵"]),
+            if view == PresetView::All {
+                opencode_i18n::t!("model.presets.hint.presets")
+            } else {
+                opencode_i18n::t!("model.presets.hint.all")
+            },
+        ));
+    }
 
     if let Some(row) = active {
         strip = strip.child(hint_item(
@@ -375,7 +378,7 @@ pub(super) fn hints_footer(p: &Pal, view: PresetView, active: Option<&Row<'_>>, 
     strip = strip.child(spacer()).child(hint_item(
         p,
         "↵",
-        if view == PresetView::All {
+        if view == PresetView::All && !single {
             opencode_i18n::t!("model.presets.hint.use")
         } else {
             opencode_i18n::t!("model.presets.hint.done")
