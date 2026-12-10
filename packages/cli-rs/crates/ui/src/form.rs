@@ -174,9 +174,7 @@ pub fn validate(field: &FormField, value: Option<&FormValue>) -> Option<String> 
             if let Some(pattern) = &field.pattern {
                 match regex::Regex::new(pattern) {
                     Ok(regex) if !regex.is_match(text) => {
-                        return Some(
-                            field.pattern_message.clone().unwrap_or_else(|| format!("Must match pattern: {pattern}")),
-                        );
+                        return Some(format!("Must match pattern: {pattern}"));
                     }
                     Ok(_) => {}
                     Err(_) => return Some(format!("Invalid pattern: {pattern}")),

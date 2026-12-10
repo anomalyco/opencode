@@ -57,9 +57,6 @@ export const StringField = Schema.Struct({
   minLength: NonNegativeInt.pipe(optional),
   maxLength: NonNegativeInt.pipe(optional),
   pattern: Schema.String.pipe(optional),
-  patternMessage: Schema.String.pipe(optional).annotate({
-    description: "Shown instead of the raw pattern when an answer doesn't match it",
-  }),
   placeholder: Schema.String.pipe(optional),
   default: Schema.String.pipe(optional),
   options: Schema.Array(Option).pipe(optional),

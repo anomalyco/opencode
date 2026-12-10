@@ -2459,8 +2459,6 @@ pub struct FormStringField {
     pub max_length: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
-    #[serde(rename = "patternMessage", default, skip_serializing_if = "Option::is_none")]
-    pub pattern_message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

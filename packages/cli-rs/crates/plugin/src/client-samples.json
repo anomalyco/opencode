@@ -38,7 +38,7 @@
 "session.background":{"sessionID":"s0"},
 "session.message.get":{"sessionID":"s0","messageID":"s0"},
 "session.form.list":{"sessionID":"s0"},
-"session.form.create":{"sessionID":"s0","id":"s1","title":"s0","metadata":{"key":"any"},"fields":[{"key":"s3","title":"s3","description":"s3","required":true,"hidden":true,"when":[{"key":"s5","op":"eq","value":"s6"}],"type":"string","format":"email","minLength":2,"maxLength":2,"pattern":"s3","patternMessage":"s3","placeholder":"s3","default":"s3","options":[{"value":"s5","label":"s5"}],"custom":true},{"key":"s3","title":"s3","description":"s3","required":true,"hidden":true,"when":[{"key":"s5","op":"eq","value":"s6"}],"type":"string","format":"email","minLength":2,"maxLength":2,"pattern":"s3","patternMessage":"s3","placeholder":"s3","default":"s3","options":[{"value":"s5","label":"s5"}],"custom":true}]},
+"session.form.create":{"sessionID":"s0","id":"s1","title":"s0","metadata":{"key":"any"},"fields":[{"key":"s3","title":"s3","description":"s3","required":true,"hidden":true,"when":[{"key":"s5","op":"eq","value":"s6"}],"type":"string","format":"email","minLength":2,"maxLength":2,"pattern":"s3","placeholder":"s3","default":"s3","options":[{"value":"s5","label":"s5"}],"custom":true},{"key":"s3","title":"s3","description":"s3","required":true,"hidden":true,"when":[{"key":"s5","op":"eq","value":"s6"}],"type":"string","format":"email","minLength":2,"maxLength":2,"pattern":"s3","placeholder":"s3","default":"s3","options":[{"value":"s5","label":"s5"}],"custom":true}]},
 "session.form.get":{"sessionID":"s0","formID":"s0"},
 "session.form.reply":{"sessionID":"s0","formID":"s0","answer":{"key":"s2"}},
 "session.form.cancel":{"sessionID":"s0","formID":"s0","message":"s1"},

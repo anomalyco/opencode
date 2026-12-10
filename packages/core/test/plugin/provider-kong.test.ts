@@ -203,13 +203,7 @@ describe("KongPlugin", () => {
           {
             type: "key",
             label: "Kong API key",
-            form: [
-              expect.objectContaining({
-                key: "baseURL",
-                required: true,
-                patternMessage: "Enter the route's URL, starting with http:// or https://",
-              }),
-            ],
+            form: [expect.objectContaining({ key: "baseURL", required: true })],
           },
           { type: "env", names: ["KONG_API_KEY"] },
         ])

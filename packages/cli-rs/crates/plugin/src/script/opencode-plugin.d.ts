@@ -2003,7 +2003,6 @@ declare module "opencode:plugin" {
     minLength?: number
     maxLength?: number
     pattern?: string
-    patternMessage?: string
     placeholder?: string
     default?: string
     options?: FormOption[]
@@ -2022,7 +2021,6 @@ declare module "opencode:plugin" {
     minLength?: number
     maxLength?: number
     pattern?: string
-    patternMessage?: string
     placeholder?: string
     default?: string
     options?: FormOption[]

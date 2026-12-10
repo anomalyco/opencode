@@ -70,7 +70,6 @@ const baseURLField = Form.StringField.make({
   description: "The route's URL without /chat/completions",
   placeholder: "e.g. https://kong.example.com/openai",
   pattern: "^https?://\\S+$",
-  patternMessage: "Enter the route's URL, starting with http:// or https://",
   required: true,
 })
 
