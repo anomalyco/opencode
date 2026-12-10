@@ -84,64 +84,100 @@ pub fn root_is_windows(root: &str) -> bool {
         || t.starts_with("//")
 }
 
+const UPPER_HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+#[inline]
+fn push_encoded_segment(out: &mut String, seg: &str) {
+    for b in seg.bytes() {
+        if b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')')
+        {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(UPPER_HEX[(b >> 4) as usize] as char);
+            out.push(UPPER_HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+}
+
+#[inline]
+fn push_encoded_rel_path(out: &mut String, path: &str) {
+    for (i, seg) in path.split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        push_encoded_segment(out, seg);
+    }
+}
+
 /// Stable, session-scoped display prefix for remote workspace files (`preview-path.ts:12-14`).
 pub fn workspace_prefix(session_id: &str) -> String {
-    format!("{WORKSPACE_SCHEME}://{}/", session_id.to_ascii_lowercase())
+    let mut out = String::with_capacity(WORKSPACE_SCHEME.len() + 4 + session_id.len());
+    out.push_str(WORKSPACE_SCHEME);
+    out.push_str("://");
+    for c in session_id.chars() {
+        out.push(c.to_ascii_lowercase());
+    }
+    out.push('/');
+    out
 }
 
 /// Encodes each path segment for URLs while preserving `/` separators.
 pub fn encode_rel_path(path: &str) -> String {
-    path.split('/')
-        .map(encode_path_segment)
-        .collect::<Vec<_>>()
-        .join("/")
+    let mut out = String::with_capacity(path.len());
+    push_encoded_rel_path(&mut out, path);
+    out
 }
 
 pub fn encode_path_segment(seg: &str) -> String {
     let mut out = String::with_capacity(seg.len());
-    for b in seg.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
+    push_encoded_segment(&mut out, seg);
     out
 }
 
 /// Builds a `file:///` display URL from a local workspace root and workspace-relative path.
 pub fn local_display_url(root: &str, rel_path: &str, suffix: &str) -> String {
-    let norm = root.replace('\\', "/");
-    let clean = norm.trim_end_matches('/');
-    let encoded_root = clean
-        .split('/')
-        .enumerate()
-        .map(|(i, seg)| {
-            if i == 0 && seg.len() == 2 && seg.as_bytes()[0].is_ascii_alphabetic() && seg.as_bytes()[1] == b':' {
-                seg.to_owned()
-            } else {
-                encode_path_segment(seg)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/");
-    let encoded_rel = encode_rel_path(rel_path);
-    let prefix = if encoded_root.starts_with('/') {
-        format!("file://{encoded_root}")
-    } else {
-        format!("file:///{encoded_root}")
-    };
-    if encoded_rel.is_empty() {
-        format!("{prefix}{suffix}")
-    } else {
-        format!("{prefix}/{encoded_rel}{suffix}")
+    let clean = root.trim_end_matches(['/', '\\']);
+    let leading_slash = clean.starts_with(['/', '\\']);
+    let mut out = String::with_capacity(8 + clean.len() + 1 + rel_path.len() + suffix.len());
+    out.push_str(if leading_slash { "file://" } else { "file:///" });
+    for (i, seg) in clean.split(['/', '\\']).enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        if i == 0
+            && seg.len() == 2
+            && seg.as_bytes()[0].is_ascii_alphabetic()
+            && seg.as_bytes()[1] == b':'
+        {
+            out.push_str(seg);
+        } else {
+            push_encoded_segment(&mut out, seg);
+        }
     }
+    if !rel_path.is_empty() {
+        out.push('/');
+        push_encoded_rel_path(&mut out, rel_path);
+    }
+    out.push_str(suffix);
+    out
 }
 
 /// Builds the isolated internal preview URL `oc-preview://<grant_host>/<encoded_rel>`.
 pub fn preview_url(grant_host: &str, rel_path: &str, suffix: &str) -> String {
-    let encoded = if rel_path.is_empty() { String::new() } else { encode_rel_path(rel_path) };
-    format!("{PREVIEW_SCHEME}://{grant_host}/{encoded}{suffix}")
+    let mut out = String::with_capacity(
+        PREVIEW_SCHEME.len() + 4 + grant_host.len() + rel_path.len() + suffix.len(),
+    );
+    out.push_str(PREVIEW_SCHEME);
+    out.push_str("://");
+    out.push_str(grant_host);
+    out.push('/');
+    if !rel_path.is_empty() {
+        push_encoded_rel_path(&mut out, rel_path);
+    }
+    out.push_str(suffix);
+    out
 }
 
 /// Computes a portable workspace-relative path from an already-normalized absolute `target` and
@@ -423,13 +459,18 @@ pub fn preview_subresource_allowed(url: &str, grant_host: &str) -> bool {
     if t.len() >= 5 && t.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
         return true;
     }
-    let own_origin = format!("{PREVIEW_SCHEME}://{grant_host}");
-    if let Some(rest) = strip_ascii_prefix(t, &own_origin) {
+    if let Some(after_scheme) = strip_ascii_prefix(t, PREVIEW_SCHEME)
+        && let Some(after_sep) = after_scheme.strip_prefix("://")
+        && let Some(rest) = strip_ascii_prefix(after_sep, grant_host)
+    {
         return rest.is_empty() || rest.starts_with('/');
     }
-    let own_blob = format!("blob:{own_origin}/");
-    if strip_ascii_prefix(t, &own_blob).is_some() {
-        return true;
+    if let Some(after_blob) = strip_ascii_prefix(t, "blob:")
+        && let Some(after_scheme) = strip_ascii_prefix(after_blob, PREVIEW_SCHEME)
+        && let Some(after_sep) = after_scheme.strip_prefix("://")
+        && let Some(rest) = strip_ascii_prefix(after_sep, grant_host)
+    {
+        return rest.starts_with('/');
     }
     false
 }
@@ -441,8 +482,9 @@ pub fn preview_initiator_allowed(initiator: Option<&str>, grant_host: &str) -> b
     let Some(raw) = initiator.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
-    let expected = format!("{PREVIEW_SCHEME}://{grant_host}");
-    raw.eq_ignore_ascii_case(&expected)
+    strip_ascii_prefix(raw, PREVIEW_SCHEME)
+        .and_then(|s| s.strip_prefix("://"))
+        .is_some_and(|rest| rest.eq_ignore_ascii_case(grant_host))
 }
 
 fn parse_ascii_u64(s: &str) -> Option<u64> {

@@ -577,10 +577,27 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
     let top = list_rect[1];
     let mut blocks = Vec::new();
     let mut rows = Vec::new();
+    let mut probe = String::new();
+    let lookup_rect = |probe: &mut String, prefix: &str, id: &str| -> Option<[f32; 4]> {
+        let len = prefix.len().saturating_add(id.len());
+        if len <= 128 {
+            let mut buf = [0u8; 128];
+            buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+            buf[prefix.len()..len].copy_from_slice(id.as_bytes());
+            if let Ok(key) = std::str::from_utf8(&buf[..len]) {
+                return rects.get(key).copied();
+            }
+        }
+        probe.clear();
+        probe.reserve(len);
+        probe.push_str(prefix);
+        probe.push_str(id);
+        rects.get(probe.as_str()).copied()
+    };
     for g in &groups {
         let grouped = g.kind != Kind::Ungrouped;
         let mid = g.manual_id().map(str::to_owned);
-        if let Some(sr) = rects.get(&format!("section:{}", g.key)) {
+        if let Some(sr) = lookup_rect(&mut probe, "section:", &g.key) {
             if grouped {
                 blocks.push(drag::Block::Group {
                     key: g.key.clone(),
@@ -592,14 +609,14 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
             } else {
                 for &i in &g.visible {
                     let tk = &items[i].key;
-                    if let Some(tr) = rects.get(&format!("tab:{tk}")) {
+                    if let Some(tr) = lookup_rect(&mut probe, "tab:", tk) {
                         blocks.push(drag::Block::Tab { key: tk.clone(), top: tr[1] - top, bottom: tr[1] - top + tr[3] });
                     }
                 }
             }
         }
         if grouped
-            && let Some(hr) = rects.get(&format!("header:{}", g.key))
+            && let Some(hr) = lookup_rect(&mut probe, "header:", &g.key)
         {
             rows.push(drag::StripRow::Header {
                 group_key: g.key.clone(),
@@ -615,7 +632,7 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
         let vis_len = g.visible.len();
         for (pos, &i) in g.visible.iter().enumerate() {
             let tk = &items[i].key;
-            if let Some(tr) = rects.get(&format!("tab:{tk}")) {
+            if let Some(tr) = lookup_rect(&mut probe, "tab:", tk) {
                 rows.push(drag::StripRow::Tab {
                     tab_key: tk.clone(),
                     group_key: grouped.then(|| g.key.clone()),

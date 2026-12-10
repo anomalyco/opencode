@@ -76,15 +76,43 @@ pub fn encode_matrix(text: &str) -> Option<(usize, Vec<bool>)> {
     Some((width, modules))
 }
 
+#[inline]
+fn push_dec_usize(out: &mut String, mut n: usize) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    for &b in &buf[i..] {
+        out.push(b as char);
+    }
+}
+
 /// The code's icon name: one path of its dark modules, interned under a name its text decides.
 pub fn intern_icon(text: &str, width: usize, modules: &[bool]) -> String {
-    let name = format!("qr-{:016x}", fnv(text));
-    let mut path = String::with_capacity(width * width * 8);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let hash = fnv(text);
+    let mut name = String::with_capacity(19);
+    name.push_str("qr-");
+    for shift in (0..16).rev() {
+        name.push(HEX[((hash >> (shift * 4)) & 0x0f) as usize] as char);
+    }
+    let mut body = String::with_capacity(64 + width * width * 8);
+    body.push_str(r#"<path d=""#);
     for (i, _) in modules.iter().enumerate().filter(|(_, dark)| **dark) {
         let (x, y) = (i % width + BORDER, i / width + BORDER);
-        path.push_str(&format!("M{x} {y}h1v1h-1z"));
+        body.push('M');
+        push_dec_usize(&mut body, x);
+        body.push(' ');
+        push_dec_usize(&mut body, y);
+        body.push_str("h1v1h-1z");
     }
-    let body = format!(r#"<path d="{path}" fill="currentColor" shape-rendering="crispEdges"/>"#);
+    body.push_str(r#"" fill="currentColor" shape-rendering="crispEdges"/>"#);
     crate::icons::intern_icon("", &name, &body, (width + 2 * BORDER) as f32);
     name
 }

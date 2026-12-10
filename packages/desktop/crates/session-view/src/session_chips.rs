@@ -10,18 +10,17 @@ use rune::{LinkPaint, Span};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::user_parts::{session_link, session_of_link, session_of_raw_link, session_raw_link};
+use crate::user_parts::{session_link, session_of_link, session_of_raw_link};
 
-/// `t` with Markdown's punctuation escaped, to sit inside a link's words.
-pub(crate) fn escape(t: &str) -> String {
-    let mut out = String::with_capacity(t.len());
+/// Appends `t` with Markdown's punctuation escaped into `out`, to sit inside a link's words.
+pub(crate) fn escape_into(out: &mut String, t: &str) {
+    out.reserve(t.len());
     for c in t.chars() {
         if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '!' | '(' | ')') {
             out.push('\\');
         }
         out.push(if c == '\n' { ' ' } else { c });
     }
-    out
 }
 
 /// `src` with each id [`find`] finds rewritten: known sessions become `[@Title](session:<id>)`,
@@ -48,8 +47,20 @@ pub(crate) fn rewrite_tracked(
         out.push_str(&src[at..r.start]);
         let before = out.len();
         match known(id) {
-            Some(info) => out.push_str(&format!("[@{}]({})", escape(info.label(id)), session_link(id))),
-            None => out.push_str(&format!("[`{id}`]({})", session_raw_link(id))),
+            Some(info) => {
+                out.push_str("[@");
+                escape_into(&mut out, info.label(id));
+                out.push_str("](session:");
+                out.push_str(id);
+                out.push(')');
+            }
+            None => {
+                out.push_str("[`");
+                out.push_str(id);
+                out.push_str("`](session-raw:");
+                out.push_str(id);
+                out.push(')');
+            }
         }
         edits.push((r.clone(), out.len() - before));
         at = r.end;

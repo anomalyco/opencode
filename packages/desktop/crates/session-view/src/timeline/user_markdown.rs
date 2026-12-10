@@ -575,8 +575,12 @@ fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessio
             .or_else(|| s.session_title(sid));
         let shown = title.as_deref().unwrap_or_else(|| short_session_id(sid));
         let url = session_link(sid);
-        tips.push((url.clone(), crate::user_parts::session_tip(sid, title.as_deref())));
-        out.push_str(&format!("[@{}]({url})", crate::session_chips::escape(shown)));
+        out.push_str("[@");
+        crate::session_chips::escape_into(&mut out, shown);
+        out.push_str("](");
+        out.push_str(&url);
+        out.push(')');
+        tips.push((url, crate::user_parts::session_tip(sid, title.as_deref())));
         edits.push((r.clone(), out.len() - before));
         at = r.end;
     }
@@ -634,7 +638,9 @@ pub fn view<S: TimelineHost>(
     ink: Color,
     width: f32,
 ) -> El {
-    let row_key = format!("u-{id}");
+    let mut row_key = String::with_capacity(2 + id.len());
+    row_key.push_str("u-");
+    row_key.push_str(id);
     let has_find_hits = !pending && s.find_row_hits(&row_key).is_some();
     let PreparedMentions { ranges: mut mention_ranges, rewritten: session_src, mut tips } = prepare_mentions(s, id, body, !has_find_hits);
     let after_sessions = session_src.as_deref().unwrap_or(body);
@@ -693,10 +699,13 @@ pub fn view<S: TimelineHost>(
     };
 
     let build_el = || {
+        let mut text_key = String::with_capacity(5 + id.len());
+        text_key.push_str("text-");
+        text_key.push_str(id);
         let mut root = crate::images::markdown_pictures::<S>(p, md, media)
             .build(&crate::palette::kit(p))
             .selection_group(false)
-            .key(format!("text-{id}"));
+            .key(text_key);
         if rewritten {
             let raw: Rc<str> = Rc::from(body);
             root = root.selection_copy(move |sel| {

@@ -319,6 +319,51 @@ pub use super::slots::{
 pub(crate) use super::window_slots::WINDOW_SLOT_REGIONS;
 pub use super::window_slots::{WindowSlotRender, invalidate_perf_window_slots, window_slot};
 
+#[inline]
+fn concat2(a: &str, b: &str) -> String {
+    let mut s = String::with_capacity(a.len() + b.len());
+    s.push_str(a);
+    s.push_str(b);
+    s
+}
+
+#[inline]
+fn with_join2<R>(a: &str, b: &str, f: impl FnOnce(&str) -> R) -> R {
+    let len = a.len().saturating_add(b.len());
+    if len <= 128 {
+        let mut buf = [0u8; 128];
+        buf[..a.len()].copy_from_slice(a.as_bytes());
+        buf[a.len()..len].copy_from_slice(b.as_bytes());
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            return f(s);
+        }
+    }
+    let owned = concat2(a, b);
+    f(&owned)
+}
+
+#[inline]
+fn with_join3<R>(a: &str, b: &str, c: &str, f: impl FnOnce(&str) -> R) -> R {
+    let len = a.len().saturating_add(b.len()).saturating_add(c.len());
+    if len <= 128 {
+        let mut buf = [0u8; 128];
+        let mut pos = 0;
+        buf[..a.len()].copy_from_slice(a.as_bytes());
+        pos += a.len();
+        buf[pos..pos + b.len()].copy_from_slice(b.as_bytes());
+        pos += b.len();
+        buf[pos..pos + c.len()].copy_from_slice(c.as_bytes());
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            return f(s);
+        }
+    }
+    let mut owned = String::with_capacity(len);
+    owned.push_str(a);
+    owned.push_str(b);
+    owned.push_str(c);
+    f(&owned)
+}
+
 // ---- Popovers and dialogs ----------------------------------------------------------------------
 
 pub use super::overlays::{dialog_card, dialog_view_in, popover_view};
@@ -330,14 +375,14 @@ pub fn server_row(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::Serve
     let Some((i, f)) = app.plugins.running().find_map(|(i, pl)| {
         (pl.manifest.id == plugin).then(|| pl.half.contribs.borrow().server_sources.iter().find(|c| c.spec.id == rec.source).and_then(|c| c.f("row").cloned())).flatten().map(|f| (i, f))
     }) else {
-        if crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", &format!("{plugin}.{}", rec.source), "row") {
+        if with_join3(plugin, ".", &rec.source, |k| crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", k, "row")) {
             crate::plugin_host::dormant::want_now(app, plugin);
         }
         return None;
     };
     let health = health_data(crate::servers::health::get(&opencode_kit::servers::ServerKey::new(key)).as_ref());
     let props = map([("id", Data::String(rec.id.clone())), ("key", Data::String(key.to_owned())), ("health", health)]);
-    Some(render(app, p, i, &format!("server:{key}"), &f, props))
+    Some(with_join2("server:", key, |surf| render(app, p, i, surf, &f, props)))
 }
 
 /// A server's health as plugins read it (`ServerHealth`, `toPluginHealth`): it has no stages,
@@ -361,11 +406,11 @@ pub fn server_cover(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::Ser
     let Some((i, f)) = app.plugins.running().find_map(|(i, pl)| {
         (pl.manifest.id == plugin).then(|| pl.half.contribs.borrow().server_sources.iter().find(|c| c.spec.id == rec.source).and_then(|c| c.f("cover").cloned())).flatten().map(|f| (i, f))
     }) else {
-        if crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", &format!("{plugin}.{}", rec.source), "cover") {
+        if with_join3(plugin, ".", &rec.source, |k| crate::plugin_host::dormant::recorded_fn(app, plugin, "server_sources", k, "cover")) {
             crate::plugin_host::dormant::want_now(app, plugin);
             // Keep the tab covered with the same base fill while the dormant window VM wakes on
             // the next available host turn, preventing a flash of the disconnected tab underneath.
-            return Some(col().key(format!("plugin-server-cover-{key}")).fill(p.bg_base).on_press(|_: &mut App| {}));
+            return Some(col().key(concat2("plugin-server-cover-", key)).fill(p.bg_base).on_press(|_: &mut App| {}));
         }
         return None;
     };
@@ -376,9 +421,9 @@ pub fn server_cover(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::Ser
         ("visit", Data::Integer(app.plugins.cover_visit.visit())),
         ("dialog", Data::Bool(crate::plugin_host::servers::dialog_shows(app))),
     ]);
-    let body = render(app, p, i, &format!("cover:{key}"), &f, props);
+    let body = with_join2("cover:", key, |surf| render(app, p, i, surf, &f, props));
     // Sized by the edges `view` pins it to (the main area under the titlebar), not the window's.
-    Some(col().key(format!("plugin-server-cover-{key}")).fill(p.bg_base).on_press(|_: &mut App| {}).child(body))
+    Some(col().key(concat2("plugin-server-cover-", key)).fill(p.bg_base).on_press(|_: &mut App| {}).child(body))
 }
 
 // ---- Settings ----------------------------------------------------------------------------------
@@ -389,8 +434,13 @@ pub fn setting_rows(app: &App, p: &Pal, i: usize) -> Vec<(String, String, String
     let rows: Vec<_> = plugin.half.contribs.borrow().settings.iter().map(|c| (c.spec.clone(), c.f("render").cloned())).collect();
     rows.into_iter()
         .map(|(spec, f)| {
-            let control = f.map_or_else(el, |f| render(app, p, i, &format!("setting:{}", spec.id), &f, Data::Nil));
-            (format!("plugin-{}-{}", plugin.manifest.id, spec.id), spec.title, spec.description.unwrap_or_default(), control)
+            let control = f.map_or_else(el, |f| with_join2("setting:", &spec.id, |surf| render(app, p, i, surf, &f, Data::Nil)));
+            let mut row_key = String::with_capacity(8 + plugin.manifest.id.len() + spec.id.len());
+            row_key.push_str("plugin-");
+            row_key.push_str(&plugin.manifest.id);
+            row_key.push('-');
+            row_key.push_str(&spec.id);
+            (row_key, spec.title, spec.description.unwrap_or_default(), control)
         })
         .collect()
 }
@@ -408,12 +458,14 @@ fn page_specs(app: &App, page: Option<&str>) -> Vec<(usize, &'static str, openco
 /// What page `spec` of plugin `i` draws at the end of its header, when it draws anything.
 fn page_actions(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::SettingsPageSpec) -> Option<El> {
     let f = app.plugins.list[i].half.contribs.borrow().settings_pages.iter().find(|c| c.spec.id == spec.id).and_then(|c| c.f("renderActions").cloned())?;
-    Some(render(app, p, i, &format!("page-actions:{}", spec.id), &f, Data::Nil))
+    Some(with_join2("page-actions:", &spec.id, |surf| render(app, p, i, surf, &f, Data::Nil)))
 }
 
 fn page_body(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::SettingsPageSpec, f: &JsFn) -> El {
     let target = crate::settings::search::revealed_target(app).map(str::to_owned);
-    render(app, p, i, &format!("page:{}", spec.id), f, map([("target", target.map_or(Data::Nil, Data::String))]))
+    with_join2("page:", &spec.id, |surf| {
+        render(app, p, i, surf, f, map([("target", target.map_or(Data::Nil, Data::String))]))
+    })
 }
 
 /// Whether plugin `plugin_id` is currently running and contributing a live `SettingsPage` on host
@@ -436,7 +488,7 @@ pub fn settings_pages(app: &App, p: &Pal, page: &str) -> Vec<El> {
     want_asleep(app, &indices, true);
     found
         .into_iter()
-        .filter_map(|(i, key, spec, f)| Some(col().key(format!("plugin-page-{key}")).w_full().child(page_body(app, p, i, &spec, f.as_ref()?))))
+        .filter_map(|(i, key, spec, f)| Some(col().key(concat2("plugin-page-", key)).w_full().child(page_body(app, p, i, &spec, f.as_ref()?))))
         .collect()
 }
 
@@ -563,7 +615,15 @@ pub fn code_block(app: &App, p: &Pal, language: &str, key: &str, code: &str, str
     struct RestoreNative(Option<El>);
     impl Drop for RestoreNative { fn drop(&mut self) { NATIVE.set(self.0.take()); } }
     let _restore_native = RestoreNative(NATIVE.replace(Some(native)));
-    let built = render_lazy(app, p, i, &format!("code:{}:{}:{key}", spec.id, sid.unwrap_or_default()), &f, ph.finish(), || {
+    let sid_str = sid.unwrap_or_default();
+    let mut surf = String::with_capacity(7 + spec.id.len() + sid_str.len() + key.len());
+    surf.push_str("code:");
+    surf.push_str(&spec.id);
+    surf.push(':');
+    surf.push_str(sid_str);
+    surf.push(':');
+    surf.push_str(key);
+    let built = render_lazy(app, p, i, &surf, &f, ph.finish(), || {
         map([
             ("code", Data::String(code.to_owned())),
             ("language", Data::String(language.to_ascii_lowercase())),
@@ -586,5 +646,5 @@ pub fn file_viewer(app: &App, p: &Pal, session: &str, directory: &str, path: &st
     let body = render(app, p, i, &format!("file:{}:{session}:{abs}", spec.id), &f?, props);
     // `artifact-view.tsx:168`: a `flex min-h-0 flex-1 flex-col` container so the viewer owns its
     // scrollport, pinned zoom controls and centred placeholders (`office-scroll`, `office-workbook`).
-    Some(col().key(format!("plugin-file-{key}")).w_full().grow(1.0).min_h(0.0).child(body))
+    Some(col().key(concat2("plugin-file-", key)).w_full().grow(1.0).min_h(0.0).child(body))
 }

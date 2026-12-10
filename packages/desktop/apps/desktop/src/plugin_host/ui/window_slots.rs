@@ -156,6 +156,32 @@ fn region_key_for(at: SlotName) -> &'static str {
     }
 }
 
+#[inline]
+fn with_slot_key<R>(name: &str, id: &str, f: impl FnOnce(&str) -> R) -> R {
+    const PREFIX: &str = "slot:";
+    let len = PREFIX.len().saturating_add(name.len()).saturating_add(1).saturating_add(id.len());
+    if len <= 128 {
+        let mut buf = [0u8; 128];
+        let mut pos = 0;
+        buf[..PREFIX.len()].copy_from_slice(PREFIX.as_bytes());
+        pos += PREFIX.len();
+        buf[pos..pos + name.len()].copy_from_slice(name.as_bytes());
+        pos += name.len();
+        buf[pos] = b':';
+        pos += 1;
+        buf[pos..pos + id.len()].copy_from_slice(id.as_bytes());
+        if let Ok(key) = std::str::from_utf8(&buf[..len]) {
+            return f(key);
+        }
+    }
+    let mut owned = String::with_capacity(len);
+    owned.push_str(PREFIX);
+    owned.push_str(name);
+    owned.push(':');
+    owned.push_str(id);
+    f(&owned)
+}
+
 fn scan_window_slot(app: &App, at: SlotName) -> SlotScan {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let name = at.as_str();
@@ -179,21 +205,22 @@ fn scan_window_slot(app: &App, at: SlotName) -> SlotScan {
                     s.spec.order,
                 )
                     .hash(&mut vh);
-                let surf = format!("slot:{name}:{}", s.spec.id);
-                let deps = reads.get(&surf);
-                deps.is_some().hash(&mut vh);
-                if let Some(deps) = deps {
-                    for dep in deps {
-                        hash_dep_scoped(app, plugins, dep, &mut vh);
+                with_slot_key(name, &s.spec.id, |surf| {
+                    let deps = reads.get(surf);
+                    deps.is_some().hash(&mut vh);
+                    if let Some(deps) = deps {
+                        for dep in deps {
+                            hash_dep_scoped(app, plugins, dep, &mut vh);
+                        }
                     }
-                }
-                let is_empty = empty.contains(&surf);
-                if window_slot_hashes_context(pl, is_empty, deps.is_some()) {
-                    needs_context = true;
-                }
-                if !is_empty && !failed.contains(&surf) {
-                    any_visible = true;
-                }
+                    let is_empty = empty.contains(surf);
+                    if window_slot_hashes_context(pl, is_empty, deps.is_some()) {
+                        needs_context = true;
+                    }
+                    if !is_empty && !failed.contains(surf) {
+                        any_visible = true;
+                    }
+                });
             }
         }
         drop((failed, empty, reads, c));
@@ -264,52 +291,53 @@ fn render_window_slot_inner(
         let mut all = found
             .into_iter()
             .filter_map(|(i, order, id, f)| {
-                let key = format!("slot:{name}:{id}");
-                let plugin = &plugins.list[i];
-                let hash_ctx = window_slot_hashes_context(
-                    plugin,
-                    plugin.half.empty.borrow().contains(&key),
-                    plugin.half.reads.borrow().contains_key(&key),
-                );
-                let ph = if hash_ctx {
-                    ctx_ph.unwrap_or_else(|| {
-                        let (srv, dir, sid) = window_slot_context(app, session_id);
-                        hash_of(&(srv, dir.as_deref(), sid, is_bottom, dims_key))
-                    })
-                } else {
-                    base_ph
-                };
-                let built = render_opt_lazy(app, p, i, &key, &f?, ph, || {
-                    let mut props = if let Some((srv, dir_ref, sid)) = ctx_refs {
-                        map([
-                            ("server", opt_str(srv)),
-                            ("directory", opt_str(dir_ref)),
-                            ("sessionId", opt_str(sid)),
-                        ])
+                with_slot_key(name, &id, |key| {
+                    let plugin = &plugins.list[i];
+                    let hash_ctx = window_slot_hashes_context(
+                        plugin,
+                        plugin.half.empty.borrow().contains(key),
+                        plugin.half.reads.borrow().contains_key(key),
+                    );
+                    let ph = if hash_ctx {
+                        ctx_ph.unwrap_or_else(|| {
+                            let (srv, dir, sid) = window_slot_context(app, session_id);
+                            hash_of(&(srv, dir.as_deref(), sid, is_bottom, dims_key))
+                        })
                     } else {
-                        let (srv, dir, sid) = window_slot_context(app, session_id);
-                        map([
-                            ("server", opt_str(srv)),
-                            ("directory", opt_str(dir.as_deref())),
-                            ("sessionId", opt_str(sid)),
-                        ])
+                        base_ph
                     };
-                    if is_bottom && let Data::Map(m) = &mut props {
-                        m.insert("active".into(), Data::Bool(true));
-                        m.insert("compact".into(), Data::Bool(false));
-                        m.insert("shown".into(), Data::Bool(true));
-                    }
-                    if let (Some([w, h]), Data::Map(m)) = (dims, &mut props) {
-                        if w.is_finite() && w > 0.0 {
-                            m.insert("width".into(), Data::Number(f64::from(w)));
+                    let built = render_opt_lazy(app, p, i, key, &f?, ph, || {
+                        let mut props = if let Some((srv, dir_ref, sid)) = ctx_refs {
+                            map([
+                                ("server", opt_str(srv)),
+                                ("directory", opt_str(dir_ref)),
+                                ("sessionId", opt_str(sid)),
+                            ])
+                        } else {
+                            let (srv, dir, sid) = window_slot_context(app, session_id);
+                            map([
+                                ("server", opt_str(srv)),
+                                ("directory", opt_str(dir.as_deref())),
+                                ("sessionId", opt_str(sid)),
+                            ])
+                        };
+                        if is_bottom && let Data::Map(m) = &mut props {
+                            m.insert("active".into(), Data::Bool(true));
+                            m.insert("compact".into(), Data::Bool(false));
+                            m.insert("shown".into(), Data::Bool(true));
                         }
-                        if h.is_finite() && h > 0.0 {
-                            m.insert("height".into(), Data::Number(f64::from(h)));
+                        if let (Some([w, h]), Data::Map(m)) = (dims, &mut props) {
+                            if w.is_finite() && w > 0.0 {
+                                m.insert("width".into(), Data::Number(f64::from(w)));
+                            }
+                            if h.is_finite() && h > 0.0 {
+                                m.insert("height".into(), Data::Number(f64::from(h)));
+                            }
                         }
-                    }
-                    props
-                })?;
-                Some((order, built))
+                        props
+                    })?;
+                    Some((order, built))
+                })
             })
             .collect::<Vec<_>>();
         if all.len() > 1 {

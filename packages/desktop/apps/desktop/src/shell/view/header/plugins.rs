@@ -251,6 +251,25 @@ pub(crate) fn context_snapshot(s: &App, sid: &str, t: Option<&Transcript>) -> Co
     ContextSnapshot { stamp: h.finish(), usage: Some(usage), spacing, open }
 }
 
+#[inline]
+fn with_colon_key<R>(a: &str, b: &str, f: impl FnOnce(&str) -> R) -> R {
+    let len = a.len().saturating_add(1).saturating_add(b.len());
+    if len <= 128 {
+        let mut buf = [0u8; 128];
+        buf[..a.len()].copy_from_slice(a.as_bytes());
+        buf[a.len()] = b':';
+        buf[a.len() + 1..len].copy_from_slice(b.as_bytes());
+        if let Ok(key) = std::str::from_utf8(&buf[..len]) {
+            return f(key);
+        }
+    }
+    let mut owned = String::with_capacity(len);
+    owned.push_str(a);
+    owned.push(':');
+    owned.push_str(b);
+    f(&owned)
+}
+
 fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> ContextUsage {
     let transcript = t.or_else(|| rune::Tracked::untracked(&s.transcripts).get(info.id.as_str()));
     let last = crate::plugin_host::services::session::last_usage_for(s, info, transcript);
@@ -269,10 +288,11 @@ fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> Context
     let catalog = s.composer_ext.pickers.catalog_untracked();
     let percent = match (last, usage_provider_id, usage_model_id) {
         (Some(_), Some(prov), Some(model)) => {
-            let key = format!("{prov}:{model}");
-            catalog.limits.get(&key).copied().filter(|&limit| limit > 0).map(|limit| {
-                ((total as f64 / limit as f64) * 100.0).round().clamp(0.0, 100.0) as u32
-            })
+            with_colon_key(prov, model, |key| catalog.limits.get(key).copied())
+                .filter(|&limit| limit > 0)
+                .map(|limit| {
+                    ((total as f64 / limit as f64) * 100.0).round().clamp(0.0, 100.0) as u32
+                })
         }
         _ => None,
     };
@@ -292,8 +312,7 @@ fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> Context
     } else if let Some(model_id) = model.filter(|m| !m.is_empty()) {
         let prov = provider.unwrap_or("");
         let listed = catalog.models.iter().any(|m| m.provider == prov && m.id == model_id);
-        let key = format!("{prov}:{model_id}");
-        !listed || catalog.paid.contains(&key)
+        !listed || with_colon_key(prov, model_id, |key| catalog.paid.contains(key))
     } else {
         true
     };
