@@ -1120,16 +1120,68 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("lowers reasoning-only assistant history", () =>
+  it.effect("omits reasoning-only and reasoning-plus-whitespace assistant messages", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
           model,
-          messages: [Message.assistant({ type: "reasoning", text: "hidden" })],
+          messages: [
+            Message.user("Before."),
+            Message.assistant([{ type: "reasoning", text: "hidden" }]),
+            Message.assistant([
+              { type: "reasoning", text: "still thinking" },
+              { type: "text", text: " \n\t " },
+            ]),
+            Message.user("Retry."),
+          ],
         }),
       )
 
-      expect(prepared.body.messages).toEqual([{ role: "assistant", content: "", reasoning_content: "hidden" }])
+      expect(prepared.body.messages).toEqual([
+        { role: "user", content: "Before." },
+        { role: "user", content: "Retry." },
+      ])
+    }),
+  )
+
+  it.effect("preserves normal assistant messages with reasoning alongside text or tool calls", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Start."),
+            Message.assistant([
+              { type: "reasoning", text: "plan" },
+              { type: "text", text: "Hello" },
+            ]),
+            Message.assistant([
+              { type: "reasoning", text: "check tool" },
+              ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "status" } }),
+            ]),
+            Message.tool({ id: "call_1", name: "lookup", result: { ok: true } }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        { role: "user", content: "Start." },
+        { role: "assistant", content: "Hello", reasoning_content: "plan" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "lookup", arguments: '{"query":"status"}' },
+              extra_content: undefined,
+            },
+          ],
+          reasoning_content: "check tool",
+        },
+        { role: "tool", tool_call_id: "call_1", content: '{"ok":true}' },
+      ])
     }),
   )
 
@@ -1776,6 +1828,7 @@ describe("OpenAI Chat route", () => {
                   },
                 },
               },
+              { type: "text", text: "Hello" },
             ]),
           ],
         }),
@@ -1784,7 +1837,7 @@ describe("OpenAI Chat route", () => {
       expect(replay.body.messages).toEqual([
         {
           role: "assistant",
-          content: "",
+          content: "Hello",
           reasoning_content: "thinking",
           reasoning_details: [
             { type: "summary", summary: "thinking" },
@@ -2012,6 +2065,7 @@ describe("OpenAI Chat route", () => {
         Effect.provide(
           fixedResponse(
             sseEvents(
+              { choices: [{ delta: { content: "Hello" } }] },
               { choices: [{ delta: {}, finish_reason: "stop" }] },
               { choices: [{ delta: { reasoning_details: details } }] },
             ),
@@ -2020,13 +2074,14 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.message.content).toEqual([
+        { type: "text", text: "Hello" },
         { type: "reasoning", text: "", native: { openai: { reasoningDetails: details } } },
       ])
       expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
       expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
 
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
-      expect(replay.body.messages).toEqual([{ role: "assistant", content: "", reasoning_details: details }])
+      expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", reasoning_details: details }])
     }),
   )
 
@@ -2070,13 +2125,14 @@ describe("OpenAI Chat route", () => {
                 text: "second",
                 native: { openai: { reasoningField: "reasoning", reasoningDetails: [second] } },
               },
+              { type: "text", text: "Hello" },
             ]),
           ],
         }),
       )
 
       expect(replay.body.messages).toEqual([
-        { role: "assistant", content: "", reasoning: "firstsecond", reasoning_details: [first, second] },
+        { role: "assistant", content: "Hello", reasoning: "firstsecond", reasoning_details: [first, second] },
       ])
     }),
   )
@@ -2095,13 +2151,14 @@ describe("OpenAI Chat route", () => {
                 native: { openai: { reasoningDetails: [detail] } },
               },
               { type: "reasoning", text: "B" },
+              { type: "text", text: "Hello" },
             ]),
           ],
         }),
       )
 
       expect(replay.body.messages).toEqual([
-        { role: "assistant", content: "", reasoning_content: "AB", reasoning_details: [detail] },
+        { role: "assistant", content: "Hello", reasoning_content: "AB", reasoning_details: [detail] },
       ])
     }),
   )

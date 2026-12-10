@@ -681,7 +681,7 @@ const lowerMessages = Effect.fnUntraced(function* (
     }
     if (
       message.role === "assistant" &&
-      message.content.every((part) => part.type === "text" && part.text.trim() === "")
+      message.content.every((part) => part.type === "reasoning" || (part.type === "text" && part.text.trim() === ""))
     )
       continue
     if (message.role === "tool") {

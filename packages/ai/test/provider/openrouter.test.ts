@@ -269,7 +269,7 @@ describe("OpenRouter", () => {
     }),
   )
 
-  it.effect("does not emit text cache markers on reasoning-only assistant messages", () =>
+  it.effect("omits reasoning-only assistant messages without emitting cache markers", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
@@ -279,11 +279,7 @@ describe("OpenRouter", () => {
         }),
       )
 
-      expect(prepared.body.messages).toMatchObject([
-        { role: "user", content: "Think" },
-        { role: "assistant", content: "" },
-      ])
-      expect(prepared.body.messages[1]).not.toHaveProperty("cache_control")
+      expect(prepared.body.messages).toEqual([{ role: "user", content: "Think" }])
     }),
   )
 
@@ -538,6 +534,7 @@ describe("OpenRouter", () => {
                 text: "Thinking",
                 native: { openrouter: { reasoningField: "reasoning", reasoningDetails: details } },
               },
+              { type: "text", text: "Hello" },
             ]),
           ],
         }),
@@ -546,7 +543,7 @@ describe("OpenRouter", () => {
       expect(prepared.body.messages).toEqual([
         {
           role: "assistant",
-          content: "",
+          content: "Hello",
           reasoning: "Thinking",
           reasoning_content: undefined,
           reasoning_details: details,
@@ -567,19 +564,22 @@ describe("OpenRouter", () => {
           model: OpenRouter.openrouter({ apiKey: "test-key" }).model("anthropic/claude-sonnet-4.6"),
           cache: "none",
           messages: [
-            Message.assistant({
-              type: "reasoning",
-              text: "Thinking",
-              native: {
-                openrouter: {
-                  reasoningField: "reasoning",
-                  reasoningDetails: [
-                    { type: "reasoning.future", format: "provider-v2", state: { opaque: true } },
-                    ...details,
-                  ],
+            Message.assistant([
+              {
+                type: "reasoning",
+                text: "Thinking",
+                native: {
+                  openrouter: {
+                    reasoningField: "reasoning",
+                    reasoningDetails: [
+                      { type: "reasoning.future", format: "provider-v2", state: { opaque: true } },
+                      ...details,
+                    ],
+                  },
                 },
               },
-            }),
+              { type: "text", text: "Hello" },
+            ]),
           ],
         }),
       )
@@ -587,7 +587,7 @@ describe("OpenRouter", () => {
       expect(prepared.body.messages).toEqual([
         {
           role: "assistant",
-          content: "",
+          content: "Hello",
           reasoning: "Thinking",
           reasoning_content: undefined,
           reasoning_details: details,
@@ -608,11 +608,14 @@ describe("OpenRouter", () => {
           model: OpenRouter.openrouter({ apiKey: "test-key" }).model("anthropic/claude-sonnet-4.6"),
           cache: "none",
           messages: [
-            Message.assistant({
-              type: "reasoning",
-              text: "AB",
-              native: { openrouter: { reasoningField: "reasoning", reasoningDetails: details } },
-            }),
+            Message.assistant([
+              {
+                type: "reasoning",
+                text: "AB",
+                native: { openrouter: { reasoningField: "reasoning", reasoningDetails: details } },
+              },
+              { type: "text", text: "Hello" },
+            ]),
           ],
         }),
       )
@@ -620,7 +623,7 @@ describe("OpenRouter", () => {
       expect(prepared.body.messages).toEqual([
         {
           role: "assistant",
-          content: "",
+          content: "Hello",
           reasoning: "AB",
           reasoning_content: undefined,
           reasoning_details: details,
@@ -636,14 +639,19 @@ describe("OpenRouter", () => {
         ai.request({
           model: OpenRouter.openrouter({ apiKey: "test-key" }).model("anthropic/claude-sonnet-4.6"),
           cache: "none",
-          messages: [Message.assistant({ type: "reasoning", text: "Thinking" })],
+          messages: [
+            Message.assistant([
+              { type: "reasoning", text: "Thinking" },
+              { type: "text", text: "Hello" },
+            ]),
+          ],
         }),
       )
 
       expect(prepared.body.messages).toEqual([
         {
           role: "assistant",
-          content: "",
+          content: "Hello",
           reasoning: undefined,
           reasoning_content: undefined,
           reasoning_details: undefined,
