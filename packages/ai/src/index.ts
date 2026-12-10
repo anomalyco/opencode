@@ -1,4 +1,4 @@
-import { Effect, Layer, ManagedRuntime, Schema, Stream } from "effect"
+import { Effect, Layer, ManagedRuntime, Schema, Stream, Struct } from "effect"
 import { fetchLayer, layerWith, middleware, withMiddleware, type Services } from "./ai.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
@@ -469,7 +469,7 @@ export const tool = <
 }
 
 /** Default client over `fetch`; its runtime is made on first use and holds nothing to dispose. */
-export const ai: Omit<Client, "dispose"> = /* @__PURE__ */ make()
+export const ai: Omit<Client, "dispose"> = /* @__PURE__ */ (() => Struct.omit(make(), ["dispose"]))()
 
 export type { FetchMiddleware } from "./fetch-middleware.js"
 export { Media, WebSocket }
