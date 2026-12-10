@@ -78,7 +78,9 @@ pub enum Effect {
 
 /// The server narrows sessions by the query's lowercased first word (`mentionSearchWord`).
 pub fn word(query: &str) -> String {
-    query.to_lowercase().split(' ').next().unwrap_or_default().to_owned()
+    // Split before lowercasing: one allocation for the first word only. Lowercasing never makes
+    // or removes a space, and a space ends the final-sigma lookahead, so the word is the same.
+    query.split(' ').next().unwrap_or_default().to_lowercase()
 }
 
 pub fn step(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> Effects<Effect> {

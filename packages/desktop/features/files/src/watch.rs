@@ -282,13 +282,14 @@ fn tool_may_mutate_files(data: &serde_json::Value) -> bool {
         return true;
     }
     match data["name"].as_str() {
-        Some(name) => !matches!(
-            name.to_ascii_lowercase().as_str(),
-            "read" | "glob" | "grep" | "list" | "ls" | "webfetch" | "websearch" | "todoread" | "skill" | "question"
-        ),
+        Some(name) => !READ_ONLY_TOOLS.iter().any(|tool| name.eq_ignore_ascii_case(tool)),
         None => false,
     }
 }
+
+/// Tools that never touch the workspace's files, matched ignoring ASCII case without copying the
+/// event's tool name.
+const READ_ONLY_TOOLS: [&str; 10] = ["read", "glob", "grep", "list", "ls", "webfetch", "websearch", "todoread", "skill", "question"];
 
 fn same_directory(a: &str, b: &str) -> bool {
     opencode_kit::path::contains(a, b) && opencode_kit::path::contains(b, a)

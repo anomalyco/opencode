@@ -68,8 +68,15 @@ impl Problem {
 
     /// Hex's or the microphone's words, with the fix they call for: open Hex when it isn't
     /// running or isn't ready, update an old one.
+    #[inline]
     pub fn of(says: impl Into<String>) -> Problem {
-        let says = says.into();
+        Problem::of_string(says.into())
+    }
+
+    /// [`Problem::of`]'s one non-generic body: every caller is a failure path.
+    #[cold]
+    #[inline(never)]
+    fn of_string(says: String) -> Problem {
         let fix = match says.as_str() {
             NOT_RUNNING | crate::NO_MODEL | crate::NO_ENGINE => Some(Fix::OpenHex),
             NOT_INSTALLED | OUTDATED => Some(Fix::Install),

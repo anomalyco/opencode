@@ -7,9 +7,10 @@
 //! falling through to `App::open` (`tx.settle()`), while preserving rollback to `Route::Draft` if
 //! `POST /api/session/{id}/prompt` is rejected or `session.deleted` arrives before `CreateAck`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use rune::machine::{Attempt, Seq};
+use rustc_hash::FxHashMap;
 
 /// Outlasts the 10 minutes `POST /api/worktree` may take to run the project's setup script, so
 /// the phase only ends a create whose answer stalled after that (`NEW_SESSION_WORKTREE_TIMEOUT_MS`).
@@ -151,7 +152,8 @@ pub(super) enum Effect {
 
 #[derive(Default)]
 pub struct Starts {
-    pub(super) starts: HashMap<String, Start>,
+    /// Keyed by the client-chosen session id: a trusted internal key, so `FxHashMap`.
+    pub(super) starts: FxHashMap<String, Start>,
     awaiting_ack: VecDeque<(String, AwaitingAck)>,
     launches: VecDeque<(String, Box<str>)>,
     seq: Seq,

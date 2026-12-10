@@ -39,7 +39,9 @@ pub(super) fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, records: bool,
         if let Some(latest) = words.try_iter().last()
             && latest != shown
         {
-            shown = latest.clone();
+            // Reuse `shown`'s buffers: each partial carries the whole text so far.
+            shown.0.clone_from(&latest.0);
+            shown.1.clone_from(&latest.1);
             heard(Heard::Partial { stable: latest.0, tentative: latest.1 });
         }
         if beat.elapsed() >= Duration::from_secs(3) {

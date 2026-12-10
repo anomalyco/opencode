@@ -436,8 +436,10 @@ fn wait_for_exit(pid: u32) {
 }
 
 fn same(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| p.to_string_lossy().trim_end_matches('\\').to_lowercase();
-    norm(a) == norm(b)
+    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+    let (a, b) = (a.trim_end_matches('\\'), b.trim_end_matches('\\'));
+    // ASCII folds in place; anything else keeps `str::to_lowercase`'s Unicode comparison.
+    if a.is_ascii() && b.is_ascii() { a.eq_ignore_ascii_case(b) } else { a.to_lowercase() == b.to_lowercase() }
 }
 
 mod dialog {

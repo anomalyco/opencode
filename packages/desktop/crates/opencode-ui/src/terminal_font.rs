@@ -191,12 +191,13 @@ fn lookup_cached(name: &str) -> Option<&'static str> {
 }
 
 fn intern(canonical: &str) -> &'static str {
-    let key = canonical.to_lowercase();
     let lock = INTERNED.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(&cached) = guard.get(&key) {
+    // A hit looks up the stack-lowered key; only a miss allocates the owned key it stores.
+    if let Some(cached) = with_lower_key(canonical, |key| guard.get(key).copied()) {
         return cached;
     }
+    let key = canonical.to_lowercase();
     // `rune::Family::Named` requires `&'static str`; callers only reach here for canonical
     // OS-installed families or committed names validated by `rune::text::family_coverage`.
     let boxed = format_family_list(canonical).into_boxed_str();

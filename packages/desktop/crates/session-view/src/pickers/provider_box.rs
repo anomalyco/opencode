@@ -67,12 +67,12 @@ fn hue(provider: &str, model: &str, dark: bool) -> Color {
         Some("deepseek") => ("#8C97F2", "#4B59D2"),
         Some(_) => ("#86A2DA", "#4A6DB0"),
         None => {
-            let p = provider.to_ascii_lowercase();
-            if p.contains("anthropic") || p.contains("claude") {
+            let has = |needle: &str| contains_ignore_ascii_case(provider, needle);
+            if has("anthropic") || has("claude") {
                 ("#D98A6C", "#B25F3E")
-            } else if p.contains("openai") || p.contains("gpt") {
+            } else if has("openai") || has("gpt") {
                 ("#62BC97", "#2E8A64")
-            } else if p.contains("deepseek") {
+            } else if has("deepseek") {
                 ("#8C97F2", "#4B59D2")
             } else {
                 ("#86A2DA", "#4A6DB0")
@@ -80,6 +80,12 @@ fn hue(provider: &str, model: &str, dark: bool) -> Color {
         }
     };
     rune::color::hex(if dark { d } else { l }).unwrap_or(Color::WHITE)
+}
+
+/// `hay.to_ascii_lowercase().contains(needle)` for a lowercase ASCII `needle`, without the copy:
+/// non-ASCII bytes never fold onto ASCII ones, and an empty needle matches as `contains` does.
+fn contains_ignore_ascii_case(hay: &str, needle: &str) -> bool {
+    needle.is_empty() || hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 /// K2's letter ink (`keycap.rs` `letter_ink`): white 80% dark, black 66% light.

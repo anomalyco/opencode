@@ -80,7 +80,7 @@ pub trait PartsResolver {
 
     /// Chat lines from you draw on the right, in your bubble.
     fn is_you(&self, who: &str) -> bool {
-        matches!(who.to_ascii_lowercase().as_str(), "kit" | "you" | "me")
+        ["kit", "you", "me"].iter().any(|name| who.eq_ignore_ascii_case(name))
     }
 }
 

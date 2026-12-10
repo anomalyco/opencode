@@ -20,15 +20,24 @@ const EXACT: i64 = 50;
 
 /// `normalizeModelSearch`: lowercased, with every run of punctuation or spaces as one space.
 pub fn normalize(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
+    // ASCII needs no Unicode case mapping (or its whole-string copy): fold each char as it is
+    // pushed. Anything else lowercases once up front, keeping `str::to_lowercase`'s final-sigma rule.
+    let lowered;
+    let text = if value.is_ascii() {
+        value
+    } else {
+        lowered = value.to_lowercase();
+        lowered.as_str()
+    };
+    let mut out = String::with_capacity(text.len());
     let mut gap = false;
-    for c in value.to_lowercase().chars() {
+    for c in text.chars() {
         if c.is_alphanumeric() {
             if gap && !out.is_empty() {
                 out.push(' ');
             }
             gap = false;
-            out.push(c);
+            out.push(c.to_ascii_lowercase());
         } else {
             gap = true;
         }
