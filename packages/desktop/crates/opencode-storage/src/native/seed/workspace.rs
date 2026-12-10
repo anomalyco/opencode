@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 use super::drafts::official_checksum;
 use super::legacy::OfficialState;
+use super::server::{bounded_str, copy_enum_str, nonempty_str, obj_entries};
 
 /// Cap matching `apps/desktop/src/session/composer/pickers/saved.rs::LIMIT`.
 const MAX_MODEL_SELECTIONS: usize = 64;
@@ -143,14 +144,10 @@ fn ambiguous_session_ids(open: &[OpenSessionRef]) -> HashSet<String> {
     for s in open {
         // Compare original `source_server` so two distinct source servers that canonicalize to
         // the same key are still flagged as ambiguous.
-        match by_id.get(s.session_id.as_str()) {
-            None => {
-                by_id.insert(s.session_id.as_str(), s.source_server.as_str());
-            }
-            Some(&prev) if prev != s.source_server.as_str() => {
-                dup.insert(s.session_id.clone());
-            }
-            Some(_) => {}
+        if let Some(prev) = by_id.insert(s.session_id.as_str(), s.source_server.as_str())
+            && prev != s.source_server.as_str()
+        {
+            dup.insert(s.session_id.clone());
         }
     }
     dup
@@ -207,54 +204,43 @@ pub(super) fn collect_open_comments(
 
 fn sanitize_comments(raw: &str) -> Option<String> {
     let root = serde_json::from_str::<Value>(raw).ok()?;
-    let files = root.get("comments")?.as_object()?;
-    let mut out_files = Map::new();
-    for (file_path, list_val) in files.iter().take(MAX_COMMENTS_FILES_PER_SESSION) {
-        let Some(arr) = list_val.as_array() else { continue };
-        let mut clean_items = Vec::new();
-        for item in arr.iter().take(MAX_COMMENTS_PER_FILE) {
-            let Some(obj) = item.as_object() else { continue };
-            let (Some(id), Some(file), Some(comment), Some(time), Some(sel)) = (
-                obj.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()),
-                obj.get("file").and_then(Value::as_str).filter(|s| !s.is_empty()),
-                obj.get("comment").and_then(Value::as_str),
-                obj.get("time").and_then(Value::as_i64),
-                obj.get("selection").and_then(Value::as_object),
-            ) else {
-                continue;
-            };
-            let (Some(start), Some(end)) = (
-                sel.get("start").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()),
-                sel.get("end").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()),
-            ) else {
-                continue;
-            };
-            let mut clean_sel = Map::new();
-            clean_sel.insert("start".into(), json!(start));
-            clean_sel.insert("end".into(), json!(end));
-            for side_key in ["side", "endSide"] {
-                if let Some(side) = sel.get(side_key).and_then(Value::as_str)
-                    && matches!(side, "additions" | "deletions")
-                {
-                    clean_sel.insert(side_key.into(), json!(side));
-                }
-            }
-            clean_items.push(json!({
-                "id": id,
-                "file": file,
-                "selection": Value::Object(clean_sel),
-                "comment": comment,
-                "time": time,
-            }));
-        }
-        if !clean_items.is_empty() {
-            out_files.insert(file_path.clone(), Value::Array(clean_items));
-        }
-    }
-    if out_files.is_empty() {
-        return None;
-    }
-    Some(json!({ "comments": out_files }).to_string())
+    let out_files: Map<String, Value> = root
+        .get("comments")?
+        .as_object()?
+        .iter()
+        .take(MAX_COMMENTS_FILES_PER_SESSION)
+        .filter_map(|(file_path, list_val)| {
+            let clean_items: Vec<Value> = list_val
+                .as_array()?
+                .iter()
+                .take(MAX_COMMENTS_PER_FILE)
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let id = nonempty_str(obj.get("id")?)?;
+                    let file = nonempty_str(obj.get("file")?)?;
+                    let comment = obj.get("comment")?.as_str()?;
+                    let time = obj.get("time")?.as_i64()?;
+                    let sel = obj.get("selection")?.as_object()?;
+                    let u32_at = |k: &str| sel.get(k)?.as_u64().and_then(|n| u32::try_from(n).ok());
+                    let mut clean_sel = Map::new();
+                    clean_sel.insert("start".into(), json!(u32_at("start")?));
+                    clean_sel.insert("end".into(), json!(u32_at("end")?));
+                    for side_key in ["side", "endSide"] {
+                        copy_enum_str(sel, &mut clean_sel, side_key, &["additions", "deletions"]);
+                    }
+                    Some(json!({
+                        "id": id,
+                        "file": file,
+                        "selection": Value::Object(clean_sel),
+                        "comment": comment,
+                        "time": time,
+                    }))
+                })
+                .collect();
+            (!clean_items.is_empty()).then(|| (file_path.clone(), Value::Array(clean_items)))
+        })
+        .collect();
+    (!out_files.is_empty()).then(|| json!({ "comments": out_files }).to_string())
 }
 
 /// Converts Official `workspace:model-selection` (raw `dir` hash!) for open sessions into
@@ -288,7 +274,7 @@ pub(super) fn collect_open_model_selection(
                 cache.insert(ns.clone(), parsed);
             }
             let Some(Some(doc)) = cache.get(&ns) else { continue };
-            let sessions_map = doc.get("session").and_then(Value::as_object).or_else(|| doc.get("pick").and_then(Value::as_object));
+            let sessions_map = doc.get("session").and_then(Value::as_object).or_else(|| doc.get("pick")?.as_object());
             let Some(entry) = sessions_map.and_then(|m| m.get(&s.session_id)) else { continue };
             // Deterministic descending `at` preserves open-tab order without inventing fake timestamps.
             let stamp = now_ms.saturating_sub(idx as i64);
@@ -311,33 +297,15 @@ pub(super) fn collect_open_model_selection(
 
 fn convert_model_choice(v: &Value) -> Option<Value> {
     let obj = v.as_object()?;
-    let (provider_id, model_id, raw_variant) = if let Some(m) = obj.get("model").and_then(Value::as_object) {
-        (
-            m.get("providerID").and_then(Value::as_str)?,
-            m.get("modelID").and_then(Value::as_str)?,
-            obj.get("variant").or_else(|| m.get("variant")),
-        )
-    } else {
-        (
-            obj.get("providerID").and_then(Value::as_str)?,
-            obj.get("modelID").and_then(Value::as_str)?,
-            obj.get("variant"),
-        )
-    };
-    if provider_id.is_empty() || model_id.is_empty() {
-        return None;
-    }
-    let variant = match raw_variant {
-        None => json!({ "type": "inherit" }),
+    let src = obj.get("model").and_then(Value::as_object).unwrap_or(obj);
+    let provider_id = nonempty_str(src.get("providerID")?)?;
+    let model_id = nonempty_str(src.get("modelID")?)?;
+    let variant = match obj.get("variant").or_else(|| src.get("variant")) {
         Some(Value::Null) => json!({ "type": "default" }),
         Some(Value::String(s)) if !s.is_empty() => json!({ "type": "named", "value": s }),
         Some(Value::Object(vo)) => match vo.get("type").and_then(Value::as_str) {
-            Some("inherit") => json!({ "type": "inherit" }),
             Some("default") => json!({ "type": "default" }),
-            Some("named") => {
-                let name = vo.get("value").and_then(Value::as_str).filter(|s| !s.is_empty())?;
-                json!({ "type": "named", "value": name })
-            }
+            Some("named") => json!({ "type": "named", "value": nonempty_str(vo.get("value")?)? }),
             _ => json!({ "type": "inherit" }),
         },
         _ => json!({ "type": "inherit" }),
@@ -347,21 +315,16 @@ fn convert_model_choice(v: &Value) -> Option<Value> {
 
 fn convert_model_selection_entry(entry: &Value, stamp: i64) -> Option<Value> {
     let obj = entry.as_object()?;
-    let agent = obj.get("agent").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let agent = obj.get("agent").and_then(nonempty_str);
     let choice = obj
         .get("choice")
         .and_then(convert_model_choice)
         .or_else(|| if obj.contains_key("model") { convert_model_choice(entry) } else { None });
-    let mut choices = Map::new();
-    if let Some(cm) = obj.get("choices").and_then(Value::as_object) {
-        for (k, cv) in cm.iter().take(16) {
-            if !k.is_empty()
-                && let Some(c) = convert_model_choice(cv)
-            {
-                choices.insert(k.clone(), c);
-            }
-        }
-    }
+    let choices: Map<String, Value> = obj_entries(obj.get("choices"))
+        .take(16)
+        .filter(|(k, _)| !k.is_empty())
+        .filter_map(|(k, cv)| Some((k.clone(), convert_model_choice(cv)?)))
+        .collect();
     if agent.is_none() && choice.is_none() && choices.is_empty() {
         return None;
     }
@@ -373,7 +336,7 @@ fn convert_model_selection_entry(entry: &Value, stamp: i64) -> Option<Value> {
         out.insert("choice".into(), c);
     }
     out.insert("choices".into(), Value::Object(choices));
-    out.insert("at".into(), json!(stamp));
+    out.insert("at".into(), Value::from(stamp));
     Some(Value::Object(out))
 }
 
@@ -389,7 +352,7 @@ pub(super) fn collect_open_review_sessions(
     let mut rows = Vec::new();
     let mut recent = Vec::new();
     let mut seen = HashSet::new();
-    let view_map = raw_layout.and_then(|l| l.get("sessionView")).and_then(Value::as_object);
+    let view_map = raw_layout.and_then(|l| l.get("sessionView")?.as_object());
 
     let mut sk_source: HashMap<String, &str> = HashMap::new();
     let mut ambig_sk: HashSet<String> = HashSet::new();
@@ -428,25 +391,19 @@ pub(super) fn collect_open_review_sessions(
                 break;
             }
         }
-        let (mode, file) = if let Some(v) = parsed {
-            (
-                v.get("mode").and_then(Value::as_str).map(str::to_owned),
-                v.get("file").and_then(Value::as_str).filter(|f| !f.is_empty()).map(str::to_owned),
-            )
-        } else if let Some(sv) = view_map.and_then(|m| m.get(&src_sk).or_else(|| m.get(&sk))) {
-            (
-                sv.get("reviewMode").and_then(Value::as_str).map(str::to_owned),
-                sv.get("reviewFile").and_then(Value::as_str).filter(|f| !f.is_empty()).map(str::to_owned),
-            )
+        let (src, mk, fk) = if let Some(ref v) = parsed {
+            (Some(v), "mode", "file")
         } else {
-            (None, None)
+            (view_map.and_then(|m| m.get(&src_sk).or_else(|| m.get(&sk))), "reviewMode", "reviewFile")
         };
         let mut out = Map::new();
-        if let Some(m) = mode.filter(|m| matches!(m.as_str(), "git" | "branch" | "turn")) {
-            out.insert("mode".into(), json!(m));
-        }
-        if let Some(f) = file.filter(|f| f.len() <= 2048) {
-            out.insert("file".into(), json!(f));
+        if let Some(src) = src {
+            if let Some(m) = src.get(mk).and_then(Value::as_str).filter(|m| matches!(*m, "git" | "branch" | "turn")) {
+                out.insert("mode".into(), json!(m));
+            }
+            if let Some(f) = src.get(fk).and_then(|v| bounded_str(v, 2048)) {
+                out.insert("file".into(), json!(f));
+            }
         }
         if out.is_empty() {
             continue;
@@ -468,4 +425,3 @@ pub(super) fn collect_open_review_sessions(
     }
     Ok(rows)
 }
-

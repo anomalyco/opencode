@@ -13,11 +13,13 @@ use opencode_kit::servers::{Route, TabKey};
 use opencode_servers::tabs::Tab;
 use serde_json::{Map, Value, json};
 
-use super::server::scrub_server_key;
+use super::server::{
+    VALID_GROUP_COLORS, arr_slice, clean_bool_map, clean_group_list, clean_nonempty_str_array,
+    copy_enum_str, nonempty_str, obj_entries, scrub_server_key,
+};
 use super::workspace::session_state_key;
 
 const MAX_CLOSED_SIDE_TABS: usize = 30;
-const VALID_GROUP_COLORS: &[&str] = &["blue", "green", "orange", "purple", "pink", "cyan", "gray"];
 
 /// Builds Rune's slim `opencode.global.dat / layout` row from Electron's full `layout` object
 /// plus `settings.v3 -> appearance.sidebarOpen`.
@@ -36,11 +38,9 @@ pub(super) fn slim_layout(raw_layout: Option<&Value>, sidebar_open: Option<bool>
     }
     let mut out = Map::new();
     let mut sidebar = Map::new();
-    sidebar.insert("opened".into(), json!(sidebar_open.unwrap_or(true)));
+    sidebar.insert("opened".into(), Value::Bool(sidebar_open.unwrap_or(true)));
     if let Some(w) = raw_layout
-        .and_then(|l| l.get("sidebar"))
-        .and_then(|s| s.get("width"))
-        .and_then(Value::as_f64)
+        .and_then(|l| l.get("sidebar")?.get("width")?.as_f64())
         .filter(|n| n.is_finite() && *n > 0.0)
     {
         // Preserved untouched per `features/restore/src/persist.rs:252` (vertical strip uses `tabsSidebarWidth`).
@@ -49,20 +49,15 @@ pub(super) fn slim_layout(raw_layout: Option<&Value>, sidebar_open: Option<bool>
     out.insert("sidebar".into(), Value::Object(sidebar));
 
     if let Some(w) = raw_layout
-        .and_then(|l| l.get("tabsSidebarWidth"))
-        .and_then(Value::as_f64)
+        .and_then(|l| l.get("tabsSidebarWidth")?.as_f64())
         .filter(|n| n.is_finite() && *n > 0.0)
     {
         out.insert("tabsSidebarWidth".into(), json!(w.clamp(136.0, 640.0)));
     }
 
-    if let Some(sel) = raw_layout
-        .and_then(|l| l.get("home"))
-        .and_then(|h| h.get("selection"))
-        .and_then(Value::as_object)
-    {
+    if let Some(sel) = raw_layout.and_then(|l| l.get("home")?.get("selection")?.as_object()) {
         let srv = sel.get("server").and_then(Value::as_str).and_then(scrub_server_key);
-        let dir = sel.get("directory").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let dir = sel.get("directory").and_then(nonempty_str);
         if srv.is_some() || dir.is_some() {
             out.insert("home".into(), json!({ "selection": { "server": srv, "directory": dir } }));
         }
@@ -96,15 +91,16 @@ fn decode_electron_file_panel_path(encoded: &str) -> Option<String> {
     if encoded.is_empty() || encoded.len() > 4096 {
         return None;
     }
+    let hex = |b: u8| (b as char).to_digit(16);
     let bytes = encoded.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
         {
-            out.push((hi << 4) | lo);
+            out.push(((hi << 4) | lo) as u8);
             i += 3;
             continue;
         }
@@ -124,15 +120,6 @@ fn decode_electron_file_panel_path(encoded: &str) -> Option<String> {
     }
 }
 
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
 /// Joins Electron's per-window `tabs.panes` + `tabs.panes.shared` with global `layout.sessionTabs`
 /// and `layout.sessionView[*].closed` into Rune's hot `opencode.window.<id>.dat / side` JSON
 /// (`features/panels/src/persist.rs:52-87,193-224`) for **open session tabs in this window only**.
@@ -144,26 +131,19 @@ pub(super) fn build_window_side_json(
     raw_layout: Option<&Value>,
 ) -> Option<String> {
     let panes_map = tabs_panes.and_then(Value::as_object);
-    let shared_open = tabs_panes_shared
-        .and_then(|v| v.get("opened"))
-        .and_then(Value::as_bool);
-    let st_map = raw_layout.and_then(|l| l.get("sessionTabs")).and_then(Value::as_object);
-    let sv_map = raw_layout.and_then(|l| l.get("sessionView")).and_then(Value::as_object);
+    let shared_open = tabs_panes_shared.and_then(|v| v.get("opened")?.as_bool());
+    let st_map = raw_layout.and_then(|l| l.get("sessionTabs")?.as_object());
+    let sv_map = raw_layout.and_then(|l| l.get("sessionView")?.as_object());
 
     // Count distinct servers per session_id inside this window so bare session_id keys never collide.
     let mut sid_server: HashMap<&str, &str> = HashMap::new();
     let mut ambiguous: HashSet<&str> = HashSet::new();
     for tab in tabs {
-        if let Tab::Session(sess) = tab {
-            match sid_server.get(sess.session_id.as_str()) {
-                None => {
-                    sid_server.insert(sess.session_id.as_str(), sess.server.as_str());
-                }
-                Some(&prev) if prev != sess.server.as_str() => {
-                    ambiguous.insert(sess.session_id.as_str());
-                }
-                Some(_) => {}
-            }
+        if let Tab::Session(sess) = tab
+            && let Some(prev) = sid_server.insert(sess.session_id.as_str(), sess.server.as_str())
+            && prev != sess.server.as_str()
+        {
+            ambiguous.insert(sess.session_id.as_str());
         }
     }
 
@@ -174,16 +154,11 @@ pub(super) fn build_window_side_json(
             continue;
         }
         let encoded_tk = tab.key().encode();
-        let pane_obj = panes_map.and_then(|m| m.get(&encoded_tk)).and_then(Value::as_object);
-        let dir = tabs_info
-            .and_then(|m| m.get(&encoded_tk))
-            .and_then(|i| i.get("directory"))
-            .and_then(Value::as_str)
-            .filter(|d| !d.is_empty());
+        let pane_obj = panes_map.and_then(|m| m.get(&encoded_tk)?.as_object());
+        let dir = tabs_info.and_then(|m| nonempty_str(m.get(&encoded_tk)?.get("directory")?));
         let sk = dir.map(|d| session_state_key(&sess.server, d, &sess.session_id));
-        let st_obj = sk.as_deref().and_then(|k| st_map.and_then(|m| m.get(k))).and_then(Value::as_object);
-        let sv_obj = sk.as_deref().and_then(|k| sv_map.and_then(|m| m.get(k))).and_then(Value::as_object);
-
+        let st_obj = sk.as_deref().and_then(|k| st_map?.get(k)?.as_object());
+        let sv_obj = sk.as_deref().and_then(|k| sv_map?.get(k)?.as_object());
         if pane_obj.is_none() && st_obj.is_none() && sv_obj.is_none() {
             continue;
         }
@@ -191,14 +166,7 @@ pub(super) fn build_window_side_json(
         let mut all = Vec::<String>::new();
         let mut all_set = HashSet::<String>::new();
         let mut key_map = HashMap::<String, String>::new();
-        for raw_k in st_obj
-            .and_then(|o| o.get("all"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .take(64)
-        {
+        for raw_k in arr_slice(st_obj.and_then(|o| o.get("all"))).iter().filter_map(Value::as_str).take(64) {
             if let Some(conv) = convert_panel_key(raw_k) {
                 key_map.insert(raw_k.to_owned(), conv.clone());
                 if all_set.insert(conv.clone()) {
@@ -207,80 +175,65 @@ pub(super) fn build_window_side_json(
             }
         }
 
-        let mut panes_out = Map::new();
-        for (raw_k, pval) in st_obj
-            .and_then(|o| o.get("panes"))
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(conv) = key_map.get(raw_k)
-                && let Some(p) = pval.as_str().filter(|p| matches!(*p, "side" | "split" | "bottom"))
-            {
-                panes_out.insert(conv.clone(), json!(p));
-            }
-        }
+        let panes_out: Map<String, Value> = obj_entries(st_obj.and_then(|o| o.get("panes")))
+            .filter_map(|(raw_k, pval)| {
+                let conv = key_map.get(raw_k)?;
+                let p = pval.as_str().filter(|p| matches!(*p, "side" | "split" | "bottom"))?;
+                Some((conv.clone(), json!(p)))
+            })
+            .collect();
 
-        let mut selected_out = Map::new();
-        for (pane_name, raw_k) in st_obj
-            .and_then(|o| o.get("selected"))
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
-            if matches!(pane_name.as_str(), "side" | "split" | "bottom")
-                && let Some(rk) = raw_k.as_str()
-                && let Some(conv) = key_map.get(rk)
-            {
-                selected_out.insert(pane_name.clone(), json!(conv));
-            }
-        }
+        let selected_out: Map<String, Value> = obj_entries(st_obj.and_then(|o| o.get("selected")))
+            .filter(|(pane_name, _)| matches!(pane_name.as_str(), "side" | "split" | "bottom"))
+            .filter_map(|(pane_name, raw_k)| Some((pane_name.clone(), json!(key_map.get(raw_k.as_str()?)?))))
+            .collect();
 
         let active = st_obj
-            .and_then(|o| o.get("active"))
-            .and_then(Value::as_str)
-            .and_then(|rk| key_map.get(rk).cloned())
+            .and_then(|o| key_map.get(o.get("active")?.as_str()?).cloned())
             .or_else(|| all.first().cloned());
 
-        let mut closed_out = Vec::new();
-        for c in sv_obj
-            .and_then(|o| o.get("closed"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        let closed_out: Vec<Value> = arr_slice(sv_obj.and_then(|o| o.get("closed")))
+            .iter()
             .take(MAX_CLOSED_SIDE_TABS)
-        {
-            let Some(cm) = c.as_object() else { continue };
-            let Some(raw_k) = cm.get("key").and_then(Value::as_str) else { continue };
-            let Some(conv_k) = convert_panel_key(raw_k) else { continue };
-            let Some(title) = cm.get("title").and_then(Value::as_str) else { continue };
-            let closed_ms = cm
-                .get("closed")
-                .and_then(|v| v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.trunc() as i64)))
-                .unwrap_or(0);
-            // Omit opaque plugin `data` to avoid injecting incompatible payloads.
-            closed_out.push(json!({
-                "key": conv_k,
-                "title": title,
-                "iconName": cm.get("icon").and_then(Value::as_str),
-                "file": cm.get("file").and_then(Value::as_str),
-                "detail": cm.get("detail").and_then(Value::as_str),
-                "data": Value::Null,
-                "closedMs": closed_ms,
-            }));
-        }
+            .filter_map(|c| {
+                let cm = c.as_object()?;
+                let conv_k = convert_panel_key(cm.get("key")?.as_str()?)?;
+                let title = cm.get("title")?.as_str()?;
+                let closed_ms = cm
+                    .get("closed")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.trunc() as i64)))
+                    .unwrap_or(0);
+                // Omit opaque plugin `data` to avoid injecting incompatible payloads.
+                Some(json!({
+                    "key": conv_k,
+                    "title": title,
+                    "iconName": cm.get("icon").and_then(Value::as_str),
+                    "file": cm.get("file").and_then(Value::as_str),
+                    "detail": cm.get("detail").and_then(Value::as_str),
+                    "data": Value::Null,
+                    "closedMs": closed_ms,
+                }))
+            })
+            .collect();
 
-        let open_flag = pane_obj.and_then(|o| o.get("review")).and_then(Value::as_bool).unwrap_or(false);
+        let open_flag = pane_obj.and_then(|o| o.get("review")?.as_bool()).unwrap_or(false);
         let has_side_tab = all.iter().any(|k| panes_out.get(k).and_then(Value::as_str) != Some("bottom"));
         // Don't leave the side pane forced open if its only tab was an incompatible browser tab.
-        let open = open_flag && (has_side_tab || st_obj.and_then(|o| o.get("all")).and_then(Value::as_array).is_none_or(Vec::is_empty));
-        let bottom_open = pane_obj.and_then(|o| o.get("bottom")).and_then(Value::as_bool).unwrap_or(true);
-        let finite = |k: &str| pane_obj.and_then(|o| o.get(k)).and_then(Value::as_f64).filter(|n| n.is_finite() && *n > 0.0);
+        let open = open_flag && (has_side_tab || arr_slice(st_obj.and_then(|o| o.get("all"))).is_empty());
+        let bottom_open = pane_obj.and_then(|o| o.get("bottom")?.as_bool()).unwrap_or(true);
+        let finite = |k: &str| pane_obj.and_then(|o| o.get(k)?.as_f64()).filter(|n| n.is_finite() && *n > 0.0);
         let session_width = finite("sessionWidth");
         let split_ratio = finite("splitRatio");
         let bottom_height = finite("bottomHeight");
 
-        if !open && bottom_open && all.is_empty() && closed_out.is_empty() && session_width.is_none() && split_ratio.is_none() && bottom_height.is_none() {
+        if !open
+            && bottom_open
+            && all.is_empty()
+            && closed_out.is_empty()
+            && session_width.is_none()
+            && split_ratio.is_none()
+            && bottom_height.is_none()
+        {
             continue;
         }
         sessions.insert(
@@ -310,7 +263,7 @@ pub(super) fn build_window_side_json(
     }
     let mut out = Map::new();
     if let Some(so) = shared_open {
-        out.insert("sharedOpen".into(), json!(so));
+        out.insert("sharedOpen".into(), Value::Bool(so));
     }
     out.insert("sessions".into(), Value::Object(sessions));
     Some(Value::Object(out).to_string())
@@ -326,67 +279,32 @@ pub(super) fn sanitize_tabs_groups(raw: &str, dropped_tab_keys: &HashSet<String>
         .and_then(Value::as_str)
         .filter(|m| matches!(*m, "none" | "server" | "project"))
         .unwrap_or("none");
-    let group_order: Vec<Value> = obj
-        .get("groupOrder")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .take(256)
-        .map(|s| json!(s))
-        .collect();
-    let collapsed: Map<String, Value> = obj
-        .get("collapsed")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
+    let group_order = clean_nonempty_str_array(obj.get("groupOrder"), usize::MAX, 256);
+    let collapsed: Map<String, Value> = obj_entries(obj.get("collapsed"))
         .take(512)
-        .filter_map(|(k, b)| Some((k.clone(), json!(b.as_bool()?))))
+        .filter_map(|(k, b)| Some((k.clone(), Value::Bool(b.as_bool()?))))
         .collect();
-    let mut overrides = Map::new();
-    for (k, ov) in obj.get("overrides").and_then(Value::as_object).into_iter().flatten().take(256) {
-        let Some(om) = ov.as_object() else { continue };
-        let mut clean = Map::new();
-        if let Some(name) = om.get("name").and_then(Value::as_str) {
-            clean.insert("name".into(), json!(name));
-        }
-        if let Some(color) = om.get("color").and_then(Value::as_str).filter(|c| VALID_GROUP_COLORS.contains(c)) {
-            clean.insert("color".into(), json!(color));
-        }
-        if !clean.is_empty() {
-            overrides.insert(k.clone(), Value::Object(clean));
-        }
-    }
-    let mut manual_groups = Vec::new();
-    for g in obj.get("manualGroups").and_then(Value::as_array).into_iter().flatten().take(200) {
-        let (Some(id), Some(name), Some(color)) = (
-            g.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()),
-            g.get("name").and_then(Value::as_str),
-            g.get("color").and_then(Value::as_str).filter(|c| VALID_GROUP_COLORS.contains(c)),
-        ) else {
-            continue;
-        };
-        manual_groups.push(json!({ "id": id, "name": name, "color": color }));
-    }
-    let mut manual_assignments = Map::new();
-    for (tk, gid) in obj.get("manualAssignments").and_then(Value::as_object).into_iter().flatten().take(2000) {
-        if !dropped_tab_keys.contains(tk)
-            && let Some(g) = gid.as_str().filter(|s| !s.is_empty())
-        {
-            manual_assignments.insert(tk.clone(), json!(g));
-        }
-    }
-    let colors: Map<String, Value> = obj
-        .get("colors")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
+    let overrides: Map<String, Value> = obj_entries(obj.get("overrides"))
         .take(256)
-        .filter_map(|(k, c)| {
-            let cs = c.as_str().filter(|x| VALID_GROUP_COLORS.contains(x))?;
-            Some((k.clone(), json!(cs)))
+        .filter_map(|(k, ov)| {
+            let om = ov.as_object()?;
+            let mut clean = Map::new();
+            if let Some(name) = om.get("name").and_then(Value::as_str) {
+                clean.insert("name".into(), json!(name));
+            }
+            copy_enum_str(om, &mut clean, "color", VALID_GROUP_COLORS);
+            (!clean.is_empty()).then(|| (k.clone(), Value::Object(clean)))
         })
+        .collect();
+    let manual_groups = clean_group_list(obj.get("manualGroups"), 200);
+    let manual_assignments: Map<String, Value> = obj_entries(obj.get("manualAssignments"))
+        .take(2000)
+        .filter(|(tk, _)| !dropped_tab_keys.contains(tk.as_str()))
+        .filter_map(|(tk, gid)| Some((tk.clone(), json!(nonempty_str(gid)?))))
+        .collect();
+    let colors: Map<String, Value> = obj_entries(obj.get("colors"))
+        .take(256)
+        .filter_map(|(k, c)| Some((k.clone(), json!(c.as_str().filter(|x| VALID_GROUP_COLORS.contains(x))?))))
         .collect();
     Some(
         json!({
@@ -459,12 +377,7 @@ pub(super) fn remap_tabs_recent(raw: &str, renames: &HashMap<String, String>) ->
 /// Validates Electron's `opencode.window.<id>.dat / tabs.autoGroups`.
 pub(super) fn sanitize_tabs_auto_groups(raw: &str) -> Option<String> {
     let v = serde_json::from_str::<Value>(raw).ok()?;
-    let col = v.get("collapsed")?.as_object()?;
-    let clean: Map<String, Value> = col
-        .iter()
-        .take(512)
-        .filter_map(|(k, b)| (!k.is_empty()).then(|| Some((k.clone(), json!(b.as_bool()?)))).flatten())
-        .collect();
+    let clean = clean_bool_map(v.get("collapsed")?.as_object()?, 512);
     (!clean.is_empty()).then(|| json!({ "collapsed": clean }).to_string())
 }
 
@@ -480,9 +393,7 @@ pub(super) fn resolve_last_active_url(
     tabs_recent_json: Option<&str>,
     surviving_tabs: &[Tab],
 ) -> Option<String> {
-    if let Some(raw) = leveldb_route
-        && let Some(href) = normalize_route(raw, surviving_tabs)
-    {
+    if let Some(href) = leveldb_route.and_then(|raw| normalize_route(raw, surviving_tabs)) {
         return Some(json!(href).to_string());
     }
     if let Some(raw_json) = stored_url_json
@@ -491,8 +402,7 @@ pub(super) fn resolve_last_active_url(
     {
         return Some(json!(href).to_string());
     }
-    let recent_raw = tabs_recent_json?;
-    let recent_key = serde_json::from_str::<Value>(recent_raw)
+    let recent_key = serde_json::from_str::<Value>(tabs_recent_json?)
         .ok()?
         .get("key")?
         .as_str()

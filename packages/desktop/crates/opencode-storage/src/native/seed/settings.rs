@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use super::legacy::OfficialState;
 use super::leveldb::RendererStorage;
 use super::plugins::read_renderer_plugin;
-use super::server::scrub_server_key;
+use super::server::{arr_slice, clean_str_list, copy_bool_keys, scrub_server_key, split_scrub_scoped};
 
 const MAX_SETTINGS_V3_BYTES: usize = 512 * 1024;
 const MAX_LANGUAGE_BYTES: usize = 256;
@@ -54,29 +54,28 @@ pub(super) struct ExtractedSettings {
     pub(super) onboarding_complete: bool,
 }
 
-/// Extracts and transforms all global settings rows without ever splicing partial fields from a
-/// stale secondary `settings.v3` copy.
 /// Collects all raw HTTP server URL strings from `server.list` so collision detection spans
 /// `server.list` and `autoApproveProjects` in one shared raw-to-canonical map.
 fn raw_server_list_urls(state: &OfficialState<'_>) -> Vec<String> {
-    let mut out = Vec::new();
     let Ok(Some(raw)) = state.get("opencode.global.dat", "server", 512 * 1024) else {
-        return out;
+        return Vec::new();
     };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else { return out };
-    for entry in v.get("list").and_then(Value::as_array).into_iter().flatten() {
-        let raw_url = match entry {
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else { return Vec::new() };
+    arr_slice(v.get("list"))
+        .iter()
+        .filter_map(|entry| match entry {
             Value::String(s) => Some(s.as_str()),
             Value::Object(m) => m.get("http").and_then(|h| h.get("url")).or_else(|| m.get("url")).and_then(Value::as_str),
             _ => None,
-        };
-        if let Some(u) = raw_url.map(str::trim).filter(|s| !s.is_empty()) {
-            out.push(u.to_owned());
-        }
-    }
-    out
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
+/// Extracts and transforms all global settings rows without ever splicing partial fields from a
+/// stale secondary `settings.v3` copy.
 pub(super) fn extract_settings(
     state: &OfficialState<'_>,
     native_settings: &Value,
@@ -95,28 +94,20 @@ pub(super) fn extract_settings(
     let raw_v3 = v3_obj.as_ref().map(|m| Value::Object(m.clone()));
 
     // Check `plugin.review.mobileDiff` (`{ wrap: bool }`, fallback `extension.review.mobileDiff`).
-    let plugin_mobile_diff_wrap = read_renderer_plugin(state, "review", "mobileDiff")?
-        .and_then(|v| v.get("wrap").and_then(Value::as_bool));
+    let plugin_mobile_diff_wrap =
+        read_renderer_plugin(state, "review", "mobileDiff")?.and_then(|v| v.get("wrap")?.as_bool());
 
     // Extract `appearance.sidebarOpen` (`settings/model.tsx:179,671` defaults to `true`).
-    let sidebar_open = v3_obj
-        .as_ref()
-        .and_then(|m| m.get("appearance"))
-        .and_then(Value::as_object)
-        .and_then(|a| a.get("sidebarOpen"))
-        .and_then(Value::as_bool);
+    let sidebar_open = v3_obj.as_ref().and_then(|m| m.get("appearance")?.as_object()?.get("sidebarOpen")?.as_bool());
 
     // Electron gates `newCodeModeTimeline` behind `newTimeline` (`message-timeline.tsx:114`).
     // Migrate only the effective visible value to Rune's flat `rune.settings.newCodeModeTimeline`.
-    let effective_code_mode_timeline = v3_obj
-        .as_ref()
-        .and_then(|m| m.get("general"))
-        .and_then(Value::as_object)
-        .and_then(|g| {
-            let cm = g.get("newCodeModeTimeline").and_then(Value::as_bool)?;
-            let nt = g.get("newTimeline").and_then(Value::as_bool).unwrap_or(false);
-            Some(cm && nt)
-        });
+    let effective_code_mode_timeline = v3_obj.as_ref().and_then(|m| {
+        let g = m.get("general")?.as_object()?;
+        let cm = g.get("newCodeModeTimeline")?.as_bool()?;
+        let nt = g.get("newTimeline").and_then(Value::as_bool).unwrap_or(false);
+        Some(cm && nt)
+    });
 
     let v3_json = match v3_obj {
         Some(mut map) => {
@@ -124,11 +115,9 @@ pub(super) fn extract_settings(
             migrate_legacy_timeline_detail(&mut map);
             normalize_scoped_project_maps(&mut map, &server_urls);
             if let Some(wrap) = plugin_mobile_diff_wrap {
-                let general = map
-                    .entry("general".to_owned())
-                    .or_insert_with(|| Value::Object(Map::new()));
+                let general = map.entry("general".to_owned()).or_insert_with(|| Value::Object(Map::new()));
                 if let Some(gm) = general.as_object_mut() {
-                    gm.insert("mobileDiffWrap".into(), json!(wrap));
+                    gm.insert("mobileDiffWrap".into(), Value::Bool(wrap));
                 }
             }
             Some(Value::Object(map).to_string())
@@ -139,39 +128,29 @@ pub(super) fn extract_settings(
     // 2. Synthesize `rune.settings` from Electron's native `opencode.settings`, dismissal rows,
     //    effective `newCodeModeTimeline`, and optional `oc://renderer` LevelDB theme/scheme.
     let mut rune = Map::new();
-    if let Some(b) = native_settings.get("pinchZoomEnabled").and_then(Value::as_bool) {
-        rune.insert("pinchZoom".into(), json!(b));
-    }
-    if let Some(b) = native_settings.get("spellcheckEnabled").and_then(Value::as_bool) {
-        rune.insert("spellcheck".into(), json!(b));
-    }
-    if let Some(arr) = native_settings.get("spellcheckLanguages").and_then(Value::as_array) {
-        let langs: Vec<Value> = arr
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| is_valid_bcp47_tag(s))
-            .take(MAX_SPELLCHECK_LANGS)
-            .map(|s| json!(s))
-            .collect();
-        if !langs.is_empty() {
-            rune.insert("spellcheckLanguages".into(), Value::Array(langs));
+    for (src, dst) in [("pinchZoomEnabled", "pinchZoom"), ("spellcheckEnabled", "spellcheck")] {
+        if let Some(b) = native_settings.get(src).and_then(Value::as_bool) {
+            rune.insert(dst.into(), Value::Bool(b));
         }
     }
-    if let Some(b) = native_settings.get("keepServiceRunning").and_then(Value::as_bool) {
-        rune.insert("keepServiceRunning".into(), json!(b));
+    let langs = clean_str_list(arr_slice(native_settings.get("spellcheckLanguages")), MAX_SPELLCHECK_LANGS, |s| {
+        let trimmed = s.trim();
+        is_valid_bcp47_tag(trimmed).then_some(trimmed)
+    });
+    if !langs.is_empty() {
+        rune.insert("spellcheckLanguages".into(), Value::Array(langs));
     }
-    if let Some(b) = native_settings.get("backgroundNoticeShown").and_then(Value::as_bool) {
-        rune.insert("backgroundNoticeShown".into(), json!(b));
+    if let Some(ns) = native_settings.as_object() {
+        copy_bool_keys(ns, &mut rune, &["keepServiceRunning", "backgroundNoticeShown"]);
     }
     if let Some(raw) = state.get("opencode.global.dat", "chatgpt-plan-welcome.v1", 512)?
         && let Ok(v) = serde_json::from_str::<Value>(&raw)
         && v.get("seen").and_then(Value::as_bool) == Some(true)
     {
-        rune.insert("chatgptPlanWelcomeSeen".into(), json!(true));
+        rune.insert("chatgptPlanWelcomeSeen".into(), Value::Bool(true));
     }
     if let Some(on) = effective_code_mode_timeline {
-        rune.insert("newCodeModeTimeline".into(), json!(on));
+        rune.insert("newCodeModeTimeline".into(), Value::Bool(on));
     }
     if let Some(theme) = &renderer.theme_id {
         rune.insert("theme".into(), json!(theme));
@@ -194,10 +173,10 @@ pub(super) fn extract_settings(
     // 5. Onboarding completion: respect explicit boolean in `opencode.settings`; if absent on an
     //    existing Electron profile (`install-state.ts:1-13`), treat as complete when any settings
     //    or state exist so returning users never get a surprise `Documents/Default Project`.
-    let onboarding_complete = match native_settings.get("firstLaunchOnboardingComplete").and_then(Value::as_bool) {
-        Some(b) => b,
-        None => raw_v3.is_some() || state.has_any(),
-    };
+    let onboarding_complete = native_settings
+        .get("firstLaunchOnboardingComplete")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| raw_v3.is_some() || state.has_any());
 
     Ok(ExtractedSettings {
         raw_v3,
@@ -232,20 +211,12 @@ fn read_valid_object(
 }
 
 fn extract_language(state: &OfficialState<'_>, renderer: &RendererStorage) -> Result<Option<String>, String> {
-    if let Some(raw) = state.get("opencode.global.dat", "language", MAX_LANGUAGE_BYTES)?
-        && let Some(locale) = parse_locale_json(&raw)
-    {
-        return Ok(Some(json!({ "locale": locale }).to_string()));
-    }
-    if let Some(raw) = renderer.global_language_json.as_deref()
-        && let Some(locale) = parse_locale_json(raw)
-    {
-        return Ok(Some(json!({ "locale": locale }).to_string()));
-    }
-    if let Some(locale) = renderer.desktop_language.as_deref().filter(|s| is_valid_locale(s)) {
-        return Ok(Some(json!({ "locale": locale }).to_string()));
-    }
-    Ok(None)
+    let locale = state
+        .get("opencode.global.dat", "language", MAX_LANGUAGE_BYTES)?
+        .and_then(|raw| parse_locale_json(&raw))
+        .or_else(|| renderer.global_language_json.as_deref().and_then(parse_locale_json))
+        .or_else(|| renderer.desktop_language.as_deref().filter(|s| is_valid_locale(s)).map(str::to_owned));
+    Ok(locale.map(|loc| json!({ "locale": loc }).to_string()))
 }
 
 fn parse_locale_json(raw: &str) -> Option<String> {
@@ -267,14 +238,12 @@ fn is_valid_bcp47_tag(s: &str) -> bool {
 /// explicit per-project denial. On collision in `autoApproveProjects`, `false` (deny) ALWAYS wins.
 fn normalize_scoped_project_maps(v3: &mut Map<String, Value>, server_urls: &[String]) {
     let norm_key = |raw: &str| -> Option<(Option<String>, String)> {
-        let Some((scope, project_id)) = raw.split_once('\0') else {
-            return (!raw.is_empty()).then(|| (None, raw.to_owned()));
-        };
-        if project_id.is_empty() || project_id.contains('\0') {
-            return None;
+        if raw.contains('\0') {
+            let (canon, project_id) = split_scrub_scoped(raw)?;
+            Some((Some(canon.clone()), format!("{canon}\0{project_id}")))
+        } else {
+            (!raw.is_empty()).then(|| (None, raw.to_owned()))
         }
-        let canon = scrub_server_key(scope)?;
-        Some((Some(canon.clone()), format!("{canon}\0{project_id}")))
     };
     if let Some(perms) = v3.get_mut("permissions").and_then(Value::as_object_mut)
         && let Some(raw_map) = perms.get("autoApproveProjects").and_then(Value::as_object)
@@ -294,25 +263,22 @@ fn normalize_scoped_project_maps(v3: &mut Map<String, Value>, server_urls: &[Str
         for u in server_urls {
             record_raw(u);
         }
-        for k in raw_map.keys() {
-            if let Some((raw_scope, _)) = k.split_once('\0') {
-                record_raw(raw_scope);
-            }
+        for raw_scope in raw_map.keys().filter_map(|k| k.split_once('\0').map(|(s, _)| s)) {
+            record_raw(raw_scope);
         }
         let mut clean = Map::new();
         for (k, v) in raw_map {
-            let Some(b) = v.as_bool() else { continue };
-            let Some((canon_scope, nk)) = norm_key(k) else { continue };
+            let (Some(b), Some((canon_scope, nk))) = (v.as_bool(), norm_key(k)) else { continue };
             // Fail closed on any colliding canonical scope: keep `false` denials, NEVER import `true`
             // (so one URL's explicit grant cannot broaden approval onto a sibling URL whose default was false).
             if canon_scope.as_deref().is_some_and(|s| all_collisions.contains(s)) {
                 if !b {
-                    clean.insert(nk, json!(false));
+                    clean.insert(nk, Value::Bool(false));
                 }
                 continue;
             }
             let merged = clean.get(&nk).and_then(Value::as_bool).map_or(b, |prev| prev && b);
-            clean.insert(nk, json!(merged));
+            clean.insert(nk, Value::Bool(merged));
         }
         perms.insert("autoApproveProjects".into(), Value::Object(clean));
     }
@@ -321,9 +287,9 @@ fn normalize_scoped_project_maps(v3: &mut Map<String, Value>, server_urls: &[Str
     {
         let mut clean = Map::new();
         for (k, v) in raw_map {
-            let Some(s) = v.as_str() else { continue };
-            let Some((_, nk)) = norm_key(k) else { continue };
-            clean.entry(nk).or_insert_with(|| json!(s));
+            if let (Some(s), Some((_, nk))) = (v.as_str(), norm_key(k)) {
+                clean.entry(nk).or_insert_with(|| json!(s));
+            }
         }
         ws.insert("lastUsed".into(), Value::Object(clean));
     }
