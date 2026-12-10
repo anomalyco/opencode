@@ -228,7 +228,7 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
     if name != "read" || *status != ToolStatus::Completed {
         return None;
     }
-    let directory = s.session(session).map(|i| i.directory.as_str()).unwrap_or("");
+    let directory = s.session_untracked(session).map(|i| i.directory.as_str()).unwrap_or("");
     let sum = call.summary();
     let raw = sum
         .input

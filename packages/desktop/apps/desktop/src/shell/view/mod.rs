@@ -94,7 +94,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     session_view::knobs::sync_tables(&s.diag.knobs);
     s.appearance_state.motion.note_system(cx.system_reduced_motion());
     // Pages draw in the app's scheme, as Desktop's follow its `nativeTheme.themeSource`.
-    s.workspace_panes.browser.host.set_color_scheme(s.dark(cx));
+    rune::Tracked::untracked(&s.workspace_panes.browser).host.set_color_scheme(s.dark(cx));
     // Desktop's `(max-width: 767px)`: the shell's width, read once it crosses or while narrow.
     let width = cx.layout_with("zoom", move |r| r[2].min(crate::narrow::machine::BREAKPOINT));
     let was_narrow = s.layout.narrow.is_narrow();
@@ -136,7 +136,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     // in Desktop's DOM.
     cx.web_focus();
     // The debug bar's FOCUS: every control shows its focus ring.
-    if s.plugins.force_focus {
+    if rune::Tracked::untracked(&s.plugins).force_focus {
         cx.force_focus_rings();
     }
     // Tooltips are Desktop's compact `Tooltip` (`tooltip.css`, `opencode#66789`), placed and timed
@@ -661,6 +661,7 @@ fn draft_region(s: &App, p: &Pal, panel_w: f32) -> El {
             crate::plugin_host::services::composer_state::ghost_version(s),
         ),
         (s.kernel.slots.version(&crate::egg::EGG), s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE), draft_location::used_state()),
+        composer::selected_model_badge(s),
         (
             rune::Tracked::untracked(&s.composer),
             composer::composer_launch_token(s),

@@ -75,7 +75,7 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
         let active = !s.settings_open() && *s.route == Route::here(info.id.to_string());
         if info.parent.is_some()
             && !active
-            && s.ancestors(&info.id).skip(1).any(|a| s.session(a).is_some_and(|p| p.archived.is_some()))
+            && s.ancestors(&info.id).skip(1).any(|a| s.session_untracked(a).is_some_and(|p| p.archived.is_some()))
         {
             continue;
         }

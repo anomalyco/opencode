@@ -111,10 +111,10 @@ impl PickerHost for App {
     }
     /// `+` connects an integration (`select-dialog.tsx:1010-1034`), then the sliders.
     fn model_budget(&self, key: &str) -> Option<(String, bool)> {
-        self.plugins.model_badge(key)
+        rune::Tracked::untracked(&self.plugins).model_badge(key)
     }
     fn model_budget_left(&self, key: &str) -> Option<f64> {
-        self.plugins.model_budget_left(key)
+        rune::Tracked::untracked(&self.plugins).model_budget_left(key)
     }
     fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo> {
         let group = session_view::pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
@@ -138,7 +138,7 @@ impl PickerHost for App {
             workspace,
             accounts,
             has_go: group.has_go(),
-            go_usage: self.plugins.go_usage(),
+            go_usage: rune::Tracked::untracked(&self.plugins).go_usage(),
         })
     }
     fn picker_activate_account(&mut self, account_id: &str, label: &str, _tx: &mut Tx) {

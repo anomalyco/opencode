@@ -132,7 +132,7 @@ macro_rules! delegate_app_host_methods {
     (@one sessions) => { fn sessions(&self) -> &[opencode_kit::model::SessionInfo] { &self.sessions } };
     (@one sessions_mut_opt) => { fn sessions_mut(&mut self) -> Option<&mut Vec<opencode_kit::model::SessionInfo>> { Some(&mut self.sessions) } };
     (@one session) => { fn session(&self, id: &str) -> Option<&opencode_kit::model::SessionInfo> { crate::App::session(self, id) } };
-    (@one session_directory) => { fn session_directory(&self, sid: &str) -> Option<&str> { crate::App::session(self, sid).map(|s| s.directory.as_str()) } };
+    (@one session_directory) => { fn session_directory(&self, sid: &str) -> Option<&str> { crate::App::session_untracked(self, sid).map(|s| s.directory.as_str()) } };
     (@one session_active_ms) => { fn session_active_ms(&self, session: &opencode_kit::model::SessionInfo) -> i64 { self.recent_page.active_ms(session) } };
     (@one push_session) => { fn push_session(&mut self, session: opencode_kit::model::SessionInfo) { self.sessions.push(session); } };
     (@one prefetch_session) => { fn prefetch_session(&self, id: &str) { crate::App::prefetch_session(self, id); } };
@@ -148,7 +148,7 @@ macro_rules! delegate_app_host_methods {
         fn composer(&self) -> &rune::TextEdit { &self.composer }
         fn composer_mut(&mut self) -> &mut rune::TextEdit { &mut self.composer }
     };
-    (@one is_composer_focused) => { fn is_composer_focused(&self) -> bool { self.composer.focused } };
+    (@one is_composer_focused) => { fn is_composer_focused(&self) -> bool { rune::Tracked::untracked(&self.composer).focused } };
     (@one composer_focused) => { fn composer_focused(&self) -> bool { self.composer.focused } };
     (@one set_composer_focused) => { fn set_composer_focused(&mut self, focused: bool) { self.composer.focused = focused; } };
     (@one is_side_focused) => { fn is_side_focused(&self) -> bool { self.kernel.slots.get(&crate::panels::SIDE).focus.is_focused() } };
@@ -646,7 +646,7 @@ fn working_stamp(s: &App) -> WorkingStamp {
     WorkingStamp {
         liveness: WorkingLivenessStamp {
             cells: [
-                cell_tv(&s.running), cell_tv(&s.inboxes), cell_tv(&s.pending), cell_tv(&s.sessions),
+                cell_tv(&s.running), cell_tv(&s.inboxes), cell_tv(&s.pending), crate::session_cost::sessions_structural_version(s),
                 cell_tv(&s.stops), cell_tv(&s.queue.starts), cell_tv(&s.unsent), cell_tv(&s.source),
             ],
             transcripts_cell: Tracked::id(&s.transcripts),

@@ -252,7 +252,7 @@ pub(crate) fn context_snapshot(s: &App, sid: &str, t: Option<&Transcript>) -> Co
 }
 
 #[inline]
-fn with_colon_key<R>(a: &str, b: &str, f: impl FnOnce(&str) -> R) -> R {
+pub(crate) fn with_colon_key<R>(a: &str, b: &str, f: impl FnOnce(&str) -> R) -> R {
     let len = a.len().saturating_add(1).saturating_add(b.len());
     if len <= 128 {
         let mut buf = [0u8; 128];

@@ -168,7 +168,7 @@ struct Fingerprint {
     ends_ver: u64,
     running_ver: u64,
     starts_ver: u64,
-    sessions_ver: u64,
+    sessions_ver: (u64, u64),
     find_ver: u64,
     fork_ver: u64,
     jump_ver: u64,
@@ -187,7 +187,7 @@ impl Fingerprint {
             ends_ver: Tracked::version(&s.timeline_fx.ends),
             running_ver: Tracked::version(&s.running),
             starts_ver: Tracked::version(&s.queue.starts),
-            sessions_ver: Tracked::version(&s.sessions),
+            sessions_ver: crate::session_cost::sessions_structural_version(s),
             find_ver: slots.try_tracked(&crate::find::FIND).map_or(0, Tracked::version),
             fork_ver: slots.try_tracked(&crate::fork::FORK).map_or(0, Tracked::version),
             jump_ver: slots.try_tracked(&crate::message_nav::JUMP).map_or(0, Tracked::version),
@@ -441,45 +441,45 @@ impl App {
         }
         let fp = Fingerprint::capture(self);
         let now = Instant::now();
-        // Read-only fast path: skip taking `&mut self.pages` when nothing changed and no timer fired.
-        if !Tracked::untracked(&self.pages).cold_pack.needs_poll(fp, now) {
+        // Read-only fast path: skip borrowing `cold_pack` mutably when nothing changed and no timer fired.
+        if !Tracked::untracked(&self.pages).cold_pack.borrow().needs_poll(fp, now) {
             return false;
         }
-        if self.pages.cold_pack.wake_slot == WakeSlot::CancelPending {
-            self.pages.cold_pack.wake_slot = WakeSlot::Synced;
-            tx.cancel_wake(COLD_PACK_WAKE_KEY);
-        }
-        if fp.transcripts_len == 0 {
-            self.pages.cold_pack.idle.clear();
-            let _ = self.transcript_edits.take_unpacked();
-            self.pages.cold_pack.last_fp = Some(fp);
-            if matches!(
-                step_phase(&mut self.pages.cold_pack.phase, PhaseEvent::Completed { next_due: None }, now),
-                PhaseEffect::CancelWake
-            ) {
+        {
+            let mut driver = Tracked::untracked(&self.pages).cold_pack.borrow_mut();
+            if driver.wake_slot == WakeSlot::CancelPending {
+                driver.wake_slot = WakeSlot::Synced;
                 tx.cancel_wake(COLD_PACK_WAKE_KEY);
             }
-            return false;
+            if fp.transcripts_len == 0 {
+                driver.idle.clear();
+                let _ = self.transcript_edits.take_unpacked();
+                driver.last_fp = Some(fp);
+                if matches!(
+                    step_phase(&mut driver.phase, PhaseEvent::Completed { next_due: None }, now),
+                    PhaseEffect::CancelWake
+                ) {
+                    tx.cancel_wake(COLD_PACK_WAKE_KEY);
+                }
+                return false;
+            }
+            let event = if driver.last_fp != Some(fp) {
+                PhaseEvent::StateChanged
+            } else {
+                PhaseEvent::Tick
+            };
+            if !matches!(step_phase(&mut driver.phase, event, now), PhaseEffect::Run) {
+                return false;
+            }
+            driver.last_fp = Some(fp);
         }
-        let event = if self.pages.cold_pack.last_fp != Some(fp) {
-            PhaseEvent::StateChanged
-        } else {
-            PhaseEvent::Tick
-        };
-        if !matches!(step_phase(&mut self.pages.cold_pack.phase, event, now), PhaseEffect::Run) {
-            return false;
-        }
-        self.pages.cold_pack.last_fp = Some(fp);
 
         let active_server = crate::servers::runtime::active(self);
         let active_id: Option<String> = match Tracked::untracked(&self.route) {
             Route::Session { server, id } if server == active_server => Some(id.clone()),
             _ => None,
         };
-        for (id, at) in self.transcript_edits.take_unpacked() {
-            let is_active = active_id.as_deref() == Some(id.as_str());
-            self.pages.cold_pack.note_unpacked(id, at, is_active);
-        }
+        let unpacked = self.transcript_edits.take_unpacked();
         let active_busy = active_id.as_deref().is_some_and(|aid| {
             let running = Tracked::untracked(&self.running);
             let sessions = Tracked::untracked(&self.sessions);
@@ -493,12 +493,19 @@ impl App {
                         || is_line_draining(line_hold, aid, &t.messages)
                 })
         });
-        self.pages.cold_pack.sync_idle(
-            Tracked::untracked(&self.transcripts),
-            active_id.as_deref(),
-            active_busy,
-            now,
-        );
+        {
+            let mut driver = Tracked::untracked(&self.pages).cold_pack.borrow_mut();
+            for (id, at) in unpacked {
+                let is_active = active_id.as_deref() == Some(id.as_str());
+                driver.note_unpacked(id, at, is_active);
+            }
+            driver.sync_idle(
+                Tracked::untracked(&self.transcripts),
+                active_id.as_deref(),
+                active_busy,
+                now,
+            );
+        }
 
         let (chosen, mut next_due) = self.pick_cold_candidate(active_id.as_deref(), now);
         let mut active_packed = false;
@@ -517,10 +524,17 @@ impl App {
                 next_due = min_instant(next_due, Some(now + CHUNK_PACE));
             }
         }
-        match step_phase(&mut self.pages.cold_pack.phase, PhaseEvent::Completed { next_due }, now) {
+        let effect = {
+            let mut driver = Tracked::untracked(&self.pages).cold_pack.borrow_mut();
+            step_phase(&mut driver.phase, PhaseEvent::Completed { next_due }, now)
+        };
+        match effect {
             PhaseEffect::WakeAfter(wait) => tx.wake_after_key(COLD_PACK_WAKE_KEY, wait),
             PhaseEffect::CancelWake => tx.cancel_wake(COLD_PACK_WAKE_KEY),
             PhaseEffect::None | PhaseEffect::Run => {}
+        }
+        if active_packed {
+            Tracked::touch(&self.pages);
         }
         active_packed
     }

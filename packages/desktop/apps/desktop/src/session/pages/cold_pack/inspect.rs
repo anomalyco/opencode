@@ -90,7 +90,7 @@ impl<'a> ColdPackInspector<'a> {
     }
 
     pub(crate) fn timing(&self, now: Instant) -> ColdPackTiming {
-        Tracked::untracked(&self.app.pages).cold_pack.timing(now)
+        Tracked::untracked(&self.app.pages).cold_pack.borrow().timing(now)
     }
 
     pub(crate) fn classify_active(&self, sid: &str, t: &Transcript, now: Instant) -> TranscriptPackClass {
@@ -102,7 +102,6 @@ impl<'a> ColdPackInspector<'a> {
         let pages = Tracked::untracked(&app.pages);
         let running = Tracked::untracked(&app.running);
         let starts = Tracked::untracked(&app.queue.starts);
-        let sessions = Tracked::untracked(&app.sessions);
         let active_server = app.checkout.active_untracked();
         let server = pages.server();
         let rewind = app.kernel.slots.try_untracked(&crate::rewind::REWIND);
@@ -124,7 +123,7 @@ impl<'a> ColdPackInspector<'a> {
                 pages.histories.get(server, sid),
                 Some(History::Expanding { .. } | History::Filling { .. } | History::Loading { .. })
             )
-            || sessions.iter().any(|s| s.id == sid && s.has_revert())
+            || app.session_untracked(sid).is_some_and(SessionInfo::has_revert)
             || app.composer_ext.attach.echoes.iter().any(|(s, _, _)| s.as_str() == sid)
             || rewind.is_some_and(|r| r.busy(sid) || r.taking_back(sid))
             || forking == Some(sid)
@@ -184,7 +183,8 @@ impl<'a> ColdPackInspector<'a> {
         if t.has_unsettled_work(0..t.messages.len()) {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::UnsettledWork), keep_tail, None);
         }
-        match pages.cold_pack.idle.get(sid).copied() {
+        let tab_idle = pages.cold_pack.borrow().idle.get(sid).copied();
+        match tab_idle {
             Some(TabIdle::Cooling { since, grace_until }) => {
                 let mut due = since + BG_IDLE;
                 if let Some(g) = grace_until {
@@ -263,7 +263,8 @@ impl<'a> ColdPackInspector<'a> {
         }
 
         let pages = Tracked::untracked(&app.pages);
-        let TabIdle::Active { idle_since, grace_until } = pages.cold_pack.idle.get(sid).copied()? else {
+        let tab_idle = pages.cold_pack.borrow().idle.get(sid).copied();
+        let Some(TabIdle::Active { idle_since, grace_until }) = tab_idle else {
             return None;
         };
         let mut due = idle_since + ACTIVE_IDLE;

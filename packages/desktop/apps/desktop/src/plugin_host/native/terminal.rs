@@ -320,9 +320,9 @@ pub fn screen_version(app: &App, session: &str) -> u64 {
     (
         a11y,
         term.bell.is_ringing(now),
-        app.plugins.window_blurred.get(),
+        rune::Tracked::untracked(&app.plugins).window_blurred.get(),
         a11y && term.cursor_lit(now),
-        app.composer.focused,
+        rune::Tracked::untracked(&app.composer).focused,
         side.focus.is_focused(),
         side.active_pane_focus,
     )
@@ -359,7 +359,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             &sid,
             &id,
             size,
-            app.plugins.panel_scale.get(),
+            rune::Tracked::untracked(&app.plugins).panel_scale.get(),
             a.flag("focused"),
         ))
     })

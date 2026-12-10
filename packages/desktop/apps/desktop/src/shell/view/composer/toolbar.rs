@@ -16,6 +16,10 @@ use super::picker_trigger;
 pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     let editing_ready = s.queue_editing().is_some() && session_view::composer::ready(s);
     let selected = s.selection();
+    let presets = s.picker_model_presets();
+    let badge_stamp = (!presets)
+        .then(|| super::model_badge_stamp_for(s, &selected.model.provider, &selected.model.id))
+        .flatten();
     let key = super::super::header::scoped(scope, "composer-toolbar-items");
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -27,7 +31,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
         (queues, editing_ready),
-        (selected.model, selected.agent, s.picker_show_agent()),
+        (&selected.model, &selected.agent, s.picker_show_agent(), presets, badge_stamp),
     );
     vec![rune::region_with(key.clone(), inputs, || {
         row()
@@ -38,7 +42,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
             .h(28.0)
             .gap(2.0)
             .center_y()
-            .children(items_inner(s, p, scope, queues, editing_ready))
+            .children(items_inner(s, p, scope, queues, editing_ready, &selected, presets, badge_stamp))
     })]
 }
 
@@ -47,6 +51,10 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
 /// wide-to-dock launches glide them together with `submit-slot` along the shrinking right edge.
 pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
     let selected = s.selection();
+    let presets = s.picker_model_presets();
+    let badge_stamp = (!presets)
+        .then(|| super::model_badge_stamp_for(s, &selected.model.provider, &selected.model.id))
+        .flatten();
     let key = super::super::header::scoped(scope, "composer-toolbar-trailing");
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -57,7 +65,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        (selected.model, selected.agent, s.picker_show_agent()),
+        (&selected.model, &selected.agent, s.picker_show_agent(), presets, badge_stamp),
     );
     vec![rune::region_with(key.clone(), inputs, || {
         row()
@@ -65,33 +73,55 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
             .h(28.0)
             .center_y()
             .shrink()
-            .children(trailing_inner(s, p, scope))
+            .children(trailing_inner(s, p, scope, &selected, presets, badge_stamp))
     })]
+}
+
+fn resolve_badge(
+    s: &App,
+    model: &opencode_kit::model::ModelRef,
+    badge_stamp: Option<(bool, Option<u64>)>,
+) -> Option<(String, bool)> {
+    match badge_stamp {
+        Some((true, _)) => Some((t!("model.tag.free").into(), false)),
+        Some((false, Some(_))) => super::super::header::plugins::with_colon_key(&model.provider, &model.id, |key| {
+            session_view::pickers::view::model_trigger_badge(s, key)
+        }),
+        _ => None,
+    }
 }
 
 /// Builds the leading toolbar items and `room` spacer. In a narrow window its pickers fold, a step
 /// at a time (`narrow::Toolbar`), so Send never clips (p263).
-fn items_inner(s: &App, p: &Pal, scope: &str, queues: bool, editing_ready: bool) -> Vec<El> {
-    let selected = s.selection();
-    let model = selected.model;
+#[allow(clippy::too_many_arguments)]
+fn items_inner(
+    s: &App,
+    p: &Pal,
+    scope: &str,
+    queues: bool,
+    editing_ready: bool,
+    selected: &crate::pickers::Selection,
+    presets: bool,
+    badge_stamp: Option<(bool, Option<u64>)>,
+) -> Vec<El> {
+    let model = &selected.model;
     let effort = if model::is_default_effort(&model.variant) {
         t!("common.default").into()
     } else {
         model::effort_label(&model.variant)
     };
     let agent = s.picker_show_agent().then(|| model::capitalize(&selected.agent));
-    let presets = s.picker_model_presets();
-    let model_name = s.composer_ext.pickers.model_name(&model);
-    let provider = s.composer_ext.pickers.provider_label(&model);
+    let model_name = s.composer_ext.pickers.model_name(model);
+    let provider = s.composer_ext.pickers.provider_label(model);
     let model_w = if presets {
         session_view::pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
     } else {
-        session_view::pickers::view::model_label_w(&s.diag.knobs, &model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI))
+        session_view::pickers::view::model_label_w(&s.diag.knobs, model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI))
     };
     let has_mic = crate::dictation::toolbar(s, p).is_some();
     let dictating = crate::dictation::is_active(s);
     let default_effort = model.variant.is_empty() || model.variant == "default";
-    let badge = (!presets).then(|| session_view::pickers::view::model_trigger_badge(s, &model.key())).flatten();
+    let badge = resolve_badge(s, model, badge_stamp);
     let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
     let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), model_w, badge_text, effort, has_mic, dictating);
     let fold = fold_with((!presets && s.has_effort()).then_some(effort.as_str()).filter(|_| !default_effort));
@@ -111,7 +141,7 @@ fn items_inner(s: &App, p: &Pal, scope: &str, queues: bool, editing_ready: bool)
             session_view::pickers::view::model_trigger(
                 s,
                 p,
-                &model,
+                model,
                 provider.as_deref(),
                 &model_name,
                 badge.as_ref().map(|(l, d)| (l.as_str(), *d)),
@@ -143,7 +173,14 @@ fn items_inner(s: &App, p: &Pal, scope: &str, queues: bool, editing_ready: bool)
     out
 }
 
-fn trailing_inner(s: &App, p: &Pal, scope: &str) -> Vec<El> {
+fn trailing_inner(
+    s: &App,
+    p: &Pal,
+    scope: &str,
+    selected: &crate::pickers::Selection,
+    presets: bool,
+    badge_stamp: Option<(bool, Option<u64>)>,
+) -> Vec<El> {
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
     let mic = crate::dictation::toolbar(s, p);
     let dictating = crate::dictation::is_active(s);
@@ -154,7 +191,7 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str) -> Vec<El> {
         out.push(crate::add_menu::exit_shell_button(p, s.layout.narrow.sm()).mr(12.0));
     }
     if let Some(m) = mic {
-        let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating).mic);
+        let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating, selected, presets, badge_stamp).mic);
         if show_mic {
             out.push(m.mr(2.0).transition(rune::Transition::none()));
         }
@@ -162,25 +199,30 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str) -> Vec<El> {
     out
 }
 
-fn fold_for_mic(s: &App, scope: &str, dictating: bool) -> narrow::Toolbar {
-    let selected = s.selection();
-    let model = selected.model;
+fn fold_for_mic(
+    s: &App,
+    scope: &str,
+    dictating: bool,
+    selected: &crate::pickers::Selection,
+    presets: bool,
+    badge_stamp: Option<(bool, Option<u64>)>,
+) -> narrow::Toolbar {
+    let model = &selected.model;
     let effort = if model::is_default_effort(&model.variant) {
         t!("common.default").into()
     } else {
         model::effort_label(&model.variant)
     };
     let agent = s.picker_show_agent().then(|| model::capitalize(&selected.agent));
-    let presets = s.picker_model_presets();
-    let model_name = s.composer_ext.pickers.model_name(&model);
-    let provider = s.composer_ext.pickers.provider_label(&model);
+    let model_name = s.composer_ext.pickers.model_name(model);
+    let provider = s.composer_ext.pickers.provider_label(model);
     let model_w = if presets {
         session_view::pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
     } else {
-        session_view::pickers::view::model_label_w(&s.diag.knobs, &model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI))
+        session_view::pickers::view::model_label_w(&s.diag.knobs, model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI))
     };
     let default_effort = model.variant.is_empty() || model.variant == "default";
-    let badge = (!presets).then(|| session_view::pickers::view::model_trigger_badge(s, &model.key())).flatten();
+    let badge = resolve_badge(s, model, badge_stamp);
     let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
     let eff = (!presets && s.has_effort()).then_some(effort.as_str()).filter(|_| !default_effort);
     folds(s, scope, agent.as_deref(), model_w, badge_text, eff, true, dictating)

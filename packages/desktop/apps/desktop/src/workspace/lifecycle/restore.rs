@@ -84,6 +84,7 @@ impl RestoreHost for App {
 
     fn restore_versions(&self) -> Option<RestoreVersions> {
         let slots = &self.kernel.slots;
+        let (sessions_id, sessions_ver) = crate::session_cost::sessions_structural_version(self);
         Some(RestoreVersions {
             route: rune::Tracked::version(&self.route),
             tabs: rune::Tracked::version(&self.tabs),
@@ -101,7 +102,7 @@ impl RestoreHost for App {
             home_state: slots.version(&crate::projects::HOME_STATE),
             settings_screen: slots.version(&crate::settings::SETTINGS_SCREEN),
             settings_pages: slots.version(&crate::settings::SETTINGS_PAGES),
-            sessions: rune::Tracked::version(&self.sessions),
+            sessions: sessions_id ^ sessions_ver.rotate_left(17),
             checkout: self.checkout.version(),
             launch: rune::Tracked::version(&self.launch),
             hydrated: slots.untracked(&RESTORE).hydrated(),

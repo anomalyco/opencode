@@ -58,7 +58,9 @@ pub struct State {
     /// `session.revert.committed` boundary (`opencode#68219`).
     revert_replace: HashMap<String, HashSet<Box<str>>>,
     /// Incremental 1-chunk-per-poll cooldown driver for cold transcript compression.
-    cold_pack: cold_pack::Driver,
+    /// Interior-mutable so bookkeeping-only `poll_cold_pack` ticks never call `DerefMut` on
+    /// `Tracked<State>` (which `timeline-fade` subscribes to via `more_above`).
+    cold_pack: std::cell::RefCell<cold_pack::Driver>,
 }
 
 /// How long the server may stay silent before the app says so.
@@ -105,7 +107,7 @@ impl State {
         let server = self.server().to_owned();
         self.evict_ready_and_bridges(keep, true);
         self.histories.retain(&server, keep);
-        self.cold_pack.retain(keep);
+        self.cold_pack.get_mut().retain(keep);
     }
 
     /// Drops one closed session's prefetched page, history, gap, and bridge immediately.
@@ -114,7 +116,7 @@ impl State {
         let server = self.server().to_owned();
         self.evict_ready_and_bridges(|k| k != id, false);
         self.histories.forget(&server, id);
-        self.cold_pack.forget(id);
+        self.cold_pack.get_mut().forget(id);
     }
 
     /// The user messages of the pages in the reader's cache, which a tab shows when it opens.

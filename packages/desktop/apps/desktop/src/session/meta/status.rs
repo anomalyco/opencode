@@ -551,22 +551,26 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let layout = s.tab_layout();
-    let active_srv = crate::servers::runtime::active(s).clone();
-    let active_open = match &*s.route {
-        Route::Session { id, server } if *server == active_srv && !s.queue.starts.has(id) => Some(id.clone()),
-        _ => None,
+    let (deferring, settled) = {
+        let active_srv = crate::servers::runtime::active(s);
+        let active_open = match &*s.route {
+            Route::Session { id, server } if server == active_srv && !s.queue.starts.has(id) => Some(id.as_str()),
+            _ => None,
+        };
+        let deferring = active_open.is_some_and(|id| {
+            crate::session::meta::open::is_side_effects_armed(s, active_srv, id)
+        });
+        let settled = !deferring && active_tab_settled(s, active_open);
+        (deferring, settled)
     };
-    let deferring = active_open.as_deref().is_some_and(|id| {
-        crate::session::meta::open::is_side_effects_armed(s, &active_srv, id)
-    });
-    let settled = !deferring && active_tab_settled(s, active_open.as_deref());
     let stamp_of = |s: &App, settled: bool| -> StatusPollStamp {
+        let (sessions_id, sessions_ver) = crate::session_cost::sessions_lineage_version(s);
         let flags = u8::from(layout == TabLayout::Inbox)
             | (u8::from(settled) << 1)
             | (u8::from(deferring) << 2);
         (
             [
-                rune::Tracked::version(&s.sessions),
+                sessions_ver,
                 rune::Tracked::version(&s.running),
                 rune::Tracked::version(&s.requests),
                 rune::Tracked::version(&s.pending),
@@ -578,7 +582,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 rune::Tracked::version(&s.stops),
             ],
             [
-                rune::Tracked::id(&s.sessions),
+                sessions_id,
                 rune::Tracked::id(&s.running),
                 rune::Tracked::id(&s.requests),
                 rune::Tracked::id(&s.pending),
@@ -596,6 +600,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if !(settled && rr.has_timers()) && rr.poll_stamp.get() == Some(stamp_of(s, settled)) {
         return false;
     }
+    let active_srv = crate::servers::runtime::active(s).clone();
+    let active_open = match &*s.route {
+        Route::Session { id, server } if *server == active_srv && !s.queue.starts.has(id) => Some(id.clone()),
+        _ => None,
+    };
     // Active tab goes immediately (`P0`), ahead of all background tab sync, unless rapid-repeat
     // route side effects are still coalescing for this intermediate tab.
     if !deferring

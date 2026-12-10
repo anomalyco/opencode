@@ -64,7 +64,7 @@ fn format_trigger_money(value: f64) -> String {
 /// budgets show no badge.
 pub fn model_trigger_badge<S: PickerHost>(s: &S, model_key: &str) -> Option<(String, bool)> {
     let cat = &*s.pickers().catalog;
-    let model = cat.models.iter().find(|m| m.key.as_ref() == model_key)?;
+    let model = cat.models.find_key(model_key)?;
     if model.free {
         return Some((opencode_i18n::t!("model.tag.free").into(), false));
     }

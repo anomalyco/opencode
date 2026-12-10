@@ -27,7 +27,7 @@ mod native {
     /// Seconds between two looks at what the list would show.
     const EVERY: f64 = 2.0;
 
-    type JumpStamp = (bool, u64, u64, u64, u64, u64);
+    type JumpStamp = (bool, (u64, u64), u64, u64, u64, u64);
 
     /// When the jump list was last looked at and the input versions last emitted (stored in `App::kernel.slots`).
     #[derive(Default)]
@@ -47,7 +47,7 @@ mod native {
         let is_sidecar = crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s));
         let stamp: JumpStamp = (
             is_sidecar,
-            rune::Tracked::version(&s.sessions),
+            crate::session_cost::sessions_structural_version(s),
             rune::Tracked::version(&s.projects),
             rune::Tracked::version(&s.project_state.used),
             rune::Tracked::version(&s.recent_page),

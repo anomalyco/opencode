@@ -129,7 +129,7 @@ impl TerminalSurfaceHost for App {
     }
 
     fn is_window_blurred(&self) -> bool {
-        self.plugins.window_blurred.get()
+        rune::Tracked::untracked(&self.plugins).window_blurred.get()
     }
 
     fn terminal_font(&self) -> (usize, &str) {
