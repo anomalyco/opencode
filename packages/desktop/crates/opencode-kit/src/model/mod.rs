@@ -42,7 +42,7 @@ pub(crate) use attachment::extras_changed;
 use attachment::parse_attachments;
 pub use compaction::{Compaction, CompactionStatus};
 pub use console_extensions::{CONSOLE_URL, ConsoleMcp, ConsoleMcpLinks, ConsoleWorkspace, console_mcp_links, console_mcps, console_skill_link, console_workspace};
-pub use go_refusal::{GoAction, GoActionKind, GoFundingSource, GoReason, GoRefusal, GoWindow, decode_go_limit_legacy, decode_go_refusal, has_raw_go_action, legacy_go_link, parse_iso_ms};
+pub use go_refusal::{GoAction, GoActionKind, GoFundingSource, GoProduct, GoReason, GoRefusal, GoWindow, decode_go_limit_legacy, decode_go_refusal, has_raw_go_action, legacy_go_link, parse_iso_ms};
 pub use inbox::{Delivery, Inbox, InboxChange, InboxItem, NoticeEffect, NoticeEvent, NoticeState, forget_inbox_payload, inbox_payload, parse_inbox_item, step_notice};
 pub use intern::{
     InternedDir, InternedStr, InternedToolName, OptInternedStr, OptParentId, OptSharedStr,

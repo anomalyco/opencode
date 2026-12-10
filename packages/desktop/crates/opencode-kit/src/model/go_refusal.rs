@@ -100,6 +100,46 @@ impl GoWindow {
     }
 }
 
+/// The plan a Go refusal's `product` names (`GoRefusal.planName`,
+/// `packages/schema/src/go-refusal.ts`): `Go`, `Go Plus`, or `Go Teams`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GoProduct {
+    #[default]
+    Go,
+    GoPlus,
+    GoTeams,
+}
+
+impl GoProduct {
+    /// Parses a refusal's `product` field (`"go-plus"`, `"go-teams"`, or default `Go`).
+    pub fn from_product(product: Option<&str>) -> Self {
+        match product {
+            Some("go-teams") => Self::GoTeams,
+            Some("go-plus") => Self::GoPlus,
+            _ => Self::Go,
+        }
+    }
+
+    /// Short plan name as notices and action buttons say it: `"Go"`, `"Go Plus"`, or `"Go Teams"`.
+    pub fn plan_name(self) -> &'static str {
+        match self {
+            Self::Go => "Go",
+            Self::GoPlus => "Go Plus",
+            Self::GoTeams => "Go Teams",
+        }
+    }
+
+    /// Full plan name prefixed with `OpenCode`: `"OpenCode Go"`, `"OpenCode Go Plus"`, or
+    /// `"OpenCode Go Teams"`.
+    pub fn opencode_name(self) -> &'static str {
+        match self {
+            Self::Go => "OpenCode Go",
+            Self::GoPlus => "OpenCode Go Plus",
+            Self::GoTeams => "OpenCode Go Teams",
+        }
+    }
+}
+
 /// Decoded `metadata` from OpenCode Console's Go refusal envelope.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GoRefusal {

@@ -11,7 +11,7 @@
 use opencode_i18n::t;
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::model::{
-    GoAction, GoActionKind, GoFundingSource, GoReason, GoWindow, decode_go_limit_legacy,
+    GoAction, GoActionKind, GoFundingSource, GoProduct, GoReason, GoWindow, decode_go_limit_legacy,
     decode_go_refusal, has_raw_go_action, legacy_go_link,
 };
 use opencode_ui::focus::FocusExt;
@@ -53,7 +53,7 @@ pub enum GoNextKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GoNext {
     pub kind: GoNextKind,
-    pub product_teams: bool,
+    pub product: GoProduct,
     pub actions: Vec<GoAction>,
 }
 
@@ -169,7 +169,7 @@ fn model_key_for(s: &App, session_id: &str) -> Option<String> {
 /// (`next()` in `packages/app/src/session/composer/go-limit-tray.tsx:136-216`).
 fn decode_next(ty: &str, status: Option<u16>, body: Option<&str>) -> Option<GoNext> {
     let refusal = decode_go_refusal(body)?;
-    let product_teams = refusal.product.as_deref() == Some("go-teams");
+    let product = GoProduct::from_product(refusal.product.as_deref());
     let raw_action = has_raw_go_action(body);
     let actions: Vec<GoAction> = [refusal.action, refusal.secondary].into_iter().flatten().collect();
 
@@ -183,7 +183,7 @@ fn decode_next(ty: &str, status: Option<u16>, body: Option<&str>) -> Option<GoNe
                 go_balance: source == GoFundingSource::GoBalance,
                 admin_only: actions.is_empty(),
             },
-            product_teams,
+            product,
             actions,
         });
     }
@@ -194,7 +194,7 @@ fn decode_next(ty: &str, status: Option<u16>, body: Option<&str>) -> Option<GoNe
         if admin_only && (refusal.workspace.is_none() || raw_action) {
             return None;
         }
-        return Some(GoNext { kind: GoNextKind::Limit { window, admin_only }, product_teams, actions });
+        return Some(GoNext { kind: GoNextKind::Limit { window, admin_only }, product, actions });
     }
 
     if actions.is_empty() {
@@ -202,18 +202,18 @@ fn decode_next(ty: &str, status: Option<u16>, body: Option<&str>) -> Option<GoNe
     }
 
     match refusal.reason? {
-        GoReason::Ended => Some(GoNext { kind: GoNextKind::AccessEnded, product_teams, actions }),
+        GoReason::Ended => Some(GoNext { kind: GoNextKind::AccessEnded, product, actions }),
         GoReason::Lapsed => {
             let body_kind = match actions.first().map(|a| a.kind) {
                 Some(GoActionKind::Pay) => LapsedBody::Pay,
                 Some(GoActionKind::UpdatePayment) => LapsedBody::UpdatePayment,
                 _ => LapsedBody::None,
             };
-            Some(GoNext { kind: GoNextKind::AccessLapsed { body_kind }, product_teams, actions })
+            Some(GoNext { kind: GoNextKind::AccessLapsed { body_kind }, product, actions })
         }
         GoReason::Paused => Some(GoNext {
             kind: GoNextKind::AccessPaused { resumes_at: refusal.resumes_at },
-            product_teams,
+            product,
             actions,
         }),
         GoReason::None | GoReason::Upcoming => None,
@@ -355,8 +355,8 @@ fn window_label(window: GoWindow) -> &'static str {
     }
 }
 
-fn action_label(kind: GoActionKind, product_teams: bool) -> String {
-    let product = if product_teams { "Go Teams" } else { "Go" };
+fn action_label(kind: GoActionKind, product: GoProduct) -> String {
+    let product = product.plan_name();
     match kind {
         GoActionKind::Renew => t!("session.goAction.renew", product = product),
         GoActionKind::Pay => t!("session.goAction.pay").to_owned(),
@@ -369,7 +369,7 @@ fn action_label(kind: GoActionKind, product_teams: bool) -> String {
 }
 
 fn next_title_and_body(next: &GoNext) -> (String, Option<String>) {
-    let product = if next.product_teams { "Go Teams" } else { "Go" };
+    let product = next.product.plan_name();
     match next.kind {
         GoNextKind::EmptyBalance { go_balance, admin_only } => {
             let title = if go_balance {
@@ -454,7 +454,7 @@ pub(crate) fn tray(s: &App, p: &Pal, session_id: &str) -> Option<El> {
     match &current.next {
         Some(next) => {
             for (index, action) in next.actions.iter().enumerate() {
-                let label = action_label(action.kind, next.product_teams);
+                let label = action_label(action.kind, next.product);
                 action_els.push(link_btn(format!("session-go-next-{index}"), label, action.url.clone(), index == 0 && !has_free));
             }
         }
