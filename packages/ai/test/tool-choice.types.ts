@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 import { ai, LanguageModel, tool, ToolDefinition, type Tool } from "../src/effect.js"
-import { AI } from "../src/index.js"
+import { PromiseAPI } from "./lib/promise-api.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 
@@ -16,7 +16,12 @@ const weather = tool({
   input: Schema.Struct({ city: Schema.String }),
   execute: (input) => Effect.succeed(input.city),
 })
-const echo = AI.tool({ name: "echo", description: "Echo text.", input: Schema.String, execute: (input) => input })
+const echo = PromiseAPI.tool({
+  name: "echo",
+  description: "Echo text.",
+  input: Schema.String,
+  execute: (input) => input,
+})
 
 weather.name satisfies "weather"
 echo.name satisfies "echo"
@@ -26,7 +31,7 @@ ai.request({ model, prompt: "Hi.", tools: [weather], toolChoice: { type: "tool",
 ai.generate({ model, prompt: "Hi.", tools: [weather], toolChoice: { type: "tool", name: "weather" } })
 ai.stream({ model, prompt: "Hi.", tools: [weather], toolChoice: { type: "tool", name: "weather" } })
 ai.loop({ model, prompt: "Hi.", tools: [weather], toolChoice: { type: "tool", name: "weather" } })
-AI.ai.generate({ model, prompt: "Hi.", tools: [echo], toolChoice: { type: "tool", name: "echo" } })
+PromiseAPI.ai.generate({ model, prompt: "Hi.", tools: [echo], toolChoice: { type: "tool", name: "echo" } })
 ai.request({ model, prompt: "Hi.", tools: [weather], toolChoice: "required" })
 ai.request({ model, prompt: "Hi.", tools: [weather], toolChoice: { type: "auto", disableParallelToolUse: true } })
 
@@ -37,7 +42,7 @@ ai.generate({ model, prompt: "Hi.", tools: [weather], toolChoice: { type: "tool"
 // @ts-expect-error "wether" is not one of the request's tools.
 ai.loop({ model, prompt: "Hi.", tools: [weather], toolChoice: { type: "tool", name: "wether" } })
 // @ts-expect-error "weather" is not one of the request's tools.
-AI.ai.generate({ model, prompt: "Hi.", tools: [echo], toolChoice: { type: "tool", name: "weather" } })
+PromiseAPI.ai.generate({ model, prompt: "Hi.", tools: [echo], toolChoice: { type: "tool", name: "weather" } })
 
 // Names not known statically fall back to `string` and are checked when the request is sent.
 const dynamic: ReadonlyArray<Tool> = [weather]

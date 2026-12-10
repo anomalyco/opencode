@@ -511,6 +511,25 @@ fn removing_the_last_account_disconnects() {
 }
 
 #[test]
+fn an_identity_sign_in_offers_no_other_account_and_signs_out_everywhere() {
+    let mut list = integrations();
+    let mut acme = credential("cred_acme", "alice@acme.test", None);
+    acme["experimental"] = json!({ "identity": "Acme SSO" });
+    list[0]["connections"] = json!([acme]);
+    let kit = Kit::with(list, "auto");
+    kit.connect();
+    kit.app.press("return");
+    let shown = kit.wait_for("alice@acme.test");
+    assert!(!shown.contains("Add account") && !shown.contains("rename"), "{shown}");
+    kit.app.press("ctrl+r");
+    kit.app.press("ctrl+d");
+    kit.wait_for("Press ctrl+d again to sign out of Acme SSO");
+    kit.app.press("ctrl+d");
+    kit.wait_for("Signed out of Acme SSO everywhere");
+    assert_eq!(kit.writes(), [write("DELETE", "/api/credential/cred_acme", Value::Null)]);
+}
+
+#[test]
 fn an_mcp_sign_in_goes_straight_to_its_method() {
     let kit = Kit::new();
     opencode_tui::dialogs::integration::show_auto_connect(&kit.tui, &IntegrationID("mcp_notion".into()), None);

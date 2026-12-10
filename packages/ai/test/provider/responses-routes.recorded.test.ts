@@ -1,7 +1,9 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, LanguageModel, StreamEvent } from "../../src/effect.js"
-import { DigitalOcean, OpenRouter, Venice } from "../../src/providers.js"
+import { DigitalOcean } from "../../src/providers/digitalocean.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
+import { Venice } from "../../src/providers/venice.js"
 import { toDefinitions, tool } from "../../src/tool.js"
 import { expectWeatherToolLoop, runWeatherToolLoop, weatherToolLoopRequest } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
@@ -86,7 +88,7 @@ for (const item of [
         }),
       )
       expect(response.toolCalls).toMatchObject([{ name: "run", input: { code: expect.stringContaining("print(1)") } }])
-      expect(response.toolCalls[0]?.providerMetadata).toMatchObject({ [item.provider]: { custom: true } })
+      expect(response.toolCalls[0]?.native).toMatchObject({ [item.provider]: { custom: true } })
       expect(response.finish.reason).toBe("tool-calls")
     }),
   )

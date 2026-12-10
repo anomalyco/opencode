@@ -3,8 +3,8 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, ProviderID } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
+import { mergeJsonRecords, ProviderID, Usage } from "../schema/index.js"
+import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 // One Ark API (`/contents/generations/tasks`) served by Volcengine Ark in China and BytePlus ModelArk elsewhere.
@@ -175,21 +175,21 @@ const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: R
     ...(request.start === undefined ? [] : [yield* item(request.start, provider, "image_url", "first_frame")]),
     ...(request.end === undefined ? [] : [yield* item(request.end, provider, "image_url", "last_frame")]),
     ...(yield* Effect.forEach(request.references ?? [], (asset) => reference(asset, provider))),
-    ...(request.providerOptions?.draft_task === undefined
+    ...(request.native?.draft_task === undefined
       ? []
-      : [{ type: "draft_task", draft_task: request.providerOptions.draft_task }]),
+      : [{ type: "draft_task", draft_task: request.native.draft_task }]),
   ]
   return MediaProtocol.json(
     mergeJsonRecords(
       {
         model: request.model.id,
         content,
-        duration: request.duration === undefined ? undefined : seconds(request.duration),
+        duration: request.duration,
         ratio: request.aspect === "auto" ? "adaptive" : request.aspect,
         resolution: request.resolution,
         generate_audio: request.sound,
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -197,17 +197,24 @@ const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: R
 
 const decodeStart = route.decodeStarted(StartResponse, (value) => ({
   token: value.id,
-  snapshot: { id: value.id, status: "running" },
+  status: { status: "running" },
 }))
 
 const decodeTask = route.decodeJson(Task)
 
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeTask>>) =>
+  output.status(STATUS, output.value.status, () => {
+    const code = output.value.error?.code ?? undefined
+    const detail = output.value.error?.message ?? undefined
+    const message = `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
+    if (moderated(code)) return output.contentPolicy(message)
+    return output.failed(message, MediaProtocol.failure(FAILURE, code?.split(".")[0]))
+  })
+
 const decodeStatus = Effect.fn("SeedanceVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeTask(response)
-  return { id: context.token, ...MediaProtocol.status(STATUS, output.value.status) }
+  return yield* jobStatus(yield* decodeTask(response))
 })
 
 const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
@@ -216,18 +223,8 @@ const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
 ) {
   const output = yield* decodeTask(response)
   const task = output.value
-  const status = MediaProtocol.state(STATUS, task.status)
-  if (status === "running") return yield* output.pending(context.token)
-  if (status === "failed") {
-    const code = task.error?.code ?? undefined
-    const detail = task.error?.message ?? undefined
-    const message = `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
-    if (moderated(code)) return yield* output.contentPolicy(message)
-    return yield* output.ended("failed", message, MediaProtocol.failure(FAILURE, code?.split(".")[0]))
-  }
-  if (status === "cancelled")
-    return yield* output.ended("cancelled", `${route.name} task ${context.token} was cancelled`)
-  if (status === "expired") return yield* output.ended("expired", `${route.name} task ${context.token} expired`)
+  const status = yield* jobStatus(output)
+  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
   const videoURL = task.content?.video_url ?? undefined
   if (videoURL === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
   const duration = durationSeconds(task)
@@ -248,12 +245,12 @@ const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
     usage:
       task.usage?.completion_tokens === undefined || task.usage.completion_tokens === null
         ? undefined
-        : {
-            type: "tokens",
-            output: task.usage.completion_tokens,
-            total: task.usage.total_tokens ?? undefined,
-          },
-    providerMetadata: {
+        : new Usage({
+            outputTokens: task.usage.completion_tokens,
+            totalTokens: task.usage.total_tokens ?? undefined,
+            video: ProviderShared.tokenFlow(undefined, task.usage.completion_tokens),
+          }),
+    native: {
       [context.model.provider]: {
         taskId: context.token,
         model: task.model ?? undefined,

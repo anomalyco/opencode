@@ -3,9 +3,9 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, QuotaExceededError, mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
-import { ProviderShared, optionalNull } from "./shared.js"
+import { AIError, QuotaExceededError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { ProviderShared, lenient, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "minimax-video", name: "MiniMax Video", provider: "minimax" })
 /** The API host without a version; video is served under `/v2`. */
@@ -53,7 +53,19 @@ const Task = Schema.Struct({
   resolution: optionalNull(Schema.String),
   duration: optionalNull(Schema.Number),
   ratio: optionalNull(Schema.String),
-  usage: optionalNull(Schema.Record(Schema.String, Schema.Unknown)),
+  usage: optionalNull(
+    Schema.StructWithRest(
+      Schema.Struct({
+        input_seconds: lenient(Schema.Number),
+        output_seconds: lenient(Schema.Number),
+        input_image_count: lenient(Schema.Number),
+        prompt_tokens: lenient(Schema.Number),
+        completion_tokens: lenient(Schema.Number),
+        total_tokens: lenient(Schema.Number),
+      }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
+  ),
 })
 
 // `response_format: "flat"` moves the task fields from `task` to the top level.
@@ -65,6 +77,7 @@ const STATUS = {
   succeeded: "completed",
   failed: "failed",
   cancelled: "cancelled",
+  expired: "expired",
 } as const satisfies Record<string, MediaProtocol.State>
 
 // ---------------------------------------------------------------------------
@@ -90,7 +103,7 @@ const failed = (output: Output, name: string, code: string | number | undefined,
   if (code !== undefined && CONTENT_POLICY.has(String(code))) return output.contentPolicy(message)
   if (code !== undefined && Number(code) === INSUFFICIENT_BALANCE)
     return new AIError({ reason: new QuotaExceededError({ message, body: output.body, http: output.http }) })
-  return output.ended("failed", message, MediaProtocol.failure(FAILURE, code))
+  return output.failed(message, MediaProtocol.failure(FAILURE, code))
 }
 
 // ---------------------------------------------------------------------------
@@ -140,10 +153,10 @@ const fromRequest = Effect.fn("MiniMaxVideo.fromRequest")(function* (request: Re
         model: request.model.id,
         content,
         resolution: resolution(request),
-        duration: request.duration === undefined ? undefined : seconds(request.duration),
+        duration: request.duration,
         ratio,
       },
-      request.providerOptions,
+      request.native,
       request.http?.body,
     ) ?? {},
   )
@@ -155,18 +168,23 @@ const fromRequest = Effect.fn("MiniMaxVideo.fromRequest")(function* (request: Re
 
 const decodeStart = route.decodeStarted(StartResponse, (value) => ({
   token: value.task_id,
-  snapshot: { id: value.task_id, status: "running" },
+  status: { status: "running" },
 }))
 
 const decodeTask = route.decodeJson(TaskResponse)
 
+const jobStatus = (output: Output, task: Schema.Schema.Type<typeof Task>) =>
+  task.status === undefined || task.status === null
+    ? Effect.fail(output.invalid(`${route.name} returned a task without a status`))
+    : output.status(STATUS, task.status, () =>
+        failed(output, route.name, task.error?.code ?? undefined, task.error?.message ?? undefined),
+      )
+
 const decodeStatus = Effect.fn("MiniMaxVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
 ) {
   const output = yield* decodeTask(response)
-  const task = output.value.task ?? output.value
-  return { id: context.token, ...MediaProtocol.status(STATUS, task.status ?? "") }
+  return yield* jobStatus(output, output.value.task ?? output.value)
 })
 
 const decodeResult = Effect.fn("MiniMaxVideo.decodeResult")(function* (
@@ -175,16 +193,11 @@ const decodeResult = Effect.fn("MiniMaxVideo.decodeResult")(function* (
 ) {
   const output = yield* decodeTask(response)
   const task = output.value.task ?? output.value
-  const status = MediaProtocol.state(STATUS, task.status ?? "")
-  if (status === "running") return yield* output.pending(context.token)
-  if (status === "failed")
-    return yield* failed(output, route.name, task.error?.code ?? undefined, task.error?.message ?? undefined)
-  if (status !== "completed")
-    return yield* output.ended("cancelled", `${route.name} task ${context.token} was cancelled`)
+  const status = yield* jobStatus(output, task)
+  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
   const url = task.content?.url ?? undefined
   if (url === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
   const duration = task.duration ?? undefined
-  const total = task.usage?.total_seconds
   return new VideoResponse({
     // The URL is time-limited without a documented window; reading the result again returns a fresh one.
     videos: [
@@ -193,8 +206,8 @@ const decodeResult = Effect.fn("MiniMaxVideo.decodeResult")(function* (
         info: duration === undefined ? undefined : { durationSeconds: duration },
       }),
     ],
-    usage: typeof total === "number" ? { type: "seconds", seconds: total } : undefined,
-    providerMetadata: {
+    usage: task.usage === undefined || task.usage === null ? undefined : toUsage(task.usage),
+    native: {
       minimax: {
         taskId: context.token,
         model: task.model ?? undefined,
@@ -205,6 +218,33 @@ const decodeResult = Effect.fn("MiniMaxVideo.decodeResult")(function* (
     },
   })
 })
+
+// MiniMax reports zero for inputs a request didn't use, so only positive seconds and image counts become meters.
+const toUsage = (usage: NonNullable<Schema.Schema.Type<typeof Task>["usage"]>) => {
+  const positive = (value: number | undefined) => (value === undefined || value <= 0 ? undefined : value)
+  const inputSeconds = positive(usage.input_seconds)
+  const outputSeconds = positive(usage.output_seconds)
+  const videoTokens = positive(usage.completion_tokens)
+  const images = positive(usage.input_image_count)
+  const counts = [usage.prompt_tokens, usage.completion_tokens, usage.total_tokens, inputSeconds, outputSeconds, images]
+  if (counts.every((count) => count === undefined)) return undefined
+  return new Usage({
+    inputTokens: usage.prompt_tokens,
+    outputTokens: usage.completion_tokens,
+    totalTokens: usage.total_tokens,
+    video:
+      inputSeconds === undefined && outputSeconds === undefined && videoTokens === undefined
+        ? undefined
+        : {
+            input: inputSeconds === undefined ? undefined : { seconds: inputSeconds },
+            output:
+              outputSeconds === undefined && videoTokens === undefined
+                ? undefined
+                : { seconds: outputSeconds, tokens: videoTokens },
+          },
+    image: images === undefined ? undefined : { input: { images } },
+  })
+}
 
 // ---------------------------------------------------------------------------
 // 7. Protocol and route

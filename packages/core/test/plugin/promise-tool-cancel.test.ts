@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { ai, LanguageModel, StreamEvent } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -29,7 +29,7 @@ const model = SessionRunnerModel.resolved(
   LanguageModel.make({
     id: "test-model",
     provider: "test",
-    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
   }),
   {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -161,6 +161,7 @@ const stop = Effect.fn(function* (
       retry: () => Effect.succeed({ retry: false }),
       recoverContinuation: true,
       recoverOverflow: Effect.succeed(false),
+      recoverSignature: Effect.succeed(false),
     })
     .pipe(Effect.forkChild({ startImmediately: true }))
   const signal = yield* Deferred.await(started)

@@ -1,7 +1,16 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, CacheHint, GenerationOptions, type LLM, StreamEvent, ToolEntry, ToolNamespace } from "../src/effect.js"
-import { OpenAI } from "../src/providers.js"
+import {
+  ai,
+  CacheHint,
+  GenerationOptions,
+  type LLMRequestInput,
+  StreamEvent,
+  ToolEntry,
+  ToolNamespace,
+} from "../src/effect.js"
+import { OpenAI } from "../src/providers/openai.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
 import {
@@ -76,7 +85,7 @@ describe("llm constructors", () => {
     })
 
     expect(Object.getPrototypeOf(request)).toBe(Object.prototype)
-    expect(request.model).toBeInstanceOf(LanguageModel)
+    expect(request.model.kind).toBe("language")
     expect(request.messages[0]).toBeInstanceOf(UserMessage)
     expect(request.system).toEqual([{ type: "text", text: "You are concise." }])
     expect(request.messages[0]?.content).toEqual([{ type: "text", text: "Say hello." }])
@@ -132,20 +141,20 @@ describe("llm constructors", () => {
           options: {
             maxTokens: 100,
             temperature: 1,
-            providerOptions: { store: false, metadata: { model: true } },
+            native: { store: false, metadata: { model: true } },
             http: { body: { metadata: { model: true } }, headers: { "x-shared": "model" }, query: { model: "1" } },
           },
         }),
       }),
       prompt: "Say hello.",
       temperature: 0,
-      providerOptions: { store: true, metadata: { request: true } },
+      native: { store: true, metadata: { request: true } },
       http: { headers: { "x-shared": "request" }, body: { metadata: { request: true } }, query: { request: "1" } },
     })
 
     expect(request.temperature).toBe(0)
     expect(request.maxTokens).toBeUndefined()
-    expect(request.providerOptions).toEqual({ store: true, metadata: { request: true } })
+    expect(request.native).toEqual({ store: true, metadata: { request: true } })
     expect(request.http).toEqual({
       headers: { "x-shared": "request" },
       body: { metadata: { request: true } },
@@ -166,9 +175,9 @@ describe("llm constructors", () => {
     })
     const updatedInput = LanguageModel.input(updated)
 
-    expect(updated).toBeInstanceOf(LanguageModel)
+    expect(updated.kind).toBe("language")
     expect(String(updated.id)).toBe("fake-model")
-    expect(updated.api).toBe(responsesApi)
+    expect(internal(updated.api)).toBe(responsesApi)
     expect(updated.options?.maxTokens).toBe(20)
     expect(updated.compatibility).toEqual({ sanitizer: "gemini", requireFinishReason: false })
     expect(updatedInput.options).toBe(updated.options)
@@ -185,7 +194,7 @@ describe("llm constructors", () => {
       options: {
         maxTokens: 1_024,
         stop: ["END"],
-        providerOptions: { parallelToolCalls: false },
+        native: { parallelToolCalls: false },
         http: { body: { extra_body: true } },
       },
       compatibility: { sanitizer: "moonshot" },
@@ -193,17 +202,17 @@ describe("llm constructors", () => {
     const request = ai.request({ model, prompt: "Say hello." })
 
     expect(request.model.options).toMatchObject({ maxTokens: 1_024, stop: ["END"] })
-    expect(request.model.options?.providerOptions).toEqual({ parallelToolCalls: false })
+    expect(request.model.options?.native).toEqual({ parallelToolCalls: false })
     expect(request.model.options?.http).toEqual({ body: { extra_body: true } })
     expect(request.model.compatibility).toEqual({ sanitizer: "moonshot" })
     expect(request.maxTokens).toBeUndefined()
-    expect(request.providerOptions).toBeUndefined()
+    expect(request.native).toBeUndefined()
     expect(request.http).toBeUndefined()
   })
 
   test("reads tool choice strings only as modes", () => {
     const model = LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi })
-    const choose = (toolChoice: LLM.LLMRequestInput["toolChoice"]) =>
+    const choose = (toolChoice: LLMRequestInput["toolChoice"]) =>
       ai.request({ model, prompt: "Use tools if needed.", toolChoice }).toolChoice
 
     expect(choose("auto")).toEqual({ type: "auto" })

@@ -167,7 +167,7 @@ const post = <A>(
   } = {},
 ) =>
   Effect.gen(function* () {
-    const executor = yield* RequestExecutor.Service
+    const executor = yield* RequestExecutor.current
     const res = yield* RequestExecutor.withTimeout(
       executor.execute,
       options.timeout,

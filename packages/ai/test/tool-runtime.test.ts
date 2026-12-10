@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { AI, ai, LanguageModel, StreamEvent, ToolCallPart, ToolOutput } from "../src/effect.js"
+import { ai, LanguageModel, StreamEvent, ToolCallPart, ToolOutput } from "../src/effect.js"
 import { LLMResponse } from "../src/schema/index.js"
 import { Auth } from "../src/route/auth.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
@@ -218,10 +218,10 @@ describe("AI tools", () => {
         output: Schema.String,
         execute: () => Effect.succeed("hello"),
       })
-      const providerMetadata = { google: { thoughtSignature: "provider_sig" } }
+      const native = { google: { thoughtSignature: "provider_sig" } }
       const dispatched = yield* ToolRuntime.dispatch(
         [text],
-        StreamEvent.toolCall({ id: "call_1", name: "text", input: {}, providerMetadata }),
+        StreamEvent.toolCall({ id: "call_1", name: "text", input: {}, native }),
       )
 
       expect(dispatched.events).toEqual([
@@ -230,13 +230,13 @@ describe("AI tools", () => {
           name: "text",
           result: { type: "text", value: "hello" },
           output: { structured: "hello", content: [{ type: "text", text: "hello" }] },
-          providerMetadata,
+          native,
         }),
       ])
 
       const failed = yield* ToolRuntime.dispatch(
         [],
-        StreamEvent.toolCall({ id: "call_2", name: "missing", input: {}, providerMetadata }),
+        StreamEvent.toolCall({ id: "call_2", name: "missing", input: {}, native }),
       )
       expect(failed.events).toEqual([
         StreamEvent.toolResult({
@@ -246,7 +246,7 @@ describe("AI tools", () => {
             type: "error",
             value: 'No tool named "missing" is currently available. Please use a tool from the available tool list.',
           },
-          providerMetadata,
+          native,
         }),
       ])
     }),
@@ -559,10 +559,9 @@ describe("AI tools", () => {
       ])
 
       const events = Array.from(
-        yield* AI.stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) }).pipe(
-          Stream.runCollect,
-          Effect.provide(layer),
-        ),
+        yield* ai
+          .stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) })
+          .pipe(Stream.runCollect, Effect.provide(layer)),
       )
 
       expect(events.find((event) => event.type === "tool-call")).toMatchObject({ type: "tool-call", id: "call_1" })
@@ -706,7 +705,7 @@ describe("AI tools", () => {
             }),
           }),
           prompt: "Use the tool.",
-          providerOptions: { store: false, include: ["reasoning.encrypted_content"] },
+          native: { store: false, include: ["reasoning.encrypted_content"] },
         }),
         tools: [get_weather],
       }).pipe(Stream.runCollect, Effect.provide(layer))

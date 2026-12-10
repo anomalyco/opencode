@@ -20,8 +20,9 @@ $ opencode pair
 
 Opening a link in a browser signs it in with a session cookie and loads the web
 UI. Scanning the QR code from the OpenCode app, or pasting the link into its
-server address field, connects the app the same way. Sessions last 30 days;
-changing the server password signs every session out.
+server address field, connects the app the same way. Paired sessions stay signed
+in until you change the server password, which signs every session out (browser
+cookies expire after 400 days).
 
 ### Over SSH
 
@@ -74,6 +75,26 @@ The first time it turns remote access on, it asks before going ahead:
 Without an interactive terminal, the command fails unless you pass `--yes` to
 accept. Once accepted, later runs skip the prompt, even after remote access has
 been turned off with `opencode service set remote false`.
+
+Remote access uses the public relay at `opentunnel.xyz`. To use your own
+OpenTunnel server instead, set `OPENTUNNEL_API` to its URL. `pair --remote`
+creates the tunnel from your shell and the background server connects it, so
+both need the variable:
+
+```bash
+$ opencode service set env OPENTUNNEL_API https://tunnel.example.com
+$ OPENTUNNEL_API=https://tunnel.example.com opencode pair --remote
+```
+
+A device keeps one tunnel, on the relay that created it. To move to another
+relay, first delete that tunnel with the
+[OpenTunnel CLI](https://github.com/anomalyco/opentunnel), with `OPENTUNNEL_API`
+pointing at the old relay (unset for `opentunnel.xyz`), then turn remote access
+on again as above:
+
+```bash
+$ opentunnel delete --yes
+```
 
 ## Configure
 

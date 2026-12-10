@@ -94,3 +94,18 @@ async fn prefers_the_service_of_the_typescript_binary_over_a_newer_one() {
     let missing = Owner::new(TsCommand::new(dir.path().join("missing")));
     assert_eq!(discover::discover_with(&transport, &paths, None, &missing).await.unwrap().channel, "v2");
 }
+
+// An upgrade renames a new `opencode` over the one a service runs: the service runs the old file, still reported at its
+// path, and not the command's binary, so the client restarts it.
+#[test]
+fn a_process_does_not_run_the_binary_that_replaced_its_own() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let path = dir.path().join("opencode");
+    let service = start(&sleep_binary(), &path);
+    let command = TsCommand::new(&path);
+    assert!(discover::runs(&command, service.0.id()));
+    std::fs::copy(sleep_binary(), dir.path().join("upgraded")).unwrap();
+    std::fs::rename(dir.path().join("upgraded"), &path).unwrap();
+    assert!(!discover::runs(&command, service.0.id()));
+    assert_eq!(process_executable(service.0.id()), Some(std::fs::canonicalize(&path).unwrap()));
+}

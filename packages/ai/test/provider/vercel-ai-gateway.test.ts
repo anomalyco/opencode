@@ -1,12 +1,11 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
-import { AI, ai, CacheHint, StreamEvent, Message } from "../../src/effect.js"
+import { ai, CacheHint, StreamEvent, Message } from "../../src/effect.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
-import { isRetryable } from "../../src/provider-error.js"
 import { generateResponse } from "../lib/response.js"
 
 it.effect("Gateway defaults preserve full model IDs and select the requested families", () =>
@@ -77,7 +76,7 @@ it.effect("Gateway keeps distinct system blocks, cache hints, and upstream-scope
         ],
         prompt: "Hello",
         cache: "none",
-        providerOptions: {
+        native: {
           gateway: { only: ["anthropic", "bedrock"], order: ["bedrock"], zeroDataRetention: true },
           upstream: {
             anthropic: { thinking: { type: "adaptive" } },
@@ -127,7 +126,7 @@ it.effect("Gateway Responses keeps cache-key and cache controls out of upstream 
         model: VercelAIGateway.vercelAIGateway({ apiKey: "fixture" }).model("openai/gpt-6-luna", { api: "responses" }),
         prompt: "Hello",
         affinity: "opaque-session",
-        providerOptions: { cacheTTL: "1h", cacheAnchorItems: 1 },
+        native: { cacheTTL: "1h", cacheAnchorItems: 1 },
       }),
     )
     expect(compiled.body).toMatchObject({ prompt_cache_key: "opaque-session", cache_ttl: "1h", cache_anchor_items: 1 })
@@ -178,7 +177,7 @@ it.effect("Gateway Messages preserves signatures and billing metadata through to
         ),
       ),
     )
-    expect(response.events.find((event) => event.type === "finish")?.providerMetadata?.gateway).toMatchObject({
+    expect(response.events.find((event) => event.type === "finish")?.native?.gateway).toMatchObject({
       cost: "0.001",
       routing: { finalProvider: "bedrock" },
     })
@@ -253,6 +252,7 @@ it.effect("Gateway Responses replays encrypted reasoning alongside tool calls", 
       call_id: "call_1",
       name: "lookup",
       arguments: "{}",
+      status: "completed",
     })
   }),
 )
@@ -260,28 +260,30 @@ it.effect("Gateway Responses replays encrypted reasoning alongside tool calls", 
 it.effect("Gateway 401 and 403 failures are terminal and retain HTTP context", () =>
   Effect.gen(function* () {
     for (const status of [401, 403]) {
-      const error = yield* AI.generate(
-        ai.request({
-          model: VercelAIGateway.vercelAIGateway({ apiKey: "fixture" }).model("openai/gpt-6-luna", {
-            api: "chat-completions",
+      const error = yield* ai
+        .generate(
+          ai.request({
+            model: VercelAIGateway.vercelAIGateway({ apiKey: "fixture" }).model("openai/gpt-6-luna", {
+              api: "chat-completions",
+            }),
+            prompt: "Hello",
           }),
-          prompt: "Hello",
-        }),
-      ).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Effect.succeed(
-              input.respond(
-                JSON.stringify({ error: { type: "authentication_error", message: "Invalid credentials" } }),
-                { status, headers: { "content-type": "application/json" } },
+        )
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.succeed(
+                input.respond(
+                  JSON.stringify({ error: { type: "authentication_error", message: "Invalid credentials" } }),
+                  { status, headers: { "content-type": "application/json" } },
+                ),
               ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
       expect(error.reason.http?.status).toBe(status)
-      expect(isRetryable(error)).toBe(false)
+      expect(error.isRetryable).toBe(false)
     }
   }),
 )
@@ -289,24 +291,26 @@ it.effect("Gateway 401 and 403 failures are terminal and retain HTTP context", (
 it.effect("Gateway authentication supports OIDC fallback and affinity without reading session state", () =>
   Effect.gen(function* () {
     for (const api of ["messages", "responses", "chat-completions"] as const) {
-      yield* AI.generate(
-        ai.request({
-          model: VercelAIGateway.vercelAIGateway().model("openai/gpt-6-luna", { api }),
-          prompt: "Hello",
-          affinity: "opaque-session",
-        }),
-      ).pipe(
-        Effect.result,
-        Effect.provide(
-          dynamicResponse((input) =>
-            Effect.sync(() => {
-              expect(input.request.headers.authorization).toBe("Bearer oidc-fixture")
-              expect(input.request.headers["x-session-affinity"]).toBe("opaque-session")
-              return input.respond("{}", { status: 400, headers: { "content-type": "application/json" } })
-            }),
+      yield* ai
+        .generate(
+          ai.request({
+            model: VercelAIGateway.vercelAIGateway().model("openai/gpt-6-luna", { api }),
+            prompt: "Hello",
+            affinity: "opaque-session",
+          }),
+        )
+        .pipe(
+          Effect.result,
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.sync(() => {
+                expect(input.request.headers.authorization).toBe("Bearer oidc-fixture")
+                expect(input.request.headers["x-session-affinity"]).toBe("opaque-session")
+                return input.respond("{}", { status: 400, headers: { "content-type": "application/json" } })
+              }),
+            ),
           ),
-        ),
-      )
+        )
     }
   }).pipe(
     Effect.provideService(

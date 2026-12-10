@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { Media } from "../media.js"
+import { Secret } from "../secret.js"
 import { isRecord } from "./record.js"
 
 /**
@@ -16,8 +17,10 @@ export const sanitizeSurrogates = <T>(value: T): T => {
         : items
     ) as T
   }
-  // Media assets carry binary or base64 payloads and a lazy byte cache; flattening them into a record would drop both.
-  if (value instanceof Uint8Array || value instanceof Error || value instanceof Media.Asset) return value
+  // Media assets carry binary or base64 payloads and a lazy byte cache, and a secret hides its value; flattening either
+  // into a record would drop them.
+  if (value instanceof Uint8Array || value instanceof Error || value instanceof Media.Asset || value instanceof Secret)
+    return value
   if (!isRecord(value)) return value
   const entries = Object.entries(value)
   const sanitized = entries.map(([key, entry]) => [sanitizeSurrogates(key), sanitizeSurrogates(entry)] as const)

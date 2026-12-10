@@ -1,7 +1,9 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, Media, Message } from "../../src/effect.js"
-import { OpenAI, Azure, XAI } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { Azure } from "../../src/providers/azure.js"
+import { XAI } from "../../src/providers/xai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 
@@ -17,8 +19,7 @@ for (const model of [
         details.map((detail) => ({
           type: "media",
           media: Media.url("https://example.com/image.png", { mediaType: "image/png" }),
-          providerMetadata:
-            detail === undefined ? undefined : { [model.api.metadataKey ?? model.provider]: { detail } },
+          native: detail === undefined ? undefined : { [model.api.metadataKey ?? model.provider]: { detail } },
         })),
       )
       const codec = Schema.fromJsonString(Message)
@@ -48,7 +49,7 @@ it.effect("rejects malformed image detail instead of silently discarding it", ()
           Message.user({
             type: "media",
             media: Media.url("https://example.com/image.png", { mediaType: "image/png" }),
-            providerMetadata: { openai: { detail: 42 } },
+            native: { openai: { detail: 42 } },
           }),
         ],
       }),

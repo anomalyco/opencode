@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Stream } from "effect"
-import { AI, ai, isRetryable, LanguageModel, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
+import { ai, LanguageModel, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
 import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
-import { Google } from "../../src/providers.js"
+import { Google } from "../../src/providers/google.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/testing.js"
 import { it } from "../lib/effect.js"
@@ -67,7 +67,7 @@ const compile = (input: Parameters<typeof ai.request>[0]) =>
   compileRequest(ai.request(input)).pipe(Effect.map((prepared) => prepared.body))
 
 const generate = (...events: ReadonlyArray<unknown>) =>
-  AI.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
+  ai.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
 
 describe("Google Interactions", () => {
   it.effect("sends Gemini safety settings in the Interactions request", () =>
@@ -92,7 +92,7 @@ describe("Google Interactions", () => {
           { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_ONLY_HIGH" },
         ],
       }).model("gemini-3.8-flash", { api: "interactions" })
-      yield* AI.generate(ai.request({ model: configured, prompt: "Hi" })).pipe(Effect.provide(layer))
+      yield* ai.generate(ai.request({ model: configured, prompt: "Hi" })).pipe(Effect.provide(layer))
 
       expect(bodies).toHaveLength(1)
       expect(bodies[0]).toHaveProperty("safety_settings", [
@@ -137,7 +137,7 @@ describe("Google Interactions", () => {
         classification: "incomplete-stream",
       })
       expect(error.partial && Message.text(error.partial.message)).toBe("Partial")
-      expect(isRetryable(error)).toBe(true)
+      expect(error.isRetryable).toBe(true)
     }),
   )
 
@@ -194,7 +194,7 @@ describe("Google Interactions", () => {
           body: JSON.stringify(completedEvent),
         })
         expect(fromCompleted.partial && Message.reasoning(fromCompleted.partial.message)).toBe("Planning tool call")
-        expect(isRetryable(fromCompleted)).toBe(true)
+        expect(fromCompleted.isRetryable).toBe(true)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream error: ${code}` } }
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
@@ -205,7 +205,7 @@ describe("Google Interactions", () => {
           classification: "incomplete-stream",
           body: JSON.stringify(streamEvent),
         })
-        expect(isRetryable(fromError)).toBe(true)
+        expect(fromError.isRetryable).toBe(true)
       }
     }),
   )
@@ -226,7 +226,7 @@ describe("Google Interactions", () => {
         })
         if (fromCompleted.reason._tag === "InvalidProviderOutput")
           expect(fromCompleted.reason.classification).toBeUndefined()
-        expect(isRetryable(fromCompleted)).toBe(false)
+        expect(fromCompleted.isRetryable).toBe(false)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream rejected: ${code}` } }
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
@@ -237,7 +237,7 @@ describe("Google Interactions", () => {
           body: JSON.stringify(streamEvent),
         })
         if (fromError.reason._tag === "InvalidProviderOutput") expect(fromError.reason.classification).toBeUndefined()
-        expect(isRetryable(fromError)).toBe(false)
+        expect(fromError.isRetryable).toBe(false)
       }
     }),
   )
@@ -290,7 +290,7 @@ describe("Google Interactions", () => {
           message: `Blocked: ${code}`,
           body: JSON.stringify(completedEvent),
         })
-        expect(isRetryable(fromCompleted)).toBe(false)
+        expect(fromCompleted.isRetryable).toBe(false)
 
         const streamEvent = { event_type: "error", error: { code, message: `Stream blocked: ${code}` } }
         const fromError = yield* generate(streamEvent).pipe(Effect.flip)
@@ -299,7 +299,7 @@ describe("Google Interactions", () => {
           message: `Stream blocked: ${code}`,
           body: JSON.stringify(streamEvent),
         })
-        expect(isRetryable(fromError)).toBe(false)
+        expect(fromError.isRetryable).toBe(false)
       }
     }),
   )
@@ -550,7 +550,7 @@ describe("Google Interactions", () => {
         const body = yield* compile({
           model: updating,
           tools: [read],
-          providerOptions: { previousInteractionId: "int_1" },
+          native: { previousInteractionId: "int_1" },
           messages: [result, Message.system("Reply in French.")],
         })
         expect(body.previous_interaction_id).toBe("int_1")
@@ -559,7 +559,7 @@ describe("Google Interactions", () => {
         const next = yield* compile({
           model: updating,
           tools: [read],
-          providerOptions: { previousInteractionId: "int_2" },
+          native: { previousInteractionId: "int_2" },
           messages: [Message.system("Reply in French."), Message.user("Two.")],
         })
         expect(next.input).toEqual([si(["Reply in French."]), ui("Two.")])
@@ -679,19 +679,19 @@ describe("Google Interactions response continuation", () => {
       expect(result.text).toBe("One, two, three.")
       expect(result.reasoning).toBe("Plan.")
       expect(result.events.find((event) => event.type === "reasoning-end")).toMatchObject({
-        providerMetadata: { google: { interactionSignature: "signed-thought" } },
+        native: { google: { interactionSignature: "signed-thought" } },
       })
       expect(result.toolCalls).toMatchObject([
         {
           id: "call_1",
           input: { count: 3 },
-          providerMetadata: { google: { interactionSignature: "signed-tool" } },
+          native: { google: { interactionSignature: "signed-tool" } },
         },
       ])
       expect(result.events.filter((event) => event.type === "finish")).toHaveLength(1)
       expect(result.finish).toEqual({ reason: "tool-calls", raw: "completed" })
       expect(result.events.find((event) => event.type === "finish")).toMatchObject({
-        providerMetadata: { google: { interactionId: "final-hop" } },
+        native: { google: { interactionId: "final-hop" } },
       })
       expect(result.usage).toMatchObject({
         inputTokens: 10,
@@ -700,7 +700,7 @@ describe("Google Interactions response continuation", () => {
         outputTokens: 13,
         reasoningTokens: 6,
         totalTokens: 23,
-        providerMetadata: {
+        native: {
           google: {
             total_input_tokens: 27,
             total_cached_tokens: 13,
@@ -744,12 +744,12 @@ describe("Google Interactions response continuation", () => {
       const server = scripted(
         sseEvents(startText(0), text(0, "One"), checkpoint("stale"), text(0, ", two"), checkpoint("stale")),
       )
-      const error = yield* AI.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies).toHaveLength(1)
       expect(error.partial && Message.text(error.partial.message)).toBe("One, two")
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
-      expect(isRetryable(error)).toBe(true)
+      expect(error.isRetryable).toBe(true)
     }),
   )
 
@@ -766,7 +766,7 @@ describe("Google Interactions response continuation", () => {
           { event_type: "step.delta", index: 0, delta: { type: "arguments_delta", arguments: "{}" } },
         ),
       )
-      const error = yield* AI.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies).toHaveLength(1)
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
@@ -782,7 +782,7 @@ describe("Google Interactions response continuation", () => {
         ),
         sseEvents(completed()),
       )
-      yield* AI.generate({ ...request, providerOptions: { store: true } }).pipe(Effect.provide(server.layer))
+      yield* ai.generate({ ...request, native: { store: true } }).pipe(Effect.provide(server.layer))
 
       expect(server.bodies).toHaveLength(2)
       expect(server.bodies[1]).not.toHaveProperty("input")
@@ -805,7 +805,7 @@ describe("Google Interactions response continuation", () => {
           },
         }),
       )
-      const fiber = yield* AI.stream({ ...request, includeRaw: true }).pipe(
+      const fiber = yield* ai.stream({ ...request, includeRaw: true }).pipe(
         Stream.tap((event) =>
           event.type === "raw" && JSON.stringify(event.data).includes('"continuation_token":"resume"')
             ? Deferred.succeed(checkpointRead, undefined)
@@ -825,7 +825,7 @@ describe("Google Interactions response continuation", () => {
   it.effect("stops when a completed hop returns its own start token", () =>
     Effect.gen(function* () {
       const server = scripted(continueWith("repeat"), continueWith("repeat"), sseEvents(completed()))
-      const error = yield* AI.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([undefined, "repeat"])
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
@@ -843,7 +843,7 @@ describe("Google Interactions response continuation", () => {
         empty,
         sseEvents(completed()),
       )
-      const error = yield* AI.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([
         undefined,
@@ -857,7 +857,7 @@ describe("Google Interactions response continuation", () => {
         classification: "incomplete-stream",
         message: expect.stringContaining("last connection reset"),
       })
-      expect(isRetryable(error)).toBe(true)
+      expect(error.isRetryable).toBe(true)
     }),
   )
 
@@ -899,11 +899,11 @@ describe("Google Interactions response continuation", () => {
         Response.json({ error: { message: "Too many requests" } }, { status: 429 }),
         sseEvents(completed()),
       )
-      const error = yield* AI.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([undefined, "next-hop"])
       expect(error.reason).toMatchObject({ _tag: "RateLimit", http: { status: 429 } })
-      expect(isRetryable(error)).toBe(true)
+      expect(error.isRetryable).toBe(true)
     }),
   )
 })

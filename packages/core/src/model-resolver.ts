@@ -2,20 +2,18 @@ export * as ModelResolver from "./model-resolver.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
-  DecisionModel,
+  ai,
   DecisionModelCompatibility,
-  DecisionModelSchema,
-  ImageModel,
-  ImageModelSchema,
   LanguageModel,
   ProviderConfigurationError,
-  VideoModel,
-  VideoModelSchema,
+  type DecisionModel,
+  type ImageModel,
+  type VideoModel,
 } from "@opencode/ai/effect"
-import { Api, Auth, mergeTransport, type ProviderPackage } from "@opencode/ai/internal"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
+import { Identity } from "./identity.js"
 import { Integration } from "./integration.js"
 import { Capabilities, Compatibility, ID, Info, Model, Ref, VariantID } from "./model.js"
 import type { RuntimeInfo } from "./model.js"
@@ -193,7 +191,7 @@ export const withVariant = (
 }
 
 export interface Dependencies {
-  readonly loadPackage?: (specifier: string) => Effect.Effect<ProviderPackage.Definition, Provider.LoadError>
+  readonly loadPackage?: (specifier: string) => Effect.Effect<Provider.Package, Provider.LoadError>
   readonly loadAISDK?: (model: RuntimeInfo) => Effect.Effect<LanguageModel, AISDK.InitError>
 }
 
@@ -215,8 +213,8 @@ export const fromCatalogModel = (
       // Reject provider compaction policies up front so the misconfiguration surfaces before any step runs.
       if (
         model.settings?.compaction?.type !== "native" ||
-        resolved.api.compact?.trigger ||
-        resolved.api.compact?.endpoint
+        ai.canCompact(resolved, { mechanism: "trigger" }) ||
+        ai.canCompact(resolved)
       )
         return Effect.succeed(resolved)
       return Effect.fail(
@@ -250,37 +248,32 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
     try: () => module.model(resolved.modelID ?? resolved.id, settings),
     catch: (cause) => constructionError(resolved, cause),
   })
-  // Packages check their settings and read the environment when the base URL is read; read it now so a misconfigured
-  // model fails here, before any step runs.
-  const api = yield* Api.resolveBaseURL(built).pipe(Effect.mapError((cause) => constructionError(resolved, cause)))
-  const runtime = api === built.api ? built : LanguageModel.update(built, { api })
   return yield* Effect.try({
     try: () => {
       const timeouts = Provider.timeouts(configured, resolved.family)
       const base = resolved.compatibility
-        ? capabilities(runtime.capabilities, resolved.compatibility)
-        : runtime.capabilities
-      return LanguageModel.update(runtime, {
+        ? capabilities(built.capabilities, resolved.compatibility)
+        : built.capabilities
+      return LanguageModel.update(built, {
         provider: resolved.canonical ?? resolved.providerID,
         // The catalog's freeform formats decide whether the AI package sends a tool as raw text, and with which grammar.
-        capabilities: { ...base, tools: { ...base?.tools, freeform: model.capabilities.freeform ?? [] } },
+        capabilities: {
+          ...base,
+          tools: { ...base?.tools, freeform: model.capabilities.freeform ?? [] },
+          ...(model.capabilities.temperature === undefined ? {} : { temperature: model.capabilities.temperature }),
+        },
         compatibility: resolved.compatibility
-          ? Object.assign({}, runtime.compatibility, Struct.omit(resolved.compatibility, CAPABILITY_KEYS))
-          : runtime.compatibility,
+          ? Object.assign({}, built.compatibility, Struct.omit(resolved.compatibility, CAPABILITY_KEYS))
+          : built.compatibility,
         // Timeouts and body encoding are transport policy, so they land on the model's options instead of package settings.
         options: {
-          ...runtime.options,
-          ...mergeTransport(runtime.options, {
-            http: {
-              timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-              encoding: defaultEncoding(
-                resolved,
-                configured,
-                typeof runtime.api.baseURL === "string" ? runtime.api.baseURL : undefined,
-              ),
-              tls: Provider.tls(configured),
-            },
-          }),
+          ...built.options,
+          http: {
+            ...built.options?.http,
+            timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
+            encoding: defaultEncoding(resolved, configured, built.api.baseURL),
+            tls: Provider.tls(configured),
+          },
         },
       })
     },
@@ -355,46 +348,47 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
   return { resolved, configured, module, settings }
 })
 
+type MediaModel = ImageModel | VideoModel | DecisionModel
+
 /**
- * Builds an image or decision model from its catalog package. The entrypoint (`providers/<P>/images`) exports the
- * same `model(modelID, settings)` as chat; a package that returns another kind of model cannot serve this type.
+ * Builds an image, video or decision model from its catalog package. The entrypoint (`providers/<P>/images`) exports
+ * the same `model(modelID, settings)` as chat; a package that returns another kind of model cannot serve this type.
  */
-const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <Runtime>(
+const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <Runtime extends MediaModel>(
   model: RuntimeInfo,
-  is: (value: unknown) => value is Runtime,
+  is: (model: LanguageModel | MediaModel) => model is Runtime,
   credential?: Credential.Value,
   dependencies?: Dependencies,
 ) {
   const { resolved, configured, module, settings } = yield* loadCatalogPackage(model, credential, dependencies)
   const timeouts = Provider.timeouts(configured, resolved.family)
-  const tls = Provider.tls(configured)
-  const runtime: unknown = yield* Effect.try({
-    try: () => module.model(resolved.modelID ?? resolved.id, settings),
+  const runtime = yield* Effect.try({
+    try: (): LanguageModel | MediaModel => module.model(resolved.modelID ?? resolved.id, settings),
     catch: (cause) => constructionError(resolved, cause),
   })
   // Catalog and config compatibility tell a decision route how its host takes media, as chat does above.
   const mediaInput = resolved.compatibility?.mediaInput
   const adapted =
-    runtime instanceof DecisionModel && mediaInput !== undefined
-      ? new DecisionModel({
-          ...runtime,
-          compatibility: DecisionModelCompatibility.make({ ...runtime.compatibility, mediaInput }),
-        })
+    runtime.kind === "decision" && mediaInput !== undefined
+      ? { ...runtime, compatibility: DecisionModelCompatibility.make({ ...runtime.compatibility, mediaInput }) }
       : runtime
   if (!is(adapted)) return yield* unsupported(resolved)
-  if (!(adapted instanceof DecisionModel || adapted instanceof ImageModel || adapted instanceof VideoModel))
-    return adapted
-  // Media and decision models are plain classes with readonly fields, so copy onto the same prototype.
-  const copy: Runtime = Object.assign(Object.create(Object.getPrototypeOf(adapted)), adapted, {
-    transport: mergeTransport(adapted.transport, {
+  return {
+    ...adapted,
+    transport: {
       http: {
+        ...adapted.transport?.http,
         timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-        tls,
+        tls: Provider.tls(configured),
       },
-    }),
-  })
-  return copy
+    },
+  }
 })
+
+const byKind =
+  <K extends MediaModel["kind"]>(kind: K) =>
+  (model: LanguageModel | MediaModel): model is Extract<MediaModel, { readonly kind: K }> =>
+    model.kind === kind
 
 const constructionError = (model: RuntimeInfo, cause: unknown) =>
   cause instanceof ProviderConfigurationError
@@ -405,10 +399,6 @@ const constructionError = (model: RuntimeInfo, cause: unknown) =>
         detail: cause.message,
       })
     : initialization(model, "construct", cause)
-
-const isImageModel = Schema.is(ImageModelSchema)
-const isDecisionModel = Schema.is(DecisionModelSchema)
-const isVideoModel = Schema.is(VideoModelSchema)
 
 function prepareRuntimeModel(model: RuntimeInfo) {
   if (model.settings?.apiKey !== "") return model
@@ -527,6 +517,7 @@ export const layer = Layer.effect(
     const providers = yield* Provider.Service
     const models = yield* Model.Service
     const integrations = yield* Integration.Service
+    const identities = yield* Identity.Service
     const npm = yield* Npm.Service
     const aisdk = yield* AISDK.Service
     const dependencies: Dependencies = {
@@ -535,29 +526,56 @@ export const layer = Layer.effect(
     }
     const prepare = Effect.fn("ModelResolver.prepare")(function* (selected: Info, variant?: VariantID) {
       const provider = yield* providers.get(selected.providerID)
-      const connection = yield* integrations.connection.active(
-        provider?.integrationID ?? Integration.ID.make(selected.providerID),
-      )
+      // Read on every resolve, not when config loads, so each request carries the identity's current token.
+      const authorized = <A>(effect: Effect.Effect<A, Identity.Error>) =>
+        effect.pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
+      // Only an identity the provider names explicitly is used; one it doesn't define fails rather than falling back.
+      const named = provider?.experimental?.identity
+      const token = named === undefined ? undefined : yield* authorized(identities.token(named))
+      const connection =
+        token === undefined
+          ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(selected.providerID))
+          : undefined
       const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
       const selectedVariant = yield* withVariant(selected, variant)
-      const runtimeInfo: RuntimeInfo = {
-        ...selectedVariant,
-        settings: Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings)),
-      }
+      const headers = yield* authorized(identities.headers(selectedVariant.headers))
+      const settings = Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings))
+      const runtimeInfo: RuntimeInfo =
+        token === undefined
+          ? { ...selectedVariant, headers, settings }
+          : {
+              ...selectedVariant,
+              // A header that already carries the identity's token replaces the bearer header.
+              headers:
+                named !== undefined && Identity.referenced(selectedVariant.headers).has(named)
+                  ? headers
+                  : Identity.bearer(headers, token),
+              // The identity's token replaces any configured key. AI SDK packages require a key, so they get a
+              // placeholder that their transport removes before the request leaves; see AISDK.IDENTITY_KEY.
+              settings: {
+                ...(settings && Struct.omit(settings, ["apiKey", "authToken", "accessToken"])),
+                apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
+              },
+            }
       return { provider, credential, runtimeInfo }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
       const { provider, credential, runtimeInfo } = yield* prepare(selected, variant)
-      const model = yield* fromCatalogModel(runtimeInfo, credential, dependencies)
-      const runtime =
+      // An enabled provider without a key is a keyless host: the package gets `apiKey: false` and builds no auth. AI SDK
+      // packages read their own environment, so they keep their settings.
+      const keyless =
         provider?.activation === "enabled" &&
         credential === undefined &&
         !hasConfiguredAuth(runtimeInfo) &&
-        usesAPIKeyAuth(runtimeInfo.package)
-          ? LanguageModel.update(model, { api: model.api.with({ auth: Auth.none }) })
-          : model
+        usesAPIKeyAuth(runtimeInfo.package) &&
+        !Provider.isAISDK(runtimeInfo.package)
+      const model = yield* fromCatalogModel(
+        keyless ? { ...runtimeInfo, settings: { ...runtimeInfo.settings, apiKey: false } } : runtimeInfo,
+        credential,
+        dependencies,
+      )
       return {
-        model: runtime,
+        model,
         ref: Ref.make({
           id: selected.id,
           providerID: selected.providerID,
@@ -573,18 +591,13 @@ export const layer = Layer.effect(
         chunkTimeout: Provider.timeout(provider?.settings?.chunkTimeout),
       }
     })
-    const loadMedia = Effect.fnUntraced(function* <Runtime>(
-      ref: Ref,
-      type: Model.Type,
-      is: (value: unknown) => value is Runtime,
-    ) {
-      const info = (yield* models.available([type])).find(
+    const loadMedia = Effect.fnUntraced(function* <K extends MediaModel["kind"]>(ref: Ref, kind: K) {
+      const info = (yield* models.available([kind])).find(
         (model) => model.providerID === ref.providerID && model.id === ref.id,
       )
       if (!info) return undefined
       const { provider, credential, runtimeInfo } = yield* prepare(info, ref.variant)
-      // Same no-key rule as chat in `load`. A built image or decision model can't have its auth swapped like chat,
-      // so the package gets `apiKey: false` up front and builds the model without auth.
+      // Same no-key rule as chat in `load`.
       const keyless =
         provider?.activation === "enabled" &&
         credential === undefined &&
@@ -592,7 +605,7 @@ export const layer = Layer.effect(
         usesAPIKeyAuth(runtimeInfo.package)
       return yield* fromCatalogMedia(
         keyless ? { ...runtimeInfo, settings: { ...runtimeInfo.settings, apiKey: false } } : runtimeInfo,
-        is,
+        byKind(kind),
         credential,
         dependencies,
       )
@@ -611,13 +624,13 @@ export const layer = Layer.effect(
       fallback,
       resolveModel: load,
       resolveImage: Effect.fn("ModelResolver.resolveImage")(function* (ref) {
-        return yield* loadMedia(ref, "image", isImageModel)
+        return yield* loadMedia(ref, "image")
       }),
       resolveVideo: Effect.fn("ModelResolver.resolveVideo")(function* (ref) {
-        return yield* loadMedia(ref, "video", isVideoModel)
+        return yield* loadMedia(ref, "video")
       }),
       resolveDecision: Effect.fn("ModelResolver.resolveDecision")(function* (ref) {
-        return yield* loadMedia(ref, "decision", isDecisionModel)
+        return yield* loadMedia(ref, "decision")
       }),
     })
   }),
@@ -681,5 +694,5 @@ function usesAPIKeyAuth(packageName: string | undefined) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Model.node, Integration.node, Npm.node, AISDK.node],
+  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node],
 })

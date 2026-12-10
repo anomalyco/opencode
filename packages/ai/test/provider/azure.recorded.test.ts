@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
-import { Azure } from "../../src/providers.js"
+import { Azure } from "../../src/providers/azure.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 

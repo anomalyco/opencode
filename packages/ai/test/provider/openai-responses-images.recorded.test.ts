@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Message } from "../../src/effect.js"
-import { OpenAI } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 

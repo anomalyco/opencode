@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
@@ -60,7 +60,7 @@ const fromRequest = Effect.fn("CloudflareWorkersAIImages.fromRequest")(function*
     prompt: request.prompt,
     ...(yield* ImageSizing.exact(route, request, { multiple: 16, minEdge: 256, maxEdge: 2048 })),
   }
-  const native = mergeJsonRecords(request.providerOptions, request.http?.body)
+  const native = mergeJsonRecords(request.native, request.http?.body)
   const images = request.images ?? []
   if (!request.model.id.startsWith(MULTIPART_MODEL_PREFIX)) {
     if (images.length > 1)
@@ -99,7 +99,7 @@ const decodeResponse = Effect.fn("CloudflareWorkersAIImages.decodeResponse")(fun
   if (result.image === undefined) return yield* output.invalid(`${route.name} returned no image`)
   return new ImageResponse({
     images: [yield* MediaInput.decodedAsset(output.invalid, `${route.name} result`, result.image, undefined)],
-    providerMetadata: result.usage === undefined ? undefined : { "cloudflare-workers-ai": { usage: result.usage } },
+    native: result.usage === undefined ? undefined : { "cloudflare-workers-ai": { usage: result.usage } },
   })
 })
 

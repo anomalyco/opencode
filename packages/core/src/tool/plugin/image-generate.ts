@@ -360,7 +360,11 @@ export const Plugin = {
                     })
                   : file
                 yield* files.write(saved, bytes)
-                return `Image request finished. Saved image: ${saved} (${ref}).\nUse the read tool on this path to view the image.`
+                return [
+                  `Image request finished. Saved image: ${saved} (${ref}).`,
+                  ...(result.warnings ?? []).map((warning) => `Note: ${warning}.`),
+                  "Use the read tool on this path to view the image.",
+                ].join("\n")
               }).pipe(
                 // The job keeps this text, so a restart can still deliver the outcome.
                 Effect.mapError((error) => new Error(`Image request failed for ${stem}: ${error.message}`)),

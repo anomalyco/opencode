@@ -21,7 +21,6 @@ export type ModelsRevealEvent =
       readonly type: "catalog.synced"
       readonly hasFilter: boolean
       readonly inCatalog: boolean
-      readonly inConsoleGroup: boolean
       readonly sectionReady: boolean
     }
   | { readonly type: "section.ready"; readonly provider: string }
@@ -32,7 +31,7 @@ export type ModelsRevealEvent =
 
 export type ModelsRevealEffect =
   | { readonly type: "filter.clear" }
-  | { readonly type: "section.expand"; readonly provider: string; readonly expandConsole: boolean }
+  | { readonly type: "section.expand"; readonly provider: string }
   | { readonly type: "frame.scroll"; readonly attempt: number; readonly provider: string }
   | { readonly type: "frame.cancel" }
   | { readonly type: "timeout.start"; readonly attempt: number; readonly timeoutMs: number }
@@ -63,15 +62,11 @@ export function transitionModelsReveal(state: ModelsRevealState, event: ModelsRe
     // The filter is cleared when the reveal starts; a missing provider waits for the catalog until the timeout.
     if (state.status !== "waiting" || event.hasFilter || !event.inCatalog) return unchanged(state)
 
-    const expand: ModelsRevealEffect = {
-      type: "section.expand",
-      provider: state.provider,
-      expandConsole: event.inConsoleGroup,
-    }
+    const expand: ModelsRevealEffect = { type: "section.expand", provider: state.provider }
 
     if (event.sectionReady) return scroll(state, state.expanded ? [] : [expand])
 
-    // A provider nested in a collapsed OpenCode Console group mounts only once the group expands.
+    // A listed provider whose section has not mounted yet scrolls once it reports ready.
     if (state.expanded) return unchanged(state)
 
     return { state: { ...state, expanded: true }, effects: [expand] }

@@ -1,12 +1,13 @@
 import { describe, expect } from "bun:test"
-import { ai, LanguageModel, Message } from "@opencode/ai/effect"
-import { Auth } from "@opencode/ai/internal"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { AI, ai, LanguageModel, Message } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { compileRequest } from "@opencode/ai/testing"
-import { ConfigProvider, Effect, Layer } from "effect"
-import { Headers } from "effect/http"
+import { ConfigProvider, Effect, Exit, Layer } from "effect"
+import { FetchHttpClient, HttpClient, type HttpClientRequest } from "effect/http"
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDKNative } from "@opencode/core/aisdk-native"
 import { Credential } from "@opencode/core/credential"
+import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Compatibility, ID, Info, Model, VariantID } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -15,7 +16,41 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { AISDK } from "@opencode/core/aisdk"
 import { Npm } from "@opencode/util/npm"
 import { withEnv } from "./fixture/env"
+import { noIdentities } from "./fixture/identity"
 import { it } from "./lib/effect"
+
+// The request a model sends, captured before it leaves; fails when the request fails before it is sent.
+const sent = Effect.fnUntraced(function* (model: LanguageModel) {
+  const requests: Array<HttpClientRequest.HttpClientRequest> = []
+  const http = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.sync(() => requests.push(request)).pipe(Effect.andThen(Effect.die("captured"))),
+    ),
+  )
+  const exit = yield* ai
+    .generate({ model, prompt: "Hello" })
+    .pipe(Effect.provide(AI.layer.pipe(Layer.provide(http))), Effect.exit)
+  const request = requests[0]
+  if (request !== undefined) return request
+  return yield* Exit.isFailure(exit) ? Effect.failCause(exit.cause) : Effect.die("no request was sent")
+})
+
+// AI SDK models send through their own fetch, so the native HTTP client is never reached.
+const aiClient = AI.layer.pipe(
+  Layer.provide(
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("unexpected native request")),
+    ),
+  ),
+)
+
+// The api-version an Azure model sends.
+const azureQuery = (model: LanguageModel) =>
+  withConfigEnv({ AZURE_OPENAI_API_KEY: "fixture" }, () => sent(model)).pipe(
+    Effect.map((request) => new URL(request.url).searchParams.get("api-version")),
+  )
 
 interface RequestOptions {
   readonly providerID?: Provider.ID
@@ -29,6 +64,7 @@ interface RequestOptions {
   readonly variants?: Info["variants"]
   readonly limit?: Info["limit"]
   readonly freeform?: Info["capabilities"]["freeform"]
+  readonly temperature?: boolean
 }
 
 function model(packageName: string | undefined, options: RequestOptions = {}) {
@@ -44,7 +80,13 @@ function model(packageName: string | undefined, options: RequestOptions = {}) {
     settings: options.settings ?? {},
     headers: options.headers ?? { "x-test": "header" },
     body: options.body ?? { custom_extension: { enabled: true } },
-    capabilities: { tools: true, input: ["text"], output: ["text"], freeform: options.freeform?.slice() },
+    capabilities: {
+      tools: true,
+      input: ["text"],
+      output: ["text"],
+      freeform: options.freeform?.slice(),
+      temperature: options.temperature,
+    },
     variants: structuredClone(options.variants ?? []) as Model.MutableInfo["variants"],
     time: { released: 0 },
     cost: [],
@@ -75,6 +117,17 @@ describe("ModelResolver", () => {
         )
       expect(yield* formats(["text", "lark"])).toEqual(["text", "lark"])
       expect(yield* formats()).toEqual([])
+    }),
+  )
+
+  it.effect("gives the AI model the catalog's temperature support", () =>
+    Effect.gen(function* () {
+      const temperature = (supported?: boolean) =>
+        ModelResolver.fromCatalogModel(model(Provider.aisdk("@ai-sdk/openai"), { temperature: supported })).pipe(
+          Effect.map((resolved) => resolved.capabilities?.temperature),
+        )
+      expect(yield* temperature(false)).toBe(false)
+      expect(yield* temperature()).toBeUndefined()
     }),
   )
 
@@ -139,15 +192,15 @@ describe("ModelResolver", () => {
       expect(responses.api).toMatchObject({
         name: "responses",
         baseURL: "https://modern-resource.openai.azure.com/openai/v1",
-        query: { "api-version": "2025-01-01-preview" },
       })
+      expect(yield* azureQuery(responses)).toBe("2025-01-01-preview")
       expect(chat).toMatchObject({ id: "chat-deployment", provider: "azure" })
       expect(chat.api.name).toBe("chat-completions")
       expect(deployment).toMatchObject({ id: "legacy-url-deployment", provider: "azure" })
-      expect(deployment.api).toMatchObject({
-        baseURL: "https://modern-resource.openai.azure.com/openai/deployments/legacy-url-deployment",
-        query: { "api-version": "2025-01-01-preview" },
-      })
+      expect(deployment.api.baseURL).toBe(
+        "https://modern-resource.openai.azure.com/openai/deployments/legacy-url-deployment",
+      )
+      expect(yield* azureQuery(deployment)).toBe("2025-01-01-preview")
       expect(compatible).toMatchObject({ id: "legacy-deployment", provider: "azure" })
       expect(compatible.api.baseURL).toBe("https://legacy-resource.cognitiveservices.azure.com/openai")
     }),
@@ -155,7 +208,7 @@ describe("ModelResolver", () => {
 
   it.effect("routes compatible packages to the host's dedicated package when one exists", () =>
     Effect.gen(function* () {
-      // The package each host resolves to, by the protocol and `providerMetadata` namespace its model uses.
+      // The package each host resolves to, by the protocol and `native` metadata namespace its model uses.
       const routes = {
         "alibaba-coding-plan-cn": ["alibaba-chat", "alibaba"],
         baseten: ["openai-chat", "baseten"],
@@ -177,10 +230,10 @@ describe("ModelResolver", () => {
           }),
         )
         expect(String(selected.provider)).toBe(providerID)
-        expect(selected.api.protocol.id).toBe(protocol)
         expect(selected.api.metadataKey).toBe(metadataKey)
         expect(selected.api.baseURL).toBe("https://provider.example/v1/openai")
         const prepared = yield* compileRequest(ai.request({ model: selected, prompt: "Hello" }))
+        expect(prepared.protocol).toBe(protocol)
         expect(prepared.body.messages).toEqual([{ role: "user", content: "Hello" }])
         expect(prepared.body).not.toHaveProperty("apiKey")
       }
@@ -197,10 +250,8 @@ describe("ModelResolver", () => {
           }),
         )
 
-        expect(resolved.api).toMatchObject({
-          baseURL: "https://resource.openai.azure.com/openai/v1",
-          query: { "api-version": "v1" },
-        })
+        expect(resolved.api.baseURL).toBe("https://resource.openai.azure.com/openai/v1")
+        expect(yield* azureQuery(resolved)).toBe("v1")
       }),
     ),
   )
@@ -293,35 +344,32 @@ describe("ModelResolver", () => {
   )
 
   it.effect("signs AI SDK Bedrock credentials that name no region in the environment's region", () =>
-    withConfigEnv({ AWS_REGION: "eu-west-1" }, () =>
-      Effect.gen(function* () {
-        const signed = Effect.fnUntraced(function* (packageName: string, modelID: string) {
-          const resolved = yield* ModelResolver.fromCatalogModel(
-            model(Provider.aisdk(packageName), {
-              modelID,
-              settings: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" },
-            }),
-          )
-          const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
-            request: ai.request({ model: resolved, prompt: "Hello" }),
-            method: "POST",
-            url: `${String(resolved.api.baseURL)}/model`,
-            body: "{}",
-            headers: Headers.empty,
+    // The URL reads the region when the model is made, and signing reads it when the request is sent.
+    withEnv({ AWS_REGION: "eu-west-1" }, () =>
+      withConfigEnv({ AWS_REGION: "eu-west-1" }, () =>
+        Effect.gen(function* () {
+          const signed = Effect.fnUntraced(function* (packageName: string, modelID: string) {
+            const resolved = yield* ModelResolver.fromCatalogModel(
+              model(Provider.aisdk(packageName), {
+                modelID,
+                settings: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" },
+              }),
+            )
+            const headers = (yield* sent(resolved)).headers
+            return { baseURL: resolved.api.baseURL, authorization: headers.authorization }
           })
-          return { baseURL: resolved.api.baseURL, authorization: headers.authorization }
-        })
 
-        const converse = yield* signed("@ai-sdk/amazon-bedrock", "anthropic.claude-sonnet-4-6")
-        const mantle = yield* signed("@ai-sdk/amazon-bedrock/mantle", "openai.gpt-oss-120b")
+          const converse = yield* signed("@ai-sdk/amazon-bedrock", "anthropic.claude-sonnet-4-6")
+          const mantle = yield* signed("@ai-sdk/amazon-bedrock/mantle", "openai.gpt-oss-120b")
 
-        expect(converse.baseURL).toBe("https://bedrock-runtime.eu-west-1.amazonaws.com")
-        expect(converse.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d+\/eu-west-1\/bedrock\//)
-        expect(mantle.baseURL).toBe("https://bedrock-mantle.eu-west-1.api.aws/v1")
-        expect(mantle.authorization).toMatch(
-          /^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d+\/eu-west-1\/bedrock-mantle\//,
-        )
-      }),
+          expect(converse.baseURL).toBe("https://bedrock-runtime.eu-west-1.amazonaws.com")
+          expect(converse.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d+\/eu-west-1\/bedrock\//)
+          expect(mantle.baseURL).toBe("https://bedrock-mantle.eu-west-1.api.aws/v1")
+          expect(mantle.authorization).toMatch(
+            /^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d+\/eu-west-1\/bedrock-mantle\//,
+          )
+        }),
+      ),
     ),
   )
 
@@ -374,13 +422,7 @@ describe("ModelResolver", () => {
             settings: { apiKey: "", baseURL: "https://openai.example/v1" },
           }),
         )
-        const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
-          request: ai.request({ model: resolved, prompt: "Hello" }),
-          method: "POST",
-          url: "https://openai.example/v1/responses",
-          body: "{}",
-          headers: Headers.empty,
-        })
+        const headers = (yield* sent(resolved)).headers
 
         expect(headers.authorization).toBe("Bearer environment-key")
       }),
@@ -464,7 +506,9 @@ describe("ModelResolver", () => {
       },
       model: () => Effect.die("unused"),
     })
-    const layer = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
+    const layer = ModelResolver.layer.pipe(
+      Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+    )
 
     return withConfigEnv({}, () =>
       Effect.gen(function* () {
@@ -472,13 +516,7 @@ describe("ModelResolver", () => {
         yield* Effect.forEach(selections, (selection) =>
           Effect.gen(function* () {
             const resolved = yield* resolver.resolveModel(selection)
-            const headers = yield* Auth.fromAuthentication(resolved.model.api.auth).apply({
-              request: ai.request({ model: resolved.model, prompt: "Hello" }),
-              method: "POST",
-              url: String(resolved.model.api.baseURL),
-              body: "{}",
-              headers: Headers.fromInput(resolved.model.options?.http?.headers),
-            })
+            const headers = (yield* sent(resolved.model)).headers
 
             expect(resolved.limit).toEqual(selection.limit)
             expect(resolved.ref.providerID).toBe(selection.providerID)
@@ -492,6 +530,236 @@ describe("ModelResolver", () => {
     )
   })
 
+  describe("identities", () => {
+    const unused = () => Effect.die("unused")
+    const acmeProvider = (fields: Partial<Provider.Info> = {}) =>
+      Provider.Info.make({
+        ...Provider.Info.empty(Provider.ID.make("acme-ai")),
+        activation: "enabled",
+        experimental: { identity: "acme" },
+        ...fields,
+      })
+    const integrations = (active: Integration.Interface["connection"]["active"] = unused) =>
+      Layer.mock(Integration.Service, {
+        revision: () => 0,
+        connection: {
+          active,
+          resolve: unused,
+          key: unused,
+          external: unused,
+          activate: unused,
+          remove: unused,
+          status: unused,
+        },
+        oauth: { connect: unused, status: unused, complete: unused, cancel: unused },
+        command: { connect: unused, status: unused, cancel: unused },
+      })
+    const identities = (token: Identity.Interface["token"]) =>
+      Layer.mock(Identity.Service, {
+        token,
+        headers: (headers) =>
+          Effect.succeed(
+            headers &&
+              Object.fromEntries(
+                Object.entries(headers).map(([key, value]) => [key, value.replace("{identity:acme}", "header-token")]),
+              ),
+          ),
+      })
+    const resolverLayer = (input: {
+      readonly provider: Provider.Info
+      readonly identities: Layer.Layer<Identity.Service>
+      readonly integrations?: Layer.Layer<Integration.Service>
+      readonly aisdk?: Layer.Layer<AISDK.Service>
+    }) =>
+      ModelResolver.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            Layer.mock(Provider.Service, { get: () => Effect.succeed(input.provider) }),
+            Layer.mock(Model.Service, {}),
+            // A provider with an identity never reads a connection of its own.
+            input.integrations ?? integrations(),
+            input.identities,
+            Layer.mock(Npm.Service, { add: unused, which: unused }),
+            input.aisdk ?? Layer.mock(AISDK.Service, { hook: { sdk: unused, language: unused }, model: unused }),
+          ),
+        ),
+      )
+    const packages = [
+      "@opencode/ai/providers/openai-compatible",
+      "@opencode/ai/providers/anthropic",
+      "@opencode/ai/providers/google",
+    ]
+    const native = packages.map((name) =>
+      model(name, {
+        providerID: Provider.ID.make("acme-ai"),
+        settings: { apiKey: "configured-key", baseURL: `https://gateway.example.com/${name.split("/").at(-1)}` },
+        headers: { authorization: "Bearer stale", "x-gateway-key": "header" },
+      }),
+    )
+
+    it.effect("sends a provider's identity token as its bearer token, in place of any configured key", () => {
+      const tokens = ["token-1", "token-2", "token-3", "token-4", "token-5", "token-6"]
+      return withConfigEnv({}, () =>
+        Effect.gen(function* () {
+          const resolver = yield* ModelResolver.Service
+          // Each resolve asks the identity again, so a renewed token is used.
+          const sentHeaders = yield* Effect.forEach([...native, ...native], (selection) =>
+            resolver.resolveModel(selection).pipe(Effect.flatMap((resolved) => sent(resolved.model))),
+          ).pipe(Effect.map((requests) => requests.map((request) => request.headers)))
+          expect(sentHeaders.map((headers) => headers.authorization)).toEqual(
+            ["token-1", "token-2", "token-3", "token-4", "token-5", "token-6"].map((token) => `Bearer ${token}`),
+          )
+          for (const headers of sentHeaders) {
+            expect(headers["x-gateway-key"]).toBe("header")
+            expect(headers["x-api-key"]).toBeUndefined()
+            expect(headers["x-goog-api-key"]).toBeUndefined()
+          }
+        }).pipe(
+          Effect.provide(
+            resolverLayer({
+              provider: acmeProvider(),
+              identities: identities(() => Effect.sync(() => tokens.shift() ?? "")),
+            }),
+          ),
+        ),
+      )
+    })
+
+    it.effect("sends the token only in a header that references the provider's identity", () =>
+      withConfigEnv({}, () =>
+        Effect.gen(function* () {
+          const resolver = yield* ModelResolver.Service
+          for (const name of packages) {
+            const resolved = yield* resolver.resolveModel(
+              model(name, {
+                providerID: Provider.ID.make("acme-ai"),
+                settings: {
+                  apiKey: "configured-key",
+                  baseURL: `https://gateway.example.com/${name.split("/").at(-1)}`,
+                },
+                headers: { "x-gateway-key": "{identity:acme}" },
+              }),
+            )
+            const headers = (yield* sent(resolved.model)).headers
+            expect(headers["x-gateway-key"]).toBe("header-token")
+            expect(headers.authorization).toBeUndefined()
+            expect(headers["x-api-key"]).toBeUndefined()
+            expect(headers["x-goog-api-key"]).toBeUndefined()
+          }
+        }).pipe(
+          Effect.provide(
+            resolverLayer({ provider: acmeProvider(), identities: identities(() => Effect.succeed("token")) }),
+          ),
+        ),
+      ),
+    )
+
+    it.effect("fails with the identity's message, and fails closed for an identity no config defines", () =>
+      Effect.gen(function* () {
+        for (const error of [
+          new Identity.SignInRequiredError({ identity: "acme", name: "Acme SSO" }),
+          new Identity.NotFoundError({ identity: "acme" }),
+        ]) {
+          const refused = yield* Effect.gen(function* () {
+            const resolver = yield* ModelResolver.Service
+            return yield* Effect.flip(resolver.resolveModel(native[0]))
+          }).pipe(
+            Effect.provide(
+              resolverLayer({ provider: acmeProvider(), identities: identities(() => Effect.fail(error)) }),
+            ),
+          )
+          expect(refused).toBeInstanceOf(Integration.AuthorizationError)
+          expect(refused.message).toBe(error.message)
+        }
+        expect(new Identity.NotFoundError({ identity: "acme" }).message).toBe(
+          'Identity "acme" isn\'t defined. Add it to "identities" in your config.',
+        )
+      }),
+    )
+
+    it.effect("never sends an identity's token for a provider that doesn't name the identity", () =>
+      withConfigEnv({}, () =>
+        Effect.gen(function* () {
+          const resolver = yield* ModelResolver.Service
+          const resolved = yield* resolver.resolveModel(native[0])
+          // Its own key, never the identity's token.
+          expect((yield* sent(resolved.model)).headers.authorization).toBe("Bearer configured-key")
+        }).pipe(
+          Effect.provide(
+            resolverLayer({
+              // Its integration happens to share the identity's name.
+              provider: acmeProvider({ integrationID: Integration.ID.make("acme"), experimental: undefined }),
+              identities: identities(unused),
+              integrations: integrations(() => Effect.undefined),
+            }),
+          ),
+        ),
+      ),
+    )
+
+    it.effect("sends the token as an AI SDK package's bearer auth, not where the package puts its key", () =>
+      Effect.gen(function* () {
+        const requests: Array<{ readonly url: string; readonly headers: Headers }> = []
+        const outbound = Object.assign(
+          async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            requests.push({
+              url: String(input instanceof Request ? input.url : input),
+              headers: new Headers(init?.headers),
+            })
+            return Response.json({ error: { message: "captured" } }, { status: 400 })
+          },
+          { preconnect: fetch.preconnect },
+        )
+        const tokens = ["token-1", "token-2"]
+        yield* Effect.gen(function* () {
+          const aisdk = yield* AISDK.Service
+          // A package that sends its key as a header and a query parameter of its own.
+          yield* aisdk.hook.sdk((event) => {
+            const key = String(event.options.apiKey)
+            event.sdk = createOpenAICompatible({
+              ...event.options,
+              name: String(event.options.name),
+              baseURL: String(event.options.baseURL),
+              queryParams: { key, "api-version": "1" },
+              headers: { ...(event.options.headers as Record<string, string>), "x-goog-api-key": key },
+            })
+          })
+          const resolver = yield* ModelResolver.Service
+          // A package with no native equivalent, so it stays on the AI SDK route.
+          const selection = model(Provider.aisdk("acme-ai-sdk-provider"), {
+            providerID: Provider.ID.make("acme-ai"),
+            settings: { apiKey: "configured-key", baseURL: "https://gateway.example.com/v1" },
+          })
+          for (const _ of tokens.slice()) {
+            const resolved = yield* resolver.resolveModel(selection)
+            yield* ai.generate({ model: resolved.model, prompt: "Hello" }).pipe(Effect.provide(aiClient), Effect.exit)
+          }
+        }).pipe(
+          Effect.provide(
+            resolverLayer({
+              provider: acmeProvider(),
+              identities: identities(() => Effect.sync(() => tokens.shift() ?? "")),
+              aisdk: AISDK.locationLayer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, outbound))),
+            }),
+          ),
+        )
+
+        expect(requests.map((request) => request.headers.get("authorization"))).toEqual([
+          "Bearer token-1",
+          "Bearer token-2",
+        ])
+        for (const request of requests) {
+          const url = new URL(request.url)
+          expect(url.origin + url.pathname).toBe("https://gateway.example.com/v1/chat/completions")
+          expect(Object.fromEntries(url.searchParams)).toEqual({ "api-version": "1" })
+          expect(request.headers.get("x-goog-api-key")).toBeNull()
+          expect(Array.from(request.headers.values()).join(" ")).not.toContain(AISDK.IDENTITY_KEY)
+          expect(Array.from(request.headers.values()).join(" ")).not.toContain("configured-key")
+        }
+      }),
+    )
+  })
+
   it.effect("keeps native provider environment auth strict when no API key is configured", () =>
     withConfigEnv({}, () =>
       Effect.gen(function* () {
@@ -500,15 +768,7 @@ describe("ModelResolver", () => {
             settings: { baseURL: "https://google.example.com/v1" },
           }),
         )
-        const exit = yield* Effect.exit(
-          Auth.fromAuthentication(resolved.api.auth).apply({
-            request: ai.request({ model: resolved, prompt: "Hello" }),
-            method: "POST",
-            url: "https://google.example.com/v1",
-            body: "{}",
-            headers: Headers.empty,
-          }),
-        )
+        const exit = yield* Effect.exit(sent(resolved))
 
         expect(exit._tag).toBe("Failure")
       }),
@@ -539,13 +799,7 @@ describe("ModelResolver", () => {
       )
       const request = ai.request({ model: resolved, prompt: "Hello", maxTokens: 10 })
       const prepared = yield* compileRequest(request)
-      const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
-        request,
-        method: "POST",
-        url: "https://compatible.example/v1/chat/completions",
-        body: "{}",
-        headers: Headers.empty,
-      })
+      const headers = (yield* sent(resolved)).headers
 
       expect(headers.authorization).toBe("Bearer settings-secret")
       expect(resolved.api.name).toBe("chat-completions")
@@ -634,7 +888,7 @@ describe("ModelResolver", () => {
         service_tier: "priority",
         temperature: 0.2,
       })
-      expect(resolved.options?.providerOptions).toEqual({
+      expect(resolved.options?.native).toEqual({
         store: false,
         reasoningEffort: "xhigh",
         reasoningSummary: "auto",
@@ -729,7 +983,7 @@ describe("ModelResolver", () => {
       expect(resolved.options?.http?.body).toEqual({
         custom_extension: { enabled: true },
       })
-      expect(resolved.options?.providerOptions).toEqual({
+      expect(resolved.options?.native).toEqual({
         thinking: { type: "enabled", budgetTokens: 12000 },
       })
     }),
@@ -762,13 +1016,7 @@ describe("ModelResolver", () => {
         }),
         credential,
       )
-      const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
-        request: ai.request({ model: resolved, prompt: "Hello" }),
-        method: "POST",
-        url: "https://openai.example/v1/responses",
-        body: "{}",
-        headers: Headers.empty,
-      })
+      const headers = (yield* sent(resolved)).headers
 
       expect(headers.authorization).toBe("Bearer stored-secret")
     }),
@@ -801,18 +1049,9 @@ describe("ModelResolver", () => {
           }),
           credential,
         )
-        const authorize = (resolved: LanguageModel) =>
-          Auth.fromAuthentication(resolved.api.auth).apply({
-            request: ai.request({ model: resolved, prompt: "Hello" }),
-            method: "POST",
-            url: "https://cli-resource.openai.azure.com/openai/v1/responses",
-            body: "{}",
-            headers: Headers.empty,
-          })
-
         expect(azure.api.baseURL).toBe("https://cli-resource.openai.azure.com/openai/v1")
-        expect((yield* authorize(azure))["api-key"]).toBe("azure-cli")
-        expect((yield* authorize(foundry)).authorization).toBe("Bearer azure-cli")
+        expect((yield* sent(azure)).headers["api-key"]).toBe("azure-cli")
+        expect((yield* sent(foundry)).headers.authorization).toBe("Bearer azure-cli")
       }),
     ),
   )
@@ -895,13 +1134,7 @@ describe("ModelResolver", () => {
         messages: [Message.user("Hello"), Message.system("Updated instructions.")],
       })
       const prepared = yield* compileRequest(request)
-      const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
-        request,
-        method: "POST",
-        url: "https://chatgpt.com/backend-api/codex/responses",
-        body: "{}",
-        headers: Headers.empty,
-      })
+      const headers = (yield* sent(resolved)).headers
 
       expect(resolved.api).toMatchObject({
         name: "responses",
@@ -973,14 +1206,7 @@ describe("ModelResolver", () => {
           metadata: { accountID: "acct_123" },
         }),
       )
-      const request = ai.request({ model: resolved, prompt: "Hello" })
-      const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
-        request,
-        method: "POST",
-        url: "https://openai.example/v1/responses",
-        body: "{}",
-        headers: Headers.empty,
-      })
+      const headers = (yield* sent(resolved)).headers
 
       expect(resolved.api.baseURL).toBe("https://openai.example/v1")
       expect(headers.authorization).toBe("Bearer oauth-token")
@@ -1233,7 +1459,7 @@ describe("ModelResolver", () => {
                   LanguageModel.make({
                     id,
                     provider: "native-provider",
-                    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+                    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
                   }),
               })
             },
@@ -1318,7 +1544,7 @@ describe("ModelResolver", () => {
               return LanguageModel.make({
                 id: modelID,
                 provider: "openrouter",
-                api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+                api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
               })
             },
           }),
@@ -1352,7 +1578,7 @@ describe("ModelResolver", () => {
               return LanguageModel.make({
                 id: modelID,
                 provider: "mistral",
-                api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+                api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
               })
             },
           }),
@@ -1414,33 +1640,35 @@ describe("ModelResolver", () => {
         Credential.Key.make({ type: "key", key: "workers-secret" }),
       )
 
-      expect(google.api.name).toBe("gemini")
-      expect(google.options?.providerOptions).toEqual({ thinkingConfig: { thinkingBudget: 1_024 } })
+      expect(google.api.name).toBe("generate-content")
+      expect(google.options?.native).toEqual({ thinkingConfig: { thinkingBudget: 1_024 } })
       expect(openrouter.api.name).toBe("chat-completions")
-      expect(openrouter.options?.providerOptions).toEqual({ reasoning: { effort: "high" } })
+      expect(openrouter.options?.native).toEqual({ reasoning: { effort: "high" } })
       expect(cerebras.api.name).toBe("chat-completions")
-      expect(cerebras.options?.providerOptions).toEqual({ reasoningEffort: "high" })
+      expect(cerebras.options?.native).toEqual({ reasoningEffort: "high" })
       expect(String(cerebras.provider)).toBe("test-provider")
       expect(deepinfra.api.name).toBe("chat-completions")
       expect(deepinfra.api.baseURL).toBe("https://deepinfra.example/provider-root/openai")
-      expect(deepinfra.options?.providerOptions).toEqual({ reasoningEffort: "none" })
+      expect(deepinfra.options?.native).toEqual({ reasoningEffort: "none" })
       expect(String(deepinfra.provider)).toBe("test-provider")
       expect(togetherai.api.name).toBe("chat-completions")
-      expect(togetherai.options?.providerOptions).toEqual({ reasoningEffort: "high" })
+      expect(togetherai.options?.native).toEqual({ reasoningEffort: "high" })
       expect(String(togetherai.provider)).toBe("test-provider")
       expect(groq.api.name).toBe("chat-completions")
-      expect(groq.api.protocol.id).toBe("groq-chat")
-      expect(groq.options?.providerOptions).toEqual({ reasoningEffort: "high", parallelToolCalls: false })
+      expect((yield* compileRequest(ai.request({ model: groq, prompt: "Hello", apiKey: "fixture" }))).protocol).toBe(
+        "groq-chat",
+      )
+      expect(groq.options?.native).toEqual({ reasoningEffort: "high", parallelToolCalls: false })
       expect(String(groq.provider)).toBe("test-provider")
       expect(mistral.api.name).toBe("mistral-chat")
-      expect(mistral.options?.providerOptions).toEqual({
+      expect(mistral.options?.native).toEqual({
         safePrompt: true,
         promptCacheKey: "session-123",
         reasoningEffort: "high",
       })
       expect(String(mistral.provider)).toBe("test-provider")
       expect(xai.api.name).toBe("responses")
-      expect(xai.options?.providerOptions).toEqual({
+      expect(xai.options?.native).toEqual({
         reasoningEffort: "high",
         store: false,
         include: ["reasoning.encrypted_content"],
@@ -1676,10 +1904,21 @@ describe("ModelResolver", () => {
     Effect.gen(function* () {
       const settings = { apiKey: "secret", timeout: 12_000, headerTimeout: 3_000, chunkTimeout: 4_000 }
       const providerID = Provider.ID.make("timed")
+      const canonical = Provider.ID.make("console-timed")
       const entries = [
-        model("@opencode/ai/providers/openai/images", { providerID, modelID: "gpt-image-2", settings }),
-        model("@opencode/ai/providers/xai/videos", { providerID, modelID: "grok-imagine-video-1.5", settings }),
-        model("@opencode/ai/providers/google/decisions", { providerID, modelID: "gemini-2.5-flash", settings }),
+        model("@opencode/ai/providers/openai/images", { providerID, canonical, modelID: "gpt-image-2", settings }),
+        model("@opencode/ai/providers/xai/videos", {
+          providerID,
+          canonical,
+          modelID: "grok-imagine-video-1.5",
+          settings,
+        }),
+        model("@opencode/ai/providers/google/decisions", {
+          providerID,
+          canonical,
+          modelID: "gemini-2.5-flash",
+          settings,
+        }),
       ].map((entry, index) =>
         Info.make({
           ...entry,
@@ -1693,6 +1932,7 @@ describe("ModelResolver", () => {
         settings,
       })
       const resolverLayer = ModelResolver.layer.pipe(
+        Layer.provide(noIdentities),
         Layer.provide(Layer.mock(Provider.Service, { get: () => Effect.succeed(provider) })),
         Layer.provide(
           Layer.mock(Model.Service, {
@@ -1748,6 +1988,7 @@ describe("ModelResolver", () => {
       expect(image?.transport?.http?.timeout).toEqual(expected)
       expect(video?.transport?.http?.timeout).toEqual(expected)
       expect(decision?.transport?.http?.timeout).toEqual(expected)
+      expect([image?.native, video?.native, decision?.native]).toEqual([undefined, undefined, undefined])
     }),
   )
 

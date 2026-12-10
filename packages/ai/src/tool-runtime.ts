@@ -1,5 +1,7 @@
 import { Effect, Schema } from "effect"
 import {
+  AIError,
+  InvalidProviderOutputError,
   StreamEvent,
   type ToolCallPart,
   ToolFailure,
@@ -21,8 +23,12 @@ export interface DispatchResult extends ToolSettlement {
   readonly events: ReadonlyArray<StreamEvent>
 }
 
-/** Execute one canonical tool call without owning provider IO or continuation. */
-export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect.Effect<DispatchResult> => {
+/**
+ * Execute one canonical tool call without owning provider IO or continuation. The model gets back an error result for
+ * a call it got wrong or a `ToolFailure`; a value that breaks the tool's own `output` schema is a bug in the tool, so
+ * it fails with an `AIError` instead.
+ */
+export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect.Effect<DispatchResult, AIError> => {
   const name = call.namespace === undefined ? call.name : `${call.namespace}.${call.name}`
   const tool = tools.find((item) => item.name === name)
   if (!tool)
@@ -41,24 +47,26 @@ export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect
   )
 }
 
-/** A call the loop answers before the next step. With `error`, it is not run and the model gets the error back. */
+/** A call the loop answers after a step. With `error` or `result`, it is not run and the model gets that back. */
 export interface PendingCall {
   readonly call: ToolCallPart
   readonly error?: string
+  readonly result?: ToolResultValueType
 }
 
 /** Run a step's tool calls concurrently, with results in call order. */
 export const runTools = (tools: ReadonlyArray<Tool>, calls: ReadonlyArray<PendingCall>) =>
   Effect.forEach(
     calls,
-    (item) =>
-      item.error === undefined
-        ? dispatch(tools, item.call)
-        : Effect.succeed(result(item.call, { type: "error", value: item.error })),
+    (item) => {
+      if (item.error !== undefined) return Effect.succeed(result(item.call, { type: "error", value: item.error }))
+      if (item.result !== undefined) return Effect.succeed(result(item.call, item.result))
+      return dispatch(tools, item.call)
+    },
     { concurrency: "unbounded" },
   )
 
-const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSettlement, ToolFailure> => {
+const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSettlement, ToolFailure | AIError> => {
   const codecs = compiled(tool)
   return codecs.decode(call.input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
@@ -72,8 +80,10 @@ const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSet
           codecs.encode(value).pipe(
             Effect.mapError(
               (error) =>
-                new ToolFailure({
-                  message: `Tool returned an invalid value for its output schema: ${error.message}`,
+                new AIError({
+                  reason: new InvalidProviderOutputError({
+                    message: `Tool ${tool.name} returned a value that doesn't match its output schema: ${error.message}`,
+                  }),
                 }),
             ),
           ),
@@ -102,7 +112,7 @@ const result = (call: ToolCallPart, value: ToolResultValueType | ToolSettlement)
         namespace: call.namespace,
         result: settlement.result,
         output: settlement.output,
-        providerMetadata: call.providerMetadata,
+        native: call.native,
       }),
     ],
   }

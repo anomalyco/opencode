@@ -1,10 +1,10 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, tokenUsage, type OpenString } from "../schema/index.js"
+import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { JsonObject, ProviderShared, optionalNull } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -80,9 +80,9 @@ const reference = (asset: Media.Asset) =>
 
 const fromRequest = Effect.fn("MetaImages.fromRequest")(function* (request: Request) {
   const images = yield* Effect.forEach(request.images ?? [], reference)
-  const { outputFormat, responseFormat, reasoningStrength, toolEnablement, ...native } = request.providerOptions ?? {}
+  const { outputFormat, responseFormat, reasoningStrength, toolEnablement, ...native } = request.native ?? {}
   if (native.size !== undefined && request.aspect !== undefined)
-    return yield* ProviderShared.invalidRequest("Meta providerOptions.size replaces aspect; set one or the other")
+    return yield* ProviderShared.invalidRequest("Meta native.size replaces aspect; set one or the other")
   const hint = request.aspect === undefined ? undefined : ImageSizing.fit({ aspect: request.aspect }, { multiple: 16 })
   const payload = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
     mergeJsonRecords(
@@ -130,13 +130,13 @@ const decodeResponse = Effect.fn("MetaImages.decodeResponse")(function* (
     usage:
       decoded.usage === undefined
         ? undefined
-        : tokenUsage({
-            input: decoded.usage.input_tokens,
-            output: decoded.usage.output_tokens,
-            total: decoded.usage.total_tokens,
-            details: { meta: decoded.usage },
+        : new Usage({
+            inputTokens: decoded.usage.input_tokens,
+            outputTokens: decoded.usage.output_tokens,
+            totalTokens: decoded.usage.total_tokens,
+            native: { meta: decoded.usage },
           }),
-    providerMetadata: { meta: { outputFormat: format } },
+    native: { meta: { outputFormat: format } },
   })
 })
 

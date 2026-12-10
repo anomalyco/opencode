@@ -1,63 +1,79 @@
-//! Gives the system back the memory freed rows leave in the allocator (`opencode_util::memory::release`, glibc only).
+//! Gives the system back the memory the client freed (`opencode_util::memory::release`).
 //!
-//! Rows the transcript drops free their memory into glibc's heap, which keeps the pages while anything above them
-//! lives: after a long scroll, most of what the rows held stays resident. A release runs once the drops stop: when at
-//! least [`ROWS`] rows dropped since the last one, [`QUIET`] after the last drop, and at most once per [`EVERY`].
-//! One takes under 20 ms, on idle, never in a frame that answers a key.
+//! What frees a lot reports it here: rows leaving the transcript, a session's messages evicted from the store, the
+//! media viewer closing, a script plugin build. A release then runs once the client is quiet, [`QUIET`] after the
+//! last report and the last key, at most once per [`EVERY`], and only when the allocator holds at least [`FREE`]
+//! free. One takes up to 20 ms, so it waits for keys to stop rather than land in the frame that answers one.
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use opentui::App;
 
-/// Rows dropped since the last release that make the next one worth it: a few windows' worth of row changes.
-const ROWS: usize = 100;
-/// How long the drops must stop before a release runs, so that it never lands in a scroll.
+/// Free memory below which a release is not worth its walk of the allocator.
+const FREE: usize = 16 << 20;
+/// How long reports and keys must stop before a release runs, so that it never lands in a scroll or in typing.
 const QUIET: Duration = Duration::from_secs(2);
 /// The least time between two releases.
 const EVERY: Duration = Duration::from_secs(30);
 
 thread_local! {
-    /// The UI thread's releases: rows dropped since the last, its time, the pending one's generation, and a count.
-    static STATE: Cell<State> = const { Cell::new(State { rows: 0, last: None, pending: 0, runs: 0 }) };
+    /// The UI thread's releases: whether one is waiting, the last report or key, the last release, and a count.
+    static STATE: Cell<State> = const { Cell::new(State { pending: false, busy: None, last: None, runs: 0 }) };
 }
 
 #[derive(Clone, Copy)]
 struct State {
-    rows: usize,
+    pending: bool,
+    busy: Option<Instant>,
     last: Option<Instant>,
-    /// Bumped by each schedule; a timer whose generation is older stands down.
-    pending: u64,
     runs: u64,
 }
 
-/// Counts `rows` the transcript dropped, and once they add up to [`ROWS`], schedules a release for when the drops stop.
-pub fn dropped(app: &App, rows: usize) {
-    if rows == 0 {
-        return;
-    }
-    let mut state = STATE.get();
-    state.rows += rows;
-    if state.rows < ROWS {
-        STATE.set(state);
-        return;
-    }
-    let since = state.last.map_or(EVERY, |last| app.now().saturating_duration_since(last));
-    state.pending += 1;
-    let generation = state.pending;
-    STATE.set(state);
-    app.set_timeout(QUIET.max(EVERY.saturating_sub(since)), move |cx| {
-        let mut state = STATE.get();
-        if state.pending != generation {
-            return;
-        }
-        (state.rows, state.last, state.runs) = (0, Some(cx.app().now()), state.runs + 1);
-        STATE.set(state);
-        opencode_util::memory::release();
+/// Keys push a waiting release back.
+pub fn install(app: &App) {
+    app.on_key_capture(|cx, _| {
+        let now = cx.app().now();
+        STATE.with(|state| state.set(State { busy: Some(now), ..state.get() }));
     });
 }
 
-/// How many releases ran on this thread.
+/// Reports `rows` the transcript dropped.
+pub fn dropped(app: &App, rows: usize) {
+    if rows > 0 {
+        freed(app);
+    }
+}
+
+/// Reports that a lot of memory was freed, and schedules a release for when the client is quiet.
+pub fn freed(app: &App) {
+    let state = STATE.get();
+    STATE.set(State { pending: true, busy: Some(app.now()), ..state });
+    if !state.pending {
+        wait(app, QUIET);
+    }
+}
+
+/// Runs the waiting release after `delay`, or waits again if a report or key came since, or the last release is too
+/// recent.
+fn wait(app: &App, delay: Duration) {
+    app.set_timeout(delay, |cx| {
+        let now = cx.app().now();
+        let mut state = STATE.get();
+        let due =
+            [state.busy.map(|busy| busy + QUIET), state.last.map(|last| last + EVERY)].into_iter().flatten().max();
+        if let Some(due) = due.filter(|due| now < *due) {
+            return wait(cx.app(), due - now);
+        }
+        (state.pending, state.last, state.runs) = (false, Some(now), state.runs + 1);
+        STATE.set(state);
+        if opencode_util::memory::free().is_none_or(|free| free >= FREE) {
+            opencode_util::memory::release();
+        }
+    });
+}
+
+/// How many times a release was due on this thread, whether or not enough was free to run it.
 pub fn runs() -> u64 {
     STATE.get().runs
 }

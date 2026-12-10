@@ -8,35 +8,12 @@ import { Provider } from "../provider.js"
 import { Auth } from "../route/auth.js"
 import { encodeJson } from "../utils/json.js"
 import { statelessResponses } from "./open-responses-options.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
 import { CloudflareShared } from "./cloudflare-shared.js"
 
 const ID = "cloudflare-ai-gateway"
-export const authEnvVars = ["CLOUDFLARE_API_TOKEN", "CF_AIG_TOKEN"] as const
-
-type GatewayURL = AtLeastOne<{
-  readonly accountId: string
-  readonly baseURL: string
-}>
 
 type AtLeastOne<T> = { [K in keyof T]: Required<Pick<T, K>> & Partial<Omit<T, K>> }[keyof T]
-
-type GatewayOptions = {
-  readonly gatewayId?: string
-  readonly metadata?: unknown
-  readonly cacheTtl?: number
-  readonly cacheKey?: string
-  readonly skipCache?: boolean
-  readonly collectLog?: boolean
-}
-
-export type Settings = ProviderPackage.Settings &
-  OpenAIProviderOptionsInput &
-  GatewayURL &
-  GatewayOptions & {
-    readonly apiKey?: string | false
-    readonly gatewayApiKey?: string | Redacted.Redacted | Config.Config<string | Redacted.Redacted>
-  }
 
 /**
  * Cloudflare AI Gateway on `accountId`. Chat and Run API decisions go through the gateway's REST API; Anthropic
@@ -56,7 +33,16 @@ export const cloudflareAIGateway = ({
   collectLog,
   headers,
   ...settings
-}: Partial<Settings> = {}) => {
+}: Provider.Settings<OpenAINativeOptionsInput> &
+  AtLeastOne<{ readonly accountId: string; readonly baseURL: string }> & {
+    readonly gatewayApiKey?: string | Redacted.Redacted | Config.Config<string | Redacted.Redacted>
+    readonly gatewayId?: string
+    readonly metadata?: unknown
+    readonly cacheTtl?: number
+    readonly cacheKey?: string
+    readonly skipCache?: boolean
+    readonly collectLog?: boolean
+  }) => {
   const key = gatewayApiKey ?? settings.apiKey
   const gateway = gatewayId?.trim() || "default"
   const location = { accountId, baseURL }
@@ -69,7 +55,7 @@ export const cloudflareAIGateway = ({
   const native = baseURL === undefined
   const gatewayAuth = {
     auth: Auth.fromAuthentication(
-      Provider.apiKey(authEnvVars, { header: "cf-aig-authorization", prefix: "Bearer " }),
+      Provider.apiKey(CloudflareShared.gatewayAuthEnvVars, { header: "cf-aig-authorization", prefix: "Bearer " }),
       key,
     ),
   }
@@ -77,18 +63,21 @@ export const cloudflareAIGateway = ({
   return Provider.make({
     id: ID,
     baseURL: CloudflareShared.baseURL(location, ID, "CloudflareAIGateway"),
-    auth: Auth.fromAuthentication(Provider.apiKey(authEnvVars), key),
+    auth: Provider.apiKey(CloudflareShared.gatewayAuthEnvVars),
     apis: {
       language: [
-        OpenAIChat.api.with<OpenAIProviderOptionsInput>({ options: { http: { headers: gatewayHeader } } }),
+        OpenAIChat.api.with<OpenAINativeOptionsInput>({
+          options: { http: { headers: gatewayHeader } },
+          compatibility: CloudflareShared.gatewayCompatibility,
+        }),
         OpenAIResponses.api
-          .with<OpenAIProviderOptionsInput>({ options: statelessResponses })
+          .with<OpenAINativeOptionsInput>({ options: statelessResponses })
           .with(
             native
               ? { baseURL: passthrough("openai"), ...gatewayAuth }
               : { options: { http: { headers: gatewayHeader } } },
           ),
-        AnthropicMessages.api.with<OpenAIProviderOptionsInput>(
+        AnthropicMessages.api.with<OpenAINativeOptionsInput>(
           native
             ? { baseURL: passthrough("anthropic/v1"), ...gatewayAuth }
             : { options: { http: { headers: gatewayHeader } } },
@@ -101,6 +90,7 @@ export const cloudflareAIGateway = ({
     },
   })({
     ...settings,
+    apiKey: key,
     headers: {
       ...(metadata === undefined ? {} : { "cf-aig-metadata": encodeJson(metadata) }),
       ...(cacheTtl === undefined ? {} : { "cf-aig-cache-ttl": String(cacheTtl) }),
@@ -112,11 +102,13 @@ export const cloudflareAIGateway = ({
   })
 }
 
+export type Settings = Provider.SettingsOf<typeof cloudflareAIGateway>
+
 /**
  * Gateway model IDs name the upstream: `openai/` models use Responses and `anthropic/` models Messages, under the
  * upstream's own model ID on the native endpoints; every other model uses chat.
  */
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput> = (modelID, settings) => {
+export const model: ProviderPackage.Model<Settings, OpenAINativeOptionsInput> = (modelID, settings) => {
   const provider = cloudflareAIGateway(settings)
   const native = settings.baseURL === undefined
   if (modelID.startsWith("openai/"))

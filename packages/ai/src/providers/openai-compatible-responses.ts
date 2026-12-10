@@ -1,29 +1,28 @@
-import { OpenAICompatibleResponses } from "../protocols/openai-compatible-responses.js"
-import type { ProviderPackage } from "../provider-package.js"
+import { OpenResponses } from "../protocols/open-responses.js"
 import { Provider } from "../provider.js"
-import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
-export type { OpenResponsesOptionsInput, OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
-
-export type Settings = ProviderPackage.Settings &
-  OpenResponsesProviderOptionsInput & {
-    readonly apiKey?: string | false
-    readonly baseURL: string
-    /** The provider models report and `providerMetadata` is keyed by. */
-    readonly provider?: string
-  }
+export type { OpenResponsesOptionsInput, OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 /** A host that serves Open Responses at `baseURL`. */
-export const openaiCompatibleResponses = ({ provider, ...settings }: Partial<Settings> = {}) =>
+export const openaiCompatibleResponses = (
+  settings: Provider.Settings<OpenResponsesNativeOptionsInput> & {
+    readonly baseURL: string
+    /** The provider models report and `native` is keyed by. */
+    readonly provider?: string
+  },
+) =>
   Provider.make({
-    id: provider ?? "openai-compatible",
+    id: "openai-compatible",
+    idFromSettings: true,
     auth: Provider.apiKey([]),
     apis: {
-      language: OpenAICompatibleResponses.api.with<OpenResponsesProviderOptionsInput>({ options: statelessResponses }),
+      language: OpenResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
     },
   })(settings)
 
-export const model: ProviderPackage.Model<Settings, OpenResponsesProviderOptionsInput> =
-  Provider.entrypoint(openaiCompatibleResponses)
+export type Settings = Provider.SettingsOf<typeof openaiCompatibleResponses>
+
+export const model = Provider.entrypoint(openaiCompatibleResponses)
 
 export * as OpenAICompatibleResponses from "./openai-compatible-responses.js"

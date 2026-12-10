@@ -21,7 +21,7 @@ const SESSION = Session.ID.make("ses_mcp_tool")
 // What the model sees from MCP tools, through the tool registry of a Location connected to the fixture both directly
 // (`direct`, Code Mode off) and through Code Mode (`fixture`). Permission decisions come from `decide`.
 const setup = Effect.gen(function* () {
-  const server = yield* serve({ era: "modern", events: true })
+  const server = yield* serve({ era: "modern", events: true, apps: true })
   const asked: Permission.AssertInput[] = []
   const decision: { current: Effect.Effect<void, Permission.Error> } = { current: Effect.void }
   const places = yield* world
@@ -65,6 +65,19 @@ describe("MCP tools", () => {
       ).toMatchObject({
         output: "rendered chart",
         content: [text("rendered chart"), { type: "file", mime: "image/png", uri: "data:image/png;base64,aGVsbG8=" }],
+      })
+      // Media type parameters are dropped: request lowering only recognizes the bare type.
+      expect(
+        yield* result({
+          content: [
+            {
+              type: "resource",
+              resource: { uri: "docs://report", mimeType: "application/pdf;name=Report.PDF", blob: "JVBERg==" },
+            },
+          ],
+        }),
+      ).toMatchObject({
+        content: [{ type: "file", mime: "application/pdf", uri: "data:application/pdf;base64,JVBERg==" }],
       })
       // JSON text from a tool without an output schema is parsed for the model's output; the content keeps the text.
       expect(yield* result({ content: [text('{"issues":[{"id":1}]}')] })).toMatchObject({
@@ -217,6 +230,7 @@ describe("MCP tools", () => {
       const listed = JSON.parse(
         (yield* run('return await tools.opencode.list_mcp_resources({ server: "fixture" })')).output?.output,
       )
+      // The fixture's MCP App view (`ui://`) is left out.
       expect(listed.resources).toEqual([{ server: "fixture", name: "Readme", uri: README.uri }])
       const read = yield* run(
         'const resource = await tools.opencode.read_mcp_resource({ server: "fixture", uri: "docs://readme" }); return resource.contents[0].text',

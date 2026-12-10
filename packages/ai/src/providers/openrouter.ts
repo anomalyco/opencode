@@ -8,12 +8,11 @@ import { OpenRouterVideo } from "../protocols/openrouter-video.js"
 import { isRecord, JsonObject, lenient, ProviderShared } from "../protocols/shared.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { cacheControl } from "../protocols/utils/cache.js"
-import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import type { OpenString } from "../schema/index.js"
-import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export type { OpenRouterVideoOptions } from "../protocols/openrouter-video.js"
 
@@ -71,9 +70,9 @@ export interface OpenRouterOptions {
   }>
 }
 
-export type OpenRouterProviderOptionsInput = OpenRouterOptions
+export type OpenRouterNativeOptionsInput = OpenRouterOptions
 
-export type OpenRouterResponsesProviderOptionsInput = OpenResponsesProviderOptionsInput &
+export type OpenRouterResponsesNativeOptionsInput = OpenResponsesNativeOptionsInput &
   Pick<OpenRouterOptions, "debug" | "models" | "plugins" | "provider" | "user">
 
 export interface OpenRouterDecisionOptions {
@@ -89,12 +88,6 @@ export interface OpenRouterEmbeddingOptions {
   readonly provider?: OpenRouterProviderRouting
   readonly user?: string
 }
-
-export type Settings<Options = OpenRouterProviderOptionsInput> = ProviderPackage.Settings &
-  Options & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
 
 const SharedOptions = Schema.Struct({
   models: lenient(Schema.Array(Schema.String)),
@@ -112,20 +105,9 @@ const Options = Schema.Struct({
 })
 const decodeOptions = Schema.decodeUnknownSync(Options)
 
-const OpenRouterBody = Schema.StructWithRest(
-  Schema.Struct({
-    ...OpenAIChat.bodyFields,
-    ...Options.fields,
-    usage: Schema.optional(JsonObject),
-  }),
-  [JsonObject],
-)
-export type OpenRouterBody = Schema.Schema.Type<typeof OpenRouterBody>
-
-export const protocol = Protocol.make({
+const protocol = Protocol.make({
   id: "openrouter-chat",
   body: {
-    schema: OpenRouterBody,
     from: (request) =>
       OpenAIChat.fromRequest(request, {
         cacheControl: cacheControl(),
@@ -144,7 +126,7 @@ export const protocol = Protocol.make({
             reasoning_details: reasoningDetails,
           }
         },
-      }).pipe(Effect.map((body) => bodyOptions(body, request.providerOptions, request.maxTokens))),
+      }).pipe(Effect.map((body) => bodyOptions(body, request.native, request.maxTokens))),
   },
   stream: OpenAIChat.protocol.stream,
 })
@@ -201,19 +183,14 @@ const sharedOptions = (known: typeof SharedOptions.Type) => ({
   ...(known.user !== undefined ? { user: known.user } : {}),
 })
 
-const OpenRouterResponsesBody = Schema.Struct({
-  ...OpenResponses.OpenResponsesBody.fields,
-  ...SharedOptions.fields,
-})
-type OpenRouterResponsesBody = Schema.Schema.Type<typeof OpenRouterResponsesBody>
+type OpenRouterResponsesBody = OpenResponses.OpenResponsesBody & ReturnType<typeof sharedOptions>
 
 const responsesProtocol = Protocol.make({
   id: "openrouter-responses",
   body: {
-    schema: OpenRouterResponsesBody,
     from: (request) =>
       OpenResponses.fromRequest(request).pipe(
-        Effect.map((body) => ({ ...body, ...sharedOptions(decodeOptions(request.providerOptions ?? {})) })),
+        Effect.map((body) => ({ ...body, ...sharedOptions(decodeOptions(request.native ?? {})) })),
       ),
   },
   stream: OpenResponses.protocol.stream,
@@ -232,14 +209,14 @@ export const openrouter = Provider.make({
         protocol,
         path: OpenAIChat.PATH,
         framing: OpenAIChat.framing,
-      }).with<OpenRouterProviderOptionsInput>({ capabilities: { cache: { affinity: true } }, cachePolicy: "gateway" }),
+      }).with<OpenRouterNativeOptionsInput>({ capabilities: { cache: { affinity: true } }, cachePolicy: "gateway" }),
       Api.http({
         name: "responses",
         kind: "language",
         protocol: responsesProtocol,
         path: OpenResponses.PATH,
         transport: HttpTransport.sseJson.with<OpenRouterResponsesBody>(),
-      }).with<OpenRouterResponsesProviderOptionsInput>({ options: statelessResponses }),
+      }).with<OpenRouterResponsesNativeOptionsInput>({ options: statelessResponses }),
     ],
     image: OpenAIImages.variant({ sizing: imageSizing, imageInput: "references" }),
     video: OpenRouterVideo.api,
@@ -248,6 +225,8 @@ export const openrouter = Provider.make({
   },
 })
 
-export const model: ProviderPackage.Model<Settings, OpenRouterProviderOptionsInput> = Provider.entrypoint(openrouter)
+export type Settings = Provider.SettingsOf<typeof openrouter>
+
+export const model = Provider.entrypoint(openrouter)
 
 export * as OpenRouter from "./openrouter.js"

@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { Extraction } from "../../src/experimental.js"
-import { CloudflareWorkersAI } from "../../src/providers.js"
+import { cloudflareWorkersAIExtractionModel, Extraction } from "../../src/experimental.js"
 import { recordedTests } from "../recorded-test.js"
 
 const cloudflareWorkersAI = recordedTests({
@@ -19,7 +18,7 @@ describe("Extraction recorded", () => {
   cloudflareWorkersAI.effect("extracts invoice fields", () =>
     Effect.gen(function* () {
       const response = yield* Extraction.generate({
-        model: CloudflareWorkersAI.extractionModel("@cf/cloudflare/clairic", {
+        model: cloudflareWorkersAIExtractionModel("@cf/cloudflare/clairic", {
           accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "fixture-account",
           apiKey: process.env.CLOUDFLARE_API_KEY ?? "fixture",
         }),

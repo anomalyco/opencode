@@ -1,8 +1,10 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { AI, ai, Message, ToolCallPart, ToolDefinition, ToolNamespace } from "../../src/effect.js"
+import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
-import { OpenAI, Azure, XAI } from "../../src/providers/index.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { Azure } from "../../src/providers/azure.js"
+import { XAI } from "../../src/providers/xai.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -36,7 +38,7 @@ for (const model of [
       const request = ai.request({
         model,
         prompt: "hello",
-        providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
+        native: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
       })
       const first = yield* generateResponse(request)
       expect(first.message.content).toHaveLength(1)
@@ -44,13 +46,15 @@ for (const model of [
       expect(first.text).toBe("")
       const codec = Schema.fromJsonString(Message)
       const message = Schema.decodeSync(codec)(Schema.encodeSync(codec)(first.message))
-      yield* AI.generate({ ...request, messages: [...request.messages, message, Message.user("continue")] })
-      const rejected = yield* AI.generate({
-        ...request,
-        model: XAI.xai({ apiKey: "test" }).model("grok-4.6"),
-        providerOptions: {},
-        messages: [message],
-      }).pipe(Effect.flip)
+      yield* ai.generate({ ...request, messages: [...request.messages, message, Message.user("continue")] })
+      const rejected = yield* ai
+        .generate({
+          ...request,
+          model: XAI.xai({ apiKey: "test" }).model("grok-4.6"),
+          native: {},
+          messages: [message],
+        })
+        .pipe(Effect.flip)
       expect(rejected.reason._tag).toBe("InvalidRequest")
     }),
   )
@@ -72,9 +76,9 @@ testEffect(
   fixedResponse(sseEvents({ type: "response.output_item.done", item: { type: "compaction", id: "cmp_bad" } })),
 ).effect("rejects incomplete compaction payloads without publishing a checkpoint", () =>
   Effect.gen(function* () {
-    const error = yield* AI.generate(
-      ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"), prompt: "hello" }),
-    ).pipe(Effect.flip)
+    const error = yield* ai
+      .generate(ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"), prompt: "hello" }))
+      .pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidProviderOutput")
     expect(error.reason.body).toContain("cmp_bad")
   }),
@@ -110,7 +114,7 @@ for (const completed of [false, true]) {
         expect(response.message.content.map((part) => part.type)).toEqual(["compaction", "text"])
         return
       }
-      const error = yield* AI.generate(request).pipe(Effect.flip)
+      const error = yield* ai.generate(request).pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.message).toContain("Cannot recover a compaction checkpoint")
       expect(error.reason.body).toContain("response.completed")

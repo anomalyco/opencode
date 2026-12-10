@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { Speech } from "../../src/experimental.js"
-import { Google } from "../../src/providers.js"
+import { Speech } from "../../src/speech.js"
+import { Google } from "../../src/providers/google.js"
 import { recordedTests } from "../recorded-test.js"
 import { TEXT, collectSpeech } from "./speech-recording.js"
 
@@ -18,7 +18,7 @@ describe("Google Speech recorded", () => {
   recorded.effect("generates speech", () =>
     Effect.gen(function* () {
       const response = yield* Speech.generate({
-        model: google.model("gemini-2.5-flash-preview-tts", { api: "google-speech" }),
+        model: google.speech("gemini-2.5-flash-preview-tts", { api: "google-speech" }),
         text: `Say: ${TEXT}`,
         voice: "Kore",
       })
@@ -26,7 +26,7 @@ describe("Google Speech recorded", () => {
       expect(response.audio.mediaType).toMatch(/^audio\/l16/i)
       expect(response.audio.info).toMatchObject({ encoding: "pcm_s16le", sampleRate: 24000, channels: 1 })
       expect((yield* response.audio.bytes()).length).toBeGreaterThan(0)
-      expect(response.usage?.type).toBe("tokens")
+      expect(response.usage?.audio?.output?.tokens).toBeGreaterThan(0)
     }),
   )
 
@@ -35,7 +35,7 @@ describe("Google Speech recorded", () => {
     Effect.gen(function* () {
       const { finish } = yield* collectSpeech(
         Speech.stream({
-          model: google.model("gemini-3.1-flash-tts-preview", { api: "google-speech" }),
+          model: google.speech("gemini-3.1-flash-tts-preview", { api: "google-speech" }),
           text: `Say: ${TEXT}`,
           voice: "Kore",
         }),
@@ -43,7 +43,7 @@ describe("Google Speech recorded", () => {
 
       expect(finish.audio.mediaType).toMatch(/^audio\/l16/i)
       expect(finish.audio.info).toMatchObject({ encoding: "pcm_s16le", sampleRate: 24000, channels: 1 })
-      expect(finish.usage?.type).toBe("tokens")
+      expect(finish.usage?.audio?.output?.tokens).toBeGreaterThan(0)
     }),
   )
 })

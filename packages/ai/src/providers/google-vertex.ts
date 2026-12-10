@@ -1,9 +1,11 @@
-import type { AnyAuthClient, GoogleAuthOptions } from "google-auth-library"
-import { Config, Effect, Option, Redacted, Schema, Struct } from "effect"
+import type { AnyAuthClient } from "google-auth-library"
+import { Config, Effect, Option, Redacted, Struct } from "effect"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { Gemini } from "../protocols/gemini.js"
 import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
+import { GoogleSpeech } from "../protocols/google-speech.js"
+import { GoogleTranscription } from "../protocols/google-transcription.js"
 import { GoogleVertexEmbedContent, type VertexOptionsInput } from "../protocols/google-vertex-embed-content.js"
 import {
   GoogleVertexPredictEmbeddings,
@@ -14,27 +16,27 @@ import { MistralChat } from "../protocols/mistral-chat.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
-import type { ProviderPackage } from "../provider-package.js"
+import { GoogleADC } from "../protocols/utils/google-adc.js"
 import { Provider } from "../provider.js"
 import { Auth, MissingCredentialError } from "../route/auth.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import { ProviderConfigurationError, ProviderID, type LLMRequest } from "../schema/index.js"
-import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
 export type { VertexOptionsInput as GoogleVertexEmbeddingOptions } from "../protocols/google-vertex-embed-content.js"
 export type { OptionsInput as GoogleVertexPredictEmbeddingOptions } from "../protocols/google-vertex-predict-embeddings.js"
 export type GoogleInteractionsOptionsInput = GoogleInteractions.OptionsInput
 export type AnthropicOptionsInput = AnthropicMessages.OptionsInput
-export type AnthropicProviderOptionsInput = AnthropicMessages.ProviderOptionsInput
+export type AnthropicNativeOptionsInput = AnthropicMessages.NativeOptionsInput
 export type AnthropicThinkingInput = AnthropicMessages.ThinkingInput
 
 export interface GeminiOptionsInput extends Gemini.OptionsInput {
   readonly labels?: Readonly<Record<string, string>>
 }
 
-export type GeminiProviderOptionsInput = GeminiOptionsInput
+export type GeminiNativeOptionsInput = GeminiOptionsInput
 
 export interface Location {
   readonly baseURL?: string
@@ -42,18 +44,8 @@ export interface Location {
   readonly project?: string
 }
 
-/** Gemini, Interactions, images and embeddings take project credentials or an Express Mode API key. */
-export type Settings<Options = GeminiProviderOptionsInput> = ProviderPackage.Settings &
-  Options &
-  Location &
-  (
-    | { readonly accessToken?: string; readonly apiKey?: never }
-    | { readonly accessToken?: never; readonly apiKey?: string }
-  )
-
 /** Chat, Responses, Anthropic Messages and Mistral take project credentials only. */
-export type OAuthSettings<Options> = ProviderPackage.Settings &
-  Options &
+export type OAuthSettings<Options> = Provider.Settings<Options> &
   Location & {
     readonly accessToken?: string
     readonly apiKey?: never
@@ -61,36 +53,10 @@ export type OAuthSettings<Options> = ProviderPackage.Settings &
 
 type VertexEmbeddingOptions = VertexOptionsInput & PredictOptionsInput
 
-const SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 const ID = ProviderID.make("google-vertex")
 const EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google"
 
-export const loadADCClient = async (project?: string) => {
-  const { GoogleAuth } = await import("google-auth-library")
-  // google-auth-library 10.5.0 ignores CLOUDSDK_CONFIG during ADC file discovery.
-  // Fix this in shipped AI code: a repository-level Bun dependency patch would not
-  // reach npm or Bun consumers of the published @opencode/ai package.
-  // Override only the well-known-file lookup: keyFilename bypasses ADC's quota-project
-  // preparation. Keep explicit credentials and metadata fallback in Google's ADC chain.
-  class CloudSDKAuth extends GoogleAuth {
-    override async _tryGetApplicationCredentialsFromWellKnownFile(options?: GoogleAuthOptions["clientOptions"]) {
-      const config = process.env.CLOUDSDK_CONFIG
-      if (!config) return super._tryGetApplicationCredentialsFromWellKnownFile(options)
-      // Keep local filesystem helpers lazy for explicitly authenticated Worker callers;
-      // this ADC-file lookup itself requires a Node-compatible filesystem.
-      const { existsSync } = await import("node:fs")
-      const { homedir } = await import("node:os")
-      const { join } = await import("node:path")
-      const directory = config === "~" ? homedir() : config.startsWith("~/") ? join(homedir(), config.slice(2)) : config
-      const file = join(directory, "application_default_credentials.json")
-      if (!existsSync(file)) return null
-      return this._getApplicationCredentialsFromFilePath(file, options)
-    }
-  }
-  return new CloudSDKAuth({ projectId: project, scopes: [SCOPE] }).getClient()
-}
-
-// A value from settings, or one read from the environment when a request is sent.
+// A value from settings, or one read from the environment when it is needed.
 type Lazy<A> = A | Effect.Effect<A, ProviderConfigurationError>
 
 const chain = <A, B>(value: Lazy<A>, f: (value: A) => Lazy<B>): Lazy<B> =>
@@ -106,7 +72,7 @@ const env = (names: ReadonlyArray<string>) =>
 
 const fail = (message: string) => Effect.fail(new ProviderConfigurationError({ provider: ID, message }))
 
-export const host = (location: string) => {
+const host = (location: string) => {
   if (location === "global") return "aiplatform.googleapis.com"
   // Jurisdictional multi-regions use Regional Endpoint Platform domains.
   if (location === "eu" || location === "us") return `aiplatform.${location}.rep.googleapis.com`
@@ -121,7 +87,7 @@ const adc = (project: Lazy<string | undefined>) => {
       Effect.flatMap((resolved) =>
         Effect.tryPromise({
           try: async () => {
-            client ??= loadADCClient(resolved)
+            client ??= GoogleADC.loadClient(resolved)
             const token = await (await client).getAccessToken()
             if (!token.token) throw new Error("Google ADC returned an empty access token")
             return Redacted.make(token.token)
@@ -143,7 +109,7 @@ const gemini = {
       ...Gemini.protocol.body,
       from: Effect.fn("GoogleVertex.fromRequest")(function* (request: LLMRequest) {
         const { serviceTier: _, ...body } = yield* Gemini.protocol.body.from(request)
-        const value = request.providerOptions?.labels
+        const value = request.native?.labels
         const labels = ProviderShared.isRecord(value)
           ? Object.fromEntries(
               Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
@@ -161,7 +127,7 @@ const gemini = {
 }
 
 function serviceTierHeader({ request }: { readonly request: LLMRequest }): Record<string, string> {
-  const serviceTier = request.providerOptions?.serviceTier
+  const serviceTier = request.native?.serviceTier
   return typeof serviceTier === "string" ? { "x-vertex-ai-llm-shared-request-type": serviceTier } : {}
 }
 
@@ -172,10 +138,6 @@ const messages = {
   protocol: Protocol.make({
     id: AnthropicMessages.protocol.id,
     body: {
-      schema: Schema.Struct({
-        ...Struct.omit(AnthropicMessages.AnthropicMessagesBody.fields, ["model"]),
-        anthropic_version: Schema.Literal(VERSION),
-      }),
       from: (request) =>
         AnthropicMessages.protocol.body
           .from(request)
@@ -198,7 +160,6 @@ const mistral = {
   protocol: Protocol.make({
     id: MistralChat.protocol.id,
     body: {
-      schema: Schema.Struct(Struct.omit(MistralChat.MistralBody.fields, ["prompt_cache_key"])),
       from: (request) =>
         MistralChat.protocol.body.from(request).pipe(Effect.map((body) => Struct.omit(body, ["prompt_cache_key"]))),
     },
@@ -213,11 +174,19 @@ const mistral = {
 /**
  * Google Vertex AI in `project` and `location`, which fall back to `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`,
  * `GCP_PROJECT`, `GCLOUD_PROJECT` and `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, `VERTEX_LOCATION`, then
- * `global`. Gemini, Interactions, images and embeddings also take an Express Mode `apiKey`, or
+ * `global`. Gemini, Interactions, images, speech, transcription and embeddings also take an Express Mode `apiKey`, or
  * `GOOGLE_VERTEX_API_KEY` when neither credentials nor a project or location are configured; every other API uses an
- * `accessToken` or Application Default Credentials. The environment is read when a request is sent.
+ * `accessToken` or Application Default Credentials. The project, location and Express Mode key's presence are read when a
+ * model is made; credentials when a request is sent.
  */
-export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unknown>>>> = {}) => {
+export const googleVertex = (
+  input: Provider.Settings<GeminiNativeOptionsInput> &
+    Location &
+    // Gemini, Interactions, images, speech, transcription and embeddings take project credentials or an Express Mode API key.
+    (| { readonly accessToken?: string; readonly apiKey?: never }
+      | { readonly accessToken?: never; readonly apiKey?: string }
+    ) = {},
+) => {
   const { accessToken, apiKey, baseURL, location, project, ...settings } = input
   const invalid =
     apiKey !== undefined && accessToken !== undefined
@@ -285,11 +254,11 @@ export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unk
   return Provider.make({
     id: ID,
     metadataKey: "vertex",
-    auth,
     apis: {
       language: [
-        gemini.with<GeminiProviderOptionsInput>({ baseURL: publisher }),
-        { ...GoogleInteractions.api, headers: serviceTierHeader }.with<GoogleInteractions.ProviderOptionsInput>({
+        gemini.with<GeminiNativeOptionsInput>({ baseURL: publisher, auth }),
+        { ...GoogleInteractions.api, headers: serviceTierHeader }.with<GoogleInteractions.NativeOptionsInput>({
+          auth,
           query: { alt: "sse" },
           baseURL:
             invalid !== undefined
@@ -303,13 +272,13 @@ export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unk
                   ),
                 )),
         }),
-        OpenAIChat.api.with<OpenAIProviderOptionsInput>({ baseURL: oauthOnly("Chat", openapi), auth: oauth }),
-        OpenResponses.api.with<OpenResponsesProviderOptionsInput>({
+        OpenAIChat.api.with<OpenAINativeOptionsInput>({ baseURL: oauthOnly("Chat", openapi), auth: oauth }),
+        OpenResponses.api.with<OpenResponsesNativeOptionsInput>({
           baseURL: oauthOnly("Responses", openapi),
           auth: oauth,
           options: statelessResponses,
         }),
-        messages.with<AnthropicMessages.ProviderOptionsInput>({
+        messages.with<AnthropicMessages.NativeOptionsInput>({
           baseURL: oauthOnly(
             "Messages",
             (project, location) =>
@@ -317,7 +286,7 @@ export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unk
           ),
           auth: oauth,
         }),
-        mistral.with<MistralChat.ProviderOptionsInput>({
+        mistral.with<MistralChat.NativeOptionsInput>({
           baseURL: oauthOnly(
             "Mistral",
             (project, location) =>
@@ -326,14 +295,18 @@ export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unk
           auth: oauth,
         }),
       ],
-      image: GoogleImages.api.with({ baseURL: publisher }),
+      image: GoogleImages.api.with({ baseURL: publisher, auth }),
+      speech: GoogleSpeech.api.with({ baseURL: publisher, auth }),
+      transcription: GoogleTranscription.api.with({ baseURL: publisher, auth }),
       embedding: [
         // `gemini-embedding-001` takes one text per `:predict` request.
         GoogleVertexPredictEmbeddings.api.with<VertexEmbeddingOptions>({
           baseURL: publisher,
+          auth,
           maxValues: (modelID) => (modelID.startsWith("gemini-embedding-001") ? 1 : MAX_INSTANCES),
         }),
         GoogleVertexEmbedContent.api.with<VertexEmbeddingOptions>({
+          auth,
           baseURL: (modelID) =>
             chain(key, (resolved) =>
               resolved !== undefined && baseURL === undefined && !tuned(modelID) && invalid === undefined
@@ -346,6 +319,8 @@ export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unk
   })(settings)
 }
 
-export const model: ProviderPackage.Model<Settings, GeminiProviderOptionsInput> = Provider.entrypoint(googleVertex)
+export type Settings = Provider.SettingsOf<typeof googleVertex>
+
+export const model = Provider.entrypoint(googleVertex)
 
 export * as GoogleVertex from "./google-vertex.js"

@@ -5,12 +5,12 @@ import {
   Message,
   type Finish,
   LanguageModel,
-  type LanguageModelProviderOptions,
-  type ProviderOptions,
+  type LanguageModelNativeOptions,
+  type NativeOptions,
   type RequestOptions,
 } from "../src/effect.js"
 import type { Service } from "../src/ai.js"
-import { AI } from "../src/index.js"
+import { PromiseAPI } from "./lib/promise-api.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 
 interface ExampleOptions {
@@ -18,9 +18,9 @@ interface ExampleOptions {
   readonly mode?: "fast" | "thorough"
 }
 
-type ExampleProviderOptions = ProviderOptions & ExampleOptions
+type ExampleNativeOptions = NativeOptions & ExampleOptions
 
-const model = LanguageModel.make<ExampleProviderOptions>({
+const model = LanguageModel.make<ExampleNativeOptions>({
   id: "example",
   provider: "openai",
   api: OpenAIChat.api.with({ baseURL: "https://example.com/v1" }),
@@ -33,35 +33,35 @@ type StreamRequirements<T> = T extends Stream.Stream<infer _A, infer _E, infer R
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends true> = T
 
-ai.request({ model, prompt: "Hello", providerOptions: { mode: "fast" } })
-ai.request({ model, prompt: "Hello", providerOptions: { future: { option: true } } })
+ai.request({ model, prompt: "Hello", native: { mode: "fast" } })
+ai.request({ model, prompt: "Hello", native: { future: { option: true } } })
 
 const generated = ai.generate(ai.request({ model, prompt: "Hello" }))
 type GenerateRequirements = Assert<Equal<Requirements<typeof generated>, Service>>
 const streamed = ai.stream(ai.request({ model, prompt: "Hello" }))
 type StreamClientRequirements = Assert<Equal<StreamRequirements<typeof streamed>, Service>>
-const generatedFromInput = ai.generate({ model, prompt: "Hello", providerOptions: { mode: "fast" } })
+const generatedFromInput = ai.generate({ model, prompt: "Hello", native: { mode: "fast" } })
 type InputGenerateRequirements = Assert<Equal<Requirements<typeof generatedFromInput>, Service>>
-const streamedFromInput = ai.stream({ model, prompt: "Hello", providerOptions: { mode: "thorough" } })
+const streamedFromInput = ai.stream({ model, prompt: "Hello", native: { mode: "thorough" } })
 type InputStreamRequirements = Assert<Equal<StreamRequirements<typeof streamedFromInput>, Service>>
 
 ai.request({
   model,
   prompt: "Hello",
   // @ts-expect-error Known provider options preserve their value types.
-  providerOptions: { mode: "slow" },
+  native: { mode: "slow" },
 })
 
 // @ts-expect-error Direct input keeps the selected model's provider option types.
-ai.generate({ model, prompt: "Hello", providerOptions: { mode: "slow" } })
+ai.generate({ model, prompt: "Hello", native: { mode: "slow" } })
 // @ts-expect-error Stream input keeps the selected model's provider option types.
-ai.stream({ model, prompt: "Hello", providerOptions: { mode: "slow" } })
+ai.stream({ model, prompt: "Hello", native: { mode: "slow" } })
 
 const generatedObject = ai.generate({
   model,
   prompt: "Hello",
   schema: Schema.Struct({ answer: Schema.String }),
-  providerOptions: { mode: "thorough" },
+  native: { mode: "thorough" },
 })
 type StructuredOutputRequirements = Assert<Equal<Requirements<typeof generatedObject>, Service>>
 type StructuredOutputValue = Assert<Equal<Success<typeof generatedObject>["object"], { readonly answer: string }>>
@@ -76,7 +76,7 @@ type GenerateDynamicObjectRequirements = Assert<Equal<Requirements<typeof genera
 type GenerateDynamicObjectValue = Assert<Equal<Success<typeof generatedDynamicObject>["object"], unknown>>
 
 // @ts-expect-error Structured output keeps the selected model's provider options.
-ai.generate({ model, prompt: "Hello", schema: { type: "object" }, providerOptions: { mode: false } })
+ai.generate({ model, prompt: "Hello", schema: { type: "object" }, native: { mode: false } })
 
 // @ts-expect-error A plain request has no decoded object.
 void ai.generate({ model, prompt: "Hello" }).pipe(Effect.map((response) => response.object))
@@ -88,15 +88,28 @@ const loopedObject = ai.loop({ model, prompt: "Hello", tools: [], schema: Schema
 type LoopObjectValue = Assert<
   Equal<
     Extract<StreamEvent<typeof loopedObject>, { readonly type: "finish" }>,
+    Finish & { readonly object: { readonly answer: string } }
+  >
+>
+const untilObject = ai.loop({
+  model,
+  prompt: "Hello",
+  tools: [],
+  schema: Schema.Struct({ answer: Schema.String }),
+  until: () => true,
+})
+type UntilObjectValue = Assert<
+  Equal<
+    Extract<StreamEvent<typeof untilObject>, { readonly type: "finish" }>,
     Finish & { readonly object?: { readonly answer: string } }
   >
 >
 
 declare const generic: LanguageModel
-ai.request({ model: generic, prompt: "Hello", providerOptions: { arbitrary: { option: true } } })
+ai.request({ model: generic, prompt: "Hello", native: { arbitrary: { option: true } } })
 
-const options: LanguageModelProviderOptions<typeof model> = { mode: "fast" }
-void (options satisfies LanguageModelProviderOptions<typeof model>)
+const options: LanguageModelNativeOptions<typeof model> = { mode: "fast" }
+void (options satisfies LanguageModelNativeOptions<typeof model>)
 void (true satisfies GenerateRequirements)
 void (true satisfies StreamClientRequirements)
 void (true satisfies InputGenerateRequirements)
@@ -108,18 +121,34 @@ void (true satisfies StructuredOutputMessage)
 void (true satisfies GenerateDynamicObjectValue)
 void (true satisfies StreamObjectValue)
 void (true satisfies LoopObjectValue)
+void (true satisfies UntilObjectValue)
+declare const loopOptions: { readonly until?: (state: { readonly steps: ReadonlyArray<unknown> }) => boolean }
+const optionalUntil = ai.loop({
+  model,
+  prompt: "Hello",
+  tools: [],
+  schema: Schema.Struct({ answer: Schema.String }),
+  ...loopOptions,
+})
+type OptionalUntilValue = Assert<
+  Equal<
+    Extract<StreamEvent<typeof optionalUntil>, { readonly type: "finish" }>,
+    Finish & { readonly object?: { readonly answer: string } }
+  >
+>
+void (true satisfies OptionalUntilValue)
 
-void AI.ai
+void PromiseAPI.ai
   .generate({ model, prompt: "Hello", schema: Schema.Struct({ answer: Schema.String }) })
   .then((response) => response.object.answer satisfies string)
-void AI.ai.generate({ model, prompt: "Hello", providerOptions: { mode: "fast" } })
-void AI.ai.stream({ model, prompt: "Hello", providerOptions: { mode: "thorough" } })
-void AI.ai.generate(AI.ai.request({ model, prompt: "Hello" }))
-void AI.ai.stream(AI.ai.request({ model, prompt: "Hello" }))
+void PromiseAPI.ai.generate({ model, prompt: "Hello", native: { mode: "fast" } })
+void PromiseAPI.ai.stream({ model, prompt: "Hello", native: { mode: "thorough" } })
+void PromiseAPI.ai.generate(PromiseAPI.ai.request({ model, prompt: "Hello" }))
+void PromiseAPI.ai.stream(PromiseAPI.ai.request({ model, prompt: "Hello" }))
 // @ts-expect-error Promise direct input keeps the selected model's provider option types.
-void AI.ai.generate({ model, prompt: "Hello", providerOptions: { mode: "slow" } })
+void PromiseAPI.ai.generate({ model, prompt: "Hello", native: { mode: "slow" } })
 // @ts-expect-error Promise stream input keeps the selected model's provider option types.
-void AI.ai.stream({ model, prompt: "Hello", providerOptions: { mode: "slow" } })
+void PromiseAPI.ai.stream({ model, prompt: "Hello", native: { mode: "slow" } })
 
 ai.request({ model, system: "Be brief.", prompt: "Hello" })
 ai.request({ model, system: "Be brief.", messages: [] })
@@ -136,12 +165,12 @@ ai.loop({ model, tools: [] })
 // @ts-expect-error Effect structured output takes `prompt` or `messages`, not both.
 ai.generate({ model, prompt: "Hello", messages: [], schema: Schema.String })
 // @ts-expect-error Promise generate needs `prompt` or `messages`.
-void AI.ai.generate({ model })
+void PromiseAPI.ai.generate({ model })
 // @ts-expect-error Promise stream takes `prompt` or `messages`, not both.
-AI.ai.stream({ model, prompt: "Hello", messages: [] })
+PromiseAPI.ai.stream({ model, prompt: "Hello", messages: [] })
 // @ts-expect-error Promise loop takes `prompt` or `messages`, not both.
-AI.ai.loop({ model, prompt: "Hello", messages: [], tools: [] })
-AI.ai.loop({ model, messages: [], tools: [] })
+PromiseAPI.ai.loop({ model, prompt: "Hello", messages: [], tools: [] })
+PromiseAPI.ai.loop({ model, messages: [], tools: [] })
 // Per-request HTTP settings sit under `http`.
 ai.request({ model, prompt: "Hello", http: { headers: { "x-trace": "1" }, timeout: 30_000, fetch: globalThis.fetch } })
 ai.request({ model, prompt: "Hello", http: { timeout: { total: false, headers: 1_000, chunk: 2_000 } } })

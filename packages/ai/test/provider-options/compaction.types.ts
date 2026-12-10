@@ -9,7 +9,11 @@ import {
   Message,
   ProviderID,
 } from "../../src/effect.js"
-import { OpenAI, Azure, XAI, Anthropic, OpenAICompatibleResponses } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { Azure } from "../../src/providers/azure.js"
+import { XAI } from "../../src/providers/xai.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 
 const openai = OpenAI.openai({
   apiKey: "test",
@@ -118,7 +122,7 @@ ai.compact(ai.request({ model: openai, prompt: "hello" })).pipe(
 ai.request({
   model: openai,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     // @ts-expect-error A token threshold is numeric.
     contextManagement: [{ type: "compaction", compactThreshold: "100000" }],
   },
@@ -127,7 +131,7 @@ const anthropic = Anthropic.anthropic().model("claude-opus-4-6")
 ai.request({
   model: anthropic,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     contextManagement: {
       edits: [{ type: "compact_20260112", pauseAfterCompaction: true, instructions: "Summarize without using tools" }],
     },
@@ -136,7 +140,7 @@ ai.request({
 ai.request({
   model: anthropic,
   prompt: "Hello",
-  providerOptions: {
+  native: {
     // @ts-expect-error A pause setting is boolean.
     contextManagement: { edits: [{ type: "compact_20260112", pauseAfterCompaction: "yes" }] },
   },

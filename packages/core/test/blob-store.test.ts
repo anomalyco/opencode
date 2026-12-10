@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { expect } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Exit, Stream } from "effect"
 import { BlobStore } from "@opencode/core/blob-store"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -104,6 +104,33 @@ it.effect("stores each blob as a file named by its hash and pages through them",
   }),
 )
 
+it.effect("filters the list by a mime prefix, and a cursor keeps the filter", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+    yield* Effect.gen(function* () {
+      const blobs = yield* BlobStore.Service
+      const write = (mime: string) => blobs.write(Stream.make(Uint8Array.of(1, 2, 3)), { mime })
+      const older = yield* write("video/mp4")
+      const image = yield* blobs.write(Stream.make(png))
+      yield* write("audio/mpeg")
+      const newer = yield* write("video/webm")
+      yield* write("Video/MP4")
+      const odd = yield* write("text/x-%*")
+      const ids = (page: { readonly data: readonly BlobStore.Info[] }) => page.data.map((blob) => blob.id)
+
+      expect(ids(yield* blobs.list({ mime: "image/png" }))).toEqual([image.id])
+      expect(ids(yield* blobs.list({ mime: "text/x-%*" }))).toEqual([odd.id])
+      expect(ids(yield* blobs.list({ mime: "%" }))).toEqual([])
+      expect(ids(yield* blobs.list({ mime: "*" }))).toEqual([])
+      const first = yield* blobs.list({ mime: "video/", limit: 1 })
+      expect(ids(first)).toEqual([newer.id])
+      const second = yield* blobs.list({ mime: "image/", cursor: first.cursor.next })
+      expect(ids(second)).toEqual([older.id])
+      expect((yield* blobs.list({ cursor: second.cursor.next })).data).toEqual([])
+    }).pipe(Effect.provide(app(dir)))
+  }),
+)
+
 it.effect("blobs with the same bytes share one file until the last is removed", () =>
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
@@ -181,3 +208,40 @@ it.effect("the upgrade gives files the old store wrote a row each, then names th
     }).pipe(Effect.provide(app(dir)))
   }),
 )
+
+// Creating a file symlink can require elevated privileges on Windows.
+describe.skipIf(process.platform === "win32")("blob hash upgrade", () => {
+  it.effect("the upgrade drops a blob whose file can't be read rather than holding up startup", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+      const blobs = path.join(dir, "data", BlobStore.DIRECTORY)
+      const kept = BlobStore.ID.create()
+      const broken = BlobStore.ID.create()
+      yield* Effect.promise(async () => {
+        await fs.mkdir(blobs, { recursive: true })
+        await fs.writeFile(path.join(blobs, kept), png)
+        await fs.writeFile(path.join(blobs, broken), png)
+      })
+      yield* Effect.gen(function* () {
+        const db = (yield* Database.Service).db
+        const global = Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })
+        yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.run("DROP TABLE blob_v2")
+            yield* catalog.up(tx)
+          }).pipe(Effect.provide(global)),
+        )
+        // A file that no retry can read: a symlink to itself fails with ELOOP.
+        yield* Effect.promise(async () => {
+          await fs.rm(path.join(blobs, broken))
+          await fs.symlink(path.join(blobs, broken), path.join(blobs, broken))
+        })
+        yield* db.transaction((tx) => hashes.up(tx)).pipe(Effect.provide(global))
+        yield* db.transaction((tx) => cleanup.up(tx)).pipe(Effect.provide(global))
+        const store = yield* BlobStore.Service
+        expect((yield* store.list()).data.map((blob) => blob.id)).toEqual([kept])
+        expect((yield* text(yield* store.content(kept))).equals(Buffer.from(png))).toBe(true)
+      }).pipe(Effect.provide(app(dir)))
+    }),
+  )
+})

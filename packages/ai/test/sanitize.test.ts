@@ -60,7 +60,7 @@ describe("sanitizeSurrogates", () => {
       tools: [tool],
       messages: [...messages, Message.user("bad \uD800")],
       maxTokens: 10,
-      providerOptions: { nested: { list: ["a", "b"] } },
+      native: { nested: { list: ["a", "b"] } },
     })
     const sanitized = sanitizeRequest(request)
 
@@ -76,7 +76,7 @@ describe("sanitizeSurrogates", () => {
     const output = sanitizeSurrogates(input)
     expect(output.system).toBe(input.system)
     expect(output.tools).toBe(input.tools)
-    expect(output.providerOptions).toBe(input.providerOptions)
+    expect(output.native).toBe(input.native)
     expect(output.messages).not.toBe(input.messages)
 
     const clean = ai.request({ model, system: "system", tools: [tool], messages })

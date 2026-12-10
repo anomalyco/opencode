@@ -13,6 +13,7 @@ import type { McpClient } from "./client.js"
 export interface Retained {
   readonly tools: ReadonlyArray<McpClient.Tool>
   readonly instructions?: string
+  readonly skills: ReadonlyArray<McpClient.Skill>
 }
 
 export interface Retry {
@@ -74,7 +75,8 @@ export const savedKey = (input: {
             oauth: null,
             disabled: null,
             pool: null,
-          } satisfies Record<keyof Mcp.RemoteConfig | "workspaceID" | "credential", Schema.Json>)
+            // Servers that use an identity save no listing, so the key leaves it out and stays as it was.
+          } satisfies Record<Exclude<keyof Mcp.RemoteConfig, "identity"> | "workspaceID" | "credential", Schema.Json>)
         : ({
             workspaceID: input.workspaceID ?? null,
             type: input.config.type,
@@ -93,6 +95,8 @@ export const savedKey = (input: {
 const Saved = Schema.Struct({
   updated: Schema.Number,
   instructions: Schema.optional(Schema.String),
+  // Checked against the SDK's skill schema when read back (`McpClient.decodeSkills`), since this module can't load the SDK.
+  skills: Schema.Array(Schema.Unknown).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   tools: Schema.Array(
     Schema.Struct({
       name: Schema.String,

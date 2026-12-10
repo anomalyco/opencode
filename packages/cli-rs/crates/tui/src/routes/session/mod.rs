@@ -5,6 +5,7 @@ pub mod find;
 pub mod find_view;
 pub mod form;
 pub mod grouping;
+pub mod history;
 pub mod messages;
 pub mod navigation;
 pub mod permission;
@@ -18,6 +19,7 @@ use opencode_store::Task;
 use std::collections::BTreeSet;
 
 use super::RouteView;
+use messages::list::TAIL_ROWS;
 
 use crate::prelude::*;
 
@@ -117,6 +119,7 @@ impl Session {
             .min_width(0)
             .padding_edge(Edge::Left, 2)
             .padding_edge(Edge::Right, 2)
+            // A blank row under the footer, as TypeScript's (`packages/tui/src/routes/session/index.tsx:1674`).
             .padding_edge(Edge::Bottom, 1)
             .child(transcript.root())
             .child(queued.root())
@@ -278,10 +281,11 @@ fn load(tui: &Tui, task: Task<()>) {
 }
 
 /// Once the page lands, compiles the grammars its code fences name on workers before the transcript builds its rows,
-/// so the first frame waits for less of each compile.
+/// so the first frame waits for less of each compile. It reads the newest [`TAIL_ROWS`] messages, about what the first
+/// rows show, however many more the store holds.
 fn prewarm(tui: &Tui, id: &SessionID) {
     let state = tui.data.state();
-    let texts = state.messages(id).iter().flat_map(|message| match message {
+    let texts = state.messages(id).iter().rev().take(TAIL_ROWS).flat_map(|message| match message {
         SessionMessageInfo::Assistant(assistant) => assistant.content.as_slice(),
         _ => &[],
     });

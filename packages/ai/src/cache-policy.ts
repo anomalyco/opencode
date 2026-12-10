@@ -1,3 +1,4 @@
+import { internal } from "./api-internal.js"
 // Apply an `LLMRequest.cache` policy by injecting `CacheHint`s onto the parts
 // the policy designates. Runs once at compile time, before the per-protocol
 // body builder, so the existing inline-hint lowering path handles the rest.
@@ -34,25 +35,20 @@ const AUTO: CachePolicyObject = {
 const NONE: CachePolicyObject = {}
 const BREAKPOINT_CAP = 4
 
-// Resolution rules:
+// Resolution rules, given the route's automatic placements:
 //   - undefined   → "auto" — caching is on by default.
-//   - "auto"      → tools + first/last system + final message boundary.
+//   - "auto"      → the automatic placements.
 //   - "none"      → no auto placement; manual `CacheHint`s still flow.
-//   - `{ ttl }`   → "auto" with that lifetime.
-//   - object form → exactly what the caller asked for.
-const resolve = (policy: CachePolicy | undefined): CachePolicyObject => {
+//   - object form → each key that is set replaces that placement; omitted keys keep the automatic one.
+const resolve = (auto: CachePolicyObject, policy: CachePolicy | undefined): CachePolicyObject => {
   if (policy === "none") return NONE
-  if (typeof policy === "object" && !isAuto(policy)) return policy
-  return AUTO
+  if (typeof policy !== "object") return auto
+  return {
+    tools: policy.tools ?? auto.tools,
+    system: policy.system ?? auto.system,
+    messages: policy.messages ?? auto.messages,
+  }
 }
-
-const isAuto = (policy: CachePolicy | undefined) =>
-  policy === undefined ||
-  policy === "auto" ||
-  (typeof policy === "object" &&
-    policy.tools === undefined &&
-    policy.system === undefined &&
-    policy.messages === undefined)
 
 /** The requested cache lifetime, for routes that send it as a request-level option instead of on markers. */
 export const requestTTL = (request: LLMRequest) => (typeof request.cache === "object" ? request.cache.ttl : undefined)
@@ -158,7 +154,7 @@ const cacheContentAt = <Part extends ContentPart>(content: ReadonlyArray<Part>, 
 
 const markMessages = (
   messages: ReadonlyArray<Message>,
-  strategy: NonNullable<CachePolicyObject["messages"]>,
+  strategy: Exclude<CachePolicyObject["messages"], false | undefined>,
   hint: CacheHint,
   budget: Budget,
 ): ReadonlyArray<Message> => {
@@ -218,13 +214,12 @@ export const placesMarkers = (request: LLMRequest) => {
 // set no policy, so the whole pass is skipped for them.
 const selectPolicy = (request: LLMRequest): CachePolicyObject => {
   const format = request.model.compatibility?.cacheFormat
-  const placement = request.model.api.cachePolicy
-  const auto = isAuto(request.cache)
-  if (format === "alibaba") return auto ? QWEN : { ...resolve(request.cache), tools: false }
-  if (format === "anthropic") return resolve(request.cache)
+  const placement = internal(request.model.api).cachePolicy
+  if (format === "alibaba") return { ...resolve(QWEN, request.cache), tools: false }
+  if (format === "anthropic") return resolve(AUTO, request.cache)
   if (placement === undefined || placement === "none") return NONE
-  if (!auto) return resolve(request.cache)
-  if (placement === "gateway") return gatewayPolicy(request.model.id)
-  if (placement === "qwen") return request.model.id.toLowerCase().startsWith("qwen") ? QWEN : NONE
-  return AUTO
+  if (placement === "gateway") return resolve(gatewayPolicy(request.model.id), request.cache)
+  if (placement === "qwen")
+    return resolve(request.model.id.toLowerCase().startsWith("qwen") ? QWEN : NONE, request.cache)
+  return resolve(AUTO, request.cache)
 }

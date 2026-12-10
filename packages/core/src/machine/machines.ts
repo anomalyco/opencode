@@ -4,8 +4,9 @@ import { Info, type InviteReach, Name, Status } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { createHash, randomBytes } from "node:crypto"
 import { eq } from "drizzle-orm"
-import { Clock, Context, Effect, Layer, Option, Result, Schema } from "effect"
+import { Cause, Clock, Context, Effect, Layer, Option, Result, Schema, Semaphore } from "effect"
 import { Database } from "../database/database.js"
+import { isUniqueViolation } from "../database/errors.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { Environment } from "../environment/index.js"
 import { NotFound } from "../environment/path.js"
@@ -80,6 +81,33 @@ export interface Port {
   readonly port: number
 }
 
+export type RelayMode = "public" | "custom"
+
+export interface RelayPolicy {
+  readonly chunkBytes: number
+  readonly permits: number | undefined
+}
+
+export interface TransferPolicy {
+  readonly relayed: () => boolean
+  readonly chunkBytes: () => number
+  readonly gateRead: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  readonly gateWrite: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+}
+
+/**
+ * Throughput and concurrency policy for chunked transfers routed through this home:
+ * - Direct Iroh and WebSocket links stay unthrottled at 4 MiB chunks.
+ * - Default n0 public relays (~95 KB/s) use 64 KiB chunks (64 KiB * 4/3 base64 ≈ 85 KB ≈ 0.9s, saturating 95 KB/s
+ *   up to ~690ms RTT while keeping control messages interleavable) and 1 home-global bulk permit per direction.
+ * - Custom Iroh relays use 256 KiB chunks and 4 home-global bulk permits per direction.
+ */
+export const relayPolicy = (relayed: boolean, mode: RelayMode): RelayPolicy => {
+  if (!relayed) return { chunkBytes: 4 * 1024 * 1024, permits: undefined }
+  if (mode === "custom") return { chunkBytes: 256 * 1024, permits: 4 }
+  return { chunkBytes: 64 * 1024, permits: 1 }
+}
+
 export type PeerError = NotFound | Machine.PeerFailed | Machine.NotSent | Machine.Unknown
 
 /** Why the server itself cannot be one end of a peer link. */
@@ -135,11 +163,21 @@ export interface Interface {
   readonly get: (id: Environment.ID) => Effect.Effect<Environment.Interface, NotFound>
   /** Whether file paths on `id` ignore case by default, from its newest hello; `undefined` when unknown or before any hello. */
   readonly caseInsensitive: (id: Environment.ID) => boolean | undefined
+  /** Records whether this home's Iroh endpoint uses n0's public relays or custom relay servers. */
+  readonly configureRelays: (mode: RelayMode) => void
+  /**
+   * Chunk sizing and home-global bulk write gating for a transfer involving `source` and/or `target`.
+   * Both methods re-evaluate live path state and relay mode on every call so mid-transfer route changes take effect.
+   */
+  readonly transferPolicy: (input: {
+    readonly source?: Environment.ID
+    readonly target?: Environment.ID
+  }) => TransferPolicy
   /**
    * Serves one worker's connection as the machine `id` until it is lost or replaced. `id` is the one the link's handshake
-   * proved, never one the worker named.
+   * proved, never one the worker named, and a connection that proved a key the machine no longer wears is refused.
    */
-  readonly connect: (id: Environment.ID, connection: Machine.Connection) => Effect.Effect<void, NotFound>
+  readonly connect: (id: Environment.ID, connection: Machine.Connection) => Effect.Effect<void, NotFound | UnknownKey>
   /** Records why the machine's worker was refused, until it next connects. */
   readonly refuse: (id: Environment.ID, reason: Machine.Refusal) => Effect.Effect<void>
   /** Succeeds while the machine's worker is connected, otherwise fails with `NotSent` saying why it is not. */
@@ -216,6 +254,31 @@ const Forward = Schema.Struct({
 })
 const decodeForward = Schema.decodeUnknownOption(Forward)
 
+/** One peer link this home made between two machines, and the keys they wore when it was made. */
+interface SharedLink {
+  readonly id: Machine.PeerLink
+  readonly fromID: Environment.ID
+  readonly toID: Environment.ID
+  readonly from: Machine.Interface
+  readonly to: Machine.Interface
+  readonly fromKey: string
+  readonly toKey: string
+}
+
+/** A link another machine keeps, as the machine that has to be told it is over. */
+interface EndingLink {
+  readonly id: Environment.ID
+  readonly machine: Machine.Interface
+  readonly link: Machine.PeerLink
+}
+
+/** Whether a failed call lost its answer: the worker may still be doing what it was asked, as with a transfer's send. */
+const lostAnswer = (cause: Cause.Cause<PeerError>) =>
+  Option.match(Cause.findErrorOption(cause), {
+    onNone: () => false,
+    onSome: (error) => error._tag === "Machine.Unknown",
+  })
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -245,7 +308,27 @@ const layer = Layer.effect(
     const inviteLocks = KeyedMutex.makeUnsafe<Environment.ID>()
     // The peer link between two machines, by the pair. It counts only while both workers report it up.
     const links = new Map<string, Machine.PeerLink>()
+    // Links this home ended on purpose per surviving machine, whose worker may have been away through the close.
+    // A restart or a wake starts with none, so a live link it never ended is left alone when its worker reconnects.
+    const endedLinks = new Map<Machine.Interface, Set<Machine.PeerLink>>()
     const linking = KeyedMutex.makeUnsafe<string>()
+    // Home-global gates per direction for relayed bulk transfers so parallel uploads or downloads over the shared
+    // home relay connection do not stack bufferbloat onto idle bystander workers (separate per direction so a
+    // relayed->relayed copy cannot self-contend).
+    const makeBulkGate = (mode: RelayMode) => {
+      const permits = relayPolicy(true, mode).permits
+      return permits === undefined ? undefined : Semaphore.makeUnsafe(permits)
+    }
+    const relayReadGates: Record<RelayMode, Semaphore.Semaphore | undefined> = {
+      public: makeBulkGate("public"),
+      custom: makeBulkGate("custom"),
+    }
+    const relayWriteGates: Record<RelayMode, Semaphore.Semaphore | undefined> = {
+      public: makeBulkGate("public"),
+      custom: makeBulkGate("custom"),
+    }
+    let relayMode: RelayMode = "public"
+
     // Every entry under `prefix`, one page at a time, until `visit` returns a value. Returning `Option.none()` continues.
     const scan = <A>(prefix: string, visit: (entry: KV.Entry) => Effect.Effect<Option.Option<A>>) => {
       const page = (after?: string): Effect.Effect<A | undefined> =>
@@ -284,6 +367,15 @@ const layer = Layer.effect(
       ).pipe(Effect.as(Option.none())),
     )
 
+    const isRelayed = (id: Environment.ID) => {
+      const current = instances.get(id)?.status()
+      return (
+        current?._tag === "Connected" &&
+        current.connection?.type === "iroh" &&
+        current.connection.route?.path === "relayed"
+      )
+    }
+
     const status = (id: Environment.ID, current: Machine.Status): Status => {
       if (current._tag === "Connected") {
         const online = {
@@ -299,7 +391,7 @@ const layer = Layer.effect(
     }
 
     const revoke = (machine: Machine.Interface, grant: string) =>
-      machine.peer({ type: "peer-revoke", token: grant }).pipe(Effect.ignore)
+      machine.peer({ type: "peer-revoke", token: grant }).pipe(Effect.timeout(PEER_CLOSE_WAIT), Effect.ignore)
 
     const paired = (id: Environment.ID) =>
       Effect.gen(function* () {
@@ -308,6 +400,87 @@ const layer = Layer.effect(
         const key = keys.get(id)
         if (!key) return yield* new Machine.PeerFailed({ machine: id, reason: "not paired" })
         return { machine, key }
+      })
+
+    /** Whether both ends of `shared` are still the machines, wearing the keys, that its link was made for. */
+    const unchanged = (shared: SharedLink) =>
+      instances.get(shared.fromID) === shared.from &&
+      instances.get(shared.toID) === shared.to &&
+      keys.get(shared.fromID) === shared.fromKey &&
+      keys.get(shared.toID) === shared.toKey
+
+    /** The error for a link whose ends changed while it was being made: a removed machine, or one paired again. */
+    const changed = (shared: SharedLink) => {
+      const missing = [shared.fromID, shared.toID].find((id) => !instances.has(id))
+      if (missing) return new NotFound({ machine: missing })
+      const repaired =
+        instances.get(shared.fromID) !== shared.from || keys.get(shared.fromID) !== shared.fromKey
+          ? shared.fromID
+          : shared.toID
+      return new Machine.PeerFailed({ machine: repaired, reason: "the machine was paired again while linking" })
+    }
+
+    /** Forgets a close this home was still waiting to deliver to `machine`, once its worker reports the link over. */
+    const forgetEndedLink = (machine: Machine.Interface, link: Machine.PeerLink) => {
+      const pending = endedLinks.get(machine)
+      if (!pending) return
+      pending.delete(link)
+      if (pending.size === 0) endedLinks.delete(machine)
+    }
+
+    /** Records links whose peers must still be told they are over, skipping machines already removed. */
+    const recordEndedLinks = (ending: ReadonlyArray<EndingLink>) => {
+      const live: Array<EndingLink> = []
+      for (const item of ending) {
+        if (instances.get(item.id) !== item.machine) continue
+        live.push(item)
+        const pending = endedLinks.get(item.machine) ?? new Set<Machine.PeerLink>()
+        pending.add(item.link)
+        endedLinks.set(item.machine, pending)
+      }
+      return live
+    }
+
+    /**
+     * Tells the machines keeping these links that they are over. Best effort, and bounded: a machine that is away learns
+     * it on its next reconnect until its worker acknowledges the close.
+     */
+    const endLinks = (ending: ReadonlyArray<EndingLink>) =>
+      Effect.suspend(() => {
+        const live = recordEndedLinks(ending)
+        if (live.length === 0) return Effect.void
+        return Effect.all(
+          live.map((item) =>
+            item.machine.peer({ type: "peer-close", link: item.link }).pipe(
+              // Any worker reply is final (including `ok: false` from a worker built without Iroh); keep the link
+              // queued for reconnect only when the worker never answered (`NotSent`, `Unknown`, or timeout).
+              Effect.catchTag("Machine.PeerFailed", () => Effect.void),
+              Effect.tap(() => Effect.sync(() => forgetEndedLink(item.machine, item.link))),
+              Effect.timeout(PEER_CLOSE_WAIT),
+              Effect.ignore,
+            ),
+          ),
+          { concurrency: "unbounded", discard: true },
+        )
+      }).pipe(Effect.uninterruptible)
+
+    const endPair = (ends: Pick<SharedLink, "fromID" | "toID" | "from" | "to">, link: Machine.PeerLink) =>
+      endLinks([
+        { id: ends.fromID, machine: ends.from, link },
+        { id: ends.toID, machine: ends.to, link },
+      ])
+
+    /** The links `id` had, each with the machine that stays on it, taken out of the map so none is reused meanwhile. */
+    const takeLinks = (id: Environment.ID) =>
+      [...links].flatMap(([pair, link]): ReadonlyArray<EndingLink> => {
+        const ends = pair.split(" ")
+        if (!ends.includes(id)) return []
+        links.delete(pair)
+        return ends.flatMap((end) => {
+          const other = Environment.ID.make(end)
+          const machine = other === id ? undefined : instances.get(other)
+          return machine ? [{ id: other, machine, link }] : []
+        })
       })
 
     // The machine a secret's hash was printed for, if any. Only a first look: the entry is read again, under the name's
@@ -350,15 +523,13 @@ const layer = Layer.effect(
         const from = yield* paired(fromID)
         const to = yield* paired(toID)
         const pair = pairKey(fromID, toID)
-        const id = yield* linking.withLock(pair)(
+        const ends = { fromID, toID, from: from.machine, to: to.machine, fromKey: from.key, toKey: to.key }
+        return yield* linking.withLock(pair)(
           Effect.gen(function* () {
             const current = links.get(pair)
-            if (current && from.machine.links().has(current) && to.machine.links().has(current)) return current
-            if (current)
-              yield* Effect.all(
-                [from, to].map((side) => side.machine.peer({ type: "peer-close", link: current }).pipe(Effect.ignore)),
-                { concurrency: "unbounded" },
-              )
+            if (current && from.machine.links().has(current) && to.machine.links().has(current))
+              return { ...ends, id: current } satisfies SharedLink
+            if (current) yield* endPair(ends, current)
             links.delete(pair)
             const next = Machine.PeerLink.make(crypto.randomUUID())
             yield* Effect.all(
@@ -367,20 +538,19 @@ const layer = Layer.effect(
                 from.machine.peer({ type: "peer-connect", link: next, key: to.key }),
               ],
               { concurrency: "unbounded" },
-            ).pipe(
-              Effect.onError(() =>
-                Effect.all(
-                  [from, to].map((side) => side.machine.peer({ type: "peer-close", link: next }).pipe(Effect.ignore)),
-                  { concurrency: "unbounded" },
-                ),
-              ),
-            )
+            ).pipe(Effect.onError(() => endPair(ends, next)))
+            const shared: SharedLink = { ...ends, id: next }
+            // A removal or re-pair while the workers were being linked leaves a link nothing tracks: close it on
+            // whichever of them is still there instead of keeping a zombie for a worker that no longer belongs here.
+            if (!unchanged(shared)) {
+              yield* endPair(shared, next)
+              return yield* changed(shared)
+            }
             links.set(pair, next)
             yield* dropStaleForwards(fromID, toID, next)
-            return next
+            return shared
           }),
         )
-        return { id, from: from.machine, to: to.machine, fromKey: from.key, toKey: to.key }
       })
 
     const unforward = Effect.fn("Machines.unforward")(function* (id: string, options?: { readonly force?: boolean }) {
@@ -447,36 +617,32 @@ const layer = Layer.effect(
         return id
       }),
       remove: Effect.fn("Machines.remove")(function* (id) {
-        const removed = yield* locks.withLock(id)(
-          Effect.gen(function* () {
-            const machine = instances.get(id)
-            if (!machine) return false
-            yield* db.delete(MachineTable).where(eq(MachineTable.id, id)).run().pipe(Effect.orDie)
-            // Forget the machine before its join string, so an invite that still saw it is cleaned up by the delete
-            // below instead of leaving a join string for a name that no longer exists.
-            keys.delete(id)
-            instances.delete(id)
-            machine.close(new NotFound({ machine: id }))
-            yield* inviteLocks.withLock(id)(kv.remove(inviteKey(id)))
-            return true
-          }).pipe(Effect.uninterruptible),
-        )
-        if (!removed) return false
-        // A peer link outlives the home's connection to either worker, so the machine that stays closes it: the removed
-        // worker keeps no way into it, and the forwards and transfers on the link end with it.
-        const closing = [...links].flatMap(([pair, link]) => {
-          const ends = pair.split(" ")
-          if (!ends.includes(id)) return []
-          links.delete(pair)
-          return ends.flatMap((end) => {
-            const other = end === id ? undefined : instances.get(Environment.ID.make(end))
-            return other
-              ? [other.peer({ type: "peer-close", link }).pipe(Effect.timeout(PEER_CLOSE_WAIT), Effect.ignore)]
-              : []
-          })
-        })
-        yield* Effect.all(closing, { concurrency: "unbounded", discard: true })
-        return true
+        const closing: Array<EndingLink> = []
+        return yield* locks
+          .withLock(id)(
+            Effect.gen(function* () {
+              const machine = instances.get(id)
+              if (!machine) return false
+              yield* db.delete(MachineTable).where(eq(MachineTable.id, id)).run().pipe(Effect.orDie)
+              // Forget the machine before its join string, so an invite that still saw it is cleaned up by the delete
+              // below instead of leaving a join string for a name that no longer exists.
+              keys.delete(id)
+              instances.delete(id)
+              endedLinks.delete(machine)
+              machine.close(new NotFound({ machine: id }))
+              yield* inviteLocks.withLock(id)(kv.remove(inviteKey(id)))
+              // Forward records are kept: the remaining end may still hold a live grant or listener, so cleanup
+              // stays possible through `unforward`, or `force` once the caller has checked the workers.
+              // Record before leaving the uninterruptible block so an interrupt cannot drop revocation of peer links.
+              closing.push(...recordEndedLinks(takeLinks(id)))
+              return true
+            }).pipe(Effect.uninterruptible),
+          )
+          .pipe(
+            // A peer link outlives the home's connection to either worker, so the machine that stays closes it: the
+            // removed worker keeps no way into it, and the forwards and transfers on the link end with it.
+            Effect.ensuring(Effect.suspend(() => endLinks(closing))),
+          )
       }),
       list: Effect.fn("Machines.list")(function* () {
         return [...instances]
@@ -489,10 +655,45 @@ const layer = Layer.effect(
         return machine.environment
       }),
       caseInsensitive: (id) => instances.get(id)?.caseInsensitive(),
+      configureRelays: (mode) => {
+        relayMode = mode
+      },
+      transferPolicy: (input) => {
+        const gate =
+          (id: Environment.ID | undefined, gates: Record<RelayMode, Semaphore.Semaphore | undefined>) =>
+          <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+            id === undefined
+              ? effect
+              : Effect.suspend(() => {
+                  const semaphore = isRelayed(id) ? gates[relayMode] : undefined
+                  return semaphore
+                    ? semaphore
+                        .withPermits(1)(effect)
+                        .pipe(Effect.tap(() => Effect.yieldNow))
+                    : effect
+                })
+        const relayed = () => [input.source, input.target].some((id) => id !== undefined && isRelayed(id))
+        return {
+          relayed,
+          chunkBytes: () => relayPolicy(relayed(), relayMode).chunkBytes,
+          gateRead: gate(input.source, relayReadGates),
+          gateWrite: gate(input.target, relayWriteGates),
+        }
+      },
       connect: Effect.fn("Machines.connect")(function* (id, connection) {
         const machine = instances.get(id)
         if (!machine) return yield* new NotFound({ machine: id })
-        yield* machine.connect(connection)
+        // The handshake proved a worker key. A key replaced since then proves a worker that is no longer this machine,
+        // even when it got past the handshake before the replacement.
+        if (connection.key !== undefined && keys.get(id) !== connection.key) return yield* new UnknownKey()
+        // A worker that was away through a close this home made may still hold the link (including a link that was
+        // still pending when it disconnected, so absent from `hello.links`): replay every unanswered close and
+        // forget each once the worker answers.
+        const pending = endedLinks.get(machine)
+        yield* machine.connect(connection, {
+          closeLinks: pending ? [...pending] : [],
+          linkClosed: (link) => forgetEndedLink(machine, link),
+        })
       }),
       refuse: Effect.fn("Machines.refuse")(function* (id, reason) {
         instances.get(id)?.refuse(reason)
@@ -526,35 +727,49 @@ const layer = Layer.effect(
         const id = yield* findInvitation(hash)
         if (id === undefined) return yield* new InvalidJoin()
         const key = Buffer.from(input.key).toString("base64url")
-        yield* locks.withLock(id)(
-          Effect.gen(function* () {
-            const invitation = yield* inviteLocks.withLock(id)(
-              Effect.gen(function* () {
-                const stored = decodeInvitation(yield* kv.get(inviteKey(id)))
-                // Read again under the name's invitation lock: an invite or removal since the scan invalidates this.
-                if (Option.isNone(stored) || stored.value.hash !== hash) return yield* new InvalidJoin()
-                // Spent on the try, not on success: one join string pairs one worker, whatever happens next.
-                yield* kv.remove(inviteKey(id))
-                return stored.value
-              }).pipe(Effect.uninterruptible),
-            )
-            const now = yield* Clock.currentTimeMillis
-            if (now >= invitation.expires) return yield* new InvalidJoin()
-            if (keys.has(id) && !invitation.replace) return yield* new InvalidJoin()
-            if ([...keys].some(([other, stored]) => stored === key && other !== id)) return yield* new InvalidJoin()
-            const written = yield* db
-              .update(MachineTable)
-              .set({ key })
-              .where(eq(MachineTable.id, id))
-              .returning({ id: MachineTable.id })
-              .get()
-              // The unique index turns two names writing one key at the same instant into a defect here; the link
-              // (next change) must turn every failure into one refusal.
-              .pipe(Effect.orDie)
-            if (!written) return yield* new InvalidJoin()
-            keys.set(id, key)
-          }).pipe(Effect.uninterruptible),
-        )
+        const closing: Array<EndingLink> = []
+        yield* locks
+          .withLock(id)(
+            Effect.gen(function* () {
+              const invitation = yield* inviteLocks.withLock(id)(
+                Effect.gen(function* () {
+                  const stored = decodeInvitation(yield* kv.get(inviteKey(id)))
+                  // Read again under the name's invitation lock: an invite or removal since the scan invalidates this.
+                  if (Option.isNone(stored) || stored.value.hash !== hash) return yield* new InvalidJoin()
+                  // Spent on the try, not on success: one join string pairs one worker, whatever happens next.
+                  yield* kv.remove(inviteKey(id))
+                  return stored.value
+                }).pipe(Effect.uninterruptible),
+              )
+              const now = yield* Clock.currentTimeMillis
+              if (now >= invitation.expires) return yield* new InvalidJoin()
+              if (keys.has(id) && !invitation.replace) return yield* new InvalidJoin()
+              if ([...keys].some(([other, stored]) => stored === key && other !== id)) return yield* new InvalidJoin()
+              const written = yield* db
+                .update(MachineTable)
+                .set({ key })
+                .where(eq(MachineTable.id, id))
+                .returning({ id: MachineTable.id })
+                .get()
+                // Two names writing one key at the same instant are refused by the unique index, as any other join is.
+                .pipe(
+                  Effect.catchIf(isUniqueViolation, () => Effect.succeed(undefined)),
+                  Effect.orDie,
+                )
+              if (!written) return yield* new InvalidJoin()
+              const previous = keys.get(id)
+              keys.set(id, key)
+              // A replaced key is another worker: the one the old key proved is disconnected, and nothing it held survives
+              // into the machine the new key pairs. An unchanged key is the same worker re-pairing itself, left alone.
+              if (previous === undefined || previous === key) return
+              instances.get(id)?.disconnect(new Machine.Unknown({ machine: id }))
+              // Forward records are kept: their stored keys no longer match a paired end, so `unforward` revokes only
+              // the end that still belongs and `force` forgets the rest once the caller checks the workers.
+              // Record before leaving the uninterruptible block so an interrupt cannot drop revocation of peer links.
+              closing.push(...recordEndedLinks(takeLinks(id)))
+            }).pipe(Effect.uninterruptible),
+          )
+          .pipe(Effect.ensuring(Effect.suspend(() => endLinks(closing))))
         return id
       }),
       identify: Effect.fn("Machines.identify")(function* (key) {
@@ -572,14 +787,16 @@ const layer = Layer.effect(
             shared.from.peer({ type: "peer-send", link: shared.id, token: grant, path: from.path }),
           ],
           { concurrency: "unbounded" },
-          // A lost answer is no failure: the transfer goes on between the workers.
         ).pipe(
-          Effect.tapError((error) => (error._tag === "Machine.PeerFailed" ? revoke(shared.to, grant) : Effect.void)),
+          // A lost answer is no failure: the transfer goes on between the workers. Any other way the grants fail to be
+          // handed over, including an interrupted call, revokes the receive so it does not outlive the send meant for it.
+          Effect.onError((cause) => (lostAnswer(cause) ? Effect.void : revoke(shared.to, grant))),
         )
       }),
       forward: Effect.fn("Machines.forward")(function* (from, to) {
         const shared = yield* link(from.machine, to.machine)
         const grant = token()
+
         const id = crypto.randomUUID()
         const record = {
           from: from.machine,
@@ -608,16 +825,20 @@ const layer = Layer.effect(
                   ),
                 )
                 yield* shared.from.peer({ type: "peer-forward", link: shared.id, token: grant, port: from.port }).pipe(
-                  Effect.catch((error): Effect.Effect<never, Machine.PeerFailed | Machine.Unknown> => {
-                    // The allow reached the other worker, so a forward that was not sent can still need cleanup.
-                    if (!(error instanceof Machine.PeerFailed)) return Effect.fail(recover(error))
-                    return kv.set(forwardKey(id), { ...record, pending: false }).pipe(
-                      Effect.andThen(shared.to.peer({ type: "peer-revoke", token: grant })),
-                      Effect.tap(() => kv.remove(forwardKey(id))),
-                      Effect.mapError(recover),
-                      Effect.flatMap(() => Effect.fail(error)),
-                    )
-                  }),
+                  Effect.catch(
+                    (error): Effect.Effect<never, Machine.PeerFailed | Machine.NotSent | Machine.Unknown> => {
+                      // The allow reached the other worker, so a forward that was not sent or refused can still need
+                      // its grant taken back; only a lost answer leaves the outcome unknown.
+                      if (!(error instanceof Machine.PeerFailed) && !(error instanceof Machine.NotSent))
+                        return Effect.fail(recover(error))
+                      return kv.set(forwardKey(id), { ...record, pending: false }).pipe(
+                        Effect.andThen(shared.to.peer({ type: "peer-revoke", token: grant })),
+                        Effect.tap(() => kv.remove(forwardKey(id))),
+                        Effect.mapError(recover),
+                        Effect.flatMap(() => Effect.fail(error)),
+                      )
+                    },
+                  ),
                 )
               }),
             ).pipe(
@@ -628,6 +849,22 @@ const layer = Layer.effect(
                 ),
               ),
             )
+            if (!unchanged(shared)) {
+              // The link's ends changed while the forward was being made: take the listener and grant back from the
+              // workers it was meant for, and never hand the record to their replacements.
+              const revoked = yield* Effect.all(
+                [shared.to, shared.from].map((machine) =>
+                  machine.peer({ type: "peer-revoke", token: grant }).pipe(Effect.result),
+                ),
+                { concurrency: "unbounded" },
+              )
+              if (revoked.some(Result.isFailure)) {
+                yield* kv.set(forwardKey(id), { ...record, pending: false })
+                yield* Effect.logWarning(`Forward cleanup is unconfirmed; use ${cleanupHint(id)}.`)
+              } else yield* kv.remove(forwardKey(id))
+              yield* endPair(shared, shared.id)
+              return yield* changed(shared)
+            }
             yield* kv.set(forwardKey(id), { ...record, pending: false })
             return id
           }),

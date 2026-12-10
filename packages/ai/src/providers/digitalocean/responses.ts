@@ -1,11 +1,6 @@
-import type { ProviderPackage } from "../../provider-package.js"
 import { Provider } from "../../provider.js"
-import { digitalocean, type Settings as DigitalOceanSettings } from "../digitalocean.js"
-import type { OpenResponsesProviderOptionsInput } from "../open-responses-options.js"
+import { digitalocean } from "../digitalocean.js"
 
-export type Settings = DigitalOceanSettings<OpenResponsesProviderOptionsInput>
+export type Settings = Provider.SettingsOf<typeof digitalocean, "responses">
 
-export const model: ProviderPackage.Model<Settings, OpenResponsesProviderOptionsInput> = Provider.entrypoint(
-  digitalocean,
-  { api: "responses" },
-)
+export const model = Provider.entrypoint(digitalocean, { api: "responses" })

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, CacheHint } from "../../src/effect.js"
+import { ai, CacheHint } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import { DigitalOcean } from "../../src/providers/digitalocean.js"
 import { it } from "../lib/effect.js"
@@ -78,7 +78,7 @@ describe("DigitalOcean", () => {
   it.effect("parses DigitalOcean cache usage fields into AI.Usage", () =>
     Effect.gen(function* () {
       const model = DigitalOcean.digitalocean({ apiKey: "test-key" }).model("anthropic-claude-fable-5.1")
-      const response = yield* AI.generate(ai.request({ model, prompt: "Say OK" })).pipe(
+      const response = yield* ai.generate(ai.request({ model, prompt: "Say OK" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(

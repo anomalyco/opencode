@@ -1,29 +1,28 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { ai, Message, ToolDefinition } from "../../src/effect.js"
-import {
-  AmazonBedrock,
-  Anthropic,
-  AnthropicCompatible,
-  Azure,
-  Baseten,
-  Cerebras,
-  CloudflareAIGateway,
-  CloudflareWorkersAI,
-  DeepInfra,
-  DeepSeek,
-  Fireworks,
-  Google,
-  GoogleVertex,
-  Groq,
-  OpenAI,
-  OpenAICompatible,
-  OpenAICompatibleResponses,
-  OpenRouter,
-  TogetherAI,
-  XAI,
-} from "../../src/providers/index.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { AnthropicCompatible } from "../../src/providers/anthropic-compatible.js"
+import { Azure } from "../../src/providers/azure.js"
+import { Baseten } from "../../src/providers/baseten.js"
+import { Cerebras } from "../../src/providers/cerebras.js"
+import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
+import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
+import { DeepInfra } from "../../src/providers/deepinfra.js"
+import { DeepSeek } from "../../src/providers/deepseek.js"
+import { Fireworks } from "../../src/providers/fireworks.js"
+import { Google } from "../../src/providers/google.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
+import { Groq } from "../../src/providers/groq.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
+import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
+import { TogetherAI } from "../../src/providers/togetherai.js"
+import { XAI } from "../../src/providers/xai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
@@ -92,7 +91,7 @@ describe("native OpenAI-compatible providers", () => {
     })
     expect(together.api.name).toBe("chat-completions")
     expect(together.api.metadataKey).toBe("togetherai")
-    expect(together.api.protocol.id).toBe("openai-chat")
+    expect(internal(together.api).protocol.id).toBe("openai-chat")
     expect(together.api.baseURL).toBe("https://api.together.xyz/v1")
     expect(cerebras).toMatchObject({
       provider: "cerebras",
@@ -100,7 +99,7 @@ describe("native OpenAI-compatible providers", () => {
     })
     expect(cerebras.api.name).toBe("chat-completions")
     expect(cerebras.api.metadataKey).toBe("cerebras")
-    expect(cerebras.api.protocol.id).toBe("openai-chat")
+    expect(internal(cerebras.api).protocol.id).toBe("openai-chat")
     expect(cerebras.api.baseURL).toBe("https://api.cerebras.ai/v1")
   })
 
@@ -120,7 +119,7 @@ describe("native OpenAI-compatible providers", () => {
         expect(String(selected.provider)).toBe(id)
         expect(selected.api.name).toBe("chat-completions")
         expect(selected.api.metadataKey).toBe(id)
-        expect(selected.api.protocol.id).toBe("openai-chat")
+        expect(internal(selected.api).protocol.id).toBe("openai-chat")
         expect(selected.api.baseURL).toBe(settings.baseURL)
         const input = {
           prompt: "Use a tool.",
@@ -147,7 +146,7 @@ describe("native OpenAI-compatible providers", () => {
     })
     expect(deepinfra.api.name).toBe("chat-completions")
     expect(deepinfra.api.metadataKey).toBe("deepinfra")
-    expect(deepinfra.api.protocol.id).toBe("openai-chat")
+    expect(internal(deepinfra.api).protocol.id).toBe("openai-chat")
     expect(deepinfra.api.baseURL).toBe("https://api.deepinfra.com/v1/openai")
   })
 
@@ -230,7 +229,7 @@ describe("native OpenAI-compatible providers", () => {
       expect(selected.api.baseURL).toBe("https://gateway.example/v1")
       expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
       expect(selected.options?.http?.body).toEqual({ service_tier: "priority" })
-      expect(selected.options?.providerOptions).toEqual({ reasoningEffort: "high" })
+      expect(selected.options?.native).toEqual({ reasoningEffort: "high" })
     }
   })
 

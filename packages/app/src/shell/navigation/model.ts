@@ -14,15 +14,29 @@ export const GROUP_BYS = ["none", "status", "project", "server"] as const
 
 export type GroupBy = (typeof GROUP_BYS)[number]
 
+/** Group by choices to offer: Server only once there are two servers to group by. */
+export const groupBysFor = (servers: number) =>
+  servers > 1 ? [...GROUP_BYS] : GROUP_BYS.filter((value) => value !== "server")
+
+/** The grouping the list uses. Server with one server reads as None, and the saved choice returns with a second server. */
+export const effectiveGroupBy = (groupBy: GroupBy, servers: number): GroupBy =>
+  groupBy === "server" && servers < 2 ? "none" : groupBy
+
 /** Compact is the one-line `TabNavItem`; Detailed renders `DEFAULT_ROW_LAYOUT`; Custom renders `rowLayout`. */
 export const ROW_DETAILS = ["compact", "detailed", "custom"] as const
 
 export type RowDetails = (typeof ROW_DETAILS)[number]
 
-/** How much of the list, or of each headed group, shows before Show more. Sessions that need you always show. */
-export const SHOW_COUNTS = ["5", "10", "30", "week", "all"] as const
+/**
+ * How far back the list, or each headed group, reaches before Show more: the last 24 hours, 7 or 30 days, everything,
+ * or `showDays` days. The open session, sessions that need you and running ones always show.
+ */
+export const SHOW_WINDOWS = ["day", "week", "month", "all", "custom"] as const
 
-export type ShowCount = (typeof SHOW_COUNTS)[number]
+export type ShowWindow = (typeof SHOW_WINDOWS)[number]
+
+/** The days a Custom window can reach back, and its value before you set one. */
+export const SHOW_DAYS = { min: 1, max: 365, default: 14 } as const
 
 /** Inline row buttons, always rendered in this order. */
 export const ROW_ACTIONS = ["markRead", "hideUntilReply", "pin", "archive"] as const
@@ -36,45 +50,51 @@ export const AUTO_ARCHIVES = ["never", "7", "30"] as const
 export type AutoArchive = (typeof AUTO_ARCHIVES)[number]
 
 /** What a Detailed or Custom row can show. Title is required; status is always a mark in the time slot, not an item. */
-export const ROW_ITEMS = [
-  "projectIcon",
-  "title",
-  "time",
-  "projectName",
-  "branch",
-  "worktree",
-  "server",
-  "subagents",
-] as const
+export const ROW_ITEMS = ["title", "time", "projectName", "branch", "worktree", "server", "subagents"] as const
 
 export type RowItem = (typeof ROW_ITEMS)[number]
 
-export const LANES = ["line1", "line2", "hidden"] as const
+export const LANES = ["line1", "line2", "line3", "hidden"] as const
 
 export type Lane = (typeof LANES)[number]
 
-/** Items that can show as an icon alone or as an icon and a name. Below 200 px they always show as icons. */
-export const FORM_ITEMS = ["branch", "server"] as const
+/**
+ * Items with a choice of form. Branch, worktree and server show as an icon alone or as an icon and a name, and below
+ * 200 px always as icons. The project name shows as its avatar, the avatar and name, or the name only.
+ */
+export const FORM_ITEMS = ["branch", "worktree", "server", "projectName"] as const
 
 export type FormItem = (typeof FORM_ITEMS)[number]
 
-export const ITEM_FORMS = ["icon", "name"] as const
+export const ITEM_FORMS = ["icon", "name", "text"] as const
+
+/** The forms the project name offers: its avatar alone, with the name ("name"), or the name alone ("text"). */
+export const PROJECT_FORMS = ["icon", "name", "text"] as const
 
 export type ItemForm = (typeof ITEM_FORMS)[number]
 
 export type RowLayout = {
   line1: RowItem[]
   line2: RowItem[]
+  /** The server's line by default. */
+  line3: RowItem[]
   hidden: RowItem[]
   forms: Record<FormItem, ItemForm>
 }
 
-/** Detailed rows: the Inbox card's two lines. */
+/** Detailed rows: title and time, then project, worktree and branch, then the server on a line of its own. */
 export const DEFAULT_ROW_LAYOUT: RowLayout = {
-  line1: ["projectIcon", "title", "time"],
-  line2: ["projectName", "branch", "server"],
-  hidden: ["worktree", "subagents"],
-  forms: { branch: "name", server: "name" },
+  line1: ["title", "time"],
+  line2: ["projectName", "worktree", "branch"],
+  line3: ["server"],
+  hidden: ["subagents"],
+  forms: { branch: "name", worktree: "icon", server: "name", projectName: "name" },
+}
+
+/** A Custom layout before you change it: Detailed's lines, with the branch as an icon whose name is its tooltip. */
+export const DEFAULT_CUSTOM_LAYOUT: RowLayout = {
+  ...DEFAULT_ROW_LAYOUT,
+  forms: { ...DEFAULT_ROW_LAYOUT.forms, branch: "icon" },
 }
 
 /** Persisted under `settings.v3` → `navigation`. Read with `settings.navigation.get()`, write with `.set(partial)`. */
@@ -89,7 +109,9 @@ export type NavigationSettings = {
   rowDetails: RowDetails
   /** The Custom layout; absent until the layout editor saves one. */
   rowLayout?: RowLayout
-  show: ShowCount
+  show: ShowWindow
+  /** The Custom window, in days. */
+  showDays: number
   /** In `ROW_ACTIONS` order. The settings accessor normalizes stored values. */
   rowActions: RowAction[]
   /** On: children nest under their parent. Off: children are hidden and the root carries their requests. */
@@ -110,6 +132,7 @@ export const DEFAULT_NAVIGATION: NavigationSettings = {
   groupBy: "none",
   rowDetails: "compact",
   show: "week",
+  showDays: SHOW_DAYS.default,
   rowActions: ["archive"],
   subagents: false,
   archived: false,
@@ -151,6 +174,8 @@ export type NavSession = {
   /** The worktree directory when it differs from the project's root. */
   worktree: string | undefined
   branch?: string
+  /** A git checkout with no branch, at a commit (detached HEAD). */
+  detached?: boolean
   /** The session that started this one (a subagent), by id on the same server. */
   parentID: string | undefined
   created: number
@@ -197,14 +222,8 @@ export type NavigationGroups = {
 
 export const EMPTY_NAVIGATION_GROUPS: NavigationGroups = { groups: [], membership: {}, order: [] }
 
-/** Temporary, from the Customize menu only; never saved. Project ids are `navigationKey(server, projectID)` or "none". */
-export type NavigationFilters = { query: string; status: Status[]; project: string[]; server: ServerConnection.Key[] }
-
-export const EMPTY_FILTERS: NavigationFilters = { query: "", status: [], project: [], server: [] }
-
 /** Window-local view state the list owns (not persisted settings). */
 export type NavigationViewState = {
-  filters: NavigationFilters
   /** Collapsed section ids. */
   collapsed: Record<string, boolean>
   /** Extra rows revealed per section id by Show more. */
@@ -251,6 +270,11 @@ export type SessionRow = {
   archived: boolean
   /** Running sessions among its descendants, for the "Running subagents" row item; undefined reads as 0. */
   runningChildren?: number
+  /**
+   * On the last row shown below a parent with more than `SUBAGENT_LIMIT` subagents: a View all row for it, at the
+   * subagents' depth, follows this one. Several when parents above end on the same row.
+   */
+  more?: { parent: NavigationKey; count: number; depth: number }[]
 }
 
 export type DraftRow = { kind: "draft"; key: DraftKey; draft: NavDraft; open: boolean; selected: boolean }
@@ -287,22 +311,23 @@ export type Section = {
   collapsed: boolean
   /** The rows to render. A collapsed section still renders its selected row. */
   rows: Row[]
-  /** Every row the section holds, before collapse and limit. */
-  total: number
   /** Rows held back by the limit; show "Show more" when above zero. */
   more: number
   /** What a collapsed section hides: a request outranks unread. */
-  hiddenMark: "attention" | "unread" | undefined
+  hiddenMark: "attention" | "unread" | "working" | undefined
+  /** Every session the section holds, shown or not, by read state: its header menu marks them all read or unread. */
+  unread: NavigationKey[]
+  read: NavigationKey[]
+  /** Running sessions the section holds; a collapsed Running tray says how many. */
+  running: number
 }
 
 export type ListView = {
   sections: Section[]
   /** Every rendered row key in display order: keyboard navigation and ⌘1–9 follow it. */
   order: RowKey[]
-  /** No session at all (before filters). */
+  /** No session at all. */
   empty: boolean
-  /** Sessions exist but filters hide them all. */
-  filteredOut: boolean
 }
 
 /** The current layout, read once on first enable. Values as the settings accessors return them. */
@@ -338,6 +363,12 @@ export type ArchiveKeep = {
  * server times. Stored under `session.preferences` → `hiddenUntilReply`.
  */
 export type HiddenUntilReply = Record<NavigationKey, number>
+
+/**
+ * The most subagents a parent shows in the list. Only ones running, waiting on you or selected list; View all opens
+ * the parent for every one. Ones that need you show past the limit.
+ */
+export const SUBAGENT_LIMIT = 3
 
 /** Selects the next row that needs you, wrapping. Unlike `session.next.unseen`, it skips unread rows. */
 export const NEXT_ATTENTION_COMMAND = { id: "session.next.attention", keybind: "alt+j" }

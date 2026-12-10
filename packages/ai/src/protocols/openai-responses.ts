@@ -3,14 +3,14 @@ import { Base64 } from "effect/encoding"
 import { Headers } from "effect/http"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/index.js"
-import type { LLMRequest, ToolChanges, ToolDefinition, ToolEntry } from "../schema/index.js"
+import { HttpTransport } from "../route/transport/http.js"
+import type { AIError, LLMRequest, ToolChanges, ToolDefinition, ToolEntry } from "../schema/index.js"
 import { requestTTL } from "../cache-policy.js"
 import { resolveEffortUpdates } from "../effort-updates.js"
 import { addsTools, toolUpdateKinds, type ToolUpdateEncoding } from "../tool-updates.js"
 import { OpenResponses } from "./open-responses.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
-import { JsonObject, lenient, optionalArray, optionalNull, ProviderShared } from "./shared.js"
+import { JsonObject, lenient, optionalNull, ProviderShared } from "./shared.js"
 import { ResponsesHostedTools } from "./utils/responses-hosted-tools.js"
 import { OpenResponsesChannel } from "./open-responses-channel.js"
 import { ResponsesCompaction } from "./utils/responses-compaction.js"
@@ -98,61 +98,28 @@ const OpenAIResponsesHostedToolItem = Schema.Union([
   ),
 ])
 
-const OpenAIResponsesNamespace = Schema.Struct({
-  type: Schema.tag("namespace"),
-  name: Schema.String,
-  description: Schema.String,
-  tools: Schema.Array(OpenResponses.Tool),
-})
+type OpenAIResponsesTool =
+  | OpenResponses.Tool
+  | OpenResponses.CustomTool
+  | {
+      readonly type: "namespace"
+      readonly name: string
+      readonly description: string
+      readonly tools: ReadonlyArray<OpenResponses.Tool>
+    }
+  | typeof OpenAIResponsesImageGenerationTool.Type
 
-const OpenAIResponsesTools = Schema.Union([
-  OpenResponses.Tool,
-  OpenResponses.CustomTool,
-  OpenAIResponsesNamespace,
-  OpenAIResponsesImageGenerationTool,
-])
-
-const OpenAIResponsesToolChoice = Schema.Union([
-  OpenResponses.ToolChoice,
-  Schema.Struct({ type: Schema.tag("image_generation") }),
-])
-
-const OpenAIResponsesCoreFields = {
-  ...OpenResponses.coreFields,
-  prompt_cache_retention: Schema.optional(Schema.String),
-  prompt_cache_options: Schema.optional(Schema.Struct({ ttl: Schema.optional(Schema.String) })),
-  tools: optionalArray(OpenAIResponsesTools),
-  tool_choice: Schema.optional(OpenAIResponsesToolChoice),
-  reasoning: Schema.optional(
-    Schema.Struct({
-      effort: Schema.optional(OpenResponsesOptions.ReasoningEffort),
-      summary: Schema.optional(Schema.Literals(["auto", "concise", "detailed"])),
-      mode: Schema.optional(ReasoningMode),
-      context: Schema.optional(ReasoningContext),
-    }),
-  ),
-  context_management: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        type: Schema.Literal("compaction"),
-        compact_threshold: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
-      }),
-    ),
-  ),
+export type OpenAIResponsesBody = Omit<OpenResponses.OpenResponsesBody, "tools" | "tool_choice" | "reasoning"> & {
+  readonly prompt_cache_retention?: string
+  readonly prompt_cache_options?: { readonly ttl?: string }
+  readonly tools?: ReadonlyArray<OpenAIResponsesTool>
+  readonly tool_choice?: OpenResponses.ToolChoice | { readonly type: "image_generation" }
+  readonly reasoning?: NonNullable<OpenResponses.OpenResponsesBody["reasoning"]> & {
+    readonly mode?: ReasoningMode
+    readonly context?: ReasoningContext
+  }
+  readonly context_management?: ReadonlyArray<{ readonly type: "compaction"; readonly compact_threshold?: number }>
 }
-
-const OpenAIResponsesBody = Schema.Struct({
-  ...OpenAIResponsesCoreFields,
-  stream: Schema.Literal(true),
-})
-export type OpenAIResponsesBody = Schema.Schema.Type<typeof OpenAIResponsesBody>
-
-/** Request control, never conversation content. */
-export const CompactionTrigger = Schema.Struct({ type: Schema.Literal("compaction_trigger") })
-const CheckpointBody = Schema.Struct({
-  ...OpenAIResponsesBody.fields,
-  input: Schema.Array(Schema.Union([OpenResponses.InputItem, CompactionTrigger])),
-})
 
 const adapter = {
   id: ADAPTER,
@@ -163,8 +130,8 @@ const adapter = {
 // GPT-6 and later default to `configuration_update` support, except in `reasoning.mode: "pro"`
 // or alongside automatic `context_management` compaction.
 const supportsEffortUpdates = (request: LLMRequest) => {
-  if (request.providerOptions?.contextManagement !== undefined) return false
-  if (request.providerOptions?.reasoningMode === "pro") return false
+  if (request.native?.contextManagement !== undefined) return false
+  if (request.native?.reasoningMode === "pro") return false
   if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(request.http?.body?.reasoning)) return false
   const override = request.model.capabilities?.reasoning?.updates
   if (override !== undefined) return override
@@ -189,7 +156,7 @@ const isHostedTool = (tool: ToolEntry) => tool.type === "tool" && tool.native !=
 // Automatic `context_management` compaction drops developer messages, removal notices included, while the tools stay
 // declared, so tool changes fold alongside it.
 const declaresInPlace = (request: LLMRequest) =>
-  request.providerOptions?.contextManagement === undefined && toolUpdateKinds(request).includes("add")
+  request.native?.contextManagement === undefined && toolUpdateKinds(request).includes("add")
 
 const nativeImageToolInput = (tool: ToolDefinition) => {
   const native = tool.native?.openai
@@ -302,12 +269,14 @@ const lowerToolChoice = (
         : OpenResponses.namedTool(name, custom),
   })
 
-const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<OpenAIResponsesBody, AIError> {
   const management = yield* ProviderShared.validateWith(
     Schema.decodeUnknownEffect(Schema.UndefinedOr(ContextManagement)),
-  )(request.providerOptions?.contextManagement)
+  )(request.native?.contextManagement)
   const options = OpenResponsesOptions.resolve(request)
-  const reasoning = Schema.decodeUnknownSync(ReasoningOptions)(request.providerOptions ?? {})
+  const reasoning = Schema.decodeUnknownSync(ReasoningOptions)(request.native ?? {})
   const updates = resolveEffortUpdates(request, options.reasoningEffort)
   const generation = OpenResponses.lowerGeneration(request, { ...options, reasoningEffort: updates.effort })
   const custom = OpenAIFreeform.tools(request)
@@ -341,7 +310,6 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (request:
 })
 
 const checkpointBody = {
-  schema: CheckpointBody,
   from: Effect.fn("OpenAIResponses.checkpointBody")(function* (request: LLMRequest) {
     const overlay = request.http?.body
     // Complete history is required for stateless replay and SSE recovery. Raw input overrides bypass that contract.
@@ -396,7 +364,6 @@ const HOSTED_TOOLS = {
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
-    schema: OpenAIResponsesBody,
     from: fromRequest,
   },
   stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS, (state, event) => {

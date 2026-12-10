@@ -650,6 +650,9 @@ impl Component for Strip {
                 self.hovered = slot.clone();
                 self.close_hovered = slot.as_deref().is_some_and(|session| close(session, &self.slots.borrow()));
                 self.plus_hovered = on_plus;
+                if let Some(tui) = self.tui.upgrade() {
+                    crate::frame::pointer::seen(&tui, event);
+                }
                 true
             }
             MouseEventKind::Down(MouseButton::Middle) => {

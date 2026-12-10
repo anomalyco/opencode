@@ -186,7 +186,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
       enabled: item.ctx.sdk.connection.status() === "connected",
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         item.ctx.sdk.api.session
-          .list({ limit: INDEX_LIMIT, order: "desc", parentID: null }, { signal })
+          .list({ limit: INDEX_LIMIT, order: "desc", parentID: null, archived: false }, { signal })
           .then((response) => parseHomeSessionIndex(response.data)),
       retry: false,
       staleTime: 30_000,
@@ -262,7 +262,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
           .apply(sessions)
           .map((session): InboxEntry => {
             const project = projectSettingsKey(item.ctx.sdk.scope, session.projectID)
-            const requests = sessionRequests(item.ctx, session.id, true, settings.permissions.autoApproves(project))
+            const requests = sessionRequests(item.ctx, session.id, settings.permissions.autoApproves(project))
             const value = status(session, requests)
 
             return {

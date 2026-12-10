@@ -178,7 +178,7 @@ describe("freeform tools", () => {
           id: "call_1",
           name: "run",
           input: { code: 'ZZ"1\n' },
-          providerMetadata: { openai: { itemId: "ctc_1", custom: true } },
+          native: { openai: { itemId: "ctc_1", custom: true } },
         }),
       ])
       expect(response.finish.reason).toBe("tool-calls")
@@ -190,6 +190,7 @@ describe("freeform tools", () => {
         call_id: "call_1",
         name: "run",
         input: 'ZZ"1\n',
+        status: "completed",
       })
     }),
   )
@@ -250,7 +251,7 @@ describe("freeform tools", () => {
             id: "call_1",
             name: "run",
             input: { code: "ZZ123" },
-            providerMetadata: { openai: metadata },
+            native: { openai: metadata },
           }),
         ]),
         Message.tool({ id: "call_1", name: "run", result: "ok" }),
@@ -262,19 +263,19 @@ describe("freeform tools", () => {
       const custom = { itemId: "ctc_1", custom: true }
 
       expect(yield* input(lark, custom)).toEqual([
-        { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "ZZ123" },
+        { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "ZZ123", status: "completed" },
         { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
       ])
       expect(yield* input(plain, custom)).toEqual([
-        { type: "function_call", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}' },
+        { type: "function_call", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}', status: "completed" },
         { type: "function_call_output", call_id: "call_1", output: '"ok"' },
       ])
       expect(yield* input(lark, { itemId: "fc_1" })).toEqual([
-        { type: "custom_tool_call", call_id: "call_1", name: "run", input: "ZZ123" },
+        { type: "custom_tool_call", call_id: "call_1", name: "run", input: "ZZ123", status: "completed" },
         { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
       ])
       expect(yield* input(plain, { itemId: "fc_1" })).toEqual([
-        { type: "function_call", id: "fc_1", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}' },
+        { type: "function_call", id: "fc_1", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}', status: "completed" },
         { type: "function_call_output", call_id: "call_1", output: '"ok"' },
       ])
 
@@ -374,7 +375,7 @@ describe("freeform tools", () => {
         expect.objectContaining({
           id: "call_1",
           input: INPUT,
-          providerMetadata: { openai: { itemId: "ctc_1", custom: true, header: LINE } },
+          native: { openai: { itemId: "ctc_1", custom: true, header: LINE } },
         }),
       ])
       const replay = (message: Message) =>

@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { CloudflareWorkersAI } from "../../src/providers.js"
+import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
 
 const model = CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "account", apiKey: "test" }).model("model")
 

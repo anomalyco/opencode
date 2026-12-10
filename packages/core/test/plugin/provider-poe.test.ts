@@ -1,5 +1,4 @@
 import { AI, ai } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -71,11 +70,13 @@ const fixture = Effect.gen(function* () {
     const resolved = yield* resolver.resolve(Model.Ref.make({ providerID, id: modelID }))
     if (!resolved) throw new Error("Expected Poe model")
     expect(resolved.model.api.name).toBe("chat-completions")
-    return yield* AI.stream(ai.request({ model: resolved.model, prompt: "Hello" })).pipe(
-      Stream.runCollect,
-      Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
-      Effect.provideService(HttpClient.HttpClient, http),
-    )
+    return yield* ai
+      .stream(ai.request({ model: resolved.model, prompt: "Hello" }))
+      .pipe(
+        Stream.runCollect,
+        Effect.provide(AI.layer.pipe(Layer.fresh)),
+        Effect.provideService(HttpClient.HttpClient, http),
+      )
   }).pipe(Effect.provide(ModelResolver.layer))
   return { requests, replies, integrations, credentials, status, connect, send }
 })

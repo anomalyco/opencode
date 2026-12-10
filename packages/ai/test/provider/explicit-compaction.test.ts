@@ -1,10 +1,14 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { AI, ai, LanguageModel, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, LanguageModel, Message, ToolDefinition } from "../../src/effect.js"
 import { Api } from "../../src/api.js"
 import { Auth } from "../../src/route/auth.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
-import { OpenAI, Azure, XAI, Anthropic, OpenAICompatibleResponses } from "../../src/providers/index.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { Azure } from "../../src/providers/azure.js"
+import { XAI } from "../../src/providers/xai.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -55,7 +59,7 @@ testEffect(
       transport: OpenAIResponses.httpTransport,
       path: ({ body }) => `/${body.model}/responses`,
       headers: ({ request }) => {
-        expect(request.providerOptions?.store).toBe(false)
+        expect(request.native?.store).toBe(false)
         headers.push(String(request.model.id))
         return { "x-deployment": "fixture", "x-override": "route" }
       },
@@ -64,7 +68,7 @@ testEffect(
       query: { "api-version": "fixture" },
       auth: Auth.bearer("test"),
       options: {
-        providerOptions: { store: false },
+        native: { store: false },
         http: {
           headers: { "x-default": "configured", "x-override": "configured" },
           body: { instructions: "default instructions" },
@@ -93,7 +97,7 @@ testEffect(
         return next(request)
       },
     }
-    yield* AI.generate(request, options)
+    yield* ai.generate(request, options)
     yield* ai.compact(request, options)
     expect(headers).toEqual(["fixture", "fixture"])
     expect(middleware).toEqual(["/fixture/responses", "/fixture/responses/compact"])
@@ -134,7 +138,7 @@ for (const model of [
             name: item.type,
             result: { type: "json", value: item },
             providerExecuted: true,
-            providerMetadata: { [model.api.metadataKey ?? model.provider]: { itemId: item.id } },
+            native: { [model.api.metadataKey ?? model.provider]: { itemId: item.id } },
           }),
         ],
       })
@@ -154,11 +158,11 @@ for (const model of [
           "InvalidRequest",
         ],
         [
-          { ...request, providerOptions: { contextManagement: "invalid-generation-option" } },
+          { ...request, native: { contextManagement: "invalid-generation-option" } },
           model.provider === "xai" ? "UnsupportedOperation" : "InvalidRequest",
         ],
       ] as const) {
-        const error = yield* AI.generate(candidate).pipe(Effect.flip)
+        const error = yield* ai.generate(candidate).pipe(Effect.flip)
         expect(error.reason._tag).toBe(tag)
         if (candidate.tools.length > 0) {
           const compactError = yield* ai.compact(candidate).pipe(Effect.flip)
@@ -210,18 +214,18 @@ const retainedItems = [
 
 for (const model of [
   OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"),
-  ...[undefined, "custom"].map((providerMetadataKey) =>
+  ...[undefined, "custom"].map((metadataKey) =>
     LanguageModel.make({
       id: "fixture",
       provider: "openai",
       api: Api.http({
-        name: providerMetadataKey ?? "default-metadata",
+        name: metadataKey ?? "default-metadata",
         kind: "language",
         protocol: OpenAIResponses.protocol,
         compact: OpenAIResponses.api.compact,
         path: OpenAIResponses.api.path,
         transport: OpenAIResponses.httpTransport,
-      }).with({ baseURL: "https://api.openai.com/v1", metadataKey: providerMetadataKey }),
+      }).with({ baseURL: "https://api.openai.com/v1", metadataKey: metadataKey }),
     }),
   ),
 ]) {
@@ -259,7 +263,7 @@ for (const model of [
       expect(compacted.replacement[4]?.content.map((part) => part.type)).toEqual(["media", "media", "media"])
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* AI.generate({ ...request, messages })
+      yield* ai.generate({ ...request, messages })
     }),
   )
 }
@@ -292,7 +296,7 @@ for (const overlay of [undefined, { service_tier: "priority", prompt_cache_key: 
         model: OpenAI.openai({ apiKey: "test" }).model("fixture"),
         prompt: "hello",
         affinity: "affinity",
-        providerOptions: {
+        native: {
           serviceTier: "flex",
           reasoningEffort: "low",
           textVerbosity: "low",
@@ -392,7 +396,7 @@ for (const model of [
       const compacted = yield* ai.compact(request)
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* AI.generate({ ...request, messages })
+      yield* ai.generate({ ...request, messages })
     }),
   )
 }
@@ -401,9 +405,9 @@ testEffect(fixedResponse("must not execute")).effect("xAI rejects automatic comp
   Effect.gen(function* () {
     const request = {
       ...ai.request({ model: XAI.xai({ apiKey: "test" }).model("grok-4.6"), prompt: "hello" }),
-      providerOptions: { contextManagement: [{ type: "compaction" }] },
+      native: { contextManagement: [{ type: "compaction" }] },
     }
-    const error = yield* AI.generate(request).pipe(Effect.flip)
+    const error = yield* ai.generate(request).pipe(Effect.flip)
     expect(error.reason._tag).toBe("UnsupportedOperation")
     expect(error.message).toContain("ai.compact")
     if (error.reason._tag === "UnsupportedOperation") expect(error.reason.operation).toBe("in-band-compaction")
@@ -469,7 +473,7 @@ for (const model of [
       ])
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* AI.generate({ ...request, messages: [...messages, Message.user("continue")] })
+      yield* ai.generate({ ...request, messages: [...messages, Message.user("continue")] })
     }),
   )
 }

@@ -18,21 +18,30 @@ import {
 import type { DispatchResult, PendingCall } from "./tool-runtime.js"
 
 /**
- * Client calls to answer before the next step. A call whose input was not valid JSON carries the error the model
- * gets back, so it can retry. A step is final when it calls `answerTool`, even alongside other tools, or when it hits
- * the output token limit, which may have cut its calls off.
+ * Client calls to answer after a step. A call whose input was not valid JSON carries the error the model gets back,
+ * so it can retry. None are left when the step hits the output token limit, which may have cut its calls off, or
+ * when `answerTool` is its only client call. Called alongside other tools, `answerTool` gets a success result, so
+ * every call in the history has one.
  */
 export const pendingCalls = (response: LLMResponse, answerTool?: string): ReadonlyArray<PendingCall> => {
   if (response.finish.reason === "length") return []
-  if (answerTool !== undefined && response.toolCalls.some((call) => call.name === answerTool)) return []
+  const calls = response.toolCalls.filter((call) => call.providerExecuted !== true)
+  const invalid = response.events.filter((event) => event.type === "tool-input-error")
+  if (
+    answerTool !== undefined &&
+    invalid.length === 0 &&
+    calls.length > 0 &&
+    calls.every((call) => call.name === answerTool)
+  )
+    return []
   return [
-    ...response.toolCalls.filter((call) => call.providerExecuted !== true).map((call) => ({ call })),
-    ...response.events
-      .filter((event) => event.type === "tool-input-error")
-      .map((event) => ({
-        call: invalidCall(event),
-        error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
-      })),
+    ...calls.map((call) =>
+      call.name === answerTool ? { call, result: { type: "text" as const, value: "Received." } } : { call },
+    ),
+    ...invalid.map((event) => ({
+      call: invalidCall(event),
+      error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
+    })),
   ]
 }
 
@@ -44,23 +53,27 @@ const invalidCall = (event: ToolInputError) =>
 const withInvalidCalls = (message: AssistantMessage, calls: ReadonlyArray<ToolCallPart>) =>
   calls.length === 0 ? message : new AssistantMessage({ ...message, content: [...message.content, ...calls] })
 
+/** The step's assistant message, with the replayed calls for invalid input. */
+export const stepAssistant = (response: LLMResponse, calls: ReadonlyArray<PendingCall>) =>
+  withInvalidCalls(
+    response.message,
+    calls.flatMap((item) => (item.error === undefined ? [] : [item.call])),
+  )
+
 /** The step's assistant message followed by one tool message per call, in call order. */
 export const stepMessages = (
   response: LLMResponse,
   calls: ReadonlyArray<PendingCall>,
   results: ReadonlyArray<DispatchResult>,
 ): ReadonlyArray<Message> => [
-  withInvalidCalls(
-    response.message,
-    calls.flatMap((item) => (item.error === undefined ? [] : [item.call])),
-  ),
+  stepAssistant(response, calls),
   ...calls.map((item, i) =>
     Message.tool({
       id: item.call.id,
       name: item.call.name,
       namespace: item.call.namespace,
       result: results[i].result,
-      providerMetadata: item.call.providerMetadata,
+      native: item.call.native,
     }),
   ),
 ]
@@ -96,8 +109,8 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
       | "cacheWriteInputTokens"
       | "reasoningTokens"
       | "totalTokens"
-      | "cost",
-  ) => (total[key] === undefined && step[key] === undefined ? undefined : (total[key] ?? 0) + (step[key] ?? 0))
+      | "webSearches",
+  ) => addCount(total[key], step[key])
   return new Usage({
     // Context size describes the latest call, not a running total.
     contextTokens: step.contextTokens ?? total.contextTokens,
@@ -108,9 +121,45 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
     cacheWriteInputTokens: sum("cacheWriteInputTokens"),
     reasoningTokens: sum("reasoningTokens"),
     totalTokens: sum("totalTokens"),
-    cost: sum("cost"),
+    webSearches: sum("webSearches"),
+    image: addFlow(total.image, step.image),
+    audio: addFlow(total.audio, step.audio),
+    video: addFlow(total.video, step.video),
+    experimental: addCounts(total.experimental, step.experimental),
+    cost: addCost(total.cost, step.cost),
   })
 }
+
+// A total is the host's charge only when every step's is.
+const addCost = (left: Usage["cost"], right: Usage["cost"]): Usage["cost"] =>
+  left === undefined || right === undefined
+    ? (left ?? right)
+    : {
+        usd: left.usd + right.usd,
+        source: left.source === "provider" && right.source === "provider" ? "provider" : "estimate",
+      }
+
+const addCount = (left: number | undefined, right: number | undefined) =>
+  left === undefined && right === undefined ? undefined : (left ?? 0) + (right ?? 0)
+
+const addCounts = <Counts extends Readonly<Record<string, number | undefined>>>(
+  left: Counts | undefined,
+  right: Counts | undefined,
+): Counts | undefined => {
+  if (left === undefined || right === undefined) return left ?? right
+  // Every key of a usage meter holds a count, so summing key by key keeps the meter's shape.
+  return Object.fromEntries(
+    [...new Set([...Object.keys(left), ...Object.keys(right)])].map((key) => [key, addCount(left[key], right[key])]),
+  ) as Counts
+}
+
+const addFlow = <Meter extends Readonly<Record<string, number | undefined>>>(
+  left: { readonly input?: Meter; readonly output?: Meter } | undefined,
+  right: { readonly input?: Meter; readonly output?: Meter } | undefined,
+) =>
+  left === undefined || right === undefined
+    ? (left ?? right)
+    : { input: addCounts(left.input, right.input), output: addCounts(left.output, right.output) }
 
 /** The result of `collect`: every step of a stream from `stream` or `loop`, folded into one value. */
 export interface Collected {
@@ -173,7 +222,7 @@ export function collect<E, R>(
               name: event.name,
               namespace: event.namespace,
               result: event.result,
-              providerMetadata: event.providerMetadata,
+              native: event.native,
             }),
           )
           return

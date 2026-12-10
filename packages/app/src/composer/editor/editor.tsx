@@ -41,6 +41,7 @@ import { Skill } from "@opencode/schema/skill"
 import type {
   ComposerAgentPart,
   ComposerAttachment,
+  ComposerAttachmentMentionPart,
   ComposerComment,
   ComposerFilePart,
   ComposerOption,
@@ -92,6 +93,12 @@ const COMPOSER_SUGGESTION_SEARCH_HEIGHT = 28
 
 const COMPOSER_SUGGESTION_CONTEXT_RESERVE = 80
 
+export type ComposerSecretItem = {
+  readonly name: string
+  readonly scope: "global" | "project"
+  readonly projectID?: string
+}
+
 export type ComposerEditorProps = {
   controller: ComposerEditorModel
   disabled?: boolean
@@ -100,6 +107,8 @@ export type ComposerEditorProps = {
   class?: string
   modelControl?: JSX.Element
   modelControlsVisible?: boolean
+  /** The model control sets the variant and speed itself, so their own selects stay out of the composer. */
+  modelControlTunes?: boolean
   attachKeybind?: string[]
   attachShortcut?: string
   alternateKeybind?: string[]
@@ -107,6 +116,12 @@ export type ComposerEditorProps = {
   queueFirstLabel?: string
   exitShellKeybind?: string[]
   suggestionBoundary?: () => HTMLElement | undefined
+  secrets?: readonly ComposerSecretItem[]
+  secretEditor?: JSX.Element
+  secretLabel?: string
+  onAddSecret?: () => void
+  onSecretClick?: (secret: ComposerSecretItem) => void
+  onSecretRemove?: (name: string) => void
 }
 
 export function ComposerEditor(props: ComposerEditorProps) {
@@ -121,6 +136,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
   const suggestionsOpen = () =>
     !view.draftOnly && isComposerPopoverOpen(state) && state.popover.type !== "history" && !search()
 
+  let root: HTMLDivElement | undefined
   let composer: HTMLFormElement | undefined
   let content: HTMLDivElement | undefined
   let editor: HTMLDivElement | undefined
@@ -136,6 +152,22 @@ export function ComposerEditor(props: ComposerEditorProps) {
   const touch = platform.platform === "desktop" ? () => false : createMediaQuery("(hover: none) and (pointer: coarse)")
   // The shell's slot at the bottom of the screen; without one (a page), the touch bar stays under the composer.
   const [dock, setDock] = createSignal<HTMLElement>()
+  // The touch bar shows while the user is composing and hides when focus leaves the composer, so reading a reply with
+  // the keyboard down gets the screen back. Stop stays reachable either way, since the bar is the only place a touch
+  // device can stop a run.
+  const touchBar = () => touch() && (props.controller.composing() || view.submit.stopping())
+
+  onMount(() => {
+    const leave = (event: FocusEvent) => {
+      const target = event.relatedTarget
+
+      if (target instanceof Node && (root?.contains(target) || dock()?.contains(target))) return
+      props.controller.setComposing(false)
+    }
+
+    document.addEventListener("focusout", leave)
+    onCleanup(() => document.removeEventListener("focusout", leave))
+  })
 
   onMount(() => setDock(document.querySelector<HTMLElement>('[data-slot="composer-touch-bar-mount"]') ?? undefined))
 
@@ -203,6 +235,15 @@ export function ComposerEditor(props: ComposerEditorProps) {
 
   const mode = createMemo(() => props.controller.mode())
 
+  const activeAttachmentID = createMemo(() => {
+    if (state.popover.type !== "context") return undefined
+    const id = composerPopoverActiveID(state)
+
+    if (!id?.startsWith("attachment:")) return undefined
+
+    return id.slice("attachment:".length)
+  })
+
   const buttons = createMemo(() => ({
     opacity: mode() === "normal" ? 1 : 0,
     "pointer-events": mode() === "normal" ? ("auto" as const) : ("none" as const),
@@ -239,7 +280,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
   }
 
   return (
-    <div class={`relative size-full flex flex-col gap-0 ${props.class ?? ""}`}>
+    <div
+      ref={root}
+      class={`relative size-full flex flex-col gap-0 ${props.class ?? ""}`}
+      onKeyDown={() => props.controller.setComposing(true)}
+    >
       <input
         ref={props.controller.setFileInput}
         type="file"
@@ -266,6 +311,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
           onClose={(target) =>
             props.controller.dispatch({ type: editor?.contains(target) ? "popover.close" : "popover.dismiss" })
           }
+          preview={props.controller.previewAttachment}
           onActiveChange={(item) => props.controller.dispatch({ type: "popover.active", id: item.id })}
           onSelect={(item) => props.controller.dispatch({ type: "popover.select", item })}
         />
@@ -299,20 +345,28 @@ export function ComposerEditor(props: ComposerEditorProps) {
           onScroll={updateScroll}
         >
           <Show when={mode() === "normal"}>
+            <Show when={props.secretEditor}>
+              <div class="px-2 pt-2">{props.secretEditor}</div>
+            </Show>
             <ComposerAttachments
               attachments={props.controller.attachments()}
               uploads={props.controller.uploads()}
               comments={props.controller.comments()}
               files={props.controller.files()}
+              activeAttachmentID={activeAttachmentID()}
+              secrets={props.secrets}
               activeCommentID={state.activeContextID}
               removeLabel={i18n.t("ui.promptInput.removeAttachment")}
               onAttachmentClick={props.controller.openAttachment}
+              onAttachmentMention={props.controller.mentionAttachment}
               preview={props.controller.previewAttachment}
               onAttachmentRemove={(attachment) => props.controller.removeAttachment(attachment.id)}
               onUploadCancel={(upload) => props.controller.cancelUpload(upload.id)}
               onCommentClick={(comment) => props.controller.toggleContext(comment.key)}
               onCommentRemove={(comment) => props.controller.removeContext(comment.key)}
               onFileRemove={(file) => props.controller.removeContext(file.key)}
+              onSecretClick={props.onSecretClick}
+              onSecretRemove={props.onSecretRemove}
               quoteComment={props.controller.quoteComment}
               onQuoteFocus={props.controller.focusQuotePrompt}
               onQuoteComment={(quote, comment) => props.controller.commentQuote(quote.key, comment)}
@@ -357,7 +411,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
               spellcheck={mode() === "normal"}
               // @ts-expect-error
               autocomplete="off"
-              class="relative z-10 block w-full whitespace-pre-wrap bg-transparent ps-4 pe-[var(--composer-scroll-end)] pt-4 pb-2 text-[13px] font-[440] leading-5 text-v2-text-text-base focus:outline-none [&_[data-mention=file]]:text-syntax-property [&_[data-mention=agent]]:text-syntax-type [&_[data-mention=reference]]:text-v2-text-text-muted"
+              class="relative z-10 block w-full whitespace-pre-wrap bg-transparent ps-4 pe-[var(--composer-scroll-end)] pt-4 pb-2 text-[13px] font-[440] leading-5 text-v2-text-text-base focus:outline-none [&_[data-mention=file]]:text-syntax-property [&_[data-mention=attachment]]:text-syntax-property [&_[data-mention=agent]]:text-syntax-type [&_[data-mention=reference]]:text-v2-text-text-muted"
               classList={{ "font-mono! tracking-[-0.04px]": mode() === "shell", "opacity-50": props.disabled }}
               style={{
                 "unicode-bidi": mode() === "normal" ? "plaintext" : undefined,
@@ -458,6 +512,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   if (caret.top < bounds.top + 16) viewport.scrollTop += caret.top - bounds.top - 16
                 })
               }}
+              // On click rather than press: the bar raises the composer, and a tap's compatibility mouse events would land
+              // on whatever moved under the finger.
+              onClick={() => props.controller.setComposing(true)}
               onPointerDown={() => {
                 pressed = true
                 clearTimeout(pressTimer)
@@ -501,10 +558,12 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 keybind={props.attachKeybind ?? ["Mod", "U"]}
                 attachLabel={i18n.t("ui.promptInput.attachments")}
                 attachShortcut={props.attachShortcut ?? "Mod+U"}
+                secretLabel={props.secretLabel}
                 commandsLabel={i18n.t("ui.promptInput.commands")}
                 contextLabel={i18n.t("ui.promptInput.context")}
                 shellLabel={i18n.t("ui.promptInput.shell")}
                 onAttach={props.controller.attach}
+                onAddSecret={props.onAddSecret}
                 onCommands={props.controller.openCommands}
                 onContext={props.controller.openContext}
                 onShell={props.controller.openShell}
@@ -538,7 +597,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
               </Show>
               <Show when={props.modelControlsVisible ?? true}>
                 {props.modelControl}
-                <Show when={view.variant} keyed>
+                <Show when={!props.modelControlTunes && view.variant} keyed>
                   {(control) => (
                     <Show when={control.options().length > 1}>
                       <ComposerEditorConfiguredSelect
@@ -551,7 +610,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                     </Show>
                   )}
                 </Show>
-                <Show when={view.speed} keyed>
+                <Show when={!props.modelControlTunes && view.speed} keyed>
                   {(control) => (
                     // Hidden at the standard speed, so it adds nothing to the composer until a speed is chosen with
                     // the speed command.
@@ -610,7 +669,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
           </Show>
         </div>
       </form>
-      <Show when={touch()}>
+      <Show when={touchBar()}>
         <Show when={dock()} fallback={<ComposerEditorTouchBar controller={props.controller} />}>
           {(mount) => (
             <Portal mount={mount()}>
@@ -648,6 +707,12 @@ function renderComposerEditor(editor: HTMLDivElement, prompt: ComposerPrompt) {
       if (part.type === "skill") {
         mention.dataset.id = part.id
         mention.dataset.name = part.name
+      }
+
+      if (part.type === "attachment") {
+        mention.dataset.attachmentId = part.attachmentID
+        mention.dataset.filename = part.filename
+        mention.dataset.mime = part.mime
       }
 
       if (part.type === "file") {
@@ -728,6 +793,23 @@ function parseComposerEditor(editor: HTMLDivElement) {
       return
     }
 
+    if (element.dataset.mention === "attachment") {
+      const attachment: ComposerAttachmentMentionPart = {
+        type: "attachment",
+        attachmentID: element.dataset.attachmentId ?? "",
+        filename: element.dataset.filename ?? content.slice(1),
+        mime: element.dataset.mime ?? "application/octet-stream",
+        content,
+        start: position,
+        end: position + content.length,
+      }
+
+      parts.push(original?.type === "attachment" ? { ...original, ...attachment } : attachment)
+      position += content.length
+
+      return
+    }
+
     const parsed: ComposerFilePart = {
       type: "file",
       path: element.dataset.path ?? content.slice(1),
@@ -794,15 +876,20 @@ function ComposerAttachments(props: {
   comments?: ComposerComment[]
   // Files attached without a mention, such as one restored from a prompt another client sent.
   files?: Extract<ComposerComment, { type: "file" }>[]
+  activeAttachmentID?: string
+  secrets?: readonly ComposerSecretItem[]
   activeCommentID?: string
   removeLabel: string
   onAttachmentClick?: (attachment: ComposerAttachment, origin: HTMLElement) => void
+  onAttachmentMention?: (attachment: ComposerAttachment) => void
   preview: (attachment: ComposerAttachment) => Promise<string | undefined>
   onAttachmentRemove: (attachment: ComposerAttachment) => void
   onUploadCancel?: (upload: Upload) => void
   onCommentClick?: (comment: ComposerComment) => void
   onCommentRemove?: (comment: ComposerComment) => void
   onFileRemove?: (file: Extract<ComposerComment, { type: "file" }>) => void
+  onSecretClick?: (secret: ComposerSecretItem) => void
+  onSecretRemove?: (name: string) => void
   quoteComment: QuoteCommentController
   onQuoteFocus?: () => void
   onQuoteComment?: (quote: Extract<ComposerComment, { type: "quote" }>, comment: string) => void
@@ -834,7 +921,8 @@ function ComposerAttachments(props: {
         props.attachments.length > 0 ||
         (props.uploads?.length ?? 0) > 0 ||
         (props.comments?.length ?? 0) > 0 ||
-        (props.files?.length ?? 0) > 0
+        (props.files?.length ?? 0) > 0 ||
+        (props.secrets?.length ?? 0) > 0
       }
     >
       <div data-component="composer-attachments" data-slot="composer-attachments" data-focus-scope class="relative">
@@ -881,6 +969,33 @@ function ComposerAttachments(props: {
               </div>
             )}
           </For>
+          <For each={props.secrets ?? []}>
+            {(secret) => (
+              <div class="relative group shrink-0" data-slot="composer-secret-card">
+                <Tooltip value={i18n.t("ui.secret.card.tooltip")} placement="top">
+                  <AttachmentCard
+                    title={secret.name}
+                    surface="base"
+                    clickable
+                    onClick={() => props.onSecretClick?.(secret)}
+                  >
+                    <Icon name="lock" />
+                    <span data-slot="attachment-card-label">
+                      {secret.scope === "project" ? i18n.t("ui.secret.card.project") : i18n.t("ui.secret.card.global")}
+                    </span>
+                  </AttachmentCard>
+                </Tooltip>
+                <button
+                  type="button"
+                  onClick={() => props.onSecretRemove?.(secret.name)}
+                  class="absolute -top-1 -end-1 size-4 rounded-full bg-v2-icon-icon-muted outline-solid outline-1 outline-v2-icon-icon-contrast flex items-center justify-center hover-reveal group-hover:opacity-100"
+                  aria-label={props.removeLabel}
+                >
+                  <Icon name="close" class="text-v2-icon-icon-contrast" />
+                </button>
+              </div>
+            )}
+          </For>
           <For each={props.files ?? []}>
             {(file) => (
               <div class="relative group shrink-0" data-slot="composer-context-file">
@@ -918,9 +1033,25 @@ function ComposerAttachments(props: {
               // Read state rather than the resource so loading never suspends; the route boundary would detach the screen and drop editor focus.
               const src = () => (url.state === "ready" ? url() : undefined)
               const missing = () => url.state === "errored" || (url.state === "ready" && !url())
+              const active = () => props.activeAttachmentID === attachment.id
+              const dimmed = () => !!props.activeAttachmentID && props.activeAttachmentID !== attachment.id
+              let tile: HTMLDivElement | undefined
+
+              createEffect(() => {
+                if (active()) tile?.scrollIntoView({ block: "nearest", inline: "nearest" })
+              })
 
               return (
-                <div class="relative group shrink-0 self-start">
+                <div
+                  ref={tile}
+                  data-slot="composer-attachment"
+                  data-active={active() ? "true" : undefined}
+                  class="relative group shrink-0 self-start rounded-[6px] transition-[opacity,box-shadow] duration-150"
+                  classList={{
+                    "shadow-[0_0_0_2px_var(--v2-border-border-focus)]": active(),
+                    "opacity-55": dimmed(),
+                  }}
+                >
                   <Tooltip
                     value={attachment.type === "path" ? attachment.path : attachment.filename}
                     placement="top"
@@ -929,9 +1060,20 @@ function ComposerAttachments(props: {
                     <Show
                       when={image && !missing()}
                       fallback={
-                        <AttachmentCard title={attachment.filename}>
-                          {typeLabel(attachment.filename, attachment.mime, i18n.t("ui.common.file"))}
-                        </AttachmentCard>
+                        <div
+                          onMouseDown={(event) => {
+                            if (event.altKey) event.preventDefault()
+                          }}
+                          onClick={(event) => {
+                            if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+                            event.preventDefault()
+                            props.onAttachmentMention?.(attachment)
+                          }}
+                        >
+                          <AttachmentCard title={attachment.filename} active={active()}>
+                            {typeLabel(attachment.filename, attachment.mime, i18n.t("ui.common.file"))}
+                          </AttachmentCard>
+                        </div>
                       }
                     >
                       <Show when={src()} fallback={<div class="w-[78px] h-[52px]" />}>
@@ -940,11 +1082,28 @@ function ComposerAttachments(props: {
                             src={value()}
                             alt={attachment.filename}
                             class="w-[78px] h-[52px] rounded-[6px] object-cover"
-                            onClick={(event) => props.onAttachmentClick?.(attachment, event.currentTarget)}
+                            onMouseDown={(event) => {
+                              if (event.altKey) event.preventDefault()
+                            }}
+                            onClick={(event) => {
+                              if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+                                event.preventDefault()
+                                props.onAttachmentMention?.(attachment)
+
+                                return
+                              }
+
+                              props.onAttachmentClick?.(attachment, event.currentTarget)
+                            }}
                           />
                         )}
                       </Show>
-                      <div class="absolute inset-0 rounded-[6px] shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)] pointer-events-none" />
+                      <div
+                        class="absolute inset-0 rounded-[6px] pointer-events-none"
+                        classList={{
+                          "shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)]": !active(),
+                        }}
+                      />
                     </Show>
                   </Tooltip>
                   <button
@@ -1035,10 +1194,12 @@ function ComposerEditorAddMenu(props: {
   keybind?: string[]
   attachLabel: string
   attachShortcut?: string
+  secretLabel?: string
   commandsLabel: string
   contextLabel: string
   shellLabel: string
   onAttach: () => void
+  onAddSecret?: () => void
   onCommands: () => void
   onContext: () => void
   onShell: () => void
@@ -1076,6 +1237,11 @@ function ComposerEditorAddMenu(props: {
             <Menu.Item onSelect={props.onAttach} shortcut={props.attachShortcut}>
               {props.attachLabel}
             </Menu.Item>
+            <Show when={props.onAddSecret}>
+              <Menu.Item onSelect={() => props.onAddSecret?.()}>
+                {props.secretLabel}
+              </Menu.Item>
+            </Show>
             <Menu.Separator />
             <Menu.Item onSelect={props.onCommands} shortcut="/">
               {props.commandsLabel}
@@ -1311,12 +1477,22 @@ function ComposerEditorPopover(props: {
     onKeyDown: (event: KeyboardEvent) => void
   }
   boundary?: () => HTMLElement | undefined
+  preview?: (attachment: ComposerAttachment) => Promise<string | undefined>
   onActiveChange: (item: ComposerSuggestion) => void
   onSelect: (item: ComposerSuggestion) => void
 }) {
   const i18n = useI18n()
   const listID = props.id ?? createUniqueId()
   const active = createSelector(() => props.activeID)
+
+  const lastAttachmentID = createMemo(() => {
+    const attachments = props.items.filter((item) => item.kind === "attachment")
+
+    if (attachments.length === 0 || attachments.length === props.items.length) return undefined
+
+    return attachments.at(-1)?.id
+  })
+
   let container: HTMLDivElement | undefined
   const [store, setStore] = createStore({ maxHeight: COMPOSER_SUGGESTION_MAX_HEIGHT })
 
@@ -1466,36 +1642,54 @@ function ComposerEditorPopover(props: {
             when={props.items.length > 0}
             fallback={<div class="px-2 py-1 text-v2-text-text-muted">{props.emptyLabel}</div>}
           >
+            <Show when={lastAttachmentID()}>
+              <div
+                data-slot="composer-suggestions-section"
+                class="flex shrink-0 items-center gap-2 px-2 pt-0.5 pb-1 text-[11px] font-medium leading-4 text-v2-text-text-faint select-none"
+              >
+                <span class="shrink-0">{i18n.t("ui.promptInput.attachmentsSection")}</span>
+                <span class="h-px flex-1 bg-v2-border-border-muted" />
+              </div>
+            </Show>
             <Key each={props.items} by="id">
               {(item, index) => (
-                <button
-                  id={suggestionOptionID(listID, index())}
-                  type="button"
-                  role="option"
-                  aria-selected={active(item().id)}
-                  tabindex={-1}
-                  data-suggestion-id={item().id}
-                  data-active={active(item().id) ? "" : undefined}
-                  class="flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 py-1 text-start"
-                  classList={{ "bg-v2-overlay-simple-overlay-hover": active(item().id) }}
-                  onPointerMove={(event) => {
-                    if (event.movementX || event.movementY) props.onActiveChange(item())
-                  }}
-                  onClick={() => props.onSelect(item())}
-                >
-                  <div class="flex min-w-0 flex-1 items-center gap-2">
-                    <ComposerSuggestionIcon item={item()} />
-                    <bdi dir="auto" class="shrink-0 text-v2-text-text-base">
-                      {item().label}
-                    </bdi>
-                    <Show when={item().description}>
-                      <span class="min-w-0 truncate text-v2-text-text-muted">{item().description}</span>
+                <>
+                  <button
+                    id={suggestionOptionID(listID, index())}
+                    type="button"
+                    role="option"
+                    aria-selected={active(item().id)}
+                    tabindex={-1}
+                    data-suggestion-id={item().id}
+                    data-active={active(item().id) ? "" : undefined}
+                    class="flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 py-1 text-start"
+                    classList={{ "bg-v2-overlay-simple-overlay-hover": active(item().id) }}
+                    onPointerMove={(event) => {
+                      if (event.movementX || event.movementY) props.onActiveChange(item())
+                    }}
+                    onClick={() => props.onSelect(item())}
+                  >
+                    <div class="flex min-w-0 flex-1 items-center gap-2">
+                      <ComposerSuggestionIcon item={item()} preview={props.preview} />
+                      <bdi dir="auto" class="shrink-0 text-v2-text-text-base">
+                        {item().label}
+                      </bdi>
+                      <Show when={item().description}>
+                        <span class="min-w-0 truncate text-v2-text-text-muted">{item().description}</span>
+                      </Show>
+                    </div>
+                    <Show when={item().keybind?.length}>
+                      <span class="shrink-0 text-v2-text-text-muted">{item().keybind?.join("+")}</span>
                     </Show>
-                  </div>
-                  <Show when={item().keybind?.length}>
-                    <span class="shrink-0 text-v2-text-text-muted">{item().keybind?.join("+")}</span>
+                  </button>
+                  <Show when={lastAttachmentID() === item().id}>
+                    <div
+                      role="separator"
+                      data-slot="composer-suggestions-separator"
+                      class="my-1 mx-2 h-px shrink-0 bg-v2-border-border-muted"
+                    />
                   </Show>
-                </button>
+                </>
               )}
             </Key>
           </Show>
@@ -1803,7 +1997,33 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
   )
 }
 
-function ComposerSuggestionIcon(props: { item: ComposerSuggestion }) {
+function ComposerSuggestionImage(props: {
+  attachment: ComposerAttachment
+  preview: (attachment: ComposerAttachment) => Promise<string | undefined>
+}) {
+  const [url] = createResource(() => props.attachment, props.preview)
+  const src = () => (url.state === "ready" ? url() : undefined)
+
+  return (
+    <Show when={src()} fallback={<Icon name="outline-photo" size="small" class="shrink-0 text-v2-icon-icon-muted" />}>
+      {(value) => <img src={value()} alt="" class="size-4 shrink-0 rounded-[3px] object-cover" />}
+    </Show>
+  )
+}
+
+function ComposerSuggestionIcon(props: {
+  item: ComposerSuggestion
+  preview?: (attachment: ComposerAttachment) => Promise<string | undefined>
+}) {
+  if (props.item.kind === "attachment") {
+    const attachment = props.item.attachment
+
+    if (attachment?.mime.startsWith("image/") && props.preview)
+      return <ComposerSuggestionImage attachment={attachment} preview={props.preview} />
+
+    return <FileIcon node={{ path: attachment?.filename ?? props.item.label, type: "file" }} class="size-4 shrink-0" />
+  }
+
   if (props.item.kind === "session") return <Icon name="comment" class="shrink-0" />
 
   if (props.item.kind === "agent") return <Icon name="brain" size="small" class="shrink-0 text-icon-info-active" />
