@@ -119,8 +119,6 @@ impl Session {
             .min_width(0)
             .padding_edge(Edge::Left, 2)
             .padding_edge(Edge::Right, 2)
-            // A blank row under the footer, as TypeScript's (`packages/tui/src/routes/session/index.tsx:1674`).
-            .padding_edge(Edge::Bottom, 1)
             .child(transcript.root())
             .child(queued.root())
             .child(&composer_top)
