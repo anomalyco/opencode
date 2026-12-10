@@ -99,17 +99,27 @@ describe("WebSocket pool over a local server", () => {
     )
   })
 
+  // 16 MiB of one byte compresses to kilobytes: sent raw, the frame waited on the socket's backpressure for up to tens of
+  // seconds before the client had all of it. Compressed, it arrives in one read and the client inflates it past the limit.
   test("closes a real connection after an oversized frame", async () => {
-    await withServer({ message: (socket) => socket.send("x".repeat(16 * 1024 * 1024 + 1)) }, (server, transport) =>
-      Effect.gen(function* () {
-        const result = yield* Effect.result(collect(transport, exchange(server, "oversized")))
-        yield* waitFor(() => server.state.closes === 1)
+    const closed = Promise.withResolvers<void>()
+    await withServer(
+      {
+        compress: true,
+        message: (socket) => socket.send("x".repeat(16 * 1024 * 1024 + 1), true),
+        close: () => closed.resolve(),
+      },
+      (server, transport) =>
+        Effect.gen(function* () {
+          const result = yield* Effect.result(collect(transport, exchange(server, "oversized")))
+          yield* Effect.promise(() => closed.promise)
 
-        expect(result).toMatchObject({
-          _tag: "Failure",
-          failure: { reason: { _tag: "Transport", code: "message-too-large", delivery: "ambiguous" } },
-        })
-      }),
+          expect(server.state.closes).toBe(1)
+          expect(result).toMatchObject({
+            _tag: "Failure",
+            failure: { reason: { _tag: "Transport", code: "message-too-large", delivery: "ambiguous" } },
+          })
+        }),
     )
   })
 
