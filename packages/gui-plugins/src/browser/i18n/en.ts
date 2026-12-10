@@ -196,6 +196,7 @@ export default {
   "settings.unavailable": "The browser is available in the desktop app.",
   "settings.links.title": "Open links in OpenCode",
   "settings.links.description": "Hold Shift and click a link to use your default browser",
+  "settings.links.offDescription": "Hold Shift and click a link to open it in OpenCode",
   "settings.remote.title": "Share sign-ins with remote servers",
   "settings.remote.description": "Only turn on for servers you trust, since they can access your signed\u2011in sites",
   "settings.import.title": "Import from another browser",

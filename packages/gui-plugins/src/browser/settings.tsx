@@ -180,7 +180,7 @@ export default function BrowserSettings(props: { target?: string }) {
         <ui.SettingsRow
           id="settings-browser-links"
           title={ctx.t("settings.links.title")}
-          description={ctx.t("settings.links.description")}
+          description={ctx.t(preferences.value.links ? "settings.links.description" : "settings.links.offDescription")}
         >
           <ui.Switch
             label={ctx.t("settings.links.title")}

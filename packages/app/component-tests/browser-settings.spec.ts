@@ -123,6 +123,22 @@ test("each switch is named by its row's title, and each row says what it does in
   await expect(sites.locator("p")).toHaveText("Agent and remote server tabs ask again. Clearing browsing data keeps saved permissions.")
 })
 
+test("the links row names the Shift click's other place, which flips with the switch", async ({ page }) => {
+  const view = await open(page)
+  const row = view.root.locator('[data-action="settings-browser-links"]')
+  const description = row.locator('[data-slot="settings-row-description"]')
+  const toggle = row.getByRole("switch", { name: "Open links in OpenCode", exact: true })
+  const control = row.locator('[data-slot="switch-control"]')
+
+  await expect(toggle).toBeChecked()
+  await expect(description).toHaveText("Hold Shift and click a link to use your default browser")
+  await control.click()
+  await expect(toggle).not.toBeChecked()
+  await expect(description).toHaveText("Hold Shift and click a link to open it in OpenCode")
+  await control.click()
+  await expect(description).toHaveText("Hold Shift and click a link to use your default browser")
+})
+
 test("the red button asks first: Cancel, Escape, Enter on Cancel and a click outside clear nothing, and the confirm clears once", async ({ page }) => {
   const view = await open(page, { target: "settings-browser-cookies" })
   const cancel = view.confirm.getByRole("button", { name: "Cancel", exact: true })
