@@ -89,6 +89,9 @@ const finish = (
       const bounded = single ? Exit.succeed(yield* output.truncate(exit.value)) : exit
       yield* Deferred.done(result, bounded)
       if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+        // An unsaved script interrupted by a shutdown keeps its row running, so the next boot reports it interrupted,
+        // wakes its session and stops the shells it started. A caller cancel has already settled the job.
+        if (!CodeModeTool.savedRun(id)) return yield* Effect.failCause(exit.cause)
         // A handoff that saved this script leaves it to the next server, which resumes it and reports how it ended.
         // Settling the job here would publish it as cancelled while this server is still up. Parking only returns when
         // a failed handoff released the job, since a stop of this server's own interrupts the parking fiber; no next
