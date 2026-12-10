@@ -13,10 +13,16 @@ use rune_perf_monitor::ui::{
     PerfTheme, PublishedPhase, build_live_shape, format_summary_text,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "live_inspect.rs"]
+mod live_inspect;
+
 use super::residency;
 use super::snapshot::PerfSnapshot;
 use super::{PERF, PanelMode, SlotEdge, apply_control, export, hide_panel};
 use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::diag_capture::LiveInspectStatus;
 use crate::palette::Pal;
 
 /// Lazily allocated live bar ring backing third-party `ui.perfChart` callers through upstream
@@ -379,14 +385,27 @@ fn render_edge_inner(
 
     let close_hint = close_shortcut_hint(app);
     let export_busy = slot.export_gate.is_saving();
+    #[cfg(not(target_arch = "wasm32"))]
+    let live_inspect = (!app.window.is_settings()).then(|| {
+        let seeded = slot.mode == PanelMode::Seeded;
+        let status = if seeded {
+            LiveInspectStatus::Idle
+        } else {
+            crate::diag_capture::live_inspect_status(app)
+        };
+        (status, seeded)
+    });
+    #[cfg(target_arch = "wasm32")]
+    let live_inspect: Option<(u8, bool)> = None;
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    let locale_id = opencode_i18n::locale().id();
     let inputs = (
         layout,
         slot.state.stage_mode(),
         (pub_rev, win_rev, proc_rev),
-        export_busy,
+        (export_busy, live_inspect),
         (p.theme, p.generation, p.dark),
-        rtl,
+        (rtl, locale_id),
         (vw.to_bits(), vh.to_bits()),
         (gauges.digest(), span_dig),
         close_hint.as_ref(),
@@ -394,6 +413,23 @@ fn render_edge_inner(
     let theme = perf_theme(p);
     rune::region_with(region_key, inputs, || {
         let attr = PerfAttribution { spans: spans_slice, gauges: gauges.as_slice() };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((status, seeded)) = live_inspect {
+            return live_inspect::render_edge_with_inspect(
+                &slot.state,
+                cx,
+                edge,
+                layout,
+                theme,
+                attr,
+                export_busy,
+                vw,
+                vh,
+                close_hint.as_ref(),
+                status,
+                seeded,
+            );
+        }
         let card = PerfPanel::new(&slot.state)
             .title(PANEL_TITLE)
             .theme(theme)

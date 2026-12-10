@@ -37,7 +37,7 @@ pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
             OpenContent::Open {
                 source_label,
                 viewer,
-            } => (source_label.as_str(), viewer_body(viewer)),
+            } => (source_label.as_str(), viewer_body(s, p, viewer)),
             OpenContent::Failed {
                 source_label,
                 message,
@@ -51,7 +51,7 @@ pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
             source_label,
             viewer,
             ..
-        } => (source_label.as_str(), viewer_body(viewer)),
+        } => (source_label.as_str(), viewer_body(s, p, viewer)),
         CaptureDrawerState::Failed {
             source_label,
             message,
@@ -133,14 +133,64 @@ fn header(p: &Pal, source_label: &str) -> El {
     bar.child(close_btn)
 }
 
-fn viewer_body(viewer: &rune::rewind::capture::viewer::CaptureViewer) -> El {
-    col()
+fn viewer_body(s: &App, p: &Pal, viewer: &rune::rewind::capture::viewer::CaptureViewer) -> El {
+    let mut body = col()
         .key("diag-viewer-body")
         .grow(1.0)
         .w_full()
         .min_h(0.0)
-        .clip_soft(0.0)
-        .child(viewer.view::<App>(viewer_lens))
+        .clip_soft(0.0);
+    if let Some(notice) = zero_frames_notice(s, p, viewer) {
+        body = body.child(notice);
+    }
+    body.child(
+        el().key("diag-viewer-stage-host")
+            .grow(1.0)
+            .shrink()
+            .w_full()
+            .min_h(0.0)
+            .child(viewer.view::<App>(viewer_lens)),
+    )
+}
+
+fn zero_frames_notice(
+    s: &App,
+    p: &Pal,
+    viewer: &rune::rewind::capture::viewer::CaptureViewer,
+) -> Option<El> {
+    let loaded = viewer.loaded()?;
+    if !loaded.analysis.is_rewind_disabled() {
+        return None;
+    }
+    let nodes = loaded.analysis.runecap().semantic.nodes.len();
+    let message = if !s.settings.record_glitches {
+        t!("rune.diagViewer.zeroFramesRewindOff", nodes = nodes)
+    } else {
+        t!("rune.diagViewer.zeroFramesRecorded", nodes = nodes)
+    };
+    Some(
+        row()
+            .key("diag-viewer-zero-frames")
+            .role("status")
+            .w_full()
+            .px(16.0)
+            .py(8.0)
+            .gap(8.0)
+            .center_y()
+            .shrink_by(0.0)
+            .fill(p.layer1)
+            .border_sides([0.0, 0.0, 0.5, 0.0], p.border_muted)
+            .child(icon(&ic::WARNING, 14.0).color(p.icon_muted).shrink_by(0.0))
+            .child(
+                text(message)
+                    .font(BODY)
+                    .color(p.muted)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .wrap(),
+            ),
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]

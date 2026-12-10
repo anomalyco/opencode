@@ -22,9 +22,9 @@ use std::sync::mpsc::TryRecvError;
 
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_i18n::t;
-#[cfg(not(target_arch = "wasm32"))]
-use opencode_kernel::CommandEntry;
 use opencode_kernel::{AppOverlays as _, Feature, KernelBuilder, OverlayRegistration, Slot};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kernel::{CommandEntry, EscapeLayer};
 use rune::rewind::capture::viewer::{
     CaptureViewer, ElementDelta, ElementState, PlaybackState, ViewerEvent,
 };
@@ -184,6 +184,13 @@ impl Feature<App> for CaptureViewerFeature {
                 .with_key(key)
                 .with_dismiss(close),
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        builder.register_escape_layer(EscapeLayer::<App>::new(
+            "escape.diag_capture_inspect",
+            crate::overlays::escape_band::CHROME,
+            crate::diag_capture::has_active_inspect,
+            |s, _, tx| crate::diag_capture::cancel_inspect(s, tx),
+        ));
         // Formats load failures through `I18N` and advances active viewer playback timers.
         builder
             .schedule(crate::tick::stage::INGEST_LOCAL, "diag_viewer.poll", poll)
@@ -266,9 +273,33 @@ pub(crate) fn open_path(s: &mut App, path: PathBuf, tx: &mut Tx) {
 }
 
 /// Opens an in-memory `.runecap` buffer in the offline viewer drawer (native and `wasm32`).
-#[allow(dead_code)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn open_bytes(s: &mut App, bytes: Vec<u8>, source_label: String, tx: &mut Tx) {
     let return_focus = tx.focused().map(str::to_owned);
+    open_bytes_inner(s, bytes, source_label, return_focus, tx);
+}
+
+/// Opens an in-memory `.runecap` buffer in the offline viewer drawer, restoring focus to
+/// `return_focus` (falling back to the currently focused element when `None`) on close.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_bytes_with_focus(
+    s: &mut App,
+    bytes: Vec<u8>,
+    source_label: String,
+    return_focus: Option<String>,
+    tx: &mut Tx,
+) {
+    let return_focus = return_focus.or_else(|| tx.focused().map(str::to_owned));
+    open_bytes_inner(s, bytes, source_label, return_focus, tx);
+}
+
+fn open_bytes_inner(
+    s: &mut App,
+    bytes: Vec<u8>,
+    source_label: String,
+    return_focus: Option<String>,
+    tx: &mut Tx,
+) {
     let _ = dispatch(
         s,
         Event::OpenBytes {

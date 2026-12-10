@@ -1,10 +1,12 @@
-//! Strict `.runecap` v1 UI-thread preparation, off-UI-thread encoding, unwind-safe atomic file
-//! writing, and toast formatting helpers for `shell::diag::capture`.
+//! Strict `.runecap` v1 UI-thread preparation, bounded single-worker off-UI encoding, unwind-safe
+//! atomic file writing, and toast/source-label formatting helpers for `shell::diag::capture`.
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
 use opencode_i18n::{plural, t};
 use rune::rewind::capture::{
@@ -13,6 +15,7 @@ use rune::rewind::capture::{
 };
 use rune::{Runtime, Waker};
 
+use super::machine::{CaptureFence, EncodeOutcome};
 use crate::{App, status_toast};
 
 /// Process-wide monotonic suffix preventing `.part` collisions across concurrent windows.
@@ -68,8 +71,8 @@ pub(super) enum WriteFailure {
     WorkerStopped,
 }
 
-/// Invokes `waker()` on drop (including panic unwind) so an idle window never hangs on a waiting
-/// toast after a `"runecap-encode"` or `"runecap-save"` worker exits or unwinds.
+/// Invokes `waker()` on drop (including panic unwind) so an idle window never hangs after a
+/// `"runecap-encode"` or `"runecap-save"` worker exits or unwinds.
 pub(super) struct WakeOnDrop(pub(super) Option<Waker>);
 
 impl Drop for WakeOnDrop {
@@ -77,6 +80,164 @@ impl Drop for WakeOnDrop {
         if let Some(waker) = self.0.take() {
             waker();
         }
+    }
+}
+
+struct EncodeJob {
+    fence: CaptureFence,
+    prepared: Box<Runecap>,
+    tx: Sender<EncodeOutcome>,
+    waker: Option<Waker>,
+}
+
+#[derive(Default)]
+struct EncodeWorkerState {
+    active_fence: Option<CaptureFence>,
+    running: bool,
+    pending: Option<EncodeJob>,
+}
+
+/// Lazy single-active-thread latest-request encoder (`"runecap-encode"`).
+///
+/// Allocates zero heap bytes and spawns zero threads at startup or while idle. At most one
+/// `"runecap-encode"` thread runs per window at a time; cancelling or closing clears
+/// `active_fence` and drops any queued `Runecap` immediately, and in-flight jobs check
+/// `active_fence` both before and after `encode_strict` so superseded captures drop off-UI.
+#[derive(Default)]
+pub(super) struct EncodeWorker {
+    shared: Option<Arc<Mutex<EncodeWorkerState>>>,
+}
+
+impl EncodeWorker {
+    /// Fences any in-flight encode and drops any queued job immediately.
+    pub(super) fn cancel(&self) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let stranded = {
+            let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active_fence = None;
+            guard.pending.take()
+        };
+        drop(stranded);
+    }
+
+    /// Enqueues `prepared` as the latest request for `fence`, starting `"runecap-encode"` if idle.
+    pub(super) fn enqueue(
+        &mut self,
+        fence: CaptureFence,
+        prepared: Box<Runecap>,
+        waker: Option<Waker>,
+    ) -> Result<Receiver<EncodeOutcome>, String> {
+        let shared = Arc::clone(
+            self.shared
+                .get_or_insert_with(|| Arc::new(Mutex::new(EncodeWorkerState::default()))),
+        );
+        let (tx, rx) = mpsc::channel();
+        let need_spawn = {
+            let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active_fence = Some(fence);
+            guard.pending = Some(EncodeJob {
+                fence,
+                prepared,
+                tx,
+                waker,
+            });
+            if guard.running {
+                false
+            } else {
+                guard.running = true;
+                true
+            }
+        };
+        if need_spawn {
+            let worker_shared = Arc::clone(&shared);
+            if let Err(err) = std::thread::Builder::new()
+                .name("runecap-encode".into())
+                .spawn(move || {
+                    encode_worker_loop(worker_shared);
+                })
+            {
+                let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                guard.running = false;
+                guard.active_fence = None;
+                guard.pending = None;
+                return Err(err.to_string());
+            }
+        }
+        Ok(rx)
+    }
+}
+
+/// Resets `running` on panic unwind and wakes any stranded job; disarmed under the state mutex on
+/// normal exit so a retiring thread never clobbers a newly spawned worker.
+struct EncodeWorkerGuard {
+    shared: Arc<Mutex<EncodeWorkerState>>,
+    armed: bool,
+}
+
+impl Drop for EncodeWorkerGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let stranded = {
+            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            guard.running = false;
+            guard.pending.take()
+        };
+        if let Some(job) = stranded {
+            drop(job.tx);
+            if let Some(waker) = job.waker {
+                waker();
+            }
+        }
+    }
+}
+
+fn encode_worker_loop(shared: Arc<Mutex<EncodeWorkerState>>) {
+    let mut worker_guard = EncodeWorkerGuard {
+        shared: Arc::clone(&shared),
+        armed: true,
+    };
+    loop {
+        let (job, still_active) = {
+            let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.pending.take() {
+                Some(job) => {
+                    let active = guard.active_fence == Some(job.fence);
+                    (job, active)
+                }
+                None => {
+                    guard.running = false;
+                    worker_guard.armed = false;
+                    return;
+                }
+            }
+        };
+        // Declared first so LIFO drop invokes `waker()` AFTER `job.tx` closes, including on unwind.
+        let _wake = WakeOnDrop(job.waker);
+        let outcome_tx = job.tx;
+        if !still_active {
+            drop(job.prepared);
+            drop(outcome_tx);
+            continue;
+        }
+        let result = encode_strict(job.prepared);
+        let deliver = {
+            let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active_fence == Some(job.fence)
+        };
+        if !deliver {
+            drop(result);
+            drop(outcome_tx);
+            continue;
+        }
+        drop(outcome_tx.send(EncodeOutcome {
+            fence: job.fence,
+            result,
+        }));
+        drop(outcome_tx);
     }
 }
 
@@ -120,12 +281,13 @@ pub(super) fn prepare_strict(rt: &Runtime<App>, presented_frame: u64) -> Prepare
 
 /// Encodes and trims a prepared `Runecap` off the UI thread via fast streaming JSON + proportional
 /// interval-preserving trimming + BLAKE3 hashing, dropping the unencoded `Runecap` before return so
-/// only a bounded `<= 512 KiB` buffer is held while the OS Save dialog is open.
+/// only a bounded `<= 512 KiB` buffer is held while the OS Save dialog or viewer handoff runs.
 pub(super) fn encode_strict(mut cap: Box<Runecap>) -> FrozenResult {
     if !cap.privacy.is_strict() {
         return Err("capture privacy check rejected non-strict report".to_owned());
     }
-    let bytes = encode_runecap(&mut cap, DEFAULT_CAPTURE_MAX_BYTES).map_err(|err| err.to_string())?;
+    let bytes =
+        encode_runecap(&mut cap, DEFAULT_CAPTURE_MAX_BYTES).map_err(|err| err.to_string())?;
     if !cap.privacy.is_strict() {
         return Err("capture privacy check rejected non-strict report".to_owned());
     }
@@ -159,9 +321,18 @@ pub(super) fn default_file_name(now_ms: i64) -> String {
     format!("opencode-capture-{stamp}.runecap")
 }
 
+pub(super) fn live_source_label(now_ms: i64) -> String {
+    t!(
+        "rune.diagCapture.liveSourceLabel",
+        file = default_file_name(now_ms)
+    )
+}
+
 pub(super) fn ensure_runecap_extension(path: PathBuf) -> DestinationPath {
     if path.file_name().is_none()
-        || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("runecap"))
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("runecap"))
     {
         return DestinationPath::Exact(path);
     }
@@ -220,14 +391,21 @@ fn create_temp_file(
             Some(dir) => dir.join(name),
             None => PathBuf::from(name),
         };
-        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
             Ok(file) => return Ok((TempPartGuard(Some(candidate)), file)),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => last_err = Some(err),
             Err(err) => return Err(err),
         }
     }
     Err(last_err.unwrap_or_else(|| {
-        std::io::Error::new(ErrorKind::AlreadyExists, "could not create temporary capture file")
+        std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "could not create temporary capture file",
+        )
     }))
 }
 
@@ -263,7 +441,10 @@ fn display_file_name(path: &Path) -> String {
 pub(super) fn format_write_failure(failure: &WriteFailure) -> String {
     match failure {
         WriteFailure::ExistsAfterExtension(path) => {
-            t!("rune.diagCapture.existsAfterExtension", file = display_file_name(path))
+            t!(
+                "rune.diagCapture.existsAfterExtension",
+                file = display_file_name(path)
+            )
         }
         WriteFailure::Io(why) => status_toast::plain(why),
         WriteFailure::WorkerStopped => t!("rune.diagCapture.workerStopped").to_owned(),
