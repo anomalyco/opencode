@@ -170,7 +170,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
             }
             s.select_tab(id, tx);
         })
-        .on_close(|s: &mut App, id, tx| s.close_tab(id, tx))
+        .on_close(|s: &mut App, id, tx| s.close_tab_animated(id, tx))
         .on_double_click(|s: &mut App, id, tx| {
             tx.instant();
             if let Some(target) = s.tab(id).map(|t| target(s, t)) {

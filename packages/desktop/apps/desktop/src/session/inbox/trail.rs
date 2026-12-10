@@ -125,12 +125,13 @@ impl Trail {
             }
             Event::UndoPressed { toast } => {
                 let at = self.done.iter().position(|b| b.toast == toast)?;
-                Some(self.undo(at))
+                let stamp = self.done[at].at;
+                Some(self.undo(at, stamp))
             }
             Event::Undo { now } => {
                 self.done.retain(|b| now - b.at <= KEEP_SECS);
                 let at = self.done.len().checked_sub(1)?;
-                Some(self.undo(at))
+                Some(self.undo(at, now))
             }
             Event::Redo => self.undone.pop().map(|b| Effect::Archive(b.sessions.into_iter().map(|(s, _)| s).collect())),
             Event::Shortcut { repeat, now } => {
@@ -144,11 +145,13 @@ impl Trail {
         }
     }
 
-    fn undo(&mut self, at: usize) -> Effect {
+    fn undo(&mut self, at: usize, now: f64) -> Effect {
         // What the press archived is back: the next press archives what shows.
         self.hold = Hold::Open;
         let batch = self.done.remove(at);
-        self.undone.push(batch.clone());
+        let mut redo_entry = batch.clone();
+        redo_entry.at = now;
+        self.undone.push(redo_entry);
         let over = self.undone.len().saturating_sub(DEPTH);
         self.undone.drain(..over);
         Effect::Unarchive(batch)
@@ -159,8 +162,12 @@ impl Trail {
         self.done.last().map(|b| (b.toast, b.sessions.len()))
     }
 
-    /// Whether ⌘Z (`redo` false) or ⇧⌘Z has something to do at `now`.
-    pub fn can(&self, redo: bool, now: f64) -> bool {
-        if redo { !self.undone.is_empty() } else { self.done.iter().any(|b| now - b.at <= KEEP_SECS) }
+    /// Clock timestamp of the newest undoable or redoable archive batch at `now`.
+    pub fn latest_at(&self, redo: bool, now: f64) -> Option<f64> {
+        if redo {
+            self.undone.last().map(|b| b.at)
+        } else {
+            self.done.iter().rev().find(|b| now - b.at <= KEEP_SECS).map(|b| b.at)
+        }
     }
 }

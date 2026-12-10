@@ -36,7 +36,7 @@ pub enum Event<'a> {
 pub enum Effect {
     None,
     Focus,
-    Save { section: String, name: String },
+    Save { section: String, name: String, created: bool },
 }
 
 impl Naming {
@@ -56,12 +56,14 @@ impl Naming {
                 *self = Naming::Arming { section, field, before, created };
                 Effect::Focus
             }
-            (Naming::Editing { section, field, before, .. }, Event::Focused(false))
-            | (Naming::Arming { section, field, before, .. } | Naming::Editing { section, field, before, .. }, Event::Commit) => {
+            (Naming::Editing { section, field, before, created }, Event::Focused(false))
+            | (Naming::Arming { section, field, before, created } | Naming::Editing { section, field, before, created }, Event::Commit) => {
                 let typed = field.text.trim();
-                Effect::Save { section, name: if typed.is_empty() { before } else { typed.to_owned() } }
+                Effect::Save { section, name: if typed.is_empty() { before } else { typed.to_owned() }, created }
             }
-            (Naming::Arming { section, before, .. } | Naming::Editing { section, before, .. }, Event::Cancel) => Effect::Save { section, name: before },
+            (Naming::Arming { section, before, created, .. } | Naming::Editing { section, before, created, .. }, Event::Cancel) => {
+                Effect::Save { section, name: before, created }
+            }
             (Naming::Arming { section, .. } | Naming::Editing { section, .. }, Event::Gone(id)) if section == id => Effect::None,
             (state, _) => {
                 *self = state;

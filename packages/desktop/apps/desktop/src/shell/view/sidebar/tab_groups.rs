@@ -18,6 +18,7 @@ const COUNT: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
 const MENU_TRIGGER: &str = "tab-groups-menu";
 /// The list's edge feather and scroll padding (`titlebar.css`: `--vertical-tabs-fade-*`, `scroll-padding-block: 16px`).
 const FADE: f32 = 16.0;
+const GLIDE: Spring = Spring::new(0.22, 0.0);
 
 /// Filter field and automatic grouping menu above the side tabs (`VerticalTabGroupsControls`).
 pub(super) fn controls(s: &App, p: &Pal) -> El {
@@ -115,12 +116,13 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
         Some(groups) => {
             // Share the exact visible-order helper with `App::nav_order()` without recomputing `metas`
             // and `groups` a second time.
-            let shortcuts = tg::visible_uids_from(s, &groups);
+            let shortcuts = crate::tabs::strip_motion::without_closing(s, tg::visible_uids_from(s, &groups));
             let show_hints = crate::tab_hints::shown(s);
             let st = tg::state(s);
             let mut sections = col()
                 .key("tab-groups")
                 .w_full()
+                .motion(GLIDE)
                 .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
                     tx.live_only();
                     s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow_mut().insert("list".into(), r);
@@ -170,6 +172,8 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], show_
         .key(format!("tg-{key}"))
         .w_full()
         .gap(2.0)
+        .motion(GLIDE)
+        .transition(block_transition(*s.appearance_state.reduced_motion))
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
             tx.live_only();
             s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow_mut().insert(layout_key.clone(), r);
@@ -189,7 +193,8 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], show_
             .role("tablist")
             .label(if grouped { g.name.clone() } else { t!("settings.general.row.interfaceMode.side").to_owned() })
             .w_full()
-            .gap(2.0);
+            .gap(2.0)
+            .motion(GLIDE);
         for &idx in &g.visible {
             if let Some(tab) = s.tabs.get(idx) {
                 rows = rows.child(tab_row(s, p, g, tab, idx, nav_order, show_hints));
@@ -204,7 +209,7 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], show_
                 .radius(1.0)
                 .fill(look::label(s, p, g).rail)
                 .a11y_hidden();
-            c.child(col().key("items").w_full().pl(16.0).child(rail).child(rows))
+            c.child(col().key("items").w_full().pl(16.0).motion(GLIDE).child(rail).child(rows))
         } else {
             c.child(rows)
         };
@@ -380,7 +385,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
             .focus_inset(p)
             .hover(p.hover)
             .press(p.pressed)
-            .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab(&close_uid, tx))
+            .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab_animated(&close_uid, tx))
             .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
         // Status mark and close button share the same out-of-flow 20×20 slot pinned 4 pt from
         // the row's end (matching `sections/row.rs`) so idle titles lose zero width.
@@ -434,6 +439,8 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
         .hover(if highlighted || dragging.is_some() || marked { Color::TRANSPARENT } else { p.hover })
         .hover_group()
         .hover_motion(INSTANT, INSTANT)
+        .motion(GLIDE)
+        .transition(tab_transition(*s.appearance_state.reduced_motion))
         .matched(format!("{}-{uid}", crate::view::tab_strip::MATCHED))
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
             tx.live_only();
@@ -445,7 +452,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
             }
             tg::tab_press(s, &press_uid, tx);
         })
-        .closable_tab(move |s: &mut App, tx: &mut Tx| s.close_tab(&middle_uid, tx))
+        .closable_tab(move |s: &mut App, tx: &mut Tx| s.close_tab_animated(&middle_uid, tx))
         .on_double_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.begin_rename(&dbl_target);

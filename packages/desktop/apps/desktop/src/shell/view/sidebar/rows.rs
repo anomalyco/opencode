@@ -401,3 +401,27 @@ pub(super) fn recent_tab_row(
     // After the handlers, which would make it a button.
     r.role("tab")
 }
+
+/// Side tab entering (⇧⌘T reopen) or closing: smoothly collapses height in lockstep with siblings
+/// gliding up (0 bounce, quick fade + subtle 0.96 scale), or instant under Reduce Motion.
+pub(crate) fn tab_transition(reduced_motion: bool) -> rune::Transition {
+    if reduced_motion {
+        rune::Transition::none()
+    } else {
+        rune::Transition::scale(0.96)
+            .springs(rune::SpringPair::new(Spring::new(0.22, 0.0), Spring::new(0.20, 0.0)))
+            .hold_layout()
+    }
+}
+
+/// Section or tab-group block mounting or dissolving: holds flex layout height while collapsing so
+/// sibling rows never glide on top of an exiting header/row.
+pub(crate) fn block_transition(reduced_motion: bool) -> rune::Transition {
+    if reduced_motion {
+        rune::Transition::none()
+    } else {
+        rune::Transition::opacity()
+            .springs(rune::SpringPair::new(Spring::new(0.22, 0.0), Spring::new(0.18, 0.0)))
+            .hold_layout()
+    }
+}

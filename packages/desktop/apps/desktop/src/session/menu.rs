@@ -291,7 +291,7 @@ impl SessionMenuHost for App {
     }
 
     fn close_tab(&mut self, uid: &str, tx: &mut Tx) {
-        App::close_tab(self, uid, tx);
+        App::close_tab_animated(self, uid, tx);
     }
 
     fn shown_tab(&self) -> Option<String> {

@@ -338,6 +338,16 @@ fn name_field(p: &Pal, field: &rune::TextEdit, pad_x: f32, radius: f32) -> El {
         .selection_style(p.field_selection)
         .on_edit_opt(|s: &mut App| s.kernel.slots.get_mut(&SECTIONS).naming.field_mut())
         .on_input_key(|s: &mut App, ev, tx| {
+            if crate::undo::undo_chord(ev) == Some(false) {
+                let untouched_create = sec::state(s)
+                    .naming
+                    .editing()
+                    .is_some_and(|(id, f)| sec::state(s).naming.is_created(id) && f.history_len().0 == 0 && !f.is_composing());
+                if untouched_create && sec::run_undo(s, false, tx) {
+                    return true;
+                }
+                return false;
+            }
             let event = match ev.key {
                 Key::Enter => naming::Event::Commit,
                 Key::Escape => naming::Event::Cancel,

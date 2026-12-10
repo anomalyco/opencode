@@ -529,11 +529,15 @@ fn manual(items: &[Meta], filtered: &[usize], doc: &Doc, searching: bool) -> Vec
     let mut out = Vec::new();
     let mut run: Vec<usize> = Vec::new();
     let mut emitted: BTreeSet<&str> = BTreeSet::new();
-    let flush = |run: &mut Vec<usize>, out: &mut Vec<Group>| {
-        if let Some(&first) = run.first() {
+    let flush = |run: &mut Vec<usize>, out: &mut Vec<Group>, before_id: Option<&str>| {
+        if !run.is_empty() {
             let all = std::mem::take(run);
+            let key = match before_id {
+                Some(id) => format!("ungrouped:before:{id}"),
+                None => "ungrouped:tail".to_owned(),
+            };
             out.push(Group {
-                key: format!("ungrouped:{}", items[first].key),
+                key,
                 kind: Kind::Ungrouped,
                 default_name: String::new(),
                 name: String::new(),
@@ -553,7 +557,7 @@ fn manual(items: &[Meta], filtered: &[usize], doc: &Doc, searching: bool) -> Vec
         if !emitted.insert(g.id.as_str()) {
             continue;
         }
-        flush(&mut run, &mut out);
+        flush(&mut run, &mut out, Some(&g.id));
         let rows: Vec<usize> = filtered.iter().copied().filter(|&j| group_of(j).is_some_and(|x| x.id == g.id)).collect();
         let key = format!("manual:{}", g.id);
         let collapsed = !searching && doc.collapsed.get(&key).copied().unwrap_or(false);
@@ -569,6 +573,6 @@ fn manual(items: &[Meta], filtered: &[usize], doc: &Doc, searching: bool) -> Vec
             all: rows,
         });
     }
-    flush(&mut run, &mut out);
+    flush(&mut run, &mut out, None);
     out
 }

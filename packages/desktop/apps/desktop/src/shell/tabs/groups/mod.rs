@@ -13,6 +13,10 @@ use opencode_kernel::{Feature, KernelBuilder, Slot};
 use rune::Tx;
 use rune_kit::shell::{TabTearMove, TabTearOut};
 
+mod history;
+pub use history::{closed_membership, on_tab_closed, reopen_tab_index, restore_closed, run_undo, undo_at};
+use history::{HISTORY, push_undo};
+
 use crate::App;
 use crate::tabs::Tab;
 
@@ -84,6 +88,7 @@ impl Feature<App> for TabGroupsFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&TAB_GROUPS);
         builder.register_slot(&LAYOUT);
+        builder.register_slot(&HISTORY);
         builder.schedule(crate::tick::stage::REACT_SHELL, "tab-groups.poll", |s, now, tx| poll(s, now, tx));
     }
 }
@@ -411,15 +416,20 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let tabs_ver = rune::Tracked::version(&s.tabs);
     if s.kernel.slots.untracked(&LAYOUT).seen_tabs_ver.get() != Some(tabs_ver) {
         let keys: Vec<String> = s.tabs.iter().map(tab_key).collect();
-        let st = s.kernel.slots.untracked(&TAB_GROUPS);
-        if keys != st.seen_tabs {
-            let reconciled = model::reconcile(&st.seen_tabs, &keys, &st.doc.manual_assignments);
+        if keys != s.kernel.slots.untracked(&TAB_GROUPS).seen_tabs {
+            let prev_seen = s.kernel.slots.untracked(&TAB_GROUPS).seen_tabs.clone();
+            let reconciled = model::reconcile(
+                &prev_seen,
+                &keys,
+                &s.kernel.slots.untracked(&TAB_GROUPS).doc.manual_assignments,
+            );
+            history::note_promotions(s, &prev_seen, &keys);
             state_mut(s).seen_tabs = keys.clone();
             changed = true;
             if let Some(assignments) = reconciled {
                 update(s, |d| {
-                    d.manual_groups = model::prune_empty(&d.manual_groups, &assignments);
                     d.manual_assignments = assignments;
+                    history::prune_manual_meta(d);
                 });
             }
             if on(s) {
@@ -468,18 +478,33 @@ fn expand_current(s: &mut App, current: Option<&str>) {
     let items = metas(s);
     let owner = groups(s, &items).into_iter().flatten().find(|g| g.collapsed && g.all.contains(&at)).map(|g| g.key);
     if let Some(key) = owner {
-        update(s, |d| _ = d.collapsed.insert(key, false));
+        update(s, |d| { d.collapsed.insert(key, false); history::prune_manual_meta(d); });
     }
 }
 
 pub fn toggle_collapsed(s: &mut App, key: &str) {
+    history::clear_redo(s);
     update(s, |d| {
         let next = !d.collapsed.get(key).copied().unwrap_or(false);
         d.collapsed.insert(key.to_owned(), next);
+        history::prune_manual_meta(d);
     });
 }
 
 pub fn rename(s: &mut App, key: &str, name: String) {
+    if state(s).rename.editing(key).is_none() {
+        let differs = match key.strip_prefix("manual:") {
+            Some(id) => state(s).doc.manual_groups.iter().any(|g| g.id == id && g.name != name),
+            None => state(s).doc.overrides.get(key).and_then(|o| o.name.as_deref()) != Some(name.as_str()),
+        };
+        if differs {
+            if effective_mode(s) == Mode::None && key.starts_with("manual:") {
+                push_undo(s, false);
+            } else {
+                history::clear_redo(s);
+            }
+        }
+    }
     update(s, |d| match key.strip_prefix("manual:") {
         Some(id) => d.manual_groups.iter_mut().filter(|g| g.id == id).for_each(|g| g.name = name.clone()),
         None => d.overrides.entry(key.to_owned()).or_default().name = Some(name),
@@ -487,6 +512,18 @@ pub fn rename(s: &mut App, key: &str, name: String) {
 }
 
 pub fn recolor(s: &mut App, key: &str, color: Color) {
+    let differs = match key.strip_prefix("manual:") {
+        Some(id) => state(s).doc.manual_groups.iter().any(|g| g.id == id && g.color != color),
+        None => state(s).doc.overrides.get(key).and_then(|o| o.color) != Some(color),
+    };
+    if !differs {
+        return;
+    }
+    if effective_mode(s) == Mode::None && key.starts_with("manual:") {
+        push_undo(s, false);
+    } else {
+        history::clear_redo(s);
+    }
     update(s, |d| match key.strip_prefix("manual:") {
         Some(id) => d.manual_groups.iter_mut().filter(|g| g.id == id).for_each(|g| g.color = color),
         None => d.overrides.entry(key.to_owned()).or_default().color = Some(color),
@@ -500,6 +537,7 @@ fn unnamed(n: usize) -> String {
 pub fn create(s: &mut App, seed: Option<&str>) {
     let uid = seed.map(str::to_owned).or_else(|| s.current_tab()).or_else(|| s.tabs.iter().find(|t| s.tab_visible(t)).map(Tab::uid));
     let Some(key) = uid.and_then(|uid| s.tab(&uid).map(tab_key)) else { return };
+    push_undo(s, true);
     let id = crate::windows::store::new_id();
     update(s, |d| {
         let color = model::next_manual_color(&d.manual_groups);
@@ -507,44 +545,57 @@ pub fn create(s: &mut App, seed: Option<&str>) {
         d.mode = Mode::None;
         d.manual_groups.push(ManualGroup { id: id.clone(), name, color });
         d.manual_assignments.insert(key, id);
+        history::prune_manual_meta(d);
     });
     canonicalize_now(s);
 }
 
 pub fn assign(s: &mut App, uid: &str, id: Option<&str>) {
     let Some(key) = s.tab(uid).map(tab_key) else { return };
+    if state(s).doc.manual_assignments.get(&key).map(String::as_str) == id && state(s).doc.mode == Mode::None {
+        return;
+    }
+    push_undo(s, false);
     update(s, |d| {
         d.mode = Mode::None;
         match id {
             Some(id) => _ = d.manual_assignments.insert(key, id.to_owned()),
             None => _ = d.manual_assignments.remove(&key),
         }
-        d.manual_groups = model::prune_empty(&d.manual_groups, &d.manual_assignments);
+        history::prune_manual_meta(d);
     });
     canonicalize_now(s);
 }
 
 pub fn ungroup(s: &mut App, id: &str) {
+    if !state(s).doc.manual_groups.iter().any(|g| g.id == id) { return; }
+    push_undo(s, false);
     update(s, |d| {
         d.manual_groups.retain(|g| g.id != id);
         d.manual_assignments.retain(|_, g| g != id);
-        d.collapsed.remove(&format!("manual:{id}"));
+        history::prune_manual_meta(d);
     });
 }
 
 pub fn close(s: &mut App, key: &str, tx: &mut Tx) {
     let items = metas(s);
     let Some(group) = groups(s, &items).into_iter().flatten().find(|g| g.key == key) else { return };
-    let uids: Vec<String> = group.all.iter().filter_map(|&i| s.tabs.get(i).map(Tab::uid)).collect();
-    for uid in uids {
-        s.close_tab(&uid, tx);
-    }
-    if let Some(id) = group.manual_id() {
-        ungroup(s, id);
-    }
+    let uids: Vec<String> = match group.manual_id() {
+        Some(id) => s
+            .tabs
+            .iter()
+            .filter(|t| s.tab_visible(t) && state(s).doc.manual_assignments.get(&tab_key(t)).map(String::as_str) == Some(id))
+            .map(Tab::uid)
+            .collect(),
+        None => group.all.iter().filter_map(|&i| s.tabs.get(i).map(Tab::uid)).collect(),
+    };
+    s.close_tabs_bulk(&uids, tx);
 }
 
 pub fn set_mode(s: &mut App, mode: Mode) {
+    if state(s).doc.mode != mode {
+        history::clear_redo(s);
+    }
     update(s, |d| d.mode = mode);
     if mode == Mode::None {
         canonicalize_now(s);
@@ -567,12 +618,26 @@ pub fn drag_step(s: &mut App, event: drag::Event, tx: &mut Tx) {
             tx.animated();
             let all: Vec<String> = s.tabs.iter().map(tab_key).collect();
             let c = drag::commit(&all, &state(s).doc, &blocks, &intent, &crate::windows::store::new_id, &unnamed);
+            let changed = c.manual_groups != state(s).doc.manual_groups
+                || c.manual_assignments != state(s).doc.manual_assignments
+                || c.group_order != state(s).doc.group_order
+                || c.collapsed != state(s).doc.collapsed
+                || c.tabs != all;
+            if changed {
+                if effective_mode(s) == Mode::None || c.mode == Mode::None {
+                    let before_count = state(s).doc.manual_groups.len();
+                    push_undo(s, c.manual_groups.len() > before_count);
+                } else {
+                    history::clear_redo(s);
+                }
+            }
             update(s, |d| {
                 d.mode = c.mode;
                 d.group_order = c.group_order;
                 d.collapsed = c.collapsed;
                 d.manual_groups = c.manual_groups;
                 d.manual_assignments = c.manual_assignments;
+                history::prune_manual_meta(d);
             });
             reorder(s, &c.tabs);
             state_mut(s).seen_tabs = s.tabs.iter().map(tab_key).collect();
@@ -650,8 +715,23 @@ pub fn tab_press(s: &mut App, uid: &str, tx: &mut Tx) {
 }
 
 pub fn rename_step(s: &mut App, event: RenameEvent<'_>, tx: &mut Tx) {
+    if let RenameEvent::Start { group, .. } = &event {
+        if !matches!(state(s).rename, Rename::Idle) {
+            history::drop_noop_undo(s);
+        }
+        if effective_mode(s) == Mode::None && group.starts_with("manual:") {
+            push_undo(s, false);
+        } else {
+            history::clear_redo(s);
+        }
+    }
+    let was_editing = !matches!(state(s).rename, Rename::Idle);
     match state_mut(s).rename.step(event) {
-        RenameEffect::None => {}
+        RenameEffect::None => {
+            if was_editing && matches!(state(s).rename, Rename::Idle) {
+                history::drop_noop_undo(s);
+            }
+        }
         RenameEffect::Focus => tx.focus("tab-group-name", false),
         RenameEffect::Rename { group, name } => rename(s, &group, name),
     }

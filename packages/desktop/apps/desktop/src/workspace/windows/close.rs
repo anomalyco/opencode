@@ -76,8 +76,9 @@ impl App {
         if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
             return;
         }
-        match close_key(self.current_tab(), !self.tabs.is_empty(), self.other_windows()) {
-            CloseKey::Tab(id) => self.close_tab(&id, tx),
+        let has_tabs = self.tabs.iter().any(|t| !crate::tabs::strip_motion::closing(self, t));
+        match close_key(self.current_tab(), has_tabs, self.other_windows()) {
+            CloseKey::Tab(id) => self.close_tab_animated(&id, tx),
             CloseKey::Window => self.close_window(tx),
             CloseKey::Nothing => {}
         }

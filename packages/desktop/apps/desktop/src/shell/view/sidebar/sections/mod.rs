@@ -109,7 +109,12 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                 let use_pill_head = style.pill_header() && !editing_this;
                 let frame_style = if style.pill_header() && !use_pill_head { SectionStyle::SoftTray } else { style };
                 let mut block = look::style_block(
-                    col().key(format!("sec-block-{}", section.id)).w_full().mt(above).motion(GLIDE),
+                    col()
+                        .key(format!("sec-block-{}", section.id))
+                        .w_full()
+                        .mt(above)
+                        .motion(GLIDE)
+                        .transition(block_transition(*s.appearance_state.reduced_motion)),
                     p,
                     frame_style,
                     section.collapsed,

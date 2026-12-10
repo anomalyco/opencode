@@ -351,7 +351,7 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
     b.add_command(
         CommandEntry::<App>::from_key("close-tab", opencode_i18n::key!("command.tab.close"), order::CLOSE_TAB, |s, tx| {
             if let Some(id) = s.current_tab() {
-                s.close_tab(&id, tx);
+                s.close_tab_animated(&id, tx);
             }
         })
         .bind_id(Bind::TabClose.id())
@@ -368,7 +368,7 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             order::CLOSE_SESSION_TAB,
             |s, tx| {
                 if let Some(id) = s.current_tab() {
-                    s.close_tab(&id, tx);
+                    s.close_tab_animated(&id, tx);
                 }
             },
         )

@@ -31,6 +31,7 @@ pub struct SectionsState {
     pub selection: select::Selection,
     pub naming: naming::Naming,
     pub drag: drag::DragState,
+    pub(crate) history: crate::tabs::undo_history::UndoHistory<Doc>,
     /// The tabs open when last looked (`Tab::uid`): one gone leaves its section.
     seen: Vec<String>,
     /// `Tracked::version(&s.tabs)` when `seen` was last synced (skips `Vec<String>` alloc on idle frames).
@@ -168,6 +169,20 @@ pub fn on(s: &App) -> bool {
     }
 }
 
+/// Whether sidebar sections are the active chrome surface right now (`App::nav_surface`).
+pub(crate) fn active_surface(s: &App) -> bool {
+    matches!(
+        s.nav_surface(),
+        crate::tabs::actions::NavSurface::Sections | crate::tabs::actions::NavSurface::ConsolidatedSections
+    )
+}
+
+/// Every open unpinned tab's uid in tab order, including `STRIP_MOTION.coming` and hidden-server
+/// tabs so canonicalizing `Doc` and `s.tabs` never drops or displaces them.
+pub(crate) fn unpinned_uids(s: &App) -> Vec<String> {
+    s.tabs.iter().filter(|t| !crate::tabs::pins::holds(s, t)).map(Tab::uid).collect()
+}
+
 /// The tabs the list shows (a pinned one is in the pinned area): index and uid.
 pub fn shown(s: &App) -> Vec<(usize, String)> {
     s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !crate::tabs::pins::holds(s, t)).map(|(i, t)| (i, t.uid())).collect()
@@ -194,9 +209,16 @@ pub fn next_visible_after_closing(s: &App, uid: &str) -> Option<String> {
     visible.get(at + 1).or_else(|| at.checked_sub(1).and_then(|p| visible.get(p))).cloned()
 }
 
-/// Every listed tab, folded ones too: the order a group of tabs keeps.
+/// Every open unpinned tab in section-canonical order, folded, `coming`, and hidden-server ones included.
 pub(crate) fn listed_uids(s: &App) -> Vec<String> {
-    laid(s).all().filter_map(|i| s.tabs.get(i).map(Tab::uid)).collect()
+    let unpinned: Vec<(usize, String)> = s
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !crate::tabs::pins::holds(s, t))
+        .map(|(i, t)| (i, t.uid()))
+        .collect();
+    model::lay(&state(s).doc, &unpinned).all().filter_map(|i| s.tabs.get(i).map(Tab::uid)).collect()
 }
 
 /// Reads the window's sections row (from the boot packet at launch), pruning closed tabs and
@@ -206,7 +228,8 @@ pub fn restore(s: &mut App) {
     let saved = crate::storage::json(&ns, ROW);
     let mut doc = saved.as_ref().map(Doc::from_json).unwrap_or_default();
     let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
-    let pruned = !uids.is_empty() && doc.retain_open(&uids);
+    let unpinned = unpinned_uids(s);
+    let pruned = !uids.is_empty() && doc.retain_open(&unpinned);
     let legacy = saved.as_ref().is_some_and(|v| v["v"].as_u64() != Some(2));
     if (legacy || pruned) && crate::attended() {
         crate::windows::store::save(&s.window, ROW, &doc.to_json());
@@ -240,6 +263,15 @@ fn save(s: &App) {
 pub(crate) fn update(s: &mut App, f: impl FnOnce(&mut Doc)) {
     f(&mut state_mut(s).doc);
     save(s);
+}
+
+pub(crate) fn sync_seen(s: &mut App) {
+    let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
+    let tabs_ver = rune::Tracked::version(&s.tabs);
+    let st = state_mut(s);
+    st.selection.step(select::Event::Retain(&uids));
+    st.seen = uids;
+    st.seen_tabs_ver.set(Some(tabs_ver));
 }
 
 /// Clears any non-idle drag or tear-out state when the window loses focus.

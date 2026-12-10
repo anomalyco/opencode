@@ -18,6 +18,7 @@ pub(crate) mod recent;
 pub(crate) mod recent_view;
 pub(crate) mod pins;
 pub(super) mod rows;
+use rows::{block_transition, tab_transition};
 pub(crate) mod sections;
 pub(crate) mod selection;
 pub(crate) mod tab_groups;
