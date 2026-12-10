@@ -251,6 +251,7 @@ impl Turns {
                     child_updates: capabilities.child_session_updates,
                     subagents: capabilities.subagents,
                     compaction: capabilities.compaction,
+                    terminal_output: capabilities.terminal_output,
                 },
             )
             .await;

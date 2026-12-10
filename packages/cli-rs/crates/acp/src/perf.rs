@@ -54,6 +54,7 @@ fn acp_stream() {
         child_updates: false,
         subagents: false,
         compaction: false,
+        terminal_output: false,
     };
     let (connection, writer) = Connection::new();
     let sink = Sink::default();

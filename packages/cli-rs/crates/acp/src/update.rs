@@ -61,6 +61,14 @@ pub struct Meta<'a> {
     /// snake_case wire keys), so the `subagent` delegation tool call carries it once its metadata names the child.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagent_session_info: Option<SubagentSessionInfo>,
+    /// Zed renders a live terminal card for a tool call carrying these: `terminal_info` on the call creates
+    /// the display terminal, `terminal_output` appends to it, `terminal_exit` finishes it with the exit code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_info: Option<TerminalInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_output: Option<TerminalOutput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_exit: Option<TerminalExit>,
 }
 
 impl Meta<'_> {
@@ -69,7 +77,31 @@ impl Meta<'_> {
             && self.compaction.is_none()
             && self.child.is_none()
             && self.subagent_session_info.is_none()
+            && self.terminal_info.is_none()
+            && self.terminal_output.is_none()
+            && self.terminal_exit.is_none()
     }
+}
+
+/// The terminal a tool call's `_meta` names, keyed by the tool call id.
+#[derive(Debug, Clone, Serialize)]
+pub struct TerminalInfo {
+    pub terminal_id: String,
+}
+
+/// Output appended to a call's terminal; `data` is the raw text.
+#[derive(Debug, Clone, Serialize)]
+pub struct TerminalOutput {
+    pub terminal_id: String,
+    pub data: String,
+}
+
+/// The end of a call's terminal: the exit code the shell result or notice reports, if it names one.
+#[derive(Debug, Clone, Serialize)]
+pub struct TerminalExit {
+    pub terminal_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
 }
 
 /// The child a `subagent` tool call spawned, in Zed's `_meta.subagent_session_info` shape.

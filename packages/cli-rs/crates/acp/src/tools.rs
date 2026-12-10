@@ -12,7 +12,10 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::paths;
-use crate::update::{Content, Input, Location, RawOutput, ToolCall, ToolCallContent, ToolCallUpdate};
+use crate::update::{
+    Content, Input, Location, RawOutput, TerminalExit, TerminalInfo, TerminalOutput, ToolCall, ToolCallContent,
+    ToolCallUpdate, Update,
+};
 
 /// What a completed tool call's diffs are rebuilt from (`DiffSource`).
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +140,43 @@ pub fn error_tool_update<'a>(
 /// What a tool is: ACP reads its name in any case.
 pub fn tool_kind(tool_name: &str) -> ToolKind {
     ToolKind::of(&tool_name.to_lowercase())
+}
+
+/// A shell tool call, the only one the terminal protocol covers.
+pub fn is_shell(tool_name: &str) -> bool {
+    tool_kind(tool_name) == ToolKind::Shell
+}
+
+/// A tool result's text parts joined, the output a terminal card streams.
+pub fn part_text(parts: &[Part]) -> String {
+    let texts = parts.iter().filter_map(|part| match part {
+        Part::Text(text) => Some(*text),
+        _ => None,
+    });
+    texts.collect::<Vec<_>>().join("\n")
+}
+
+/// The `_meta` terminal protocol a terminal-capable client gets for a shell call: `terminal_info` on
+/// the pending call creates the display terminal, whose spinner then tracks the call's status.
+pub fn terminal_created(update: &mut Update, id: &str) {
+    update.meta.terminal_info = Some(TerminalInfo { terminal_id: id.to_owned() });
+}
+
+/// Output streamed into the call's terminal. The exit must not ride the same update while the call
+/// stays in progress: Zed marks the terminal exited at the first `terminal_exit` and ignores the rest.
+pub fn terminal_output(update: &mut Update, id: &str, data: &str) {
+    update.meta.terminal_output = Some(TerminalOutput { terminal_id: id.to_owned(), data: data.to_owned() });
+}
+
+/// The end of the call's terminal, so the card stops spinning and shows the exit code the result or
+/// notice reports, if it names one.
+pub fn terminal_exit(update: &mut Update, id: &str, exit: Option<i64>) {
+    update.meta.terminal_exit = Some(TerminalExit { terminal_id: id.to_owned(), exit_code: exit });
+}
+
+/// The exit code a tool result's metadata reports, if it names one.
+pub fn metadata_exit(metadata: Option<&Input>) -> Option<i64> {
+    metadata?.get("exit").and_then(Value::as_i64)
 }
 
 fn kind(tool_name: &str) -> &'static str {

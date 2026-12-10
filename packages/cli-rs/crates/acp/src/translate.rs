@@ -21,7 +21,7 @@ use crate::compaction;
 use crate::error::Failure;
 use crate::tools::{self, DiffSource, Part};
 use crate::update::{
-    Chunk, Content, Id, Input, Kind, Meta, SubagentSessionInfo, SubagentState, SubagentUpdate, ToolCallUpdate, Update,
+    Chunk, Content, Id, Input, Kind, Meta, SubagentSessionInfo, SubagentState, SubagentUpdate, Update,
 };
 
 const RETRY_META: &str = "opencode/retry";
@@ -55,6 +55,8 @@ pub struct TurnContext {
     pub child_updates: bool,
     pub subagents: bool,
     pub compaction: bool,
+    /// The client renders the `_meta` terminal protocol, so shell calls carry it.
+    pub terminal_output: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -423,9 +425,20 @@ pub fn abandon<'a>(state: &mut TurnState, ctx: &'a TurnContext) -> Folded<'a> {
         .into_iter()
         .flat_map(|((session_id, id), tool)| {
             let metadata = Some(Cow::Owned(tool.metadata));
-            let id = Cow::Owned(id);
-            let update = tools::error_tool_update(id, &tool.name, &tool.input, &[], metadata, "Cancelled", &ctx.cwd);
-            route(ctx, state.children.get(session_id.as_str()), Kind::ToolCallUpdate(update).into())
+            let terminal_id = id.clone();
+            let mut update = Update::from(Kind::ToolCallUpdate(tools::error_tool_update(
+                Cow::Owned(id),
+                &tool.name,
+                &tool.input,
+                &[],
+                metadata,
+                "Cancelled",
+                &ctx.cwd,
+            )));
+            if ctx.terminal_output && tools::is_shell(&tool.name) {
+                tools::terminal_exit(&mut update, &terminal_id, None);
+            }
+            route(ctx, state.children.get(session_id.as_str()), update)
         })
         .collect();
     if let Some(started) = state.compactions.remove(&ctx.session_id)
@@ -575,7 +588,11 @@ fn session_event<'a>(
             let tool = new_tool(&data.name);
             let update = tools::pending_tool_call(Cow::Borrowed(&data.id), &data.name, &tool.input, None, cwd);
             state.tools.insert((data.session_id.clone(), data.id.clone()), tool);
-            Kind::ToolCall(update).into()
+            let mut update = Kind::ToolCall(update).into();
+            if ctx.terminal_output && tools::is_shell(&data.name) {
+                tools::terminal_created(&mut update, &data.id);
+            }
+            update
         }
         V2Event::SessionToolCalled(called) => {
             let data = &called.data;
@@ -630,8 +647,8 @@ fn session_event<'a>(
                         .tools
                         .shift_remove(&ToolRef(data.session_id.as_str(), &data.id))
                         .unwrap_or_else(|| new_tool("tool"));
-                    let update = shell_notice_update(data.id.clone(), &tool, notice, cwd);
-                    return Folded::new(route(ctx, child, Kind::ToolCallUpdate(update).into()));
+                    let update = shell_notice_update(data.id.clone(), &tool, notice, ctx);
+                    return Folded::new(route(ctx, child, update));
                 }
                 let tool = state
                     .tools
@@ -642,17 +659,18 @@ fn session_event<'a>(
                     .entry((data.session_id.0.clone(), shell.to_owned()))
                     .or_default()
                     .push(data.id.clone());
-                return Folded::new(route(
-                    ctx,
-                    child,
-                    Kind::ToolCallUpdate(tools::running_tool_update(
-                        Cow::Borrowed(data.id.as_str()),
-                        &tool.name,
-                        &tool.input,
-                        cwd,
-                    ))
-                    .into(),
-                ));
+                let mut update = Kind::ToolCallUpdate(tools::running_tool_update(
+                    Cow::Borrowed(data.id.as_str()),
+                    &tool.name,
+                    &tool.input,
+                    cwd,
+                ))
+                .into();
+                if ctx.terminal_output && tools::is_shell(&tool.name) {
+                    let parts: Vec<Part> = data.content.iter().map(Part::of).collect();
+                    tools::terminal_output(&mut update, &data.id, &tools::part_text(&parts));
+                }
+                return Folded::new(route(ctx, child, update));
             }
             let tool = state
                 .tools
@@ -660,7 +678,7 @@ fn session_event<'a>(
                 .unwrap_or_else(|| new_tool("tool"));
             let parts: Vec<Part> = data.content.iter().map(Part::of).collect();
             let id = Cow::Borrowed(data.id.as_str());
-            let update = Update::from(Kind::ToolCallUpdate(tools::completed_tool_update(
+            let mut update = Update::from(Kind::ToolCallUpdate(tools::completed_tool_update(
                 id,
                 &tool.name,
                 &tool.input,
@@ -668,6 +686,10 @@ fn session_event<'a>(
                 metadata.map(Cow::Borrowed),
                 cwd,
             )));
+            if ctx.terminal_output && tools::is_shell(&tool.name) {
+                tools::terminal_output(&mut update, &data.id, &tools::part_text(&parts));
+                tools::terminal_exit(&mut update, &data.id, tools::metadata_exit(metadata));
+            }
             let source = DiffSource { tool_name: tool.name, input: tool.input, metadata: metadata.cloned() };
             let outputs = route(ctx, child, update);
             return Folded::new(outputs.into_iter().map(|output| with_diff(output, &source)).collect());
@@ -692,6 +714,10 @@ fn session_event<'a>(
                 cwd,
             )));
             update.meta.subagent_session_info = link;
+            if ctx.terminal_output && tools::is_shell(&tool.name) {
+                tools::terminal_output(&mut update, &data.id, &tools::part_text(&parts));
+                tools::terminal_exit(&mut update, &data.id, tools::metadata_exit(data.metadata.as_ref()));
+            }
             update
         }
         _ => return Folded::default(),
@@ -928,26 +954,45 @@ fn settle_shell_tools<'a>(
     let Some(ids) = state.shell_tools.remove(&(session_id.to_owned(), shell_id.to_owned())) else {
         return Vec::new();
     };
-    let cwd = ctx.cwd.as_str();
     ids.into_iter()
         .flat_map(|id| {
             let tool = state.tools.shift_remove(&ToolRef(session_id, id.as_str())).unwrap_or_else(|| new_tool("tool"));
-            let update = shell_notice_update(id, &tool, notice.clone(), cwd);
-            route(ctx, child, Kind::ToolCallUpdate(update).into())
+            let update = shell_notice_update(id, &tool, notice.clone(), ctx);
+            route(ctx, child, update)
         })
         .collect()
 }
 
 /// The update that completes a backgrounded shell's tool call: the notice's end state decides
-/// completed or failed, its metadata rides along.
-fn shell_notice_update<'a>(id: String, tool: &Tool, notice: ShellNotice, cwd: &'a str) -> ToolCallUpdate<'a> {
+/// completed or failed, its metadata rides along, and a terminal client sees the command's exit.
+fn shell_notice_update<'a>(id: String, tool: &Tool, notice: ShellNotice, ctx: &'a TurnContext) -> Update<'a> {
+    let exit = tools::metadata_exit(notice.metadata.as_ref());
     let metadata = Some(Cow::Owned(notice.metadata.unwrap_or_default()));
-    if notice.state == "completed" {
-        tools::completed_tool_update(Cow::Owned(id), &tool.name, &tool.input, &[], metadata, cwd)
+    let mut update = if notice.state == "completed" {
+        Update::from(Kind::ToolCallUpdate(tools::completed_tool_update(
+            Cow::Owned(id.clone()),
+            &tool.name,
+            &tool.input,
+            &[],
+            metadata,
+            &ctx.cwd,
+        )))
     } else {
         let error = if notice.state == "cancelled" { "Cancelled" } else { "Command failed" };
-        tools::error_tool_update(Cow::Owned(id), &tool.name, &tool.input, &[], metadata, error, cwd)
+        Update::from(Kind::ToolCallUpdate(tools::error_tool_update(
+            Cow::Owned(id.clone()),
+            &tool.name,
+            &tool.input,
+            &[],
+            metadata,
+            error,
+            &ctx.cwd,
+        )))
+    };
+    if ctx.terminal_output && tools::is_shell(&tool.name) {
+        tools::terminal_exit(&mut update, &id, exit);
     }
+    update
 }
 
 fn record_step(state: &mut TurnState, tokens: &TokenUsageInfo) {

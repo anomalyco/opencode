@@ -18,7 +18,8 @@ use crate::error::Failure;
 use crate::permission;
 use crate::sessions::Attached;
 use crate::tools::{
-    DiffSource, Part, completed_tool_update, error_tool_update, pending_tool_call, running_tool_update,
+    DiffSource, Part, completed_tool_update, error_tool_update, is_shell, metadata_exit, part_text, pending_tool_call,
+    running_tool_update, terminal_created, terminal_exit, terminal_output,
 };
 use crate::update::{Id, Input, Kind, Update};
 
@@ -77,17 +78,18 @@ pub fn updates<'a>(
     holds: &mut HashMap<String, ShellHold>,
 ) -> Vec<(Update<'a>, Option<DiffSource>)> {
     let id = message.get("id").cloned().unwrap_or(Value::Null);
+    let terminals = capabilities.terminal_output;
     let json = |updates: Vec<Value>| updates.into_iter().map(|update| (Kind::Json(update).into(), None)).collect();
     match message.get("type").and_then(Value::as_str) {
         Some("user") => {
             let mut updates: Vec<(Update<'a>, Option<DiffSource>)> = json(user_updates(message, &id));
-            updates.extend(shell_notice_completion(message, holds, cwd));
+            updates.extend(shell_notice_completion(message, holds, cwd, terminals));
             updates
         }
         Some("compaction") => {
             compaction::replay(message, capabilities.compaction).into_iter().map(|update| (update, None)).collect()
         }
-        Some("assistant") => assistant_updates(message, &id, cwd, holds),
+        Some("assistant") => assistant_updates(message, &id, cwd, holds, terminals),
         _ => Vec::new(),
     }
 }
@@ -130,6 +132,7 @@ fn assistant_updates<'a>(
     id: &Value,
     cwd: &'a str,
     holds: &mut HashMap<String, ShellHold>,
+    terminals: bool,
 ) -> Vec<(Update<'a>, Option<DiffSource>)> {
     let message_id = id.as_str().unwrap_or_default();
     let content = message.get("content").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
@@ -144,7 +147,7 @@ fn assistant_updates<'a>(
                 reasoning += 1;
                 vec![chunk("agent_thought_chunk", json!(Id::Reasoning(message_id, ordinal)), part)]
             }
-            _ => tool_updates(part, cwd, holds),
+            _ => tool_updates(part, cwd, holds, terminals),
         })
         .collect()
 }
@@ -159,8 +162,11 @@ fn tool_updates<'a>(
     part: &'a Value,
     cwd: &'a str,
     holds: &mut HashMap<String, ShellHold>,
+    terminals: bool,
 ) -> Vec<(Update<'a>, Option<DiffSource>)> {
-    let (id, name) = (Cow::Borrowed(text(part, "id")), text(part, "name"));
+    let raw_id = text(part, "id");
+    let (id, name) = (Cow::Borrowed(raw_id), text(part, "name"));
+    let shell = terminals && is_shell(name);
     let state = part.get("state").unwrap_or(&Value::Null);
     let status = state.get("status").and_then(Value::as_str);
     let input = Arc::new(match status {
@@ -170,12 +176,27 @@ fn tool_updates<'a>(
     let metadata = open(state.get("metadata"));
     let parts: Vec<Part> =
         state.get("content").and_then(Value::as_array).into_iter().flatten().map(Part::json).collect();
-    let call = Kind::ToolCall(pending_tool_call(id.clone(), name, &input, None, cwd)).into();
+    let mut call: Update = Kind::ToolCall(pending_tool_call(id.clone(), name, &input, None, cwd)).into();
+    if shell {
+        terminal_created(&mut call, raw_id);
+    }
     let update = match status {
         Some("completed") => {
             let source = DiffSource { tool_name: name.to_owned(), input: input.clone(), metadata: metadata.clone() };
-            let update = completed_tool_update(id, name, &input, &parts, metadata.map(Cow::Owned), cwd);
-            return vec![(call, None), (Kind::ToolCallUpdate(update).into(), Some(source))];
+            let mut update: Update = Kind::ToolCallUpdate(completed_tool_update(
+                id,
+                name,
+                &input,
+                &parts,
+                metadata.clone().map(Cow::Owned),
+                cwd,
+            ))
+            .into();
+            if shell {
+                terminal_output(&mut update, raw_id, &part_text(&parts));
+                terminal_exit(&mut update, raw_id, metadata_exit(metadata.as_ref()));
+            }
+            return vec![(call, None), (update, Some(source))];
         }
         Some("running") => {
             // A backgrounded shell replays as in progress; its notice completes it further down the history.
@@ -188,15 +209,33 @@ fn tool_updates<'a>(
                     ShellHold { id: id.to_string(), name: name.to_owned(), input: input.clone() },
                 );
             }
-            running_tool_update(id, name, &input, cwd)
+            let mut update: Update = Kind::ToolCallUpdate(running_tool_update(id, name, &input, cwd)).into();
+            if shell {
+                terminal_output(&mut update, raw_id, &part_text(&parts));
+            }
+            update
         }
         Some("error") => {
             let error = state.get("error").and_then(|error| error.get("message")).and_then(Value::as_str);
-            error_tool_update(id, name, &input, &parts, metadata.map(Cow::Owned), error.unwrap_or_default(), cwd)
+            let mut update: Update = Kind::ToolCallUpdate(error_tool_update(
+                id,
+                name,
+                &input,
+                &parts,
+                metadata.clone().map(Cow::Owned),
+                error.unwrap_or_default(),
+                cwd,
+            ))
+            .into();
+            if shell {
+                terminal_output(&mut update, raw_id, &part_text(&parts));
+                terminal_exit(&mut update, raw_id, metadata_exit(metadata.as_ref()));
+            }
+            update
         }
         _ => return vec![(call, None)],
     };
-    vec![(call, None), (Kind::ToolCallUpdate(update).into(), None)]
+    vec![(call, None), (update, None)]
 }
 
 /// A replayed shell notice completes the backgrounded call it names, which replayed as in progress. The notice's
@@ -205,6 +244,7 @@ fn shell_notice_completion<'a>(
     message: &'a Value,
     holds: &mut HashMap<String, ShellHold>,
     cwd: &'a str,
+    terminals: bool,
 ) -> Vec<(Update<'a>, Option<DiffSource>)> {
     let text = message.get("text").and_then(Value::as_str).unwrap_or_default();
     let header = text.split('\n').next().unwrap_or_default();
@@ -221,13 +261,34 @@ fn shell_notice_completion<'a>(
         return Vec::new();
     };
     let Some(hold) = holds.remove(&shell) else { return Vec::new() };
-    let update = if state == "completed" {
-        completed_tool_update(Cow::Owned(hold.id), &hold.name, &hold.input, &[], None, cwd)
+    let mut update: Update = if state == "completed" {
+        Kind::ToolCallUpdate(completed_tool_update(
+            Cow::Owned(hold.id.clone()),
+            &hold.name,
+            &hold.input,
+            &[],
+            None,
+            cwd,
+        ))
+        .into()
     } else {
         let error = if state == "cancelled" { "Cancelled" } else { "Command failed" };
-        error_tool_update(Cow::Owned(hold.id), &hold.name, &hold.input, &[], None, error, cwd)
+        Kind::ToolCallUpdate(error_tool_update(
+            Cow::Owned(hold.id.clone()),
+            &hold.name,
+            &hold.input,
+            &[],
+            None,
+            error,
+            cwd,
+        ))
+        .into()
     };
-    vec![(Kind::ToolCallUpdate(update).into(), None)]
+    if terminals {
+        let exit = metadata.and_then(|m| m.get("exit")).and_then(Value::as_i64);
+        terminal_exit(&mut update, &hold.id, exit);
+    }
+    vec![(update, None)]
 }
 
 /// An object of open data, as the live events decode it.

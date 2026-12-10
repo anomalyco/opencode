@@ -17,6 +17,7 @@ fn ctx(child_updates: bool) -> TurnContext {
         child_updates,
         subagents: false,
         compaction: false,
+        terminal_output: false,
     }
 }
 
@@ -35,6 +36,7 @@ fn command_ctx() -> TurnContext {
         child_updates: false,
         subagents: false,
         compaction: false,
+        terminal_output: false,
     }
 }
 
@@ -764,6 +766,7 @@ fn replay_rows() {
             subagents: false,
             form_elicitation: false,
             compaction,
+            terminal_output: false,
         };
         let mut holds = std::collections::HashMap::new();
         let actual = json!(
@@ -786,6 +789,7 @@ fn completes_a_backgrounded_shell_card_from_its_replayed_notice() {
         subagents: false,
         form_elicitation: false,
         compaction: false,
+        terminal_output: false,
     };
     let tool = json!({
         "type": "tool", "id": "call_sh_bg", "name": "shell",
@@ -828,6 +832,164 @@ fn completes_a_backgrounded_shell_card_from_its_replayed_notice() {
             { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "in_progress" },
             { "sessionUpdate": "user_message_chunk", "messageId": "msg_notice" },
             { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "failed" },
+        ]),
+    );
+}
+
+// A terminal-capable client gets the `_meta` terminal protocol on shell calls: the pending call
+// creates the terminal, a backgrounded one streams its handoff text while the card spins, its
+// notice finishes it, and a foreground result - succeeded or failed - carries its output and exit
+// code.
+#[test]
+fn streams_shell_calls_through_the_terminal_meta() {
+    let mut terminals = ctx(false);
+    terminals.terminal_output = true;
+    let events = live(
+        [
+            background_shell(ROOT, "sh_bg"),
+            vec![
+                shell_notice(ROOT, "msg_notice", "sh_bg", true),
+                delivered(ROOT, "msg_notice"),
+                tool_started(ROOT, "call_fg", "shell"),
+                tool_called(ROOT, "call_fg", json!({ "command": "echo hi" })),
+                tool_succeeded(ROOT, "call_fg", json!({ "exit": 0 }), "hi"),
+                tool_started(ROOT, "call_bad", "shell"),
+                tool_called(ROOT, "call_bad", json!({ "command": "exit 2" })),
+                tool_failed(
+                    ROOT,
+                    "call_bad",
+                    json!({
+                        "error": { "type": "tool.error", "message": "boom" },
+                        "metadata": { "exit": 2 },
+                        "content": [{ "type": "text", "text": "boom" }],
+                    }),
+                ),
+            ],
+        ]
+        .concat(),
+    );
+    let result = run(&events, &terminals);
+    let metas: Vec<Value> = result
+        .updates
+        .iter()
+        .filter(|update| {
+            matches!(update.get("sessionUpdate").and_then(Value::as_str), Some("tool_call") | Some("tool_call_update"))
+        })
+        .map(|update| update.get("_meta").cloned().unwrap_or(Value::Null))
+        .collect();
+    assert_matches(
+        &json!(metas),
+        &json!([
+            { "terminal_info": { "terminal_id": "call_sh_bg" } },
+            null,
+            { "terminal_output": { "terminal_id": "call_sh_bg", "data": "backgrounded" } },
+            { "terminal_exit": { "terminal_id": "call_sh_bg" } },
+            { "terminal_info": { "terminal_id": "call_fg" } },
+            null,
+            { "terminal_output": { "terminal_id": "call_fg", "data": "hi" },
+              "terminal_exit": { "terminal_id": "call_fg", "exit_code": 0 } },
+            { "terminal_info": { "terminal_id": "call_bad" } },
+            null,
+            { "terminal_output": { "terminal_id": "call_bad", "data": "boom" },
+              "terminal_exit": { "terminal_id": "call_bad", "exit_code": 2 } },
+        ]),
+    );
+}
+
+// A cancelled turn abandons its open shell call: the terminal finishes without an exit code, since
+// the command never reported one and no notice can arrive for it anymore, and the card must stop
+// spinning rather than wait forever.
+#[test]
+fn finishes_an_abandoned_shell_terminal_without_an_exit() {
+    let mut terminals = ctx(false);
+    terminals.terminal_output = true;
+    let events = live(vec![
+        tool_started(ROOT, "call_open", "shell"),
+        tool_called(ROOT, "call_open", json!({ "command": "sleep 60" })),
+    ]);
+    let result = translated(&events, &terminals);
+    let abandoned = &result["abandoned"][0];
+    assert_matches(
+        abandoned,
+        &json!({
+            "toolCallId": "call_open", "status": "failed",
+            "_meta": { "terminal_exit": { "terminal_id": "call_open" } },
+        }),
+    );
+    // The subset matcher above cannot enforce absence: an exit code the command never reported, or
+    // streamed output, would stay green. Pin both.
+    assert!(abandoned["_meta"]["terminal_exit"].get("exit_code").is_none());
+    assert!(abandoned["_meta"].get("terminal_output").is_none());
+}
+
+// The replayed history of a terminal-capable client carries the same meta: the replayed call
+// creates the terminal, its stored output streams whatever the stored end state - completed or
+// error - and the replayed notice finishes a backgrounded one with the exit code the notice's
+// metadata names.
+#[test]
+fn replays_shell_calls_through_the_terminal_meta() {
+    let capabilities = opencode_acp::capabilities::Capabilities {
+        child_session_updates: false,
+        subagents: false,
+        form_elicitation: false,
+        compaction: false,
+        terminal_output: true,
+    };
+    let tool = json!({
+        "type": "tool", "id": "call_sh_bg", "name": "shell",
+        "state": {
+            "status": "running", "input": { "command": "build", "background": true },
+            "metadata": { "shellID": "sh_bg", "status": "running" },
+            "content": [{ "type": "text", "text": "backgrounded" }],
+        },
+    });
+    let completed = json!({
+        "type": "tool", "id": "call_done", "name": "shell",
+        "state": {
+            "status": "completed", "input": { "command": "echo hi" },
+            "metadata": { "exit": 0 },
+            "content": [{ "type": "text", "text": "hi" }],
+        },
+    });
+    let errored = json!({
+        "type": "tool", "id": "call_bad", "name": "shell",
+        "state": {
+            "status": "error", "input": { "command": "exit 2" },
+            "metadata": { "exit": 2 },
+            "content": [{ "type": "text", "text": "boom" }],
+            "error": { "type": "tool.error", "message": "boom" },
+        },
+    });
+    let notice = json!({
+        "id": "msg_notice", "type": "user",
+        "text": "<background-result kind=\"shell\" id=\"sh_bg\" state=\"completed\" command=\"build\">\noutput\n</background-result>",
+        "metadata": { "source": "shell", "shellID": "sh_bg", "state": "completed", "exit": 0 },
+    });
+    let mut holds = std::collections::HashMap::new();
+    let updates: Vec<Value> = [crate::wire::assistant_message("msg_a", json!([tool, completed, errored])), notice]
+        .iter()
+        .flat_map(|message| opencode_acp::replay::updates(message, "/workspace", &capabilities, &mut holds))
+        .map(|(update, _)| json!(update))
+        .collect();
+    let metas: Vec<Value> = updates
+        .iter()
+        .filter(|update| {
+            matches!(update.get("sessionUpdate").and_then(Value::as_str), Some("tool_call") | Some("tool_call_update"))
+        })
+        .map(|update| update.get("_meta").cloned().unwrap_or(Value::Null))
+        .collect();
+    assert_matches(
+        &json!(metas),
+        &json!([
+            { "terminal_info": { "terminal_id": "call_sh_bg" } },
+            { "terminal_output": { "terminal_id": "call_sh_bg", "data": "backgrounded" } },
+            { "terminal_info": { "terminal_id": "call_done" } },
+            { "terminal_output": { "terminal_id": "call_done", "data": "hi" },
+              "terminal_exit": { "terminal_id": "call_done", "exit_code": 0 } },
+            { "terminal_info": { "terminal_id": "call_bad" } },
+            { "terminal_output": { "terminal_id": "call_bad", "data": "boom" },
+              "terminal_exit": { "terminal_id": "call_bad", "exit_code": 2 } },
+            { "terminal_exit": { "terminal_id": "call_sh_bg", "exit_code": 0 } },
         ]),
     );
 }
