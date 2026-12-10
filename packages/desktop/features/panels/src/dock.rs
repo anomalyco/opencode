@@ -176,6 +176,11 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_bottom_resize_drag(s, h, max_h, d, tx));
     let mut card = col()
         .key("bottom-panel")
+        .role("region")
+        .label_static(opencode_i18n::t!("session.panel.bottom"))
+        .focusable(open)
+        .tab_index(-1)
+        .no_focus_ring()
         .w_full()
         .h(h)
         .paint_contained_self()

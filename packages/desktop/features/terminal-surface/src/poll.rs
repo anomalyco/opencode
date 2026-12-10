@@ -323,8 +323,11 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
         for effect in host.terminal_mut().focus_claim.step(FocusClaimEvent::Poll) {
             match effect {
                 FocusClaimEffect::FocusScreen => {
-                    if tx.focused() != Some(grid::SCREEN_KEY) {
-                        tx.focus(grid::SCREEN_KEY, tx.focus_visible());
+                    if tx.focused() != Some(grid::SCREEN_KEY)
+                        && (host.is_story_stage()
+                            || (!host.is_composer_focused() && host.is_side_focused()))
+                    {
+                        tx.focus_when_shown(grid::SCREEN_KEY, tx.focus_visible());
                     }
                 }
             }

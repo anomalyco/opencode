@@ -11,12 +11,12 @@ use crate::tabs::{
     ClosedSideTab, SessionTabs, close_session_tab, move_session_tab, open_session_tab, place_session_tabs,
     preview_session_tab, push_closed_tab, session_tab_pane, split_panel_key, take_closed_tab,
 };
-use crate::{ClosedTabInfo, SessionPane};
+use crate::{ClosedTabInfo, PanelRegistration, SessionPane};
 
 use super::{
     BackgroundOpenEvent, CloseTabGuardEvent, NewTabEntry, SavedKeyboardFocus, SideMenu, Visibility,
-    WidthHoldEvent, all_panels, find_panel, panes_shown, release_strip_width_holds, resolve_side_region,
-    session_side_mut, side_open, side_stored_open,
+    WidthHoldEvent, all_panels, bottom_stored_open, find_panel, panes_shown, release_strip_width_holds,
+    resolve_side_region, session_side_mut, shown_new_tab, side_open, side_stored_open,
 };
 
 /// Begins a background open (`BackgroundOpen::Active`) and snapshots current keyboard focus.
@@ -76,6 +76,22 @@ fn focus_panel_tab(host: &mut dyn PanelsHost, view: &str, key: &str) {
     {
         prov.focus(host, view, tab_id, false);
     }
+}
+
+fn pane_enter_target(
+    host: &dyn PanelsHost,
+    sid: &str,
+    pane: SessionPane,
+) -> Option<(PanelRegistration, String)> {
+    let r = resolve_side_region(host)?;
+    let empty = SessionTabs::default();
+    let stored = host.side().sessions.get(sid).map_or(&empty, |s| &s.tab_state.tabs);
+    let act_key = r.pane_active(pane, stored)?;
+    if shown_new_tab(host, sid, pane, Some(act_key.as_str())).is_some() {
+        return None;
+    }
+    let entry = r.entry(&act_key)?;
+    Some((entry.provider, entry.tab.id.clone()))
 }
 
 pub fn finish_show_pane_tab(host: &dyn PanelsHost, was: (bool, bool), tx: &mut Tx) {
@@ -250,12 +266,7 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
 
     // Wake launchers and drop composer focus immediately on an empty side panel open.
     sync_empty_side(host);
-    let entered = resolve_side_region(host).and_then(|r| {
-        let act_key = r.active.as_deref()?;
-        let entry = r.entry(act_key)?;
-        Some((entry.provider, entry.tab.id.clone()))
-    });
-    if let Some((provider, tab_id)) = entered {
+    if let Some((provider, tab_id)) = pane_enter_target(host, &sid, SessionPane::Side) {
         let view = view_session(host, &sid);
         provider.enter(host, &view, &tab_id);
     } else {
@@ -303,29 +314,38 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     let was = panes_shown(host);
-    let opened = {
-        let side = host.side_mut();
-        side.menu = SideMenu::Closed;
-        let opened = {
-            let st = side.sessions.entry(sid.clone()).or_default();
-            st.bottom_open = !st.bottom_open;
-            st.bottom_open
-        };
-        if opened {
-            side.focus.focus();
-            side.active_pane_focus = SessionPane::Bottom;
-            side.close_guard.step(CloseTabGuardEvent::RegionOpened);
-            host.set_composer_focused(false);
-            tx.focus_when_shown("bottom-panel", tx.focus_visible());
-        } else if side.focus.is_focused() && side.active_pane_focus == SessionPane::Bottom {
-            side.focus.blur();
+    if bottom_stored_open(host) {
+        let returning = host.side().focus.is_focused() && host.side().active_pane_focus == SessionPane::Bottom;
+        {
+            let side = host.side_mut();
+            side.menu = SideMenu::Closed;
+            side.sessions.entry(sid).or_default().bottom_open = false;
+            if returning {
+                side.focus.blur();
+            }
+        }
+        if returning {
             host.blur_panel_fields();
             tx.return_focus("prompt", tx.focus_visible());
         }
-        opened
-    };
-    if opened {
-        host.wake_pane_plugins(&sid, true);
+        animate_if_panes_moved(host, was, tx);
+        return;
+    }
+
+    host.wake_pane_plugins(&sid, true);
+    {
+        let side = host.side_mut();
+        side.menu = SideMenu::Closed;
+        side.sessions.entry(sid.clone()).or_default().bottom_open = true;
+        side.focus.focus();
+        side.active_pane_focus = SessionPane::Bottom;
+        side.close_guard.step(CloseTabGuardEvent::RegionOpened);
+    }
+    host.set_composer_focused(false);
+    tx.focus_when_shown("bottom-panel", tx.focus_visible());
+    if let Some((provider, tab_id)) = pane_enter_target(host, &sid, SessionPane::Bottom) {
+        let view = view_session(host, &sid);
+        provider.enter(host, &view, &tab_id);
     }
     animate_if_panes_moved(host, was, tx);
 }
@@ -457,10 +477,17 @@ pub fn hide_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         .is_some_and(|st| session_tab_pane(&st.tab_state.tabs, key) == SessionPane::Bottom);
     if is_bottom {
         let was = panes_shown(host);
+        let returning = host.side().focus.is_focused() && host.side().active_pane_focus == SessionPane::Bottom;
         {
             let side = host.side_mut();
             side.sessions.entry(sid).or_default().bottom_open = false;
-            side.focus.blur();
+            if returning {
+                side.focus.blur();
+            }
+        }
+        if returning {
+            host.blur_panel_fields();
+            tx.return_focus("prompt", tx.focus_visible());
         }
         animate_if_panes_moved(host, was, tx);
         return;
