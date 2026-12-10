@@ -2,7 +2,6 @@
 //! copy of a menu for the storybook and stills (native menus never draw headless).
 
 use opencode_i18n::t;
-use opencode_ui::popup::{self, PopupHost};
 use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window};
 use rune::{Cx, Direction, El, TextStyle, Tx, col, row, spacer, text};
 use rune_kit::ButtonVariant;
@@ -108,10 +107,4 @@ pub fn confirm<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<
 pub fn preview(host: &dyn SessionMenuHost, p: &Pal, key: &str, lines: &[Line], hot: Option<&str>) -> El {
     let lit = lines.iter().position(|l| matches!(l, Line::Item(i) if hot == Some(i.id)));
     host.popup_surface(p, &crate::menu(lines), lit).key(key.to_owned()).raise()
-}
-
-/// [`preview`] specialized directly to any [`PopupHost`] without needing a [`SessionMenuHost`] reference.
-pub fn preview_for<H: PopupHost + 'static>(p: &Pal, key: &str, lines: &[Line], hot: Option<&str>) -> El {
-    let lit = lines.iter().position(|l| matches!(l, Line::Item(i) if hot == Some(i.id)));
-    popup::surface::<H>(p, &crate::menu(lines), lit).key(key.to_owned()).raise()
 }

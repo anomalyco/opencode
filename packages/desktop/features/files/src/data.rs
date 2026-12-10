@@ -226,11 +226,6 @@ pub fn fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option
     )
 }
 
-/// Alias for [`fetch_live_dir`]: `None` when the server didn't list it.
-pub fn try_fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option<Vec<(String, bool)>> {
-    fetch_live_dir(server, directory, rel_dir)
-}
-
 /// Searches workspace files via `/api/fs/find`, at most `limit` of them.
 pub fn fetch_live_find(server: &Server, directory: &str, query: &str, limit: usize) -> Vec<String> {
     let url = format!(

@@ -118,81 +118,62 @@ fn bound_side_rest(host: &dyn RestoreHost, mut value: Value) -> Value {
     // `closed_tabs_doc` is oldest-first; reverse so rank 0 is the most recently closed tab.
     let mut closed_rank: HashMap<String, usize> = HashMap::new();
     for (rank, entry) in host.closed_tabs_doc().into_iter().rev().enumerate() {
-        closed_rank.entry(entry.tab.session_id).or_insert(rank);
-        if let Some(routed) = entry.tab.route_session_id {
-            closed_rank.entry(routed).or_insert(rank);
-        }
-        if let Some(parent) = entry.tab.route_parent_id {
-            closed_rank.entry(parent).or_insert(rank);
+        for id in [Some(entry.tab.session_id), entry.tab.route_session_id, entry.tab.route_parent_id].into_iter().flatten() {
+            closed_rank.entry(id).or_insert(rank);
         }
     }
-
     let mut closed_draft_at: HashMap<String, i64> = HashMap::new();
-    if let Some(arr) = host.closed_drafts_json().as_array() {
-        for item in arr {
-            if let (Some(id), Some(at)) = (
-                item.get("draftID").and_then(Value::as_str),
-                item.get("closedAt").and_then(Value::as_i64),
-            ) {
-                closed_draft_at.entry(id.to_owned()).and_modify(|cur| *cur = (*cur).max(at)).or_insert(at);
-            }
+    for item in host.closed_drafts_json().as_array().into_iter().flatten() {
+        if let (Some(id), Some(at)) = (item["draftID"].as_str(), item["closedAt"].as_i64()) {
+            closed_draft_at.entry(id.to_owned()).and_modify(|cur| *cur = (*cur).max(at)).or_insert(at);
         }
     }
-
-    let mut pinned: HashSet<String> = HashSet::new();
-    if let Some(pins) = host.sidebar_recent_json().get("pins").and_then(Value::as_array) {
-        for pin in pins.iter().filter_map(Value::as_str) {
-            if let Some((_, id)) = pin.split_once('\0')
-                && !id.is_empty()
-            {
-                pinned.insert(id.to_owned());
-            }
-        }
-    }
-
+    let pinned: HashSet<String> = host
+        .sidebar_recent_json()
+        .get("pins")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str()?.split_once('\0').map(|(_, id)| id))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect();
     let routed_child = host.routed_child().map(|(_, sid)| sid);
     let r = host.restore();
-
-    let keep = {
-        // Every map key is unique, so `RestRank` forms a strict total order and the selected
-        // prefix of length `SIDE_REST_MAX_SESSIONS` is unique under `select_nth_unstable`.
-        let mut ranked: Vec<RestRank<'_>> = sessions
-            .iter()
-            .enumerate()
-            .map(|(idx, (k, entry))| {
-                let key = k.as_str();
-                let draft_at = closed_draft_at.get(key).copied();
-                let (tier, closed_pos) = if routed_child.as_deref() == Some(key)
-                    || r.shown.as_deref() == Some(key)
-                    || r.drafts.contains_key(key)
-                    || r.parked.contains_key(key)
-                    || host.is_session_busy(key)
-                {
-                    (0, 0)
-                } else if let Some(&rank) = closed_rank.get(key) {
-                    (1, rank)
-                } else if draft_at.is_some() {
-                    (2, 0)
-                } else if pinned.contains(key) || host.has_transcript(key) {
-                    (3, 0)
-                } else {
-                    (4, 0)
-                };
-                let recency = [host.session_updated(key), entry_closed_ms(entry), draft_at]
-                    .into_iter()
-                    .flatten()
-                    .max();
-                RestRank { tier, closed_pos, recency: Reverse(recency), key, idx }
-            })
-            .collect();
-        ranked.select_nth_unstable(SIDE_REST_MAX_SESSIONS);
-        let mut mask = vec![false; sessions.len()];
-        for entry in &ranked[..SIDE_REST_MAX_SESSIONS] {
-            mask[entry.idx] = true;
-        }
-        mask
-    };
-
+    // Every map key is unique, so `RestRank` forms a strict total order and the selected
+    // prefix of length `SIDE_REST_MAX_SESSIONS` is unique under `select_nth_unstable`.
+    let mut ranked: Vec<RestRank<'_>> = sessions
+        .iter()
+        .enumerate()
+        .map(|(idx, (k, entry))| {
+            let key = k.as_str();
+            let draft_at = closed_draft_at.get(key).copied();
+            let (tier, closed_pos) = if routed_child.as_deref() == Some(key)
+                || r.shown.as_deref() == Some(key)
+                || r.drafts.contains_key(key)
+                || r.parked.contains_key(key)
+                || host.is_session_busy(key)
+            {
+                (0, 0)
+            } else if let Some(&rank) = closed_rank.get(key) {
+                (1, rank)
+            } else if draft_at.is_some() {
+                (2, 0)
+            } else if pinned.contains(key) || host.has_transcript(key) {
+                (3, 0)
+            } else {
+                (4, 0)
+            };
+            let recency = [host.session_updated(key), entry_closed_ms(entry), draft_at].into_iter().flatten().max();
+            RestRank { tier, closed_pos, recency: Reverse(recency), key, idx }
+        })
+        .collect();
+    ranked.select_nth_unstable(SIDE_REST_MAX_SESSIONS);
+    let mut keep = vec![false; sessions.len()];
+    for entry in &ranked[..SIDE_REST_MAX_SESSIONS] {
+        keep[entry.idx] = true;
+    }
+    drop(ranked);
     let mut idx = 0usize;
     sessions.retain(|_, _| {
         let kept = keep[idx];
@@ -237,6 +218,18 @@ fn global_keys(host: &dyn RestoreHost) -> [(&'static str, Value); 6] {
     ]
 }
 
+fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
+    let r = host.restore();
+    let pending = r.blobs.pending_for(k);
+    if let Some((stash, context, mode)) = host.active_queue_edit_stash(k) {
+        let parts = parked::stash_parts(&stash, &context);
+        draft_doc::encode(&stash.entry.text, mode == Mode::Shell, parts, &r.blobs, pending)
+    } else {
+        let parts = parked::composer_parts(host);
+        draft_doc::encode(&host.composer().text, host.composer_mode() == Mode::Shell, parts, &r.blobs, pending)
+    }
+}
+
 /// Each draft's document under its tab's key (`draft:<id>`, or the session's server and
 /// route): its text, its mode when it is shell, and the rest of it (`draft_doc`), so a draft
 /// comes back as it was left, empty or not. A draft with nothing in it has none.
@@ -249,29 +242,22 @@ fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
     for (k, mode) in host.parked_composer_modes() {
         drafts.entry(k).or_insert_with(|| (String::new(), Mode::Normal)).1 = mode;
     }
-    let shown_stash = r.shown.as_deref().and_then(|k| host.active_queue_edit_stash(k));
-    if let Some(k) = &r.shown {
-        let entry = match &shown_stash {
-            Some((stash, _, mode)) => (stash.entry.text.clone(), *mode),
-            None => (host.composer().text.clone(), host.composer_mode()),
-        };
-        drafts.insert(k.clone(), entry);
-    }
-    drafts
+    let shown = r.shown.as_deref();
+    let mut out: HashMap<String, String> = drafts
         .into_iter()
+        .filter(|(k, _)| shown != Some(k.as_str()))
         .filter_map(|(k, (text, mode))| {
-            let parts = if r.shown.as_deref() == Some(k.as_str()) {
-                match &shown_stash {
-                    Some((stash, context, _)) => parked::stash_parts(stash, context),
-                    None => parked::composer_parts(host),
-                }
-            } else {
-                r.parked.get(&k).map(draft_doc::Parts::of)
-            };
+            let parts = r.parked.get(&k).map(draft_doc::Parts::of);
             let v = draft_doc::encode(&text, mode == Mode::Shell, parts, &r.blobs, r.blobs.pending_for(&k))?;
             Some((draft_tab_key(host, &k).encode(), v))
         })
-        .collect()
+        .collect();
+    if let Some(k) = shown
+        && let Some(v) = encode_shown_draft(host, k)
+    {
+        out.insert(draft_tab_key(host, k).encode(), v);
+    }
+    out
 }
 
 /// Every draft's document as it stands, by tab key: what a closed window keeps (`windows::reopen`).
@@ -325,39 +311,26 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
     };
     host.last_project().hash(&mut h);
     (
-        host.route(),
-        host.sidebar_open(),
-        host.sidebar_width().to_bits(),
-        shown_text,
-        shown_mode,
-        shown_stash.is_some(),
-        host.closed_tabs_stamp(),
-        r.inbox,
-        &r.inbox_server_cutoffs,
+        host.route(), host.sidebar_open(), host.sidebar_width().to_bits(), shown_text, shown_mode,
+        shown_stash.is_some(), host.closed_tabs_stamp(), r.inbox, &r.inbox_server_cutoffs,
+        r.drafts.len(), r.shown.as_deref(),
     )
         .hash(&mut h);
-    (r.drafts.len(), r.shown.as_deref()).hash(&mut h);
     // The rest of the shown draft and what the parked ones hold (`draft_doc`).
     (
-        composer.range(),
-        host.attach_files().len(),
-        host.attach_paths().len(),
-        host.attach_context().len(),
-        host.quote_revision(),
+        composer.range(), host.attach_files().len(), host.attach_paths().len(), host.attach_context().len(),
+        host.quote_revision(), r.parked.len(), r.blobs.revision,
+        host.settings_open().then(|| host.settings_page_id()),
+        host.side_stamp(), host.organize_collapsed(),
+        host.sidebar_recent_pins_stamp(), host.sidebar_view_stamp(),
     )
         .hash(&mut h);
-    (r.parked.len(), r.blobs.revision).hash(&mut h);
-    host.settings_open().then(|| host.settings_page_id()).hash(&mut h);
-    host.side_stamp().hash(&mut h);
-    host.organize_collapsed().hash(&mut h);
     if let Some(expanded) = host.organize_expanded() {
         organize_expanded_sorted(expanded).hash(&mut h);
     }
     if let Some(order) = host.organize_order() {
         order.hash(&mut h);
     }
-    host.sidebar_recent_pins_stamp().hash(&mut h);
-    host.sidebar_view_stamp().hash(&mut h);
     h.finish()
 }
 
@@ -431,34 +404,60 @@ fn sync_active_draft(host: &mut dyn RestoreHost) {
     let Some(k) = host.restore().shown.clone() else { return };
     let tab = draft_tab_key(host, &k);
     let encoded_key = tab.encode();
-    let next = {
-        let r = host.restore();
-        if let Some((stash, context, mode)) = host.active_queue_edit_stash(&k) {
-            let parts = parked::stash_parts(&stash, &context);
-            draft_doc::encode(&stash.entry.text, mode == Mode::Shell, parts, &r.blobs, r.blobs.pending_for(&k))
-        } else {
-            let parts = parked::composer_parts(host);
-            draft_doc::encode(&host.composer().text, host.composer_mode() == Mode::Shell, parts, &r.blobs, r.blobs.pending_for(&k))
+    match encode_shown_draft(host, &k) {
+        Some(draft) if host.restore().written.drafts.get(&encoded_key) != Some(&draft) => {
+            doc::save_window_draft(host, &tab, Some(draft.clone()));
+            let r = host.restore_mut();
+            r.written.drafts.insert(encoded_key, draft);
+            r.drafts_stamp.set(None);
         }
-    };
-    match next {
-        Some(draft) => {
-            if host.restore().written.drafts.get(&encoded_key) != Some(&draft) {
-                doc::save_window_draft(host, &tab, Some(draft.clone()));
-                let r = host.restore_mut();
-                r.written.drafts.insert(encoded_key, draft);
-                r.drafts_stamp.set(None);
-            }
+        None if host.restore().written.drafts.contains_key(&encoded_key) => {
+            let r = host.restore_mut();
+            r.written.drafts.remove(&encoded_key);
+            r.drafts_stamp.set(None);
+            doc::save_window_draft(host, &tab, None);
+            undo::forget_undo(host, &tab);
         }
-        None => {
-            if host.restore().written.drafts.contains_key(&encoded_key) {
-                let r = host.restore_mut();
-                r.written.drafts.remove(&encoded_key);
-                r.drafts_stamp.set(None);
-                doc::save_window_draft(host, &tab, None);
-                undo::forget_undo(host, &tab);
-            }
-        }
+        _ => {}
+    }
+}
+
+fn sync_exit_route_if_changed(host: &mut dyn RestoreHost, route_ver: u64) {
+    if host.restore().exit_route_ver.get() != Some(route_ver) {
+        let active = host.active_session_id().map(str::to_owned);
+        host.set_active_exit_session(active.as_deref());
+        host.restore().exit_route_ver.set(Some(route_ver));
+    }
+}
+
+fn mark_debounce_flushed(r: &crate::Restore) {
+    let mut debounce = r.debounce.get();
+    let _ = debounce.step(PersistDebounceEvent::Flushed);
+    r.debounce.set(debounce);
+}
+
+fn clear_side_rest_cache(r: &crate::Restore) {
+    r.side_rest_stamp.set(None);
+    r.side_rest_ver.set(None);
+}
+
+fn full_drafts_key(v: RestoreVersions) -> (u64, u64, u64, u64, bool) {
+    (v.restore, v.tabs, v.route, v.checkout, v.hydrated)
+}
+
+fn full_drafts_changed(a: RestoreVersions, b: RestoreVersions) -> bool {
+    a.restore != b.restore || a.tabs != b.tabs || a.route != b.route || a.checkout != b.checkout
+}
+
+fn active_draft_changed(a: RestoreVersions, b: RestoreVersions) -> bool {
+    a.composer != b.composer || a.attach != b.attach || a.quote != b.quote || a.add_menu != b.add_menu
+}
+
+fn sync_all_drafts_stamped(host: &mut dyn RestoreHost, force: bool) {
+    let stamp = drafts_stamp(host);
+    if force || stamp.is_none() || host.restore().drafts_stamp.get() != stamp {
+        sync_all_drafts(host);
+        host.restore().drafts_stamp.set(stamp);
     }
 }
 
@@ -468,29 +467,17 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
     if prev == Some(v) && (!deferred || (!now && host.side_resizing())) {
         return;
     }
-    if host.restore().exit_route_ver.get() != Some(v.route) {
-        let active = host.active_session_id().map(str::to_owned);
-        host.set_active_exit_session(active.as_deref());
-        host.restore().exit_route_ver.set(Some(v.route));
-    }
+    sync_exit_route_if_changed(host, v.route);
     if !host.persists() {
         host.restore().versions.set(Some(v));
         return;
     }
     let route_recent_dirty = prev.is_none_or(|p| {
-        p.route != v.route
-            || p.tabs != v.tabs
-            || p.home_return != v.home_return
-            || p.home_state != v.home_state
-            || p.settings_screen != v.settings_screen
-            || p.settings_pages != v.settings_pages
-            || p.sessions != v.sessions
-            || p.checkout != v.checkout
-            || p.launch != v.launch
+        (p.route, p.tabs, p.home_return, p.home_state, p.settings_screen, p.settings_pages, p.sessions, p.checkout, p.launch)
+            != (v.route, v.tabs, v.home_return, v.home_state, v.settings_screen, v.settings_pages, v.sessions, v.checkout, v.launch)
     });
     if route_recent_dirty {
-        let url = json!(page_href(host));
-        let recent = tabs_recent_json(host);
+        let (url, recent) = (json!(page_href(host)), tabs_recent_json(host));
         save_window_if_changed(host, "lastActiveUrl", url);
         save_window_if_changed(host, "tabs.recent", recent);
     }
@@ -501,12 +488,10 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
             let r = host.restore();
             r.side_deferred.set(true);
             if !v.hydrated || prev.is_none_or(|p| !p.hydrated) {
-                r.side_rest_stamp.set(None);
-                r.side_rest_ver.set(None);
+                clear_side_rest_cache(r);
             }
         } else {
-            let tabs = host.tabs();
-            let route = host.route();
+            let (tabs, route) = (host.tabs(), host.route());
             let ids = hot_side_ids(&tabs, &route);
             let hash = hash_hot_ids(&ids);
             let hot_changed = host.restore().hot_side_hash.get() != Some(hash);
@@ -533,10 +518,7 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
                         // with persisted panel state moving into or out of `hot` alters the kept count and
                         // digest; sessions absent from `sessions` do not affect `to_json_where(&is_rest)`.
                         let rest_stamp = host.side_stamp_where(&is_rest);
-                        let rest_matches = !newly_hydrated
-                            && rest_stamp.is_some()
-                            && host.restore().side_rest_stamp.get() == rest_stamp;
-                        if !rest_matches {
+                        if newly_hydrated || rest_stamp.is_none() || host.restore().side_rest_stamp.get() != rest_stamp {
                             let side_rest = side_rest_json(host, &is_rest);
                             save_window_if_changed(host, "side.rest", side_rest);
                             host.restore().side_rest_stamp.set(rest_stamp);
@@ -544,8 +526,7 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
                         host.restore().side_rest_ver.set(rest_stamp.and(snap.map(|(cv, cb, _)| (cv, cb))));
                     }
                 } else {
-                    host.restore().side_rest_stamp.set(None);
-                    host.restore().side_rest_ver.set(None);
+                    clear_side_rest_cache(host.restore());
                 }
                 host.restore().hot_side_hash.set(Some(hash));
             }
@@ -569,43 +550,32 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
         save_global_if_changed(host, "layout.tabsSidebarWidth", width);
     }
     if prev.is_none_or(|p| p.restore != v.restore) {
-        let inbox = {
-            let r = host.restore();
-            r.inbox.to_json_with_cutoffs(r.inbox_server_cutoffs.as_ref())
-        };
+        let r = host.restore();
+        let inbox = r.inbox.to_json_with_cutoffs(r.inbox_server_cutoffs.as_ref());
         save_global_if_changed(host, "sidebar.inbox", inbox);
     }
     if prev.is_none_or(|p| p.project_state != v.project_state) {
-        let organize = organize_json_of(host);
-        let view = host.sidebar_view_json();
-        let recent = host.sidebar_recent_json();
-        save_global_if_changed(host, "sidebar.organize", organize);
-        save_global_if_changed(host, "sidebar.view", view);
-        save_global_if_changed(host, "sidebar.recent", recent);
+        for (k, val) in [
+            ("sidebar.organize", organize_json_of(host)),
+            ("sidebar.view", host.sidebar_view_json()),
+            ("sidebar.recent", host.sidebar_recent_json()),
+        ] {
+            save_global_if_changed(host, k, val);
+        }
     }
     // Force a full sync on hydration transitions (`Loading -> Done` calls `take_drafts` without
     // calling `invalidate_stamp`, overwriting `written.drafts` for skipped in-memory keys).
     let hydrated_changed = prev.is_none_or(|p| p.hydrated != v.hydrated);
-    let full_drafts = hydrated_changed
-        || prev.is_none_or(|p| p.restore != v.restore || p.tabs != v.tabs || p.route != v.route || p.checkout != v.checkout);
-    let active_draft = prev.is_some_and(|p| {
-        p.composer != v.composer || p.attach != v.attach || p.quote != v.quote || p.add_menu != v.add_menu
-    });
-    if full_drafts {
-        let stamp = drafts_stamp(host);
-        let matches = !hydrated_changed && stamp.is_some() && host.restore().drafts_stamp.get() == stamp;
-        if !matches {
-            sync_all_drafts(host);
-            host.restore().drafts_stamp.set(stamp);
-        }
-    } else if active_draft {
+    if hydrated_changed || prev.is_none_or(|p| full_drafts_changed(p, v)) {
+        sync_all_drafts_stamped(host, hydrated_changed);
+    } else if prev.is_some_and(|p| active_draft_changed(p, v)) {
         sync_active_draft(host);
     }
     // Re-read after our own `written` writes so recording the stamp via `Cell` settles next poll.
     let after = host.restore_versions();
     let r = host.restore();
     r.versions.set(after);
-    r.full_drafts_ver.set(after.map(|a| (a.restore, a.tabs, a.route, a.checkout, a.hydrated)));
+    r.full_drafts_ver.set(after.map(full_drafts_key));
 }
 
 /// Journals typed composer draft edits and deletions immediately while layout/tab/side rows wait
@@ -619,41 +589,26 @@ fn flush_drafts_immediate(
     if prev.hydrated != v.hydrated {
         return;
     }
-    let full_key = (v.restore, v.tabs, v.route, v.checkout, v.hydrated);
-    let full_dirty = (prev.restore != v.restore
-        || prev.tabs != v.tabs
-        || prev.route != v.route
-        || prev.checkout != v.checkout)
-        && host.restore().full_drafts_ver.get() != Some(full_key);
-    let active_dirty = prev.composer != v.composer
-        || prev.attach != v.attach
-        || prev.quote != v.quote
-        || prev.add_menu != v.add_menu;
+    let full_dirty = full_drafts_changed(prev, *v) && host.restore().full_drafts_ver.get() != Some(full_drafts_key(*v));
+    let active_dirty = active_draft_changed(prev, *v);
     if !full_dirty && !active_dirty {
         return;
     }
     let restore_was_clean = prev.restore == v.restore;
     if full_dirty {
-        let stamp = drafts_stamp(host);
-        if stamp.is_none() || host.restore().drafts_stamp.get() != stamp {
-            sync_all_drafts(host);
-            host.restore().drafts_stamp.set(stamp);
-        }
+        sync_all_drafts_stamped(host, false);
     } else {
         sync_active_draft(host);
     }
     if let Some(after) = host.restore_versions() {
         *v = after;
     }
-    prev.composer = v.composer;
-    prev.attach = v.attach;
-    prev.quote = v.quote;
-    prev.add_menu = v.add_menu;
+    (prev.composer, prev.attach, prev.quote, prev.add_menu) = (v.composer, v.attach, v.quote, v.add_menu);
     if restore_was_clean {
         prev.restore = v.restore;
     }
     let r = host.restore();
-    r.full_drafts_ver.set(Some((v.restore, v.tabs, v.route, v.checkout, v.hydrated)));
+    r.full_drafts_ver.set(Some(full_drafts_key(*v)));
     r.versions.set(Some(prev));
     *persisted = Some(prev);
 }
@@ -673,17 +628,11 @@ pub fn poll_restore_debounced(host: &mut dyn RestoreHost, now: f64, tx: &mut run
         poll_restore(host);
         return;
     };
-    if host.restore().exit_route_ver.get() != Some(v.route) {
-        let active = host.active_session_id().map(str::to_owned);
-        host.set_active_exit_session(active.as_deref());
-        host.restore().exit_route_ver.set(Some(v.route));
-    }
+    sync_exit_route_if_changed(host, v.route);
     if !persists {
         let r = host.restore();
         r.versions.set(Some(v));
-        let mut debounce = r.debounce.get();
-        let _ = debounce.step(PersistDebounceEvent::Flushed);
-        r.debounce.set(debounce);
+        mark_debounce_flushed(r);
         return;
     }
     let mut persisted = host.restore().versions.get();
@@ -719,9 +668,7 @@ pub fn poll_restore_now(host: &mut dyn RestoreHost) {
 }
 
 fn poll_restore_mode(host: &mut dyn RestoreHost, now: bool) {
-    let mut debounce = host.restore().debounce.get();
-    let _ = debounce.step(PersistDebounceEvent::Flushed);
-    host.restore().debounce.set(debounce);
+    mark_debounce_flushed(host.restore());
     if host.persists() {
         draft_doc::poll_draft_files(host);
     }

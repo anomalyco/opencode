@@ -94,53 +94,35 @@ enum PointerEvent {
 impl Pointer {
     fn step(&mut self, event: PointerEvent) -> Option<(f64, f64, f64, f64)> {
         match (*self, event) {
-            (Self::Outside, PointerEvent::Enter) => {
-                *self = Self::Entering;
-                None
-            }
-            (Self::Entering | Self::Reentering { .. }, PointerEvent::Enter) => None,
-            (Self::Inside { x, y, vx, vy, .. }, PointerEvent::Enter) => {
-                *self = Self::Reentering { x, y, vx, vy };
-                None
-            }
+            (Self::Outside, PointerEvent::Enter) => *self = Self::Entering,
+            (Self::Inside { x, y, vx, vy, .. }, PointerEvent::Enter) => *self = Self::Reentering { x, y, vx, vy },
             (Self::Outside | Self::Entering, PointerEvent::Move { x, y } | PointerEvent::Steer { x, y }) => {
                 *self = Self::Inside { x, y, lx: x, ly: y, vx: 0.0, vy: 0.0 };
-                None
             }
             (Self::Reentering { vx, vy, .. }, PointerEvent::Move { x, y } | PointerEvent::Steer { x, y }) => {
                 *self = Self::Inside { x, y, lx: x, ly: y, vx, vy };
-                None
             }
-            (Self::Inside { lx, ly, vx, vy, .. }, PointerEvent::Move { x, y } | PointerEvent::Steer { x, y }) => {
+            (Self::Inside { lx, ly, vx, vy, .. }, PointerEvent::Move { x, y } | PointerEvent::Steer { x, y } | PointerEvent::Down { x, y }) => {
                 *self = Self::Inside { x, y, lx, ly, vx, vy };
-                None
             }
-            (_, PointerEvent::Leave) => {
-                *self = Self::Outside;
-                None
-            }
-            (Self::Inside { lx, ly, vx, vy, .. }, PointerEvent::Down { x, y }) => {
-                *self = Self::Inside { x, y, lx, ly, vx, vy };
-                None
-            }
-            (Self::Reentering { vx, vy, .. }, PointerEvent::Down { x, y }) => {
-                *self = Self::Reentering { x, y, vx, vy };
-                None
-            }
-            (Self::Outside | Self::Entering, PointerEvent::Down { .. } | PointerEvent::Step { .. }) => None,
+            (Self::Reentering { vx, vy, .. }, PointerEvent::Down { x, y }) => *self = Self::Reentering { x, y, vx, vy },
+            (_, PointerEvent::Leave) => *self = Self::Outside,
             (Self::Inside { x, y, lx, ly, mut vx, mut vy }, PointerEvent::Step { dt }) => {
                 vx += ((x - lx) / dt - vx) * 0.5;
                 vy += ((y - ly) / dt - vy) * 0.5;
                 *self = Self::Inside { x, y, lx: x, ly: y, vx, vy };
-                Some((x, y, vx, vy))
+                return Some((x, y, vx, vy));
             }
             (Self::Reentering { x, y, mut vx, mut vy }, PointerEvent::Step { .. }) => {
                 vx *= 0.5;
                 vy *= 0.5;
                 *self = Self::Reentering { x, y, vx, vy };
-                Some((x, y, vx, vy))
+                return Some((x, y, vx, vy));
             }
+            (Self::Entering | Self::Reentering { .. }, PointerEvent::Enter)
+            | (Self::Outside | Self::Entering, PointerEvent::Down { .. } | PointerEvent::Step { .. }) => {}
         }
+        None
     }
 }
 
@@ -329,21 +311,38 @@ impl Pins {
         heights[b] += 1;
     }
 
-    fn reassemble(&mut self, now: f64, rng: &mut Rng) {
+    fn clear_piles(&mut self) {
+        self.piles_top.fill(0);
+        self.piles_floor.fill(0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn return_pins(
+        &mut self,
+        now: f64,
+        rng: &mut Rng,
+        keep: impl Fn(PinPhase) -> bool,
+        col_span: f64,
+        jitter: f64,
+        (dur_base, dur_rand): (f64, f64),
+        (lift_base, lift_rand): (f64, f64),
+    ) {
+        self.clear_piles();
         for p in &mut self.pins {
-            if p.phase != PinPhase::Air && p.phase != PinPhase::Rest {
+            if !keep(p.phase) {
                 continue;
             }
             p.phase = PinPhase::Return;
-            p.x0 = p.x;
-            p.y0 = p.y;
-            p.rot0 = p.rot;
-            p.t0 = now + (f64::from(p.c) / COLS) * 0.6 + rng.next() * 0.1;
-            p.duration = 0.5 + rng.next() * 0.25;
-            p.lift = 30.0 + rng.next() * 70.0;
+            (p.x0, p.y0, p.rot0) = (p.x, p.y, p.rot);
+            let jit = if jitter > 0.0 { rng.next() * jitter } else { 0.0 };
+            p.t0 = now + (f64::from(p.c) / COLS) * col_span + jit;
+            p.duration = dur_base + rng.next() * dur_rand;
+            p.lift = lift_base + rng.next() * lift_rand;
         }
-        self.piles_top.fill(0);
-        self.piles_floor.fill(0);
+    }
+
+    fn reassemble(&mut self, now: f64, rng: &mut Rng) {
+        self.return_pins(now, rng, |ph| matches!(ph, PinPhase::Air | PinPhase::Rest), 0.6, 0.1, (0.5, 0.25), (30.0, 70.0));
         self.board = machine::step(self.board, Event::Knocked { now });
     }
 
@@ -361,8 +360,8 @@ impl Pins {
         let lean = if game { 0.12 } else { 0.6 };
         let (tx, ty) = match active {
             Some((px, py, _, _)) => {
-                let aim_x = clamp1(((cx - px) / (v.w * 0.5)) * 1.4);
-                let aim_y = clamp1(((cy - py) / (v.h * 0.5)) * 1.4);
+                let aim_x = (((cx - px) / (v.w * 0.5)) * 1.4).clamp(-1.0, 1.0);
+                let aim_y = (((cy - py) / (v.h * 0.5)) * 1.4).clamp(-1.0, 1.0);
                 (lerp(REST_TILT[0], aim_x, lean), lerp(REST_TILT[1], aim_y, lean))
             }
             None => (REST_TILT[0], REST_TILT[1]),
@@ -635,28 +634,14 @@ impl Pins {
         }
         self.board = next;
         self.pointer.step(PointerEvent::Leave);
-        self.piles_top.fill(0);
-        self.piles_floor.fill(0);
         // Pins still loose from earlier clicks hurry home so the wall is whole when the ball is served.
-        for p in &mut self.pins {
-            if p.phase == PinPhase::Home {
-                continue;
-            }
-            p.phase = PinPhase::Return;
-            p.x0 = p.x;
-            p.y0 = p.y;
-            p.rot0 = p.rot;
-            p.t0 = now + (f64::from(p.c) / COLS) * 0.2;
-            p.duration = 0.35 + rng.next() * 0.1;
-            p.lift = 20.0 + rng.next() * 30.0;
-        }
+        self.return_pins(now, rng, |ph| ph != PinPhase::Home, 0.2, 0.0, (0.35, 0.1), (20.0, 30.0));
     }
 
     pub fn steer(&mut self, x: f64, y: f64) {
-        if !machine::accepts_game_input(self.board) {
-            return;
+        if machine::accepts_game_input(self.board) {
+            self.pointer.step(PointerEvent::Steer { x, y });
         }
-        self.pointer.step(PointerEvent::Steer { x, y });
     }
 
     /// Ends game mode: lost bricks fly back up from below the panel, sweeping in column by column.
@@ -690,58 +675,31 @@ impl Pins {
             return;
         }
         self.board = next;
-        self.piles_top.fill(0);
-        self.piles_floor.fill(0);
-        for p in &mut self.pins {
-            if p.phase == PinPhase::Home {
-                continue;
-            }
-            p.phase = PinPhase::Return;
-            p.x0 = p.x;
-            p.y0 = p.y;
-            p.rot0 = p.rot;
-            p.t0 = now + (f64::from(p.c) / COLS) * 0.18;
-            p.duration = 0.28 + rng.next() * 0.06;
-            p.lift = 24.0 + rng.next() * 42.0;
-        }
+        self.return_pins(now, rng, |ph| ph != PinPhase::Home, 0.18, 0.0, (0.28, 0.06), (24.0, 42.0));
         if !self.still {
             cues.extend(super::sound::ask(Cue::Sweep { duration: 0.95, reverse: true }, now));
         }
     }
 }
 
+fn starter_dist(p: &Pin) -> f64 {
+    (f64::from(p.c) - 75.0).hypot((f64::from(p.r) - 3.0) * 1.4)
+}
+
 /// Radial chain reaction from the starter pin in the "e" (column 75, row 3).
 pub fn chain_of(p: &Pin, age: f64) -> f64 {
-    let dist = (f64::from(p.c) - 75.0).hypot((f64::from(p.r) - 3.0) * 1.4);
-    let u = (age - (dist / 76.0) * 0.62) / 0.36;
-    if u <= 0.0 {
-        return 0.0;
-    }
-    if u >= 1.0 {
-        return 1.0;
-    }
+    let u = ((age - (starter_dist(p) / 76.0) * 0.62) / 0.36).clamp(0.0, 1.0);
     1.0 - (1.0 - u).powi(3)
 }
 
 /// The reverse wave reeling pins from the "o" back into the "e" hole as the lodger tucks in.
 pub fn close_of(p: &Pin, close_age: f64) -> f64 {
-    let dist = (f64::from(p.c) - 75.0).hypot((f64::from(p.r) - 3.0) * 1.4);
-    let u = (close_age - (0.32 + ((76.0 - dist) / 76.0) * 0.48)) / 0.32;
-    if u <= 0.0 {
-        return 1.0;
-    }
-    if u >= 1.0 {
-        return 0.0;
-    }
+    let u = ((close_age - (0.32 + ((76.0 - starter_dist(p)) / 76.0) * 0.48)) / 0.32).clamp(0.0, 1.0);
     1.0 - u * u * (3.0 - 2.0 * u)
 }
 
 pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
-}
-
-fn clamp1(v: f64) -> f64 {
-    v.clamp(-1.0, 1.0)
 }
 
 /// JavaScript's `%` keeps the dividend's sign, as Rust's does.

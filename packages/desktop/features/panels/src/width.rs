@@ -118,12 +118,6 @@ pub struct CompactState {
     pub chat_drag: CompactDrag,
 }
 
-/// Whether `key` in `session_id` has a stored transient compact (tape) override.
-pub fn is_panel_compact(host: &dyn PanelsHost, session_id: &str, key: &str) -> bool {
-    let active = &host.side().compact.active;
-    !active.is_empty() && active.iter().any(|(s, k)| s == session_id && k == key)
-}
-
 /// Sets or clears `key`'s transient compact (tape) override for `session_id`.
 pub fn set_panel_compact(host: &mut dyn PanelsHost, session_id: &str, key: &str, compact: bool) {
     let set = &mut host.side_mut().compact.active;

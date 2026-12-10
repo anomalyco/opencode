@@ -32,13 +32,8 @@ impl Tab {
     pub const ALL: [Tab; 3] = [Tab::General, Tab::Worktrees, Tab::Extensions];
 
     pub fn id(self) -> &'static str {
-        match self {
-            Tab::General => "project-general",
-            Tab::Worktrees => "project-workspaces",
-            Tab::Extensions => "project-extensions",
-        }
+        match self { Tab::General => "project-general", Tab::Worktrees => "project-workspaces", Tab::Extensions => "project-extensions" }
     }
-
     pub fn label(self) -> &'static str {
         match self {
             Tab::General => t!("settings.general.section.general"),
@@ -46,13 +41,8 @@ impl Tab {
             Tab::Extensions => t!("settings.tab.extensions"),
         }
     }
-
     pub fn icon(self) -> &'static Icon {
-        match self {
-            Tab::General => &ic::FOLDER,
-            Tab::Worktrees => &ic::OUTLINE_WORKTREE,
-            Tab::Extensions => &ic::EXTENSIONS,
-        }
+        match self { Tab::General => &ic::FOLDER, Tab::Worktrees => &ic::OUTLINE_WORKTREE, Tab::Extensions => &ic::EXTENSIONS }
     }
 }
 
@@ -86,8 +76,19 @@ pub struct State {
 }
 
 /// The project `dir` names.
-pub fn project<'a>(s: &'a dyn SettingsHost, dir: &str) -> Option<&'a Project> {
-    s.project_at(dir)
+pub fn project<'a>(s: &'a dyn SettingsHost, dir: &str) -> Option<&'a Project> { s.project_at(dir) }
+
+fn project_by_id<'a>(s: &'a dyn SettingsHost, id: &str) -> Option<&'a Project> {
+    s.projects().iter().find(|p| p.id == id)
+}
+
+fn active_project_id(s: &dyn SettingsHost) -> Option<String> {
+    let dir = s.settings_pages().project.dir.as_str();
+    project(s, dir).map(|x| x.id.clone())
+}
+
+fn icon_patch(color: &str, override_url: &str) -> Value {
+    json!({ "icon": { "color": color, "override": override_url } })
 }
 
 /// Fills the fields for `dir`'s project, as it opens.
@@ -211,24 +212,14 @@ fn avatar(s: &dyn SettingsHost, p: &Pal, x: &Project) -> El {
 /// top of Project › General and Project › Extensions when the project's folder is gone on disk.
 pub fn folder_missing(p: &Pal, dir: &str) -> El {
     let copy = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
+        .grow(1.0).shrink().min_w(0.0).gap(2.0)
         .child(text(t!("project.settings.folderMissing.title")).font(TITLE).color(p.text).wrap())
         .child(text(dir.to_owned()).font(HINT_CODE).color(p.muted).wrap_anywhere())
         .child(text(t!("project.settings.folderMissing.description")).font(COPY).color(p.muted).wrap());
     row()
-        .key("project-settings-folder-missing")
-        .role("status")
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(8.0)
-        .items_start()
-        .radius(8.0)
-        .fill(p.layer1)
-        .box_shadow(Pal::ring_in(p.border_muted))
+        .key("project-settings-folder-missing").role("status")
+        .w_full().px(16.0).py(12.0).gap(8.0).items_start().radius(8.0)
+        .fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted))
         .child(icon(&ic::WARNING, 16.0).color(p.warning))
         .child(copy)
 }
@@ -338,7 +329,7 @@ fn handle_option_pick(s: &mut dyn SettingsHost, picked: Option<&str>, dir: &str,
         Some("edit") => super::open_page(s, Page::Project(dir.to_owned(), Tab::General), tx),
         Some("rename") => {
             tx.instant();
-            let name = s.projects().iter().find(|p| p.id == id).map(super::projects::name).unwrap_or_default();
+            let name = project_by_id(s, id).map(super::projects::name).unwrap_or_default();
             let st = &mut s.settings_pages_mut().project;
             st.renaming = Some(dir.to_owned());
             st.rename = TextEdit::new(&name);
@@ -349,10 +340,7 @@ fn handle_option_pick(s: &mut dyn SettingsHost, picked: Option<&str>, dir: &str,
         Some("reveal") => {
             if let Err(e) = s.reveal_path(dir) {
                 if e == "Path doesn't exist" {
-                    let name = s
-                        .projects()
-                        .iter()
-                        .find(|p| p.id == id)
+                    let name = project_by_id(s, id)
                         .map(|p| p.name.clone())
                         .filter(|n| !n.is_empty())
                         .unwrap_or_else(|| opencode_kit::path::basename(dir).to_owned());
@@ -363,9 +351,7 @@ fn handle_option_pick(s: &mut dyn SettingsHost, picked: Option<&str>, dir: &str,
             }
         }
         Some("clear") => {
-            if let Some(x) = s.projects().iter().find(|p| p.directory == dir).cloned() {
-                s.clear_project_notifications(&x, tx);
-            }
+            if let Some(x) = s.projects().iter().find(|p| p.directory == dir).cloned() { s.clear_project_notifications(&x, tx); }
         }
         Some("close") => s.hide_project(id, tx),
         _ => {}
@@ -388,8 +374,7 @@ pub fn options_with<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &P
 
 fn drop_icon_files(s: &mut dyn SettingsHost, files: &[std::path::PathBuf], tx: &mut Tx) {
     let Some(path) = files.first() else { return };
-    let dir = s.settings_pages().project.dir.clone();
-    let Some(id) = project(s, &dir).map(|x| x.id.clone()) else { return };
+    let Some(id) = active_project_id(s) else { return };
     read_icon(s, &id, path, tx);
 }
 
@@ -432,9 +417,9 @@ fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
 
 fn pick_color(s: &mut dyn SettingsHost, id: &str, color_idx: usize, selected: bool, tx: &mut Tx) {
     tx.instant();
-    let Some(x) = s.projects().iter().find(|p| p.id == id).cloned() else { return };
-    let color = if selected { String::new() } else { COLORS[color_idx].to_owned() };
-    patch(s, &x.id, Field::Icon, json!({ "icon": { "color": color, "override": x.icon.override_url } }), tx);
+    let Some(x) = project_by_id(s, id).cloned() else { return };
+    let color = if selected { "" } else { COLORS[color_idx] };
+    patch(s, &x.id, Field::Icon, icon_patch(color, &x.icon.override_url), tx);
 }
 
 fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
@@ -471,14 +456,8 @@ fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
 }
 
 fn pick_project_auto_accept(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
-    let dir = s.settings_pages().project.dir.clone();
-    let Some(project_id) = project(s, &dir).map(|x| x.id.clone()) else { return };
-    let value = match id {
-        "on" => Some(true),
-        "off" => Some(false),
-        _ => None,
-    };
-    s.set_project_auto_accept(&project_id, value);
+    let Some(project_id) = active_project_id(s) else { return };
+    s.set_project_auto_accept(&project_id, match id { "on" => Some(true), "off" => Some(false), _ => None });
 }
 
 fn auto_accept<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
@@ -488,11 +467,7 @@ fn auto_accept<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Projec
         ("on".to_owned(), t!("project.settings.autoAccept.on").to_owned()),
         ("off".to_owned(), t!("project.settings.autoAccept.off").to_owned()),
     ];
-    let current = match s.project_auto_accept(&x.id) {
-        Some(true) => "on",
-        Some(false) => "off",
-        None => "default",
-    };
+    let current = match s.project_auto_accept(&x.id) { Some(true) => "on", Some(false) => "off", None => "default" };
     select(s, p, "settings-project-auto-accept-permissions-select", t!("command.permissions.autoaccept.enable"), options, current, pick_project_auto_accept)
 }
 
@@ -546,16 +521,9 @@ fn startup<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     };
     let field = col()
         .key("settings-project-startup-field")
-        .w_full()
-        .pt(8.0)
-        .pl(8.0)
-        .pr(10.0)
-        .pb(10.0)
-        .radius(6.0)
-        .fill(p.bg_base)
-        .elevate(input_lift(p))
-        .child(input)
-        .child(resize_grip::<H>());
+        .w_full().pt(8.0).pl(8.0).pr(10.0).pb(10.0).radius(6.0)
+        .fill(p.bg_base).elevate(input_lift(p))
+        .child(input).child(resize_grip::<H>());
     let field = if failed { field.box_shadow(Pal::ring_out(p.danger)) } else { field };
     // `workspaces/project.tsx:189-192,262-265` + `project.css:373-389` + `tokens/theme.css:143`:
     // `13px / 20px` muted copy containing an inline `12px` mono `<code>` span (`padding-inline: 4px`,
@@ -664,18 +632,14 @@ fn save(s: &mut dyn SettingsHost, field: Field, tx: &mut Tx) {
             json!({ "name": if typed == super::projects::folder_name(&x.directory) { "" } else { typed } })
         }
         Field::Startup => json!({ "commands": { "start": st.startup.text } }),
-        Field::Icon => json!({ "icon": { "color": x.icon.color, "override": x.icon.override_url } }),
+        Field::Icon => icon_patch(&x.icon.color, &x.icon.override_url),
     };
     patch(s, &x.id, field, body, tx);
 }
 
 fn patch(s: &mut dyn SettingsHost, id: &str, field: Field, body: Value, _tx: &mut Tx) {
     s.settings_pages_mut().project.failed.retain(|f| *f != field);
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::PatchProject {
-        id: id.to_owned(),
-        field,
-        body,
-    }));
+    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::PatchProject { id: id.to_owned(), field, body }));
 }
 
 fn choose_icon<H: SettingsHost + 'static>(id: &str, tx: &mut Tx) {
@@ -683,37 +647,29 @@ fn choose_icon<H: SettingsHost + 'static>(id: &str, tx: &mut Tx) {
     let options = rune::FileDialogOptions { title: t!("dialog.project.edit.icon.alt").into(), ..Default::default() }
         .filter(t!("rune.dialog.images"), &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
     tx.open_file(options, move |s: &mut H, result, tx: &mut Tx| {
-        if let Ok(Some(path)) = result {
-            read_icon(s, &id, &path, tx);
-        }
+        if let Ok(Some(path)) = result { read_icon(s, &id, &path, tx); }
     });
 }
 
 fn read_icon(s: &mut dyn SettingsHost, id: &str, path: &std::path::Path, tx: &mut Tx) {
-    let Ok(bytes) = std::fs::read(path) else {
-        s.settings_pages_mut().project.failed.push(Field::Icon);
-        return;
-    };
     let mime = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
-        Some("bmp") => "image/bmp",
-        Some("ico") => "image/x-icon",
-        _ => {
-            s.settings_pages_mut().project.failed.push(Field::Icon);
-            return;
-        }
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("svg") => Some("image/svg+xml"),
+        Some("bmp") => Some("image/bmp"),
+        Some("ico") => Some("image/x-icon"),
+        _ => None,
     };
-    let url = format!("data:{mime};base64,{}", encode_base64(&bytes));
-    set_icon(s, id, Some(url), tx);
+    let Some(mime) = mime else { s.settings_pages_mut().project.failed.push(Field::Icon); return };
+    let Ok(bytes) = std::fs::read(path) else { s.settings_pages_mut().project.failed.push(Field::Icon); return };
+    set_icon(s, id, Some(format!("data:{mime};base64,{}", encode_base64(&bytes))), tx);
 }
 
 fn set_icon(s: &mut dyn SettingsHost, id: &str, url: Option<String>, tx: &mut Tx) {
-    let color = s.projects().iter().find(|p| p.id == id).map(|p| p.icon.color.clone()).unwrap_or_default();
-    patch(s, id, Field::Icon, json!({ "icon": { "color": color, "override": url.unwrap_or_default() } }), tx);
+    let color = project_by_id(s, id).map(|p| p.icon.color.clone()).unwrap_or_default();
+    patch(s, id, Field::Icon, icon_patch(&color, url.as_deref().unwrap_or("")), tx);
 }
 
 /// Opens Settings on project `dir`'s own General page (Edit project).

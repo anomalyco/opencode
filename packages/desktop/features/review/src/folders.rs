@@ -87,12 +87,6 @@ pub fn expand_folder(host: &mut dyn ReviewHost, sid: &str, path: &str, open: boo
     });
 }
 
-/// Toggles folder `path` in session `sid`'s change tree.
-pub fn toggle_folder(host: &mut dyn ReviewHost, sid: &str, path: &str) {
-    let Some(open) = host.review().sessions.get(sid).map(|sr| !sr.tree.is_expanded(path)) else { return };
-    expand_folder(host, sid, path, open);
-}
-
 pub(crate) fn apply_loaded(
     host: &mut dyn ReviewHost,
     sid: &str,

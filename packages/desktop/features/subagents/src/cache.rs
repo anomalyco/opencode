@@ -19,12 +19,88 @@ struct CachedSubagentCall {
     ran: Option<i64>,
 }
 
-struct SubagentCallSession {
+type ScopeKey = ((u64, u64, u64), String, String);
+
+fn evict_oldest<V>(map: &mut HashMap<ScopeKey, V>, key: &ScopeKey, last_used: impl Fn(&V) -> u64) {
+    if !map.contains_key(key)
+        && map.len() >= CALL_CACHE_KEPT
+        && let Some(oldest) = map.iter().min_by_key(|(_, v)| last_used(v)).map(|(k, _)| k.clone())
+    {
+        map.remove(&oldest);
+    }
+}
+
+struct ScanEntry<T> {
     version: u64,
     first_id: Option<String>,
     len: usize,
-    calls: Vec<CachedSubagentCall>,
+    items: Vec<T>,
     last_used: u64,
+}
+
+/// Bounded 8-entry LRU incremental transcript suffix scanner keyed by `(host, server, session)`.
+pub(crate) struct TranscriptScanCache<T> {
+    map: HashMap<ScopeKey, ScanEntry<T>>,
+    tick: u64,
+}
+
+impl<T: Clone> TranscriptScanCache<T> {
+    pub(crate) fn new() -> Self {
+        Self { map: HashMap::new(), tick: 0 }
+    }
+
+    pub(crate) fn scan(
+        &mut self,
+        host: &dyn SubagentsHost,
+        id: &str,
+        item_mi: impl Fn(&T) -> usize,
+        scan_from: impl Fn(&[Message], usize, &mut Vec<T>),
+    ) -> Vec<T> {
+        let Some(t) = host.transcript(id) else { return Vec::new() };
+        let Some(version) = host.transcript_version(id) else {
+            let mut out = Vec::new();
+            scan_from(&t.messages, 0, &mut out);
+            return out;
+        };
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let scope_key = (host.host_cache_id(), host.server_scope().to_owned(), id.to_owned());
+        evict_oldest(&mut self.map, &scope_key, |v| v.last_used);
+        let first_id = t.messages.first().map(Message::id);
+        if let Some(entry) = self.map.get_mut(&scope_key) {
+            entry.last_used = tick;
+            if entry.version == version && entry.len == t.messages.len() && entry.first_id.as_deref() == first_id {
+                return entry.items.clone();
+            }
+            match host.transcript_changed_from(id, entry.version) {
+                Some(usize::MAX) if entry.len == t.messages.len() && entry.first_id.as_deref() == first_id => {
+                    entry.version = version;
+                    return entry.items.clone();
+                }
+                Some(from) if from > 0 && from <= t.messages.len() && entry.first_id.as_deref() == first_id => {
+                    entry.items.retain(|c| item_mi(c) < from);
+                    scan_from(&t.messages, from, &mut entry.items);
+                    entry.version = version;
+                    entry.len = t.messages.len();
+                    return entry.items.clone();
+                }
+                _ => {}
+            }
+        }
+        let mut items = Vec::new();
+        scan_from(&t.messages, 0, &mut items);
+        self.map.insert(
+            scope_key,
+            ScanEntry {
+                version,
+                first_id: first_id.map(str::to_owned),
+                len: t.messages.len(),
+                items: items.clone(),
+                last_used: tick,
+            },
+        );
+        items
+    }
 }
 
 #[derive(Clone)]
@@ -34,11 +110,9 @@ struct RunningCacheEntry {
     last_used: u64,
 }
 
-type SubagentScopeKey = ((u64, u64, u64), String, String);
-
 thread_local! {
-    static SUBAGENT_CALLS: RefCell<HashMap<SubagentScopeKey, SubagentCallSession>> = RefCell::new(HashMap::new());
-    static RUNNING_CACHE: RefCell<HashMap<SubagentScopeKey, RunningCacheEntry>> = RefCell::new(HashMap::new());
+    static SUBAGENT_CALLS: RefCell<TranscriptScanCache<CachedSubagentCall>> = RefCell::new(TranscriptScanCache::new());
+    static RUNNING_CACHE: RefCell<HashMap<ScopeKey, RunningCacheEntry>> = RefCell::new(HashMap::new());
     static SUBAGENT_LRU_TICK: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -64,56 +138,11 @@ fn scan_subagent_calls(messages: &[Message], from: usize, out: &mut Vec<CachedSu
     }
 }
 
-fn subagent_calls_for(host: &dyn SubagentsHost, id: &str, tick: u64) -> Vec<CachedSubagentCall> {
-    let Some(t) = host.transcript(id) else { return Vec::new() };
-    let Some(version) = host.transcript_version(id) else {
-        let mut out = Vec::new();
-        scan_subagent_calls(&t.messages, 0, &mut out);
-        return out;
-    };
-    let scope_key = (host.host_cache_id(), host.server_scope().to_owned(), id.to_owned());
-    SUBAGENT_CALLS.with_borrow_mut(|map| {
-        if !map.contains_key(&scope_key)
-            && map.len() >= CALL_CACHE_KEPT
-            && let Some(oldest) = map.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
-        {
-            map.remove(&oldest);
-        }
-        let first_id = t.messages.first().map(Message::id);
-        if let Some(entry) = map.get_mut(&scope_key) {
-            entry.last_used = tick;
-            if entry.version == version && entry.len == t.messages.len() && entry.first_id.as_deref() == first_id {
-                return entry.calls.clone();
-            }
-            match host.transcript_changed_from(id, entry.version) {
-                Some(usize::MAX) if entry.len == t.messages.len() && entry.first_id.as_deref() == first_id => {
-                    entry.version = version;
-                    return entry.calls.clone();
-                }
-                Some(from) if from > 0 && from <= t.messages.len() && entry.first_id.as_deref() == first_id => {
-                    entry.calls.retain(|c| c.mi < from);
-                    scan_subagent_calls(&t.messages, from, &mut entry.calls);
-                    entry.version = version;
-                    entry.len = t.messages.len();
-                    return entry.calls.clone();
-                }
-                _ => {}
-            }
-        }
-        let mut calls = Vec::new();
-        scan_subagent_calls(&t.messages, 0, &mut calls);
-        map.insert(
-            scope_key,
-            SubagentCallSession {
-                version,
-                first_id: first_id.map(str::to_owned),
-                len: t.messages.len(),
-                calls: calls.clone(),
-                last_used: tick,
-            },
-        );
-        calls
-    })
+fn store_running_cache(scope_key: ScopeKey, key: (u64, u64, (u64, u64), u64), items: Vec<(Running, Option<i64>)>, tick: u64) {
+    RUNNING_CACHE.with_borrow_mut(|map| {
+        evict_oldest(map, &scope_key, |v| v.last_used);
+        map.insert(scope_key, RunningCacheEntry { key, items, last_used: tick });
+    });
 }
 
 /// The sessions running below `id`, and idle descendants whose tree still runs a background job,
@@ -166,19 +195,11 @@ pub fn running_subagents(host: &dyn SubagentsHost, id: &str) -> Vec<Running> {
     below.retain(|r| *r != id && descends(host, r, id));
     if below.is_empty() {
         if let Some(key) = cache_key {
-            RUNNING_CACHE.with_borrow_mut(|map| {
-                if !map.contains_key(&scope_key)
-                    && map.len() >= CALL_CACHE_KEPT
-                    && let Some(oldest) = map.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
-                {
-                    map.remove(&oldest);
-                }
-                map.insert(scope_key, RunningCacheEntry { key, items: Vec::new(), last_used: tick });
-            });
+            store_running_cache(scope_key, key, Vec::new(), tick);
         }
         return Vec::new();
     }
-    let calls = subagent_calls_for(host, id, tick);
+    let calls = SUBAGENT_CALLS.with_borrow_mut(|c| c.scan(host, id, |c| c.mi, scan_subagent_calls));
     let mut pairs: Vec<(Running, Option<i64>)> = below
         .into_iter()
         .map(|r| {
@@ -202,15 +223,7 @@ pub fn running_subagents(host: &dyn SubagentsHost, id: &str) -> Vec<Running> {
     pairs.sort_by(|(a, _), (b, _)| (a.started, &a.session).cmp(&(b.started, &b.session)));
     let out: Vec<Running> = pairs.iter().map(|(r, _)| r.clone()).collect();
     if let Some(key) = cache_key {
-        RUNNING_CACHE.with_borrow_mut(|map| {
-            if !map.contains_key(&scope_key)
-                && map.len() >= CALL_CACHE_KEPT
-                && let Some(oldest) = map.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
-            {
-                map.remove(&oldest);
-            }
-            map.insert(scope_key, RunningCacheEntry { key, items: pairs, last_used: tick });
-        });
+        store_running_cache(scope_key, key, pairs, tick);
     }
     out
 }

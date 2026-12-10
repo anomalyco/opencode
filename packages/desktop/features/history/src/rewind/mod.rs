@@ -84,22 +84,15 @@ pub struct RewindState {
 
 impl RewindState {
     /// A rewind, undo or redo of `session` is on its way: another waits for it.
-    pub fn busy(&self, session: &str) -> bool {
-        self.sessions.get(session).is_some_and(SessionRevert::running)
-    }
-
+    pub fn busy(&self, session: &str) -> bool { self.sessions.get(session).is_some_and(SessionRevert::running) }
     /// True while a stop-induced prompt take-back is active for `session`.
     pub fn taking_back(&self, session: &str) -> bool {
         self.taking.get(session).is_some_and(|tb| !matches!(tb.state, opencode_runtime::machines::take_back::State::Idle))
     }
-
     pub fn menu_is(&self, session: &str, message_id: &str) -> bool {
         self.menu.as_ref().is_some_and(|(s, m)| s == session && m == message_id)
     }
-
-    pub fn menu_open_on(&self, message_id: &str) -> bool {
-        self.menu.as_ref().is_some_and(|(_, m)| m == message_id)
-    }
+    pub fn menu_open_on(&self, message_id: &str) -> bool { self.menu.as_ref().is_some_and(|(_, m)| m == message_id) }
 }
 
 /// Object-safe host boundary for session timeline Rewind (`/undo`, `/redo`, `"Reverted"` toast,
@@ -107,87 +100,38 @@ impl RewindState {
 pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn rewind(&self) -> &RewindState;
     fn rewind_mut(&mut self) -> &mut RewindState;
-
-    /// Metadata for `session`, if known.
     fn session(&self, session: &str) -> Option<&SessionInfo>;
-    /// Sets `SessionInfo::revert` for `session`.
     fn set_session_revert(&mut self, session: &str, revert: Option<String>);
-
-    /// Loaded transcript for `session`, if any.
     fn transcript(&self, session: &str) -> Option<&Transcript>;
-    /// Mutable loaded transcript for `session` (used when committing a staged revert locally).
     fn transcript_mut(&mut self, session: &str) -> Option<&mut Transcript>;
-    /// Undelivered inbox for `session`, if any.
     fn inbox(&self, session: &str) -> Option<&Inbox>;
-    /// Mutable undelivered inbox for `session` (used when withdrawing or committing a revert).
     fn inbox_mut(&mut self, session: &str) -> Option<&mut Inbox>;
-
-    /// Captures `session`'s current composer draft, attachments, and quotes (live composer or parked).
     fn capture_draft(&self, session: &str) -> SavedDraft;
-    /// Applies `draft` to `session`'s composer (live if active, or parked for when it opens).
     fn apply_draft(&mut self, session: &str, draft: SavedDraft);
-    /// Exits shell mode in the composer when restoring a non-shell prompt draft.
     fn exit_shell(&mut self) {}
-    /// Display title for a `@session:<id>` mention pill when restoring a prompt draft.
-    fn mention_title(&self, _session_id: &str) -> Option<String> {
-        None
-    }
-    /// Resolves a skill name or id to its canonical skill id when restoring `@skill` pills.
-    fn resolve_skill_id(&self, _name_or_id: &str) -> Option<&str> {
-        None
-    }
-
-    /// Removes all running session IDs belonging to `session`'s root family and returns them for rollback.
-    fn stop_running_family(&mut self, _session: &str) -> Vec<String> {
-        Vec::new()
-    }
-    /// Restores previously stopped session IDs on rollback.
+    fn mention_title(&self, _session_id: &str) -> Option<String> { None }
+    fn resolve_skill_id(&self, _name_or_id: &str) -> Option<&str> { None }
+    fn stop_running_family(&mut self, _session: &str) -> Vec<String> { Vec::new() }
     fn restore_running(&mut self, _sessions: Vec<String>) {}
-    /// Whether the host runs in fixture or storybook mode (server writes succeed immediately locally).
-    fn is_simulated(&self) -> bool {
-        false
-    }
-    /// Drops queued local playback events for `session` in fixture/storybook mode.
+    fn is_simulated(&self) -> bool { false }
     fn clear_playback(&mut self, _session: &str) {}
-
-    /// Dispatches a tracked server write; returns `false` when the write could not be sent.
-    fn send_write(&mut self, _write: Write) -> bool {
-        false
-    }
-    /// Current status line text used as the fallback reason when [`Self::send_write`] returns `false`.
-    fn status_text(&self) -> &str {
-        ""
-    }
-    /// Formats a server [`WireError`] into a user-facing message.
-    fn format_wire_error(&self, err: &WireError) -> String {
-        err.to_string()
-    }
-    /// Notifies peer windows that shared session/revert state changed.
+    fn send_write(&mut self, _write: Write) -> bool { false }
+    fn status_text(&self) -> &str { "" }
+    fn format_wire_error(&self, err: &WireError) -> String { err.to_string() }
     fn touch_peer(&mut self) {}
-
-    /// Shows the `"Reverted"` toast with an `"Undo"` action bound to `undo`, returning its toast ID.
     fn toast_rewound(&mut self, undo: UndoRewind) -> u64;
-    /// Dismisses a specific toast by ID (on rollback).
     fn toast_dismiss_id(&mut self, id: u64);
-    /// Dismisses the current toast if it is an `UndoRewind` toast for `session`.
     fn dismiss_rewound_toast(&mut self, session: &str);
-
-    /// Whether a popup menu is currently open at `anchor`.
-    fn popup_open_at(&self, _anchor: &str) -> bool {
-        false
-    }
-    /// Dismisses the currently open popup menu.
+    fn popup_open_at(&self, _anchor: &str) -> bool { false }
     fn dismiss_popup(&mut self, _tx: &mut Tx) {}
-    /// Opens `menu` anchored at `anchor` for `(session, message_id)`, calling
-    /// [`on_message_menu_picked`] when the popup settles.
     fn open_message_popup(&mut self, _menu: Menu, _anchor: String, _session: String, _message_id: String, _tx: &mut Tx) {}
-
-    /// Message action: moves an undelivered steer to the queue (`"queue"`).
     fn queue_pending(&mut self, _session: &str, _message_id: &str) {}
-    /// Message action: withdraws/deletes an undelivered steer (`"delete"`).
     fn withdraw_pending(&mut self, _session: &str, _message_id: &str) {}
-    /// Message action: forks `session` from delivered user message `message_id` (`"fork"`).
     fn fork_from_message(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
+}
+
+fn session_revert_owned(host: &dyn RewindHost, session: &str) -> Option<String> {
+    host.session(session).and_then(|i| i.revert().map(str::to_owned))
 }
 
 /// Whether `session` is a root session (subagent sessions hide rewind and fork).
@@ -291,7 +235,7 @@ pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx
         return;
     };
 
-    let prior = host.session(session).and_then(|i| i.revert().map(str::to_owned));
+    let prior = session_revert_owned(host, session);
     let prior_draft = host.capture_draft(session);
     let restored = draft_from_message(host, message_id, &body);
     let stopped = host.stop_running_family(session);
@@ -335,9 +279,7 @@ pub fn redo_revert(host: &mut dyn RewindHost, _tx: &mut Tx) -> bool {
     if !can_rewind_session(host, &session) || host.rewind().busy(&session) {
         return false;
     }
-    let Some(prior) = host.session(&session).and_then(|i| i.revert().map(str::to_owned)) else {
-        return false;
-    };
+    let Some(prior) = session_revert_owned(host, &session) else { return false };
     host.set_session_revert(&session, None);
     let rollback = Rollback { revert: Some(prior), ..Rollback::default() };
     let now = host.clock();
@@ -360,7 +302,7 @@ pub fn undo_rewind(host: &mut dyn RewindHost, undo: UndoRewind, _tx: &mut Tx) {
         _ => return,
     };
     let rollback = Rollback {
-        revert: host.session(&undo.session).and_then(|i| i.revert().map(str::to_owned)),
+        revert: session_revert_owned(host, &undo.session),
         draft: Some(host.capture_draft(&undo.session)),
         ..Rollback::default()
     };
@@ -477,9 +419,7 @@ pub fn set_session_revert(host: &mut dyn RewindHost, session: &str, revert: Opti
 /// Commits a staged revert locally right before sending a new prompt (`composer/submit.ts`),
 /// so the reverted tail is dropped and the new prompt isn't hidden behind the old boundary.
 pub fn commit_staged_revert(host: &mut dyn RewindHost, session: &str) -> bool {
-    let Some(boundary) = host.session(session).and_then(|i| i.revert().map(str::to_owned)) else {
-        return false;
-    };
+    let Some(boundary) = session_revert_owned(host, session) else { return false };
     host.set_session_revert(session, None);
     step_revert(host, session, Event::Committed);
     if let Some(inbox) = host.inbox_mut(session) {
@@ -552,7 +492,7 @@ pub fn read_sessions(host: &mut dyn RewindHost) {
         .sessions
         .iter()
         .filter(|(_, r)| r.doubtful())
-        .map(|(id, _)| (id.clone(), h.session(id).and_then(|i| i.revert().map(str::to_owned))))
+        .map(|(id, _)| (id.clone(), session_revert_owned(h, id)))
         .collect();
     for (sid, revert) in doubtful {
         step_revert(host, &sid, Event::Read(revert));

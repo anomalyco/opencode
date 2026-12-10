@@ -78,7 +78,6 @@ enum SinkState {
 
 enum SinkEvent {
     Probe { available: bool },
-    Install(Option<Box<dyn Sink>>),
 }
 
 enum SinkEffect {
@@ -99,13 +98,6 @@ fn step_sink(state: &mut SinkState, event: SinkEvent) -> SinkEffect {
                 *state = SinkState::Unavailable;
                 SinkEffect::None
             }
-        }
-        SinkEvent::Install(sink) => {
-            *state = match sink {
-                Some(sink) => SinkState::Ready(sink),
-                None => SinkState::Unavailable,
-            };
-            SinkEffect::None
         }
     }
 }
@@ -172,11 +164,6 @@ impl Notifier {
     /// Whether this window posts to the system's notifications.
     pub fn shows(&self) -> bool {
         matches!(self.state, SinkState::Ready(_))
-    }
-
-    /// Replaces the notification sink directly (for custom platform sinks or harnesses).
-    pub fn set_sink(&mut self, sink: Option<Box<dyn Sink>>) {
-        step_sink(&mut self.state, SinkEvent::Install(sink));
     }
 
     /// A click on a notification, from any thread: it waits for its window's poll.

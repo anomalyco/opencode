@@ -37,7 +37,7 @@ use serde_json::Value;
 use opencode_runtime::composer_mode::Mode;
 
 pub use copies::{Copies, ask_copy, poll_copies};
-pub use doc::{load_window_raw, read_window, read_window_json, save_window_draft, save_window_key, window_drafts};
+pub use doc::{load_window_raw, read_window, save_window_draft, save_window_key, window_drafts};
 pub use draft_doc::{Blobs, Decoded, Parts, decode as decode_draft, encode as encode_draft, poll_draft_files};
 pub use host::RestoreHost;
 pub use parked::{
@@ -369,22 +369,27 @@ pub fn resume_settings_page(host: &mut dyn RestoreHost) {
     }
 }
 
+fn flush_persisted(host: &mut dyn RestoreHost) {
+    if !host.persists() {
+        return;
+    }
+    host.leave_queue_edits();
+    let _ = show_draft(host);
+    hydrate_restore(host);
+    poll_restore_now(host);
+    places::flush_places(host);
+    undo::flush_undo(host);
+    preview::poll_preview(host, true);
+    host.flush_persisted_terminals();
+}
+
 /// When the window closes: the newest draft goes out to the storage, which lands it at once.
 pub fn save_on_close(host: &mut dyn RestoreHost) {
     // A tab on its way out takes its window back, and a gap it opened in another closes.
     host.before_close();
     // A delete waiting on this window's toast goes now: the toast goes with the window.
     host.commit_pending_undos();
-    if host.persists() {
-        host.leave_queue_edits();
-        let _ = show_draft(host);
-        hydrate_restore(host);
-        poll_restore_now(host);
-        places::flush_places(host);
-        undo::flush_undo(host);
-        preview::poll_preview(host, true);
-        host.flush_persisted_terminals();
-    }
+    flush_persisted(host);
     host.after_close();
     host.storage_flush(FlushReason::Close, false);
 }
@@ -395,16 +400,7 @@ pub fn save_on_close(host: &mut dyn RestoreHost) {
 pub fn save_on_quit(host: &mut dyn RestoreHost) {
     // A delete waiting on this window's toast goes now.
     host.commit_pending_undos();
-    if host.persists() {
-        host.leave_queue_edits();
-        let _ = show_draft(host);
-        hydrate_restore(host);
-        poll_restore_now(host);
-        places::flush_places(host);
-        undo::flush_undo(host);
-        preview::poll_preview(host, true);
-        host.flush_persisted_terminals();
-    }
+    flush_persisted(host);
     host.notify_quitting();
     host.after_quit();
 }

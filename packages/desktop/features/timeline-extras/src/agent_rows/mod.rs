@@ -108,16 +108,6 @@ pub struct Live {
 }
 
 impl Live {
-    /// Records when subagent tool call `id` began (also used by steered-subagent stories).
-    pub fn record_call(&mut self, id: String, at_ms: i64) {
-        self.called.insert(id, at_ms);
-    }
-
-    /// When subagent tool call `id` began, if observed live.
-    pub fn call_started_at(&self, id: &str) -> Option<i64> {
-        self.called.get(id).copied()
-    }
-
     /// When subagent session `id`'s current live run started, if observed live.
     pub fn started_at(&self, id: &str) -> Option<i64> {
         match self.runs.get(id) {
@@ -169,10 +159,6 @@ impl Live {
         }
     }
 
-    /// Drops `child`'s step log so its row reads steps from a freshly loaded transcript.
-    pub fn forget_steps(&mut self, child: &str) {
-        self.steps.remove(child);
-    }
 }
 
 /// One session's latest steps and when each came, newest last, and the steps it let go of.

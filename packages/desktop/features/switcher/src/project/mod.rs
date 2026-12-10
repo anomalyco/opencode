@@ -24,8 +24,8 @@ pub use branches::{List as BranchList, apply_answer as apply_branch_answer, open
 pub use servers::{Kind as ServerKind, Listed as ListedServer, poll};
 pub use view::view;
 
-use crate::entries::{move_for, target};
-use crate::{PROJECT_OVERLAY_ID, search_fold};
+use crate::entries::move_for;
+use crate::{PROJECT_OVERLAY_ID, search_fold, step_list_nav};
 
 /// Object-safe host boundary for the project, worktree, server, and base-branch location switcher.
 pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
@@ -657,16 +657,7 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
     if let Some(mv) = move_for(ev) {
         let list_rows = rows(host);
         let lit = active(host, &list_rows);
-        let from = list_rows.iter().position(|r| Some(&r.key) == lit.as_ref()).unwrap_or(0);
-        let sections: Vec<&str> = list_rows.iter().map(|r| r.section).collect();
-        if let Some(i) = target(&sections, from, mv) {
-            let key = list_rows[i].key.clone();
-            tx.instant();
-            if i == 0 {
-                tx.scroll_to_y("project-switcher-scroll", 0.0);
-            } else {
-                tx.scroll_into_view_in("project-switcher-scroll", format!("psw-{key}"));
-            }
+        if let Some((_, key)) = step_list_nav(&list_rows, lit.as_deref(), mv, "project-switcher-scroll", "psw-", |r| &r.key, |r| r.section, tx) {
             host.project_switcher_mut().activate(key);
         }
         return true;

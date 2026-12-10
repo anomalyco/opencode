@@ -25,11 +25,6 @@ pub fn send_write(_host: &dyn SubagentsHost, session: &str, prompt: Prompt) -> W
     Write::Send { session: session.to_owned(), prompt }
 }
 
-/// Whether the open page is a subagent's with nothing typed in its composer.
-pub fn composer_empty(host: &dyn SubagentsHost) -> bool {
-    subagent_page(host).is_some() && host.composer_is_empty()
-}
-
 /// Esc on a subagent's page: back to the session that started it
 /// (`packages/app/src/session/composer/region.tsx:201-205`).
 pub fn esc(host: &mut dyn SubagentsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {

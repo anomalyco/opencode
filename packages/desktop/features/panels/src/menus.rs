@@ -176,28 +176,6 @@ pub(crate) fn add_menu_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx
     }
 }
 
-pub fn new_tab_view<H: PanelsHost + 'static>(
-    host: &H,
-    p: &Pal,
-    reg: &ResolvedRegion,
-    pane: SessionPane,
-    pane_w: f32,
-) -> El {
-    let pose_enabled = launcher_pose_scroll(host.knobs());
-    new_tab_view_in_pane(
-        host,
-        p,
-        reg,
-        pane,
-        pane_w,
-        LauncherPoseInput {
-            pose_enabled,
-            is_owner: false,
-            env_scale: 1.0,
-        },
-    )
-}
-
 pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
     host: &H,
     p: &Pal,

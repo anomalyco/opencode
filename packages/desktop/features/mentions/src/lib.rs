@@ -101,13 +101,10 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn mentions_mut(&mut self) -> &mut Mentions;
 
     /// Active server key that mention catalogs and search results belong to.
-    fn server_key(&self) -> ServerKey {
-        ServerKey::sidecar()
-    }
+    fn server_key(&self) -> ServerKey { ServerKey::sidecar() }
 
     fn session_refs(&self) -> &refs::Lookups;
     fn session_refs_mut(&mut self) -> &mut refs::Lookups;
-
     fn composer(&self) -> &TextEdit;
     fn composer_mut(&mut self) -> &mut TextEdit;
 
@@ -120,76 +117,40 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// All loaded session metadata.
     fn sessions(&self) -> &[SessionInfo];
     /// Effective clamped recency timestamp for ordering `session` (`recent_page.active_ms`).
-    fn session_active_ms(&self, session: &SessionInfo) -> i64 {
-        session.active_ms()
-    }
+    fn session_active_ms(&self, session: &SessionInfo) -> i64 { session.active_ms() }
     /// Whether session `id` is currently running (used for session chips).
-    fn is_session_live(&self, id: &str) -> bool {
-        let _ = id;
-        false
-    }
+    fn is_session_live(&self, _id: &str) -> bool { false }
     /// Project ID associated with `dir`, if any.
-    fn project_id_at(&self, dir: &str) -> Option<String> {
-        let _ = dir;
-        None
-    }
+    fn project_id_at(&self, _dir: &str) -> Option<String> { None }
     /// Display label for `session`'s project (defaults to directory basename).
-    fn project_label(&self, session: &SessionInfo) -> String {
-        opencode_kit::path::basename(&session.directory).to_owned()
-    }
+    fn project_label(&self, session: &SessionInfo) -> String { opencode_kit::path::basename(&session.directory).to_owned() }
     /// Whether `id` is currently open in a session tab.
-    fn is_session_tab_open(&self, id: &str) -> bool {
-        let _ = id;
-        false
-    }
+    fn is_session_tab_open(&self, _id: &str) -> bool { false }
     /// Cache-invalidation stamp for loaded sessions, projects, and tabs.
-    fn sessions_stamp(&self) -> SessionsStamp {
-        SessionsStamp::default()
-    }
+    fn sessions_stamp(&self) -> SessionsStamp { SessionsStamp::default() }
     /// Side-region tab keys `(strip_keys, active_key)` for the routed session, used to surface
     /// open `"file:"` tabs as recent mentions via `opencode_search::file_rank::file_tab_path`.
-    fn side_tab_keys(&self) -> Option<(Vec<String>, Option<String>)> {
-        None
-    }
+    fn side_tab_keys(&self) -> Option<(Vec<String>, Option<String>)> { None }
 
     /// Live OpenCode server connection for `/api/agent`, `/api/skill`, `/api/reference`,
     /// `/api/fs/find`, and `/api/session` searches.
-    fn live_server(&self) -> Option<Server> {
-        None
-    }
+    fn live_server(&self) -> Option<Server> { None }
     /// Sends a background read request (such as `Request::Lookup` or `Request::Info`).
-    fn send_request(&self, req: Request) {
-        let _ = req;
-    }
+    fn send_request(&self, _req: Request) {}
     /// Inserts placeholder or found `SessionInfo` before navigating to an unloaded session.
-    fn push_session_info(&mut self, info: SessionInfo) {
-        let _ = info;
-    }
+    fn push_session_info(&mut self, _info: SessionInfo) {}
     /// Requests metadata for an unloaded session `id` (defaults to `Request::Info`).
-    fn fetch_session_info(&self, id: &str) {
-        self.send_request(Request::Info(id.to_owned()));
-    }
+    fn fetch_session_info(&self, id: &str) { self.send_request(Request::Info(id.to_owned())); }
 
     /// Opens session `id` (invoked when a session mention badge is pressed).
     fn open_session(&mut self, id: &str, tx: &mut Tx);
     /// Opens file `path` in the host, if supported.
-    fn open_file(&mut self, path: &str, tx: &mut Tx) {
-        let _ = (path, tx);
-    }
+    fn open_file(&mut self, _path: &str, _tx: &mut Tx) {}
     /// Opens a right-click context menu at `press`, invoking `on_pick` with the selected item id
     /// (or `None` when dismissed).
-    fn open_context_menu(
-        &mut self,
-        _spec: ContextMenuSpec,
-        _press: PointerPress,
-        _tx: &mut Tx,
-        _on_pick: ContextMenuPick,
-    ) {
-    }
+    fn open_context_menu(&mut self, _spec: ContextMenuSpec, _press: PointerPress, _tx: &mut Tx, _on_pick: ContextMenuPick) {}
     /// Whether picking a popover row should focus the composer.
-    fn auto_focus_composer(&self, tx: &Tx) -> bool {
-        !opencode_ui::style::touch_controls() || tx.by_keys()
-    }
+    fn auto_focus_composer(&self, tx: &Tx) -> bool { !opencode_ui::style::touch_controls() || tx.by_keys() }
 
     /// The open `@` context popover's query (`None` when closed).
     fn mention_query(&self) -> Option<&str>;
@@ -202,34 +163,19 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// User picked suggestion row `key`.
     fn suggest_pick(&mut self, key: &str, tx: &mut Tx);
     /// Search input used by [`list::suggest_search`] (commands menu and prompt history).
-    fn suggest_search_mut(&mut self) -> &mut TextEdit {
-        &mut self.mentions_mut().scratch_search
-    }
+    fn suggest_search_mut(&mut self) -> &mut TextEdit { &mut self.mentions_mut().scratch_search }
     /// Search input text changed in [`list::suggest_search`].
-    fn suggest_query(&mut self, tx: &mut Tx) {
-        let _ = tx;
-    }
+    fn suggest_query(&mut self, _tx: &mut Tx) {}
     /// Key event in [`list::suggest_search`] or while the mentions popover is open.
-    fn suggest_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        let _ = (ev, tx);
-        false
-    }
+    fn suggest_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
     /// Opens the `@` mentions popover in the host's suggestion machine.
-    fn open_mentions_popover(&mut self, tx: &mut Tx) {
-        let _ = tx;
-    }
+    fn open_mentions_popover(&mut self, _tx: &mut Tx) {}
     /// Dismisses the active suggestion popover in the host's suggestion machine.
-    fn dismiss_suggestions(&mut self, tx: &mut Tx) {
-        let _ = tx;
-    }
+    fn dismiss_suggestions(&mut self, _tx: &mut Tx) {}
     /// Current prompt attachments available for `@` mentioning (`opencode#68157`).
-    fn mention_attachments(&self) -> Vec<AttachedItem> {
-        Vec::new()
-    }
+    fn mention_attachments(&self) -> Vec<AttachedItem> { Vec::new() }
     /// Called after [`pick`] inserts a mention pill into the composer.
-    fn on_mention_inserted(&mut self, item: &Item) {
-        let _ = item;
-    }
+    fn on_mention_inserted(&mut self, _item: &Item) {}
 }
 
 #[derive(Default)]
@@ -671,38 +617,26 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
     let (changed, effects) = {
         let m = host.mentions_mut();
         let mut changed = indexed;
+        let mut effects = Vec::new();
         if let Some((srv, attempt, agents, skills, references)) = catalog {
             // A failed read keeps what was there, as Desktop's location data does, rather than
             // settling on an empty list.
             let failed = agents.is_none() || skills.is_none() || references.is_none();
             if let Some(entry) = m.by_server.get_mut(&srv) {
                 if matches!(&entry.catalog, search::Catalog::Reading { attempt: a, .. } if *a == attempt) {
-                    if let Some(agents) = agents {
-                        entry.agents = agents;
-                    }
-                    if let Some(skills) = skills {
-                        entry.skills = skills;
-                    }
-                    if let Some(references) = references {
-                        entry.references = references;
-                    }
+                    if let Some(a) = agents { entry.agents = a; }
+                    if let Some(s) = skills { entry.skills = s; }
+                    if let Some(r) = references { entry.references = r; }
                     *m.cache.get_mut() = Default::default();
                     changed |= srv == active_server;
                 }
                 search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Answered { attempt, failed });
             }
         }
-        let mut effects = Vec::new();
-        if let Some((srv, attempt, paths)) = files
-            && m.search_server.as_ref() == Some(&srv)
-        {
-            let before = m.search.clone();
-            effects.extend(search::step(&mut m.seq, &mut m.search, search::Event::Files { attempt, paths }));
-            changed |= m.search != before;
+        if let Some((srv, attempt, paths)) = files && m.search_server.as_ref() == Some(&srv) {
+            changed |= step_mention_reply(m, search::Event::Files { attempt, paths }, &mut effects);
         }
-        if let Some((srv, attempt, list)) = sessions
-            && m.search_server.as_ref() == Some(&srv)
-        {
+        if let Some((srv, attempt, list)) = sessions && m.search_server.as_ref() == Some(&srv) {
             if let Some(list) = list
                 && matches!(&m.search, search::Search::Active { sessions: search::Sessions::Loading { attempt: current, .. }, .. } if *current == attempt)
             {
@@ -713,9 +647,7 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
             effects.extend(search::step(&mut m.seq, &mut m.search, search::Event::Sessions { attempt }));
         }
         if m.search.next_due().is_some_and(|due| now + 1e-9 >= due) {
-            let before = m.search.clone();
-            effects.extend(search::step(&mut m.seq, &mut m.search, search::Event::Due { now }));
-            changed |= m.search != before;
+            changed |= step_mention_reply(m, search::Event::Due { now }, &mut effects);
         }
         (changed, effects)
     };
@@ -780,12 +712,10 @@ fn prepare_view(host: &dyn MentionsHost, p: &Pal, width: f32, boundary: Option<f
     Some((spec, rows, active))
 }
 
-fn on_pointed(host: &mut dyn MentionsHost, key: &str, tx: &mut Tx) {
-    host.suggest_pointed(key, tx);
-}
-
-fn on_pick(host: &mut dyn MentionsHost, key: &str, tx: &mut Tx) {
-    host.suggest_pick(key, tx);
+fn step_mention_reply(m: &mut Mentions, ev: search::Event<'_>, effects: &mut Vec<search::Effect>) -> bool {
+    let before = m.search.clone();
+    effects.extend(search::step(&mut m.seq, &mut m.search, ev));
+    m.search != before
 }
 
 /// The popover over the composer, full width, 8 points up: rows of icon, label and a muted
@@ -794,5 +724,5 @@ pub fn view<H: MentionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El>
     s.mention_query()?;
     let width = cx.layout_size("composer").map_or(0.0, |[w, _]| w);
     let (spec, rows, active) = prepare_view(s, p, width, list::boundary(cx))?;
-    Some(popup(p, spec, rows, active.as_deref(), |s: &mut H, key, tx| on_pointed(s, key, tx), |s: &mut H, key, tx| on_pick(s, key, tx)))
+    Some(popup(p, spec, rows, active.as_deref(), |s: &mut H, key, tx| s.suggest_pointed(key, tx), |s: &mut H, key, tx| s.suggest_pick(key, tx)))
 }

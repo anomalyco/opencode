@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use opencode_ui::keymap::Bind;
-use rune::{Anim, Color, Drag, El, IconSource, PointerPress, ScrollFade, TextStyle, Tx, WheelEvent, el, icon, row, text};
+use rune::{Anim, Color, Drag, El, PointerPress, ScrollFade, TextStyle, Tx, WheelEvent, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
@@ -130,36 +130,27 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
             on_strip_layout(&laid_at, slot, &sid, lead, &laid_key, w, tx);
         });
 
+    let make_close = |closed_w: f32, idx: usize| MouseClose {
+        session_id: session_id.to_owned(),
+        pane_w,
+        closed_w,
+        is_last: idx + 1 == total_tabs,
+        overflowing,
+        remaining: total_tabs.saturating_sub(1),
+        gap: 8.0,
+    };
     let mut tab_idx = 0usize;
     for (entry, lead_el) in entries.iter().zip(leads) {
         let dragging = host.side().pane_drag.dragging() == Some(entry.key.as_str());
         let width = widths.next().unwrap_or(TAB_MIN_W);
-        let close_meta = MouseClose {
-            session_id: session_id.to_owned(),
-            pane_w,
-            closed_w: width,
-            is_last: tab_idx + 1 == total_tabs,
-            overflowing,
-            remaining: total_tabs.saturating_sub(1),
-            gap: 8.0,
-        };
-        list = list.child(tab_trigger::<H>(p, pane, entry, lead_el, width, active_of(entry), focused, dragging, close_meta));
+        list = list.child(tab_trigger::<H>(p, pane, entry, lead_el, width, active_of(entry), focused, dragging, make_close(width, tab_idx)));
         tab_idx += 1;
     }
 
     for nt in live_new {
         let width = widths.next().unwrap_or(TAB_MIN_W);
         let active = shown_new_id == Some(nt.id.as_str());
-        let close_meta = MouseClose {
-            session_id: session_id.to_owned(),
-            pane_w,
-            closed_w: width,
-            is_last: tab_idx + 1 == total_tabs,
-            overflowing,
-            remaining: total_tabs.saturating_sub(1),
-            gap: 8.0,
-        };
-        list = list.child(new_tab_trigger::<H>(p, pane, &nt.id, width, active, focused, close_meta));
+        list = list.child(new_tab_trigger::<H>(p, pane, &nt.id, width, active, focused, make_close(width, tab_idx)));
         tab_idx += 1;
     }
 
@@ -195,19 +186,10 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
         .child(viewport)
         .child({
             let menu_open = matches!(host.side().menu, SideMenu::Add { pane: mp, .. } if mp == pane);
-            let mut add = el()
-                .key(format!("side-add-{slug}"))
-                .role("button")
-                .label_static(opencode_i18n::t!("session.tab.add"))
+            let mut add = strip_icon_btn(p, format!("side-add-{slug}"), opencode_i18n::t!("session.tab.add"), 28.0, 6.0)
                 .expanded(menu_open)
-                .size(28.0, 28.0)
-                .radius(6.0)
-                .center()
                 .focus_inset(p)
                 .fill(if menu_open { p.pressed } else { Color::TRANSPARENT })
-                .hover(p.hover)
-                .press(p.pressed)
-                .hover_motion(INSTANT, INSTANT)
                 .on_press(move |s: &mut H, tx: &mut Tx| on_toggle_add_menu(s, pane, tx))
                 .on_secondary_press(move |s: &mut H, _: PointerPress, tx: &mut Tx| on_open_add_menu(s, pane, tx))
                 .child(icon(&ic::PLUS, 16.0).color(if menu_open { p.icon } else { p.icon_muted }));
@@ -233,17 +215,9 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
 
     if pane == SessionPane::Bottom {
         bar = bar.child(
-            el().key("bottom-hide")
-                .role("button")
-                .label_static(opencode_i18n::t!("session.panel.bottom.hide"))
+            strip_icon_btn(p, "bottom-hide", opencode_i18n::t!("session.panel.bottom.hide"), 28.0, 6.0)
                 .help(opencode_i18n::t!("session.panel.bottom.hide"))
                 .help_keys(Bind::BottomToggle.keycaps())
-                .size(28.0, 28.0)
-                .radius(6.0)
-                .center()
-                .hover(p.hover)
-                .press(p.pressed)
-                .hover_motion(INSTANT, INSTANT)
                 .on_press(|s: &mut H, tx: &mut Tx| toggle_bottom_region(s, tx))
                 .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted)),
         );
@@ -318,24 +292,44 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
         bar = bar.child(grip);
         if entry.tab.can_close() {
             bar = bar.child(
-                el().key(format!("side-compact-close-{}", safe_id(&entry.key)))
-                    .role("button")
-                    .label_static(opencode_i18n::t!("common.close"))
+                strip_icon_btn(p, format!("side-compact-close-{}", safe_id(&entry.key)), opencode_i18n::t!("common.close"), 20.0, 4.0)
                     .help(opencode_i18n::t!("common.close"))
-                    .size(20.0, 20.0)
-                    .radius(4.0)
-                    .center()
-                    .hover(p.hover)
-                    .press(p.pressed)
-                    .hover_motion(INSTANT, INSTANT)
-                    .on_press(move |s: &mut H, tx: &mut Tx| {
-                        close_side_tab(s, &close_key, tx);
-                    })
+                    .on_press(move |s: &mut H, tx: &mut Tx| close_side_tab(s, &close_key, tx))
                     .child(icon(&ic::CLOSE, 12.0).color(p.icon_muted)),
             );
         }
     }
     bar
+}
+
+fn strip_icon_btn(p: &Pal, key: impl Into<String>, label: &'static str, size: f32, radius: f32) -> El {
+    el().key(key)
+        .role("button")
+        .label_static(label)
+        .size(size, size)
+        .radius(radius)
+        .center()
+        .hover(p.hover)
+        .press(p.pressed)
+        .hover_motion(INSTANT, INSTANT)
+}
+
+fn tab_pill_shell(p: &Pal, key: String, width: f32, pl: f32, pr: f32, active: bool) -> El {
+    row()
+        .key(key)
+        .role("tab")
+        .h(28.0)
+        .w(width)
+        .pl(pl)
+        .pr(pr)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .focus_inset(p)
+        .hover_group()
+        .fill(if active { p.layer2 } else { Color::TRANSPARENT })
+        .hover(if active { p.layer2 } else { p.hover })
+        .hover_motion(INSTANT, INSTANT)
 }
 
 fn new_tab_trigger<H: PanelsHost + 'static>(
@@ -353,22 +347,8 @@ fn new_tab_trigger<H: PanelsHost + 'static>(
     let close_nid = nid.to_owned();
     let middle_nid = nid.to_owned();
     let shown = active && focused;
-    row()
-        .key(format!("side-new-{nid}"))
-        .role("tab")
+    tab_pill_shell(p, format!("side-new-{nid}"), width, 10.0, 4.0, active)
         .label_static(opencode_i18n::t!("session.tab.new"))
-        .h(28.0)
-        .w(width)
-        .pl(10.0)
-        .pr(4.0)
-        .gap(6.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .hover_group()
-        .fill(if active { p.layer2 } else { Color::TRANSPARENT })
-        .hover(if active { p.layer2 } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
         // Selected as the mouse button goes down, as the pane's other tabs are (Kobalte's
         // `Tabs.Trigger`); a key or a tap selects it on the press.
         .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| side_new_tab_gesture(s, pane, &drag_nid, shown, d, tx))
@@ -421,8 +401,8 @@ fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
         // `packages/gui-plugins/src/context/renderer.tsx:23`: `gap-2` (8 pt) between 16 pt ring and title.
         (true, _) if entry.plugin == "context" => 24.0 + title,
         (true, _) => 22.0 + title,
-        (false, Some(glyph)) if entry.tab.file.is_some() => tab_icon_size(entry, glyph) + 8.0 + title,
-        (false, Some(glyph)) => tab_icon_size(entry, glyph) + 6.0 + title,
+        (false, Some(_)) if entry.tab.file.is_some() => 16.0 + 8.0 + title,
+        (false, Some(_)) => 16.0 + 6.0 + title,
         (false, None) => title,
     };
     let badge = entry
@@ -433,12 +413,6 @@ fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     let start = if !lead && entry.tab.file.is_some() { 8.0 } else { 10.0 };
     let end = if entry.tab.can_close() { CLOSE_END } else { 10.0 };
     start + body + badge + end
-}
-
-/// A tab icon's size: Review (`review/renderer.tsx:188`), Files (`file/renderer.tsx:457`),
-/// file badges, and browser page icons all render at 16 pt (`Icon` default `size="small"` = 16 px).
-fn tab_icon_size(_entry: &ResolvedEntry, _glyph: &IconSource) -> f32 {
-    16.0
 }
 
 /// One tab of a pane's strip (`PanelTrigger`): 28 tall, 10 in, 72 at the narrowest, the
@@ -476,23 +450,16 @@ fn tab_trigger<H: PanelsHost + 'static>(
     };
 
     let is_file = lead.is_none() && entry.tab.file.is_some();
-    let mut pill = row()
-        .key(format!("side-tab-{id}"))
-        .role("tab")
-        .label(entry.tab.title.clone())
-        .h(28.0)
-        .w(width)
-        .pl(if is_file { 8.0 } else { 10.0 })
-        .pr(if entry.tab.can_close() { 4.0 } else { 10.0 })
-        .gap(6.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .hover_group()
-        .fill(if active { p.layer2 } else { Color::TRANSPARENT })
-        .hover(if active { p.layer2 } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
-        .opacity(if dragging { 0.4 } else { 1.0 })
+    let mut pill = tab_pill_shell(
+        p,
+        format!("side-tab-{id}"),
+        width,
+        if is_file { 8.0 } else { 10.0 },
+        if entry.tab.can_close() { 4.0 } else { 10.0 },
+        active,
+    )
+    .label(entry.tab.title.clone())
+    .opacity(if dragging { 0.4 } else { 1.0 })
         .on_press(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &select_key, tx))
         .on_double_press(move |s: &mut H| promote_preview_tab(s, &promote_key))
         .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| on_open_tab_menu(s, &menu_key, ev, tx));
@@ -555,7 +522,7 @@ fn tab_trigger<H: PanelsHost + 'static>(
         pill = pill.child(visual);
     } else {
         if let Some(glyph) = &entry.tab.icon {
-            pill = pill.child(icon(glyph, tab_icon_size(entry, glyph)).color(if active { p.icon } else { p.icon_muted }));
+            pill = pill.child(icon(glyph, 16.0).color(if active { p.icon } else { p.icon_muted }));
         }
         pill = pill.child(
             text(entry.tab.title.clone())
@@ -647,6 +614,11 @@ fn on_new_tab_press(host: &mut dyn PanelsHost, pane: SessionPane, nid: &str, tx:
     choose_side_new_tab(host, pane, nid, tx);
 }
 
+fn step_close_width_hold(host: &mut dyn PanelsHost, pane: SessionPane, meta: &MouseClose, pointer: bool) {
+    let event = if pointer { WidthHoldEvent::MouseClose(meta.clone()) } else { WidthHoldEvent::Release };
+    host.side_mut().width_holds[pane as usize].step(event);
+}
+
 fn on_mouse_close_tab(
     host: &mut dyn PanelsHost,
     pane: SessionPane,
@@ -655,8 +627,7 @@ fn on_mouse_close_tab(
     pointer: bool,
     tx: &mut Tx,
 ) {
-    let event = if pointer { WidthHoldEvent::MouseClose(meta.clone()) } else { WidthHoldEvent::Release };
-    host.side_mut().width_holds[pane as usize].step(event);
+    step_close_width_hold(host, pane, meta, pointer);
     close_side_tab(host, key, tx);
 }
 
@@ -668,8 +639,7 @@ fn on_mouse_dismiss_new_tab(
     pointer: bool,
     tx: &mut Tx,
 ) {
-    let event = if pointer { WidthHoldEvent::MouseClose(meta.clone()) } else { WidthHoldEvent::Release };
-    host.side_mut().width_holds[pane as usize].step(event);
+    step_close_width_hold(host, pane, meta, pointer);
     dismiss_side_new_tab(host, nid);
     if crate::side_open(host) {
         tx.instant();
@@ -679,15 +649,8 @@ fn on_mouse_dismiss_new_tab(
     }
 }
 
-fn on_toggle_add_menu(host: &mut dyn PanelsHost, pane: SessionPane, tx: &mut Tx) {
-    tx.instant();
-    release_pane_width_hold(host, pane);
-    if matches!(host.side().menu, SideMenu::Add { pane: mp, .. } if mp == pane) {
-        host.side_mut().menu = SideMenu::Closed;
-        return;
-    }
+fn open_add_menu_with(host: &mut dyn PanelsHost, pane: SessionPane, active: Option<usize>, tx: &mut Tx) {
     host.wake_panel_launchers();
-    let active = if tx.focus_visible() { Some(0) } else { None };
     let side = host.side_mut();
     side.focus.press();
     side.active_pane_focus = pane;
@@ -696,16 +659,20 @@ fn on_toggle_add_menu(host: &mut dyn PanelsHost, pane: SessionPane, tx: &mut Tx)
     tx.focus_when_shown("side-add-menu", false);
 }
 
+fn on_toggle_add_menu(host: &mut dyn PanelsHost, pane: SessionPane, tx: &mut Tx) {
+    tx.instant();
+    release_pane_width_hold(host, pane);
+    if matches!(host.side().menu, SideMenu::Add { pane: mp, .. } if mp == pane) {
+        host.side_mut().menu = SideMenu::Closed;
+        return;
+    }
+    open_add_menu_with(host, pane, tx.focus_visible().then_some(0), tx);
+}
+
 fn on_open_add_menu(host: &mut dyn PanelsHost, pane: SessionPane, tx: &mut Tx) {
     tx.instant();
     release_pane_width_hold(host, pane);
-    host.wake_panel_launchers();
-    let side = host.side_mut();
-    side.focus.press();
-    side.active_pane_focus = pane;
-    side.menu = SideMenu::Add { pane, active: None };
-    host.set_composer_focused(false);
-    tx.focus_when_shown("side-add-menu", false);
+    open_add_menu_with(host, pane, None, tx);
 }
 
 fn on_tab_press(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {

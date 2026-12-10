@@ -179,10 +179,6 @@ impl Menus {
         self.preferences_generation
     }
 
-    /// Whether any sent deletes are still awaiting a server reply.
-    pub fn has_pending_deletes(&self) -> bool {
-        !self.sent.is_empty()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

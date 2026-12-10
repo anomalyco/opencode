@@ -70,11 +70,6 @@ fn active_session_target(host: &dyn AutoAcceptHost) -> Option<(String, String)> 
     Some((host.session_scope(id), project))
 }
 
-/// The open session's project, which ⇧⌘A and the command act on (`sessionProject`).
-pub fn auto_accept_project(host: &dyn AutoAcceptHost) -> Option<String> {
-    active_session_target(host).map(|(_, p)| p)
-}
-
 /// Whether auto-accept is on where ⇧⌘A acts (`autoAccepting`).
 pub fn auto_accepting(host: &dyn AutoAcceptHost) -> bool {
     match active_session_target(host) {

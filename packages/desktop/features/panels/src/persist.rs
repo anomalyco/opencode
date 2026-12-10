@@ -180,10 +180,6 @@ impl SideState {
         (lo, hi)
     }
 
-    pub fn stamp_hash(&self, h: &mut impl Hasher) {
-        self.stamp_hash_where(|_| true).hash(h);
-    }
-
     pub fn to_json(&self) -> Value {
         self.to_json_where(|_| true)
     }

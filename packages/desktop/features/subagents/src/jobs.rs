@@ -115,8 +115,6 @@ pub fn owned_by<'a>(host: &'a dyn SubagentsHost, session: &'a str) -> impl Itera
     running(host).filter(move |j| ancestors(host, j.owner()).take(32).any(|a| a == session))
 }
 
-const SCRIPT_CACHE_KEPT: usize = 8;
-
 #[derive(Clone)]
 struct CachedScriptCall {
     mi: usize,
@@ -125,18 +123,9 @@ struct CachedScriptCall {
     label: Option<String>,
 }
 
-struct ScriptCallSession {
-    version: u64,
-    first_id: Option<String>,
-    len: usize,
-    calls: Vec<CachedScriptCall>,
-    last_used: u64,
-}
-
 thread_local! {
-    static SCRIPT_CALLS: std::cell::RefCell<std::collections::HashMap<((u64, u64, u64), String, String), ScriptCallSession>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-    static SCRIPT_LRU_TICK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static SCRIPT_CALLS: std::cell::RefCell<crate::cache::TranscriptScanCache<CachedScriptCall>> =
+        std::cell::RefCell::new(crate::cache::TranscriptScanCache::new());
 }
 
 fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScriptCall>) {
@@ -161,57 +150,7 @@ fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScri
 }
 
 fn script_calls_for(host: &dyn SubagentsHost, id: &str) -> Vec<CachedScriptCall> {
-    let Some(t) = host.transcript(id) else { return Vec::new() };
-    let Some(version) = host.transcript_version(id) else {
-        let mut out = Vec::new();
-        scan_script_calls(&t.messages, 0, &mut out);
-        return out;
-    };
-    let tick = SCRIPT_LRU_TICK.get().wrapping_add(1);
-    SCRIPT_LRU_TICK.set(tick);
-    let scope_key = (host.host_cache_id(), host.server_scope().to_owned(), id.to_owned());
-    SCRIPT_CALLS.with_borrow_mut(|map| {
-        if !map.contains_key(&scope_key)
-            && map.len() >= SCRIPT_CACHE_KEPT
-            && let Some(oldest) = map.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
-        {
-            map.remove(&oldest);
-        }
-        let first_id = t.messages.first().map(Message::id);
-        if let Some(entry) = map.get_mut(&scope_key) {
-            entry.last_used = tick;
-            if entry.version == version && entry.len == t.messages.len() && entry.first_id.as_deref() == first_id {
-                return entry.calls.clone();
-            }
-            match host.transcript_changed_from(id, entry.version) {
-                Some(usize::MAX) if entry.len == t.messages.len() && entry.first_id.as_deref() == first_id => {
-                    entry.version = version;
-                    return entry.calls.clone();
-                }
-                Some(from) if from > 0 && from <= t.messages.len() && entry.first_id.as_deref() == first_id => {
-                    entry.calls.retain(|c| c.mi < from);
-                    scan_script_calls(&t.messages, from, &mut entry.calls);
-                    entry.version = version;
-                    entry.len = t.messages.len();
-                    return entry.calls.clone();
-                }
-                _ => {}
-            }
-        }
-        let mut calls = Vec::new();
-        scan_script_calls(&t.messages, 0, &mut calls);
-        map.insert(
-            scope_key,
-            ScriptCallSession {
-                version,
-                first_id: first_id.map(str::to_owned),
-                len: t.messages.len(),
-                calls: calls.clone(),
-                last_used: tick,
-            },
-        );
-        calls
-    })
+    SCRIPT_CALLS.with_borrow_mut(|c| c.scan(host, id, |c| c.mi, scan_script_calls))
 }
 
 /// The open session's own Code Mode scripts running in the background, oldest first

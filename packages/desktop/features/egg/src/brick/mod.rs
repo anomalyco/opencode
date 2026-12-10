@@ -471,10 +471,6 @@ impl Game {
         self.state = machine::step(self.state, Event::Dispose);
     }
 
-    pub fn wants_cursor_hidden(&self) -> bool {
-        machine::moves_paddle(self.state)
-    }
-
     pub fn ball(&self) -> [f64; 2] {
         [self.b.x, self.b.y]
     }

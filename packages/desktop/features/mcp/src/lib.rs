@@ -169,10 +169,6 @@ impl Mcp {
         self.open.is_some()
     }
 
-    pub fn is_sign_in_open(&self) -> bool {
-        self.sign_in.is_some()
-    }
-
     pub(crate) fn search_mut(&mut self) -> Option<&mut TextEdit> {
         self.open.as_mut().map(|open| &mut open.search)
     }

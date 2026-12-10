@@ -140,21 +140,13 @@ fn step_auth_video(
     next: u64,
 ) -> (Option<AuthVideoState>, AuthVideoEffect) {
     match (state, event) {
-        (None, AuthVideoEvent::Start) => {
-            (Some(AuthVideoState::Loading { attempt: next }), AuthVideoEffect::Spawn { attempt: next })
-        }
-        (Some(AuthVideoState::Loading { attempt }), AuthVideoEvent::SpawnFailed { attempt: a }) if attempt == a => {
-            (Some(AuthVideoState::Failed), AuthVideoEffect::FallbackRead)
-        }
-        (Some(AuthVideoState::Loading { attempt }), AuthVideoEvent::Landed { attempt: a, ok: true })
-            if attempt == a =>
-        {
+        (None, AuthVideoEvent::Start) => (Some(AuthVideoState::Loading { attempt: next }), AuthVideoEffect::Spawn { attempt: next }),
+        (
+            Some(AuthVideoState::Loading { attempt }),
+            AuthVideoEvent::SpawnFailed { attempt: a } | AuthVideoEvent::Landed { attempt: a, ok: false },
+        ) if attempt == a => (Some(AuthVideoState::Failed), AuthVideoEffect::FallbackRead),
+        (Some(AuthVideoState::Loading { attempt }), AuthVideoEvent::Landed { attempt: a, ok: true }) if attempt == a => {
             (None, AuthVideoEffect::Install)
-        }
-        (Some(AuthVideoState::Loading { attempt }), AuthVideoEvent::Landed { attempt: a, ok: false })
-            if attempt == a =>
-        {
-            (Some(AuthVideoState::Failed), AuthVideoEffect::FallbackRead)
         }
         (_, AuthVideoEvent::Clear) => (None, AuthVideoEffect::None),
         (state, _) => (state, AuthVideoEffect::None),
@@ -192,12 +184,8 @@ impl AuthVideoDownloads {
             self.next += 1;
         }
         match next_state {
-            Some(s) => {
-                self.states.insert(key, s);
-            }
-            None => {
-                self.states.remove(&key);
-            }
+            Some(s) => { self.states.insert(key, s); }
+            None => { self.states.remove(&key); }
         }
         effect
     }
@@ -259,32 +247,23 @@ impl AuthVideoDownloads {
         true
     }
 
+    fn state_of(&self, sid: &str, path: &str) -> Option<AuthVideoState> {
+        self.states.iter().find_map(|((s, p), &st)| (s == sid && p == path).then_some(st))
+    }
+
     pub(crate) fn is_loading(&self, sid: &str, path: &str) -> bool {
-        self.states
-            .iter()
-            .any(|((s, p), st)| s == sid && p == path && matches!(st, AuthVideoState::Loading { .. }))
+        matches!(self.state_of(sid, path), Some(AuthVideoState::Loading { .. }))
     }
 
     pub(crate) fn has_failed(&self, sid: &str, path: &str) -> bool {
-        self.states
-            .iter()
-            .any(|((s, p), st)| s == sid && p == path && *st == AuthVideoState::Failed)
+        self.state_of(sid, path) == Some(AuthVideoState::Failed)
     }
 
-    pub(crate) fn clear(&mut self, sid: &str, path: &str) {
-        self.step(sid, path, AuthVideoEvent::Clear);
-    }
-
-    pub(crate) fn forget_session(&mut self, sid: &str) {
-        self.states.retain(|(s, _), _| s != sid);
-    }
-
+    pub(crate) fn clear(&mut self, sid: &str, path: &str) { self.step(sid, path, AuthVideoEvent::Clear); }
+    pub(crate) fn forget_session(&mut self, sid: &str) { self.states.retain(|(s, _), _| s != sid); }
     /// Lock-free poll of completed downloads (`&self`), so `video::poll` never bumps `FILES`
     /// while downloads are in flight and always drops temp files for closed tabs/sessions.
-    pub(crate) fn take(&self) -> Option<AuthVideoDone> {
-        self.rx.try_recv().ok()
-    }
-
+    pub(crate) fn take(&self) -> Option<AuthVideoDone> { self.rx.try_recv().ok() }
     fn land(&mut self, sid: &str, path: &str, attempt: u64, ok: bool) -> AuthVideoEffect {
         self.step(sid, path, AuthVideoEvent::Landed { attempt, ok })
     }
@@ -428,22 +407,11 @@ impl FileVideo {
     }
 
     /// It can't play (Desktop's `decode.failed`).
-    pub fn failed(&self) -> bool {
-        matches!(self.player.state(), PlayerState::Failed(_))
-    }
-
-    pub fn is_loading(&self) -> bool {
-        self.overlay.get() == Overlay::Loading
-    }
-
-    pub fn scrub(&self) -> Scrub {
-        self.scrub.get()
-    }
-
+    pub fn failed(&self) -> bool { matches!(self.player.state(), PlayerState::Failed(_)) }
+    pub fn is_loading(&self) -> bool { self.overlay.get() == Overlay::Loading }
+    pub fn scrub(&self) -> Scrub { self.scrub.get() }
     /// Chromium's controls show (and so does Desktop's expand button).
-    pub fn controls_shown(&self) -> bool {
-        self.overlay.get().shown() || self.scrub.get() != Scrub::Idle
-    }
+    pub fn controls_shown(&self) -> bool { self.overlay.get().shown() || self.scrub.get() != Scrub::Idle }
 
     fn presentation(&self) -> Presentation {
         let p = &self.player;
@@ -661,25 +629,29 @@ pub fn poll(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     overlay_changed || state_changed || loaded_changed
 }
 
+fn commit_video_interaction(v: &FileVideo, now: f64, vis_changed: bool, tx: &mut Tx) {
+    v.sync_time_update(now, tx);
+    v.presentation_changed();
+    if vis_changed { tx.animated(); } else { tx.instant(); }
+}
+
+fn step_stage_overlay(host: &mut dyn FilesHost, sid: &str, path: &str, event: Event, tx: &mut Tx) {
+    if let Some(v) = video_ref(host, sid, path) && v.step_overlay(event, tx) {
+        commit_video_interaction(v, tx.clock(), true, tx);
+        host.touch_files();
+    } else {
+        tx.live_only();
+    }
+}
+
 /// Toggles play/pause for the video at `(sid, path)`; returns `true` if a live video was toggled.
 pub(crate) fn toggle_play(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) -> bool {
     let Some(v) = video_ref(host, sid, path).filter(|v| !v.failed()) else { return false };
-    if v.player.is_playing() {
-        v.player.pause();
-    } else {
-        v.player.play();
-    }
+    if v.player.is_playing() { v.player.pause(); } else { v.player.play(); }
     let now = tx.clock();
-    let paused = !v.player.is_playing();
-    let vis_changed = v.step_overlay(Event::Playback { paused, now }, tx);
-    v.sync_time_update(now, tx);
-    v.presentation_changed();
+    let vis_changed = v.step_overlay(Event::Playback { paused: !v.player.is_playing(), now }, tx);
+    commit_video_interaction(v, now, vis_changed, tx);
     host.touch_files();
-    if vis_changed {
-        tx.animated();
-    } else {
-        tx.instant();
-    }
     true
 }
 
@@ -688,53 +660,28 @@ pub(super) fn on_stage_press(host: &mut dyn FilesHost, sid: &str, path: &str, tx
 }
 
 pub(super) fn on_stage_pointer_move(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
-    let now = tx.clock();
-    let Some(v) = video_ref(host, sid, path) else {
-        tx.live_only();
-        return;
-    };
-    if v.step_overlay(Event::Moved { now }, tx) {
-        v.sync_time_update(now, tx);
-        v.presentation_changed();
-        host.touch_files();
-        tx.animated();
-    } else {
-        tx.live_only();
-    }
+    step_stage_overlay(host, sid, path, Event::Moved { now: tx.clock() }, tx);
 }
 
 pub(super) fn on_stage_hover_change(host: &mut dyn FilesHost, sid: &str, path: &str, inside: bool, tx: &mut Tx) {
-    if !inside
-        && let Some(v) = video_ref(host, sid, path)
-        && v.step_overlay(Event::Left, tx)
-    {
-        v.sync_time_update(tx.clock(), tx);
-        v.presentation_changed();
-        host.touch_files();
-        tx.animated();
-    } else {
+    if inside {
         tx.live_only();
+    } else {
+        step_stage_overlay(host, sid, path, Event::Left, tx);
     }
 }
 
 pub(super) fn on_button_press(host: &mut dyn FilesHost, sid: &str, path: &str, press: fn(&mut FileVideo), tx: &mut Tx) {
-    if let Some(v) = video_mut(host, sid, path) {
-        let was_playing = v.player.is_playing();
-        press(v);
-        let now = tx.clock();
-        let paused = !v.player.is_playing();
-        let mut vis_changed = v.step_overlay(Event::Playback { paused, now }, tx);
-        if was_playing && !paused {
-            vis_changed |= v.step_overlay(Event::Moved { now }, tx);
-        }
-        v.sync_time_update(now, tx);
-        v.presentation_changed();
-        if vis_changed {
-            tx.animated();
-        } else {
-            tx.instant();
-        }
+    let Some(v) = video_mut(host, sid, path) else { return };
+    let was_playing = v.player.is_playing();
+    press(v);
+    let now = tx.clock();
+    let paused = !v.player.is_playing();
+    let mut vis_changed = v.step_overlay(Event::Playback { paused, now }, tx);
+    if was_playing && !paused {
+        vis_changed |= v.step_overlay(Event::Moved { now }, tx);
     }
+    commit_video_interaction(v, now, vis_changed, tx);
 }
 
 pub(super) fn on_timeline_drag(host: &mut dyn FilesHost, sid: &str, path: &str, d: &Drag, tx: &mut Tx) {
@@ -754,27 +701,15 @@ pub(super) fn on_timeline_drag(host: &mut dyn FilesHost, sid: &str, path: &str, 
     let mut scrub = v.scrub.get();
     let effects = step_scrub(&mut scrub, event);
     v.scrub.set(scrub);
-    if effects.pause {
-        v.player.pause();
-    }
-    if let Some(to) = effects.seek {
-        v.player.seek(to);
-    }
-    if effects.play {
-        v.player.play();
-    }
+    if effects.pause { v.player.pause(); }
+    if let Some(to) = effects.seek { v.player.seek(to); }
+    if effects.play { v.player.play(); }
     let now = tx.clock();
-    if d.phase == Phase::Move {
-        tx.wake_at(now);
-    }
+    if d.phase == Phase::Move { tx.wake_at(now); }
     if d.phase == Phase::Up {
         let paused = !v.player.is_playing();
         v.step_overlay(Event::Playback { paused, now }, tx);
-        if !paused {
-            v.step_overlay(Event::Moved { now }, tx);
-        }
+        if !paused { v.step_overlay(Event::Moved { now }, tx); }
     }
-    v.sync_time_update(now, tx);
-    v.presentation_changed();
-    tx.instant();
+    commit_video_interaction(v, now, false, tx);
 }

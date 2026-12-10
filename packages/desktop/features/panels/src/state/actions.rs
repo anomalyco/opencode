@@ -60,13 +60,28 @@ pub fn keeping_keyboard<H: PanelsHost, R>(host: &mut H, open: impl FnOnce(&mut H
 /// otherwise lands at once, and after the poll's later systems ([`super::flight`]). Callers
 /// that may call `tx.instant()` after showing a tab (a scroll to a line) finish again with the
 /// `was` they began with.
-pub fn finish_show_pane_tab(host: &dyn PanelsHost, was: (bool, bool), tx: &mut Tx) {
-    if panes_shown(host) == was {
-        tx.instant();
-        return;
+fn animate_if_panes_moved(host: &dyn PanelsHost, was: (bool, bool), tx: &mut Tx) -> bool {
+    if panes_shown(host) != was {
+        tx.animated();
+        super::flight::note_moved(host);
+        true
+    } else {
+        false
     }
-    tx.animated();
-    super::flight::note_moved(host);
+}
+
+fn focus_panel_tab(host: &mut dyn PanelsHost, view: &str, key: &str) {
+    if let Some((plugin, tab_id)) = split_panel_key(key)
+        && let Some(prov) = find_panel(host, plugin)
+    {
+        prov.focus(host, view, tab_id, false);
+    }
+}
+
+pub fn finish_show_pane_tab(host: &dyn PanelsHost, was: (bool, bool), tx: &mut Tx) {
+    if !animate_if_panes_moved(host, was, tx) {
+        tx.instant();
+    }
 }
 
 /// Lands a tab shown with `show` at once when its pane was already on screen, as switching
@@ -216,10 +231,7 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
             if returning { side.focus.blur(); }
         }
         if returning { host.blur_panel_fields(); }
-        if panes_shown(host) != was {
-            tx.animated();
-            super::flight::note_moved(host);
-        }
+        animate_if_panes_moved(host, was, tx);
         return;
     }
 
@@ -249,10 +261,7 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
     } else {
         host.set_composer_focused(false);
     }
-    if panes_shown(host) != was {
-        tx.animated();
-        super::flight::note_moved(host);
-    }
+    animate_if_panes_moved(host, was, tx);
 }
 
 /// Desktop's New tab `sync` (`new-tab-machine.ts`): a side region open with nothing in its
@@ -318,9 +327,111 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     if opened {
         host.wake_pane_plugins(&sid, true);
     }
-    if panes_shown(host) != was {
-        tx.animated();
-        super::flight::note_moved(host);
+    animate_if_panes_moved(host, was, tx);
+}
+
+enum PlaceMode {
+    Open { target: Option<SessionPane>, preview: bool, first: bool },
+    Show { target: Option<SessionPane> },
+}
+
+/// Resolves `session_id`'s root strip, ensures the plugin is loaded, places `key` per `mode`,
+/// reveals and wakes its pane, notifies its provider, and updates the narrow-screen view.
+fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, mode: PlaceMode) {
+    // A child session's tabs are its root's (`PanelsHost::panel_root`).
+    let strip = host.panel_root(session_id).to_owned();
+    let session_id = strip.as_str();
+    let plugin = split_panel_key(key).map(|(pl, _)| pl);
+    if let Some(pl) = plugin {
+        host.ensure_panel_plugin(pl);
+    }
+    let was = host
+        .side()
+        .sessions
+        .get(session_id)
+        .map_or((Visibility::Unseen, false), |st| (st.visibility, st.bottom_open));
+    let was_shared = host.side().shared_open;
+    let shared = host.shared_side_panel();
+    let is_active = host.panel_session_id() == Some(session_id);
+    let was_side_open = if shared { was_shared.unwrap_or(false) } else { was.0.open() };
+    let panel = plugin.and_then(|pl| all_panels(host).into_iter().find(|p| p.plugin == pl));
+
+    let (focus_pane, pre_woken, actual_pane) = match mode {
+        PlaceMode::Open { target, preview, first } => {
+            let pane_choice = target.or_else(|| panel.map(|p| p.default_pane));
+            let pre_woken = if is_active && !host.narrow() {
+                let target_is_bottom = pane_choice == Some(SessionPane::Bottom);
+                let was_open = if target_is_bottom { was.1 } else { was_side_open };
+                (!was_open).then(|| {
+                    host.wake_pane_plugins(session_id, target_is_bottom);
+                    target_is_bottom
+                })
+            } else {
+                None
+            };
+            let transient_launchers: HashSet<String> = resolve_side_region(host)
+                .map(|r| r.entries.iter().filter(|e| e.tab.transient).map(|e| e.key.clone()).collect())
+                .unwrap_or_default();
+            let st = host.side_mut().sessions.entry(session_id.to_owned()).or_default();
+            st.tab_state = if preview {
+                preview_session_tab(&st.tab_state, key, &transient_launchers, pane_choice)
+            } else {
+                open_session_tab(&st.tab_state, key, &transient_launchers, first, pane_choice)
+            };
+            (true, pre_woken, session_tab_pane(&st.tab_state.tabs, key))
+        }
+        PlaceMode::Show { target } => {
+            let fallback = panel.map(|p| p.home_pane(host));
+            let prefix = plugin.map(|pl| format!("{pl}:")).unwrap_or_default();
+            let st = host.side_mut().sessions.entry(session_id.to_owned()).or_default();
+            let sibling = st.tab_state.tabs.all.iter().any(|k| k.starts_with(&prefix));
+            let mut next = st.tab_state.tabs.clone();
+            if !next.all.iter().any(|k| k == key) {
+                next.all.push(key.to_owned());
+            }
+            next.active = Some(key.to_owned());
+            let target = target.or(if sibling { None } else { fallback });
+            st.tab_state.tabs = place_session_tabs(&st.tab_state.tabs, next, target);
+            (false, None, session_tab_pane(&st.tab_state.tabs, key))
+        }
+    };
+
+    let opened_pane = {
+        let side = host.side_mut();
+        let mut revealed = None;
+        if actual_pane == SessionPane::Bottom {
+            side.sessions.entry(session_id.to_owned()).or_default().bottom_open = true;
+            if !was.1 {
+                revealed = Some(true);
+            }
+        } else if is_active || !shared {
+            set_side_open(side, shared, session_id, true);
+            if !was_side_open {
+                revealed = Some(false);
+            }
+        }
+        if focus_pane {
+            side.width_holds[actual_pane as usize].step(WidthHoldEvent::Release);
+            side.focus.focus();
+            side.active_pane_focus = actual_pane;
+        }
+        side.adding.retain(|n| !(n.session_id == session_id && n.pane == actual_pane));
+        if is_active && !side.background_open.is_active() {
+            side.close_guard.step(CloseTabGuardEvent::RegionOpened);
+        }
+        revealed
+    };
+    if is_active && !host.narrow() && let Some(is_bottom) = opened_pane && pre_woken != Some(is_bottom) {
+        host.wake_pane_plugins(session_id, is_bottom);
+    }
+
+    // The tab's panel and the narrow window's view hear of the session on the page.
+    let view = view_session(host, session_id);
+    focus_panel_tab(host, &view, key);
+    // A background open (`keeping_keyboard`) keeps the narrow-screen view while leaving the pane
+    // revealed for when the window widens (`packages/app/src/runtime/plugin/host-apis.tsx:793-806`).
+    if !host.side().background_open.is_active() && host.place_narrow(&view, key, was) && shared {
+        host.side_mut().shared_open = was_shared;
     }
 }
 
@@ -333,100 +444,7 @@ pub fn open_side_tab_for_session(
     preview: bool,
     first: bool,
 ) {
-    // A child session's tabs are its root's (`PanelsHost::panel_root`).
-    let strip = host.panel_root(session_id).to_owned();
-    let session_id = strip.as_str();
-    if let Some((plugin, _)) = split_panel_key(key) {
-        host.ensure_panel_plugin(plugin);
-    }
-    let was = host
-        .side()
-        .sessions
-        .get(session_id)
-        .map_or((Visibility::Unseen, false), |st| (st.visibility, st.bottom_open));
-    let was_shared = host.side().shared_open;
-    let shared = host.shared_side_panel();
-    let is_active = host.panel_session_id() == Some(session_id);
-    let default_pane = split_panel_key(key)
-        .and_then(|(pl, _)| all_panels(host).into_iter().find(|p| p.plugin == pl))
-        .map(|p| p.default_pane);
-    let pane_choice = target_pane.or(default_pane);
-    let pre_woken = if is_active && !host.narrow() {
-        let target_is_bottom = pane_choice == Some(SessionPane::Bottom);
-        let was_open = if target_is_bottom {
-            was.1
-        } else if shared {
-            was_shared.unwrap_or(false)
-        } else {
-            was.0.open()
-        };
-        if !was_open {
-            host.wake_pane_plugins(session_id, target_is_bottom);
-            Some(target_is_bottom)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let transient_launchers: HashSet<String> = resolve_side_region(host)
-        .map(|r| {
-            r.entries
-                .iter()
-                .filter(|e| e.tab.transient)
-                .map(|e| e.key.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let opened_pane = {
-        let side = host.side_mut();
-        let actual_pane = {
-            let st = side.sessions.entry(session_id.to_owned()).or_default();
-            st.tab_state = if preview {
-                preview_session_tab(&st.tab_state, key, &transient_launchers, pane_choice)
-            } else {
-                open_session_tab(&st.tab_state, key, &transient_launchers, first, pane_choice)
-            };
-            session_tab_pane(&st.tab_state.tabs, key)
-        };
-        let mut revealed = None;
-        if actual_pane == SessionPane::Bottom {
-            side.sessions.entry(session_id.to_owned()).or_default().bottom_open = true;
-            if !was.1 {
-                revealed = Some(true);
-            }
-        } else if is_active || !shared {
-            set_side_open(side, shared, session_id, true);
-            if !(if shared { was_shared.unwrap_or(false) } else { was.0.open() }) {
-                revealed = Some(false);
-            }
-        }
-        side.width_holds[actual_pane as usize].step(WidthHoldEvent::Release);
-        side.adding.retain(|n| !(n.session_id == session_id && n.pane == actual_pane));
-        side.focus.focus();
-        side.active_pane_focus = actual_pane;
-        if is_active && !side.background_open.is_active() {
-            side.close_guard.step(CloseTabGuardEvent::RegionOpened);
-        }
-        revealed
-    };
-    if is_active && !host.narrow() && let Some(is_bottom) = opened_pane && pre_woken != Some(is_bottom) {
-        host.wake_pane_plugins(session_id, is_bottom);
-    }
-
-    // The tab's panel and the narrow window's view hear of the session on the page.
-    let view = view_session(host, session_id);
-    if let Some((plugin, tab_id)) = split_panel_key(key)
-        && let Some(prov) = find_panel(host, plugin)
-    {
-        prov.focus(host, &view, tab_id, false);
-    }
-    // A background open (`keeping_keyboard`) keeps the narrow-screen view while leaving the pane
-    // revealed for when the window widens (`packages/app/src/runtime/plugin/host-apis.tsx:793-806`).
-    if !host.side().background_open.is_active() && host.place_narrow(&view, key, was) && shared {
-        host.side_mut().shared_open = was_shared;
-    }
+    activate_placed_tab(host, session_id, key, PlaceMode::Open { target: target_pane, preview, first });
 }
 
 /// Hides the pane showing `key` (Desktop's `layout.hide`): the bottom pane, or the side region.
@@ -444,10 +462,7 @@ pub fn hide_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
             side.sessions.entry(sid).or_default().bottom_open = false;
             side.focus.blur();
         }
-        if panes_shown(host) != was {
-            tx.animated();
-            super::flight::note_moved(host);
-        }
+        animate_if_panes_moved(host, was, tx);
         return;
     }
     if side_stored_open(host) {
@@ -460,72 +475,7 @@ pub fn hide_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
 /// new tab lands in `target`, else beside its plugin's last tab, else in its panel's default
 /// pane.
 pub fn show_side_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, target: Option<SessionPane>) {
-    let strip = host.panel_root(session_id).to_owned();
-    let session_id = strip.as_str();
-    if let Some((plugin, _)) = split_panel_key(key) {
-        host.ensure_panel_plugin(plugin);
-    }
-    let was = host
-        .side()
-        .sessions
-        .get(session_id)
-        .map_or((Visibility::Unseen, false), |st| (st.visibility, st.bottom_open));
-    let fallback = split_panel_key(key)
-        .and_then(|(pl, _)| all_panels(host).into_iter().find(|p| p.plugin == pl))
-        .map(|p| p.home_pane(host));
-    let prefix = split_panel_key(key).map(|(pl, _)| format!("{pl}:")).unwrap_or_default();
-
-    let was_shared = host.side().shared_open;
-    let shared = host.shared_side_panel();
-    let is_active = host.panel_session_id() == Some(session_id);
-    let opened_pane = {
-        let side = host.side_mut();
-        let pane = {
-            let st = side.sessions.entry(session_id.to_owned()).or_default();
-            let sibling = st.tab_state.tabs.all.iter().any(|k| k.starts_with(&prefix));
-            let mut next = st.tab_state.tabs.clone();
-            if !next.all.iter().any(|k| k == key) {
-                next.all.push(key.to_owned());
-            }
-            next.active = Some(key.to_owned());
-            let target = target.or(if sibling { None } else { fallback });
-            st.tab_state.tabs = place_session_tabs(&st.tab_state.tabs, next, target);
-            session_tab_pane(&st.tab_state.tabs, key)
-        };
-        let mut revealed = None;
-        if pane == SessionPane::Bottom {
-            side.sessions.entry(session_id.to_owned()).or_default().bottom_open = true;
-            if !was.1 {
-                revealed = Some(true);
-            }
-        } else if is_active || !shared {
-            set_side_open(side, shared, session_id, true);
-            if !(if shared { was_shared.unwrap_or(false) } else { was.0.open() }) {
-                revealed = Some(false);
-            }
-        }
-        side.adding.retain(|n| !(n.session_id == session_id && n.pane == pane));
-        if is_active && !side.background_open.is_active() {
-            side.close_guard.step(CloseTabGuardEvent::RegionOpened);
-        }
-        revealed
-    };
-    if is_active && !host.narrow() && let Some(is_bottom) = opened_pane {
-        host.wake_pane_plugins(session_id, is_bottom);
-    }
-
-    // The tab's panel and the narrow window's view hear of the session on the page.
-    let view = view_session(host, session_id);
-    if let Some((plugin, tab_id)) = split_panel_key(key)
-        && let Some(prov) = find_panel(host, plugin)
-    {
-        prov.focus(host, &view, tab_id, false);
-    }
-    // A background open (`keeping_keyboard`) keeps the narrow-screen view while leaving the pane
-    // revealed for when the window widens (`packages/app/src/runtime/plugin/host-apis.tsx:793-806`).
-    if !host.side().background_open.is_active() && host.place_narrow(&view, key, was) && shared {
-        host.side_mut().shared_open = was_shared;
-    }
+    activate_placed_tab(host, session_id, key, PlaceMode::Show { target });
 }
 
 pub fn open_side_tab(
@@ -567,12 +517,8 @@ pub fn select_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         format!("side-tab-{}", crate::view::safe_id(key)),
     );
 
-    if let Some((plugin, tab_id)) = split_panel_key(key)
-        && let Some(prov) = find_panel(host, plugin)
-    {
-        let view = view_session(host, &sid);
-        prov.focus(host, &view, tab_id, false);
-    }
+    let view = view_session(host, &sid);
+    focus_panel_tab(host, &view, key);
     host.on_side_visibility_changed();
 }
 
@@ -717,25 +663,14 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         return;
     }
     if was_pane == SessionPane::Bottom {
-        if panes_shown(host) != was {
-            tx.animated();
-            super::flight::note_moved(host);
-        } else {
-            tx.instant();
-        }
+        finish_show_pane_tab(host, was, tx);
         host.on_side_visibility_changed();
         return;
     }
     // Remaining tabs close the gap at once (docs/kit-design.md: immediate).
     tx.instant();
-    let next_focus = next_reg
-        .as_ref()
-        .and_then(|r| r.active.as_deref())
-        .and_then(|k| split_panel_key(k).map(|(pl, tid)| (pl.to_owned(), tid.to_owned())));
-    if let Some((pl, tid)) = next_focus
-        && let Some(prov) = find_panel(host, &pl)
-    {
-        prov.focus(host, &view, &tid, false);
+    if let Some(active) = next_reg.as_ref().and_then(|r| r.active.as_deref()) {
+        focus_panel_tab(host, &view, active);
     }
     host.on_side_visibility_changed();
 }

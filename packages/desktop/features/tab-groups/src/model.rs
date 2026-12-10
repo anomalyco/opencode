@@ -261,17 +261,6 @@ fn hash_color_mask(seed: &str, used_mask: u8) -> Color {
     pool[(i64::from(hash).unsigned_abs() % pool.len() as u64) as usize]
 }
 
-/// `hashGroupColor`: Java string hash over UTF-16 code units, choosing among unused colors first.
-pub fn hash_color(seed: &str, used: &BTreeSet<&'static str>) -> Color {
-    let mut mask = 0u8;
-    for c in AUTO_COLORS {
-        if used.contains(c.name()) {
-            mask |= color_bit(c);
-        }
-    }
-    hash_color_mask(seed, mask)
-}
-
 pub fn next_manual_color(existing: &[ManualGroup]) -> Color {
     AUTO_COLORS
         .into_iter()

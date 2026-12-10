@@ -90,11 +90,6 @@ pub fn face_transition(host: &dyn QuestionHost) -> Transition {
     session_view::dock::face_transition(host.knobs())
 }
 
-/// [`face_transition`] parameterized directly by `knobs`, usable without a full [`QuestionHost`].
-pub fn face_transition_with_knobs(knobs: &Knobs) -> Transition {
-    session_view::dock::face_transition(knobs)
-}
-
 /// Builds a `form.replied` playback event payload matching `question`'s `id` and `sessionID`.
 pub fn scene_replied_payload(question: &Value) -> Value {
     json!({ "id": question["id"], "sessionID": question["sessionID"] })

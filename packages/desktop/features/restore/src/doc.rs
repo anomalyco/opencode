@@ -39,11 +39,6 @@ pub fn read_window(host: &dyn RestoreHost) -> WindowDoc {
     WindowDoc::from_json(&load_window_raw(host))
 }
 
-/// Decodes a [`WindowDoc`] directly from a raw window-namespace JSON object.
-pub fn read_window_json(raw: &Value) -> WindowDoc {
-    WindowDoc::from_json(raw)
-}
-
 /// Window `host`'s drafts the storage holds: `(tab key, draft)` for each in memory, and the
 /// document keys still on disk to load via [`RestoreHost::storage_load_docs`].
 pub fn window_drafts(host: &dyn RestoreHost) -> (Vec<(TabKey, Value)>, Vec<String>) {

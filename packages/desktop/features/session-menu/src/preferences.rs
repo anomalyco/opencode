@@ -121,76 +121,32 @@ impl State {
             (Self::BootedDirty { prefs, generation }, Event::HydrateReady(_)) => {
                 *self = Self::Ready { prefs, generation };
             }
-            (Self::Booted { mut prefs, generation }, Event::Set(kind, k, on)) => {
-                if prefs.apply(kind, k, on) {
-                    let value = prefs.to_json();
-                    *self = Self::BootedDirty { prefs, generation: generation + 1 };
-                    return Some(value);
-                }
-                *self = Self::Booted { prefs, generation };
-            }
-            (Self::BootedDirty { mut prefs, mut generation }, Event::Set(kind, k, on)) => {
-                let out = prefs.apply(kind, k, on).then(|| {
+            (
+                state @ (Self::Booted { .. } | Self::BootedDirty { .. } | Self::Ready { .. }),
+                ev @ (Event::Set(..) | Event::HideUntilReply(..) | Event::ShowAgain(..)),
+            ) => {
+                let (mut prefs, mut generation, booted) = match state {
+                    Self::Booted { prefs, generation } => (prefs, generation, Some(true)),
+                    Self::BootedDirty { prefs, generation } => (prefs, generation, Some(false)),
+                    Self::Ready { prefs, generation } => (prefs, generation, None),
+                    Self::Waiting => unreachable!(),
+                };
+                let changed = match ev {
+                    Event::Set(kind, k, on) => prefs.apply(kind, k, on),
+                    Event::HideUntilReply(k, at) => prefs.hide_until_reply(k, at),
+                    Event::ShowAgain(k) => prefs.show_again(k),
+                    Event::HydrateBoot(_) | Event::HydrateReady(_) => unreachable!(),
+                };
+                let out = changed.then(|| {
                     generation += 1;
                     prefs.to_json()
                 });
-                *self = Self::BootedDirty { prefs, generation };
-                return out;
-            }
-            (Self::Ready { mut prefs, mut generation }, Event::Set(kind, k, on)) => {
-                let out = prefs.apply(kind, k, on).then(|| {
-                    generation += 1;
-                    prefs.to_json()
-                });
-                *self = Self::Ready { prefs, generation };
-                return out;
-            }
-            (Self::Booted { mut prefs, generation }, Event::HideUntilReply(k, at)) => {
-                if prefs.hide_until_reply(k, at) {
-                    let value = prefs.to_json();
-                    *self = Self::BootedDirty { prefs, generation: generation + 1 };
-                    return Some(value);
-                }
-                *self = Self::Booted { prefs, generation };
-            }
-            (Self::BootedDirty { mut prefs, mut generation }, Event::HideUntilReply(k, at)) => {
-                let out = prefs.hide_until_reply(k, at).then(|| {
-                    generation += 1;
-                    prefs.to_json()
-                });
-                *self = Self::BootedDirty { prefs, generation };
-                return out;
-            }
-            (Self::Ready { mut prefs, mut generation }, Event::HideUntilReply(k, at)) => {
-                let out = prefs.hide_until_reply(k, at).then(|| {
-                    generation += 1;
-                    prefs.to_json()
-                });
-                *self = Self::Ready { prefs, generation };
-                return out;
-            }
-            (Self::Booted { mut prefs, generation }, Event::ShowAgain(k)) => {
-                if prefs.show_again(k) {
-                    let value = prefs.to_json();
-                    *self = Self::BootedDirty { prefs, generation: generation + 1 };
-                    return Some(value);
-                }
-                *self = Self::Booted { prefs, generation };
-            }
-            (Self::BootedDirty { mut prefs, mut generation }, Event::ShowAgain(k)) => {
-                let out = prefs.show_again(k).then(|| {
-                    generation += 1;
-                    prefs.to_json()
-                });
-                *self = Self::BootedDirty { prefs, generation };
-                return out;
-            }
-            (Self::Ready { mut prefs, mut generation }, Event::ShowAgain(k)) => {
-                let out = prefs.show_again(k).then(|| {
-                    generation += 1;
-                    prefs.to_json()
-                });
-                *self = Self::Ready { prefs, generation };
+                *self = match booted {
+                    Some(true) if changed => Self::BootedDirty { prefs, generation },
+                    Some(true) => Self::Booted { prefs, generation },
+                    Some(false) => Self::BootedDirty { prefs, generation },
+                    None => Self::Ready { prefs, generation },
+                };
                 return out;
             }
             (state, _) => {
@@ -277,15 +233,6 @@ pub fn hidden(server: &ServerKey, id: &str) -> bool {
 
 pub fn muted(server: &ServerKey, id: &str) -> bool {
     PREFS.with_borrow(|state| state.has(Kind::Muted, server.as_str(), id))
-}
-
-/// A fixture can start before persistent storage is hydrated. Seed its in-memory
-/// preference through the normal transitions, without writing to the user's store.
-pub fn scene_muted(server: &ServerKey, id: &str) {
-    PREFS.with_borrow_mut(|state| {
-        state.step(Event::HydrateReady(Prefs::default()));
-        state.step(Event::Set(Kind::Muted, &session_key(server.as_str(), id), true));
-    });
 }
 
 /// Notifications skip a session muted itself or through its root (`host-apis.tsx`'s notify,

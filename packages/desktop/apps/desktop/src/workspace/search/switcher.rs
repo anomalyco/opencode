@@ -318,18 +318,6 @@ impl App {
         key(self, ev, tx)
     }
 
-    pub fn switcher_nav(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        nav(self, ev, tx)
-    }
-
-    pub fn switcher_entries(&self) -> Vec<Entry> {
-        entries(self)
-    }
-
-    pub fn switcher_active(&self, rows: &[Entry]) -> Option<String> {
-        active(self, rows)
-    }
-
     pub(crate) fn switcher_restore_replied(&mut self, id: String, ok: bool, why: &str, tx: &mut Tx) {
         restore_replied(self, id, ok, why, tx);
     }
