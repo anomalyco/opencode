@@ -1,0 +1,281 @@
+//! The download loop of the engine job: probing the source, pacing, retrying, following another
+//! app's download and warming a new engine.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use rune::time::Instant;
+
+use super::{Mode, Prefetch, log};
+use crate::background;
+use crate::download::Cut;
+use crate::installer::{self, EngineStatus, Failure, Fault};
+use crate::source;
+
+/// How often a paused download asks again.
+const PAUSED_RECHECK: Duration = Duration::from_secs(60);
+/// A quiet job's tries at a source that answers with errors before it waits for the next run.
+const MAX_ATTEMPTS: u32 = 6;
+/// How long a running app waits between two reads of an index that publishes nothing for it.
+const PROBE_RECHECK: Duration = Duration::from_secs(60 * 60);
+/// How often a page that waits reads the progress of another app's download.
+const FOLLOW_EVERY: Duration = Duration::from_millis(500);
+/// How long the keyboard and mouse must have been still before a new engine's files are loaded.
+const WARM_QUIET: Duration = Duration::from_secs(2);
+/// How long the warm-up waits for that stillness before it leaves the first load to a page.
+const WARM_PATIENCE: Duration = Duration::from_secs(60);
+/// How long the warm-up's process may take (it takes a few seconds on a slow disk).
+const WARM_LIMIT: Duration = Duration::from_secs(60);
+/// How often a quiet job looks whether another app's download ended.
+const BUSY_RECHECK: Duration = Duration::from_secs(5);
+/// How long another app's download may show no new byte before this job stops following it.
+const FOLLOW_STALLED: Duration = Duration::from_secs(90);
+pub(super) struct Job {
+    pub(super) ctl: Arc<Prefetch>,
+}
+
+impl Job {
+    pub(super) fn run(self, root: &Path) {
+        let mut attempts = 0;
+        let low = Arc::new(AtomicBool::new(false));
+        let mut unlisted = false;
+        let mut reached_partial: Option<PathBuf> = None;
+        let (mut reached, mut stalls) = (0, 0);
+        loop {
+            let Some(mode) = self.ctl.mode() else { break };
+            self.pace_thread(mode, false, &low);
+            let installed = installer::installed();
+            if mode == Mode::Launch && installed.is_some() {
+                rune::marks::mark("browser.engine.probe.installed");
+                self.ctl.end(EngineStatus::Installed);
+                break;
+            }
+            if mode != Mode::Urgent && let Some(reason) = background::pause_reason(mode == Mode::Update) {
+                log(&format!("browser engine: background download waits ({})", reason.describe()));
+                self.ctl.note(EngineStatus::Paused(reason));
+                self.ctl.wait(PAUSED_RECHECK, true);
+                continue;
+            }
+            rune::marks::mark("browser.engine.probe.index");
+            let release = match source::latest() {
+                Err(_) if installed.is_some() && mode != Mode::Update => {
+                    self.ctl.end(EngineStatus::Installed);
+                    break;
+                }
+                Err(err @ (Fault::NotPublished | Fault::Incompatible { .. })) if self.ctl.watches_source() => {
+                    rune::marks::mark("browser.engine.probe.not_published");
+                    if !std::mem::replace(&mut unlisted, true) {
+                        log(&format!("browser engine: {err}"));
+                    }
+                    self.ctl.unlisted(err);
+                    self.ctl.wait(PROBE_RECHECK, false);
+                    continue;
+                }
+                Err(err) => {
+                    if self.failed(err, &mut attempts) {
+                        break;
+                    }
+                    continue;
+                }
+                Ok(release) => release,
+            };
+            rune::marks::mark("browser.engine.index");
+            if std::mem::take(&mut unlisted) {
+                self.ctl.listed();
+            }
+            if installed.as_ref().is_some_and(|i| i.version.is_none_or(|v| v >= release.version)) {
+                if mode == Mode::Update {
+                    log(&format!("browser engine: {} is current", release.version));
+                }
+                self.ctl.end(EngineStatus::Installed);
+                break;
+            }
+            match mode {
+                Mode::Update => log(&format!("browser engine: downloading {} for the next start", release.version)),
+                Mode::Launch => log(&format!("browser engine: downloading {} in the background", release.version)),
+                Mode::Urgent => {}
+            }
+            let started = Instant::now();
+            let mut active: Option<(PathBuf, u64)> = None;
+            let err = match self.install_release(root, &release, &mut active, &low) {
+                Ok(()) => {
+                    rune::marks::mark("browser.engine.installed");
+                    log(&format!("browser engine {} installed in {} µs", release.version, started.elapsed().as_micros()));
+                    if mode != Mode::Update {
+                        installer::remove_old(root, release.version);
+                    }
+                    installer::sweep_partials(root);
+                    let quiet = self.ctl.mode().filter(|&now| now != Mode::Urgent);
+                    self.ctl.end(EngineStatus::Installed);
+                    if let Some(quiet) = quiet && let Some(engine) = installer::installed() {
+                        self.warm(&engine.bin, quiet);
+                    }
+                    break;
+                }
+                Err(Cut::Stopped) => continue,
+                Err(cut) => {
+                    if let Some((ref partial, _)) = active && reached_partial.as_ref() != Some(partial) {
+                        reached_partial = Some(partial.clone());
+                        (reached, attempts, stalls) = (0, 0, 0);
+                    }
+                    let (have, total) = active.as_ref().map_or((0, 0), |(partial, size)| {
+                        (std::fs::metadata(partial).map_or(0, |m| m.len()).min(*size), *size)
+                    });
+                    if have > std::mem::replace(&mut reached, have) {
+                        (attempts, stalls) = (0, 0);
+                    }
+                    let joined = mode != Mode::Urgent && self.ctl.mode() == Some(Mode::Urgent);
+                    match cut {
+                        Cut::Stalled => {
+                            log(&format!(
+                                "browser engine: the download went silent at {} of {} MB; connecting again",
+                                have / 1_000_000,
+                                total.div_ceil(1_000_000),
+                            ));
+                            stalls += 1;
+                            if joined || stalls == 1 {
+                                continue;
+                            }
+                            Fault::Interrupted { have, total }
+                        }
+                        Cut::Failed(err) if joined && network_fault(&err) => {
+                            log(&format!("browser engine: {err}"));
+                            continue;
+                        }
+                        Cut::Failed(err) | Cut::Rejected(err) => err,
+                        Cut::Stopped => continue,
+                    }
+                }
+            };
+            if installer::installed().is_some_and(|i| i.version.is_some_and(|v| v >= release.version)) {
+                self.ctl.end(EngineStatus::Installed);
+                break;
+            }
+            if self.failed(err, &mut attempts) {
+                break;
+            }
+        }
+    }
+
+    fn warm(&self, bin: &Path, mode: Mode) {
+        let asked = Instant::now();
+        loop {
+            if mode == Mode::Launch && self.ctl.engine_starts() {
+                return log("browser engine: not warmed (a page starts it)");
+            }
+            if background::input_idle().is_none_or(|idle| idle >= WARM_QUIET) {
+                break;
+            }
+            if asked.elapsed() >= WARM_PATIENCE {
+                return log("browser engine: not warmed (the keyboard and mouse stayed busy)");
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let started = Instant::now();
+        let mut command = std::process::Command::new(bin);
+        command
+            .arg("--print-cef-dir")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        background::idle_priority(&mut command);
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(err) => return log(&format!("browser engine: not warmed ({err})")),
+        };
+        let ran = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.to_string(),
+                Ok(None) if started.elapsed() < WARM_LIMIT => std::thread::sleep(Duration::from_millis(50)),
+                Ok(None) => {
+                    child.kill().ok();
+                    child.wait().ok();
+                    break "ended: it didn't exit".to_owned();
+                }
+                Err(err) => break err.to_string(),
+            }
+        };
+        let peak = background::peak_memory(&child)
+            .map_or_else(String::new, |bytes| format!(", peak {} MB", bytes.div_ceil(1_000_000)));
+        log(&format!("browser engine: warmed in {} µs ({ran}{peak})", started.elapsed().as_micros()));
+    }
+
+    fn failed(&self, err: Fault, attempts: &mut u32) -> bool {
+        log(&format!("browser engine: {err}"));
+        *attempts += 1;
+        let Some(mode) = self.ctl.mode() else { return true };
+        if mode == Mode::Urgent {
+            self.ctl.end(EngineStatus::Failed(err.into()));
+            return true;
+        }
+        let Some(backoff) = retry_after(&err, *attempts, mode) else {
+            log("browser engine: the background download stops for this run");
+            return self.ctl.give_up();
+        };
+        let network = network_fault(&err);
+        self.ctl.note(EngineStatus::Failed(Failure::retrying(err, Instant::now() + backoff)));
+        self.ctl.wait(backoff, network);
+        false
+    }
+
+    /// Another app holds `partial`: follow its progress until the lock releases (`true`) or
+    /// `FOLLOW_STALLED` elapses without growth (`false`).
+    pub(super) fn follow(&self, partial: &Path, size: u64, progress_base: u64, progress_total: u64) -> bool {
+        log("browser engine: another app is downloading it; following that download");
+        let mut grew = (Instant::now(), 0);
+        loop {
+            let Some(mode) = self.ctl.mode() else { return true };
+            let have = std::fs::metadata(partial).map_or(0, |m| m.len()).min(size);
+            self.ctl.report(EngineStatus::Downloading {
+                downloaded_bytes: progress_base.saturating_add(have),
+                total_bytes: Some(progress_total),
+            });
+            if unlocked(partial) {
+                return true;
+            }
+            if have != grew.1 {
+                grew = (Instant::now(), have);
+            } else if grew.0.elapsed() >= FOLLOW_STALLED {
+                return false;
+            }
+            if mode == Mode::Urgent {
+                std::thread::sleep(FOLLOW_EVERY);
+            } else {
+                self.ctl.wait(BUSY_RECHECK, false);
+            }
+        }
+    }
+}
+
+fn retry_after(fault: &Fault, attempts: u32, mode: Mode) -> Option<Duration> {
+    let backoff = Duration::from_secs(15 << attempts.min(6)).min(Duration::from_secs(15 * 60));
+    let more = attempts < MAX_ATTEMPTS;
+    match fault {
+        Fault::Unreachable { .. } | Fault::Interrupted { .. } => {
+            (more || (mode == Mode::Launch && !source::local())).then_some(backoff)
+        }
+        Fault::Server { .. } | Fault::Blocked { .. } | Fault::Unexpected { .. } => more.then_some(backoff),
+        Fault::Corrupt | Fault::Untrusted(_) => (attempts < 2).then_some(backoff),
+        _ => None,
+    }
+}
+
+fn network_fault(fault: &Fault) -> bool {
+    matches!(
+        fault,
+        Fault::Unreachable { .. }
+            | Fault::Interrupted { .. }
+            | Fault::Server { .. }
+            | Fault::Blocked { .. }
+            | Fault::Unexpected { .. }
+    )
+}
+
+fn unlocked(partial: &Path) -> bool {
+    match std::fs::OpenOptions::new().read(true).write(true).open(partial) {
+        Ok(file) => file.try_lock().is_ok(),
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
+}
