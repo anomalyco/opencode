@@ -54,12 +54,11 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
   }
 })
 
-const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "openai" }).decodeJson(Response)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "openai" })
+const decodeDocument = route.decodeJson(Response)
 
-export const protocol: Api.Embedding["protocol"] = {
-  id: ID,
-  name: NAME,
-  body: { from: fromRequest },
+export const protocol: Api.Embedding["protocol"] = MediaProtocol.inline(route, {
+  body: { from: (request) => fromRequest(request).pipe(Effect.map((body) => MediaProtocol.json(body))) },
   response: {
     decode: Effect.fn("OpenAIEmbeddings.decodeResponse")(function* (response, context) {
       const output = yield* decodeDocument(response)
@@ -83,7 +82,7 @@ export const protocol: Api.Embedding["protocol"] = {
             ? undefined
             : new Usage({ inputTokens: usage.prompt_tokens, totalTokens: usage.total_tokens }),
         native: {
-          [context.metadataKey]: {
+          [MediaProtocol.metadataKey(context.request.model)]: {
             ...(output.value.model === undefined ? {} : { model: output.value.model }),
             ...(usage === undefined ? {} : { usage }),
           },
@@ -91,7 +90,7 @@ export const protocol: Api.Embedding["protocol"] = {
       })
     }),
   },
-}
+})
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({

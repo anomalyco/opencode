@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import { Api } from "../api.js"
+import { MediaProtocol } from "../route/media-protocol.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { Provider } from "../provider.js"
@@ -18,7 +19,7 @@ const decisionProtocol: Api.Decision["protocol"] = {
   body: {
     from: (request) =>
       SystemOne.encodeBody(request, "state.messages").pipe(
-        Effect.map((body) => ({ ...body, model: request.model.id })),
+        Effect.map((body) => MediaProtocol.json({ ...body, model: request.model.id })),
       ),
   },
 }

@@ -292,21 +292,27 @@ const toAnswer = (question: DecisionQuestion, answer: typeof Answer.Type): Decis
   }
 }
 
-const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "typesafe-ai" }).decodeJson(Response)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "typesafe-ai" })
+const decodeDocument = route.decodeJson(Response)
 
 export const protocol: Api.Decision["protocol"] = {
-  id: ID,
-  name: NAME,
+  ...MediaProtocol.inline(route, {
+    body: {
+      from: (request) =>
+        encodeBody(request, "assets").pipe(
+          Effect.map((body) => MediaProtocol.json({ ...body, model: request.model.id })),
+        ),
+    },
+    response: {
+      decode: (response, context) =>
+        decodeDocument(response).pipe(
+          Effect.flatMap((output) =>
+            toResponse(output.value, context.request, MediaProtocol.metadataKey(context.request.model), output.invalid),
+          ),
+        ),
+    },
+  }),
   inlineMedia: true,
-  body: {
-    from: (request) => encodeBody(request, "assets").pipe(Effect.map((body) => ({ ...body, model: request.model.id }))),
-  },
-  response: {
-    decode: (response, context) =>
-      decodeDocument(response).pipe(
-        Effect.flatMap((output) => toResponse(output.value, context.request, context.metadataKey, output.invalid)),
-      ),
-  },
 }
 
 /** The API any host of this format binds with its own base URL and auth. */
