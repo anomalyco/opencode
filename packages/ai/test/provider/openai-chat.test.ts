@@ -1058,6 +1058,12 @@ describe("OpenAI Chat route", () => {
                   uri: "data:application/pdf;base64,JVBERi0=",
                   name: "report.pdf",
                 },
+                {
+                  type: "file",
+                  mime: "Application/PDF;name=Legacy.PDF",
+                  uri: "data:Application/PDF;name=Legacy.PDF;base64,JVBERi0xLjU=",
+                  name: "Legacy.PDF",
+                },
               ],
             }),
           ],
@@ -1072,6 +1078,7 @@ describe("OpenAI Chat route", () => {
         role: "user",
         content: [
           { type: "file", file: { filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERi0=" } },
+          { type: "file", file: { filename: "Legacy.PDF", file_data: "data:application/pdf;base64,JVBERi0xLjU=" } },
         ],
       })
     }),
