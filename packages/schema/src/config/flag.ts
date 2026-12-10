@@ -22,6 +22,8 @@ export const registry = {
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
   codemode_agents:
     "Let Code Mode scripts start subagents with agent() and make single model calls with llm(), each optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
+  codemode_search:
+    "Expose grep and glob inside Code Mode's tools.* catalog instead of hiding them under full_codemode. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=codemode_search or experimental.codemode_search: true.",
   machines: "Let a tool path name a machine, as in gpu:/work/train.py, and act on that machine's files and processes.",
   home_memory:
     "Give sessions a shared global memory/, docs/ and scripts/ workspace the agent can use freely, tidied by a daily maintenance session that reads recent conversations across projects.",
@@ -57,7 +59,7 @@ export type Key = keyof typeof registry
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
 export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select", "go_notices"]
 
-export const optInOnly: ReadonlySet<Key> = new Set(["todo", "env_secrets", "model_speeds"])
+export const optInOnly: ReadonlySet<Key> = new Set(["todo", "env_secrets", "model_speeds", "codemode_search"])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set(["opencode_api"])

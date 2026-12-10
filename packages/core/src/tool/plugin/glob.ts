@@ -7,6 +7,7 @@ import path from "path"
 import { toolFailure } from "../runtime.js"
 import { ToolSearch } from "../search.js"
 import { FileSystem } from "../../filesystem.js"
+import { Flag } from "../../flag.js"
 import { Location } from "../../location.js"
 import { FileAccess } from "../../file-access.js"
 import { Ripgrep } from "../../ripgrep.js"
@@ -50,12 +51,16 @@ export const Plugin = {
     const location = yield* Location.Service
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
+    const flags = yield* Flag.Service
 
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
-          options: { codemode: false },
+          options:
+            flags.current().full_codemode.enabled && flags.current().codemode_search.enabled
+              ? { codemode: { pinned: true, idempotent: true } }
+              : { codemode: false },
           description: 'Search file paths using a glob pattern (examples: "**/*.ts", "src/**/*.tsx").',
           input: Input,
           output: Output,

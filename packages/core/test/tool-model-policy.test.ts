@@ -99,6 +99,19 @@ describe("modelTools", () => {
       hidden: ["glob", "grep", "webfetch", "websearch"],
     })
   })
+
+  test("keeps grep and glob visible when codeModeSearch is on under fullCodeMode", () => {
+    const result = modelTools({
+      model: makeModel("deepseek", "deepseek-reasoner"),
+      websearch: true,
+      fullCodeMode: true,
+      codeModeSearch: true,
+    })
+    expect({ direct: [...result.direct].sort(), hidden: [...result.hidden].sort() }).toEqual({
+      direct: [],
+      hidden: ["patch", "webfetch"],
+    })
+  })
 })
 
 const emptyInstructions = () => Effect.succeed(Instructions.empty)
@@ -139,6 +152,7 @@ const setupContext = Effect.gen(function* () {
   const context = yield* SessionContext.Service
   const flags = yield* Flag.Service
   const fullCodeMode = yield* flags.enabled("full_codemode")
+  const codeModeSearch = yield* flags.enabled("codemode_search")
 
   yield* Effect.all([
     registerToolPlugin(EditTool.Plugin),
@@ -183,7 +197,9 @@ const setupContext = Effect.gen(function* () {
             : { codemode: false }
           : name === "websearch"
             ? { codemode: fullCodeMode }
-            : { codemode: false },
+            : (name === "grep" || name === "glob") && fullCodeMode && codeModeSearch
+              ? { codemode: { pinned: true, idempotent: true } }
+              : { codemode: false },
         execute: () => Effect.succeed({ output: name }),
       })
     }
@@ -214,6 +230,7 @@ const paths = (selected: SessionContext.Selection) =>
   codeModeListings(selected.tools.codeModeCatalog!).map((entry) => entry.path)
 const defaultIt = testEffect(makeContextLayer(undefined))
 const codeModeIt = testEffect(makeContextLayer("full_codemode"))
+const codeModeSearchIt = testEffect(makeContextLayer("full_codemode,codemode_search"))
 
 describe("SessionContext.select model tool policy", () => {
   defaultIt.effect("keeps built-in tools direct when full_codemode is off", () =>
@@ -285,5 +302,36 @@ describe("SessionContext.select model tool policy", () => {
           SessionRunnerModel.ModelUnavailableError,
         )
       }),
+  )
+
+  codeModeSearchIt.effect("exposes grep and glob inside Code Mode when codemode_search is enabled", () =>
+    Effect.gen(function* () {
+      const { select } = yield* setupContext
+      const names = (selection: SessionContext.Selection) => selection.tools.definitions.map((tool) => tool.name).sort()
+      const paths = (selection: SessionContext.Selection) =>
+        codeModeListings(selection.tools.codeModeCatalog!).map((entry) => entry.path)
+
+      const deepseek = yield* select("deepseek", "deepseek-reasoner")
+      expect(names(deepseek)).toEqual(["execute"])
+      expect(paths(deepseek)).toEqual([
+        "alpha.search",
+        "edit",
+        "glob",
+        "grep",
+        "opencode.session_move",
+        "read",
+        "shell",
+        "websearch",
+        "write",
+      ])
+      expect(paths(deepseek)).not.toContain("webfetch")
+
+      // Without execute (as for explore), grep and glob remain direct tools.
+      const direct = yield* select("deepseek", "deepseek-reasoner", [
+        { action: "execute", resource: "*", effect: "deny" },
+      ])
+      expect(names(direct)).toContain("grep")
+      expect(names(direct)).toContain("glob")
+    }),
   )
 })

@@ -12,6 +12,10 @@ export class Info extends Schema.Class<Info>("Config.Agent")({
   model: ConfigModel.Selection.pipe(optional),
   request: ConfigProvider.Request.pipe(optional),
   system: Schema.String.pipe(optional),
+  instructions: Schema.Union([
+    Schema.String,
+    Schema.Struct({ selected: Schema.String, unselected: Schema.String }),
+  ]).pipe(optional),
   description: Schema.String.pipe(optional),
   mode: Schema.Literals(["subagent", "primary", "all"]).pipe(optional),
   hidden: Schema.Boolean.pipe(optional),
