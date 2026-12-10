@@ -171,7 +171,7 @@ export function createComposerModelSelection(input: {
   }
 
   // Recent models first, then every connected provider's models, skipping models hidden from the picker.
-  const automatic = () =>
+  const automatic = createMemo(() =>
     selectFallbackModel(
       [
         ...models.recent.list(),
@@ -182,14 +182,17 @@ export function createComposerModelSelection(input: {
           ),
       ].filter(valid),
       models.visible,
-    )
+    ),
+  )
 
   const key = () => {
     if (!configuredModel.ready()) return
 
-    return [prompt.model.current(), input.agent()?.model, configuredModel(), automatic()].find(
+    const chosen = [prompt.model.current(), input.agent()?.model, configuredModel()].find(
       (item): item is ModelKey => !!item && valid(item),
     )
+
+    return chosen ?? automatic()
   }
 
   const current = () => {
