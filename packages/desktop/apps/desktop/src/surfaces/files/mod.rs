@@ -116,7 +116,7 @@ impl FilesHost for App {
         } else {
             crate::surfaces::browser::links::LinkSource::Chat
         };
-        self.route_web_or_app_link(sid, url, source, None, tx);
+        self.route_web_or_app_link(sid, url, source, crate::surfaces::browser::links::LinkOpen::Click, tx);
     }
 
     fn open_in_current(&self) -> Option<OpenInCurrent> {

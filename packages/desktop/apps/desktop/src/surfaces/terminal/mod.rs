@@ -198,7 +198,7 @@ impl TerminalSurfaceHost for App {
             Some(sid),
             href,
             crate::surfaces::browser::links::LinkSource::Terminal,
-            Some(shift),
+            crate::surfaces::browser::links::LinkOpen::Shift(shift),
             tx,
         );
     }

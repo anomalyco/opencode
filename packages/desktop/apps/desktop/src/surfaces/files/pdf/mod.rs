@@ -22,7 +22,7 @@ use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::files::FilesHost;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::surfaces::browser::links::LinkSource;
+use crate::surfaces::browser::links::{LinkOpen, LinkSource};
 #[cfg(not(target_arch = "wasm32"))]
 use server::PdfHttpServer;
 
@@ -477,7 +477,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         for (sid, tid, own_url, clicked_url) in drifted {
             navigate_pdf_tab(app, tid, &own_url, "");
             if app.external_url_allowed_for_session(Some(&sid), &clicked_url) {
-                app.route_web_or_app_link(Some(&sid), &clicked_url, LinkSource::FileViewer, None, tx);
+                app.route_web_or_app_link(Some(&sid), &clicked_url, LinkSource::FileViewer, LinkOpen::Click, tx);
             }
         }
         let snaps: Vec<((String, String), bool, Option<String>)> = {

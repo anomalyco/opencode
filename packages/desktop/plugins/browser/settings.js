@@ -186,22 +186,65 @@ settings.create = function (env, refresh) {
             }
         }
 
-        // 3. Open links in OpenCode (`settings-browser-links`)
+        // 3. Open links in (`settings-browser-links`): where a clicked link opens, kept as the `links` boolean.
+        // `settings.tsx` `settings-browser-links`: a `Select` (`SETTING_COLUMN`, 112 wide) of OpenCode and
+        // Default browser, drawn like the site permission's inline trigger.
+        const linksOpenCode = i18n.T("settings.links.opencode");
+        const linksSystem = i18n.T("settings.links.system");
+        const linksLabel = i18n.T("settings.links.title");
         sections.push(ui.settingsList({ key: "settings-browser-links-section" }, [
             ui.settingsRow(
                 {
                     id: "settings-browser-links",
-                    title: i18n.T("settings.links.title"),
+                    title: linksLabel,
                     description: i18n.T("settings.links.description"),
                 },
-                ui.switch({
-                    key: "settings-browser-links-switch",
-                    label: i18n.T("settings.links.title"),
-                    checked: prefs.links,
-                    onChange: (event) => {
-                        env.updatePreferences({ links: event != null && event.checked === true });
-                    },
-                })
+                ui.row({ w: 112, justify: "end" }, [
+                    ui.row({
+                        key: "settings-browser-links-select",
+                        role: "button",
+                        label: linksLabel,
+                        h: 24,
+                        py: 4,
+                        pl: 8,
+                        pr: 4,
+                        gap: 4,
+                        radius: 4,
+                        align: "center",
+                        hover: "surface-hover",
+                        press: "surface-press",
+                        hoverTransition: "instant",
+                        shrink: true,
+                        minW: 0,
+                        menuTrigger: true,
+                        onPress: async () => {
+                            const picked = await env.Menu.OpenAsync({
+                                anchorKey: "settings-browser-links-select",
+                                label: linksLabel,
+                                align: "end",
+                                minWidth: 160,
+                                items: [
+                                    { id: "opencode", title: linksOpenCode, checked: prefs.links },
+                                    { id: "system", title: linksSystem, checked: !prefs.links },
+                                ],
+                            });
+                            if ((picked === "opencode" || picked === "system") && (picked === "opencode") !== prefs.links) {
+                                env.updatePreferences({ links: picked === "opencode" });
+                            }
+                        },
+                    }, [
+                        ui.text(prefs.links ? linksOpenCode : linksSystem, {
+                            size: 13,
+                            weight: "medium",
+                            lineHeight: 16,
+                            color: "text-chrome",
+                            truncate: true,
+                            shrink: true,
+                            minW: 0,
+                        }),
+                        ui.icon("select-chevron", { size: 16, color: "icon-weak" }),
+                    ]),
+                ])
             ),
         ]));
 
