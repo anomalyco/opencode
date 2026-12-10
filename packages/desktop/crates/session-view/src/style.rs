@@ -43,6 +43,14 @@ pub struct ThoughtPart<'a> {
     pub streaming: bool,
 }
 
+/// Per-part incremental Markdown streaming metadata for [`reasoning_body`] (`StreamSourceKey`
+/// from `Transcript::reasoning_append_proof` and `MarkdownHints` from `text_scan`).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ThoughtStreamMeta {
+    pub(crate) stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    pub(crate) hints: Option<MarkdownHints>,
+}
+
 /// A thought in a tool group, as Desktop's `AssistantReasoningContent` (`message-content.tsx`)
 /// draws it in a compact `BasicTool`: a 28 pt trigger reading "Thought" (plus how long it took
 /// once >= 1 s), or "Thinking" shimmering with its latest heading while it streams shut, the
@@ -91,13 +99,13 @@ pub(crate) fn thought_height_hint(parts: &[ThoughtPart]) -> f32 {
 /// (`opencode#65246`, matching open tool groups in `turns::group` and `compaction::quiet_view`).
 #[allow(clippy::too_many_arguments)]
 pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[ThoughtPart], secs: Option<i64>, thinking: bool, open: bool, fade: f32, sticky: f32) -> El {
-    reasoning_in_row(s, p, key, None, parts, secs, thinking, open, fade, sticky)
+    reasoning_in_row(s, p, key, None, parts, &[], secs, thinking, open, fade, sticky)
 }
 
 /// Like [`reasoning_at`], naming the owning timeline row (`row_key`) when it is not the default
 /// standalone `th-{msg}-{index}` (for example a thought-only `c-*` group or a nested `r-*` step).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_key: Option<&str>, parts: &[ThoughtPart], secs: Option<i64>, thinking: bool, open: bool, fade: f32, sticky: f32) -> El {
+pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_key: Option<&str>, parts: &[ThoughtPart], stream_meta: &[ThoughtStreamMeta], secs: Option<i64>, thinking: bool, open: bool, fade: f32, sticky: f32) -> El {
     let streaming = thinking;
     // What it shows untouched: Timeline detail's Thinking setting, live and settled alike.
     let default_open = s.timeline_detail().expanded(crate::detail::Category::Thinking);
@@ -210,7 +218,7 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     }
     let mut c = col().w_full().child(head);
     if open || closing {
-        c = c.child(reasoning_body::<S>(p, key, default_open, fold_row, hold, hint, parts, closing, fade, 0.0));
+        c = c.child(reasoning_body::<S>(p, key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, 0.0));
     }
     c
 }
@@ -231,23 +239,41 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
     hold: String,
     hint: f32,
     parts: &[ThoughtPart],
+    stream_meta: &[ThoughtStreamMeta],
     closing: bool,
     fade: f32,
     top_offset: f32,
 ) -> El {
-    let md = |part: &ThoughtPart| {
+    let md = |i: usize, part: &ThoughtPart| {
         let style = markdown_style(p, p.muted, content_w() - 48.0).body_font(thought_font()).heading_font(1, THOUGHT).heading_font(2, THOUGHT).heading_font(3, THOUGHT).heading_font(4, THOUGHT);
         // Finished thoughts skip per-paragraph word reveal; only a live streaming part fades
         // in newly arriving tokens, while the whole expanded section fades in at once below.
         let reveal = if part.streaming { fade } else { 0.0 };
-        markdown_styled::<S, (&[Range<usize>], rune_kit::Highlight)>(p, part.body, reveal, part.streaming, style, Vec::new(), Vec::new(), None, &[], None, None)
+        let meta = stream_meta.get(i).copied().unwrap_or_default();
+        markdown_styled_wrap_scanned::<S, (&[Range<usize>], rune_kit::Highlight)>(
+            p,
+            part.body,
+            reveal,
+            part.streaming,
+            style,
+            Vec::new(),
+            Vec::new(),
+            None,
+            || None,
+            &[],
+            None,
+            None,
+            CodeWrap::default(),
+            meta.hints,
+            meta.stream_key,
+        )
     };
     // One thought is its words; several stand a paragraph apart, an empty one left out unless
     // the model is writing it (`thought.tsx:73-83`).
     let body = match parts {
-        [one] => col().key("thought").w_full().child(md(one)),
+        [one] => col().key("thought").w_full().child(md(0, one)),
         _ => col().key("thought").w_full().gap(THOUGHT_RUN_GAP).children(
-            parts.iter().enumerate().filter(|(_, part)| part.streaming || !part.body.trim().is_empty()).map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(part))),
+            parts.iter().enumerate().filter(|(_, part)| part.streaming || !part.body.trim().is_empty()).map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(i, part))),
         ),
     };
     // The whole expanded thought fades in as one section while its height folds open on the

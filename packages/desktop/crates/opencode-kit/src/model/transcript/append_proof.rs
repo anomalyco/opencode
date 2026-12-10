@@ -1,14 +1,14 @@
-//! Verified append-only lineage proofs for streaming `Part::Text` slots on a [`super::Transcript`].
+//! Verified append-only lineage proofs for streaming `Part::Text` and `Part::Reasoning` slots on a [`super::Transcript`].
 //!
 //! Stored as a tiny, strictly bounded sidecar on [`super::Transcript`] (never on `Part`,
 //! `Assistant`, `Message`, or `SessionInfo` — `0 B` growth on historical parts and `0 B` heap
 //! allocation on settled/loaded transcripts).
 //!
 //! # Soundness invariant
-//! Every returned [`TextAppendProof`] guarantees that the `Part::Text` at `(msg_id, part_idx)`
+//! Every returned [`TextAppendProof`] guarantees that the `Part::Text` or `Part::Reasoning` at `(msg_id, part_idx)`
 //! reached its current `(part_gen, len)` strictly through zero or more in-place
 //! `String::push_str` appends since `epoch` began:
-//! - Any non-append mutation (initial part creation, overwrite, `session.text.ended` replacement,
+//! - Any non-append mutation (initial part creation, overwrite, `session.{text,reasoning}.ended` replacement,
 //!   snapshot `merge_from` replacement, step retry/restamp, revert, cold-chunk packing, or
 //!   `Transcript` clone) assigns a fresh monotonic `epoch` or drops the sidecar entry.
 //! - Any out-of-band `Parts` mutation (`update`/`set`/`restamp`/`retain`; `Parts::update_each`
@@ -33,12 +33,12 @@ fn next_append_epoch() -> NonZeroU64 {
     }
 }
 
-/// Verified append-only lineage proof for a `Part::Text` slot.
+/// Verified append-only lineage proof for a `Part::Text` or `Part::Reasoning` slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextAppendProof {
     /// Globally unique monotonic epoch shared strictly across consecutive verified in-place
-    /// appends of one `Part::Text`. Advances or disappears on any replacement, rewrite, snapshot
-    /// merge, retry, or new part.
+    /// appends of one `Part::Text` or `Part::Reasoning`. Advances or disappears on any
+    /// replacement, rewrite, snapshot merge, retry, or new part.
     pub epoch: NonZeroU64,
     /// Verified byte length immediately preceding the latest append (or initial length on start).
     pub prev_len: usize,

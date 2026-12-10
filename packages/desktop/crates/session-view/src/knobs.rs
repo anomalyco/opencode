@@ -380,6 +380,14 @@ pub fn working_knobs_stamp(k: &Knobs) -> [u64; 9] {
     ]
 }
 
+/// Compact hashed stamp of all 9 `WORKING_*` shimmer knobs for row and tool memo invalidation.
+pub fn working_shimmer_knobs(k: &Knobs) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    working_knobs_stamp(k).hash(&mut h);
+    h.finish()
+}
+
 /// A knob in seconds as an `f64`, to the microsecond: the decimal it was written as, not its
 /// nearest `f32`.
 pub fn secs(k: &Knobs, knob: &Knob) -> f64 {

@@ -1,16 +1,19 @@
-//! Incremental, single-pass content scanner and streamable SipHash for `Part::Text`.
+//! Incremental, single-pass content scanner and streamable SipHash for `Part::Text` and
+//! `Part::Reasoning`.
 //!
 //! Replaces 9 separate full-body substring passes and full-body `DefaultHasher` re-hashing on
 //! every streamed token with:
 //! - One fused byte pass over `body` for cold/settled rows (cached in a 512-entry LRU keyed by
 //!   `Assistant::part_gen`),
 //! - An explicit `LiveState` machine (`step_live`) that consumes verified `(append_epoch, prev_len)`
-//!   proofs from `opencode_kit::model::Transcript::text_append_proof` to advance strictly over
-//!   `&body[cursor.scanned_len..]` in `O(delta)` with `0 B` prefix copy, zero `starts_with`
-//!   verification, and no `128 KiB` cliff (falling back cleanly to exact prefix comparison / full
-//!   scan whenever no proof is available, an epoch advances, or the text shrinks), and
+//!   proofs from `opencode_kit::model::Transcript::{text,reasoning}_append_proof` to advance
+//!   strictly over `&body[cursor.scanned_len..]` in `O(delta)` with `0 B` prefix copy, zero
+//!   `starts_with` verification, and no `128 KiB` cliff (falling back cleanly to exact prefix
+//!   comparison / full scan whenever no proof is available, an epoch advances, or the text shrinks),
+//!   and
 //! - An explicit `PacedState` machine (`step_paced`) for Adaptive Drip prefixes so paced frames
-//!   retain sound hints without thrashing `LIVE_SCAN` or discarding full-body hints on catch-up.
+//!   compute exact prefix flags and hashes in `O(1)` while held steady and `O(revealed_delta)` on
+//!   advance without thrashing `LIVE_SCAN`.
 
 use std::cell::RefCell;
 use std::hash::DefaultHasher;
@@ -57,16 +60,15 @@ impl TextScan {
         self.flags & bit != 0
     }
 
-    /// True when this full-body scan can be reused directly as a conservative hint for any UTF-8
-    /// prefix `&body[..n]` with bit-identical `markdown_view_top` behavior:
-    /// - No `FLAG_FENCE` implies no `FLAG_UI`, `FLAG_MERMAID`, or `FLAG_INDENT_FENCE`, so
-    ///   `table_bleed_style` and `genui` take identical branches on every prefix.
-    /// - No `FLAG_SES_RAW` ensures `has_session_refs` is never enabled before `"session-raw:"`
-    ///   appears in the revealed slice.
-    /// - Every remaining flag is monotonic and only gates skip-when-false fast paths.
+    /// Builds [`crate::style::MarkdownHints`] from this scan's pre-computed content flags.
     #[inline]
-    pub(in crate::timeline) fn safe_for_prefix(self) -> bool {
-        self.flags & (FLAG_FENCE | FLAG_SES_RAW) == 0
+    pub(in crate::timeline) fn markdown_hints(self) -> crate::style::MarkdownHints {
+        crate::style::MarkdownHints {
+            has_pipe: self.has(FLAG_PIPE),
+            has_img: self.has(FLAG_IMG),
+            has_link: self.has(FLAG_LINK),
+            has_ses_raw: self.has(FLAG_SES_RAW),
+        }
     }
 }
 
@@ -376,6 +378,9 @@ fn step_live(state: &mut LiveState, event: LiveEvent<'_>) -> (Option<TextScan>, 
                     {
                         return (Some(s.cursor.scan), LiveEffect::None);
                     }
+                    // Scan unverified live parts directly rather than replacing `LiveState::Verified`
+                    // with `Unverified`/`Oversized` and wiping active verified streaming slots.
+                    return (Some(compute_full(body)), LiveEffect::None);
                 }
                 LiveState::Unverified {
                     part_gen, cursor, ..
@@ -461,10 +466,11 @@ fn run_live_effect(effect: LiveEffect) {
 }
 
 /// Returns cached content flags and body hash keyed by authoritative `Assistant::part_gen`.
-/// When `proof` carries a verified `Transcript::text_append_proof` epoch, streaming (`live`) and
-/// coalesced settle transitions advance strictly over `&body[scanned_len..]` in `O(delta)` with
-/// `0 B` prefix copy and no `128 KiB` cliff; otherwise falls back to exact prefix compare / full
-/// scan so replacements and same-length middle rewrites never produce stale flags or hashes.
+/// When `proof` carries a verified `Transcript::{text,reasoning}_append_proof` epoch, streaming
+/// (`live`) and coalesced settle transitions advance strictly over `&body[scanned_len..]` in
+/// `O(delta)` with `0 B` prefix copy and no `128 KiB` cliff; otherwise falls back to exact prefix
+/// compare / full scan so replacements and same-length middle rewrites never produce stale flags
+/// or hashes.
 pub(in crate::timeline) fn text_scan(
     part_gen: Option<NonZeroU64>,
     proof: Option<TextAppendProof>,
@@ -492,9 +498,8 @@ pub(in crate::timeline) fn text_scan(
     TEXT_SCANS.with_borrow_mut(|m| *m.get_or_insert_with(g, || compute_full(body)).0)
 }
 
-/// Resolves a sound `TextScan` for an Adaptive Drip paced prefix `body` (`body.len() <= full_len`)
-/// without discarding full-body hints on catch-up or thrashing `LIVE_SCAN`. On the
-/// `safe_for_prefix()` fast path, `TextScan.hash` retains the full-body hash (unused by paced callers).
+/// Resolves a sound `TextScan` (exact flags and prefix hash) for an Adaptive Drip paced prefix
+/// `body` (`body.len() <= full_len`) without thrashing `LIVE_SCAN`.
 pub(in crate::timeline) fn text_scan_prefix(
     full_scan: Option<TextScan>,
     proof: Option<TextAppendProof>,
@@ -503,11 +508,6 @@ pub(in crate::timeline) fn text_scan_prefix(
 ) -> Option<TextScan> {
     if body.len() == full_len {
         return full_scan;
-    }
-    if let Some(sc) = full_scan
-        && sc.safe_for_prefix()
-    {
-        return Some(sc);
     }
     let p = proof?;
     if body.len() > full_len || p.prev_len > full_len {

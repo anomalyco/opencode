@@ -574,13 +574,6 @@ pub(super) fn steps_may_have_math(steps: &[Step<'_>]) -> bool {
     })
 }
 
-pub(super) fn calls_busy(steps: &[Step<'_>], live: bool) -> bool {
-    live && steps.iter().any(|st| {
-        st.tool_ref()
-            .is_some_and(|t| matches!(t.status, ToolStatus::Pending | ToolStatus::Running))
-    })
-}
-
 pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64 {
     let mut h = DefaultHasher::new();
     let mut has_images = false;
@@ -611,7 +604,7 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64
 
 pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, bool, u64);
 pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 2], bool);
-pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 3], crate::detail::Detail, [bool; 6], u16);
+pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 3], crate::detail::Detail, [bool; 6], u16, u64);
 pub(super) type SubagentRowStamp = (Option<String>, bool, Option<(u8, Option<i64>, bool)>);
 pub(super) type GroupInnerStamp = (u64, u64, u64, u64);
 pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, Option<GroupInnerStamp>, u64, u64);

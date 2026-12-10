@@ -256,8 +256,8 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
 }
 
 /// The row of call `c` inside its group, with what it shows open under it, built again only
-/// when what it shows changes. A shimmering title isn't cached, so its sweep keeps the run's
-/// rhythm.
+/// when what it shows changes. Shimmering titles stay cached because `working::shimmer` uses
+/// clock-free `LoopSpec::slide`, preserving smooth `LoopTrack` animation on memo hits.
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     view_with(s, p, cx, c, false)
 }
@@ -339,12 +339,10 @@ pub(super) fn cached_tag<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call
 
 fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_changes: bool, tag: u8, build: impl FnOnce() -> El) -> El {
     let Some(first) = calls.first() else { return col() };
-    // Busy tool shimmers stay animated under reduced motion (`opencode#67976`).
-    if calls.iter().any(|c| busy(c.status, cx.live)) {
-        return build();
-    }
     let mut h = std::hash::DefaultHasher::new();
+    let shimmer_knobs = cx.live.then(|| crate::knobs::working_shimmer_knobs(s.knobs()));
     (cx.session, cx.live, cx.sticky.to_bits(), crate::scroller::device_scale().to_bits(), p.theme, p.generation, p.dark, opencode_i18n::locale().id(), crate::style::hover_none(), s.reduced_motion(), s.session_directory(cx.session), s.timeline_detail()).hash(&mut h);
+    shimmer_knobs.hash(&mut h);
     let flatten = s.flatten_code_mode();
     let flat = s.full_codemode(cx.session) && !flatten;
     (s.full_codemode(cx.session), flatten, after_changes, tag).hash(&mut h);

@@ -6,10 +6,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_kit::model::TextAppendProof;
+use opencode_kit::model::{Message, TextAppendProof, Transcript};
 use rune_kit::markdown::StreamSourceKey;
 
+use super::super::row_height::{TextScan, text_scan};
 use crate::TimelineHost;
+use crate::style::ThoughtStreamMeta;
 
 /// Derives a view-isolated `StreamSourceKey::source_id` for one `(view/pane, session, message, part)`.
 ///
@@ -68,4 +70,44 @@ pub(super) fn for_text_part<S: TimelineHost>(
     }
     let id = source_id(s, session, message, part, row_key);
     Some(StreamSourceKey::new(id, proof.epoch.get(), displayed_len))
+}
+
+/// Computes incremental `TextScan` and `(StreamSourceKey, MarkdownHints)` for one `Part::Reasoning`
+/// slot so expanded live thinking parses appended chunks in `O(delta)`.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::timeline) fn reasoning_scan_and_meta<S: TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    mi: usize,
+    pi: usize,
+    msg_id: &str,
+    row_key: &str,
+    body: &str,
+    streaming: bool,
+) -> (TextScan, ThoughtStreamMeta) {
+    let part_gen = match t.messages.get(mi) {
+        Some(Message::Assistant(a)) => a.part_gen(pi),
+        Some(Message::Note { step, .. }) => step.part_gen(pi),
+        _ => None,
+    };
+    let proof = t.reasoning_append_proof(mi, pi);
+    let scan = text_scan(part_gen, proof, body, streaming);
+    let stream_key = for_text_part(
+        s,
+        &t.session,
+        msg_id,
+        pi,
+        row_key,
+        body.len(),
+        body.len(),
+        streaming,
+        proof,
+    );
+    (
+        scan,
+        ThoughtStreamMeta {
+            stream_key,
+            hints: Some(scan.markdown_hints()),
+        },
+    )
 }

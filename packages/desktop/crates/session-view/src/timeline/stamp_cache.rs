@@ -93,6 +93,7 @@ pub(super) struct TimelineRowCtx {
     pub(super) fold_bounce_bits: u32,
     pub(super) turn_flags: [bool; 6],
     pub(super) tile_knobs: u16,
+    pub(super) working_shimmer_knobs: u64,
     pub(super) experiments_ver: (bool, u32, u32),
     pub(super) table_knobs: TableKnobs,
     pub(super) fold_user: bool,
@@ -134,6 +135,7 @@ impl TimelineRowCtx {
         let fold = [sticky.to_bits(), fold_sp.duration.to_bits(), k.get(&crate::disclosure::FOLD_FEATHER).to_bits()];
         let fold_bounce_bits = fold_sp.bounce.to_bits();
         let tile_knobs = if tiles { crate::activity::tiles::knobs_stamp(k) } else { 0 };
+        let working_shimmer_knobs = crate::knobs::working_shimmer_knobs(k);
         let turn_flags = [script_diffs, flatten_cm, wrap_code, reduced_motion, smooth_timeline, tiles];
         let experiments_ver = crate::experiments::version_key(k);
         let table_knobs = TableKnobs::read(k, reduced_motion);
@@ -148,14 +150,15 @@ impl TimelineRowCtx {
         // text part during multi-step streaming never clears all cached historical rows.
         let mut h = DefaultHasher::new();
         (
-            look, geom, layout, detail, fold, fold_bounce_bits, turn_flags, tile_knobs, experiments_ver,
+            look, geom, layout, detail, fold, fold_bounce_bits, turn_flags, (tile_knobs, working_shimmer_knobs), experiments_ver,
             [fold_user, assistive, springing, sources_enabled, sources_icons, narrow, has_more_above],
             [divider_gap_bits, fade.to_bits()], (dynamic_hash, media_cfg),
         ).hash(&mut h);
         Self {
             look, geom, detail, script_diffs, flatten_cm, fold, fold_bounce_bits, turn_flags, tile_knobs,
-            experiments_ver, table_knobs, fold_user, smooth_timeline, reduced_motion, assistive, wrap_code,
-            springing, sources_enabled, sources_icons, media_cfg, narrow, divider_gap_bits, fade, latest_copy,
+            working_shimmer_knobs, experiments_ver, table_knobs, fold_user, smooth_timeline, reduced_motion,
+            assistive, wrap_code, springing, sources_enabled, sources_icons, media_cfg, narrow,
+            divider_gap_bits, fade, latest_copy,
             last_text_part: t.and_then(super::parts::last_text_part),
             highlighted_row: s.timeline_highlighted_row(session).map(Box::from),
             has_more_above, ctx_hash: h.finish(),
@@ -169,7 +172,7 @@ impl TimelineRowCtx {
 
     #[inline]
     pub(super) fn turn<'a>(&self, base: BaseStamp<'a>) -> TurnStamp<'a> {
-        (base, self.fold, self.detail, self.turn_flags, self.tile_knobs)
+        (base, self.fold, self.detail, self.turn_flags, self.tile_knobs, self.working_shimmer_knobs)
     }
 
     #[inline]
@@ -580,23 +583,37 @@ pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
     let words = crate::working::status(s, run_st);
     let is_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking));
     let live_thought_ver = (is_thinking && detail.placement(Category::Thinking) == crate::detail::Placement::Grouped).then(|| {
-        let lt = super::tail::grouped_live_thoughts(s, t, *busy, is_thinking, &detail);
+        let lt = super::tail::grouped_live_thoughts_indexed(s, t, *busy, is_thinking, &detail);
         let default_open = detail.expanded(Category::Thinking);
-        let open = lt.as_ref().is_some_and(|lt| lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open));
-        let heading = super::tail::thought_heading(s, session, lt.as_ref(), open);
-        let details = lt.map(|lt| {
+        let open = lt.as_ref().is_some_and(|it| it.thoughts.has_details && crate::disclosure::is_open(s, &it.thoughts.key, default_open));
+        let heading = super::tail::thought_heading(s, session, lt.as_ref().map(|it| &it.thoughts), open);
+        let details = lt.map(|it| {
+            let (lt, locs) = (it.thoughts, it.locs);
             let closing = lt.has_details && !open && crate::disclosure::is_shutting(s, &lt.key);
-            let async_ver = (open || closing).then(|| {
-                let has_math = lt.parts.iter().any(|pt| rune_kit::math::may_have_math(pt.body));
-                super::row_build::hold_math_if(s, has_math);
-                (has_math.then(super::row_height::math_version_tracked), lt.parts.iter().any(|pt| super::group_hash::has_mermaid_fence(pt.body)).then(|| s.diagrams().open_id()))
-            });
-            let body_hash = (open || closing).then(|| {
+            let (body_hash, async_ver) = if open || closing {
                 let mut h = DefaultHasher::new();
                 ctx.fade.to_bits().hash(&mut h);
-                for part in &lt.parts { (part.body, part.streaming).hash(&mut h); }
-                h.finish()
-            });
+                let (mut has_math, mut has_mermaid) = (false, false);
+                for (part, &(mi, pi, _)) in lt.parts.iter().zip(&locs) {
+                    let part_gen = match t.messages.get(mi) {
+                        Some(Message::Assistant(a)) => a.part_gen(pi),
+                        _ => None,
+                    };
+                    let proof = t.reasoning_append_proof(mi, pi);
+                    let scan = super::row_height::text_scan(part_gen, proof, part.body, part.streaming);
+                    has_math |= scan.has(super::row_height::FLAG_MATH);
+                    has_mermaid |= scan.has(super::row_height::FLAG_MERMAID);
+                    (scan.hash, part.body.len(), part.streaming).hash(&mut h);
+                }
+                super::row_build::hold_math_if(s, has_math);
+                let async_v = (
+                    has_math.then(super::row_height::math_version_tracked),
+                    has_mermaid.then(|| s.diagrams().open_id()),
+                );
+                (Some(h.finish()), Some(async_v))
+            } else {
+                (None, None)
+            };
             (lt.key, lt.has_details, open, closing, body_hash, async_ver)
         });
         (heading, details)

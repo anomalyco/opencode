@@ -10,7 +10,7 @@ use crate::TimelineHost;
 use crate::activity::{event_row, events, label as activity};
 use crate::detail::Category;
 use crate::palette::Pal;
-use crate::style::{ThoughtPart, reasoning_in_row};
+use crate::style::{ThoughtPart, ThoughtStreamMeta, reasoning_in_row};
 
 /// Between a script and its own file changes inside an open group: 16 (`--timeline-gap-s`).
 const SCRIPT_CHANGE_GAP: f32 = crate::timeline::rhythm::S;
@@ -128,11 +128,11 @@ fn unfinished(steps: &[Step]) -> bool {
 /// running turn (`thinking`: `TimelineRow.Thinking`). Its first thought's key holds it open or
 /// shut (`row.tsx`: `group.refs[0].partID`), in a group and on its own row alike.
 pub fn thoughts<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, thinking: bool, fade: f32) -> El {
-    thoughts_in_row(s, p, steps, live, thinking, fade, crate::style::sticky_top(), None)
+    thoughts_in_row(s, p, steps, &[], live, thinking, fade, crate::style::sticky_top(), None)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn thoughts_in_row<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, thinking: bool, fade: f32, sticky: f32, row_key: Option<&str>) -> El {
+pub(super) fn thoughts_in_row<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], stream_meta: &[ThoughtStreamMeta], live: bool, thinking: bool, fade: f32, sticky: f32, row_key: Option<&str>) -> El {
     let Some(Step::Thought { msg, index, .. }) = steps.first() else { return col() };
     let key = format!("r-{msg}-{index}");
     let thinking = thinking || (live && unfinished(steps));
@@ -154,7 +154,7 @@ pub(super) fn thoughts_in_row<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], l
         .sum();
     let secs = took.filter(|&ms| !thinking && ms >= 1000).map(|ms| (ms as f64 / 1000.0).round() as i64);
     let open = crate::disclosure::is_open(s, &key, s.timeline_detail().expanded(Category::Thinking));
-    reasoning_in_row::<S>(s, p, &key, row_key, &parts, secs, thinking, open, fade, sticky).key(key)
+    reasoning_in_row::<S>(s, p, &key, row_key, &parts, stream_meta, secs, thinking, open, fade, sticky).key(key)
 }
 
 /// An events row on its own (`TimelineEventRow`), keyed `key`: subagents and background shells
@@ -209,8 +209,15 @@ pub fn block_row<S: TimelineHost>(
 
 /// Standalone thought block with its bottom overhang trim applied (`Block::Thought`).
 pub fn thought_row<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, thinking: bool, fade: f32, pt: f32) -> El {
+    thought_row_with_stream(s, p, steps, &[], live, thinking, fade, pt)
+}
+
+/// Like [`thought_row`], threading per-part incremental Markdown streaming metadata into
+/// [`crate::style::reasoning_body`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn thought_row_with_stream<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], stream_meta: &[ThoughtStreamMeta], live: bool, thinking: bool, fade: f32, pt: f32) -> El {
     let foot = thought_foot(s, steps);
-    thoughts(s, p, steps, live, live && thinking, fade).pt(pt).pb((TRIGGER_INSET - foot).max(0.0))
+    thoughts_in_row(s, p, steps, stream_meta, live, live && thinking, fade, crate::style::sticky_top(), None).pt(pt).pb((TRIGGER_INSET - foot).max(0.0))
 }
 
 /// Standalone calls block with its bottom overhang trim applied (`Block::Calls`).

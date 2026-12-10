@@ -258,6 +258,16 @@ pub(crate) fn grouped_live_thoughts<'a, S: TimelineHost>(
     is_thinking: bool,
     detail: &crate::detail::Detail,
 ) -> Option<crate::working::LiveThoughts<'a>> {
+    grouped_live_thoughts_indexed(s, t, turn_running, is_thinking, detail).map(|it| it.thoughts)
+}
+
+pub(super) fn grouped_live_thoughts_indexed<'a, S: TimelineHost>(
+    s: &S,
+    t: &'a Transcript,
+    turn_running: bool,
+    is_thinking: bool,
+    detail: &crate::detail::Detail,
+) -> Option<crate::working::IndexedLiveThoughts<'a>> {
     let session = t.session.as_str();
     if !turn_running
         || !is_thinking
@@ -267,7 +277,7 @@ pub(crate) fn grouped_live_thoughts<'a, S: TimelineHost>(
     {
         return None;
     }
-    crate::working::live_thoughts(&t.messages, detail, s.is_session_executing(session))
+    crate::working::live_thoughts_indexed(&t.messages, detail, s.is_session_executing(session))
 }
 
 /// Inline heading for a grouped `Thinking` status line when collapsed (`!thought_open`): the live
@@ -344,16 +354,17 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     let footer = lane_footer(last_text, has_text, interrupted, sources.is_some());
     let delay_working_in = fades.is_some_and(|f| f.footer.is_visible_for(&tk) || f.interrupted.is_visible_for(&tk));
     let grouped_thinking = is_thinking && detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Grouped;
-    let live_thought = grouped_live_thoughts(s, t, turn_running, is_thinking, &detail);
+    let live_thought = grouped_live_thoughts_indexed(s, t, turn_running, is_thinking, &detail);
+    let lt_ref = live_thought.as_ref().map(|it| &it.thoughts);
     let default_open = detail.expanded(crate::detail::Category::Thinking);
-    let thought_open = live_thought.as_ref().is_some_and(|lt| lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open));
-    let thought_closing = live_thought.as_ref().is_some_and(|lt| lt.has_details && !thought_open && crate::disclosure::is_shutting(s, &lt.key));
-    let heading = grouped_thinking.then(|| thought_heading(s, session, live_thought.as_ref(), thought_open)).flatten();
+    let thought_open = lt_ref.is_some_and(|lt| lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open));
+    let thought_closing = lt_ref.is_some_and(|lt| lt.has_details && !thought_open && crate::disclosure::is_shutting(s, &lt.key));
+    let heading = grouped_thinking.then(|| thought_heading(s, session, lt_ref, thought_open)).flatten();
     let thought_heading = heading.as_ref().map(|h| (format!("status-thought-{session}"), h.clone()));
     let thought_hold = format!("{row_key}/lane");
     // Collapse-only fallback for `sweeps_end`: skip walking reasoning text while shut or closing.
-    let thought_hint = live_thought.as_ref().filter(|_| thought_open).map_or(0.0, |lt| crate::style::thought_height_hint(&lt.parts));
-    let thought_toggle = live_thought.as_ref().filter(|lt| lt.has_details).map(|lt| ThoughtToggle {
+    let thought_hint = lt_ref.filter(|_| thought_open).map_or(0.0, |lt| crate::style::thought_height_hint(&lt.parts));
+    let thought_toggle = lt_ref.filter(|lt| lt.has_details).map(|lt| ThoughtToggle {
         key: lt.key.clone(),
         default_open,
         open: thought_open,
@@ -390,8 +401,17 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     } else {
         (tail_extra + crate::working::LANE).max(footer)
     };
-    let thought_body = live_thought.as_ref().filter(|lt| lt.has_details && (thought_open || thought_closing)).map(|lt| {
-        crate::style::reasoning_body::<S>(p, &lt.key, default_open, row_key.to_owned(), thought_hold, thought_hint, &lt.parts, thought_closing, fade, -3.0)
+    let thought_body = live_thought.as_ref().filter(|it| it.thoughts.has_details && (thought_open || thought_closing)).map(|it| {
+        let lt = &it.thoughts;
+        let stream_meta: Vec<_> = lt
+            .parts
+            .iter()
+            .zip(&it.locs)
+            .map(|(part, &(mi, pi, msg_id))| {
+                super::row_build::reasoning_scan_and_meta(s, t, mi, pi, msg_id, row_key, part.body, part.streaming).1
+            })
+            .collect();
+        crate::style::reasoning_body::<S>(p, &lt.key, default_open, row_key.to_owned(), thought_hold, thought_hint, &lt.parts, &stream_meta, thought_closing, fade, -3.0)
     });
     let mut lane = el().w_full().h(lane_h)
         .frame_motion(INSTANT)

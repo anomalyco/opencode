@@ -7,15 +7,16 @@
 
 mod pending;
 mod stream_key;
+pub(super) use stream_key::reasoning_scan_and_meta;
 
 use std::collections::HashMap;
-use std::hash::Hash;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::{self, Message, Part, Transcript};
 use rune::{El, col, text};
 
 use super::group_hash::{
-    self, RowMemoContext, calls_busy, extra_after_for, steps_from_locs, steps_have_mermaid_fence,
+    self, RowMemoContext, extra_after_for, steps_from_locs, steps_have_mermaid_fence,
     steps_may_have_math,
 };
 use super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
@@ -142,22 +143,28 @@ impl RowSpec {
     /// (`reply_hover`), the tail being a row of its own under it.
     #[allow(clippy::too_many_arguments)]
     fn text_row<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, mi: usize, part: usize, body: &str, fade: f32, live: bool, pt: f32, footer: bool, scan: Option<TextScan>) -> El {
-        let (message, prompt, full_len) = (t.messages[mi].id(), prompt_dir(t, mi), body.len());
+        let (message, full_len) = (t.messages[mi].id(), body.len());
         let paced = s.line_hold().paced(&t.session, message, part);
-        let body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
+        let shown_body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
         let streaming = live || paced.is_some();
         let proof = streaming.then(|| t.text_append_proof(mi, part)).flatten();
-        let body_scan = text_scan_prefix(scan, (body.len() < full_len).then_some(proof).flatten(), body, full_len);
-        let stream_key = stream_key::for_text_part(s, &t.session, message, part, &self.key, body.len(), full_len, streaming, proof);
+        let body_scan = text_scan_prefix(scan, (shown_body.len() < full_len).then_some(proof).flatten(), shown_body, full_len);
         let reveal = if streaming { fade } else { 0.0 };
-        let trim_bottom = rhythm::prose_bottom_trim(body);
-        let media_skip = if !streaming && s.transcript_media() && body_scan.map_or_else(|| body.contains('`'), |sc| sc.has(FLAG_TICK))
+        self.text_row_shown(s, p, t, mi, part, shown_body, full_len, reveal, live, streaming, pt, footer, body_scan, proof)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_row_shown<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, mi: usize, part: usize, shown_body: &str, full_len: usize, reveal: f32, live: bool, streaming: bool, pt: f32, footer: bool, body_scan: Option<TextScan>, proof: Option<model::TextAppendProof>) -> El {
+        let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
+        let stream_key = stream_key::for_text_part(s, &t.session, message, part, &self.key, shown_body.len(), full_len, streaming, proof);
+        let trim_bottom = rhythm::prose_bottom_trim(shown_body);
+        let media_skip = if !streaming && s.transcript_media() && body_scan.map_or_else(|| shown_body.contains('`'), |sc| sc.has(FLAG_TICK))
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
-        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &t.session, &self.key, body, reveal, streaming, Some(message), prompt, body_scan, &media_skip, stream_key);
+        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, Some(message), prompt, body_scan, &media_skip, stream_key);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
-        let row = self.wrap_at(s, max_w, pl, col().w_full().pt(if body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
+        let row = self.wrap_at(s, max_w, pl, col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
         match reply_hover(t, mi, part, live, footer) {
             Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
             None => row,
@@ -201,55 +208,65 @@ impl RowSpec {
                     if let Message::Assistant(a) = &t.messages[*message]
                         && let Some(Part::Text { text: body }) = a.parts.get(*part)
                     {
-                        let scan = text_scan(a.part_gen(*part), t.text_append_proof(*message, *part), body, *live);
-                        let ui_on = scan_may_have_ui(scan, *live, body) && s.code_block_lang("ui");
-                        let dw = if ui_on { crate::genui::width(s).to_bits() } else if scan.has(FLAG_MERMAID) { crate::genui::diagram_width(s).to_bits() } else { 0 };
                         let hold = s.line_hold();
                         let paced = (!hold.is_empty()).then(|| hold.paced(&t.session, &a.id, *part)).flatten();
+                        let shown_body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body.as_str(), |n| &body[..n]);
+                        let streaming = *live || paced.is_some();
+                        let proof = t.text_append_proof(*message, *part);
+                        let body_scan = if shown_body.len() < body.len() {
+                            text_scan_prefix(None, proof, shown_body, body.len())
+                                .unwrap_or_else(|| text_scan(None, None, shown_body, false))
+                        } else {
+                            text_scan(a.part_gen(*part), proof, body, *live)
+                        };
+                        let ui_on = scan_may_have_ui(body_scan, streaming, shown_body) && s.code_block_lang("ui");
+                        let dw = if ui_on { crate::genui::width(s).to_bits() } else if body_scan.has(FLAG_MERMAID) { crate::genui::diagram_width(s).to_bits() } else { 0 };
                         let line = (ctx.experiments_ver, paced);
-                        let has_fence = scan.has(FLAG_FENCE);
+                        let has_fence = body_scan.has(FLAG_FENCE);
                         let copied = has_fence.then(|| crate::copied::stamp(s));
                         let wrap = has_fence.then(|| (ctx.wrap_code, group_hash::code_wrap_stamp(s.code_wrap_overrides(), &self.key)));
-                        let has_math = scan.has(FLAG_MATH);
+                        let has_math = body_scan.has(FLAG_MATH);
                         hold_math_if(s, has_math);
                         let math_gen = has_math.then(|| rune_kit::math::version(&self.key));
                         let footer = ctx.last_text_part == Some((*message, *part));
-                        let pictures = (scan.has(FLAG_IMG) || scan.has(FLAG_LINK)).then(|| {
+                        let pictures = (body_scan.has(FLAG_IMG) || body_scan.has(FLAG_LINK)).then(|| {
                             let m = s.media_store();
                             let directory = s.session_directory(&t.session);
                             (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.as_str()), directory)
                         });
                         let own = parts::has_reply_hover(t, *message, *part, *live, footer).then(|| t.messages[*message].id());
-                        let chips = scan.has(FLAG_SES).then(|| crate::session_chips::version(s, body));
-                        let code = (!*live && scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
-                        let videos = (!*live && scan.has(FLAG_VIDEO)).then(|| {
+                        let chips = body_scan.has(FLAG_SES).then(|| crate::session_chips::version(s, shown_body));
+                        let code = (!streaming && body_scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
+                        let videos = (!streaming && body_scan.has(FLAG_VIDEO)).then(|| {
                             (
                                 s.media_store().videos.version(),
                                 s.session_directory(&t.session),
                             )
                         });
-                        let inline_media = (!*live && s.transcript_media() && scan.has(FLAG_TICK))
+                        let inline_media = (!streaming && s.transcript_media() && body_scan.has(FLAG_TICK))
                             .then(|| crate::media::turn::text_media_stamp(s, t, *message, ctx.media_cfg, ctx.detail));
-                        let reveal = if *live || line.1.is_some() { fade } else { 0.0 };
+                        let reveal = if streaming { fade } else { 0.0 };
                         let ver = (
                             cx.base,
-                            (scan.hash, body.len()),
+                            (body_scan.hash, shown_body.len()),
                             [*live, ui_on],
                             [pt.to_bits(), reveal.to_bits()],
                             dw,
-                            scan.has(FLAG_FENCE).then(|| s.diagrams().hidden_in(body)).flatten(),
+                            body_scan.has(FLAG_FENCE).then(|| s.diagrams().hidden_in(shown_body)).flatten(),
                             line,
                             (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
                         );
                         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
-                        if let Some(w) = cache && !*live && !scan.has(FLAG_UI) && !scan.has(FLAG_MERMAID) && !scan.has(FLAG_SES) {
+                        if let Some(w) = cache && !streaming && !body_scan.has(FLAG_UI) && !body_scan.has(FLAG_MERMAID) && !body_scan.has(FLAG_SES) {
                             stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, stamp_cache::turn_dep_end(t, *message), has_math, has_math, None, Box::new([]));
                         }
                         return self.memo_row_hashed(p, shell, ver_hash, || {
                             if has_math {
-                                rune_kit::math::collect(&self.key, || self.text_row(s, p, t, *message, *part, body, reveal, *live, *pt, footer, Some(scan)))
+                                rune_kit::math::collect(&self.key, || {
+                                    self.text_row_shown(s, p, t, *message, *part, shown_body, body.len(), reveal, *live, streaming, *pt, footer, Some(body_scan), proof)
+                                })
                             } else {
-                                self.text_row(s, p, t, *message, *part, body, reveal, *live, *pt, footer, Some(scan))
+                                self.text_row_shown(s, p, t, *message, *part, shown_body, body.len(), reveal, *live, streaming, *pt, footer, Some(body_scan), proof)
                             }
                         });
                     }
@@ -257,12 +274,11 @@ impl RowSpec {
                 RowContent::Turn { start, end, pt, detail: row } => {
                     let block = row.block as usize;
                     let (end, live) = proj.turn_bounds(*start, *end, row.live);
-                    let shimmers = row.shimmers && live;
                     let (detail, script_diffs, flatten_cm) = (ctx.detail, ctx.script_diffs, ctx.flatten_cm);
                     let flat_exec = script_diffs && !flatten_cm;
                     let turn_cx = ctx.turn(cx.base);
                     match &row.kind {
-                        TurnRowKind::Group { after_changes, group, .. } if !shimmers => {
+                        TurnRowKind::Group { after_changes, group, .. } => {
                             let disclosure = self.disclosure();
                             let open = crate::disclosure::is_open(s, &disclosure, disclosure.starts_with("r-") && detail.expanded(Category::Thinking));
                             let shutting = !open && crate::disclosure::is_shutting(s, &disclosure);
@@ -282,18 +298,15 @@ impl RowSpec {
                                         let has_math = steps_may_have_math(&steps);
                                         group_has_math = has_math;
                                         hold_math_if(s, has_math);
-                                        if calls_busy(&steps, live) {
-                                            can_memo = false;
-                                            None
-                                        } else {
-                                            let async_ver = (
-                                                has_math.then(super::row_height::math_version_tracked),
-                                                steps_have_mermaid_fence(&steps).then(|| s.diagrams().open_id()),
-                                            );
-                                            let aux = (cx.tools_aux(s, Some(&self.key), &steps), async_ver);
-                                            cached_steps = Some(steps);
-                                            Some(aux)
-                                        }
+                                        let has_code_links = steps.iter().any(|st| matches!(st, Step::Text { body } if body.contains('`')));
+                                        let async_ver = (
+                                            has_math.then(super::row_height::math_version_tracked),
+                                            steps_have_mermaid_fence(&steps).then(|| s.diagrams().open_id()),
+                                            has_code_links.then(|| s.code_links_version(&t.session)),
+                                        );
+                                        let aux = (cx.tools_aux(s, Some(&self.key), &steps), async_ver);
+                                        cached_steps = Some(steps);
+                                        Some(aux)
                                     }
                                     None => {
                                         can_memo = false;
@@ -398,50 +411,59 @@ impl RowSpec {
                                 return self.wrap(s, crate::tools::secret::view(s, p, &t.session, id, status, payload).pt(*pt));
                             }
                         }
-                        TurnRowKind::Thought { thinking, group } if !shimmers => {
+                        TurnRowKind::Thought { thinking, group } => {
                             if let Some((first, last)) = group.first().zip(group.last()) {
                                 let range = *start + first.entry as usize..*start + last.entry as usize + 1;
                                 let slice = &t.messages[*start..range.end];
                                 let default_open = detail.expanded(Category::Thinking);
-                                let first_step = first.step(slice, script_diffs);
-                                let (open, shutting) = match first_step {
-                                    Some(Step::Thought { msg, index, .. }) => {
-                                        if s.expanded().none_touched() {
-                                            (default_open, false)
-                                        } else {
-                                            let rkey = format!("r-{msg}-{index}");
-                                            let o = crate::disclosure::is_open(s, &rkey, default_open);
-                                            (o, !o && crate::disclosure::is_shutting(s, &rkey))
+                                if let Some(steps) = steps_from_locs(group, slice, script_diffs)
+                                    && let Some(Step::Thought { msg, index, .. }) = steps.first()
+                                {
+                                    let (msg, index) = (*msg, *index);
+                                    let (open, shutting) = if s.expanded().none_touched() {
+                                        (default_open, false)
+                                    } else {
+                                        let rkey = format!("r-{msg}-{index}");
+                                        let o = crate::disclosure::is_open(s, &rkey, default_open);
+                                        (o, !o && crate::disclosure::is_shutting(s, &rkey))
+                                    };
+                                    let (mut has_math, mut has_mermaid) = (false, false);
+                                    let mut stream_meta = Vec::new();
+                                    let content_hash = if open || shutting {
+                                        let mut h = DefaultHasher::new();
+                                        1u8.hash(&mut h);
+                                        stream_meta.reserve(steps.len());
+                                        for (st, loc) in steps.iter().zip(group.iter()) {
+                                            if let Step::Thought { msg, index, body, took_ms, started } = st {
+                                                let part_streaming = live && took_ms.is_none();
+                                                let (scan, meta) = stream_key::reasoning_scan_and_meta(s, t, *start + loc.entry as usize, loc.part as usize, msg, &self.key, body, part_streaming);
+                                                has_math |= scan.has(FLAG_MATH);
+                                                has_mermaid |= scan.has(FLAG_MERMAID);
+                                                (msg, index, scan.hash, body.len(), took_ms, started).hash(&mut h);
+                                                stream_meta.push(meta);
+                                            }
                                         }
-                                    }
-                                    _ => (false, false),
-                                };
-                                let mut cached_steps = None;
-                                let mut has_math = false;
-                                let mut has_mermaid = false;
-                                let mut can_memo = first_step.is_some();
-                                if can_memo && (open || shutting) {
-                                    match steps_from_locs(group, slice, script_diffs) {
-                                        Some(steps) => {
-                                            has_math = steps_may_have_math(&steps);
-                                            hold_math_if(s, has_math);
-                                            has_mermaid = steps_have_mermaid_fence(&steps);
-                                            cached_steps = Some(steps);
-                                        }
-                                        None => can_memo = false,
-                                    }
-                                }
-                                if can_memo {
+                                        hold_math_if(s, has_math);
+                                        h.finish()
+                                    } else {
+                                        let eff_thinking = live && (*thinking || steps.iter().any(|st| matches!(st, Step::Thought { took_ms: None, .. })));
+                                        let took: Option<i64> = steps.iter().map(|st| match st { Step::Thought { took_ms, .. } => *took_ms, _ => None }).sum();
+                                        let secs = took.filter(|&ms| !eff_thinking && ms >= 1000).map(|ms| (ms as f64 / 1000.0).round() as i64);
+                                        let has_details = steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if !body.trim().is_empty()));
+                                        let raw_heading = steps.iter().rev().find_map(|st| match st { Step::Thought { body, .. } => crate::working::reasoning_heading(body), _ => None });
+                                        let mut h = DefaultHasher::new();
+                                        (0u8, msg, index, eff_thinking, secs, has_details, raw_heading).hash(&mut h);
+                                        h.finish()
+                                    };
                                     let copied = (open || shutting).then(|| crate::copied::stamp(s));
                                     let async_ver = (has_math.then(|| super::row_height::math_row_version_tracked(&self.key)), has_mermaid.then(|| s.diagrams().open_id()));
-                                    let ver = (turn_cx, group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm), group.as_ref(), [live, *thinking, open, shutting], [pt.to_bits(), fade.to_bits()], copied, async_ver);
+                                    let ver = (turn_cx, content_hash, group.as_ref(), [live, *thinking, open, shutting], [pt.to_bits(), fade.to_bits()], copied, async_ver);
                                     let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_THOUGHT, ver);
                                     if let Some(w) = cache && !live {
                                         stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, range.end, has_math, has_math, None, Box::new([]));
                                     }
                                     return self.memo_row_hashed(p, shell, ver_hash, || {
-                                        let Some(steps) = cached_steps.or_else(|| steps_from_locs(group, slice, script_diffs)) else { return self.wrap(s, col()) };
-                                        let build = || self.wrap(s, turns::thought_row(s, p, &steps, live, *thinking, fade, *pt));
+                                        let build = || self.wrap(s, turns::thought_row_with_stream(s, p, &steps, &stream_meta, live, *thinking, fade, *pt));
                                         if has_math { rune_kit::math::collect(&self.key, build) } else { build() }
                                     });
                                 }
@@ -453,9 +475,7 @@ impl RowSpec {
                                 let hi_entry = script_loc.map_or(last.entry, |sl| sl.entry.max(last.entry));
                                 let range = *start + lo_entry as usize..*start + hi_entry as usize + 1;
                                 let slice = &t.messages[*start..range.end];
-                                if let Some(steps) = steps_from_locs(group, slice, script_diffs)
-                                    && !calls_busy(&steps, live)
-                                {
+                                if let Some(steps) = steps_from_locs(group, slice, script_diffs) {
                                     let after = flat_exec && *after_changes;
                                     let eff_script = script_loc.filter(|_| flat_exec);
                                     let aux = cx.tools_aux(s, None, &steps);
@@ -677,7 +697,17 @@ impl RowSpec {
                     }
                     TurnRowKind::Thought { thinking, group } => {
                         if let Some((_, steps)) = steps_through_last(t, *start, group, script_diffs) {
-                            return self.wrap(s, turns::thought_row(s, p, &steps, live, *thinking, fade, *pt));
+                            let stream_meta: Vec<_> = steps
+                                .iter()
+                                .zip(group.iter())
+                                .filter_map(|(st, loc)| match st {
+                                    Step::Thought { msg, body, took_ms, .. } => Some(
+                                        stream_key::reasoning_scan_and_meta(s, t, *start + loc.entry as usize, loc.part as usize, msg, &self.key, body, live && took_ms.is_none()).1,
+                                    ),
+                                    _ => None,
+                                })
+                                .collect();
+                            return self.wrap(s, turns::thought_row_with_stream(s, p, &steps, &stream_meta, live, *thinking, fade, *pt));
                         }
                     }
                     TurnRowKind::Calls { kind: ckind, after_changes, script_loc, group } => {

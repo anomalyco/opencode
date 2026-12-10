@@ -36,7 +36,7 @@ pub struct Transcript {
     pub messages: Vec<Message>,
     /// Explicit packing state for older off-viewport messages (`Hot` or `Tiered` cold chunks).
     pub cold: super::Packing,
-    /// Tiny bounded sidecar tracking verified append-only epochs for streaming `Part::Text` slots.
+    /// Tiny bounded sidecar tracking verified append-only epochs for streaming `Part::Text` and `Part::Reasoning` slots.
     pub(super) append_proofs: TextAppendTracker,
 }
 
@@ -45,6 +45,14 @@ impl Transcript {
     pub fn text_append_proof(&self, message: usize, part: usize) -> Option<TextAppendProof> {
         let Message::Assistant(a) = self.messages.get(message)? else { return None };
         let Some(Part::Text { text }) = a.parts.get(part) else { return None };
+        let part_gen = a.part_gen(part)?;
+        self.append_proofs.proof_for(&a.id, part, part_gen, text.len())
+    }
+
+    /// Verified append-only lineage proof for `Part::Reasoning` at `(message, part)`.
+    pub fn reasoning_append_proof(&self, message: usize, part: usize) -> Option<TextAppendProof> {
+        let Message::Assistant(a) = self.messages.get(message)? else { return None };
+        let Some(Part::Reasoning { text, .. }) = a.parts.get(part) else { return None };
         let part_gen = a.part_gen(part)?;
         self.append_proofs.proof_for(&a.id, part, part_gen, text.len())
     }
@@ -468,8 +476,7 @@ impl Transcript {
                 if is_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
                     a.set_text_phase(idx, phase);
                 }
-                let text_gen = is_text.then(|| a.part_gen(idx)).flatten();
-                if let Some(part_gen) = text_gen {
+                if let Some(part_gen) = a.part_gen(idx) {
                     self.append_proofs.step(AppendEvent::Start { msg_id: &mid, part_idx: idx, part_gen, len: 0 });
                 }
                 Some(msg_at)
@@ -496,8 +503,7 @@ impl Transcript {
                         Part::Text { text } | Part::Reasoning { text, .. } => text.push_str(delta),
                         Part::Tool(_) => {}
                     });
-                    let after_gen = want_text.then(|| a.part_gen(k)).flatten();
-                    if let Some(after_gen) = after_gen {
+                    if let Some(after_gen) = a.part_gen(k) {
                         self.append_proofs.step(AppendEvent::Append {
                             msg_id: &mid, part_idx: k, before_gen, before_len, after_gen, after_len: before_len + delta.len(),
                         });
@@ -508,8 +514,7 @@ impl Transcript {
                     }
                     let idx = a.parts.len();
                     a.push_part(new_stream_part(want_text, delta.to_owned(), now, OptTimestamp::NONE));
-                    let part_gen = want_text.then(|| a.part_gen(idx)).flatten();
-                    if let Some(part_gen) = part_gen {
+                    if let Some(part_gen) = a.part_gen(idx) {
                         self.append_proofs.step(AppendEvent::Start { msg_id: &mid, part_idx: idx, part_gen, len: delta.len() });
                     }
                 }
@@ -532,30 +537,27 @@ impl Transcript {
                         Part::Reasoning { text, completed, .. } => {
                             if let Some(f) = full { *text = f; } else { super::shrink_string_slack(text); }
                             *completed = OptTimestamp::some(now);
+                            final_len = text.len();
                         }
                         Part::Tool(_) => {}
                     });
-                    if want_text {
-                        if let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
-                            a.set_text_phase(k, phase);
-                        }
-                        let after_gen = (!had_full).then(|| a.part_gen(k)).flatten();
-                        if had_full {
-                            self.append_proofs.step(AppendEvent::InvalidatePart { msg_id: &mid, part_idx: k });
-                        } else if let Some(after_gen) = after_gen {
-                            self.append_proofs.step(AppendEvent::NoopGenBump { msg_id: &mid, part_idx: k, before_gen, after_gen, len: final_len });
-                        }
+                    if want_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
+                        a.set_text_phase(k, phase);
+                    }
+                    let after_gen = (!had_full).then(|| a.part_gen(k)).flatten();
+                    if had_full {
+                        self.append_proofs.step(AppendEvent::InvalidatePart { msg_id: &mid, part_idx: k });
+                    } else if let Some(after_gen) = after_gen {
+                        self.append_proofs.step(AppendEvent::NoopGenBump { msg_id: &mid, part_idx: k, before_gen, after_gen, len: final_len });
                     }
                 } else {
                     let f = full?;
                     let idx = a.parts.len();
                     a.push_part(new_stream_part(want_text, f, now, OptTimestamp::some(now)));
-                    if want_text {
-                        if let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
-                            a.set_text_phase(idx, phase);
-                        }
-                        self.append_proofs.step(AppendEvent::InvalidatePart { msg_id: &mid, part_idx: idx });
+                    if want_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
+                        a.set_text_phase(idx, phase);
                     }
+                    self.append_proofs.step(AppendEvent::InvalidatePart { msg_id: &mid, part_idx: idx });
                 }
                 Some(msg_at)
             }

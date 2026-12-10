@@ -655,7 +655,7 @@ pub(super) fn markdown_view_top<S: TimelineHost>(s: &S, p: &Pal, session: &str, 
 
 #[allow(clippy::too_many_arguments)]
 fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, allow_bleed: bool, scan: Option<super::row_height::TextScan>, media_skip: &[String], stream_key: Option<rune_kit::markdown::StreamSourceKey>) -> (El, f32, f32) {
-    use super::row_height::{FLAG_IMG, FLAG_LINK, FLAG_PIPE, FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_VIDEO};
+    use super::row_height::{FLAG_SES, FLAG_TICK, FLAG_VIDEO};
     // Session ids read as chips, except while Find marks the text as written.
     let hits = s.find_row_hits(row_key);
     let chips = if hits.is_none() && scan.is_none_or(|sc| sc.has(FLAG_SES)) { crate::session_chips::chips(s, src) } else { None };
@@ -667,12 +667,7 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: 
     let col_w = crate::style::content_w().max(0.0);
     let msg_rc: Option<std::rc::Rc<str>> = message.map(std::rc::Rc::from);
     let make_media = || Some(crate::images::markdown::MdMedia { message: msg_rc.clone(), scope: Some(std::rc::Rc::from(row_key)), ..crate::images::md_media(s, session) });
-    let hints = scan.map(|sc| crate::style::MarkdownHints {
-        has_pipe: sc.has(FLAG_PIPE),
-        has_img: sc.has(FLAG_IMG),
-        has_link: sc.has(FLAG_LINK),
-        has_ses_raw: sc.has(FLAG_SES_RAW),
-    });
+    let hints = scan.map(super::row_height::TextScan::markdown_hints);
     // A reply with a ```ui outline in it draws it as parts (`genui`); any other takes this path.
     let render = |body: &str, section_hits, highlights| -> (El, f32, f32) {
         if scan.is_none_or(|sc| super::row_build::scan_may_have_ui(sc, streaming, body))

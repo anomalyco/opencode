@@ -60,7 +60,7 @@ pub fn group<S: TimelineHost>(
 ) -> El {
     if steps.iter().all(|st| matches!(st, Step::Thought { .. })) {
         let foot = thought_foot(s, steps);
-        return thoughts_in_row(s, p, steps, live, false, fade, crate::style::sticky_top(), Some(key)).pb((TRIGGER_INSET - foot).max(0.0));
+        return thoughts_in_row(s, p, steps, &[], live, false, fade, crate::style::sticky_top(), Some(key)).pb((TRIGGER_INSET - foot).max(0.0));
     }
     let work = activity::work_events(steps);
     let work_only = !work.is_empty() && steps.iter().all(is_work);
@@ -451,7 +451,7 @@ fn step_item<S: TimelineHost>(
         // header with zero jump. Inside an open group, the nested row's key is its own `r-*` key.
         Step::Thought { msg, index, .. } => {
             let rkey = format!("r-{msg}-{index}");
-            thoughts_in_row(s, p, steps, live, false, fade, (cx.sticky - TRIGGER_INSET).max(0.0), Some(&rkey))
+            thoughts_in_row(s, p, steps, &[], live, false, fade, (cx.sticky - TRIGGER_INSET).max(0.0), Some(&rkey))
         }
         // No vertical padding on grouped notices (`timeline-next/row.tsx:1066`, `opencode#67760`).
         Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().child(crate::turn_errors::grouped_notice(s, p, n)),
