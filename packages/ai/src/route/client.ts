@@ -1,5 +1,5 @@
 import { internal } from "../api-internal.js"
-import { Cause, Effect, Option, Schema, Stream } from "effect"
+import { Effect, Option, Schema, Stream } from "effect"
 import { Api } from "../api.js"
 import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
@@ -186,12 +186,6 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   }
 }
 
-const streamError = (route: string, message: string, cause: Cause.Cause<unknown>) => {
-  const failed = cause.reasons.find(Cause.isFailReason)?.error
-  if (failed instanceof AIError) return failed
-  return ProviderShared.eventError(route, message, undefined, cause)
-}
-
 const incompleteStreamError = (route: string) =>
   new AIError({
     reason: new InvalidProviderOutputError({
@@ -307,7 +301,6 @@ export const streamPrepared = (
                   cause,
                 ),
               ),
-              Effect.catchCause((cause) => Effect.fail(streamError(route, `Failed to decode ${route} event`, cause))),
               Effect.map((event) => ({ event, frame })),
               Effect.mapError(frameError(frame)),
             ),
@@ -319,7 +312,6 @@ export const streamPrepared = (
           const parsed = events.pipe(
             Stream.mapEffect(({ event, frame }) =>
               protocol.stream.step(state, event).pipe(
-                Effect.catchCause((cause) => Effect.fail(streamError(route, `Failed to parse ${route} event`, cause))),
                 Effect.map(([next, output]) => {
                   state = next
                   return request.includeRaw && isProviderFrame(frame)
@@ -338,7 +330,6 @@ export const streamPrepared = (
               )
             : parsed
         }).pipe(
-          Stream.catchCause((cause) => Stream.fail(streamError(route, `Failed to read ${route} stream`, cause))),
           requireTerminalEvent(route),
           Stream.mapError((error) =>
             error.reason.http !== undefined || execution.http === undefined

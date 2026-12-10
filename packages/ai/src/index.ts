@@ -106,36 +106,42 @@ export interface GenerationAwaitOptions {
 }
 
 // Fails with `signal.reason` so aborted calls reject and aborted streams throw like `fetch`: an `AbortError` by default.
-const abortEffect = (signal: AbortSignal | undefined) =>
+const abortEffect = (signal: AbortSignal) =>
+  Effect.callback<never, unknown>((resume) => {
+    if (signal.aborted) {
+      resume(Effect.fail(signal.reason))
+      return
+    }
+    const onAbort = () => resume(Effect.fail(signal.reason))
+    signal.addEventListener("abort", onAbort, { once: true })
+    return Effect.sync(() => signal.removeEventListener("abort", onAbort))
+  })
+
+// A signal already aborted when the call starts fails it before `effect` runs, so it makes no request and writes nothing.
+const abortable = <A, E, R>(effect: Effect.Effect<A, E, R>, signal: AbortSignal | undefined) =>
   signal === undefined
-    ? Effect.never
-    : Effect.callback<never, unknown>((resume) => {
-        if (signal.aborted) {
-          resume(Effect.fail(signal.reason))
-          return
-        }
-        const onAbort = () => resume(Effect.fail(signal.reason))
-        signal.addEventListener("abort", onAbort, { once: true })
-        return Effect.sync(() => signal.removeEventListener("abort", onAbort))
-      })
+    ? effect
+    : Effect.suspend(() =>
+        signal.aborted ? Effect.fail(signal.reason) : Effect.raceFirst(effect, abortEffect(signal)),
+      )
 
 const make = (options: ClientOptions = {}) => {
   const runtime = ManagedRuntime.make(clientLayer(options))
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
-    runtime.runPromise(Effect.raceFirst(scoped(effect, options?.middleware), abortEffect(options?.signal)))
+    runtime.runPromise(abortable(scoped(effect, options?.middleware), options?.signal))
 
   const iterate = <A, E>(stream: Stream.Stream<A, E, Services>, options?: RunOptions): AsyncIterable<A> =>
     Stream.toAsyncIterable(
       Stream.unwrap(
         runtime.contextEffect.pipe(
-          Effect.map(
-            (context): Stream.Stream<A, unknown> =>
-              scoped(stream, options?.middleware).pipe(
-                Stream.interruptWhen(abortEffect(options?.signal)),
-                Stream.provideContext(context),
-              ),
-          ),
+          Effect.map((context): Stream.Stream<A, unknown> => {
+            const signal = options?.signal
+            const events = scoped(stream, options?.middleware)
+            if (signal === undefined) return events.pipe(Stream.provideContext(context))
+            if (signal.aborted) return Stream.fail(signal.reason)
+            return events.pipe(Stream.interruptWhen(abortEffect(signal)), Stream.provideContext(context))
+          }),
         ),
       ),
     )
@@ -261,6 +267,7 @@ const make = (options: ClientOptions = {}) => {
     /** Write an asset's bytes like `Media.write`: streamed through a temporary file that replaces `path` on success. */
     write: async (asset: Media.Asset, path: string, options?: AssetRunOptions) => {
       const { open, rename, rm } = await import("node:fs/promises")
+      options?.signal?.throwIfAborted()
       const temporary = `${path}.${crypto.randomUUID()}.tmp`
       try {
         const file = await open(temporary, "w")
@@ -269,9 +276,12 @@ const make = (options: ClientOptions = {}) => {
         } finally {
           await file.close()
         }
+        // An abort after the last chunk still leaves `path` as it was.
+        options?.signal?.throwIfAborted()
         await rename(temporary, path)
       } catch (cause) {
-        await rm(temporary, { force: true })
+        // A failed cleanup must not replace the failure that caused it.
+        await rm(temporary, { force: true }).catch(() => undefined)
         if (cause instanceof AIError || cause === options?.signal?.reason) throw cause
         throw fileError(`Failed to write media file ${path}`, cause)
       }

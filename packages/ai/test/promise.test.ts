@@ -429,6 +429,36 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
+  test("an already aborted call rejects with no request, value or file", async () => {
+    const seen: Array<string> = []
+    const ai = AI.make({ fetch: executor(seen) })
+    const controller = new AbortController()
+    controller.abort()
+    const signal = controller.signal
+    const asset = Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")
+    const directory = await mkdtemp(join(tmpdir(), "ai-aborted-"))
+    try {
+      const results = await Promise.all(
+        [
+          ai.bytes(asset, { signal }),
+          ai.generate({ model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }, { signal }),
+          ai.write(asset, join(directory, "out.png"), { signal }),
+        ].map((call) =>
+          call.then(
+            () => "resolved",
+            (error: unknown) => error === signal.reason,
+          ),
+        ),
+      )
+      expect(results).toEqual([true, true, true])
+      expect(seen).toEqual([])
+      expect(await readdir(directory)).toEqual([])
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+      await ai.dispose()
+    }
+  })
+
   test("aborted calls reject and aborted streams throw with the signal's reason", async () => {
     let requested = Promise.withResolvers<void>()
     const ai = AI.make({ fetch: executor([], () => requested.resolve()) })

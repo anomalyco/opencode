@@ -9,6 +9,7 @@ import type { Route as GenerationRoute, Started } from "../generation.js"
 import {
   AIError,
   AIErrorReason,
+  InvalidProviderOutputError,
   InvalidRequestError,
   ProviderID,
   UnsupportedOperationError,
@@ -310,7 +311,9 @@ const makeTransport = <Request extends MediaRequest>(
   // The base URL is read when a request is sent, so settings errors and the environment surface then.
   const endpoint = Endpoint.resolve(input.endpoint)
   const baseURL = (path: string) =>
-    endpoint.pipe(Effect.map((resolved) => new URL(`${Endpoint.trimBaseUrl(resolved.baseURL ?? "")}${path}`)))
+    endpoint.pipe(
+      Effect.flatMap((resolved) => Endpoint.parse(`${Endpoint.trimBaseUrl(resolved.baseURL ?? "")}${path}`)),
+    )
   const send = Effect.fn("MediaRoute.send")(function* (
     call: {
       readonly method: AuthInput["method"]
@@ -384,7 +387,7 @@ const makeTransport = <Request extends MediaRequest>(
       const body = yield* protocol.from(resolved)
       const url = withQuery(
         withQuery(
-          Endpoint.render(yield* endpoint, { request: resolved, body }),
+          yield* Endpoint.render(yield* endpoint, { request: resolved, body }),
           body.type === "multipart" ? undefined : body.query,
         ),
         http?.query,
@@ -417,7 +420,7 @@ const makeTransport = <Request extends MediaRequest>(
     /** Bodiless follow-up call (status, result, cancel) with the same auth and headers as `submit`. */
     call: (method: AuthInput["method"], path: string, exchange: Exchange, execute: Execute) =>
       // Provider-issued absolute URLs are used as-is; everything else resolves against the base.
-      (/^https?:\/\//.test(path) ? Effect.succeed(new URL(path)) : baseURL(path)).pipe(
+      (/^https?:\/\//.test(path) ? providerURL(path) : baseURL(path)).pipe(
         Effect.flatMap((base) => {
           const url = withQuery(base, exchange.http?.query)
           for (const [key, value] of Object.entries(input.endpoint.query ?? {})) url.searchParams.set(key, value)
@@ -430,6 +433,17 @@ const makeTransport = <Request extends MediaRequest>(
         }),
       ),
   }
+}
+
+const providerURL = (path: string) => {
+  const url = URL.parse(path)
+  return url === null
+    ? Effect.fail(
+        new AIError({
+          reason: new InvalidProviderOutputError({ message: `The provider returned an invalid URL: ${path}` }),
+        }),
+      )
+    : Effect.succeed(url)
 }
 
 const withQuery = (url: URL, query: MediaProtocol.Query | undefined) => {

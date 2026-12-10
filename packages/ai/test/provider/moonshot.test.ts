@@ -32,7 +32,7 @@ it.effect("Moonshot composes shared protocols with explicit endpoints and bearer
     ]) {
       const request = ai.request({ model: item.model, prompt: "Hello" })
       const compiled = yield* compileRequest(request)
-      const url = Endpoint.render(internal(item.model.api), { request, body: compiled.body }).toString()
+      const url = (yield* Endpoint.render(internal(item.model.api), { request, body: compiled.body })).toString()
       expect(url).toBe(`https://api.moonshot.ai${item.path}`)
       expect(item.model.provider).toBe("moonshotai")
       expect(item.model.api.metadataKey).toBe("moonshot")

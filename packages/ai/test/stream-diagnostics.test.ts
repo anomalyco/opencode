@@ -1,6 +1,6 @@
 import { internal } from "../src/api-internal.js"
 import { describe, expect } from "bun:test"
-import { Effect, Schema, Stream } from "effect"
+import { Cause, Effect, Exit, Schema, Stream } from "effect"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { ai, AIError, HttpContext, InvalidProviderOutputError, LanguageModel } from "../src/effect.js"
 import { Anthropic } from "../src/providers/anthropic.js"
@@ -97,6 +97,34 @@ describe("Stream diagnostics", () => {
         expect(error.reason.http).toBe(http)
       }),
     ),
+  )
+
+  it.effect("leaves a protocol defect a defect instead of reporting invalid provider output", () =>
+    Effect.gen(function* () {
+      const defect = new TypeError("protocol bug")
+      const broken = Api.http({
+        name: "broken",
+        kind: "language",
+        path: OpenAIChat.api.path,
+        framing: Framing.sse,
+        protocol: {
+          ...OpenAIChat.protocol,
+          stream: {
+            event: Schema.fromJsonString(Schema.Struct({ type: Schema.String })),
+            initial: () => undefined,
+            step: () => Effect.die(defect),
+          },
+        },
+      }).with({ baseURL: "https://provider.test/v1" })
+      const exit = yield* ai
+        .generate(
+          ai.request({ model: LanguageModel.make({ id: "test", provider: "test", api: broken }), prompt: "Hello" }),
+        )
+        .pipe(Effect.provide(fixedResponse(sseEvents({ type: "delta" }), { headers })), Effect.exit)
+
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(defect)
+      expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(false)
+    }),
   )
 
   it.effect("retains malformed assembled Anthropic hosted-tool arguments", () =>
