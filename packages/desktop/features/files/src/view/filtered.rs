@@ -78,13 +78,15 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
                 // `#6f6f6f` / `#a0a0a0`, selected or not), both `.text-12-medium`.
                 // Single head-elided rich text keeps the filename whole and flush against `dir/`
                 // instead of crushing `name` beside an un-shrunk directory prefix.
+                let shown = opencode_ui::one_line::one_line(trimmed).into_owned();
                 let label = if !dir.is_empty() && !name.is_empty() {
-                    rich(trimmed.to_owned(), vec![Span::new(dir.len(), trimmed.len()).color(pal.v1_text_base)])
+                    let dir_len = opencode_ui::one_line::one_line(dir).len();
+                    rich(shown.clone(), vec![Span::new(dir_len, shown.len()).color(pal.v1_text_base)])
                         .font(LIST_LABEL)
                         .color(pal.muted)
                         .truncate_head()
                 } else {
-                    text(trimmed.to_owned())
+                    text(shown)
                         .font(LIST_LABEL)
                         .color(if dir.is_empty() { pal.v1_text_base } else { pal.muted })
                         .truncate_fade()

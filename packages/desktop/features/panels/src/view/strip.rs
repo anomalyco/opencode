@@ -6,6 +6,7 @@ use opencode_ui::keymap::Bind;
 use rune::{Anim, Color, Drag, El, PointerPress, ScrollFade, TextStyle, Tx, WheelEvent, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
+use opencode_ui::one_line::one_line;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL};
 use opencode_ui::tab::TabExt;
@@ -409,7 +410,7 @@ fn strip_widths(naturals: &[f32], room: f32) -> Vec<f32> {
 /// terminal's or browser's title stops at 160 (`TerminalTabLabel`, `browser/renderer.tsx` `max-w-40`).
 fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     let style = if !lead && entry.tab.file.is_some() { FILE_TAB_UI } else { TAB_UI };
-    let title = rune::text::measure(&entry.tab.title, &[], style, None).0.ceil();
+    let title = rune::text::measure(&one_line(&entry.tab.title), &[], style, None).0.ceil();
     let body = match (lead, entry.tab.icon.as_ref()) {
         (true, _) if matches!(entry.plugin, TERMINAL_PLUGIN | "browser") => 22.0 + title.min(160.0),
         // `packages/gui-plugins/src/context/renderer.tsx:23`: `gap-2` (8 pt) between 16 pt ring and title.
@@ -527,7 +528,7 @@ fn tab_trigger<H: PanelsHost + 'static>(
             });
         }
         visual = visual.child(
-            text(entry.tab.title.clone())
+            text(one_line(&entry.tab.title).into_owned())
                 .font(FILE_TAB_UI)
                 .color(label_color)
                 .truncate_fade()
@@ -539,7 +540,7 @@ fn tab_trigger<H: PanelsHost + 'static>(
             pill = pill.child(icon(glyph, 16.0).color(if active { p.icon } else { p.icon_muted }));
         }
         pill = pill.child(
-            text(entry.tab.title.clone())
+            text(one_line(&entry.tab.title).into_owned())
                 .font(TAB_UI)
                 .color(label_color)
                 .truncate_fade()

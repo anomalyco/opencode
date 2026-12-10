@@ -210,7 +210,7 @@ pub fn tree_row_in(p: &Pal, name: &str, depth: u32, expanded: Option<bool>, file
                 .gap(6.0)
                 .center_y()
                 .child(lead)
-                .child(text(name.to_owned()).font(font).color(if selected { p.text } else { p.muted })),
+                .child(text(crate::one_line::one_line(name).into_owned()).font(font).color(if selected { p.text } else { p.muted })),
         )
         .child(el().grow(1.0))
 }

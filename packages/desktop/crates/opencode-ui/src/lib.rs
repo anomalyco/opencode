@@ -1,6 +1,6 @@
 //! Shared OpenCode UI design-system foundation: palettes and themes (`palette`, `themes`),
 //! typography and layout style tokens (`style`), dialog sizing (`dialog`), the keyboard focus
-//! ring (`focus`), scroll containers (`scroller`), rolling odometers (`odometer`), bottom sheets (`sheet`), popovers (`popover`),
+//! ring (`focus`), scroll containers (`scroller`), rolling odometers (`odometer`), single-line names (`one_line`), bottom sheets (`sheet`), popovers (`popover`),
 //! provider marks (`provider_mark`), shortcut keymap (`keymap`), reusable controls (`widgets`),
 //! file/review panel chrome (`panel_chrome`), popup/context menus (`popup`), and toast
 //! notifications (`toast`) for Rune apps (`apps/desktop`, `apps/web`, `features/*`, and other
@@ -18,6 +18,7 @@ pub mod keycap;
 pub mod keymap;
 pub mod model_paint;
 pub mod odometer;
+pub mod one_line;
 pub mod palette;
 pub mod panel_chrome;
 pub mod popover;

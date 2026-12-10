@@ -155,7 +155,7 @@ fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selecte
                             .center_y()
                             .min_w(0.0)
                             .child(
-                                text(name)
+                                text(opencode_ui::one_line::one_line(&name).into_owned())
                                     .font(TAB)
                                     .color(if on { p.text } else { p.muted })
                                     .group_color(p.text)

@@ -386,13 +386,15 @@ pub(super) fn list_container(p: &Pal, scroll_key: String, items: El) -> El {
 fn trigger_shell(p: &Pal, m: &ReviewFileMeta, open: bool, last: bool, prev_open: bool) -> El {
     let trimmed = opencode_kit::path::trim(&m.path);
     let (dir, name) = opencode_kit::path::split(&m.path);
+    let shown = opencode_ui::one_line::one_line(trimmed).into_owned();
     let path_label = if !dir.is_empty() && !name.is_empty() {
-        rich(trimmed.to_owned(), vec![Span::new(dir.len(), trimmed.len()).color(p.standard.text)])
+        let dir_len = opencode_ui::one_line::one_line(dir).len();
+        rich(shown.clone(), vec![Span::new(dir_len, shown.len()).color(p.standard.text)])
             .font(ROW)
             .color(p.v1_text_base)
             .truncate_head()
     } else {
-        text(trimmed.to_owned())
+        text(shown)
             .font(ROW)
             .color(if dir.is_empty() { p.standard.text } else { p.v1_text_base })
             .truncate()
