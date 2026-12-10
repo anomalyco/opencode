@@ -34,5 +34,7 @@ export async function registryConfig() {
 
 /** Reads the `Config` REG_SZ data from `reg.exe query <key> /v Config` output. */
 export function parseRegistryConfig(output: string) {
-  return output.match(/^ +Config +REG_SZ {4}([^\r\n]*)/m)?.[1]
+  // The query names one value, so its data runs to the end of the output, line breaks included.
+  const match = /^ +Config +REG_SZ {4}/m.exec(output)
+  return match ? output.slice(match.index + match[0].length).trimEnd() : undefined
 }

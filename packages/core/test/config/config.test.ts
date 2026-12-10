@@ -457,9 +457,9 @@ describe("Config", () => {
   test("reads the Config value from reg.exe output", () => {
     expect(
       ConfigHost.parseRegistryConfig(
-        '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\opencode\r\n    Config    REG_SZ    {"share": "disabled"}\r\n\r\n',
+        '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\opencode\r\n    Config    REG_SZ    {\r\n  "share": "disabled"\r\n}\r\n\r\n',
       ),
-    ).toBe('{"share": "disabled"}')
+    ).toBe('{\r\n  "share": "disabled"\r\n}')
     expect(ConfigHost.parseRegistryConfig("")).toBeUndefined()
   })
 
