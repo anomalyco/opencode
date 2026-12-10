@@ -3073,6 +3073,7 @@ export type ConfigEntry =
           project_overlay?: boolean
           opencode_api?: boolean
           compaction_jobs?: boolean
+          session_tools?: boolean
           sqlite_fts?: boolean
           litellm?: boolean
           portkey?: boolean

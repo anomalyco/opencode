@@ -21291,6 +21291,9 @@
               "compaction_jobs": {
                 "type": "boolean"
               },
+              "session_tools": {
+                "type": "boolean"
+              },
               "sqlite_fts": {
                 "type": "boolean"
               },
