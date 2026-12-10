@@ -418,10 +418,54 @@ pub fn parse_metadata(metadata: &Value) -> Option<(String, Vec<PromptComment>)> 
     Some((display.to_owned(), comments.iter().filter_map(PromptComment::parse).collect()))
 }
 
+static QUOTE_STORE: OnceLock<Mutex<HashMap<String, Arc<[PromptComment]>>>> = OnceLock::new();
+
 /// User messages' comments, by message id, kept beside `Message::User` like its files.
 fn store() -> &'static Mutex<HashMap<String, Arc<[PromptComment]>>> {
-    static STORE: OnceLock<Mutex<HashMap<String, Arc<[PromptComment]>>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    QUOTE_STORE.get_or_init(Default::default)
+}
+
+pub(crate) fn estimated_bytes() -> usize {
+    let Some(lock) = QUOTE_STORE.get() else { return 0 };
+    let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut total = map
+        .capacity()
+        .saturating_mul(size_of::<String>() + size_of::<Arc<[PromptComment]>>() + 1);
+    let opt_str = |s: &Option<String>| s.as_ref().map_or(0, String::capacity);
+    for (id, items) in map.iter() {
+        total = total
+            .saturating_add(id.capacity())
+            .saturating_add(items.len().saturating_mul(size_of::<PromptComment>()));
+        for item in items.iter() {
+            let extra = match item {
+                PromptComment::Quote(q) => q
+                    .text
+                    .capacity()
+                    .saturating_add(opt_str(&q.comment))
+                    .saturating_add(q.source.as_ref().map_or(0, crate::json::value_heap_bytes)),
+                PromptComment::File(f) => f
+                    .path
+                    .capacity()
+                    .saturating_add(f.comment.capacity())
+                    .saturating_add(opt_str(&f.preview))
+                    .saturating_add(opt_str(&f.id)),
+                PromptComment::Note(n) => n
+                    .origin
+                    .capacity()
+                    .saturating_add(n.label.capacity())
+                    .saturating_add(opt_str(&n.title))
+                    .saturating_add(opt_str(&n.subtitle))
+                    .saturating_add(opt_str(&n.icon))
+                    .saturating_add(n.subject.capacity())
+                    .saturating_add(n.comment.capacity())
+                    .saturating_add(opt_str(&n.href))
+                    .saturating_add(opt_str(&n.live_subject))
+                    .saturating_add(opt_str(&n.live_href)),
+            };
+            total = total.saturating_add(extra);
+        }
+    }
+    total
 }
 
 /// Keeps only the user messages `keep` says are still held (`model::retain_user_messages`).

@@ -6,9 +6,20 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::super::{Message, Part};
 
+static STREAMING_PARTS: OnceLock<Mutex<HashSet<(String, bool, usize)>>> = OnceLock::new();
+
 fn streaming_parts() -> &'static Mutex<HashSet<(String, bool, usize)>> {
-    static PARTS: OnceLock<Mutex<HashSet<(String, bool, usize)>>> = OnceLock::new();
-    PARTS.get_or_init(|| Mutex::new(HashSet::new()))
+    STREAMING_PARTS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub(crate) fn store_bytes() -> usize {
+    let Some(lock) = STREAMING_PARTS.get() else { return 0 };
+    let set = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut total = set.capacity().saturating_mul(size_of::<(String, bool, usize)>() + 1);
+    for (mid, _, _) in set.iter() {
+        total = total.saturating_add(mid.capacity());
+    }
+    total
 }
 
 pub(super) fn stream_ordinal(parts: &[Part], is_text: bool, ordinal: Option<usize>) -> usize {

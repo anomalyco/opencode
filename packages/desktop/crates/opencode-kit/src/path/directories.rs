@@ -50,4 +50,23 @@ impl Directories {
         self.buckets.entry(bucket(trimmed(&path))).or_default().push(self.paths.len());
         self.paths.push(path);
     }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .paths
+            .capacity()
+            .saturating_mul(size_of::<String>())
+            .saturating_add(
+                self.buckets
+                    .capacity()
+                    .saturating_mul(size_of::<u64>() + size_of::<Vec<usize>>() + 1),
+            );
+        for p in &self.paths {
+            total = total.saturating_add(p.capacity());
+        }
+        for indices in self.buckets.values() {
+            total = total.saturating_add(indices.capacity().saturating_mul(size_of::<usize>()));
+        }
+        total
+    }
 }

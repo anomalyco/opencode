@@ -283,16 +283,9 @@ fn compute_dynamic_hash<S: TimelineHost>(s: &S, session: &str) -> u64 {
     )
         .hash(&mut h);
     super::row_height::math_version_tracked().hash(&mut h);
-    let session_dir = s.session_directory(session);
-    session_dir.hash(&mut h);
-    let active_dir = match s.active_session_id() {
-        Some(aid) if aid == session => session_dir,
-        Some(aid) => s.session_directory(aid),
-        None => None,
-    };
-    active_dir.hash(&mut h);
+    s.session_directory(session).hash(&mut h);
     (
-        s.code_links_version(),
+        s.code_links_version(session),
         s.message_footer_version(),
         model::prompt_extras_generation(),
     )

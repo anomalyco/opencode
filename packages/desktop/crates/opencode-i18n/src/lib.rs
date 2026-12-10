@@ -118,6 +118,23 @@ pub fn locale() -> LocaleInfo {
     I18N.info()
 }
 
+/// Approximate heap bytes retained by dynamically loaded locale tables (`0` when all locales are
+/// embedded in static `.rodata`).
+pub fn estimated_bytes() -> usize {
+    #[cfg(bundle_assets)]
+    {
+        bundle::estimated_bytes()
+    }
+    #[cfg(all(not(bundle_assets), target_arch = "wasm32"))]
+    {
+        web::estimated_bytes()
+    }
+    #[cfg(all(not(bundle_assets), not(target_arch = "wasm32")))]
+    {
+        0
+    }
+}
+
 /// Every locale, in the order Desktop's Language setting lists them.
 pub fn locales() -> &'static [LocaleInfo] {
     I18N.locales()

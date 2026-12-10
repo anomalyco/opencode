@@ -144,9 +144,29 @@ pub fn parse_attached_secrets(metadata: &Value) -> Vec<AttachedSecret> {
         .collect()
 }
 
+static USER_SECRETS_STORE: OnceLock<Mutex<HashMap<String, Arc<[AttachedSecret]>>>> = OnceLock::new();
+
 fn user_secrets_store() -> &'static Mutex<HashMap<String, Arc<[AttachedSecret]>>> {
-    static STORE: OnceLock<Mutex<HashMap<String, Arc<[AttachedSecret]>>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    USER_SECRETS_STORE.get_or_init(Default::default)
+}
+
+pub(crate) fn store_bytes() -> usize {
+    let Some(lock) = USER_SECRETS_STORE.get() else { return 0 };
+    let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut total = map
+        .capacity()
+        .saturating_mul(size_of::<String>() + size_of::<Arc<[AttachedSecret]>>() + 1);
+    for (id, items) in map.iter() {
+        total = total
+            .saturating_add(id.capacity())
+            .saturating_add(items.len().saturating_mul(size_of::<AttachedSecret>()));
+        for item in items.iter() {
+            total = total
+                .saturating_add(item.name.capacity())
+                .saturating_add(item.project_id.as_ref().map_or(0, String::capacity));
+        }
+    }
+    total
 }
 
 /// Attached secrets recorded in `metadata.secrets` for user message `id`.

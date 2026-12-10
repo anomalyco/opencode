@@ -169,7 +169,7 @@ fn render_turn_media<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: usi
     let last_text = last_reply_text(&t.messages[reply]).unwrap_or("");
     let tid = crate::media::turn::turn_id(t, reply);
     let media = crate::media::turn::turn_gallery_media(tid, &t.messages[range], last_text, &cfg, s.timeline_detail())?;
-    crate::media::gallery::turn_gallery(s, p, &media, &cfg, crate::style::content_w().max(0.0))
+    crate::media::gallery::turn_gallery(s, p, &t.session, &media, &cfg, crate::style::content_w().max(0.0))
 }
 
 /// Advances the active session's `Fades` state machine for `(tk, tail_state, shown, interrupted)`

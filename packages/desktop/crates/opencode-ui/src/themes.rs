@@ -57,9 +57,10 @@ struct Head {
     name: String,
 }
 
+static DESKTOP: OnceLock<Vec<Arc<Info>>> = OnceLock::new();
+
 fn desktop() -> &'static [Arc<Info>] {
-    static ALL: OnceLock<Vec<Arc<Info>>> = OnceLock::new();
-    ALL.get_or_init(|| {
+    DESKTOP.get_or_init(|| {
         // Each element's own text, so one theme can be read alone later.
         let mut rest = THEMES.trim_start().strip_prefix('[').unwrap_or_else(|| panic!("themes.json: not a list"));
         let mut list: Vec<(Head, &'static str)> = Vec::new();
@@ -301,4 +302,138 @@ fn forced(name: &str, col: rune::Color, bg: rune::Color, fg: rune::Color, c: &ru
     };
     // Borders draw solid: a contrast theme's lines are what separates its surfaces.
     rune::Color { a: if name.starts_with("border") { 1.0 } else { col.a }, ..pick }
+}
+
+// Standalone bounded JSON walker: `opencode-ui` is a bottom-layer crate and cannot depend on
+// `opencode-kit`. Capped at 4,096 nodes per value.
+fn json_value_bytes(root: &Value) -> usize {
+    const MAX_NODES: usize = 4096;
+    let mut total = 0usize;
+    let mut visited = 0usize;
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        visited += 1;
+        if visited > MAX_NODES {
+            break;
+        }
+        let room = MAX_NODES.saturating_sub(visited.saturating_add(stack.len()));
+        match v {
+            Value::String(s) => total = total.saturating_add(s.capacity()),
+            Value::Array(items) => {
+                total = total.saturating_add(items.capacity().saturating_mul(size_of::<Value>()));
+                for item in items.iter().take(room) {
+                    stack.push(item);
+                }
+            }
+            Value::Object(map) => {
+                total = total.saturating_add(map.len().saturating_mul(size_of::<(String, Value)>()));
+                for (k, val) in map.iter().take(room) {
+                    total = total.saturating_add(k.capacity());
+                    stack.push(val);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    total
+}
+
+fn token_map_bytes(map: &Map<String, Value>) -> usize {
+    let mut total = map.len().saturating_mul(size_of::<(String, Value)>());
+    for (k, v) in map {
+        total = total
+            .saturating_add(k.capacity())
+            .saturating_add(json_value_bytes(v));
+    }
+    total
+}
+
+fn info_bytes(info: &Arc<Info>, seen: &mut std::collections::HashSet<usize>) -> usize {
+    if !seen.insert(Arc::as_ptr(info) as usize) {
+        return 0;
+    }
+    let tokens = match &info.tokens {
+        Tokens::Asset { read, .. } => read
+            .get()
+            .map_or(0, |maps| token_map_bytes(&maps[0]).saturating_add(token_map_bytes(&maps[1]))),
+        Tokens::Given(maps) => token_map_bytes(&maps[0]).saturating_add(token_map_bytes(&maps[1])),
+    };
+    size_of::<Info>()
+        .saturating_add(info.id.capacity())
+        .saturating_add(info.name.capacity())
+        .saturating_add(tokens)
+}
+
+/// Approximate heap bytes retained by parsed theme tables and cached palettes/kits.
+/// Read-only and lock-safe: never parses uninitialized theme entries.
+pub fn estimated_bytes() -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0usize;
+    if let Some(all) = DESKTOP.get() {
+        total = total.saturating_add(all.capacity().saturating_mul(size_of::<Arc<Info>>()));
+        for info in all {
+            total = total.saturating_add(info_bytes(info, &mut seen));
+        }
+    }
+    {
+        let guard = LIST.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(list) = guard.as_ref() {
+            total = total.saturating_add(list.len().saturating_mul(size_of::<Arc<Info>>()));
+            for info in list.iter() {
+                total = total.saturating_add(info_bytes(info, &mut seen));
+            }
+        }
+    }
+    total.saturating_add(palette_cache_bytes())
+}
+
+fn palette_cache_bytes() -> usize {
+    use crate::palette::{DEFAULT_KITS, KITS, KitKey, PALS, Pal, PalKey, THEMED, THEMES, ThemeKey};
+    use rune::Theme;
+    use rune_kit::Kit;
+
+    let mut total = PALS
+        .iter()
+        .flatten()
+        .flatten()
+        .flatten()
+        .filter(|s| s.get().is_some())
+        .count()
+        .saturating_mul(size_of::<Pal>())
+        .saturating_add(
+            DEFAULT_KITS
+                .iter()
+                .flatten()
+                .flatten()
+                .filter(|s| s.get().is_some())
+                .count()
+                .saturating_mul(size_of::<Kit>()),
+        );
+    if let Some(lock) = THEMED.get() {
+        let m = lock.lock().unwrap_or_else(|e| e.into_inner());
+        total = total
+            .saturating_add(m.capacity().saturating_mul(size_of::<PalKey>() + size_of::<Arc<Pal>>() + 1))
+            .saturating_add(m.len().saturating_mul(size_of::<Pal>()));
+    }
+    if let Some(lock) = KITS.get() {
+        let m = lock.lock().unwrap_or_else(|e| e.into_inner());
+        total = total
+            .saturating_add(m.capacity().saturating_mul(size_of::<KitKey>() + size_of::<Arc<Kit>>() + 1))
+            .saturating_add(m.len().saturating_mul(size_of::<Kit>()));
+    }
+    // `rune::Theme` keeps its `colors` / `numbers` maps private; ~16 KiB approximates the ~230
+    // parsed tokens in `assets/theme.json` per cached thread-local `Theme`.
+    const THEME_MAPS_ESTIMATE: usize = 16 * 1024;
+    THEMES
+        .with(|c| {
+            c.try_borrow().map_or(0, |g| {
+                g.1.capacity()
+                    .saturating_mul(size_of::<ThemeKey>() + size_of::<Theme>() + 1)
+                    .saturating_add(
+                        g.1.values()
+                            .fold(0usize, |a, t| a.saturating_add(t.name.capacity()).saturating_add(THEME_MAPS_ESTIMATE)),
+                    )
+            })
+        })
+        .saturating_add(total)
 }

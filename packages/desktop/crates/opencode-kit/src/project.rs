@@ -31,9 +31,56 @@ fn int_of(v: &Value) -> i64 {
 
 static SANDBOX_VERSION: AtomicU64 = AtomicU64::new(0);
 
+static SANDBOX_STORE: OnceLock<Mutex<HashMap<String, crate::path::Directories>>> = OnceLock::new();
+static GIT_STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+static META_STORE: OnceLock<Mutex<HashMap<String, ProjectMeta>>> = OnceLock::new();
+static VCS_STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+static PROJECT_VCS_STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+
 fn sandbox_store() -> &'static Mutex<HashMap<String, crate::path::Directories>> {
-    static STORE: OnceLock<Mutex<HashMap<String, crate::path::Directories>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    SANDBOX_STORE.get_or_init(Default::default)
+}
+
+fn bool_map_bytes(cell: &OnceLock<Mutex<HashMap<String, bool>>>) -> usize {
+    let Some(lock) = cell.get() else { return 0 };
+    let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut total = map.capacity().saturating_mul(size_of::<String>() + size_of::<bool>() + 1);
+    for k in map.keys() {
+        total = total.saturating_add(k.capacity());
+    }
+    total
+}
+
+pub(crate) fn estimated_bytes() -> usize {
+    let mut total = bool_map_bytes(&GIT_STORE)
+        .saturating_add(bool_map_bytes(&VCS_STORE))
+        .saturating_add(bool_map_bytes(&PROJECT_VCS_STORE));
+    if let Some(lock) = SANDBOX_STORE.get() {
+        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        total = total.saturating_add(
+            map.capacity()
+                .saturating_mul(size_of::<String>() + size_of::<crate::path::Directories>() + 1),
+        );
+        for (id, dirs) in map.iter() {
+            total = total
+                .saturating_add(id.capacity())
+                .saturating_add(dirs.estimated_bytes());
+        }
+    }
+    if let Some(lock) = META_STORE.get() {
+        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        total = total.saturating_add(
+            map.capacity()
+                .saturating_mul(size_of::<String>() + size_of::<ProjectMeta>() + 1),
+        );
+        for (id, meta) in map.iter() {
+            total = total
+                .saturating_add(id.capacity())
+                .saturating_add(meta.name.capacity())
+                .saturating_add(meta.start.capacity());
+        }
+    }
+    total
 }
 
 /// Monotonic version bumped whenever [`set_project_sandboxes`] changes a project's worktree list.
@@ -114,8 +161,7 @@ pub fn add_project_sandbox(id: &str, sandbox: String) {
 }
 
 fn git_store() -> &'static Mutex<HashMap<String, bool>> {
-    static STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    GIT_STORE.get_or_init(Default::default)
 }
 
 /// Whether the server reported project `id` as a Git checkout (`vcs: "git"`): it can have
@@ -184,8 +230,7 @@ pub struct ProjectMeta {
 }
 
 fn meta_store() -> &'static Mutex<HashMap<String, ProjectMeta>> {
-    static STORE: OnceLock<Mutex<HashMap<String, ProjectMeta>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    META_STORE.get_or_init(Default::default)
 }
 
 /// Project `id`'s name as given and startup script, as the server last reported them.
@@ -194,13 +239,11 @@ pub fn project_meta(id: &str) -> ProjectMeta {
 }
 
 fn vcs_store() -> &'static Mutex<HashMap<String, bool>> {
-    static STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    VCS_STORE.get_or_init(Default::default)
 }
 
 fn project_vcs_store() -> &'static Mutex<HashMap<String, bool>> {
-    static STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    PROJECT_VCS_STORE.get_or_init(Default::default)
 }
 
 fn project_vcs(id: &str) -> Option<bool> {

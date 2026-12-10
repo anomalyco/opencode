@@ -99,6 +99,7 @@ pub(crate) fn tile_id(gallery_key: &str, path: &str) -> String {
 pub(crate) fn render_gallery<S: TimelineHost>(
     s: &S,
     p: &Pal,
+    session: &str,
     gallery_key: &str,
     scope: &str,
     paths: &[String],
@@ -113,7 +114,8 @@ pub(crate) fn render_gallery<S: TimelineHost>(
         return None;
     }
     let store = s.media_store();
-    let dir = s.active_session_id().and_then(|id| s.session_directory(id));
+    let sid = (!session.is_empty()).then_some(session).or_else(|| s.active_session_id());
+    let dir = sid.and_then(|id| s.session_directory(id));
     let mut visuals: Vec<VisualItem> = Vec::new();
     let mut audios: Vec<AudioItem> = Vec::new();
     let mut any_loading = false;
@@ -138,10 +140,10 @@ pub(crate) fn render_gallery<S: TimelineHost>(
                 MediaImageState::Missing => {}
             },
             Some(MediaTag::Video) => {
-                if let Some(display_path) = s.reply_media_source(path, folder_hint, cfg.lookup) {
+                if let Some(display_path) = s.reply_media_source(session, path, folder_hint, cfg.lookup) {
                     let aspect = store
                         .videos
-                        .natural_aspect(s.active_session_id(), gallery_key, visuals.len())
+                        .natural_aspect(sid, gallery_key, visuals.len())
                         .unwrap_or(16.0 / 9.0);
                     visuals.push(VisualItem::Video {
                         path: path.clone(),
@@ -152,7 +154,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
                 }
             }
             Some(MediaTag::Audio) => {
-                if let Some(display_path) = s.reply_media_source(path, folder_hint, cfg.lookup) {
+                if let Some(display_path) = s.reply_media_source(session, path, folder_hint, cfg.lookup) {
                     audios.push(AudioItem {
                         path: path.clone(),
                         display_path,
@@ -188,6 +190,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
         let toggle_label = opencode_i18n::t!("ui.markdownMedia.toggle", files = files_joined);
         let fk = fold_key.clone();
         let gk = gallery_key.to_owned();
+        let pause_sid = sid.map(str::to_owned);
         let toggle_btn = row()
             .key("toggle")
             .self_start()
@@ -213,12 +216,12 @@ pub(crate) fn render_gallery<S: TimelineHost>(
                     .truncate_fade(),
             )
             .on_press(move |s: &mut S, tx: &mut Tx| {
-                let sid = s.active_session_id().map(str::to_owned);
+                let active = pause_sid.clone().or_else(|| s.active_session_id().map(str::to_owned));
                 let store = s.media_store_mut();
                 let now_folded = store.media_ui.toggle_fold(&fk);
                 if now_folded {
-                    store.videos.pause_prefix(sid.as_deref(), &gk);
-                    store.audio.pause_prefix(sid.as_deref(), &gk);
+                    store.videos.pause_prefix(active.as_deref(), &gk);
+                    store.audio.pause_prefix(active.as_deref(), &gk);
                 }
                 tx.instant();
             });
@@ -324,6 +327,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
                     let tile = store.videos.view_in_gallery(
                         s,
                         p,
+                        session,
                         gallery_key,
                         i,
                         display_path,
@@ -381,6 +385,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
         content = content.child(store.audio.view(
             s,
             p,
+            session,
             gallery_key,
             i,
             &item.display_path,
@@ -401,6 +406,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
 pub(crate) fn reply_markdown<S: TimelineHost>(
     s: &S,
     p: &Pal,
+    session: &str,
     row_key: &str,
     src: &str,
     cfg: &Config,
@@ -428,6 +434,7 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
         let gallery = render_gallery(
             s,
             p,
+            session,
             &gallery_key,
             row_key,
             &all_paths,
@@ -457,6 +464,7 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
         let gal = render_gallery(
             s,
             p,
+            session,
             &gkey,
             row_key,
             &g.paths,
@@ -496,6 +504,7 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
 pub(crate) fn turn_gallery<S: TimelineHost>(
     s: &S,
     p: &Pal,
+    session: &str,
     media: &TurnMediaFiles,
     cfg: &Config,
     width: f32,
@@ -505,6 +514,7 @@ pub(crate) fn turn_gallery<S: TimelineHost>(
     render_gallery(
         s,
         p,
+        session,
         &gkey,
         &scope,
         &media.paths,

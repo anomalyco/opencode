@@ -18,7 +18,7 @@ pub mod cold_chunks;
 mod compaction;
 mod console_extensions;
 mod go_refusal;
-mod inbox;
+pub(crate) mod inbox;
 mod intern;
 mod job;
 mod notice;
@@ -26,9 +26,9 @@ mod parse;
 mod pending;
 mod plugin;
 pub mod preview;
-mod secret;
+pub(crate) mod secret;
 mod tool;
-mod transcript;
+pub(crate) mod transcript;
 pub mod turn;
 
 pub use assistant::{Assistant, AssistantCold};
@@ -507,10 +507,11 @@ pub(super) fn model_of(v: &Value) -> Option<Arc<ModelRef>> {
     (!m.id.is_empty() || !m.provider.is_empty()).then(|| intern_model(m))
 }
 
+pub(crate) static USER_CREATED_STORE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+
 /// User messages' creation times, by message id, as [`user_files`] keeps their files.
 fn user_created_store() -> &'static Mutex<HashMap<String, i64>> {
-    static STORE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    USER_CREATED_STORE.get_or_init(Default::default)
 }
 
 /// What the stores beside `Message::User` keep by message id (its files, creation times, mentions,

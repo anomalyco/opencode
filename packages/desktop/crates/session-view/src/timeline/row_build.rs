@@ -94,7 +94,7 @@ impl RowSpec {
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
-        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &self.key, body, reveal, streaming, Some(message), prompt, body_scan, &media_skip, stream_key);
+        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &t.session, &self.key, body, reveal, streaming, Some(message), prompt, body_scan, &media_skip, stream_key);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
         let row = self.wrap_at(s, max_w, pl, col().w_full().pt(if body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
         match reply_hover(t, mi, part, live, footer) {
@@ -163,16 +163,16 @@ impl RowSpec {
                         let footer = ctx.last_text_part == Some((*message, *part));
                         let pictures = (scan.has(FLAG_IMG) || scan.has(FLAG_LINK)).then(|| {
                             let m = s.media_store();
-                            let directory = s.active_session_id().and_then(|id| s.session_directory(id));
+                            let directory = s.session_directory(&t.session);
                             (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.as_str()), directory)
                         });
                         let own = parts::has_reply_hover(t, *message, *part, *live, footer).then(|| t.messages[*message].id());
                         let chips = scan.has(FLAG_SES).then(|| crate::session_chips::version(s, body));
-                        let code = (!*live && scan.has(FLAG_TICK)).then(|| s.code_links_version());
+                        let code = (!*live && scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
                         let videos = (!*live && scan.has(FLAG_VIDEO)).then(|| {
                             (
                                 s.media_store().videos.version(),
-                                s.active_session_id().and_then(|id| s.session_directory(id)),
+                                s.session_directory(&t.session),
                             )
                         });
                         let inline_media = (!*live && s.transcript_media() && scan.has(FLAG_TICK))

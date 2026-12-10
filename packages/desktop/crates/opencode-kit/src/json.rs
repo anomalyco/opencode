@@ -177,3 +177,37 @@ fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
 
     out
 }
+
+/// Approximate heap bytes owned by a `serde_json::Value` tree (iterative walk capped at 4,096 nodes).
+pub(crate) fn value_heap_bytes(root: &serde_json::Value) -> usize {
+    use serde_json::Value;
+    const MAX_NODES: usize = 4096;
+    let mut total = 0usize;
+    let mut visited = 0usize;
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        visited += 1;
+        if visited > MAX_NODES {
+            break;
+        }
+        let room = MAX_NODES.saturating_sub(visited.saturating_add(stack.len()));
+        match v {
+            Value::String(s) => total = total.saturating_add(s.capacity()),
+            Value::Array(items) => {
+                total = total.saturating_add(items.capacity().saturating_mul(size_of::<Value>()));
+                for item in items.iter().take(room) {
+                    stack.push(item);
+                }
+            }
+            Value::Object(map) => {
+                total = total.saturating_add(map.len().saturating_mul(size_of::<(String, Value)>()));
+                for (k, val) in map.iter().take(room) {
+                    total = total.saturating_add(k.capacity());
+                    stack.push(val);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    total
+}

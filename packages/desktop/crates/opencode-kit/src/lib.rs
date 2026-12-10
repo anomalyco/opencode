@@ -25,3 +25,23 @@ pub mod quote;
 pub mod servers;
 mod session_ops;
 pub mod wire_error;
+
+/// Approximate heap bytes retained by process-wide `opencode-kit` sidecar stores (`mention`,
+/// `project`, `quote`, `model::inbox`, `model::secret`, `model::cold_chunks`, `user_created`,
+/// and `streaming_parts`). Excludes `user_files` and `interners` (reported separately).
+pub fn stores_estimated_bytes() -> usize {
+    let user_created = model::USER_CREATED_STORE.get().map_or(0, |lock| {
+        let map = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.capacity()
+            .saturating_mul(size_of::<String>() + size_of::<i64>() + 1)
+            .saturating_add(map.keys().fold(0usize, |acc, k| acc.saturating_add(k.capacity())))
+    });
+    mention::estimated_bytes()
+        .saturating_add(project::estimated_bytes())
+        .saturating_add(quote::estimated_bytes())
+        .saturating_add(user_created)
+        .saturating_add(model::inbox::store_bytes())
+        .saturating_add(model::secret::store_bytes())
+        .saturating_add(model::cold_chunks::store_bytes())
+        .saturating_add(model::transcript::streaming_store_bytes())
+}

@@ -19,8 +19,8 @@
 //! - **Frozen captures:** `app.*` and `native.*` entries are sampled live at export time even when
 //!   exporting a frozen capture, whereas `rune.*` procwatch gauges retain their freeze-time values.
 //! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.session_view.timeline_tls`, `app.storage.cache`,
-//!   `native.storage.sqlite`, `app.plugins.vm_app`, `app.model.interners`, `app.model.user_files`, and `PickerReads`'s
-//!   `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide); `app.terminal` combines window-owned
+//!   `native.storage.sqlite`, `app.plugins.vm_app`, `app.model.interners`, `app.model.user_files`, `app.kit.stores`,
+//!   `app.i18n`, `app.ui.themes`, and `PickerReads`'s `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide); `app.terminal` combines window-owned
 //!   terminal workspaces with process-wide `persist::CACHE` and UI-thread-wide `GRID_ROWS`; the
 //!   remaining `app.*` keys reflect the exporting window (including its active and parked server
 //!   halves in `App::checkout`).
@@ -44,7 +44,7 @@ use crate::App;
 
 /// Collects disjoint, non-zero `("app.*" | "native.*", bytes)` rows for `CaptureExport::with_memory_breakdown`.
 pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
-    let mut out = Vec::with_capacity(42);
+    let mut out = Vec::with_capacity(45);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -58,6 +58,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     push("app.sessions", srv.sessions);
     push("app.model.interners", opencode_kit::model::interner_table_bytes());
     push("app.model.user_files", opencode_kit::model::user_files_bytes(&mut seen_bytes));
+    push("app.kit.stores", opencode_kit::stores_estimated_bytes());
     push("app.servers.search", srv.search);
     push("app.servers.inboxes", srv.inboxes);
     let picker_catalogs = srv.pickers;
@@ -124,6 +125,8 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
         push("app.terminal", terminal.estimated_bytes());
     }
     push("app.ui.terminal_fonts", opencode_ui::terminal_font::interned_bytes());
+    push("app.ui.themes", opencode_ui::themes::estimated_bytes());
+    push("app.i18n", opencode_i18n::estimated_bytes());
     push("app.project_icons", Tracked::untracked(&app.appearance_state.icons).estimated_bytes(&mut seen_bytes));
     push("app.diagrams", Tracked::untracked(&app.timeline_fx.diagram).estimated_bytes());
     push("app.turn_diffs", Tracked::untracked(&app.turn_diffs).estimated_bytes());

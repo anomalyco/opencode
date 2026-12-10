@@ -55,9 +55,58 @@ pub struct UserMention {
     pub kind: MentionKind,
 }
 
+static MENTION_STORE: OnceLock<Mutex<HashMap<String, Arc<[UserMention]>>>> = OnceLock::new();
+static CREATED_STORE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+static PATH_STORE: OnceLock<Mutex<HashMap<String, Arc<[PathAttachment]>>>> = OnceLock::new();
+
 fn store() -> &'static Mutex<HashMap<String, Arc<[UserMention]>>> {
-    static STORE: OnceLock<Mutex<HashMap<String, Arc<[UserMention]>>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    MENTION_STORE.get_or_init(Default::default)
+}
+
+pub(crate) fn estimated_bytes() -> usize {
+    let mut total = 0usize;
+    if let Some(lock) = MENTION_STORE.get() {
+        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        total = total.saturating_add(
+            map.capacity()
+                .saturating_mul(size_of::<String>() + size_of::<Arc<[UserMention]>>() + 1),
+        );
+        for (id, items) in map.iter() {
+            total = total
+                .saturating_add(id.capacity())
+                .saturating_add(items.len().saturating_mul(size_of::<UserMention>()));
+        }
+    }
+    if let Some(lock) = CREATED_STORE.get() {
+        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        total = total.saturating_add(map.capacity().saturating_mul(size_of::<String>() + size_of::<i64>() + 1));
+        for id in map.keys() {
+            total = total.saturating_add(id.capacity());
+        }
+    }
+    if let Some(lock) = PATH_STORE.get() {
+        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        total = total.saturating_add(
+            map.capacity()
+                .saturating_mul(size_of::<String>() + size_of::<Arc<[PathAttachment]>>() + 1),
+        );
+        for (id, items) in map.iter() {
+            total = total
+                .saturating_add(id.capacity())
+                .saturating_add(items.len().saturating_mul(size_of::<PathAttachment>()));
+            for pa in items.iter() {
+                total = total
+                    .saturating_add(pa.name.capacity())
+                    .saturating_add(pa.mime.capacity())
+                    .saturating_add(pa.path.capacity())
+                    .saturating_add(pa.mentions.capacity().saturating_mul(size_of::<crate::prompt::Mention>()));
+                for m in &pa.mentions {
+                    total = total.saturating_add(m.text.capacity());
+                }
+            }
+        }
+    }
+    total
 }
 
 /// Keeps only the user messages `keep` says are still held (`model::retain_user_messages`).
@@ -161,8 +210,7 @@ pub fn parse(text: &str, m: &Value) -> Vec<UserMention> {
 }
 
 fn created_store() -> &'static Mutex<HashMap<String, i64>> {
-    static STORE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    CREATED_STORE.get_or_init(Default::default)
 }
 
 /// When user message `id` was created (`time.created`, in Unix milliseconds), if known.
@@ -178,8 +226,7 @@ pub fn set_user_created(id: &str, created: i64) {
 }
 
 fn path_store() -> &'static Mutex<HashMap<String, Arc<[PathAttachment]>>> {
-    static STORE: OnceLock<Mutex<HashMap<String, Arc<[PathAttachment]>>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    PATH_STORE.get_or_init(Default::default)
 }
 
 /// Path-referenced attachments (`metadata.attachments`) on user message `id`.

@@ -744,8 +744,8 @@ impl App {
         open_link(self, sid, from, href, tx);
     }
 
-    pub fn reply_code_links(&self, body: &str, live: bool) -> Option<Rc<HashMap<String, Option<String>>>> {
-        reply_code_links(self, body, live)
+    pub fn reply_code_links(&self, session: &str, body: &str, live: bool) -> Option<Rc<HashMap<String, Option<String>>>> {
+        reply_code_links(self, session, body, live)
     }
 
     pub fn toggle_rendered(&mut self, sid: &str, path: &str, tx: &mut Tx) {

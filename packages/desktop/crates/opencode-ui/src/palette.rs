@@ -299,16 +299,18 @@ const MAX_PALETTE_CACHE: usize = 64;
 /// Upper bound on thread-local parsed [`Theme`] entries within a single theme generation.
 const MAX_THEME_CACHE: usize = 16;
 
-type ThemeKey = (usize, bool, bool);
-type PalKey = (usize, u64, bool, bool, bool, bool);
-type KitKey = (usize, u64, bool, bool, bool);
+pub(crate) type ThemeKey = (usize, bool, bool);
+pub(crate) type PalKey = (usize, u64, bool, bool, bool, bool);
+pub(crate) type KitKey = (usize, u64, bool, bool, bool);
 
 thread_local! {
-    static THEMES: RefCell<(u64, HashMap<ThemeKey, Theme>)> = RefCell::new((0, HashMap::new()));
+    pub(crate) static THEMES: RefCell<(u64, HashMap<ThemeKey, Theme>)> = RefCell::new((0, HashMap::new()));
 }
 
-static THEMED: OnceLock<Mutex<HashMap<PalKey, Arc<Pal>>>> = OnceLock::new();
-static KITS: OnceLock<Mutex<HashMap<KitKey, Arc<Kit>>>> = OnceLock::new();
+pub(crate) static PALS: [[[[OnceLock<Arc<Pal>>; 2]; 2]; 2]; 2] = [const { [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2] }; 2];
+pub(crate) static DEFAULT_KITS: [[[OnceLock<Arc<Kit>>; 2]; 2]; 2] = [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2];
+pub(crate) static THEMED: OnceLock<Mutex<HashMap<PalKey, Arc<Pal>>>> = OnceLock::new();
+pub(crate) static KITS: OnceLock<Mutex<HashMap<KitKey, Arc<Kit>>>> = OnceLock::new();
 
 /// Drops cached non-default [`Pal`], [`Kit`], and current-thread [`Theme`] entries from
 /// superseded theme generations so plugin theme reloads and unloads reclaim memory immediately.
@@ -676,7 +678,6 @@ pub(crate) fn mix_lab(a: Color, b: Color, t: f32) -> Color {
 /// The tokens for an appearance in this thread's theme (`themes::active`), cached per theme
 /// generation and released when themes reload or unload.
 pub fn pal(dark: bool) -> Arc<Pal> {
-    static PALS: [[[[OnceLock<Arc<Pal>>; 2]; 2]; 2]; 2] = [const { [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2] }; 2];
     let srgb = rune::theme::blends_srgb();
     let theme = crate::themes::active();
     let raised = crate::themes::raised_contrast();
@@ -717,7 +718,6 @@ pub fn pal(dark: bool) -> Arc<Pal> {
 /// colours taken from `p` in a chosen theme so it follows the theme (the default keeps it as is).
 /// Cached per theme generation and released when themes reload or unload.
 pub fn kit(p: &Pal) -> Arc<Kit> {
-    static DEFAULT_KITS: [[[OnceLock<Arc<Kit>>; 2]; 2]; 2] = [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2];
     let srgb = rune::theme::blends_srgb();
     if p.theme == 0 {
         return Arc::clone(

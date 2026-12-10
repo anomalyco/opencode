@@ -84,11 +84,24 @@ fn sync_steer_files(item: &InboxItem) {
 
 static INBOX_PAYLOAD_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+static INBOX_PAYLOAD_STORE: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
+
 /// Undelivered prompts' payloads as the server holds them, by inbox id. `InboxItem` has no field
 /// for it, so apps that build one as a literal keep compiling; editing a queued prompt reads it.
 fn inbox_payload_store() -> &'static Mutex<HashMap<String, Value>> {
-    static STORE: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+    INBOX_PAYLOAD_STORE.get_or_init(Default::default)
+}
+
+pub(crate) fn store_bytes() -> usize {
+    let Some(lock) = INBOX_PAYLOAD_STORE.get() else { return 0 };
+    let map = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut total = map.capacity().saturating_mul(size_of::<String>() + size_of::<Value>() + 1);
+    for (id, val) in map.iter() {
+        total = total
+            .saturating_add(id.capacity())
+            .saturating_add(crate::json::value_heap_bytes(val));
+    }
+    total
 }
 
 /// The payload of inbox item `id`, once listed or admitted.

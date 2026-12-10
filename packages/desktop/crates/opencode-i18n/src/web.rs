@@ -13,7 +13,15 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use crate::{CATALOG, I18N};
 
 static WANTED: AtomicUsize = AtomicUsize::new(0);
+static LOADED_BYTES: AtomicUsize = AtomicUsize::new(0);
 static WAKER: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+/// Upper-bound approximate heap bytes retained by dynamically fetched locale message tables on
+/// wasm32 (`json.len()` approximates the retained text buffer since `rune_i18n::Catalog` does
+/// not expose its internal text buffer length, plus the exact `8 * keys` span table bytes).
+pub(crate) fn estimated_bytes() -> usize {
+    LOADED_BYTES.load(Ordering::Relaxed)
+}
 
 #[wasm_bindgen(inline_js = "export function takeBootLocale(id) {\n  const boot = globalThis.opencodeInitialLocale;\n  if (Array.isArray(boot) && boot[0] === id && typeof boot[1] === 'string') {\n    globalThis.opencodeInitialLocale = null;\n    return boot[1];\n  }\n  return null;\n}\nexport async function fetchLocaleText(url) {\n  const r = await fetch(url);\n  if (!r.ok) throw new Error(`${url}: status ${r.status}`);\n  return await r.text();\n}\n")]
 extern "C" {
@@ -35,11 +43,13 @@ pub(crate) fn load_or_spawn(index: usize, id: &str) -> bool {
     if CATALOG.present(index) {
         return true;
     }
+    let span_bytes = || CATALOG.keys().len().saturating_mul(8);
     if let Some(json) = take_boot_locale(id) {
         if let Err(why) = CATALOG.load_json(index, &json) {
             web_sys::console::warn_1(&format!("opencode: the {id} messages didn't load ({why}); the page stays in English").into());
             return false;
         }
+        LOADED_BYTES.fetch_add(json.len().saturating_add(span_bytes()), Ordering::Relaxed);
         return true;
     }
     let id = id.to_owned();
@@ -49,9 +59,16 @@ pub(crate) fn load_or_spawn(index: usize, id: &str) -> bool {
             .await
             .map_err(|e| format!("{e:?}"))
             .and_then(|v| v.as_string().ok_or_else(|| "an empty answer".to_owned()))
-            .and_then(|json| CATALOG.load_json(index, &json));
+            .and_then(|json| {
+                let was_present = CATALOG.present(index);
+                let bytes = json.len().saturating_add(span_bytes());
+                CATALOG.load_json(index, &json).map(|()| (!was_present).then_some(bytes))
+            });
         match loaded {
-            Ok(()) => {
+            Ok(added) => {
+                if let Some(bytes) = added {
+                    LOADED_BYTES.fetch_add(bytes, Ordering::Relaxed);
+                }
                 if WANTED.load(Ordering::SeqCst) == index && I18N.set_locale(index) {
                     if let Some(wake) = WAKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
                         wake();

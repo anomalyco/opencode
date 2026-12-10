@@ -149,6 +149,7 @@ impl Clips {
         &self,
         s: &S,
         p: &Pal,
+        session: &str,
         gallery_key: &str,
         index: usize,
         display_path: &str,
@@ -157,7 +158,8 @@ impl Clips {
         lookup: bool,
         size: (f32, f32),
     ) -> El {
-        let key = (s.active_session_id().unwrap_or("").to_owned(), gallery_key.to_owned(), index);
+        let sid = if session.is_empty() { s.active_session_id().unwrap_or("") } else { session };
+        let key = (sid.to_owned(), gallery_key.to_owned(), index);
         let mut slots = self.slots.borrow_mut();
         let resolved = match slots.get(&key) {
             Some(Slot::Starting { href, source }) if href == path => {
@@ -219,7 +221,7 @@ impl Clips {
                     .truncate_fade(),
             )
             .on_press(move |s: &mut S, tx: &mut Tx| {
-                if let Some(verified) = s.load_reply_media(&click_path, click_folder.as_deref(), lookup, tx) {
+                if let Some(verified) = s.load_reply_media(&key.0, &click_path, click_folder.as_deref(), lookup, tx) {
                     s.media_store_mut().videos.activate(key.clone(), click_path.clone(), verified);
                     tx.instant();
                 }
@@ -278,9 +280,10 @@ impl Clips {
         transport::stage::<S>(p, clip, name).key(format!("clip-{at}"))
     }
 
-    fn view<S: TimelineHost>(&self, s: &S, p: &Pal, row_key: &str, embed: &Embed) -> El {
+    fn view<S: TimelineHost>(&self, s: &S, p: &Pal, session: &str, row_key: &str, embed: &Embed) -> El {
         let Embed { end: at, display_path, href, name } = embed;
-        let key = (s.active_session_id().unwrap_or("").to_owned(), row_key.to_owned(), *at);
+        let sid = if session.is_empty() { s.active_session_id().unwrap_or("") } else { session };
+        let key = (sid.to_owned(), row_key.to_owned(), *at);
         let mut slots = self.slots.borrow_mut();
         let resolved = match slots.get(&key) {
             Some(Slot::Starting { href: h, source }) if h == href => {
@@ -333,7 +336,7 @@ impl Clips {
                     .truncate_fade(),
             )
             .on_press(move |s: &mut S, tx: &mut Tx| {
-                if let Some(verified) = s.load_reply_video(&click_href, tx) {
+                if let Some(verified) = s.load_reply_video(&key.0, &click_href, tx) {
                     s.media_store_mut().videos.activate(key.clone(), click_href.clone(), verified);
                     tx.instant();
                 }
@@ -395,7 +398,7 @@ fn has_visible_markdown(slice: &str, ref_defs: &str) -> bool {
         .is_some()
 }
 
-pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, streaming: bool, render: impl Fn(Range<usize>, &str) -> El) -> Option<El> {
+pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, streaming: bool, render: impl Fn(Range<usize>, &str) -> El) -> Option<El> {
     // During streaming the final paragraph may still acquire more prose.
     if streaming || !src.contains('[') || !opencode_kit::path::mentions_video(src) { return None; }
     let parser = Parser::new_ext(src, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
@@ -416,7 +419,7 @@ pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, s
             let before = src[..range.start].rsplit('\n').next().unwrap_or("");
             let after = src[range.end..].split('\n').next().unwrap_or("");
             if before.trim().is_empty() && after.trim().is_empty() && !src[range.clone()].contains('\n')
-                && let Some(display_path) = s.reply_video_source(href)
+                && let Some(display_path) = s.reply_video_source(session, href)
             {
                 let raw = &src[range.clone()];
                 let label = raw.strip_prefix('[').and_then(|s| s.split_once(']').map(|(label, _)| label)).unwrap_or(raw);
@@ -440,7 +443,7 @@ pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, s
     for embed in clips {
         let end = embed.end;
         out.push_child(render(from..end, &ref_defs).key(format!("md-{from}")));
-        out.push_child(s.media_store().videos.view(s, p, row_key, &embed));
+        out.push_child(s.media_store().videos.view(s, p, session, row_key, &embed));
         from = end;
     }
     if has_visible_markdown(&src[from..], &ref_defs) {

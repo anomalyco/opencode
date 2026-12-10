@@ -196,7 +196,7 @@ pub(crate) fn text_media_stamp<S: crate::TimelineHost>(
 ) -> u64 {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let m = s.media_store();
-    let dir = s.active_session_id().and_then(|id| s.session_directory(id));
+    let dir = s.session_directory(&t.session);
     let cfg = Config::read(true, s.knobs());
     let skip_len = if cfg.dedupe == Dedupe::Tools {
         turn_tool_media(&t.messages[turn_range(t, message)], detail).len()
@@ -228,7 +228,7 @@ pub(crate) fn turn_media_stamp<S: crate::TimelineHost>(
 ) -> u64 {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let m = s.media_store();
-    let dir = s.active_session_id().and_then(|id| s.session_directory(id));
+    let dir = s.session_directory(&t.session);
     let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).unwrap_or("");
     let cfg = Config::read(true, s.knobs());
     let paths = turn_gallery_media(turn_id(t, idx), &t.messages[turn_range(t, idx)], last_text, &cfg, detail)

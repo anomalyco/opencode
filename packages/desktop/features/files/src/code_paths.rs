@@ -446,12 +446,12 @@ fn format_code_tip(path: &str, lines: Option<(u32, u32)>) -> String {
 /// reply). Reading new candidates starts their checks, not a second view; suffix/picker matches
 /// shadowed by an outside-workspace path in the same reply are omitted so bare filenames never
 /// silently substitute an unrelated nested workspace file.
-pub fn reply_code_links(host: &dyn FilesHost, body: &str, live: bool) -> Option<Rc<HashMap<String, Option<String>>>> {
+pub fn reply_code_links(host: &dyn FilesHost, session: &str, body: &str, live: bool) -> Option<Rc<HashMap<String, Option<String>>>> {
     if live || !body.contains('`') {
         return None;
     }
     let server = host.live_server()?;
-    let sid = host.active_session_id()?;
+    let sid = if session.is_empty() { host.active_session_id()? } else { session };
     let codes = candidates(body);
     if codes.is_empty() {
         return None;

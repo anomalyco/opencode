@@ -38,9 +38,20 @@ const COLD_VERSION: u8 = 1;
 
 static LIVE_COLD_USER_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+static LIVE_COLD_USERS: OnceLock<Mutex<HashMap<Box<str>, usize>>> = OnceLock::new();
+
 fn live_cold_users() -> &'static Mutex<HashMap<Box<str>, usize>> {
-    static MAP: OnceLock<Mutex<HashMap<Box<str>, usize>>> = OnceLock::new();
-    MAP.get_or_init(Default::default)
+    LIVE_COLD_USERS.get_or_init(Default::default)
+}
+
+pub(crate) fn store_bytes() -> usize {
+    let Some(lock) = LIVE_COLD_USERS.get() else { return 0 };
+    let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut total = map.capacity().saturating_mul(size_of::<Box<str>>() + size_of::<usize>() + 1);
+    for id in map.keys() {
+        total = total.saturating_add(id.len());
+    }
+    total
 }
 
 fn register_user_ids(ids: &[Box<str>]) {

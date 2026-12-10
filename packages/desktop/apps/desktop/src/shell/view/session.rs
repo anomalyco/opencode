@@ -83,6 +83,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
     // do not invalidate the session page while `toggle_in_strip` and `content_w` are unchanged.
     let toggle_in_strip = with_header && crate::panels::view::toggle_in_strip(s);
     let displayed = s.displayed_session(id);
+    let loading = s.loading_session(id);
     let opening_inert = s.opening.as_ref().is_some_and(|o| !o.loading());
     let opening_err = displayed.and_then(|shown| s.opening.as_ref().filter(|o| o.id == shown).and_then(|o| o.error()));
     let palette_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
@@ -131,7 +132,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
     ) == session_view::jump::styles::JumpStyle::ComposerTab
         && session_view::TimelineHost::composer_rim_card(s);
     let timeline_area_inputs = (
-        (id, displayed, with_header, toggle_in_strip, opening_inert, opening_err, jump_knobs, composer_rim),
+        (id, displayed, loading, with_header, toggle_in_strip, opening_inert, opening_err, jump_knobs, composer_rim),
         palette_key,
         locale_id,
         chrome_now,
@@ -173,14 +174,14 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                             shown_extras,
                             shells_follow_ver,
                             (has_pills, pill_lift_bits),
-                            opening_err,
+                            (loading, opening_err),
                             header_meta,
                         ),
                     );
                     let lane = session_view::jump::lane(has_pills);
                     let top = if with_header { session_view::style::HEADER_H } else { 0.0 };
-                    let scroll_fade = rune::region_with("timeline-fade", (id, shown, fade_inputs), || {
-                        let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !s.loading_session(id));
+                    let scroll_fade = rune::region_with("timeline-fade", (shown, fade_inputs), || {
+                        let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !loading);
                         // The header scrolls with the timeline and sticks over its top (`virtualizer.tsx:1175`).
                         // A session its server hasn't listed yet (a launch offline) is named by what its tab saved.
                         let saved = s.session(shown).is_none().then(|| s.tabs.iter().find(|t| t.id == shown && t.kind == crate::tabs::TabKind::Session && !t.title.is_empty())).flatten().map(|t| {
@@ -217,7 +218,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                 }
                 None => {
                     let head = with_header.then(|| {
-                        let t = rune::Tracked::untracked(&s.transcripts).get(id).filter(|_| !s.loading_session(id));
+                        let t = rune::Tracked::untracked(&s.transcripts).get(id).filter(|_| !loading);
                         let saved = s.session(id).is_none().then(|| s.tabs.iter().find(|t| t.id == id && t.kind == crate::tabs::TabKind::Session && !t.title.is_empty())).flatten().map(|t| {
                             opencode_kit::model::SessionInfo { id: opencode_kit::model::SharedStr::from(t.id.as_str()), title: Box::from(t.title.as_str()), directory: opencode_kit::model::intern_directory(&t.directory), ..Default::default() }
                         });

@@ -32,9 +32,11 @@ fn fnv1a_128(bytes: &[u8]) -> (u64, u64) {
     ((hash >> 64) as u64, hash as u64)
 }
 
+static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+static STATES: OnceLock<Box<[OnceLock<LoadState>]>> = OnceLock::new();
+
 /// Directory containing `<id>.txt` and `<id>.spans` for this packaged build, resolved once.
 fn i18n_dir() -> Option<&'static PathBuf> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| {
         let exe = std::env::current_exe().ok()?;
         #[cfg(target_os = "macos")]
@@ -153,8 +155,30 @@ pub(crate) fn load(index: usize) -> bool {
     let Some(id) = crate::CATALOG.locales().get(index).map(rune_i18n::LocaleInfo::id) else {
         return false;
     };
-    static STATES: OnceLock<Box<[OnceLock<LoadState>]>> = OnceLock::new();
     let slots = STATES.get_or_init(|| (0..crate::CATALOG.locales().len()).map(|_| OnceLock::new()).collect());
     let Some(slot) = slots.get(index) else { return false };
     *slot.get_or_init(|| load_once(index, id)) == LoadState::Loaded
+}
+
+/// Approximate heap bytes retained by dynamically loaded locale blobs and state slots.
+pub(crate) fn estimated_bytes() -> usize {
+    let mut total = DIR
+        .get()
+        .and_then(Option::as_ref)
+        .map_or(0, |p| p.as_os_str().len());
+    let Some(slots) = STATES.get() else {
+        return total;
+    };
+    total = total.saturating_add(slots.len().saturating_mul(std::mem::size_of::<OnceLock<LoadState>>()));
+    let locales = crate::CATALOG.locales();
+    for (index, slot) in slots.iter().enumerate() {
+        if slot.get() == Some(&LoadState::Loaded)
+            && let Some(id) = locales.get(index).map(rune_i18n::LocaleInfo::id)
+            && let Ok(entry_idx) = BUNDLE_MANIFEST.binary_search_by_key(&id, |entry| entry.0)
+        {
+            let (_, txt_len, _, _, spans_len, _, _) = BUNDLE_MANIFEST[entry_idx];
+            total = total.saturating_add(txt_len).saturating_add(spans_len);
+        }
+    }
+    total
 }

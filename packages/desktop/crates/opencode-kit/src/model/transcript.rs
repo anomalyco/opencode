@@ -3,6 +3,7 @@
 mod append_proof;
 mod eq;
 mod streaming;
+pub(crate) use self::streaming::store_bytes as streaming_store_bytes;
 
 pub use self::append_proof::TextAppendProof;
 pub(super) use self::append_proof::{AppendEvent, TextAppendTracker};

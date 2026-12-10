@@ -596,12 +596,12 @@ pub fn fit(w: f32, h: f32, max_w: f32, max_h: f32) -> (f32, f32) {
     ((w * k).max(24.0), (h * k).max(24.0))
 }
 
-/// What a reply's markdown in `s`'s open session needs to show its pictures.
-pub fn md_media<S: TimelineHost>(s: &S) -> markdown::MdMedia {
+/// What a reply's markdown in `session` (or `s`'s open session when empty) needs to show its pictures.
+pub fn md_media<S: TimelineHost>(s: &S, session: &str) -> markdown::MdMedia {
     let store = s.media_store();
     markdown::MdMedia {
         store: store.markdown.clone(),
-        directory: s.active_session_id().and_then(|id| s.session_directory(id)).map(std::rc::Rc::from),
+        directory: (!session.is_empty()).then_some(session).or_else(|| s.active_session_id()).and_then(|id| s.session_directory(id)).map(std::rc::Rc::from),
         viewing: store.viewing.as_ref().map(|v| v.id.clone()),
         flight: viewer::flight(s),
         message: None,

@@ -194,6 +194,7 @@ impl AudioClips {
         &self,
         s: &S,
         p: &Pal,
+        session: &str,
         gallery_key: &str,
         index: usize,
         display_path: &str,
@@ -201,11 +202,8 @@ impl AudioClips {
         folder_hint: Option<&str>,
         lookup: bool,
     ) -> El {
-        let key = (
-            s.active_session_id().unwrap_or("").to_owned(),
-            gallery_key.to_owned(),
-            index,
-        );
+        let sid = if session.is_empty() { s.active_session_id().unwrap_or("") } else { session };
+        let key = (sid.to_owned(), gallery_key.to_owned(), index);
         let mut slots = self.slots.borrow_mut();
         let resolved = match slots.get(&key) {
             Some(Slot::Starting { href, source }) if href == path => {
@@ -347,7 +345,7 @@ impl AudioClips {
                     .truncate_fade(),
             )
             .on_press(move |s: &mut S, tx: &mut Tx| {
-                if let Some(verified) = s.load_reply_media(&click_path, click_folder.as_deref(), lookup, tx) {
+                if let Some(verified) = s.load_reply_media(&key.0, &click_path, click_folder.as_deref(), lookup, tx) {
                     s.media_store_mut().audio.activate(key.clone(), click_path.clone(), verified);
                     tx.instant();
                 }

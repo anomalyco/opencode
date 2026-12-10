@@ -642,7 +642,7 @@ pub fn memo_aux<S: TimelineHost>(s: &S, session: &str, row_key: &str, body: &str
         s.session_directory(session).hash(&mut h);
     }
     if has_tick {
-        s.code_links_version().hash(&mut h);
+        s.code_links_version(session).hash(&mut h);
     }
     if has_fence && crate::timeline::group_hash::has_mermaid_fence(body) {
         (crate::diagram::shown_id(), s.diagrams().open_id(), s.diagrams().hidden_in(body)).hash(&mut h);
@@ -711,7 +711,7 @@ pub fn view<S: TimelineHost>(
     let has_code = has_code_block(md_src);
     let code_wrap = if has_code { CodeWrap::of(s, &row_key) } else { CodeWrap::default() };
     let copied = if has_code { crate::copied::current(s) } else { Vec::new() };
-    let code_links = md_src.contains('`').then(|| s.code_links(md_src, false)).flatten();
+    let code_links = md_src.contains('`').then(|| s.code_links(session, md_src, false)).flatten();
     let has_session_refs = !tips.is_empty() || md_src.contains("session-raw:");
     let link_opts = MarkdownLinkOpts {
         check_can_open_session: true,
@@ -734,7 +734,7 @@ pub fn view<S: TimelineHost>(
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),
         scope: Some(Rc::from(row_key.as_str())),
-        ..crate::images::md_media(s)
+        ..crate::images::md_media(s, session)
     };
 
     let build_el = || {

@@ -285,26 +285,27 @@ impl session_view::TimelineHost for App {
     fn transcript_media(&self) -> bool {
         self.settings.transcript_media()
     }
-    fn reply_video_source(&self, url: &str) -> Option<String> {
-        crate::files::reply::video(self, url)
+    fn reply_video_source(&self, session: &str, url: &str) -> Option<String> {
+        crate::files::reply::video(self, session, url)
     }
-    fn load_reply_video(&mut self, url: &str, _tx: &mut Tx) -> Option<String> {
-        crate::files::reply::load_video(self, url)
+    fn load_reply_video(&mut self, session: &str, url: &str, _tx: &mut Tx) -> Option<String> {
+        crate::files::reply::load_video(self, session, url)
     }
-    fn reply_media_source(&self, path: &str, folder: Option<&str>, lookup: bool) -> Option<String> {
-        crate::files::reply::media_source(self, path, folder, lookup)
+    fn reply_media_source(&self, session: &str, path: &str, folder: Option<&str>, lookup: bool) -> Option<String> {
+        crate::files::reply::media_source(self, session, path, folder, lookup)
     }
-    fn load_reply_media(&mut self, path: &str, folder: Option<&str>, lookup: bool, _tx: &mut Tx) -> Option<String> {
-        crate::files::reply::load_media(self, path, folder, lookup)
+    fn load_reply_media(&mut self, session: &str, path: &str, folder: Option<&str>, lookup: bool, _tx: &mut Tx) -> Option<String> {
+        crate::files::reply::load_media(self, session, path, folder, lookup)
     }
     fn context_menu(&mut self, at: session_view::images::menu::MenuAt, press: rune::PointerPress, tx: &mut Tx) {
         popup::context::open(self, at, press, tx);
     }
-    fn code_links(&self, body: &str, live: bool) -> Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>> {
-        self.reply_code_links(body, live)
+    fn code_links(&self, session: &str, body: &str, live: bool) -> Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>> {
+        self.reply_code_links(session, body, live)
     }
-    fn code_links_version(&self) -> u64 {
-        self.active_session_id().map_or(0, |sid| self.kernel.slots.untracked(&crate::files::FILES).reply_version(sid))
+    fn code_links_version(&self, session: &str) -> u64 {
+        let sid = if session.is_empty() { self.active_session_id() } else { Some(session) };
+        sid.map_or(0, |sid| self.kernel.slots.untracked(&crate::files::FILES).reply_version(sid))
     }
     fn reply_link_help(url: &str) -> Option<String> {
         crate::files::link_tip::tip(url, "")
