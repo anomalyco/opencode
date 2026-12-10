@@ -51,7 +51,10 @@ describe("saved MCP tools", () => {
         environment: fake.environment,
       })
       // The second process has not listed yet: this came from the first process's saved fallback for a new directory.
-      expect(yield* second.mcp.tools()).toEqual(listed)
+      const saved = yield* second.mcp.tools()
+      expect(saved).toEqual(listed)
+      // Byte-identical, key order included: providers' prompt prefix caches match on the serialized tools.
+      expect(JSON.stringify(saved)).toBe(JSON.stringify(listed))
       yield* until(
         "the second spawn",
         Effect.sync(() => fake.state.spawns),

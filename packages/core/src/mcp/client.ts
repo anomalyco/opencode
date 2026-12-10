@@ -904,7 +904,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                   if (!isRecord(tool.inputSchema)) return skip("inputSchema is not an object")
                   if (tool.inputSchema.type !== undefined && tool.inputSchema.type !== "object")
                     return skip('inputSchema type is not "object"')
-                  const { properties, required, ...inputSchema } = tool.inputSchema
+                  const { type: _type, properties, required, ...inputSchema } = tool.inputSchema
                   return [
                     {
                       name: tool.name,
@@ -912,13 +912,16 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                       description: typeof tool.description === "string" ? tool.description : undefined,
                       // Providers that check tool parameters against the JSON Schema metaschema reject the
                       // whole request over a malformed top level. Nested property schemas are left as sent.
+                      // Keys go in the order a saved listing decodes to (McpResilience.Saved), so a session that
+                      // starts on saved tools sends byte-identical schemas once the live listing replaces them;
+                      // otherwise providers' prompt prefix caches miss on the next request.
                       inputSchema: {
-                        ...inputSchema,
                         type: "object",
                         ...(isRecord(properties) ? { properties } : {}),
                         ...(Array.isArray(required) && required.every((key): key is string => typeof key === "string")
                           ? { required }
                           : {}),
+                        ...inputSchema,
                       },
                       outputSchema: isRecord(tool.outputSchema) ? tool.outputSchema : undefined,
                       annotations: isRecord(tool.annotations) ? tool.annotations : undefined,
