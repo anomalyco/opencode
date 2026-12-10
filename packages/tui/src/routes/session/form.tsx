@@ -248,6 +248,10 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       if (textual() || !other() || (store.editing && renderer.currentFocusedEditor === textarea)) return
       if (event.ctrl || event.meta || event.option || event.super || event.hyper) return
       if ((!store.editing && event.sequence === " ") || !/^[^\p{C}\p{Zl}\p{Zp}]$/u.test(event.sequence)) return
+      // Keys bound by the navigation layer keep navigating until editing starts.
+      if (!store.editing && "hjkl".includes(event.sequence)) return
+      const digit = Number(event.sequence)
+      if (!store.editing && Number.isInteger(digit) && digit >= 1 && digit <= Math.min(rows().length + 1, 9)) return
       const current = answerField()
       if (!current) return
       updateCustom(current, input() + event.sequence)
