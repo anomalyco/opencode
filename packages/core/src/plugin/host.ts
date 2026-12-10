@@ -294,6 +294,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     credential: {
       activate: (input) => integration.connection.activate(input.credentialID),
     },
+
     experimental: {
       terminal: {
         read: (input) => persistentPty.read(input.sessionID, input.lines),
@@ -706,7 +707,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     event: {
       // The bus only delivers the requested types, which TypeScript cannot follow through the generic signature.
       subscribe: ((input?: { readonly types?: ReadonlyArray<string> }) => {
-        if (!input?.types?.length) return bus.subscribe().pipe(Stream.filter(isPublicEvent))
+        if (!input?.types?.length) return bus.subscribe({ overflow: "slide" }).pipe(Stream.filter(isPublicEvent))
         const unknown = new Array<string>()
         const [first, ...rest] = input.types.flatMap((type) => {
           if (isRpcType(type)) return [Rpc.eventDefinition(type)]
@@ -714,7 +715,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           if (!definition) unknown.push(type)
           return definition ? [definition] : []
         })
-        const events = first ? bus.subscribe([first, ...rest]) : Stream.never
+        const events = first ? bus.subscribe([first, ...rest], { overflow: "slide" }) : Stream.never
         if (unknown.length === 0) return events
         return Stream.unwrap(
           Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown }).pipe(Effect.as(events)),
@@ -845,8 +846,7 @@ function methodImplementation(input: IntegrationMethodRegistration): Integration
 
 function connectionInfo(
   connection:
-    | (Omit<IntegrationConnection.CredentialInfo, "id"> & { readonly id: string })
-    | IntegrationConnection.EnvInfo,
+    (Omit<IntegrationConnection.CredentialInfo, "id"> & { readonly id: string }) | IntegrationConnection.EnvInfo,
 ): IntegrationConnection.Info {
   return connection.type === "credential" ? { ...connection, id: Credential.ID.make(connection.id) } : connection
 }

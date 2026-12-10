@@ -486,18 +486,19 @@ export const layer = (options?: Options) =>
         ),
         Effect.forkScoped({ startImmediately: true }),
       )
-      yield* bus.subscribe(Credential.Event.Switched).pipe(
-        Stream.filterEffect((event) =>
-          wellknown.entries().pipe(
-            Effect.map((entries) => entries.some((entry) => entry.integrationID === event.data.integrationID)),
-            Effect.orElseSucceed(() => false),
+      yield* bus
+        .subscribe(Credential.Event.Switched, {
+          overflow: "slide",
+          where: (event) => wellknown.snapshot().some((entry) => entry.integrationID === event.data.integrationID),
+        })
+        .pipe(
+          Stream.runForEach(() =>
+            reload().pipe(
+              Effect.catchCause((cause) => Effect.logError("failed to reload wellknown config", { cause })),
+            ),
           ),
-        ),
-        Stream.runForEach(() =>
-          reload().pipe(Effect.catchCause((cause) => Effect.logError("failed to reload wellknown config", { cause }))),
-        ),
-        Effect.forkScoped({ startImmediately: true }),
-      )
+          Effect.forkScoped({ startImmediately: true }),
+        )
       const wellknownPolling = yield* FiberHandle.make<void, never>()
       const wellknownLoop = Effect.gen(function* () {
         while (wellknown.snapshot().length > 0) {
@@ -520,7 +521,8 @@ export const layer = (options?: Options) =>
           ? FiberHandle.run(wellknownPolling, wellknownLoop, { onlyIfMissing: true })
           : FiberHandle.clear(wellknownPolling),
       )
-      yield* bus.subscribe(WellKnown.Event.Updated).pipe(
+      // A skipped wellknown update is re-read on the next publish; failing this subscriber would stop reloads.
+      yield* bus.subscribe(WellKnown.Event.Updated, { overflow: "slide" }).pipe(
         Stream.runForEach(() =>
           reload().pipe(
             Effect.catchCause((cause) => Effect.logError("failed to reload wellknown sources", { cause })),
@@ -658,7 +660,8 @@ function applyAgentModelPatch(text: string, id: string, model: string | null) {
           : withoutModel
       return pruneEmptyObjectPath(withoutVariant, [root, id])
     }, text)
-    if (id === "title" && typeof parsed.small_model === "string") return editConfigJson(cleared, ["agents", "title"], {})
+    if (id === "title" && typeof parsed.small_model === "string")
+      return editConfigJson(cleared, ["agents", "title"], {})
     return cleared
   }
 

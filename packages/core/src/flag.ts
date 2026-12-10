@@ -60,7 +60,8 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
-    return yield* make(bus.subscribe(Event.Updated))
+    // An overflow restarts the subscription and re-reads the current config, so flag refreshes never stop.
+    return yield* make(Bus.restartOnOverflow(() => bus.subscribe(Event.Updated)))
   }),
 )
 

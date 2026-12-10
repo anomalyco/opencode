@@ -965,8 +965,33 @@ const layer = Layer.effectDiscard(
       (definition) => bus.project(definition, (event) => projectSession(db, repl, event)),
       { discard: true },
     )
-    yield* bus.subscribe([SessionEvent.Step.Ended, SessionEvent.Step.Failed, SessionEvent.UsageRecorded]).pipe(
+    // A gap can drop events for sessions this subscriber never saw, so recovery republishes usage for every
+    // session touched since the last event it processed, not just the ones it happened to see first.
+    let lastProcessed: number | undefined
+    const reconcileUsage = Effect.suspend(() => {
+      const since = lastProcessed
+      return db
+        .select({ id: SessionTable.id })
+        .from(SessionTable)
+        .where(since === undefined ? sql`1 = 1` : gte(SessionTable.time_updated, since))
+        .all()
+        .pipe(
+          Effect.orDie,
+          Effect.flatMap((rows) =>
+            Effect.forEach(rows, (row) => publishSessionUsage(db, bus, row.id), { discard: true }),
+          ),
+        )
+    })
+    yield* Bus.restartOnOverflow(
+      (onSubscribed) =>
+        bus.subscribe([SessionEvent.Step.Ended, SessionEvent.Step.Failed, SessionEvent.UsageRecorded], {
+          overflow: "fail",
+          onSubscribed,
+        }),
+      reconcileUsage,
+    ).pipe(
       Stream.runForEach((event) => {
+        lastProcessed = event.created
         if (
           event.type === SessionEvent.Step.Failed.type &&
           (event.data.cost === undefined || event.data.tokens === undefined)

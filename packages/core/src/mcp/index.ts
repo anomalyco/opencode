@@ -506,7 +506,8 @@ export const layer = (options?: Options) =>
                   return events
                 }),
                 // Wake waiting subscriptions as soon as the server connects instead of sleeping out the backoff timer.
-                bus.subscribe(McpEvent.StatusChanged).pipe(
+                // An overflow resubscribes; a lost wake-up still falls back to the reopen schedule.
+                Bus.restartOnOverflow(() => bus.subscribe(McpEvent.StatusChanged)).pipe(
                   Stream.filter(
                     (event) => event.data.server === name && entries.get(name)?.connection.client !== undefined,
                   ),
@@ -851,11 +852,9 @@ export const layer = (options?: Options) =>
                 .pipe(
                   Effect.raceFirst(waitForAbort(input.signal)),
                   Effect.ensuring(Effect.sync(() => key && urlElicitations.delete(key))),
-                  Effect.map(
-                    (state): McpClient.ElicitationResult => ({
-                      action: state.status === "answered" ? "accept" : "cancel",
-                    }),
-                  ),
+                  Effect.map((state): McpClient.ElicitationResult => ({
+                    action: state.status === "answered" ? "accept" : "cancel",
+                  })),
                 )
             }
             const params = input.params
@@ -1060,13 +1059,11 @@ export const layer = (options?: Options) =>
         if (entry.tagged?.source !== source)
           entry.tagged = {
             source,
-            tools: source.map(
-              (tool): Tool => ({
-                ...tool,
-                server: name,
-                codemode: entry.config.codemode,
-              }),
-            ),
+            tools: source.map((tool): Tool => ({
+              ...tool,
+              server: name,
+              codemode: entry.config.codemode,
+            })),
           }
         return entry.tagged.tools
       }
@@ -1299,10 +1296,30 @@ export const layer = (options?: Options) =>
             }).pipe(locks.withLock(name)),
           { discard: true },
         )
+      const reconcileCredentials = Effect.suspend(() =>
+        Effect.forEach(
+          Array.from(entries.values()).flatMap((entry) => {
+            const integrationID = credentialsOf(entry)
+            return integrationID ? [integrationID] : []
+          }),
+          (integrationID) => Effect.sync(() => fork(reconnect(integrationID))),
+          { discard: true },
+        ),
+      )
       fork(
-        bus
-          .subscribe(Credential.Event.Switched)
-          .pipe(Stream.runForEach((event) => Effect.sync(() => fork(reconnect(event.data.integrationID))))),
+        Bus.restartOnOverflow(
+          (onSubscribed) =>
+            bus.subscribe(Credential.Event.Switched, {
+              overflow: "fail",
+              where: (event) =>
+                Array.from(entries).some(([, entry]) => credentialsOf(entry) === event.data.integrationID),
+              onSubscribed,
+            }),
+          reconcileCredentials,
+        ).pipe(
+          Stream.runForEach((event) => Effect.sync(() => fork(reconnect(event.data.integrationID)))),
+          Effect.catchCause((cause) => Effect.logWarning("MCP credential listener stopped", { cause })),
+        ),
       )
       // Runtime `add`/`remove` overrides seed initial state so downstream transforms (codemode defaults,
       // plugin updates, and managed policy denials) still see and govern runtime-added servers. Skipping
@@ -1340,14 +1357,12 @@ export const layer = (options?: Options) =>
         servers: Effect.fn("MCP.servers")(function* () {
           return Array.from(entries)
             .toSorted(([a], [b]) => a.localeCompare(b))
-            .map(
-              ([name, entry]): ServerInfo => ({
-                name,
-                status: status(entry),
-                title: entry.connection.client?.title,
-                integrationID: entry.integrationID,
-              }),
-            )
+            .map(([name, entry]): ServerInfo => ({
+              name,
+              status: status(entry),
+              title: entry.connection.client?.title,
+              integrationID: entry.integrationID,
+            }))
         }),
         add: Effect.fn("MCP.add")(function* (server, config) {
           const name = ServerName.make(server)
@@ -1536,9 +1551,10 @@ export const layer = (options?: Options) =>
         skills: Effect.fn("MCP.skills")(function* () {
           if (!skills) return []
           return Array.from(entries).flatMap(([server, entry]) =>
-            (entry.connection.skills ?? McpLifecycle.retained(entry.phase)?.skills ?? []).map(
-              (skill): Skill => ({ server, entry: skill }),
-            ),
+            (entry.connection.skills ?? McpLifecycle.retained(entry.phase)?.skills ?? []).map((skill): Skill => ({
+              server,
+              entry: skill,
+            })),
           )
         }),
         getSkill: Effect.fn("MCP.getSkill")(function* (input) {
