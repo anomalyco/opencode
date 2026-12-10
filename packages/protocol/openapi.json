@@ -19809,7 +19809,9 @@
             "minLength": 1,
             "description": "Code Mode JavaScript run on each trigger with no model (32 KB output cap). Call tools statically as tools.<ns>.<tool>(...) or tools[\"ns-name\"].tool(...); each is authorized once at creation to run unattended. A shell command still running at its timeout is stopped and the call throws; it never moves to the background. Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs. Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema. Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs. Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent, model? } } } starts a permitted child that does not report back, where model \"providerID/modelID\" (or \"providerID/modelID#variant\") picks the child's model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done. Example code string: if (runs < 2) return; return { done: true, send: { prompt: \"Three checks elapsed. Review the build.\" } }"
           },
-          "args": {}
+          "args": {
+            "description": "JSON passed to every run as input.args."
+          }
         },
         "required": ["type", "code"],
         "additionalProperties": false
@@ -19836,7 +19838,8 @@
             "$ref": "#/components/schemas/Automation.ActionInput"
           },
           "expires": {
-            "type": "string"
+            "type": "string",
+            "description": "When it stops for good: an instant, a wall-clock time in tz, or \"in 8 hours\"."
           },
           "timeout": {
             "type": "string",
@@ -19945,7 +19948,14 @@
             "description": "The message the target Session receives, with enough context to act on it without this conversation."
           },
           "to": {
-            "$ref": "#/components/schemas/Automation.Target"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Automation.Target"
+              },
+              {
+                "description": "Where the prompt goes: { session: \"ses_...\" }, or { subagent: \"<agent>\", model?: \"providerID/modelID\" | \"providerID/modelID#variant\" } to start a new child of the creating Session each run (model overrides the agent's and creating Session's). Defaults to the creating Session."
+              }
+            ]
           }
         },
         "required": ["type", "prompt"],
@@ -20038,7 +20048,8 @@
             "description": "An instant with an offset, a wall-clock time in tz such as \"2026-10-27T09:00\", or \"in 10 minutes\"."
           },
           "tz": {
-            "type": "string"
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
           }
         },
         "required": ["type", "at"],
@@ -20055,7 +20066,8 @@
             "type": "string"
           },
           "tz": {
-            "type": "string"
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
           }
         },
         "required": ["type", "cron"],
@@ -20094,7 +20106,8 @@
             "$ref": "#/components/schemas/Automation.Duration"
           },
           "tz": {
-            "type": "string"
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
           }
         },
         "required": ["type", "every"],

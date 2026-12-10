@@ -1182,7 +1182,7 @@ declare module "opencode:plugin" {
   export type AutomationPromptActionInput = {
     type: "prompt"
     prompt: string
-    to?: AutomationTarget
+    to?: AutomationTarget & unknown
   }
 
   export type AutomationShellActionInput = {
