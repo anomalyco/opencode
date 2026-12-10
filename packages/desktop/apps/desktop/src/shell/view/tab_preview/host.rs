@@ -239,10 +239,8 @@ impl PopupInner {
                     FloatingEvent::Placed { popup_id: id },
                 ),
                 PopupNotification::RepositionUnsupported { id } => match &self.state {
-                    FloatingState::Native {
-                        attempt, popup_id, ..
-                    } if *popup_id == id => {
-                        let attempt = *attempt;
+                    FloatingState::Native(native) if native.popup_id == id => {
+                        let attempt = native.attempt;
                         step_floating(
                             &mut self.seq,
                             &mut self.state,

@@ -83,11 +83,18 @@ impl TooltipState {
     }
 }
 
+/// Target metadata for opening a rich plugin tooltip.
+pub struct TooltipTarget {
+    pub plugin: Rc<str>,
+    pub surface: String,
+    pub key: String,
+}
+
 /// Input events for [`step`].
 pub enum TooltipEvent {
-    HoverEnter { plugin: Rc<str>, surface: String, key: String },
+    HoverEnter(Box<TooltipTarget>),
     HoverLeave(String),
-    ForceOpen { plugin: Rc<str>, surface: String, key: String },
+    ForceOpen(Box<TooltipTarget>),
     ForceClose(String),
     Drawn { key: String },
     MemoMissed { key: String },
@@ -95,6 +102,9 @@ pub enum TooltipEvent {
     ClearForced,
     Dismiss,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<TooltipEvent>() <= 32);
 
 fn next_gen(prev: u64) -> u64 {
     prev.wrapping_add(1).max(1)
@@ -105,8 +115,9 @@ pub fn step(state: &mut TooltipState, event: TooltipEvent) -> bool {
     let prev = state.clone();
     let next = next_gen(state.generation());
     match (&*state, event) {
-        (_, TooltipEvent::HoverEnter { plugin, surface, key }) => {
-            if state.key() != Some(key.as_str()) {
+        (_, TooltipEvent::HoverEnter(target)) => {
+            if state.key() != Some(target.key.as_str()) {
+                let TooltipTarget { plugin, surface, key } = *target;
                 *state = TooltipState::Opening { plugin, surface, key, source: TooltipSource::Hover, generation: next };
             }
         }
@@ -115,8 +126,9 @@ pub fn step(state: &mut TooltipState, event: TooltipEvent) -> bool {
         {
             *state = TooltipState::Closed;
         }
-        (_, TooltipEvent::ForceOpen { plugin, surface, key }) => {
-            if state.key() != Some(key.as_str()) {
+        (_, TooltipEvent::ForceOpen(target)) => {
+            if state.key() != Some(target.key.as_str()) {
+                let TooltipTarget { plugin, surface, key } = *target;
                 *state = TooltipState::Opening { plugin, surface, key, source: TooltipSource::Forced, generation: next };
             }
         }
@@ -286,11 +298,11 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                 return;
             }
             if !active {
-                rt.deferred.borrow_mut().push(TooltipEvent::ForceOpen {
+                rt.deferred.borrow_mut().push(TooltipEvent::ForceOpen(Box::new(TooltipTarget {
                     plugin: plugin.clone(),
                     surface: surface.clone(),
                     key: anchor_key.clone(),
-                });
+                })));
             }
             rt.deposit_seq.set(rt.deposit_seq.get().wrapping_add(1));
             rt.pending.borrow_mut().insert(anchor_key.clone(), PendingTooltip {
@@ -341,7 +353,11 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                 return tx.live_only();
             }
             let ev = if inside {
-                TooltipEvent::HoverEnter { plugin: tip_plugin.clone(), surface: tip_surface.clone(), key: tip_key.clone() }
+                TooltipEvent::HoverEnter(Box::new(TooltipTarget {
+                    plugin: tip_plugin.clone(),
+                    surface: tip_surface.clone(),
+                    key: tip_key.clone(),
+                }))
             } else {
                 TooltipEvent::HoverLeave(tip_key.clone())
             };

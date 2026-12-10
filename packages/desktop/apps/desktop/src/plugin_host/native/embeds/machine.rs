@@ -2,7 +2,7 @@
 //! embedded web surfaces (`Embeds` service and `ui.embed`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -260,10 +260,22 @@ impl EmbedPhase {
     }
 }
 
+/// Engine tab snapshot synced into [`step`] via [`EmbedEvent::EngineSync`].
+#[derive(Clone, Debug)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub struct EngineSyncPayload {
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub error: Option<String>,
+}
+
 /// Inputs driving [`step`].
 #[derive(Clone, Debug)]
 pub enum EmbedEvent {
-    Navigate(EmbedTarget),
+    Navigate(Box<EmbedTarget>),
     NavigateRefused { url: String, error: String },
     Reload,
     Back,
@@ -275,18 +287,14 @@ pub enum EmbedEvent {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     HtmlInjectFailed(String),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    EngineSync {
-        url: String,
-        title: String,
-        loading: bool,
-        can_go_back: bool,
-        can_go_forward: bool,
-        error: Option<String>,
-    },
+    EngineSync(Box<EngineSyncPayload>),
     Close,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     EngineClosed,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<EmbedEvent>() <= 56);
 
 /// Side effects emitted by [`step`] for the host to execute.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,7 +319,7 @@ pub fn step(phase: &mut EmbedPhase, event: EmbedEvent) -> Vec<EmbedEffect> {
                 }
                 return effects;
             };
-            let (doc, html, nav_url) = match target {
+            let (doc, html, nav_url) = match *target {
                 EmbedTarget::Url(url) => (phase.next_doc(url.clone()), HtmlInjection::None, url),
                 EmbedTarget::Html { display_url, html } => {
                     (phase.next_doc(display_url), HtmlInjection::Pending(html), "about:blank".to_owned())
@@ -381,7 +389,8 @@ pub fn step(phase: &mut EmbedPhase, event: EmbedEvent) -> Vec<EmbedEffect> {
             *phase = EmbedPhase::Error { tab_id, doc, error };
             effects.push(EmbedEffect::EmitChanged);
         }
-        EmbedEvent::EngineSync { url, title, loading, can_go_back, can_go_forward, error } => {
+        EmbedEvent::EngineSync(sync) => {
+            let EngineSyncPayload { url, title, loading, can_go_back, can_go_forward, error } = *sync;
             // Enforce embed URL policy on engine-reported navigations too (redirects, meta
             // refresh, `location.href`, or link clicks to disallowed non-loopback http:// or
             // banned schemes are reset to `about:blank` and reported as `Error`).
@@ -599,7 +608,7 @@ pub struct EmbedEntry {
     pub phase: EmbedPhase,
     pub background_color: Option<opencode_plugin_spec::ColorSpec>,
     pub injected_css: BTreeMap<String, String>,
-    pub pending_messages: Vec<String>,
+    pub pending_messages: VecDeque<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub synced_ready: bool,
     #[cfg(not(target_arch = "wasm32"))]

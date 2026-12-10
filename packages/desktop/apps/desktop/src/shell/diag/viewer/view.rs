@@ -28,35 +28,29 @@ pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let (source_label, body) = match &slot.state {
         CaptureDrawerState::Closed => return Vec::new(),
         #[cfg(not(target_arch = "wasm32"))]
-        CaptureDrawerState::Picking { previous: None, .. } => return Vec::new(),
-        #[cfg(not(target_arch = "wasm32"))]
-        CaptureDrawerState::Picking {
-            previous: Some(prev),
-            ..
-        } => match prev.as_ref() {
-            OpenContent::Open {
+        CaptureDrawerState::Picking(picking) => match picking.previous.as_deref() {
+            None => return Vec::new(),
+            Some(OpenContent::Open {
                 source_label,
                 viewer,
-            } => (source_label.as_str(), viewer_body(s, p, viewer)),
-            OpenContent::Failed {
+            }) => (source_label.as_str(), viewer_body(s, p, viewer)),
+            Some(OpenContent::Failed {
                 source_label,
                 message,
-            } => (source_label.as_str(), failed_body(p, source_label, message)),
+            }) => (source_label.as_str(), failed_body(p, source_label, message)),
         },
         #[cfg(not(target_arch = "wasm32"))]
-        CaptureDrawerState::Loading { source_label, .. } => {
-            (source_label.as_str(), loading_body(p, source_label))
+        CaptureDrawerState::Loading(loading) => (
+            loading.source_label.as_str(),
+            loading_body(p, &loading.source_label),
+        ),
+        CaptureDrawerState::Open(open) => {
+            (open.source_label.as_str(), viewer_body(s, p, &open.viewer))
         }
-        CaptureDrawerState::Open {
-            source_label,
-            viewer,
-            ..
-        } => (source_label.as_str(), viewer_body(s, p, viewer)),
-        CaptureDrawerState::Failed {
-            source_label,
-            message,
-            ..
-        } => (source_label.as_str(), failed_body(p, source_label, message)),
+        CaptureDrawerState::Failed(failed) => (
+            failed.source_label.as_str(),
+            failed_body(p, &failed.source_label, &failed.message),
+        ),
     };
 
     let card = col()

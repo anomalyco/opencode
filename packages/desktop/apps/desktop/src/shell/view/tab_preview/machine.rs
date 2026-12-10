@@ -178,66 +178,66 @@ impl PlacementSync {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct OpeningPopup {
+    pub(super) attempt: Attempt,
+    pub(super) tab: String,
+    pub(super) anchor: String,
+    pub(super) placement: PopupPlacement,
+    pub(super) card: PopupCardState,
+}
+
+#[derive(Clone)]
+pub(super) struct NativePopup {
+    pub(super) attempt: Attempt,
+    pub(super) popup_id: PopupId,
+    pub(super) tab: String,
+    pub(super) anchor: String,
+    pub(super) placement: PlacementSync,
+    pub(super) card: PopupCardState,
+}
+
+#[derive(Clone)]
+pub(super) struct FallbackPopup {
+    pub(super) tab: String,
+    pub(super) anchor: String,
+    pub(super) reason: PopupFallbackReason,
+}
+
 /// Explicit state machine owning the native floating `PopupHost` card for one parent window.
 #[derive(Clone, Default)]
 pub(super) enum FloatingState {
     #[default]
     Closed,
-    Opening {
-        attempt: Attempt,
-        tab: String,
-        anchor: String,
-        placement: PopupPlacement,
-        card: PopupCardState,
-    },
-    Native {
-        attempt: Attempt,
-        popup_id: PopupId,
-        tab: String,
-        anchor: String,
-        placement: PlacementSync,
-        card: PopupCardState,
-    },
-    Fallback {
-        tab: String,
-        anchor: String,
-        reason: PopupFallbackReason,
-    },
+    Opening(Box<OpeningPopup>),
+    Native(Box<NativePopup>),
+    Fallback(Box<FallbackPopup>),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<FloatingState>() <= 16);
 
 impl FloatingState {
     pub(super) fn matches_desired(&self, desired: &DesiredNativePopup) -> bool {
         match self {
-            Self::Native {
-                tab,
-                anchor,
-                placement,
-                card,
-                ..
-            } => {
-                tab == &desired.tab
-                    && anchor == &desired.anchor
-                    && placement.latest() == desired.placement
-                    && card.same_visual(&desired.card)
+            Self::Native(n) => {
+                n.tab == desired.tab
+                    && n.anchor == desired.anchor
+                    && n.placement.latest() == desired.placement
+                    && n.card.same_visual(&desired.card)
             }
-            Self::Opening {
-                tab,
-                anchor,
-                placement,
-                card,
-                ..
-            } => {
-                tab == &desired.tab
-                    && anchor == &desired.anchor
-                    && *placement == desired.placement
-                    && card.same_visual(&desired.card)
+            Self::Opening(o) => {
+                o.tab == desired.tab
+                    && o.anchor == desired.anchor
+                    && o.placement == desired.placement
+                    && o.card.same_visual(&desired.card)
             }
-            Self::Closed | Self::Fallback { .. } => false,
+            Self::Closed | Self::Fallback(_) => false,
         }
     }
 
     pub(super) fn is_fallback_for(&self, tab: &str, anchor: &str) -> bool {
-        matches!(self, Self::Fallback { tab: t, anchor: a, .. } if t == tab && a == anchor)
+        matches!(self, Self::Fallback(f) if f.tab == tab && f.anchor == anchor)
     }
 
     pub(super) fn is_closed(&self) -> bool {
@@ -247,22 +247,19 @@ impl FloatingState {
     pub(super) fn heap_bytes(&self) -> usize {
         match self {
             Self::Closed => 0,
-            Self::Opening {
-                tab, anchor, card, ..
-            }
-            | Self::Native {
-                tab, anchor, card, ..
-            } => tab
-                .capacity()
-                .saturating_add(anchor.capacity())
-                .saturating_add(card.heap_bytes()),
-            Self::Fallback {
-                tab,
-                anchor,
-                reason,
-            } => {
-                let _ = reason;
-                tab.capacity().saturating_add(anchor.capacity())
+            Self::Opening(o) => std::mem::size_of::<OpeningPopup>()
+                .saturating_add(o.tab.capacity())
+                .saturating_add(o.anchor.capacity())
+                .saturating_add(o.card.heap_bytes()),
+            Self::Native(n) => std::mem::size_of::<NativePopup>()
+                .saturating_add(n.tab.capacity())
+                .saturating_add(n.anchor.capacity())
+                .saturating_add(n.card.heap_bytes()),
+            Self::Fallback(f) => {
+                let _ = &f.reason;
+                std::mem::size_of::<FallbackPopup>()
+                    .saturating_add(f.tab.capacity())
+                    .saturating_add(f.anchor.capacity())
             }
         }
     }
@@ -328,22 +325,23 @@ pub(super) fn step_floating(
 ) -> Effects<FloatingEffect> {
     match event {
         FloatingEvent::Dismiss | FloatingEvent::SyncTarget(None) => match std::mem::take(state) {
-            FloatingState::Native { popup_id, .. } => {
-                Effects::one(FloatingEffect::DismissPopup(popup_id))
+            FloatingState::Native(n) => Effects::one(FloatingEffect::DismissPopup(n.popup_id)),
+            FloatingState::Closed | FloatingState::Opening(_) | FloatingState::Fallback(_) => {
+                Effects::none()
             }
-            FloatingState::Closed
-            | FloatingState::Opening { .. }
-            | FloatingState::Fallback { .. } => Effects::none(),
         },
         FloatingEvent::SyncPreviewed(active) => {
             let keep = match (&*state, active) {
                 (FloatingState::Closed, _) => return Effects::none(),
-                (
-                    FloatingState::Opening { tab, anchor, .. }
-                    | FloatingState::Native { tab, anchor, .. }
-                    | FloatingState::Fallback { tab, anchor, .. },
-                    Some((want_tab, want_anchor)),
-                ) => tab == want_tab && anchor == want_anchor,
+                (FloatingState::Opening(o), Some((want_tab, want_anchor))) => {
+                    o.tab == want_tab && o.anchor == want_anchor
+                }
+                (FloatingState::Native(n), Some((want_tab, want_anchor))) => {
+                    n.tab == want_tab && n.anchor == want_anchor
+                }
+                (FloatingState::Fallback(f), Some((want_tab, want_anchor))) => {
+                    f.tab == want_tab && f.anchor == want_anchor
+                }
                 (_, None) => false,
             };
             if keep {
@@ -358,47 +356,40 @@ pub(super) fn step_floating(
             {
                 return Effects::none();
             }
-            if let FloatingState::Native {
-                attempt,
-                popup_id,
-                tab,
-                anchor,
-                placement,
-                card,
-            } = state
-                && tab == &desired.tab
-                && anchor == &desired.anchor
+            if let FloatingState::Native(n) = state
+                && n.tab == desired.tab
+                && n.anchor == desired.anchor
             {
                 let mut effects = Effects::none();
-                if !card.same_visual(&desired.card) {
-                    *card = desired.card.clone();
+                if !n.card.same_visual(&desired.card) {
+                    n.card = desired.card.clone();
                     effects.push(FloatingEffect::UpdateCard {
-                        popup_id: *popup_id,
+                        popup_id: n.popup_id,
                         card: desired.card.clone(),
                     });
                 }
-                if placement.latest() != desired.placement {
-                    *placement = PlacementSync::Synced(desired.placement);
+                if n.placement.latest() != desired.placement {
+                    n.placement = PlacementSync::Synced(desired.placement);
                     effects.push(FloatingEffect::Reposition {
-                        attempt: *attempt,
-                        popup_id: *popup_id,
+                        attempt: n.attempt,
+                        popup_id: n.popup_id,
                         placement: desired.placement,
                     });
                 }
                 return effects;
             }
             let mut effects = Effects::none();
-            if let FloatingState::Native { popup_id, .. } = state {
-                effects.push(FloatingEffect::DismissPopup(*popup_id));
+            if let FloatingState::Native(n) = state {
+                effects.push(FloatingEffect::DismissPopup(n.popup_id));
             }
             let attempt = seq.next();
-            *state = FloatingState::Opening {
+            *state = FloatingState::Opening(Box::new(OpeningPopup {
                 attempt,
                 tab: desired.tab.clone(),
                 anchor: desired.anchor.clone(),
                 placement: desired.placement,
                 card: desired.card.clone(),
-            };
+            }));
             effects.push(FloatingEffect::OpenPopup {
                 attempt,
                 placement: desired.placement,
@@ -407,86 +398,79 @@ pub(super) fn step_floating(
             effects
         }
         FloatingEvent::OpenAccepted { attempt, popup_id } => {
-            let is_match =
-                matches!(state, FloatingState::Opening { attempt: cur, .. } if *cur == attempt);
+            let is_match = matches!(state, FloatingState::Opening(o) if o.attempt == attempt);
             if !is_match {
                 return Effects::one(FloatingEffect::DismissPopup(popup_id));
             }
-            if let FloatingState::Opening {
-                tab,
-                anchor,
-                placement,
-                card,
-                ..
-            } = std::mem::take(state)
-            {
-                *state = FloatingState::Native {
+            if let FloatingState::Opening(opening) = std::mem::take(state) {
+                let OpeningPopup {
+                    tab,
+                    anchor,
+                    placement,
+                    card,
+                    ..
+                } = *opening;
+                *state = FloatingState::Native(Box::new(NativePopup {
                     attempt,
                     popup_id,
                     tab,
                     anchor,
                     placement: PlacementSync::Synced(placement),
                     card,
-                };
+                }));
             }
             Effects::none()
         }
         FloatingEvent::OpenDeclined { attempt, reason } => {
-            let is_match =
-                matches!(state, FloatingState::Opening { attempt: cur, .. } if *cur == attempt);
+            let is_match = matches!(state, FloatingState::Opening(o) if o.attempt == attempt);
             if !is_match {
                 return Effects::none();
             }
-            if let FloatingState::Opening { tab, anchor, .. } = std::mem::take(state) {
-                *state = FloatingState::Fallback {
+            if let FloatingState::Opening(opening) = std::mem::take(state) {
+                let OpeningPopup { tab, anchor, .. } = *opening;
+                *state = FloatingState::Fallback(Box::new(FallbackPopup {
                     tab,
                     anchor,
                     reason,
-                };
+                }));
                 return Effects::one(FloatingEffect::RequestParentRedraw);
             }
             Effects::none()
         }
         FloatingEvent::RepositionNotMapped { attempt, popup_id } => {
-            if let FloatingState::Native {
-                attempt: cur,
-                popup_id: id,
-                placement,
-                ..
-            } = state
-                && *cur == attempt
-                && *id == popup_id
+            if let FloatingState::Native(n) = state
+                && n.attempt == attempt
+                && n.popup_id == popup_id
             {
-                *placement = PlacementSync::DeferredUntilPlaced(placement.latest());
+                n.placement = PlacementSync::DeferredUntilPlaced(n.placement.latest());
             }
             Effects::none()
         }
         FloatingEvent::RepositionRejected { attempt, popup_id } => {
             let is_match = matches!(
                 state,
-                FloatingState::Native { attempt: cur, popup_id: id, .. }
-                    if *cur == attempt && *id == popup_id
+                FloatingState::Native(n) if n.attempt == attempt && n.popup_id == popup_id
             );
             if !is_match {
                 return Effects::none();
             }
-            if let FloatingState::Native {
-                tab,
-                anchor,
-                placement,
-                card,
-                ..
-            } = std::mem::take(state)
-            {
+            if let FloatingState::Native(native) = std::mem::take(state) {
+                let NativePopup {
+                    tab,
+                    anchor,
+                    placement,
+                    card,
+                    ..
+                } = *native;
                 let latest = placement.latest();
                 let next_attempt = seq.next();
-                *state = FloatingState::Opening {
+                *state = FloatingState::Opening(Box::new(OpeningPopup {
                     attempt: next_attempt,
                     tab,
                     anchor,
                     placement: latest,
                     card: card.clone(),
-                };
+                }));
                 return Effects::two(
                     FloatingEffect::DismissPopup(popup_id),
                     FloatingEffect::OpenPopup {
@@ -499,17 +483,12 @@ pub(super) fn step_floating(
             Effects::none()
         }
         FloatingEvent::Placed { popup_id } => {
-            if let FloatingState::Native {
-                attempt,
-                popup_id: id,
-                placement,
-                ..
-            } = state
-                && *id == popup_id
-                && let PlacementSync::DeferredUntilPlaced(latest) = *placement
+            if let FloatingState::Native(n) = state
+                && n.popup_id == popup_id
+                && let PlacementSync::DeferredUntilPlaced(latest) = n.placement
             {
-                let attempt = *attempt;
-                *placement = PlacementSync::Synced(latest);
+                let attempt = n.attempt;
+                n.placement = PlacementSync::Synced(latest);
                 return Effects::one(FloatingEffect::Reposition {
                     attempt,
                     popup_id,
@@ -519,37 +498,37 @@ pub(super) fn step_floating(
             Effects::none()
         }
         FloatingEvent::SurfaceFallback { popup_id, reason } => {
-            let is_match =
-                matches!(state, FloatingState::Native { popup_id: id, .. } if *id == popup_id);
+            let is_match = matches!(state, FloatingState::Native(n) if n.popup_id == popup_id);
             if !is_match {
                 return Effects::none();
             }
-            if let FloatingState::Native { tab, anchor, .. } = std::mem::take(state) {
-                *state = FloatingState::Fallback {
+            if let FloatingState::Native(native) = std::mem::take(state) {
+                let NativePopup { tab, anchor, .. } = *native;
+                *state = FloatingState::Fallback(Box::new(FallbackPopup {
                     tab,
                     anchor,
                     reason,
-                };
+                }));
                 return Effects::one(FloatingEffect::RequestParentRedraw);
             }
             Effects::none()
         }
         FloatingEvent::HostDismissed { popup_id, reason } => {
-            let is_match =
-                matches!(state, FloatingState::Native { popup_id: id, .. } if *id == popup_id);
+            let is_match = matches!(state, FloatingState::Native(n) if n.popup_id == popup_id);
             if !is_match {
                 return Effects::none();
             }
-            if let FloatingState::Native { tab, anchor, .. } = std::mem::take(state) {
+            if let FloatingState::Native(native) = std::mem::take(state) {
+                let NativePopup { tab, anchor, .. } = *native;
                 if matches!(
                     reason,
                     PopupDismissReason::SurfaceFailed | PopupDismissReason::GrabRejected
                 ) {
-                    *state = FloatingState::Fallback {
+                    *state = FloatingState::Fallback(Box::new(FallbackPopup {
                         tab,
                         anchor,
                         reason: PopupFallbackReason::SurfaceCreationFailed,
-                    };
+                    }));
                     return Effects::one(FloatingEffect::RequestParentRedraw);
                 }
                 let _ = seq.next();

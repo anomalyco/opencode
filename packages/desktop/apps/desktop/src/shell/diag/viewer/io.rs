@@ -187,27 +187,29 @@ fn worker_loop(shared: Arc<WorkerShared>) {
 /// Opens a regular local file and reads at most `MAX_DECODE_BYTES + 1` bytes so oversized or
 /// special files never stall the worker or exhaust memory.
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>, LoadError> {
-    let meta = std::fs::metadata(path)
-        .map_err(|err| LoadError::Io(format!("Failed to read {}: {err}", path.display())))?;
+    let meta = std::fs::metadata(path).map_err(|err| {
+        LoadError::Io(format!("Failed to read {}: {err}", path.display()).into_boxed_str())
+    })?;
     if !meta.is_file() {
         return Err(LoadError::NotRegularFile);
     }
     if meta.len() > MAX_DECODE_BYTES as u64 {
         return Err(LoadError::TooLarge);
     }
-    let file = File::open(path)
-        .map_err(|err| LoadError::Io(format!("Failed to open {}: {err}", path.display())))?;
-    let opened_meta = file
-        .metadata()
-        .map_err(|err| LoadError::Io(format!("Failed to read {}: {err}", path.display())))?;
+    let file = File::open(path).map_err(|err| {
+        LoadError::Io(format!("Failed to open {}: {err}", path.display()).into_boxed_str())
+    })?;
+    let opened_meta = file.metadata().map_err(|err| {
+        LoadError::Io(format!("Failed to read {}: {err}", path.display()).into_boxed_str())
+    })?;
     if !opened_meta.is_file() {
         return Err(LoadError::NotRegularFile);
     }
     let limit = (MAX_DECODE_BYTES as u64).saturating_add(1);
     let mut buf = Vec::new();
-    file.take(limit)
-        .read_to_end(&mut buf)
-        .map_err(|err| LoadError::Io(format!("Failed to read {}: {err}", path.display())))?;
+    file.take(limit).read_to_end(&mut buf).map_err(|err| {
+        LoadError::Io(format!("Failed to read {}: {err}", path.display()).into_boxed_str())
+    })?;
     if buf.len() > MAX_DECODE_BYTES {
         return Err(LoadError::TooLarge);
     }

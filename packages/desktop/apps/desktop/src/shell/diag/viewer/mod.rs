@@ -35,7 +35,9 @@ use rune::rewind::capture::{
 use rune::{FileDialogOptions, FileDialogResult};
 use rune::{Key, KeyEvent, Tx, WakeKey};
 
-use self::machine::{CaptureDrawerState, Effect, Event, step};
+#[cfg(not(target_arch = "wasm32"))]
+use self::machine::{OpenPathPayload, PickerPickedPayload};
+use self::machine::{CaptureDrawerState, Effect, Event, OpenBytesPayload, step};
 use crate::App;
 
 /// Registered overlay identifier for the offline `.runecap` viewer drawer.
@@ -65,29 +67,34 @@ impl CaptureViewerSlot {
         match &self.state {
             CaptureDrawerState::Closed => 0,
             #[cfg(not(target_arch = "wasm32"))]
-            CaptureDrawerState::Picking { previous, .. } => match previous.as_deref() {
-                Some(machine::OpenContent::Open {
-                    source_label,
-                    viewer,
-                }) => source_label.capacity().saturating_add(viewer_bytes(viewer)),
-                Some(machine::OpenContent::Failed {
-                    source_label,
-                    message,
-                }) => source_label.capacity().saturating_add(message.capacity()),
-                None => 0,
-            },
+            CaptureDrawerState::Picking(picking) => {
+                let prev = match picking.previous.as_deref() {
+                    Some(machine::OpenContent::Open {
+                        source_label,
+                        viewer,
+                    }) => size_of::<machine::OpenContent>()
+                        .saturating_add(source_label.capacity())
+                        .saturating_add(viewer_bytes(viewer)),
+                    Some(machine::OpenContent::Failed {
+                        source_label,
+                        message,
+                    }) => size_of::<machine::OpenContent>()
+                        .saturating_add(source_label.capacity())
+                        .saturating_add(message.capacity()),
+                    None => 0,
+                };
+                size_of::<machine::PickingState>().saturating_add(prev)
+            }
             #[cfg(not(target_arch = "wasm32"))]
-            CaptureDrawerState::Loading { source_label, .. } => source_label.capacity(),
-            CaptureDrawerState::Open {
-                source_label,
-                viewer,
-                ..
-            } => source_label.capacity().saturating_add(viewer_bytes(viewer)),
-            CaptureDrawerState::Failed {
-                source_label,
-                message,
-                ..
-            } => source_label.capacity().saturating_add(message.capacity()),
+            CaptureDrawerState::Loading(loading) => {
+                size_of::<machine::LoadingState>().saturating_add(loading.source_label.capacity())
+            }
+            CaptureDrawerState::Open(open) => size_of::<machine::OpenState>()
+                .saturating_add(open.source_label.capacity())
+                .saturating_add(viewer_bytes(&open.viewer)),
+            CaptureDrawerState::Failed(failed) => size_of::<machine::FailedState>()
+                .saturating_add(failed.source_label.capacity())
+                .saturating_add(failed.message.capacity()),
         }
     }
 }
@@ -263,11 +270,11 @@ pub(crate) fn open_path(s: &mut App, path: PathBuf, tx: &mut Tx) {
     let return_focus = tx.focused().map(str::to_owned);
     let _ = dispatch(
         s,
-        Event::OpenPath {
+        Event::OpenPath(Box::new(OpenPathPayload {
             path,
             source_label,
             return_focus,
-        },
+        })),
         Some(tx),
     );
 }
@@ -302,11 +309,11 @@ fn open_bytes_inner(
 ) {
     let _ = dispatch(
         s,
-        Event::OpenBytes {
+        Event::OpenBytes(Box::new(OpenBytesPayload {
             bytes,
             source_label,
             return_focus,
-        },
+        })),
         Some(tx),
     );
 }
@@ -340,23 +347,23 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let action = {
         let slot = s.kernel.slots.untracked(&CAPTURE_VIEWER);
         match &slot.state {
-            CaptureDrawerState::Closed | CaptureDrawerState::Failed { .. } => return false,
+            CaptureDrawerState::Closed | CaptureDrawerState::Failed(_) => return false,
             #[cfg(not(target_arch = "wasm32"))]
-            CaptureDrawerState::Picking { .. } => return false,
+            CaptureDrawerState::Picking(_) => return false,
             #[cfg(not(target_arch = "wasm32"))]
-            CaptureDrawerState::Loading { seq, rx, .. } => {
-                let Some(rx) = rx.as_ref() else {
+            CaptureDrawerState::Loading(loading) => {
+                let Some(rx) = loading.rx.as_ref() else {
                     return false;
                 };
                 match rx.try_recv() {
-                    Ok(outcome) => PollAction::Event(Event::LoadFinished(outcome)),
+                    Ok(outcome) => PollAction::Event(Event::LoadFinished(Box::new(outcome))),
                     Err(TryRecvError::Empty) => return false,
                     Err(TryRecvError::Disconnected) => {
-                        PollAction::Event(Event::LoadChannelClosed { seq: *seq })
+                        PollAction::Event(Event::LoadChannelClosed { seq: loading.seq })
                     }
                 }
             }
-            CaptureDrawerState::Open { viewer, .. } => match viewer.loaded().map(|v| v.playback) {
+            CaptureDrawerState::Open(open) => match open.viewer.loaded().map(|v| v.playback) {
                 Some(PlaybackState::Playing { next_due, .. }) => {
                     if now >= next_due {
                         PollAction::ViewerTick
@@ -376,9 +383,9 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         PollAction::ViewerTick => {
             let slot = s.kernel.slots.get_mut(&CAPTURE_VIEWER);
             match &mut slot.state {
-                CaptureDrawerState::Open { viewer, .. } => {
-                    let changed = viewer.poll(now, tx);
-                    sync_playback_wake(viewer, tx);
+                CaptureDrawerState::Open(open) => {
+                    let changed = open.viewer.poll(now, tx);
+                    sync_playback_wake(&open.viewer, tx);
                     changed
                 }
                 _ => false,
@@ -433,8 +440,8 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             .is_some_and(|loaded| loaded.selected_element.is_some());
         if has_selection {
             let slot = s.kernel.slots.get_mut(&CAPTURE_VIEWER);
-            if let CaptureDrawerState::Open { viewer, .. } = &mut slot.state {
-                let _ = viewer.dispatch(ViewerEvent::ClearSelection, Some(tx));
+            if let CaptureDrawerState::Open(open) = &mut slot.state {
+                let _ = open.viewer.dispatch(ViewerEvent::ClearSelection, Some(tx));
                 return true;
             }
         }
@@ -467,14 +474,14 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !(ev.mods.cmd || ev.mods.ctrl) {
         let is_open = matches!(
             s.kernel.slots.untracked(&CAPTURE_VIEWER).state,
-            CaptureDrawerState::Open { .. }
+            CaptureDrawerState::Open(_)
         );
         if is_open {
             let slot = s.kernel.slots.get_mut(&CAPTURE_VIEWER);
-            if let CaptureDrawerState::Open { viewer, .. } = &mut slot.state
-                && viewer.key(ev, tx)
+            if let CaptureDrawerState::Open(open) = &mut slot.state
+                && open.viewer.key(ev, tx)
             {
-                sync_playback_wake(viewer, tx);
+                sync_playback_wake(&open.viewer, tx);
                 return true;
             }
         }
@@ -488,14 +495,11 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub(super) fn viewer_lens(s: &mut App) -> &mut CaptureViewer {
     let slot = s.kernel.slots.get_mut(&CAPTURE_VIEWER);
     match &mut slot.state {
-        CaptureDrawerState::Open { viewer, .. } => viewer,
+        CaptureDrawerState::Open(open) => &mut open.viewer,
         #[cfg(not(target_arch = "wasm32"))]
-        CaptureDrawerState::Picking {
-            previous: Some(prev),
-            ..
-        } => match prev.as_mut() {
-            machine::OpenContent::Open { viewer, .. } => viewer,
-            machine::OpenContent::Failed { .. } => &mut slot.closed_sink,
+        CaptureDrawerState::Picking(picking) => match picking.previous.as_deref_mut() {
+            Some(machine::OpenContent::Open { viewer, .. }) => viewer,
+            Some(machine::OpenContent::Failed { .. }) | None => &mut slot.closed_sink,
         },
         _ => &mut slot.closed_sink,
     }
@@ -621,11 +625,11 @@ fn on_picker_answer(s: &mut App, seq: u64, answer: FileDialogResult, tx: &mut Tx
     let event = match answer {
         Ok(Some(path)) => {
             let source_label = io::label_for_path(&path);
-            Event::PickerPicked {
+            Event::PickerPicked(Box::new(PickerPickedPayload {
                 seq,
                 path,
                 source_label,
-            }
+            }))
         }
         Ok(None) => Event::PickerCancelled { seq },
         Err(err) => Event::PickerFailed {

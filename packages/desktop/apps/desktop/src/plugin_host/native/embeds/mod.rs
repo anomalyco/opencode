@@ -12,6 +12,7 @@ mod poll;
 mod view;
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
@@ -479,7 +480,7 @@ fn new_entry(
         phase,
         background_color,
         injected_css,
-        pending_messages: Vec::new(),
+        pending_messages: VecDeque::new(),
         #[cfg(not(target_arch = "wasm32"))]
         synced_ready: false,
         #[cfg(not(target_arch = "wasm32"))]
@@ -551,9 +552,9 @@ pub fn apply_action(app: &mut App, plugin: &Rc<str>, action: EmbedAction, tx: &m
                     entry.phase.tab_id()
                 } else {
                     if entry.pending_messages.len() >= bridge::MAX_PENDING_OUTBOUND_MSGS {
-                        entry.pending_messages.remove(0);
+                        entry.pending_messages.pop_front();
                     }
-                    entry.pending_messages.push(payload_json.clone());
+                    entry.pending_messages.push_back(payload_json.clone());
                     None
                 }
             };
@@ -566,7 +567,7 @@ pub fn apply_action(app: &mut App, plugin: &Rc<str>, action: EmbedAction, tx: &m
         }
         EmbedAction::Navigate { id, url } => {
             let event = match validate_embed_url(&url) {
-                Ok(target) => EmbedEvent::Navigate(target),
+                Ok(target) => EmbedEvent::Navigate(Box::new(target)),
                 Err(error) => EmbedEvent::NavigateRefused { url, error },
             };
             step_embed(app, plugin, &id, event, false, tx);

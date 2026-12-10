@@ -22,7 +22,9 @@ use rune::Waker;
 use rune_psychoscript::{Completer, Data};
 
 #[cfg(not(target_arch = "wasm32"))]
-use playback::{ActiveClip, MimeKind, parse_audio_mime, run_playback_effect};
+use playback::{ActiveClip, MimeKind, StartClip, parse_audio_mime, run_playback_effect};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use playback::TempReadyPayload;
 use playback::{PlaybackEvent, PlaybackState, SpeechEffect, SpeechEvent, SpeechState, step_playback, step_speech};
 
 pub use capture::{CaptureConfig, CaptureDeviceInfo, CaptureLevel};
@@ -336,7 +338,7 @@ impl Audio {
             };
             self.next_id += 1;
             let id = self.next_id;
-            self.apply_playback(PlaybackEvent::Start { id, plugin: plugin.to_owned(), vm, clip });
+            self.apply_playback(PlaybackEvent::Start(Box::new(StartClip { id, plugin: plugin.to_owned(), vm, clip })));
         }
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "macos", target_os = "windows"))))]
         self.spawn_linux_playback_task("plugin-audio-play", plugin, vm, done, move |cancel| {
@@ -424,7 +426,7 @@ impl Audio {
             return;
         }
         let clip = ActiveClip::Preparing { volume, paused: false, done: Some(done) };
-        self.apply_playback(PlaybackEvent::Start { id, plugin: plugin.to_owned(), vm, clip });
+        self.apply_playback(PlaybackEvent::Start(Box::new(StartClip { id, plugin: plugin.to_owned(), vm, clip })));
     }
 
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "macos", target_os = "windows"))))]
@@ -439,12 +441,12 @@ impl Audio {
         self.next_id += 1;
         let id = self.next_id;
         let cancel = ProcCancel::new(done);
-        self.apply_playback(PlaybackEvent::Start {
+        self.apply_playback(PlaybackEvent::Start(Box::new(StartClip {
             id,
             plugin: plugin.to_owned(),
             vm,
             clip: ActiveClip::Subprocess { cancel: cancel.clone() },
-        });
+        })));
         let finished = self.done_playback.clone();
         let has_pending = self.has_pending.clone();
         let waker = self.waker.clone();
@@ -693,7 +695,7 @@ impl Audio {
             if pending {
                 for (id, result) in drain_locked(&self.prepared_temps) {
                     let waker = self.waker.clone();
-                    self.apply_playback(PlaybackEvent::TempReady { id, result, waker });
+                    self.apply_playback(PlaybackEvent::TempReady(Box::new(TempReadyPayload { id, result, waker })));
                     changed = true;
                 }
             }

@@ -116,9 +116,24 @@ pub(super) enum PlaybackState {
     Paused { id: u64, plugin: String, vm: Option<u64>, clip: ActiveClip },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct StartClip {
+    pub(super) id: u64,
+    pub(super) plugin: String,
+    pub(super) vm: Option<u64>,
+    pub(super) clip: ActiveClip,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(super) struct TempReadyPayload {
+    pub(super) id: u64,
+    pub(super) result: Result<opencode_kit::client::TempMediaFile, String>,
+    pub(super) waker: Option<Waker>,
+}
+
 pub(super) enum PlaybackEvent {
     #[cfg(not(target_arch = "wasm32"))]
-    Start { id: u64, plugin: String, vm: Option<u64>, clip: ActiveClip },
+    Start(Box<StartClip>),
     #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     PauseOwned { plugin: String },
     #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
@@ -130,16 +145,15 @@ pub(super) enum PlaybackEvent {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     StopPlugin { plugin: String, keep_vm: Option<u64> },
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    TempReady {
-        id: u64,
-        result: Result<opencode_kit::client::TempMediaFile, String>,
-        waker: Option<Waker>,
-    },
+    TempReady(Box<TempReadyPayload>),
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     PlayerSettled { id: u64, ok: bool },
     #[cfg(not(target_arch = "wasm32"))]
     Finished { id: u64 },
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<PlaybackEvent>() <= 48);
 
 pub(super) enum PlaybackEffect {
     None,
@@ -152,17 +166,20 @@ pub(super) enum PlaybackEffect {
 pub(super) fn step_playback(state: &mut PlaybackState, event: PlaybackEvent) -> PlaybackEffect {
     match (std::mem::take(state), event) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        (PlaybackState::Playing { clip: prev, .. } | PlaybackState::Paused { clip: prev, .. }, PlaybackEvent::Start { id, plugin, vm, clip }) => {
+        (PlaybackState::Playing { clip: prev, .. } | PlaybackState::Paused { clip: prev, .. }, PlaybackEvent::Start(start)) => {
+            let StartClip { id, plugin, vm, clip } = *start;
             *state = PlaybackState::Playing { id, plugin, vm, clip };
             PlaybackEffect::CancelClip(prev)
         }
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "macos", target_os = "windows"))))]
-        (PlaybackState::Playing { clip: prev, .. }, PlaybackEvent::Start { id, plugin, vm, clip }) => {
+        (PlaybackState::Playing { clip: prev, .. }, PlaybackEvent::Start(start)) => {
+            let StartClip { id, plugin, vm, clip } = *start;
             *state = PlaybackState::Playing { id, plugin, vm, clip };
             PlaybackEffect::CancelClip(prev)
         }
         #[cfg(not(target_arch = "wasm32"))]
-        (PlaybackState::Idle, PlaybackEvent::Start { id, plugin, vm, clip }) => {
+        (PlaybackState::Idle, PlaybackEvent::Start(start)) => {
+            let StartClip { id, plugin, vm, clip } = *start;
             *state = PlaybackState::Playing { id, plugin, vm, clip };
             PlaybackEffect::None
         }
@@ -259,40 +276,43 @@ pub(super) fn step_playback(state: &mut PlaybackState, event: PlaybackEvent) -> 
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         (
             PlaybackState::Playing { id, plugin, vm, clip: ActiveClip::Preparing { volume, paused, done } },
-            PlaybackEvent::TempReady { id: landed_id, result, waker },
-        ) if id == landed_id => match result.ok().and_then(|t| t.path_str().map(str::to_owned).map(|p| (t, p))) {
-            Some((temp, path)) => {
-                let player = rune::Player::audio(rune::MediaSource::File(PathBuf::from(path)));
-                if let Some(w) = waker {
-                    player.set_waker(w);
+            PlaybackEvent::TempReady(ready),
+        ) if id == ready.id => {
+            let TempReadyPayload { result, waker, .. } = *ready;
+            match result.ok().and_then(|t| t.path_str().map(str::to_owned).map(|p| (t, p))) {
+                Some((temp, path)) => {
+                    let player = rune::Player::audio(rune::MediaSource::File(PathBuf::from(path)));
+                    if let Some(w) = waker {
+                        player.set_waker(w);
+                    }
+                    player.set_muted(false);
+                    player.set_looping(false);
+                    player.set_volume(volume);
+                    if paused {
+                        player.pause();
+                        *state = PlaybackState::Paused {
+                            id,
+                            plugin,
+                            vm,
+                            clip: ActiveClip::Player { player, done, _temp: Some(temp) },
+                        };
+                    } else {
+                        player.play();
+                        *state = PlaybackState::Playing {
+                            id,
+                            plugin,
+                            vm,
+                            clip: ActiveClip::Player { player, done, _temp: Some(temp) },
+                        };
+                    }
+                    PlaybackEffect::None
                 }
-                player.set_muted(false);
-                player.set_looping(false);
-                player.set_volume(volume);
-                if paused {
-                    player.pause();
-                    *state = PlaybackState::Paused {
-                        id,
-                        plugin,
-                        vm,
-                        clip: ActiveClip::Player { player, done, _temp: Some(temp) },
-                    };
-                } else {
-                    player.play();
-                    *state = PlaybackState::Playing {
-                        id,
-                        plugin,
-                        vm,
-                        clip: ActiveClip::Player { player, done, _temp: Some(temp) },
-                    };
+                None => {
+                    *state = PlaybackState::Idle;
+                    PlaybackEffect::Complete { done, ok: false }
                 }
-                PlaybackEffect::None
             }
-            None => {
-                *state = PlaybackState::Idle;
-                PlaybackEffect::Complete { done, ok: false }
-            }
-        },
+        }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         (
             PlaybackState::Playing { id, clip: ActiveClip::Player { done, .. }, .. }

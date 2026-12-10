@@ -341,17 +341,64 @@ pub(crate) enum StyleColor {
 /// Safe decoded form of `GhosttyStyle` (never exposes raw C union fields to callers).
 #[derive(Clone, Copy)]
 pub(crate) struct DecodedStyle {
-    pub(crate) bold: bool,
-    pub(crate) italic: bool,
-    pub(crate) faint: bool,
-    pub(crate) blink: bool,
-    pub(crate) inverse: bool,
-    pub(crate) invisible: bool,
-    pub(crate) strikethrough: bool,
-    pub(crate) overline: bool,
     pub(crate) underline: c_int,
     pub(crate) underline_color: StyleColor,
+    pub(crate) flags: u8,
 }
+
+impl DecodedStyle {
+    pub(crate) const BOLD: u8 = 1 << 0;
+    pub(crate) const ITALIC: u8 = 1 << 1;
+    pub(crate) const FAINT: u8 = 1 << 2;
+    pub(crate) const BLINK: u8 = 1 << 3;
+    pub(crate) const INVERSE: u8 = 1 << 4;
+    pub(crate) const INVISIBLE: u8 = 1 << 5;
+    pub(crate) const STRIKETHROUGH: u8 = 1 << 6;
+    pub(crate) const OVERLINE: u8 = 1 << 7;
+
+    #[inline]
+    pub(crate) const fn bold(self) -> bool {
+        self.flags & Self::BOLD != 0
+    }
+
+    #[inline]
+    pub(crate) const fn italic(self) -> bool {
+        self.flags & Self::ITALIC != 0
+    }
+
+    #[inline]
+    pub(crate) const fn faint(self) -> bool {
+        self.flags & Self::FAINT != 0
+    }
+
+    #[inline]
+    pub(crate) const fn blink(self) -> bool {
+        self.flags & Self::BLINK != 0
+    }
+
+    #[inline]
+    pub(crate) const fn inverse(self) -> bool {
+        self.flags & Self::INVERSE != 0
+    }
+
+    #[inline]
+    pub(crate) const fn invisible(self) -> bool {
+        self.flags & Self::INVISIBLE != 0
+    }
+
+    #[inline]
+    pub(crate) const fn strikethrough(self) -> bool {
+        self.flags & Self::STRIKETHROUGH != 0
+    }
+
+    #[inline]
+    pub(crate) const fn overline(self) -> bool {
+        self.flags & Self::OVERLINE != 0
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<DecodedStyle>() <= 12);
 
 /// Borrowed view of the current cell positioned by [`CellCursor::next_cell`].
 pub(crate) struct CellView<'a> {
@@ -443,17 +490,35 @@ impl CellView<'_> {
                 _ => StyleColor::None,
             }
         };
+        let mut flags = 0u8;
+        if style.bold {
+            flags |= DecodedStyle::BOLD;
+        }
+        if style.italic {
+            flags |= DecodedStyle::ITALIC;
+        }
+        if style.faint {
+            flags |= DecodedStyle::FAINT;
+        }
+        if style.blink {
+            flags |= DecodedStyle::BLINK;
+        }
+        if style.inverse {
+            flags |= DecodedStyle::INVERSE;
+        }
+        if style.invisible {
+            flags |= DecodedStyle::INVISIBLE;
+        }
+        if style.strikethrough {
+            flags |= DecodedStyle::STRIKETHROUGH;
+        }
+        if style.overline {
+            flags |= DecodedStyle::OVERLINE;
+        }
         DecodedStyle {
-            bold: style.bold,
-            italic: style.italic,
-            faint: style.faint,
-            blink: style.blink,
-            inverse: style.inverse,
-            invisible: style.invisible,
-            strikethrough: style.strikethrough,
-            overline: style.overline,
             underline: style.underline,
             underline_color,
+            flags,
         }
     }
 

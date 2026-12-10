@@ -242,28 +242,28 @@ fn extract_row(
 
         if summary.has_styling {
             let style = cell.style();
-            if style.bold {
+            if style.bold() {
                 flags.0 |= CellFlags::BOLD.0;
             }
-            if style.italic {
+            if style.italic() {
                 flags.0 |= CellFlags::ITALIC.0;
             }
-            if style.faint {
+            if style.faint() {
                 flags.0 |= CellFlags::FAINT.0;
             }
-            if style.blink {
+            if style.blink() {
                 flags.0 |= CellFlags::BLINK.0;
             }
-            if style.inverse {
+            if style.inverse() {
                 flags.0 |= CellFlags::INVERSE.0;
             }
-            if style.invisible {
+            if style.invisible() {
                 flags.0 |= CellFlags::INVISIBLE.0;
             }
-            if style.strikethrough {
+            if style.strikethrough() {
                 flags.0 |= CellFlags::STRIKETHROUGH.0;
             }
-            if style.overline {
+            if style.overline() {
                 flags.0 |= CellFlags::OVERLINE.0;
             }
             underline = UnderlineKind::from_ffi(style.underline);

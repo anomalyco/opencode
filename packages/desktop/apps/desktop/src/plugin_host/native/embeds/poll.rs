@@ -10,7 +10,7 @@ use rune_psychoscript::Data;
 
 use super::machine::{self, EMBEDS, EmbedPhase, PendingEmbedCdpKind};
 #[cfg(not(target_arch = "wasm32"))]
-use super::machine::EmbedEvent;
+use super::machine::{EmbedEvent, EngineSyncPayload};
 use super::cancel_pending_for_tab;
 #[cfg(not(target_arch = "wasm32"))]
 use super::{dispatch_html_injection, run_effects};
@@ -245,14 +245,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 if !entry.phase.matches_engine(&tab.url, &tab.title, tab.loading, tab.can_go_back, tab.can_go_forward, err) {
                     snapshots.push((
                         id.clone(),
-                        EmbedEvent::EngineSync {
+                        EmbedEvent::EngineSync(Box::new(EngineSyncPayload {
                             url: tab.url.clone(),
                             title: tab.title.clone(),
                             loading: tab.loading,
                             can_go_back: tab.can_go_back,
                             can_go_forward: tab.can_go_forward,
                             error: err.map(str::to_owned),
-                        },
+                        })),
                     ));
                 }
             }

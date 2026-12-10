@@ -79,14 +79,23 @@ pub enum InspectorEvent {
     TakeSceneEval,
 }
 
+pub struct SceneEvalRun {
+    pub plugin_id: String,
+    pub vm_logs: Vec<String>,
+    pub repl: Vec<String>,
+}
+
 pub enum InspectorEffect {
     OverlayOpened { return_focus: Option<String>, focus_repl: bool },
     OverlayClosed,
     Eval { plugin_id: String, source: String },
     ClearPluginLogs { plugin_id: String },
     ConsoleChanged,
-    RunSceneEvals { plugin_id: String, vm_logs: Vec<String>, repl: Vec<String> },
+    RunSceneEvals(Box<SceneEvalRun>),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<InspectorEffect>() <= 56);
 
 /// Pure transition function for [`InspectorState`].
 pub fn step(state: &mut InspectorState, event: InspectorEvent) -> Vec<InspectorEffect> {
@@ -142,7 +151,11 @@ pub fn step(state: &mut InspectorState, event: InspectorEvent) -> Vec<InspectorE
             if let InspectorState::Open(session) = state
                 && let SceneEval::Pending { vm_logs, repl } = std::mem::take(&mut session.scene_eval)
             {
-                effects.push(InspectorEffect::RunSceneEvals { plugin_id: session.plugin_id.clone(), vm_logs, repl });
+                effects.push(InspectorEffect::RunSceneEvals(Box::new(SceneEvalRun {
+                    plugin_id: session.plugin_id.clone(),
+                    vm_logs,
+                    repl,
+                })));
             }
         }
     }
@@ -235,7 +248,8 @@ fn run_effects(app: &mut App, effects: Vec<InspectorEffect>, mut tx: Option<&mut
                 sync_console_version(app);
             }
             InspectorEffect::ConsoleChanged => {}
-            InspectorEffect::RunSceneEvals { plugin_id, vm_logs, repl } => {
+            InspectorEffect::RunSceneEvals(run) => {
+                let SceneEvalRun { plugin_id, vm_logs, repl } = *run;
                 if !ensure_plugin_running(app, &plugin_id) {
                     boot_builtin(app, &plugin_id);
                 }
