@@ -33,6 +33,19 @@ pub(crate) fn is_active(s: &App) -> bool {
     }
 }
 
+/// Untracked check for whether `dictation.poll` has active recording, error, or presence work.
+pub(crate) fn needs_poll(s: &App) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        s.kernel.slots.try_untracked(&DICTATION).is_some_and(Dictation::needs_poll)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = s;
+        false
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn toolbar(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
     None

@@ -24,7 +24,7 @@ pub(super) fn mounted(s: &App) -> bool {
         Route::Draft(_) => true,
         Route::Session { id, .. } => (!s.narrow() || s.narrow_view() == crate::narrow::machine::CONVERSATION)
             && crate::session_state::view(s, id) == crate::session_state::View::Session
-            && session_view::dock::shown(s).is_none(),
+            && !s.dock_shown(),
     }
 }
 

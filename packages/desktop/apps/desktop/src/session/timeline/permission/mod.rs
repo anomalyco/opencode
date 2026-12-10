@@ -46,7 +46,7 @@ impl PermissionHost for App {
     }
 
     fn dock_face(&self) -> Option<String> {
-        session_view::dock::shown(self)
+        self.dock_face_str().map(str::to_owned)
     }
 
     fn writes_open(&self) -> bool {
@@ -95,11 +95,11 @@ impl App {
     }
 
     pub fn dock_face(&self) -> Option<String> {
-        opencode_feature_timeline_extras::permission::dock_face(self)
+        self.dock_face_str().map(str::to_owned)
     }
 
     pub fn dock_shown(&self) -> bool {
-        opencode_feature_timeline_extras::permission::dock_shown(self)
+        self.dock_face_str().is_some()
     }
 
     pub fn reply_permission(&mut self, id: &str, decision: &str) {

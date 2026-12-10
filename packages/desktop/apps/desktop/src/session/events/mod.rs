@@ -382,28 +382,24 @@ impl App {
         {
             done.status |= self.stops.resumed(&sid);
         }
-        if ty == "session.renamed" && let Some(title) = data["title"].as_str()
-            && let Some(session) = self.sessions.iter_mut().find(|s| s.id == sid) {
-            session.title = Box::from(title);
+        if ty == "session.renamed" && let Some(title) = data["title"].as_str() && let Some(idx) = self.session_index(&sid)
+            && rune::Tracked::untracked(&self.sessions)[idx].title.as_ref() != title
+        {
+            self.sessions[idx].title = Box::from(title);
             done.renamed = true;
         }
         // The session runs in another folder now, and maybe another project (`session.moved` in
         // `packages/client/src/solid/data.ts`): its header, its panels and its location card follow.
-        if ty == "session.moved" && let Some(directory) = data["location"]["directory"].as_str()
-            && let Some(session) = self.sessions.iter_mut().find(|s| s.id == sid) {
-            if session.directory != directory {
-                session.directory = opencode_kit::model::intern_directory(directory);
-                done.info = true;
-            }
-            if let Some(project) = data["projectID"].as_str().filter(|p| !p.is_empty() && *p != session.project) {
-                session.project = opencode_kit::model::intern_project(project);
-                done.info = true;
-            }
+        if ty == "session.moved" && let Some(directory) = data["location"]["directory"].as_str() && let Some(idx) = self.session_index(&sid) {
+            let cur = &rune::Tracked::untracked(&self.sessions)[idx];
+            let (dir_diff, proj) = (cur.directory != directory, data["projectID"].as_str().filter(|p| !p.is_empty() && *p != cur.project));
+            if dir_diff { self.sessions[idx].directory = opencode_kit::model::intern_directory(directory); done.info = true; }
+            if let Some(project) = proj { self.sessions[idx].project = opencode_kit::model::intern_project(project); done.info = true; }
         }
         // A desktop attached to the session's browser, or the last one let it go (`data.ts`).
-        if ty == "session.permissions"
-            && let Some(session) = self.sessions.iter_mut().find(|s| s.id == sid) {
-            session.browser = opencode_kit::model::BrowserGrant::of(&data["permissions"]);
+        if ty == "session.permissions" && let Some(idx) = self.session_index(&sid) {
+            let next = opencode_kit::model::BrowserGrant::of(&data["permissions"]);
+            if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.sessions[idx].browser = next; }
         }
         if crate::recent_page::reloads_on(ty, data) {
             self.schedule_recent_reload();
@@ -441,21 +437,23 @@ impl App {
                 self.stops.started(sid, waiting);
                 crate::rewind::take_back::forget(self, sid);
                 // The run's start, as the server stamps `time.busy`: the inbox's Working age.
-                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
-                    s.busy = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
+                if let Some(idx) = self.session_index(sid) {
+                    let busy = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
+                    if rune::Tracked::untracked(&self.sessions)[idx].busy != busy { self.sessions[idx].busy = busy; }
                 }
-                self.running.insert(sid.to_owned())
+                !rune::Tracked::untracked(&self.running).contains(sid) && self.running.insert(sid.to_owned())
             }
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
                 self.stops.active_sync.note_execution(sid, false);
-                let was = self.running.remove(sid);
+                let was = rune::Tracked::untracked(&self.running).contains(sid) && self.running.remove(sid);
                 crate::stop::confirmed(self, sid);
                 crate::rewind::take_back::run_ended(self, sid);
                 if ty == "session.execution.interrupted" && data["reason"] == "shutdown" {
                     return was;
                 }
-                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
-                    s.idle = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
+                if let Some(idx) = self.session_index(sid) {
+                    let idle = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
+                    if rune::Tracked::untracked(&self.sessions)[idx].idle != idle { self.sessions[idx].idle = idle; }
                 }
                 // The server's own idle mark, like Desktop's re-read after a run ends.
                 if let Source::Live { requests: Some(r), .. } = &*self.source {
@@ -486,12 +484,13 @@ impl App {
             }
             "permission.replied" | "form.replied" | "form.cancelled" => {
                 let rid = if ty == "permission.replied" { id(&data["requestID"]) } else { id(&data["id"]) };
-                let had = self.requests.iter().any(|(_, r)| *r == rid) || self.pending.iter().any(|p| p.id() == rid);
-                self.pending.retain(|p| p.id() != rid);
-                self.requests.retain(|(_, r)| *r != rid);
+                let had_p = rune::Tracked::untracked(&self.pending).iter().any(|p| p.id() == rid);
+                let had_r = rune::Tracked::untracked(&self.requests).iter().any(|(_, r)| *r == rid);
+                if had_p { self.pending.retain(|p| p.id() != rid); }
+                if had_r { self.requests.retain(|(_, r)| *r != rid); }
                 self.request_reads.forget_sse(&rid);
                 crate::notifications::answered(self, &rid);
-                had
+                had_p || had_r
             }
             _ => false,
         }

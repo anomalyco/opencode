@@ -311,6 +311,12 @@ struct HomeHoverGate {
 #[derive(Default)]
 pub(crate) struct HomeHover(std::rc::Rc<std::cell::RefCell<HomeHoverGate>>);
 
+impl HomeHover {
+    pub(crate) fn is_scrolling(&self) -> bool {
+        matches!(self.0.borrow().state, HomeHoverState::Scrolling { .. })
+    }
+}
+
 pub(crate) static HOME_HOVER: opencode_kernel::Slot<HomeHover> = opencode_kernel::Slot::new();
 
 pub(super) fn on_home_wheel(s: &App, tx: &mut Tx) {

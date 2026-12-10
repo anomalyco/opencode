@@ -13,6 +13,32 @@ pub use opencode_search::file_rank::{
     parse_path_and_line,
 };
 
+impl crate::FilesPane {
+    /// True when any file-pane worker, decode, tree load/refresh, watch transition, or video
+    /// surface has pending work that must poll on `PollMode::Quiet` ticks instead of deferring.
+    pub fn has_pending_work(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let loading_auth_video = self.auth_videos.has_loading();
+        #[cfg(target_arch = "wasm32")]
+        let loading_auth_video = false;
+        loading_auth_video
+            || self.any_paths_building()
+            || self.reads.has_active()
+            || self.find_fetch.is_pending()
+            || self.shown != self.shown_watched
+            || !self.pending_mounted_images.borrow().is_empty()
+            || self.sessions.values().any(|ws| {
+                !ws.videos.is_empty()
+                    || ws.images.values().any(crate::image::FileImage::lands)
+                    || matches!(
+                        ws.tree_load,
+                        crate::TreeLoad::Loading { .. } | crate::TreeLoad::RetryWait { .. }
+                    )
+                    || ws.tree_refresh != crate::TreeRefresh::Idle
+            })
+    }
+}
+
 /// `path` inside `directory`, relative to it; `None` for a path outside it.
 pub fn relative_path(path: &str, directory: &str) -> Option<String> {
     let rel = if opencode_kit::path::is_absolute(path) {

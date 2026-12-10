@@ -181,6 +181,10 @@ impl Default for AuthVideoDownloads {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AuthVideoDownloads {
+    pub(crate) fn has_loading(&self) -> bool {
+        self.states.values().any(|s| matches!(s, AuthVideoState::Loading { .. }))
+    }
+
     fn step(&mut self, sid: &str, path: &str, event: AuthVideoEvent) -> AuthVideoEffect {
         let key = (sid.to_owned(), path.to_owned());
         let (next_state, effect) = step_auth_video(self.states.get(&key).copied(), event, self.next + 1);

@@ -395,6 +395,11 @@ impl SessionSearch {
         (self.generation.get(), self.landed.get())
     }
 
+    /// True when no search index is built, settling, or building.
+    pub fn is_empty(&self) -> bool {
+        matches!(*self.state.borrow(), State::Empty)
+    }
+
     /// Non-blocking export-time estimate of heap bytes held by the built index and cached answers.
     pub fn estimated_bytes(&self) -> usize {
         let built = self.state.try_borrow().ok().and_then(|s| s.built().map(Built::estimated_bytes)).unwrap_or(0);

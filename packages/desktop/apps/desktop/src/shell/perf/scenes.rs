@@ -1,6 +1,7 @@
 //! Deterministic headless `--snap` scenes for native `rune_perf_monitor::ui::PerfPanel`
 //! visual verification across all four docked layouts (zero JS plugins booted).
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use rune::FrameStage;
@@ -16,7 +17,52 @@ use rune_perf_monitor::{
 use crate::stories::scenes::open_scene;
 use crate::{App, Route};
 
-use super::install_seeded;
+use rune_psychoscript::Data;
+
+use super::{CacheBaseline, PERF, PanelMode, SelfDrawFilter, process};
+use crate::shell::tick_cadence::PerfPollClock;
+
+/// Installs a deterministic frozen [`PanelSnapshot`] and layout (used strictly by `--snap` scenes).
+fn install_seeded(
+    app: &mut App,
+    snap: PanelSnapshot,
+    layout: PerfLayout,
+    stage_mode: StageMode,
+) {
+    let slot = app.kernel.slots.get_or_default(&PERF);
+    slot.mode = PanelMode::Seeded;
+    slot.frozen_allocator = None;
+    slot.frozen_residency = None;
+    slot.cache_baseline = CacheBaseline::Unset;
+    slot.poll_clock.set(PerfPollClock::Unpolled);
+    slot.self_draw_filter.set(SelfDrawFilter::Normal);
+    slot.state.set_layout(layout);
+    slot.state.set_stage_mode(stage_mode);
+    process::with_feed(|shared| {
+        slot.state.install_seeded(Rc::new(snap));
+        slot.state.set_export_recording(false);
+        shared.sync_lease_state();
+    });
+    *slot.plugin_live.borrow_mut() = None;
+    slot.cached_spans.borrow_mut().clear();
+    slot.cached_residency.borrow_mut().clear();
+}
+
+/// Returns the deterministic headless `--snap` view override, or `Data::Nil` during live runs
+/// (retained for `Diagnostics.Get("perf.seed")` compatibility).
+pub fn seed_view_data(app: &App) -> Data {
+    let Some(slot) = app.kernel.slots.try_untracked(&PERF).filter(|s| s.mode == PanelMode::Seeded)
+    else {
+        return Data::Nil;
+    };
+    let layout = slot.state.layout();
+    let edge = if layout.is_right() { "right" } else { "bottom" };
+    crate::plugin_host::services::map([
+        ("edge", Data::String(edge.to_owned())),
+        ("compact", Data::Bool(layout.is_compact())),
+        ("stageMode", Data::String(slot.state.stage_mode().as_str().to_owned())),
+    ])
+}
 
 #[derive(Clone, Copy)]
 enum Preset {

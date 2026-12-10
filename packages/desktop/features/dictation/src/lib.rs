@@ -183,6 +183,16 @@ impl Dictation {
         }
     }
 
+    /// True when dictation has an active recording, a visible error banner, or a Hex presence
+    /// update waiting to be applied.
+    pub fn needs_poll(&self) -> bool {
+        if self.active() || self.error().is_some() {
+            return true;
+        }
+        self.watching.get()
+            && self.backend.get().is_some_and(|b| b.watch(None) != self.presence)
+    }
+
     /// The mic shows while Hex is there, or always where a press offers its download.
     pub(crate) fn shows_mic(&self, backend: &Backend) -> bool {
         hex_client::MIC_WITHOUT_HEX

@@ -153,6 +153,11 @@ impl BranchPicker {
         self.popover == Popover::Open
     }
 
+    /// True when the branch picker popover is open or its typeahead machine has a pending timer.
+    pub fn needs_poll(&self) -> bool {
+        self.is_open() || self.typeahead.pending()
+    }
+
     /// The rows, and whether they are stale (dimmed while a query the rows don't match waits).
     fn rows(&self) -> (Vec<String>, bool) {
         (self.typeahead.shown.clone(), self.typeahead.stale)

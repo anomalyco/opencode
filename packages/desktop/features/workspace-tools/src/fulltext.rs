@@ -9,6 +9,7 @@
 //! answers each question with an error: the palette and Home then search what official's do
 //! (titles; Home's projects too), so they announce nothing.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::model::{Project, SessionInfo, SharedStr, intern_directory};
@@ -209,6 +210,8 @@ pub struct FullText {
     state: State,
     /// Answers from the storage thread, for the window's next poll.
     inbox: Arc<Mutex<Vec<Landed>>>,
+    /// Lock-free flag mirroring `!inbox.is_empty()` so idle checks avoid locking the inbox mutex.
+    has_inbox: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     surface: opencode_storage::native::search::SearchSurface,
 }
@@ -236,6 +239,14 @@ impl Surfaces {
 
     pub fn shown(&self, which: Surface) -> Shown {
         self.get(which).state.shown()
+    }
+
+    /// True when neither full-text surface has an active/answered query or queued reply to drain.
+    pub fn is_idle(&self) -> bool {
+        matches!(self.palette.state, State::Idle)
+            && matches!(self.home.state, State::Idle)
+            && !self.palette.has_inbox.load(Ordering::Acquire)
+            && !self.home.has_inbox.load(Ordering::Acquire)
     }
 
     pub fn indexing_history(&self, which: Surface) -> bool {
@@ -323,7 +334,12 @@ pub fn poll_fulltext(host: &mut dyn FulltextHost) -> bool {
     let mut changed = false;
     for which in [Surface::Palette, Surface::Home] {
         let q = fulltext_query(host, which);
-        let landed = std::mem::take(&mut *host.fulltext().get(which).inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        let landed = {
+            let ft = host.fulltext().get(which);
+            let mut guard = ft.inbox.lock().unwrap_or_else(|e| e.into_inner());
+            ft.has_inbox.store(false, Ordering::Release);
+            std::mem::take(&mut *guard)
+        };
         if let Some(Landed { query, hits }) = landed.into_iter().rev().find(|a| a.query == q) {
             let rows = hits.map(|(coverage, hits)| (coverage, fulltext_rank(host, which, &query, hits)));
             host.fulltext_mut().get_mut(which).state.step(Event::Landed { query, rows });
@@ -347,7 +363,8 @@ pub fn poll_fulltext(host: &mut dyn FulltextHost) -> bool {
 fn fulltext_ask(host: &dyn FulltextHost, which: Surface, query: String) {
     use opencode_storage::native::search::Scope;
     let ft = host.fulltext().get(which);
-    let (surface, inbox, wake) = (ft.surface.clone(), ft.inbox.clone(), host.waker());
+    let (surface, inbox, has_inbox, wake) =
+        (ft.surface.clone(), ft.inbox.clone(), ft.has_inbox.clone(), host.waker());
     let scope = Scope {
         server: Some(host.active_server_key().to_owned()),
         session: None,
@@ -378,7 +395,11 @@ fn fulltext_ask(host: &dyn FulltextHost, which: Surface, query: String) {
                     )
                 })
                 .map_err(|e| e.to_string());
-            inbox.lock().unwrap_or_else(|e| e.into_inner()).push(Landed { query: asked.clone(), hits });
+            {
+                let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
+                guard.push(Landed { query: asked.clone(), hits });
+                has_inbox.store(true, Ordering::Release);
+            }
             if let Some(w) = &wake {
                 w();
             }

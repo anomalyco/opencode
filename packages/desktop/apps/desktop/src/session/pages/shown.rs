@@ -533,6 +533,12 @@ fn step_hover_prefetch(state: &mut HoverPrefetchState, event: HoverPrefetchEvent
 #[derive(Default)]
 pub(crate) struct HoverPrefetch(std::cell::RefCell<HoverPrefetchState>);
 
+impl HoverPrefetch {
+    pub(crate) fn is_pending(&self) -> bool {
+        matches!(*self.0.borrow(), HoverPrefetchState::Pending { .. })
+    }
+}
+
 pub(crate) static HOVER_PREFETCH: opencode_kernel::Slot<HoverPrefetch> = opencode_kernel::Slot::new();
 
 fn apply_hover_prefetch(s: &crate::App, effect: HoverPrefetchEffect, tx: &mut rune::Tx) {

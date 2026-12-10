@@ -31,10 +31,16 @@ impl State {
         self.fetch.set_waker(waker);
     }
 
+    /// True when a `/cd` directory listing fetch is still running or awaiting debounce.
+    pub fn is_pending(&self) -> bool {
+        self.fetch.is_pending()
+    }
+
     /// Closes the search when `server`'s connection is removed or replaced.
     pub fn forget(&mut self, server: &ServerKey) {
         if self.server.as_ref() == Some(server) {
             search::step(&mut self.seq, &mut self.search, search::Event::Closed);
+            self.fetch.cancel();
             self.server = None;
         }
     }
@@ -168,4 +174,5 @@ pub fn close(host: &mut dyn MentionsHost) {
     }
     let d = &mut host.mentions_mut().directory;
     search::step(&mut d.seq, &mut d.search, search::Event::Closed);
+    d.fetch.cancel();
 }

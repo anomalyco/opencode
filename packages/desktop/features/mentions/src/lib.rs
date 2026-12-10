@@ -329,6 +329,15 @@ impl Mentions {
     /// Closes active file and session searches (`search::Event::Closed`).
     pub fn close_search(&mut self) {
         search::step(&mut self.seq, &mut self.search, search::Event::Closed);
+        self.files_fetch.cancel();
+        self.sessions_fetch.cancel();
+    }
+
+    /// True when no `@` or `/cd` search is active and no background fetch or catalog read is pending.
+    pub fn is_idle(&self) -> bool {
+        matches!(self.search, search::Search::Closed) && matches!(self.directory.search, search::Search::Closed)
+            && !(self.files_fetch.is_pending() || self.sessions_fetch.is_pending() || self.catalog_fetch.is_pending() || self.directory.is_pending())
+            && !self.by_server.values().any(|s| matches!(s.catalog, search::Catalog::Reading { .. }))
     }
 
     /// Clears the cached mention-list projection.

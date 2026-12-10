@@ -37,6 +37,96 @@ impl App {
         out
     }
 
+    /// Whether `session` is `top` or a subagent somewhere under it (zero-allocation counterpart to
+    /// `session_view::dock::permission::under`).
+    fn is_under_session(&self, session: &str, top: &str) -> bool {
+        let mut at = Some(session);
+        for _ in 0..32 {
+            match at {
+                Some(x) if x == top => return true,
+                Some(x) => at = self.session(x).and_then(|i| i.parent.as_deref()),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Zero-allocation equivalent of `session_view::dock::shown(self)`: returns the active dock
+    /// face's request ID borrowed from `self.pending`, preserving `question > secret > permission`
+    /// precedence and FIFO / pinned-permission ordering.
+    pub fn dock_face_str(&self) -> Option<&str> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let crate::Route::Session { id: active, .. } = &*self.route else {
+            return None;
+        };
+        let active = active.as_str();
+        let is_child = self.session(active).and_then(|i| i.parent.as_deref()).is_some();
+        let root = self.root_of(active);
+        let global_dir = (root != "global" && self.pending.iter().any(|p| p.session() == "global"))
+            .then(|| {
+                self.session(active)
+                    .map(|s| s.directory.as_str())
+                    .filter(|d| !d.is_empty())
+                    .map(opencode_kit::path::trim)
+            })
+            .flatten();
+
+        let mut first_secret: Option<&str> = None;
+        let mut first_perm: Option<&str> = None;
+        let mut pinned_perm: Option<&str> = None;
+        let mut perm_ctx: Option<(bool, Option<&str>)> = None;
+
+        let family = self.pending.iter().filter(|p| self.root_of(p.session()) == root);
+        let globals = global_dir.into_iter().flat_map(|sdir| {
+            self.pending.iter().filter(move |p| {
+                p.session() == "global"
+                    && p.directory().is_some_and(|fdir| {
+                        opencode_kit::path::same(opencode_kit::path::trim(fdir), sdir)
+                    })
+            })
+        });
+        for p in family.chain(globals) {
+            match p {
+                Pending::Form { id, fields, secret: None, .. }
+                    if !is_child && !fields.is_empty() =>
+                {
+                    return Some(id.as_str());
+                }
+                Pending::Form { id, session, secret: Some(_), .. }
+                    if !is_child && session.as_str() != active && first_secret.is_none() =>
+                {
+                    first_secret = Some(id.as_str());
+                }
+                Pending::Permission { id, session, required, .. } => {
+                    let (auto_accept, pinned) = *perm_ctx.get_or_insert_with(|| {
+                        let pinned = match &self.kernel.slots.get(&crate::question::QUESTION).permission {
+                            session_view::dock::permission::QueueState::Showing {
+                                session: cur,
+                                request_id,
+                            } if cur.as_str() == active => Some(request_id.as_str()),
+                            _ => None,
+                        };
+                        (self.settings.auto_accept, pinned)
+                    });
+                    if (!auto_accept || *required)
+                        && (!is_child || self.is_under_session(session, active))
+                    {
+                        if first_perm.is_none() {
+                            first_perm = Some(id.as_str());
+                        }
+                        if pinned == Some(id.as_str()) {
+                            pinned_perm = Some(id.as_str());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        first_secret.or(pinned_perm).or(first_perm)
+    }
+
     pub(crate) fn add_pending(&mut self, p: Pending) -> bool {
         // An answered permission: a re-read before the server drops it doesn't bring it back.
         if self.kernel.slots.get(&crate::permission::PERMISSION_SENT).replied(p.id()) {

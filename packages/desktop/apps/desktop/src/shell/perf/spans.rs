@@ -24,6 +24,7 @@ pub const HOST_SPAN_NAMES: &[&str] = &[
     "poll.react_shell",
     "poll.persist_tail",
     "view.plugin_surface",
+    "input.on_key",
 ];
 
 const fn span_id(index: u8) -> HostSpanId {
@@ -47,6 +48,7 @@ pub const POLL_PANELS_NATIVE: HostSpanId = span_id(10);
 pub const POLL_REACT_SHELL: HostSpanId = span_id(11);
 pub const POLL_PERSIST_TAIL: HostSpanId = span_id(12);
 pub const VIEW_PLUGIN_SURFACE: HostSpanId = span_id(13);
+pub const INPUT_ON_KEY: HostSpanId = span_id(14);
 
 /// Returns the validated static [`HostSpanTable`] for `WindowMonitor::with_host_span_table`.
 pub fn table() -> HostSpanTable {

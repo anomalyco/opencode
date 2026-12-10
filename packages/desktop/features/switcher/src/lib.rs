@@ -358,6 +358,13 @@ impl Switcher {
         matches!(self.phase, SwitcherPhase::Open { .. })
     }
 
+    /// True when the switcher is open or has a pending fixture find or archive-restore timer.
+    pub fn needs_poll(&self) -> bool {
+        self.is_open()
+            || self.fixture_find.is_some()
+            || !matches!(self.restore, Restore::Idle)
+    }
+
     pub fn set_waker(&mut self, waker: Waker) {
         self.fetch = Latest::new(waker.clone());
         self.files_fetch = Latest::new(waker);

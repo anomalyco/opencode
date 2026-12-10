@@ -530,8 +530,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::DERIVE_TIMELINE, "working.sync", |s, _, tx| poll_working(s, tx));
     b.schedule(stage::DERIVE_TIMELINE, "timeline.dock_morph", |s, _, tx| {
         session_view::dock::permission::sync(s);
-        let asked = s.take_asked_dock_face();
-        if s.dock_face() != asked {
+        if s.dock_face_changed_since_stream() {
             s.morph(tx);
         }
         false

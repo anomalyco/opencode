@@ -549,7 +549,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
 
 /// `App::on_rest`: full rest across active and parked servers, registered rest hooks, and
 /// platform heap purging/compaction. Disarms periodic sweep and resets the 5-minute maintenance clock.
-pub(crate) fn rest_all(s: &mut App, _: &mut rune::Tx) -> bool {
+pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     let _ = record_input_activity(s, InputEvent::Rested);
     reset_on_rest(s);
@@ -565,7 +565,7 @@ pub(crate) fn rest_all(s: &mut App, _: &mut rune::Tx) -> bool {
         crate::purge_free_pages();
         maintenance::on_windows_full_rest();
     }
-    crate::shell::perf::on_rest(s);
+    crate::shell::perf::on_rest(s, tx);
     false
 }
 
