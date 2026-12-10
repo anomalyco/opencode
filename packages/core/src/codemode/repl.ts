@@ -1381,7 +1381,7 @@ export const make = Effect.gen(function* () {
                   })
                   return yield* Effect.fail(restored.failure)
                 }
-                replaced = current
+                replaced ||= current
                 clearedState = yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
               }
             }
