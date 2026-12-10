@@ -709,7 +709,7 @@ fn layer_spans_general(
         .collect();
     cuts.sort_unstable();
     cuts.dedup();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(cuts.len().saturating_sub(1));
     for pair in cuts.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         if a >= b {

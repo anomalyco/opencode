@@ -40,7 +40,7 @@ use super::super::framing::{
 };
 use super::super::http::AbortHandle;
 use super::super::proxy_machine::{ProxyEffect, ProxyEvent, ProxyState};
-use super::super::types::{LocationRef, MAX_TUNNELS, MuxCloseInfo, TunnelTarget, try_random_hex};
+use super::super::types::{LocationRef, MAX_TUNNELS, MuxCloseInfo, TunnelTarget, setup_failed, try_random_hex};
 use super::diag::{
     ProxyMethod, ProxyRejectCause, TunnelDiag, TunnelDiagSink, classify_open_error,
 };
@@ -187,10 +187,10 @@ impl TunnelProxy {
         let username = try_random_hex(16)?;
         let password = try_random_hex(32)?;
         let listener = bind_exclusive_loopback()
-            .map_err(|e| format!("Failed to bind browser tunnel proxy: {e}"))?;
+            .map_err(|e| setup_failed("bind browser tunnel proxy", &e))?;
         let listener_addr = listener
             .local_addr()
-            .map_err(|e| format!("Failed to read browser tunnel proxy address: {e}"))?;
+            .map_err(|e| setup_failed("read browser tunnel proxy address", &e))?;
         let expected_auth = format!(
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"))
@@ -216,11 +216,11 @@ impl TunnelProxy {
         let watchdog_thread = std::thread::Builder::new()
             .name("browser-tunnel-watchdog".into())
             .spawn(move || watchdog_loop(wd_shared, wd_cv))
-            .map_err(|e| format!("Failed to spawn browser tunnel watchdog: {e}"))?;
+            .map_err(|e| setup_failed("spawn browser tunnel watchdog", &e))?;
         let accept_thread = std::thread::Builder::new()
             .name("browser-tunnel-proxy".into())
             .spawn(move || accept_loop(listener, ctx))
-            .map_err(|e| format!("Failed to spawn browser tunnel proxy thread: {e}"))?;
+            .map_err(|e| setup_failed("spawn browser tunnel proxy thread", &e))?;
         let port = listener_addr.port();
         Ok(Self {
             host: "127.0.0.1",
@@ -298,7 +298,7 @@ impl TunnelProxy {
         if effect == Some(ProxyEffect::Shutdown) {
             abort_and_shutdown(aborts, clients);
             // Wake blocking `TcpListener::incoming()` so the accept thread exits cleanly.
-            let _ = TcpStream::connect_timeout(&self.listener_addr, Duration::from_millis(200));
+            TcpStream::connect_timeout(&self.listener_addr, Duration::from_millis(200)).ok();
         }
         if let Some(handle) = self.accept_thread.take() { handle.join().ok(); }
         if let Some(handle) = self.watchdog_thread.take() { handle.join().ok(); }
@@ -673,7 +673,7 @@ fn handle_client(stream: TcpStream, ctx: Arc<ProxyCtx>, mut guard: ConnGuard) {
             match await_ws_upgrade(&upstream, &read_abort, &mut client_write) {
                 WsHandshake::Upgraded => {}
                 WsHandshake::RejectedNot101 => {
-                    let _ = upstream.finish_write(&io_abort);
+                    upstream.finish_write(&io_abort).ok();
                     drain_remote_to_client(&ctx, client_id, &upstream, &read_abort, &mut client_write);
                     client_read.shutdown(Shutdown::Both).ok();
                     upstream.close_or_reset();

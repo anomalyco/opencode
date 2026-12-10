@@ -414,7 +414,16 @@ impl CodeDocState {
 
     pub fn selected_text(&self) -> Option<String> {
         let (a, b) = self.selection()?.ordered();
-        Some((a..=b).map(|n| self.source.line(n).unwrap_or("")).collect::<Vec<_>>().join("\n"))
+        // Two O(1) passes over the line index: size exactly, then copy once (no `Vec<&str>`).
+        let cap = (a..=b).map(|n| self.source.line(n).map_or(0, str::len) + 1).sum::<usize>();
+        let mut out = String::with_capacity(cap.saturating_sub(1));
+        for n in a..=b {
+            if n != a {
+                out.push('\n');
+            }
+            out.push_str(self.source.line(n).unwrap_or(""));
+        }
+        Some(out)
     }
 
     /// A press on line `line`'s number (rune-kit's shared gesture, as Pierre's line numbers).

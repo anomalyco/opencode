@@ -67,9 +67,9 @@ impl AttachmentEndpoint {
     }
 
     fn grant(&self, target: &TunnelTarget, extra_ports: &[u16]) {
-        let _ = self.server.browser_rpc_tunnel_grant(
-            &self.location, &self.session_id, &self.connection_id, target, extra_ports,
-        );
+        self.server
+            .browser_rpc_tunnel_grant(&self.location, &self.session_id, &self.connection_id, target, extra_ports)
+            .ok();
     }
 
     fn open(&self, target: &TunnelTarget, abort: &AbortHandle) -> Result<String, RpcCallError> {
@@ -87,7 +87,7 @@ impl AttachmentEndpoint {
     }
 
     fn close(&self, tunnel_id: &str) {
-        let _ = self.server.browser_rpc_tunnel_close(&self.location, &self.session_id, &self.connection_id, tunnel_id);
+        self.server.browser_rpc_tunnel_close(&self.location, &self.session_id, &self.connection_id, tunnel_id).ok();
     }
 }
 

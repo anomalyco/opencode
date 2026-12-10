@@ -54,13 +54,14 @@ pub(super) fn run_mux_loop(
                     code: ResetCode::Cancelled,
                     reason: reason.clone(),
                 }) {
-                    let _ = ws.write(Message::Binary(bytes.into()));
+                    ws.write(Message::Binary(bytes.into())).ok();
                 }
-                let _ = ws.close(Some(CloseFrame {
+                ws.close(Some(CloseFrame {
                     code: CloseCode::from(code),
                     reason: reason.chars().take(120).collect::<String>().into(),
-                }));
-                let _ = ws.flush();
+                }))
+                .ok();
+                ws.flush().ok();
             }
             exit_reason = Some((code, reason, false));
             break;
@@ -72,9 +73,9 @@ pub(super) fn run_mux_loop(
             }
             if now >= next_ping {
                 next_ping = now + hb_interval;
-                let _ = ws.write(Message::Ping(Vec::new().into()));
+                ws.write(Message::Ping(Vec::new().into())).ok();
                 let mut token = [0u8; 8];
-                let _ = getrandom::fill(&mut token);
+                getrandom::fill(&mut token).ok();
                 mux.lock().enqueue_control(&Frame::Ping { token });
             }
         }
@@ -143,7 +144,7 @@ pub(super) fn run_mux_loop(
                 Ok(Message::Ping(_)) => {
                     last_heard = Instant::now();
                     reads_done += 1;
-                    let _ = ws.flush();
+                    ws.flush().ok();
                 }
                 Ok(Message::Pong(_) | Message::Frame(_)) => {
                     last_heard = Instant::now();
@@ -220,11 +221,12 @@ pub(super) fn run_mux_loop(
     if !terminate {
         tcp_ref(ws).set_nonblocking(false).ok();
         tcp_ref(ws).set_write_timeout(Some(Duration::from_millis(250))).ok();
-        let _ = ws.close(Some(CloseFrame {
+        ws.close(Some(CloseFrame {
             code: CloseCode::from(code),
             reason: reason.chars().take(120).collect::<String>().into(),
-        }));
-        let _ = ws.flush();
+        }))
+        .ok();
+        ws.flush().ok();
     }
     let info = finish_and_notify(&mux, code, reason);
     on_closed(info);
@@ -235,8 +237,8 @@ fn send_goaway_protocol_error(ws: &mut PolledWebSocket, reason: &str) {
         code: ResetCode::ProtocolError,
         reason: reason.to_owned(),
     }) {
-        let _ = ws.write(Message::Binary(bytes.into()));
-        let _ = ws.flush();
+        ws.write(Message::Binary(bytes.into())).ok();
+        ws.flush().ok();
     }
 }
 

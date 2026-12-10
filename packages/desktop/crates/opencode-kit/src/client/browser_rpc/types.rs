@@ -88,14 +88,25 @@ fn fill_random(out: &mut [u8]) {
 /// Cryptographically random lowercase hex bytes (`bytes * 2` hex chars). Fails closed if the
 /// OS CSPRNG (`getrandom::fill`) fails — never falls back to a non-cryptographic hash.
 pub fn try_random_hex(bytes: usize) -> Result<String, String> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf)
         .map_err(|e| format!("OS cryptographic RNG unavailable for browser tunnel credentials: {e}"))?;
     let mut out = String::with_capacity(bytes * 2);
     for b in buf {
-        out.push_str(&format!("{b:02x}"));
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 0x0f)]));
     }
     Ok(out)
+}
+
+/// `Failed to <what>: <error>` for a stream mux or tunnel proxy that could not start, formatted
+/// out of line so the setup paths carry no formatting code.
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+pub(crate) fn setup_failed(what: &str, e: &std::io::Error) -> String {
+    format!("Failed to {what}: {e}")
 }
 
 /// Cryptographically random RFC 4122 version-4 UUID (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`).

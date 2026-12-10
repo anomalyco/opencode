@@ -359,13 +359,15 @@ pub trait PickerHost: ComposerHost {
         match kind {
             Kind::Model => {
                 let resolved_key = pk.remembered_speed_key(key);
-                let Some(m) = pk.catalog.models.find_key(&resolved_key).cloned() else { return false };
+                let Some(m) = pk.catalog.models.find_key(&resolved_key) else { return false };
                 let std_key = pk.standard_key(&resolved_key);
                 let prev_std = pk.standard_key(&selected.model.key());
-                pk.prefs.picked(&std_key);
                 let same = prev_std == std_key;
-                selected.model.id = m.id.clone();
-                selected.model.provider = m.provider.clone();
+                // Copies only the two fields it needs into the selection's own buffers, not the
+                // whole catalog `Model` (name, variants, key).
+                selected.model.id.clone_from(&m.id);
+                selected.model.provider.clone_from(&m.provider);
+                pk.prefs.picked(&std_key);
                 let staged = pk.staged.get(key).cloned();
                 match staged {
                     Some(staged) => {
@@ -419,11 +421,11 @@ pub trait PickerHost: ComposerHost {
             Kind::Speed => {
                 let sp = (key != "standard").then_some(key);
                 let Some(target) = pk.speed_model_key(&selected.model.key(), sp) else { return false };
-                let Some(m) = pk.catalog.models.find_key(&target).cloned() else { return false };
+                let Some(m) = pk.catalog.models.find_key(&target) else { return false };
+                selected.model.id.clone_from(&m.id);
+                selected.model.provider.clone_from(&m.provider);
                 let std_key = pk.standard_key(&target);
                 pk.prefs.set_speed(&std_key, sp);
-                selected.model.id = m.id;
-                selected.model.provider = m.provider;
             }
             Kind::Project => return false,
         }

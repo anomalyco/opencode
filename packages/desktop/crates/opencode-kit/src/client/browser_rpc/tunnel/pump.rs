@@ -35,7 +35,7 @@ pub(super) fn pump_bidirectional_stream(
                 if ctx.is_expired(client_id) {
                     return false;
                 }
-                let _ = upstream.finish_write(abort);
+                upstream.finish_write(abort).ok();
                 return true;
             }
             Ok(n) => {
@@ -75,12 +75,12 @@ pub(super) fn await_ws_upgrade(
                 return if ok101 { WsHandshake::Upgraded } else { WsHandshake::RejectedNot101 };
             }
             if buf.len() > MAX_WS_RESP_HEAD {
-                let _ = write_status(client_write, "502 Bad Gateway");
+                write_status(client_write, "502 Bad Gateway").ok();
                 return WsHandshake::Closed;
             }
         } else {
             if !buf.is_empty() {
-                let _ = client_write.write_all(&buf);
+                client_write.write_all(&buf).ok();
             }
             client_write.shutdown(Shutdown::Write).ok();
             return WsHandshake::Closed;

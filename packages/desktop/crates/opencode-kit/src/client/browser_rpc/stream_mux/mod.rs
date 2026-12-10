@@ -20,7 +20,7 @@ use super::stream_wire::{
     MAX_PENDING_CONNECTS_PER_ATTACHMENT, MAX_STREAMS_PER_ATTACHMENT, MAX_WS_BUFFERED_BYTES,
     Frame, ResetCode, encode_frame,
 };
-use super::types::{CLOSE_ATTACHMENT_REPLACED, MuxCloseInfo, TunnelTarget};
+use super::types::{CLOSE_ATTACHMENT_REPLACED, MuxCloseInfo, TunnelTarget, setup_failed};
 pub use stream::{MuxStream, ReadOutcome};
 
 pub(super) const POLL_SLICE: Duration = Duration::from_millis(200);
@@ -307,7 +307,7 @@ impl ClientMux {
         on_closed: Box<dyn FnOnce(MuxCloseInfo) + Send + 'static>,
     ) -> Result<Arc<Self>, String> {
         let poller = Arc::new(
-            polling::Poller::new().map_err(|e| format!("Failed to create stream mux poller: {e}"))?,
+            polling::Poller::new().map_err(|e| setup_failed("create stream mux poller", &e))?,
         );
         let mux = Arc::new(Self {
             state: Mutex::new(MuxState {
@@ -327,7 +327,7 @@ impl ClientMux {
         std::thread::Builder::new()
             .name("browser-stream-mux".into())
             .spawn(move || worker::run_mux_loop(mux_thread, ws, on_closed))
-            .map_err(|e| format!("Failed to spawn browser stream mux thread: {e}"))?;
+            .map_err(|e| setup_failed("spawn browser stream mux thread", &e))?;
         Ok(mux)
     }
 
@@ -337,14 +337,14 @@ impl ClientMux {
 
     pub fn ping(&self) {
         let mut token = [0u8; 8];
-        let _ = getrandom::fill(&mut token);
+        getrandom::fill(&mut token).ok();
         let mut g = self.lock();
         if g.is_closed() {
             return;
         }
         g.enqueue_control(&Frame::Ping { token });
         drop(g);
-        let _ = self.poller.notify();
+        self.poller.notify().ok();
     }
 
     /// Requests clean detach closure: sends best-effort `GOAWAY` + WS close, settles every
@@ -355,7 +355,7 @@ impl ClientMux {
             g.lifecycle = MuxLifecycle::Closing { code, reason: reason.to_owned(), send_goaway: true };
         }
         drop(g);
-        let _ = self.poller.notify();
+        self.poller.notify().ok();
     }
 
     /// Opens one multiplexed TCP stream to `target` on the remote server.
@@ -415,7 +415,7 @@ impl ClientMux {
             });
             candidate
         };
-        let _ = self.poller.notify();
+        self.poller.notify().ok();
 
         let mut g = self.lock();
         loop {
@@ -428,7 +428,7 @@ impl ClientMux {
                     );
                     g.streams.remove(&id);
                     drop(g);
-                    let _ = self.poller.notify();
+                    self.poller.notify().ok();
                 }
                 return Err("Browser tunnel open was cancelled.".into());
             }

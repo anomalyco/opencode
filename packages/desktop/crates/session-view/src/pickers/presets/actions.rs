@@ -68,10 +68,11 @@ pub fn switch_to_slot<S: PickerHost>(s: &mut S, number: usize) {
 }
 
 pub fn highlight_row<S: PickerHost>(s: &mut S, id: String, tx: &mut Tx) {
+    let row = format!("model-presets-row-{id}");
     let pm = &mut s.pickers_mut().preset_menu;
-    pm.active = id.clone();
+    pm.active = id;
     pm.speeds_open = None;
-    tx.scroll_into_view_in("model-presets-scroll", format!("model-presets-row-{id}"));
+    tx.scroll_into_view_in("model-presets-scroll", row);
 }
 
 pub fn move_highlight<S: PickerHost>(s: &mut S, delta: i32, tx: &mut Tx) {
