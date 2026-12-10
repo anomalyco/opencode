@@ -43,7 +43,8 @@ const MAX_SVG_BYTES = 64 * 1024
 const MAX_RASTER_BYTES = 8 * 1024 * 1024
 const MAX_RASTER_SIDE = 4096
 const MAX_WALK_DEPTH = 4
-const MAX_WALK_VISITS = 1500
+const MAX_WALK_DIRS = 400
+const MAX_WALK_ENTRIES = 8000
 const MAX_DIR_ENTRIES = 128
 const MAX_COMPOSER_LAYERS = 32
 const COMPOSER_CANVAS = 128
@@ -114,13 +115,15 @@ interface ScanResult {
   readonly complete: boolean
 }
 
-// Only paths the depth-4 walk cannot discover on its own (skipped `build/`, non-standard filenames, multi-file dirs).
+// Direct probes for paths the walk skips (`build/`), non-standard names, or standard iOS/macOS catalogs that a busy tree shouldn't hide.
 const FIXED_PROBES: ReadonlyArray<{
   readonly rel: string
   readonly kind: CandidateKind
   readonly tier: number
   readonly subtier: number
 }> = [
+  { rel: "Assets.xcassets/AppIcon.appiconset", kind: "appiconset", tier: 0, subtier: 0 },
+  { rel: "ios/App/Assets.xcassets/AppIcon.appiconset", kind: "appiconset", tier: 0, subtier: 0 },
   { rel: "build/icon.icns", kind: "icns", tier: 0, subtier: 2 },
   { rel: "build/icon.svg", kind: "file", tier: 0, subtier: 3 },
   { rel: "build/icon.png", kind: "file", tier: 0, subtier: 4 },
@@ -327,15 +330,23 @@ const collectCandidates = Effect.fnUntraced(function* (
     if (exists) add(probe.rel, probe.kind, probe.tier, probe.subtier)
   }
 
-  // Breadth-first traversal so shallow candidates are never crowded out by a deep directory hitting MAX_WALK_VISITS.
+  // Breadth-first traversal bounded by both opened directories and total entries scanned.
+  // Any truncation marks `state.complete = false` so `refresh` never clears a stored `icon_url`.
   const queue: Array<{
     readonly dir: string
     readonly rel: string
     readonly depth: number
     readonly entries?: ReadonlyArray<{ readonly name: string; readonly type: string }>
   }> = [{ dir: root, rel: "", depth: 0, entries: rootEntries }]
-  let visited = 0
-  for (let head = 0; head < queue.length && visited < MAX_WALK_VISITS; head++) {
+  let dirsVisited = 0
+  let entriesVisited = 0
+  let head = 0
+  for (; head < queue.length; head++) {
+    if (dirsVisited >= MAX_WALK_DIRS || entriesVisited >= MAX_WALK_ENTRIES) {
+      state.complete = false
+      break
+    }
+    dirsVisited++
     const current = queue[head]
     const entries =
       current.entries ?? (yield* fs.readDirectoryEntries(current.dir).pipe(Effect.orElseSucceed(markIncomplete(state))))
@@ -344,8 +355,11 @@ const collectCandidates = Effect.fnUntraced(function* (
     const relDir = current.rel.toLowerCase()
     const parentName = relDir ? path.posix.basename(relDir) : ""
     for (const entry of sorted) {
-      visited++
-      if (visited > MAX_WALK_VISITS) break
+      if (entriesVisited >= MAX_WALK_ENTRIES) {
+        state.complete = false
+        break
+      }
+      entriesVisited++
       if (entry.name.startsWith(".")) continue
       const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name
       const childDepth = current.depth + 1

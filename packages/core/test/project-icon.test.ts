@@ -791,3 +791,50 @@ it.live("preserves icon_url on unreadable directory or unavailable/crashing resi
     expect(cleared?.icon_url).toBeNull()
   }),
 )
+
+it.live("finds ios appiconset past busy docs dir and never clears icon_url on a truncated walk", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const filesystem = yield* FSUtil.Service
+    const database = yield* Database.Service
+    const db = database.db
+    const repo = path.join(tmp.path, "large-repo")
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>'
+    yield* Effect.promise(() => Bun.write(path.join(repo, "ios/App/Assets.xcassets/AppIcon.appiconset/icon.svg"), svg))
+    yield* Effect.promise(() => fs.mkdir(path.join(repo, "docs"), { recursive: true }))
+
+    // Simulate 1,600 files in docs/ before ios/ alphabetically: fixed probe + higher entry budget still finds ios/.
+    const docsEntries = Array.from({ length: 1600 }, (_, i) => ({
+      name: `doc-${String(i).padStart(4, "0")}.md`,
+      type: "File" as const,
+    }))
+    const busyDocsFs: FSUtil.Interface = {
+      ...filesystem,
+      readDirectoryEntries: (dir) =>
+        dir.endsWith("docs") ? Effect.succeed(docsEntries as never) : filesystem.readDirectoryEntries(dir),
+    }
+    const found = yield* ProjectIcon.discover(busyDocsFs, repo)
+    expect(found?.path).toBe("ios/App/Assets.xcassets/AppIcon.appiconset/icon.svg")
+
+    // When a walk truly truncates past MAX_WALK_ENTRIES (no icon found), stored icon_url must be preserved.
+    const hugeRepo = path.join(tmp.path, "huge-repo")
+    yield* Effect.promise(() => fs.mkdir(path.join(hugeRepo, "docs"), { recursive: true }))
+    const id = Project.ID.make("preserve-on-truncated-walk")
+    const storedUrl = "data:image/png;base64,c3RvcmVk"
+    yield* db
+      .insert(ProjectTable)
+      .values({ id, worktree: AbsolutePath.make(hugeRepo), icon_url: storedUrl, sandboxes: [] })
+      .run()
+    const truncatedEntries = Array.from({ length: 9000 }, (_, i) => ({
+      name: `file-${String(i).padStart(5, "0")}.txt`,
+      type: "File" as const,
+    }))
+    const truncatedFs: FSUtil.Interface = {
+      ...filesystem,
+      readDirectoryEntries: (dir) =>
+        dir.endsWith("docs") ? Effect.succeed(truncatedEntries as never) : filesystem.readDirectoryEntries(dir),
+    }
+    expect(yield* ProjectIcon.refresh(truncatedFs, db, id)).toBeUndefined()
+    expect((yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get())?.icon_url).toBe(storedUrl)
+  }),
+)
