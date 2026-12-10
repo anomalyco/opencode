@@ -1,0 +1,199 @@
+//! Project avatars, color swatches, and custom icon selection.
+
+use opencode_i18n::t;
+use opencode_kit::model::Project;
+use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::Pal;
+use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
+use rune_theme_opencode::icons as ic;
+use serde_json::{Value, json};
+
+use crate::host::SettingsHost;
+use crate::pages::projects;
+
+use super::{Field, active_project_id, patch, project_by_id, save_failed};
+
+pub(super) fn icon_patch(color: &str, override_url: &str) -> Value {
+    json!({ "icon": { "color": color, "override": override_url } })
+}
+
+/// Desktop's avatar colours, in its order (`PROJECT_AVATAR_VARIANTS`).
+const COLORS: [&str; 9] = ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple", "gray"];
+
+fn color_name(name: &str) -> &'static str {
+    match name {
+        "orange" => t!("common.color.orange"),
+        "yellow" => t!("common.color.yellow"),
+        "cyan" => t!("common.color.cyan"),
+        "green" => t!("common.color.green"),
+        "red" => t!("common.color.red"),
+        "pink" => t!("common.color.pink"),
+        "blue" => t!("common.color.blue"),
+        "purple" => t!("common.color.purple"),
+        _ => t!("common.color.gray"),
+    }
+}
+
+fn variant(color: &str) -> usize {
+    let color = match color {
+        "mint" => "cyan",
+        "lime" => "green",
+        c => c,
+    };
+    COLORS.iter().position(|c| *c == color).unwrap_or(8)
+}
+
+fn tile(p: &Pal, letter: &str, v: usize, size: f32, font: f32) -> El {
+    let (bg, ring) = p.avatars[v];
+    // `project-avatar.css:24-26`: top-to-bottom `alpha-light-16` sheen applies to all 9 colour
+    // variants including `gray` (`v == 8`).
+    let t = el()
+        .size(size, size)
+        .radius(6.0)
+        .fill(bg)
+        .gradient(Color::WHITE.alpha(0x29 as f32 / 255.0), Color::WHITE.alpha(0.0))
+        .box_shadow(Pal::ring_in(ring))
+        .center();
+    if letter.is_empty() {
+        return t;
+    }
+    t.child(text(letter.to_uppercase()).font(TextStyle::new(font, 530.0).lh(font).tracking(0.05)).color(p.avatar_fg))
+}
+
+pub(super) fn view(s: &dyn SettingsHost, p: &Pal, x: &Project) -> El {
+    if x.icon.source(&x.id).is_some() {
+        return s.project_avatar_image(p, x, 32.0);
+    }
+    let name = projects::name(x);
+    tile(p, name.chars().next().map(String::from).as_deref().unwrap_or(""), variant(&x.icon.color), 32.0, 16.0)
+}
+
+fn drop_icon_files(s: &mut dyn SettingsHost, files: &[std::path::PathBuf], tx: &mut Tx) {
+    let Some(path) = files.first() else { return };
+    let Some(id) = active_project_id(s) else { return };
+    read_icon(s, &id, path, tx);
+}
+
+pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
+    let custom = !x.icon.override_url.is_empty();
+    let veil = el()
+        .key("project-settings-icon-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(6.0)
+        .fill(p.contrast.alpha(0.8))
+        .center()
+        .group_opacity(0.0, 1.0)
+        .child(icon(if custom { &ic::CLOSE } else { &ic::SHARE }, 16.0).color(p.icon_contrast));
+    let failed = s.settings_pages().project.failed.contains(&Field::Icon);
+    let id = x.id.clone();
+    let button = el()
+        .key("settings-project-icon-button")
+        .role("button")
+        .label_static(t!("dialog.project.edit.icon.alt"))
+        .size(32.0, 32.0)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .focus_default(p)
+        .hover_group_focus()
+        .hover_motion(opencode_ui::style::HOVER_FADE, opencode_ui::style::HOVER_FADE)
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            if custom {
+                set_icon(s, &id, None, tx);
+            } else {
+                choose_icon::<H>(&id, tx);
+            }
+        })
+        .on_drop_files(|s: &mut H, files: &[std::path::PathBuf], tx: &mut Tx| drop_icon_files(s, files, tx))
+        .child(view(s, p, x))
+        .child(veil);
+    let button = if failed { button.box_shadow(Pal::ring_out(p.danger)) } else { button };
+    col().items_end().gap(6.0).child(button).children(failed.then(|| save_failed::<H>(p, Field::Icon)))
+}
+
+fn pick_color(s: &mut dyn SettingsHost, id: &str, color_idx: usize, selected: bool, tx: &mut Tx) {
+    tx.instant();
+    let Some(x) = project_by_id(s, id).cloned() else { return };
+    let color = if selected { "" } else { COLORS[color_idx] };
+    patch(s, &x.id, Field::Icon, icon_patch(color, &x.icon.override_url), tx);
+}
+
+pub(super) fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
+    let chosen = if !x.icon.color.is_empty() { variant(&x.icon.color) } else { 8 };
+    COLORS.iter().enumerate().fold(row().key("settings-project-color-list").gap(8.0).justify_end().wrap(), |r, (i, name)| {
+        let selected = i == chosen;
+        let id = x.id.clone();
+        let ring = |c: Color| [rune::Shadow { spread: 2.0, color: p.layer1, ..Default::default() }, rune::Shadow { spread: 4.0, color: c, ..Default::default() }];
+        let swatch = el()
+            .key(format!("settings-project-color-{name}"))
+            .role("button")
+            .label(t!("dialog.project.edit.color.select", color = color_name(name)))
+            .expanded(selected)
+            .size(20.0, 20.0)
+            .radius(6.0)
+            .focus_default(p)
+            .on_press(move |s: &mut H, tx: &mut Tx| pick_color(s, &id, i, selected, tx));
+        // Selection is a neutral ring and focus the shared outline, so the two stay apart (`project.css`, opencode#64909);
+        // unselected swatches fade in the `border-strong` double ring on hover over 120 ms (`project.css:341-346`).
+        let swatch = if selected {
+            ring(p.v2.border_inverse).into_iter().rev().fold(swatch, El::box_shadow)
+        } else {
+            let hover_ring = ring(p.q.border_strong).into_iter().rev().fold(
+                el().key("hover-ring").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(6.0).group_opacity(0.0, 1.0),
+                El::box_shadow,
+            );
+            swatch.hover_group().hover_motion(opencode_ui::style::HOVER_FADE, opencode_ui::style::HOVER_FADE).child(hover_ring)
+        };
+        let swatch = swatch
+            .child(tile(p, "", i, 20.0, 11.0))
+            .children(selected.then(|| row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().child(icon(&ic::CHECK, 16.0).color(p.icon_contrast))));
+        r.child(swatch)
+    })
+}
+
+fn choose_icon<H: SettingsHost + 'static>(id: &str, tx: &mut Tx) {
+    let id = id.to_owned();
+    let options = rune::FileDialogOptions { title: t!("dialog.project.edit.icon.alt").into(), ..Default::default() }
+        .filter(t!("rune.dialog.images"), &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
+    tx.open_file(options, move |s: &mut H, result, tx: &mut Tx| {
+        if let Ok(Some(path)) = result { read_icon(s, &id, &path, tx); }
+    });
+}
+
+fn read_icon(s: &mut dyn SettingsHost, id: &str, path: &std::path::Path, tx: &mut Tx) {
+    let mime = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("svg") => Some("image/svg+xml"),
+        Some("bmp") => Some("image/bmp"),
+        Some("ico") => Some("image/x-icon"),
+        _ => None,
+    };
+    let Some(mime) = mime else { s.settings_pages_mut().project.failed.push(Field::Icon); return };
+    let Ok(bytes) = std::fs::read(path) else { s.settings_pages_mut().project.failed.push(Field::Icon); return };
+    set_icon(s, id, Some(format!("data:{mime};base64,{}", encode_base64(&bytes))), tx);
+}
+
+fn set_icon(s: &mut dyn SettingsHost, id: &str, url: Option<String>, tx: &mut Tx) {
+    let color = project_by_id(s, id).map(|p| p.icon.color.clone()).unwrap_or_default();
+    patch(s, id, Field::Icon, icon_patch(&color, url.as_deref().unwrap_or("")), tx);
+}
+
+/// Standard RFC 4648 base64 encoder with `=` padding.
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map_or(0, u32::from);
+        let b2 = chunk.get(2).copied().map_or(0, u32::from);
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(triple & 0x3F) as usize] as char } else { '=' });
+    }
+    out
+}

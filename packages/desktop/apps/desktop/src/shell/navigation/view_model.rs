@@ -1,162 +1,25 @@
 //! Pure projection engine for New navigation's Sessions list
 //! (`packages/app/src/shell/navigation/view.ts`, `opencode#67793`).
 
+mod family;
+mod sections;
+
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings, ShowWindow};
+use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::groups::nav_key_in;
 pub use super::model::*;
 pub use super::source::collect_input;
 
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// The windows Show more widens through, in days (`SHOW_STEPS`, `view.ts`, `opencode#69404`).
-const SHOW_STEPS: [Option<i64>; 4] = [Some(1), Some(7), Some(30), None];
-
-pub fn show_window_days(settings: &NavigationSettings) -> Option<i64> {
-    match settings.show {
-        ShowWindow::Day => Some(1),
-        ShowWindow::Week => Some(7),
-        ShowWindow::Month => Some(30),
-        ShowWindow::Custom => Some(i64::from(settings.show_days)),
-        ShowWindow::All => None,
-    }
-}
-
-/// Where a section's time window starts, or `None` when it shows everything (`sectionSince`,
-/// `view.ts`, `opencode#69404`). Each Show more click widens to the next step that adds a row.
-fn section_since(
-    section_id: &str,
-    entries: &[SessionEntry],
-    input: &ViewInput,
-    settings: &NavigationSettings,
-    is_forced: &dyn Fn(usize, &NavSession) -> bool,
-) -> Option<i64> {
-    let base = show_window_days(settings)?;
-    let inside = |days: Option<i64>| -> usize {
-        entries
-            .iter()
-            .filter(|e| {
-                let s = &input.sessions[e.idx];
-                is_forced(e.idx, s)
-                    || days.is_none_or(|d| s.activity >= input.now.saturating_sub(d.saturating_mul(DAY_MS)))
-            })
-            .count()
-    };
-    let mut reveals: Vec<Option<i64>> = Vec::with_capacity(SHOW_STEPS.len());
-    for step in SHOW_STEPS {
-        let wider = step.is_none_or(|d| d > base);
-        if wider {
-            let prev = reveals.last().copied().unwrap_or(Some(base));
-            if inside(step) > inside(prev) {
-                reveals.push(step);
-            }
-        }
-    }
-    let clicks = input.expanded.get(section_id).copied().unwrap_or(0).min(reveals.len());
-    let days = if clicks == 0 { Some(base) } else { reveals[clicks - 1] };
-    days.map(|d| input.now.saturating_sub(d.saturating_mul(DAY_MS)))
-}
-
-fn family_requests(sessions: &[Rc<NavSession>], subagents: bool) -> FxHashMap<usize, FamilyRequest> {
-    if !sessions.iter().any(|s| matches!(s.status, Status::Approval | Status::Question)) {
-        return FxHashMap::default();
-    }
-    let by_key: FxHashMap<&str, usize> = if !subagents {
-        sessions.iter().enumerate().map(|(i, s)| (&*s.key, i)).collect()
-    } else {
-        FxHashMap::default()
-    };
-    let mut out: FxHashMap<usize, FamilyRequest> = FxHashMap::default();
-    let mut seen: FxHashSet<usize> = FxHashSet::default();
-    let mut pkey = String::new();
-    let mut record = |target: usize, req: FamilyRequest| {
-        out.entry(target)
-            .and_modify(|cur| {
-                if req.since < cur.since {
-                    *cur = req;
-                }
-            })
-            .or_insert(req);
-    };
-    for (idx, s) in sessions.iter().enumerate() {
-        if !matches!(s.status, Status::Approval | Status::Question) {
-            continue;
-        }
-        let req = FamilyRequest { kind: s.status, since: s.request_since.unwrap_or(s.activity) };
-        record(idx, req);
-        if !subagents && s.parent_id.is_some() {
-            seen.clear();
-            seen.insert(idx);
-            let mut cur = idx;
-            while let Some(pid) = sessions[cur].parent_id.as_deref() {
-                let Some(&pidx) = by_key.get(nav_key_in(&mut pkey, &sessions[cur].server, pid)) else { break };
-                if !seen.insert(pidx) {
-                    break;
-                }
-                cur = pidx;
-                if sessions[cur].parent_id.is_none() {
-                    record(cur, req);
-                    break;
-                }
-            }
-        }
-    }
-    out
-}
+use family::{family_requests, resolve_ancestors};
+use sections::finish;
+pub use sections::show_window_days;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone { Pinned, Archived, Active }
-
-#[derive(Clone, Copy, Default)]
-struct AncestorState {
-    archived: bool,
-    hidden: bool,
-    missing: bool,
-}
-
-fn resolve_ancestors(
-    sessions: &[Rc<NavSession>],
-    by_key: &FxHashMap<&str, usize>,
-    is_hidden: &dyn Fn(&NavSession) -> bool,
-) -> Vec<AncestorState> {
-    let n = sessions.len();
-    let mut out = vec![AncestorState::default(); n];
-    let mut seen: FxHashSet<usize> = FxHashSet::with_capacity_and_hasher(8, Default::default());
-    let mut pkey = String::new();
-    for (idx, slot) in out.iter_mut().enumerate() {
-        if sessions[idx].parent_id.is_none() {
-            continue;
-        }
-        seen.clear();
-        seen.insert(idx);
-        let mut cur = idx;
-        let mut state = AncestorState::default();
-        while let Some(pid) = sessions[cur].parent_id.as_deref() {
-            let Some(&pidx) = by_key.get(nav_key_in(&mut pkey, &sessions[cur].server, pid)) else {
-                state.missing = true;
-                break;
-            };
-            if !seen.insert(pidx) {
-                state.missing = true;
-                break;
-            }
-            let anc: &NavSession = &sessions[pidx];
-            if anc.archived {
-                state.archived = true;
-            }
-            if is_hidden(anc) {
-                state.hidden = true;
-            }
-            cur = pidx;
-        }
-        *slot = state;
-    }
-    out
-}
 
 #[derive(Clone)]
 struct SessionEntry {
@@ -345,35 +208,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         sa.run_since.unwrap_or(i64::MAX).cmp(&sb.run_since.unwrap_or(i64::MAX)).then_with(|| sa.key.cmp(&sb.key))
     };
 
-    // A subagent must show while it, or one below it, needs you or is selected; otherwise it lists
-    // while it or a descendant is running, capped to `SUBAGENT_LIMIT` (`view.ts`, `opencode#68891`).
-    let mut must_show_cache: Vec<Option<bool>> = vec![None; n];
-    fn compute_must_show(
-        idx: usize,
-        input: &ViewInput,
-        requests: &FxHashMap<usize, FamilyRequest>,
-        children: &FxHashMap<usize, Vec<usize>>,
-        cache: &mut [Option<bool>],
-    ) -> bool {
-        if let Some(v) = cache[idx] {
-            return v;
-        }
-        // Break cycles defensively before recursing.
-        cache[idx] = Some(false);
-        let direct = requests.contains_key(&idx) || input.selected.as_deref() == Some(input.sessions[idx].key.as_ref());
-        let v = direct
-            || children
-                .get(&idx)
-                .is_some_and(|kids| kids.iter().any(|&c| compute_must_show(c, input, requests, children, cache)));
-        cache[idx] = Some(v);
-        v
-    }
-    let mut must_show = vec![false; n];
-    if !children.is_empty() {
-        for idx in 0..n {
-            must_show[idx] = compute_must_show(idx, input, &requests, &children, &mut must_show_cache);
-        }
-    }
+    let must_show = family::must_show(input, &requests, &children);
     let listed_below = |idx: usize| -> bool {
         let s = &input.sessions[idx];
         must_show[idx] || status_of(idx, s) == Status::Working || s.running_children > 0
@@ -595,99 +430,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     }
     let empty = base_count == 0 && input.drafts.is_empty();
     ListView { sections, order, empty }
-}
-
-fn finish(
-    item: Spec,
-    input: &ViewInput,
-    settings: &NavigationSettings,
-    requests: &FxHashMap<usize, FamilyRequest>,
-    status_of: &dyn Fn(usize, &NavSession) -> Status,
-    make_session_row: &dyn Fn(usize, usize, Vec<SubagentMore>) -> Row,
-) -> Section {
-    let collapsible = item.heading.is_some();
-    let collapsed = collapsible && input.collapsed.contains(&item.id);
-    let selected_key = input.selected.as_deref();
-    let vhdr_key = format!("nav-vhdr-{}", item.id);
-    let vmore_key = format!("nav-vmore-{}", item.id);
-    let (more, rows, hidden_mark, unread, read, running) = match item.entries {
-        SpecEntries::Drafts(drafts) => {
-            let rows = drafts.into_iter().filter(|d| !collapsed || d.selected).map(Row::Draft).collect();
-            (0, rows, None, Vec::new(), Vec::new(), 0)
-        }
-        SpecEntries::Sessions(entries) => {
-            let total = entries.len();
-            let (mut unread, mut read, mut running) = (Vec::new(), Vec::new(), 0usize);
-            for e in &entries {
-                let s = &input.sessions[e.idx];
-                match status_of(e.idx, s) {
-                    Status::Unread | Status::Failed => unread.push((s.server.clone(), s.id.clone())),
-                    Status::Idle => read.push((s.server.clone(), s.id.clone())),
-                    Status::Working => running += 1,
-                    Status::Approval | Status::Question => {}
-                }
-            }
-            let is_forced = |idx: usize, s: &NavSession| {
-                selected_key == Some(s.key.as_ref()) || requests.contains_key(&idx) || status_of(idx, s) == Status::Working
-            };
-            let mut keep = vec![false; total];
-            if collapsed {
-                for (pos, e) in entries.iter().enumerate() {
-                    keep[pos] = selected_key == Some(input.sessions[e.idx].key.as_ref());
-                }
-            } else if matches!(item.kind, SectionKind::Group | SectionKind::Main)
-                && let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced)
-            {
-                for (pos, e) in entries.iter().enumerate() {
-                    let s = &input.sessions[e.idx];
-                    if s.activity >= since || is_forced(e.idx, s) {
-                        let mut cur = Some(pos);
-                        while let Some(p) = cur {
-                            if keep[p] { break; }
-                            keep[p] = true;
-                            cur = entries[p].parent_pos;
-                        }
-                    }
-                }
-                if !input.expanded_subagents.is_empty() {
-                    for (pos, e) in entries.iter().enumerate() {
-                        if !keep[pos]
-                            && let Some(ppos) = e.parent_pos
-                            && keep[ppos]
-                            && input.expanded_subagents.contains(&*input.sessions[entries[ppos].idx].key)
-                        {
-                            keep[pos] = true;
-                        }
-                    }
-                }
-            } else {
-                keep.fill(true);
-            }
-
-            let mut kept_count = 0usize;
-            let mut hidden_mark = None;
-            for (pos, e) in entries.iter().enumerate() {
-                if keep[pos] {
-                    kept_count += 1;
-                } else if collapsed {
-                    let st = status_of(e.idx, &input.sessions[e.idx]);
-                    if requests.contains_key(&e.idx) {
-                        hidden_mark = Some(HiddenMark::Attention);
-                    } else if matches!(st, Status::Unread | Status::Failed) && hidden_mark != Some(HiddenMark::Attention) {
-                        hidden_mark = Some(HiddenMark::Unread);
-                    } else if st == Status::Working && hidden_mark.is_none() {
-                        hidden_mark = Some(HiddenMark::Working);
-                    }
-                }
-            }
-            let mut rows = Vec::with_capacity(kept_count);
-            for (pos, e) in entries.into_iter().enumerate() {
-                if keep[pos] { rows.push(make_session_row(e.idx, e.depth, e.more)); }
-            }
-            (if collapsed { 0 } else { total - kept_count }, rows, hidden_mark, unread, read, running)
-        }
-    };
-    Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsed, more, rows, hidden_mark, unread, read, running }
 }
 
 /// The newest `SUBAGENT_LIMIT` children, plus any that must show, preserving order
