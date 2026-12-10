@@ -1,10 +1,9 @@
 //! Bounded undo/redo history and ⇧⌘T closed-tab membership restoration for Experimental › Tab
 //! groups (`tabs::groups`).
 
-use std::collections::HashMap;
-
 use opencode_kernel::Slot;
 use rune::Tx;
+use rustc_hash::FxHashMap;
 
 use super::{
     Color, Doc, LAYOUT, ManualGroup, Mode, Rename, TAB_GROUPS, canonicalize_now, effective_mode,
@@ -151,7 +150,7 @@ fn resolve_target(s: &App, snap: &UndoSnapshot<Doc>) -> Option<(Doc, Vec<String>
     doc.group_order.extend(snap_doc.group_order.into_iter().filter(|k| k.starts_with("manual:")));
     prune_manual_meta(&mut doc);
 
-    let rank: HashMap<&str, usize> =
+    let rank: FxHashMap<&str, usize> =
         snap_order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
     let mut sorted = open.clone();
     sorted.sort_by_key(|k| rank.get(k.as_str()).copied().unwrap_or(usize::MAX));

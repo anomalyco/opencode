@@ -1,12 +1,12 @@
 //! Auto-archive sweep and removal-selection helper for New navigation
 //! (`packages/app/src/shell/navigation/archive.ts`, `opencode#67795`).
 
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use opencode_feature_settings::new_navigation::AutoArchive;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::groups::nav_key;
 use super::view_model::{ListView, NavSession, Row, Status, collect_input};
@@ -29,23 +29,29 @@ pub fn auto_archive_candidates(
     sessions: &[Rc<NavSession>],
     auto_archive: AutoArchive,
     now_ms: i64,
-    keep: &HashSet<String>,
+    keep: &FxHashSet<String>,
 ) -> Vec<(ServerKey, String)> {
     let Some(days) = auto_archive_days(auto_archive) else { return Vec::new() };
     let cutoff = now_ms.saturating_sub(days.saturating_mul(DAY_MS));
-    let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+    // Keyed by borrowed `(server, parent id)`; a session's own `key` is `nav_key(server, id)`
+    // (`source::collect_input`), so looking up `(server, id)` finds the same children without
+    // allocating one `nav_key` per subagent.
+    let mut children: FxHashMap<(&str, &str), Vec<usize>> = FxHashMap::default();
     for (i, s) in sessions.iter().enumerate() {
         if let Some(pid) = s.parent_id.as_deref() {
-            children.entry(nav_key(&s.server, pid)).or_default().push(i);
+            children.entry((s.server.as_str(), pid)).or_default().push(i);
         }
     }
     let mut out = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut seen: FxHashSet<&str> = FxHashSet::default();
     for (idx, root) in sessions.iter().enumerate() {
         if root.parent_id.is_some() || root.archived {
             continue;
         }
-        let mut stack = vec![idx];
-        let mut seen: HashSet<&str> = HashSet::new();
+        stack.clear();
+        stack.push(idx);
+        seen.clear();
         let mut eligible = true;
         while let Some(cur) = stack.pop() {
             let s = &sessions[cur];
@@ -59,7 +65,7 @@ pub fn auto_archive_candidates(
                 eligible = false;
                 break;
             }
-            if let Some(kids) = children.get(&*s.key) {
+            if let Some(kids) = children.get(&(s.server.as_str(), s.id.as_str())) {
                 stack.extend(kids.iter().copied());
             }
         }
@@ -73,7 +79,7 @@ pub fn auto_archive_candidates(
 /// What UID to select when `uid` leaves the list: the next row at `<= depth`, else the one before.
 pub fn next_after_removal(view: &ListView, uid: &str) -> Option<String> {
     let idx = view.order.iter().position(|u| u == uid)?;
-    let mut depths: HashMap<&str, usize> = HashMap::new();
+    let mut depths: FxHashMap<&str, usize> = FxHashMap::default();
     for sec in &view.sections {
         for row in &sec.rows {
             let d = match row { Row::Draft(_) => 0, Row::Session(s) => s.depth };
@@ -119,7 +125,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     super::state_mut(s).last_auto_archive = now;
     let input = collect_input(s);
-    let mut keep: HashSet<String> = input.pins.iter().cloned().collect();
+    let mut keep: FxHashSet<String> = input.pins.iter().cloned().collect();
     if let Some(sel) = &input.selected {
         keep.insert(sel.clone());
     }

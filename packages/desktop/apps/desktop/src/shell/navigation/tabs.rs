@@ -1,21 +1,28 @@
 //! New navigation Tabs mode (side and top tabs with pins and manual groups from
 //! `navigation.groups`, `packages/app/src/shell/navigation/tabs.tsx`, `opencode#67793`).
 
-use std::collections::HashSet;
-
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use rune::{El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_theme_opencode::icons as ic;
+use rustc_hash::FxHashSet;
 
-use super::groups::{self, nav_key};
+use super::groups::{self, GroupsDoc};
 use crate::tabs::{Tab, pins};
 use crate::view::sidebar::pinned_area;
 use crate::view::tab_strip;
 use crate::App;
 
 const GROUP_HEAD: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
+
+/// Each tab's manual group id (`None` for drafts and unassigned tabs), resolved once per pass
+/// through one reused `nav_key` buffer instead of one `String` per tab per group.
+fn member_gids<'t, 'd>(doc: &'d GroupsDoc, tabs: impl Iterator<Item = &'t Tab>) -> Vec<Option<&'d str>> {
+    let mut key = String::new();
+    tabs.map(|t| if t.is_draft() { None } else { doc.membership.get(groups::nav_key_in(&mut key, &t.server, &t.id)).map(String::as_str) })
+        .collect()
+}
 
 /// Visible tab UIDs in exact rendered order (pins, then manual groups' tabs, then ungrouped tabs).
 pub fn visible_uids(s: &App) -> Vec<String> {
@@ -27,14 +34,15 @@ pub fn visible_uids(s: &App) -> Vec<String> {
         .iter()
         .filter(|t| s.tab_in_strip(t) && !pins::holds(s, t))
         .collect();
-    let group_ids: HashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
+    let group_ids: FxHashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
+    let gids = member_gids(doc, unpinned.iter().copied());
     for g in &doc.groups {
         let sec_id = format!("tabgroup:{}", g.id);
         if nav.collapsed.contains(&sec_id) {
             continue;
         }
-        for t in &unpinned {
-            if !t.is_draft() && doc.membership.get(&nav_key(&t.server, &t.id)).map(String::as_str) == Some(g.id.as_str()) {
+        for (t, gid) in unpinned.iter().zip(&gids) {
+            if *gid == Some(g.id.as_str()) {
                 let uid = t.uid();
                 if !out.contains(&uid) {
                     out.push(uid);
@@ -42,9 +50,8 @@ pub fn visible_uids(s: &App) -> Vec<String> {
             }
         }
     }
-    for t in &unpinned {
-        let grouped = !t.is_draft()
-            && doc.membership.get(&nav_key(&t.server, &t.id)).is_some_and(|gid| group_ids.contains(gid.as_str()));
+    for (t, gid) in unpinned.iter().zip(&gids) {
+        let grouped = gid.is_some_and(|gid| group_ids.contains(gid));
         if !grouped {
             let uid = t.uid();
             if !out.contains(&uid) {
@@ -59,13 +66,14 @@ pub fn visible_uids(s: &App) -> Vec<String> {
 pub fn vertical(s: &App, p: &Pal) -> El {
     let nav = super::state(s);
     let doc = &nav.groups.doc;
-    let group_ids: HashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
+    let group_ids: FxHashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
     let unpinned: Vec<(usize, &Tab)> = s
         .tabs
         .iter()
         .enumerate()
         .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t))
         .collect();
+    let gids = member_gids(doc, unpinned.iter().map(|&(_, t)| t));
 
     let mut body = col().key("nav-tabs-side").w_full().gap(8.0);
     if let Some(pinned) = pinned_area::vertical(s, p, true) {
@@ -74,8 +82,9 @@ pub fn vertical(s: &App, p: &Pal) -> El {
     for g in &doc.groups {
         let indices: Vec<usize> = unpinned
             .iter()
-            .filter(|(_, t)| !t.is_draft() && doc.membership.get(&nav_key(&t.server, &t.id)).map(String::as_str) == Some(g.id.as_str()))
-            .map(|(i, _)| *i)
+            .zip(&gids)
+            .filter(|(_, gid)| **gid == Some(g.id.as_str()))
+            .map(|((i, _), _)| *i)
             .collect();
         if indices.is_empty() {
             continue;
@@ -141,14 +150,9 @@ pub fn vertical(s: &App, p: &Pal) -> El {
     }
     let ungrouped: Vec<usize> = unpinned
         .iter()
-        .filter(|(_, t)| {
-            t.is_draft()
-                || !doc
-                    .membership
-                    .get(&nav_key(&t.server, &t.id))
-                    .is_some_and(|gid| group_ids.contains(gid.as_str()))
-        })
-        .map(|(i, _)| *i)
+        .zip(&gids)
+        .filter(|(_, gid)| !gid.is_some_and(|gid| group_ids.contains(gid)))
+        .map(|((i, _), _)| *i)
         .collect();
     if !ungrouped.is_empty() {
         body = body.child(sized_strip(s, p, "nav-tabs-ungrouped", &ungrouped));
@@ -188,20 +192,22 @@ fn sized_strip(s: &App, p: &Pal, key: &str, indices: &[usize]) -> El {
 /// Ordered horizontal tab indices + divider breaks for New navigation top-tabs mode.
 pub fn horizontal_strip_indices(s: &App, p: &Pal) -> (Vec<usize>, tab_strip::Sections) {
     let doc = &super::state(s).groups.doc;
-    let group_ids: HashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
+    let group_ids: FxHashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
     let unpinned: Vec<(usize, &Tab)> = s
         .tabs
         .iter()
         .enumerate()
         .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t))
         .collect();
+    let gids = member_gids(doc, unpinned.iter().map(|&(_, t)| t));
     let mut shown = Vec::new();
     let mut sections = tab_strip::Sections::default();
     for g in &doc.groups {
         let members: Vec<usize> = unpinned
             .iter()
-            .filter(|(_, t)| !t.is_draft() && doc.membership.get(&nav_key(&t.server, &t.id)).map(String::as_str) == Some(g.id.as_str()))
-            .map(|(i, _)| *i)
+            .zip(&gids)
+            .filter(|(_, gid)| **gid == Some(g.id.as_str()))
+            .map(|((i, _), _)| *i)
             .collect();
         if members.is_empty() {
             continue;
@@ -214,14 +220,9 @@ pub fn horizontal_strip_indices(s: &App, p: &Pal) -> (Vec<usize>, tab_strip::Sec
     }
     let rest: Vec<usize> = unpinned
         .iter()
-        .filter(|(_, t)| {
-            t.is_draft()
-                || !doc
-                    .membership
-                    .get(&nav_key(&t.server, &t.id))
-                    .is_some_and(|gid| group_ids.contains(gid.as_str()))
-        })
-        .map(|(i, _)| *i)
+        .zip(&gids)
+        .filter(|(_, gid)| !gid.is_some_and(|gid| group_ids.contains(gid)))
+        .map(|((i, _), _)| *i)
         .collect();
     if !shown.is_empty() && !rest.is_empty() {
         let line = el().key("nav-top-rest-divider").size(1.0, 16.0).fill(p.border_muted).a11y_hidden();

@@ -18,9 +18,9 @@
 //! messages Rune has read (their ids, kinds and times, off each page), and finds the oldest message
 //! Desktop holds. The header's step and the Context tab both read from there.
 
-use std::collections::HashMap;
 use std::time::Duration;
 use rune::time::Instant;
+use rustc_hash::FxHashMap;
 
 pub use opencode_kit::model::MessageStub as Stub;
 use opencode_kit::model::MessageStubKind as Kind;
@@ -48,7 +48,7 @@ pub struct Window {
     older: u32,
     /// The server's messages Rune has read, oldest first, and each one's place.
     stubs: Vec<Stub>,
-    places: HashMap<String, usize>,
+    places: FxHashMap<String, usize>,
     start: Start,
     /// Rune has read back to the session's first message.
     first_read: bool,
@@ -111,12 +111,26 @@ impl Window {
         if fresh.is_empty() {
             return;
         }
-        if older {
+        // Keep `places` (id -> index in `stubs`) in step incrementally instead of rebuilding the
+        // whole map (one `String` clone per held message) on every page: an older page shifts
+        // every held index by its length, and only the fresh ids are inserted. `fresh` holds no
+        // id already in `places`, so later duplicates within it still win as in a rebuild.
+        let added = fresh.len();
+        let base = if older {
             self.stubs.splice(0..0, fresh);
+            for at in self.places.values_mut() {
+                *at += added;
+            }
+            0
         } else {
+            let base = self.stubs.len();
             self.stubs.extend(fresh);
+            base
+        };
+        self.places.reserve(added);
+        for (i, s) in self.stubs[base..base + added].iter().enumerate() {
+            self.places.insert(s.id.clone(), base + i);
         }
-        self.places = self.stubs.iter().enumerate().map(|(i, s)| (s.id.clone(), i)).collect();
     }
 }
 
@@ -144,7 +158,7 @@ fn first_read(stubs: &[Stub], before: &[usize], first: usize) -> usize {
 /// Each session's window, by `server -> session`, and where the reader stood at the last poll.
 #[derive(Default)]
 pub struct Windows {
-    map: HashMap<String, HashMap<String, Window>>,
+    map: FxHashMap<String, FxHashMap<String, Window>>,
     reader: Reader,
 }
 
@@ -170,7 +184,7 @@ impl Windows {
         let mut total = self
             .map
             .capacity()
-            .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<HashMap<String, Window>>() + 1);
+            .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<FxHashMap<String, Window>>() + 1);
         for (srv, by_id) in &self.map {
             total = total
                 .saturating_add(srv.capacity())
@@ -247,7 +261,7 @@ impl App {
             .entry(srv)
             .or_default()
             .entry(id.to_owned())
-            .or_insert_with(|| Window { opened, first, older: 0, stubs: vec![], places: HashMap::new(), start: Start::Unknown, first_read: false, sync: Sync::Current });
+            .or_insert_with(|| Window { opened, first, older: 0, stubs: vec![], places: FxHashMap::default(), start: Start::Unknown, first_read: false, sync: Sync::Current });
         if w.sync == Sync::Forgotten {
             (w.opened, w.first, w.older, w.sync) = (opened, first, 0, Sync::Current);
         }

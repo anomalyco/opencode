@@ -4,10 +4,11 @@
 //! (`session.sync(id, { children: true })`), and `session.usage.updated` keeps each total current
 //! while a step or a subagent runs (`session::events`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use opencode_kit::client::Request;
 use opencode_kit::model::SessionInfo;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{App, Source};
 
@@ -202,17 +203,26 @@ impl App {
             return info.cost;
         }
         let mut total = info.cost;
-        let mut level = vec![id];
+        // `level`, `next` and `wide` are reused across levels (`clear` keeps capacity) so a deep
+        // family walk allocates each buffer once instead of once per level.
+        let mut level: Vec<&str> = vec![id];
+        let mut next: Vec<&SessionInfo> = Vec::new();
+        let mut wide: FxHashSet<&str> = FxHashSet::default();
         // A parent cycle can't reach a root, which has no parent; the bound is for depth alone.
         for _ in 0..32 {
-            let wide: HashSet<&str> = if level.len() > 8 { level.iter().copied().collect() } else { HashSet::new() };
+            wide.clear();
+            if level.len() > 8 {
+                wide.extend(level.iter().copied());
+            }
             let member = |p: &str| if wide.is_empty() { level.contains(&p) } else { wide.contains(p) };
-            let next: Vec<&SessionInfo> = sessions.iter().filter(|s| s.parent.as_deref().is_some_and(member)).collect();
+            next.clear();
+            next.extend(sessions.iter().filter(|s| s.parent.as_deref().is_some_and(member)));
             if next.is_empty() {
                 break;
             }
             total += next.iter().map(|s| s.cost).sum::<f64>();
-            level = next.iter().map(|s| s.id.as_str()).collect();
+            level.clear();
+            level.extend(next.iter().map(|s| s.id.as_str()));
         }
         total
     }
@@ -283,7 +293,7 @@ impl App {
         let before = rune::Tracked::version(&self.sessions);
         let mut lineage_changed = first_idx.is_none();
         let mut cost_changed = first_idx.is_none();
-        let mut pushed: HashMap<String, usize> = HashMap::new();
+        let mut pushed: FxHashMap<String, usize> = FxHashMap::default();
         let track_pushed = !rest.is_empty();
         let rows = &mut *self.sessions;
         match first_idx {

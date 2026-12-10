@@ -431,34 +431,27 @@ impl App {
     /// Unique session ids in `ancestor`'s subtree that may hold a permission or form (plus
     /// `ancestor` itself when `include_ancestor` is true).
     pub(crate) fn family_request_ids(&self, ancestor: &str, include_ancestor: bool) -> Vec<String> {
-        let mut ids: Vec<String> = self
-            .request_candidates()
-            .filter(|sid| *sid != ancestor && self.descends(sid, ancestor))
-            .map(str::to_owned)
-            .collect();
+        let mut ids: Vec<&str> =
+            self.request_candidates().filter(|sid| *sid != ancestor && self.descends(sid, ancestor)).collect();
         if include_ancestor || self.request_candidates().any(|sid| sid == ancestor) {
-            ids.push(ancestor.to_owned());
+            ids.push(ancestor);
         }
-        ids.sort();
-        ids.dedup();
-        ids
+        owned_unique(ids)
     }
 
     /// Session ids whose pending requests the Inbox reads and waits on before settling: each
     /// working or request-holding root plus every running or request-holding descendant
     /// (`inbox-model.ts:278-287`, `UP-115`).
     pub(crate) fn inbox_request_ids(&self) -> Vec<String> {
-        let mut ids = Vec::new();
+        let mut ids: Vec<&str> = Vec::new();
         for sid in self.request_candidates() {
             let root = self.root_of(sid);
             if self.session(root).is_some_and(|i| i.parent.is_none()) {
-                ids.push(root.to_owned());
-                ids.push(sid.to_owned());
+                ids.push(root);
+                ids.push(sid);
             }
         }
-        ids.sort();
-        ids.dedup();
-        ids
+        owned_unique(ids)
     }
 
     /// Reads `id`'s open permissions and forms, once per connection (retrying transient errors).
@@ -664,4 +657,13 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let final_settled = active_tab_settled(s, active_open.as_deref());
     rr.poll_stamp.set((!(final_settled && rr.has_timers())).then(|| stamp_of(s, final_settled)));
     false
+}
+
+/// Sorted, deduplicated owned copies of `ids`. Sorting and deduplicating the borrowed `&str`s
+/// first (same `Ord` as `String`; equal `&str`s are indistinguishable, so the unstable sort's
+/// result is deterministic) allocates one `String` per unique id instead of one per candidate.
+fn owned_unique(mut ids: Vec<&str>) -> Vec<String> {
+    ids.sort_unstable();
+    ids.dedup();
+    ids.into_iter().map(str::to_owned).collect()
 }

@@ -354,7 +354,9 @@ pub fn remember_auto(s: &mut App) -> bool {
 pub fn reorder(s: &mut App, keys: &[String]) {
     let rank: FxHashMap<&str, usize> = keys.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
     let mut tabs: Vec<Tab> = s.tabs.to_vec();
-    tabs.sort_by_key(|t| rank.get(tab_key(t).as_str()).copied().unwrap_or(usize::MAX));
+    // `tab_key` allocates: cache each tab's rank once (still a stable sort) rather than building
+    // two keys per comparison.
+    tabs.sort_by_cached_key(|t| rank.get(tab_key(t).as_str()).copied().unwrap_or(usize::MAX));
     if tabs != *s.tabs {
         *s.tabs = tabs;
         s.save_tabs();

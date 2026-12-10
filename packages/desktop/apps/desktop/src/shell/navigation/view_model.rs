@@ -2,12 +2,12 @@
 //! (`packages/app/src/shell/navigation/view.ts`, `opencode#67793`).
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings, ShowWindow};
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::groups::nav_key;
+use super::groups::nav_key_in;
 pub use super::model::*;
 pub use super::source::collect_input;
 
@@ -61,16 +61,18 @@ fn section_since(
     days.map(|d| input.now.saturating_sub(d.saturating_mul(DAY_MS)))
 }
 
-fn family_requests(sessions: &[Rc<NavSession>], subagents: bool) -> HashMap<usize, FamilyRequest> {
+fn family_requests(sessions: &[Rc<NavSession>], subagents: bool) -> FxHashMap<usize, FamilyRequest> {
     if !sessions.iter().any(|s| matches!(s.status, Status::Approval | Status::Question)) {
-        return HashMap::new();
+        return FxHashMap::default();
     }
-    let by_key: HashMap<&str, usize> = if !subagents {
+    let by_key: FxHashMap<&str, usize> = if !subagents {
         sessions.iter().enumerate().map(|(i, s)| (&*s.key, i)).collect()
     } else {
-        HashMap::new()
+        FxHashMap::default()
     };
-    let mut out: HashMap<usize, FamilyRequest> = HashMap::new();
+    let mut out: FxHashMap<usize, FamilyRequest> = FxHashMap::default();
+    let mut seen: FxHashSet<usize> = FxHashSet::default();
+    let mut pkey = String::new();
     let mut record = |target: usize, req: FamilyRequest| {
         out.entry(target)
             .and_modify(|cur| {
@@ -87,12 +89,11 @@ fn family_requests(sessions: &[Rc<NavSession>], subagents: bool) -> HashMap<usiz
         let req = FamilyRequest { kind: s.status, since: s.request_since.unwrap_or(s.activity) };
         record(idx, req);
         if !subagents && s.parent_id.is_some() {
-            let mut seen = HashSet::with_capacity(8);
+            seen.clear();
             seen.insert(idx);
             let mut cur = idx;
             while let Some(pid) = sessions[cur].parent_id.as_deref() {
-                let pkey = nav_key(&sessions[cur].server, pid);
-                let Some(&pidx) = by_key.get(pkey.as_str()) else { break };
+                let Some(&pidx) = by_key.get(nav_key_in(&mut pkey, &sessions[cur].server, pid)) else { break };
                 if !seen.insert(pidx) {
                     break;
                 }
@@ -119,12 +120,13 @@ struct AncestorState {
 
 fn resolve_ancestors(
     sessions: &[Rc<NavSession>],
-    by_key: &HashMap<&str, usize>,
+    by_key: &FxHashMap<&str, usize>,
     is_hidden: &dyn Fn(&NavSession) -> bool,
 ) -> Vec<AncestorState> {
     let n = sessions.len();
     let mut out = vec![AncestorState::default(); n];
-    let mut seen = HashSet::with_capacity(8);
+    let mut seen: FxHashSet<usize> = FxHashSet::with_capacity_and_hasher(8, Default::default());
+    let mut pkey = String::new();
     for (idx, slot) in out.iter_mut().enumerate() {
         if sessions[idx].parent_id.is_none() {
             continue;
@@ -134,8 +136,7 @@ fn resolve_ancestors(
         let mut cur = idx;
         let mut state = AncestorState::default();
         while let Some(pid) = sessions[cur].parent_id.as_deref() {
-            let pkey = nav_key(&sessions[cur].server, pid);
-            let Some(&pidx) = by_key.get(pkey.as_str()) else {
+            let Some(&pidx) = by_key.get(nav_key_in(&mut pkey, &sessions[cur].server, pid)) else {
                 state.missing = true;
                 break;
             };
@@ -191,7 +192,7 @@ impl Spec {
 
 struct FlattenCtx<'a> {
     input: &'a ViewInput,
-    children: &'a HashMap<usize, Vec<usize>>,
+    children: &'a FxHashMap<usize, Vec<usize>>,
     must_show: &'a [bool],
     listed_below: &'a dyn Fn(usize) -> bool,
     cmp_recent: &'a dyn Fn(&usize, &usize) -> Ordering,
@@ -243,10 +244,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let listed = |s: &NavSession| settings.subagents || s.parent_id.is_none();
 
     let need_by_key = settings.subagents || !input.pins.is_empty();
-    let by_key: HashMap<&str, usize> = if need_by_key {
+    let by_key: FxHashMap<&str, usize> = if need_by_key {
         input.sessions.iter().enumerate().map(|(i, s)| (&*s.key, i)).collect()
     } else {
-        HashMap::new()
+        FxHashMap::default()
     };
 
     let ancestors = if settings.subagents {
@@ -279,7 +280,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         !eff_archived(idx, s) && !eff_hidden(idx, s)
     };
 
-    let pin_set: HashSet<&str> = input.pins.iter().map(String::as_str).collect();
+    let pin_set: FxHashSet<&str> = input.pins.iter().map(String::as_str).collect();
     let selected_key = input.selected.as_deref();
 
     let mut zones: Vec<Option<Zone>> = Vec::with_capacity(n);
@@ -311,16 +312,16 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     }
 
     let mut parent_idx: Vec<Option<usize>> = vec![None; n];
-    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut children: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
     if settings.subagents {
+        let mut pkey = String::new();
         for (idx, s) in input.sessions.iter().enumerate() {
             let Some(oz) = zones[idx] else { continue };
             if oz == Zone::Pinned {
                 continue;
             }
             let Some(pid) = s.parent_id.as_deref() else { continue };
-            let pkey = nav_key(&s.server, pid);
-            let Some(&pidx) = by_key.get(pkey.as_str()) else { continue };
+            let Some(&pidx) = by_key.get(nav_key_in(&mut pkey, &s.server, pid)) else { continue };
             let Some(pz) = zones[pidx] else { continue };
             if (pz == Zone::Archived) == (oz == Zone::Archived) {
                 parent_idx[idx] = Some(pidx);
@@ -329,7 +330,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
     }
 
-    let manual_rank: HashMap<&str, usize> = input.groups.order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
+    let manual_rank: FxHashMap<&str, usize> = input.groups.order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
     let cmp_recent = |&a: &usize, &b: &usize| {
         let (sa, sb) = (&input.sessions[a], &input.sessions[b]);
         sb.activity.cmp(&sa.activity).then_with(|| sa.key.cmp(&sb.key))
@@ -350,8 +351,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     fn compute_must_show(
         idx: usize,
         input: &ViewInput,
-        requests: &HashMap<usize, FamilyRequest>,
-        children: &HashMap<usize, Vec<usize>>,
+        requests: &FxHashMap<usize, FamilyRequest>,
+        children: &FxHashMap<usize, Vec<usize>>,
         cache: &mut [Option<bool>],
     ) -> bool {
         if let Some(v) = cache[idx] {
@@ -445,7 +446,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     ];
 
     // User-created manual groups always show first, regardless of GroupBy (`model.ts:12`, `opencode#67795`).
-    let group_ids: HashSet<&str> = input.groups.groups.iter().map(|g| g.id.as_str()).collect();
+    let group_ids: FxHashSet<&str> = input.groups.groups.iter().map(|g| g.id.as_str()).collect();
     for g in &input.groups.groups {
         let mut members: Vec<usize> = body_sessions.iter().copied()
             .filter(|&idx| input.groups.membership.get(&*input.sessions[idx].key).map(String::as_str) == Some(g.id.as_str()))
@@ -479,34 +480,57 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             specs.push(Spec::sessions("status:recent", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Recent)), build_entries(rec, &cmp_recent)));
         }
         GroupBy::Project => {
-            let mut buckets: HashMap<String, (usize, Option<String>, String, Vec<usize>)> = HashMap::new();
+            // Buckets borrow `(server, project)`: the section id, owned project id and name are built
+            // once per bucket (its first session, as before) instead of once per session.
+            let mut buckets: FxHashMap<Option<(&str, &str)>, (usize, Option<String>, String, Vec<usize>)> = FxHashMap::default();
             for idx in ungrouped_sessions {
                 let s = &input.sessions[idx];
-                let (bid, rank, project_id, name) = match s.project_id.as_deref() {
-                    Some(pid) => {
-                        let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
-                            .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
-                        (format!("project:{}", nav_key(&s.server, pid)), 0usize, Some(pid.to_owned()), name)
-                    }
-                    None => ("project:none".to_owned(), 1usize, None, String::new()),
-                };
-                buckets.entry(bid).or_insert_with(|| (rank, project_id, name, Vec::new())).3.push(idx);
+                let pid = s.project_id.as_deref();
+                buckets
+                    .entry(pid.map(|pid| (s.server.as_str(), pid)))
+                    .or_insert_with(|| match pid {
+                        Some(pid) => {
+                            let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
+                                .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
+                            (0usize, Some(pid.to_owned()), name, Vec::new())
+                        }
+                        None => (1usize, None, String::new(), Vec::new()),
+                    })
+                    .3
+                    .push(idx);
             }
-            let mut ordered: Vec<_> = buckets.into_iter().collect();
+            let mut ordered: Vec<(String, _)> = buckets
+                .into_iter()
+                .map(|(key, bucket)| {
+                    let id = match key {
+                        Some((server, pid)) => format!("project:{server}\0{pid}"),
+                        None => "project:none".to_owned(),
+                    };
+                    (id, bucket)
+                })
+                .collect();
             ordered.sort_unstable_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.2, &b.1.2)).then_with(|| a.0.cmp(&b.0)));
             for (id, (_, project_id, name, list)) in ordered {
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Project { project_id, name }), build_entries(list, &cmp_recent)));
             }
         }
         GroupBy::Server => {
-            let mut buckets: HashMap<String, (usize, String, Vec<usize>)> = HashMap::new();
+            // Buckets borrow the server key: rank, name and section id are resolved once per server.
+            let mut buckets: FxHashMap<&str, (usize, String, Vec<usize>)> = FxHashMap::default();
             for idx in ungrouped_sessions {
                 let s = &input.sessions[idx];
-                let rank = input.servers.iter().position(|srv| srv.key == s.server).unwrap_or(input.servers.len());
-                let name = input.servers.get(rank).map_or_else(|| s.server.as_str().to_owned(), |srv| srv.name.clone());
-                buckets.entry(format!("server:{}", s.server.as_str())).or_insert_with(|| (rank, name, Vec::new())).2.push(idx);
+                buckets
+                    .entry(s.server.as_str())
+                    .or_insert_with(|| {
+                        let rank = input.servers.iter().position(|srv| srv.key == s.server).unwrap_or(input.servers.len());
+                        let name = input.servers.get(rank).map_or_else(|| s.server.as_str().to_owned(), |srv| srv.name.clone());
+                        (rank, name, Vec::new())
+                    })
+                    .2
+                    .push(idx);
             }
-            let mut ordered: Vec<_> = buckets.into_iter().collect();
+            let mut ordered: Vec<(String, _)> =
+                buckets.into_iter().map(|(server, bucket)| (format!("server:{server}"), bucket)).collect();
             ordered.sort_unstable_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.1, &b.1.1)).then_with(|| a.0.cmp(&b.0)));
             for (id, (_, name, list)) in ordered {
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Server { name }), build_entries(list, &cmp_recent)));
@@ -577,7 +601,7 @@ fn finish(
     item: Spec,
     input: &ViewInput,
     settings: &NavigationSettings,
-    requests: &HashMap<usize, FamilyRequest>,
+    requests: &FxHashMap<usize, FamilyRequest>,
     status_of: &dyn Fn(usize, &NavSession) -> Status,
     make_session_row: &dyn Fn(usize, usize, Vec<SubagentMore>) -> Row,
 ) -> Section {

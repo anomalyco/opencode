@@ -1,12 +1,12 @@
 //! Live `App` source collector and per-window `NavSession` memo cache for New navigation
 //! (`packages/app/src/shell/navigation/source.ts`, `opencode#67793`).
 
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use opencode_kit::model::{Pending, Project, SessionInfo};
 use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::groups::nav_key;
 use super::view_model::{NavDraft, NavProject, NavServer, NavSession, Status, ViewInput};
@@ -27,7 +27,7 @@ pub(crate) struct SessionCache {
     server: Option<ServerKey>,
     projects_stamp: ProjectStamp,
     projects: Option<Rc<[NavProject]>>,
-    by_id: HashMap<Box<str>, CachedSession>,
+    by_id: FxHashMap<Box<str>, CachedSession>,
 }
 
 impl SessionCache {
@@ -67,9 +67,9 @@ impl SessionCache {
 
 fn resolve_project<'a>(
     s: &'a App,
-    info: &SessionInfo,
-    proj_by_id: &HashMap<&'a str, &'a Project>,
-    dir_cache: &mut HashMap<(String, String), Option<&'a Project>>,
+    info: &'a SessionInfo,
+    proj_by_id: &FxHashMap<&'a str, &'a Project>,
+    dir_cache: &mut FxHashMap<(&'a str, &'a str), Option<&'a Project>>,
 ) -> Option<&'a Project> {
     if !info.project.is_empty()
         && info.project != "global"
@@ -78,13 +78,8 @@ fn resolve_project<'a>(
     {
         return Some(p);
     }
-    let key = (info.project.as_str().to_owned(), info.directory.clone());
-    if let Some(&cached) = dir_cache.get(&key) {
-        return cached;
-    }
-    let resolved = s.project_for_session(info);
-    dir_cache.insert(key, resolved);
-    resolved
+    // Borrowed `(project, directory)` key: cache hits allocate nothing, misses insert once.
+    *dir_cache.entry((info.project.as_str(), info.directory.as_str())).or_insert_with(|| s.project_for_session(info))
 }
 
 /// Builds a [`ViewInput`] from live [`App`] state, reusing unchanged `Rc<NavSession>` entries
@@ -98,8 +93,10 @@ pub fn collect_input(s: &App) -> ViewInput {
         .map(|e| NavServer { key: e.key(), name: crate::servers::registry::label(&e.conn) })
         .collect();
 
-    let mut running_by_parent: HashMap<&str, usize> = HashMap::with_capacity(s.running.len());
-    let mut busy_ids: HashSet<&str> = HashSet::with_capacity(s.running.len().saturating_mul(2).saturating_add(4));
+    let mut running_by_parent: FxHashMap<&str, usize> =
+        FxHashMap::with_capacity_and_hasher(s.running.len(), Default::default());
+    let mut busy_ids: FxHashSet<&str> =
+        FxHashSet::with_capacity_and_hasher(s.running.len().saturating_mul(2).saturating_add(4), Default::default());
     for rid in &s.running {
         busy_ids.insert(rid.as_str());
         busy_ids.insert(s.root_of(rid));
@@ -122,7 +119,7 @@ pub fn collect_input(s: &App) -> ViewInput {
     }
 
     let show_subagents = s.settings.new_navigation.subagents;
-    let mut requests_by_id: HashMap<&str, (bool, bool)> = HashMap::new();
+    let mut requests_by_id: FxHashMap<&str, (bool, bool)> = FxHashMap::default();
     if !s.requests.is_empty() {
         let sent = s.kernel.slots.get(&crate::permission::PERMISSION_SENT);
         for (session, req_id) in &s.requests {
@@ -189,15 +186,15 @@ pub fn collect_input(s: &App) -> ViewInput {
             built
         }
     };
-    let mut proj_by_id: Option<HashMap<&str, &Project>> = None;
-    let mut dir_cache: HashMap<(String, String), Option<&Project>> = HashMap::new();
+    let mut proj_by_id: Option<FxHashMap<&str, &Project>> = None;
+    let mut dir_cache: FxHashMap<(&str, &str), Option<&Project>> = FxHashMap::default();
 
     // Chain the separately loaded archived roots (`inbox_archived()`) so New Navigation's
     // "Show archived" section stays populated with `archived=false` on `SESSION_INDEX_PATH`.
     let raw_sessions = rune::Tracked::untracked(&s.sessions);
     let archived_extra = s.inbox_archived().iter().filter(|a| s.session_untracked(&a.id).is_none());
     let mut sessions: Vec<Rc<NavSession>> = Vec::with_capacity(raw_sessions.len() + s.inbox_archived().len());
-    let mut tabs_by_id: HashMap<&str, _> = HashMap::with_capacity(s.tabs.len());
+    let mut tabs_by_id: FxHashMap<&str, _> = FxHashMap::with_capacity_and_hasher(s.tabs.len(), Default::default());
     for tab in s.tabs.iter() {
         if !tab.is_draft() && tab.server == here {
             tabs_by_id.entry(tab.id.as_str()).or_insert(tab);
@@ -363,7 +360,7 @@ pub fn collect_input(s: &App) -> ViewInput {
 
     cache.projects_stamp = projects_stamp;
     if cache.by_id.len() > sessions.len().saturating_mul(2).max(64) {
-        let live: HashSet<&str> = sessions.iter().map(|n| n.id.as_str()).collect();
+        let live: FxHashSet<&str> = sessions.iter().map(|n| n.id.as_str()).collect();
         cache.by_id.retain(|id, _| live.contains(&**id));
     }
     drop(cache);

@@ -2,7 +2,7 @@
 //! (`packages/app/src/shell/navigation/groups.ts`, `opencode#67793`), persisted globally under
 //! `opencode.global.dat` key `"navigation.groups"`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use opencode_feature_tab_groups::{Rename, RenameEffect, RenameEvent};
 use opencode_i18n::t;
@@ -10,6 +10,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{Item, Menu};
 use rune::{Color, El, Key, TextEdit, TextStyle, Tx, row};
+use rustc_hash::FxHashSet;
 use serde_json::{Value, json};
 
 use crate::App;
@@ -23,10 +24,21 @@ pub const RENAME_FIELD: &str = "nav-group-name";
 
 /// Canonical session key used across New navigation: `"<server>\0<session_id>"`.
 pub fn nav_key(server: &ServerKey, session_id: &str) -> String {
-    format!("{}\0{session_id}", server.as_str())
+    let mut key = String::with_capacity(server.as_str().len() + 1 + session_id.len());
+    nav_key_in(&mut key, server, session_id);
+    key
 }
 
-
+/// Writes [`nav_key`] into `buf` (reusing its capacity) and borrows it, so hot lookups that
+/// only read the key allocate once per pass instead of once per probe.
+#[inline]
+pub fn nav_key_in<'a>(buf: &'a mut String, server: &ServerKey, session_id: &str) -> &'a str {
+    buf.clear();
+    buf.push_str(server.as_str());
+    buf.push('\0');
+    buf.push_str(session_id);
+    buf
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavGroup {
@@ -47,8 +59,8 @@ fn without_empty(groups: Vec<NavGroup>, membership: &HashMap<String, String>, le
     if left.is_empty() {
         return groups;
     }
-    let used: HashSet<&str> = membership.values().map(String::as_str).collect();
-    let emptied: HashSet<&str> = left.iter().map(String::as_str).filter(|id| !used.contains(*id)).collect();
+    let used: FxHashSet<&str> = membership.values().map(String::as_str).collect();
+    let emptied: FxHashSet<&str> = left.iter().map(String::as_str).filter(|id| !used.contains(*id)).collect();
     if emptied.is_empty() {
         return groups;
     }
