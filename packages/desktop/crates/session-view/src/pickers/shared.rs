@@ -212,7 +212,13 @@ impl ParsedModels {
 
     pub(super) fn rebuild_index(&mut self, prev_meta: Option<&HashMap<Box<str>, ModelMeta>>) {
         let mut by_key: Vec<u32> = (0..self.models.len()).filter_map(|i| u32::try_from(i).ok()).collect();
-        by_key.sort_by(|&a, &b| self.models[a as usize].key.as_ref().cmp(self.models[b as usize].key.as_ref()));
+        by_key.sort_unstable_by(|&a, &b| {
+            self.models[a as usize]
+                .key
+                .as_ref()
+                .cmp(self.models[b as usize].key.as_ref())
+                .then_with(|| a.cmp(&b))
+        });
         self.by_key = by_key.into_boxed_slice();
         if let Some(prev) = prev_meta {
             let mut next_meta = vec![ModelMeta::default(); self.models.len()].into_boxed_slice();
@@ -307,7 +313,7 @@ impl ParsedModels {
             let mut merged = Vec::with_capacity(self.extra_meta.len() + extra_updates.len());
             merged.extend(std::mem::take(&mut self.extra_meta).into_vec());
             merged.extend(extra_updates);
-            merged.sort_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
+            merged.sort_unstable_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
             self.extra_meta = merged.into_boxed_slice();
         }
         self.recount_meta();

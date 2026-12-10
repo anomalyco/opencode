@@ -124,7 +124,7 @@ fn worktrees(s: &dyn SettingsHost, only: Option<&str>) -> Vec<Worktree> {
 
 fn sessions_in<'a>(s: &'a dyn SettingsHost, dir: &str) -> Vec<&'a SessionInfo> {
     let mut list: Vec<&SessionInfo> = s.sessions().iter().filter(|x| x.archived.is_none() && contains(dir, &x.directory)).collect();
-    list.sort_by_key(|a| std::cmp::Reverse(a.updated));
+    list.sort_unstable_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
     list
 }
 
@@ -139,7 +139,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 
 fn inventory(s: &dyn SettingsHost) -> Vec<&Project> {
     let mut list: Vec<_> = s.projects().iter().collect();
-    list.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| a.id.cmp(&b.id)));
+    list.sort_unstable_by(|a, b| b.active.cmp(&a.active).then_with(|| a.id.cmp(&b.id)));
     list
 }
 

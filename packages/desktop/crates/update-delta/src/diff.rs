@@ -668,7 +668,7 @@ fn scan_tree(root: &Path) -> Result<ScannedTree, String> {
     let mut entries = BTreeMap::new();
     let mut hash_buf = vec![0u8; IO_BUF_BYTES];
     walk_dir(root, "", &mut dirs, &mut entries, &mut hash_buf)?;
-    dirs.sort();
+    dirs.sort_unstable();
     Ok(ScannedTree { dirs, entries })
 }
 
@@ -679,14 +679,14 @@ fn walk_dir(
     entries: &mut BTreeMap<String, ScannedEntry>,
     hash_buf: &mut [u8],
 ) -> Result<(), String> {
-    let mut children: Vec<fs::DirEntry> = fs::read_dir(current)
+    let mut children: Vec<(std::ffi::OsString, fs::DirEntry)> = fs::read_dir(current)
         .map_err(|e| format!("could not read dir {}: {e}", current.display()))?
+        .map(|entry| entry.map(|e| (e.file_name(), e)))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("could not list {}: {e}", current.display()))?;
-    children.sort_by_key(fs::DirEntry::file_name);
+    children.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
-    for child in children {
-        let name = child.file_name();
+    for (name, child) in children {
         let Some(name_str) = name.to_str() else {
             return Err(format!("non-UTF-8 file name under {}", current.display()));
         };

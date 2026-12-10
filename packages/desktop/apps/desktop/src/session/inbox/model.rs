@@ -155,7 +155,13 @@ impl App {
         list.extend(self.sidebar_inbox.servers.iter().filter(|(key, _)| shown(key)).flat_map(|(server, rows)| rows.iter().map(move |r| r.entry(server))));
         // Ties follow listed server order (`inbox-model.ts:164-166`, `:228`, `opencode#67520`).
         let place = |e: &Entry<'_>| listed.iter().position(|l| l.key == *e.server).unwrap_or(usize::MAX);
-        list.sort_by_key(|e| (std::cmp::Reverse(e.active_ms), place(e)));
+        list.sort_unstable_by(|a, b| {
+            b.active_ms
+                .cmp(&a.active_ms)
+                .then_with(|| place(a).cmp(&place(b)))
+                .then_with(|| a.server.cmp(b.server))
+                .then_with(|| a.session.id.cmp(&b.session.id))
+        });
         list
     }
 
@@ -248,13 +254,29 @@ impl App {
         // An archived session that asks for something joins Needs attention until it's answered,
         // then goes back to Archived (`inbox.tsx` `sections`, opencode#66327).
         let mut needs: Vec<_> = rest.iter().filter(|e| e.waiting()).copied().collect();
-        needs.sort_by_key(|e| e.since.unwrap_or(i64::MAX));
-        let mut settled: Vec<_> = active().filter(|e| matches!(e.status, InboxStatus::Done | InboxStatus::Failed | InboxStatus::Ready) && super::cutoff::passes(e.session, e.since, super::cutoff::for_server(self, e.server))).collect();
-        settled.sort_by_key(|e| std::cmp::Reverse(e.since.unwrap_or(0)));
+        needs.sort_unstable_by(|a, b| {
+            a.since
+                .unwrap_or(i64::MAX)
+                .cmp(&b.since.unwrap_or(i64::MAX))
+                .then_with(|| b.active_ms.cmp(&a.active_ms))
+                .then_with(|| a.server.cmp(b.server))
+                .then_with(|| a.session.id.cmp(&b.session.id))
+        });
+        let mut settled: Vec<(usize, Entry<'_>)> = active()
+            .filter(|e| matches!(e.status, InboxStatus::Done | InboxStatus::Failed | InboxStatus::Ready) && super::cutoff::passes(e.session, e.since, super::cutoff::for_server(self, e.server)))
+            .enumerate()
+            .collect();
+        fn settled_cmp((ia, a): &(usize, Entry<'_>), (ib, b): &(usize, Entry<'_>)) -> std::cmp::Ordering {
+            b.since.unwrap_or(0).cmp(&a.since.unwrap_or(0)).then_with(|| ia.cmp(ib))
+        }
         let more = settled.len() > RECENT_LIMIT;
-        if !expanded { settled.truncate(RECENT_LIMIT); }
+        if !expanded && more {
+            settled.select_nth_unstable_by(RECENT_LIMIT, settled_cmp);
+            settled.truncate(RECENT_LIMIT);
+        }
+        settled.sort_unstable_by(settled_cmp);
         let pinned = top.len();
-        let recent: Vec<_> = top.into_iter().map(|(_, e)| e).chain(settled).collect();
+        let recent: Vec<_> = top.into_iter().map(|(_, e)| e).chain(settled.into_iter().map(|(_, e)| e)).collect();
         // `time.updated` moves with every message of a run, so Working keeps run-start order.
         let mut working: Vec<_> = active().filter(|e| e.status == InboxStatus::Working).collect();
         working.sort_unstable_by(|a, b| {
@@ -262,7 +284,15 @@ impl App {
             start(a).cmp(&start(b)).then_with(|| a.session.id.cmp(&b.session.id))
         });
         let mut filed: Vec<_> = rest.iter().filter(|e| e.session.archived.is_some() && !e.waiting() && (self.inbox_selected(e) || super::cutoff::archived_passes(e.session, super::cutoff::for_server(self, e.server)))).copied().collect();
-        filed.sort_by_key(|e| std::cmp::Reverse(e.session.archived.unwrap_or(0)));
+        filed.sort_unstable_by(|a, b| {
+            b.session
+                .archived
+                .unwrap_or(0)
+                .cmp(&a.session.archived.unwrap_or(0))
+                .then_with(|| b.active_ms.cmp(&a.active_ms))
+                .then_with(|| a.server.cmp(b.server))
+                .then_with(|| a.session.id.cmp(&b.session.id))
+        });
         let selected_archived = filed.iter().position(|e| self.inbox_selected(e));
         let listed = peek_slice(&filed, archived, selected_archived);
         let shown = |e: &Entry<'_>| [&needs[..], &recent[..], &working[..], listed].iter().any(|g| g.iter().any(|x| x.server == e.server && x.session.id == e.session.id));

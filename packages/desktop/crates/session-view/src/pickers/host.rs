@@ -500,7 +500,7 @@ pub trait PickerHost: ComposerHost {
 }
 
 /// Groups `models` by provider id in the order each provider first appears.
-fn group_by_provider<'a>(models: Vec<&'a Model>) -> Vec<(String, Vec<&'a Model>)> {
+fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(String, Vec<&'a Model>)> {
     let mut out: Vec<(String, Vec<&'a Model>)> = Vec::new();
     for m in models {
         match out.iter_mut().find(|(p, _)| *p == m.provider) {
@@ -541,9 +541,13 @@ fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
                 let fields = [m.name.as_str(), m.group.as_ref(), m.provider.as_str(), m.id.as_str()];
                 search::score(&pk.search.text, &fields).map(|score| (score, m))
             });
-        let mut kept = collapse_aliases(hits, current, &pk.prefs);
-        kept.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| newest_first(a.1, b.1)));
-        (Vec::new(), Vec::new(), group_by_provider(kept.into_iter().map(|(_, m)| m).collect()))
+        let mut kept: Vec<(usize, i64, &Model)> = collapse_aliases(hits, current, &pk.prefs)
+            .into_iter()
+            .enumerate()
+            .map(|(seq, (score, m))| (seq, score, m))
+            .collect();
+        kept.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| newest_first(a.2, b.2)).then_with(|| a.0.cmp(&b.0)));
+        (Vec::new(), Vec::new(), group_by_provider(kept.into_iter().map(|(_, _, m)| m)))
     } else {
         let prefs = &pk.prefs;
         let find = |k: &str| {
@@ -560,14 +564,17 @@ fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
             current,
             prefs,
         );
-        let mut rest = dedup_aliases(
+        let mut rest: Vec<(usize, &Model)> = dedup_aliases(
             pk.catalog.models.iter()
                 .filter(|m| !m.is_speed && pk.visible(m) && !favorites.iter().chain(&recent).any(|x| same_name(m, x))),
             current,
             prefs,
-        );
-        rest.sort_by(|a, b| provider_rank(a).cmp(&provider_rank(b)).then_with(|| newest_first(a, b)));
-        (favorites, recent, group_by_provider(rest))
+        )
+        .into_iter()
+        .enumerate()
+        .collect();
+        rest.sort_unstable_by(|&(ia, a), &(ib, b)| cmp_provider_rank(a, b).then_with(|| newest_first(a, b)).then_with(|| ia.cmp(&ib)));
+        (favorites, recent, group_by_provider(rest.into_iter().map(|(_, m)| m)))
     };
 
     let split = opencode_kit::model::split_free_models(raw_groups);
@@ -594,6 +601,19 @@ fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
 /// Desktop's `popularProviders` (`providers/catalog/order.ts`), which lead the list in this order.
 // `packages/app/src/providers/catalog/order.ts` (`opencode#66736`).
 const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
+
+fn cmp_fold(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        return a.as_bytes().iter().map(u8::to_ascii_lowercase).cmp(b.as_bytes().iter().map(u8::to_ascii_lowercase));
+    }
+    a.to_lowercase().cmp(&b.to_lowercase())
+}
+
+fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {
+    let pa = POPULAR.iter().position(|p| *p == a.provider).unwrap_or(POPULAR.len());
+    let pb = POPULAR.iter().position(|p| *p == b.provider).unwrap_or(POPULAR.len());
+    pa.cmp(&pb).then_with(|| if pa == POPULAR.len() { cmp_fold(&a.group, &b.group) } else { std::cmp::Ordering::Equal })
+}
 
 /// Where a model's provider goes: a popular one by its place, the rest after them by name.
 pub(super) fn provider_rank(m: &Model) -> (usize, String) {

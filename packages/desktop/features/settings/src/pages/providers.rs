@@ -228,7 +228,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         .iter()
         .filter(|pi| pi.id != "opencode" || managed.is_some() || console_connected || paid(&pi.id))
         .collect();
-    connected.sort_by_key(|pi| pi.id != "opencode-go");
+    if let Some(pos) = connected.iter().position(|pi| pi.id == "opencode-go") {
+        connected[..=pos].rotate_right(1);
+    }
     let displayed: Vec<&ProviderRow> = match &managed {
         Some(cg) => connected.iter().copied().filter(|pi| pi.id == cg.root_id || !cg.ids.contains(&pi.id)).collect(),
         None => connected.clone(),
@@ -246,7 +248,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         catalog(p, "connected-providers", rows)
     };
     let ids: Vec<&str> = connected.iter().map(|pi| pi.id.as_str()).collect();
-    let mut popular: Vec<(String, String)> = integrations
+    let mut popular: Vec<(usize, String, String)> = integrations
         .iter()
         .filter(|i| POPULAR.contains(&i.id.as_str()))
         // OpenCode Go connects through OpenCode, so it is listed only for someone who has saved a Go
@@ -259,9 +261,10 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 !ids.contains(&i.id.as_str())
             }
         })
-        .map(|i| (i.id.clone(), i.name.clone()))
+        .enumerate()
+        .map(|(seq, i)| (seq, i.id.clone(), i.name.clone()))
         .collect();
-    popular.sort_by_key(|(id, _)| POPULAR.iter().position(|p| p == id));
+    popular.sort_unstable_by_key(|(seq, id, _)| (POPULAR.iter().position(|p| p == id), *seq));
     let more_words = t!("dialog.provider.viewAll");
     let more = text(more_words)
         .key("settings-providers-view-all")
@@ -286,7 +289,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                     p,
                     "popular-providers-section",
                     Some(t!("settings.providers.section.popular")),
-                    catalog(p, "popular-providers", popular.iter().map(|(id, name)| popular_row::<H>(p, id, name)).collect()),
+                    catalog(p, "popular-providers", popular.iter().map(|(_, id, name)| popular_row::<H>(p, id, name)).collect()),
                 ))
                 .child(more),
         );

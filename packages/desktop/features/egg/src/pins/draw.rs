@@ -130,9 +130,9 @@ impl Pins {
         let mut flat = std::mem::take(&mut s.flat);
         flat.clear();
         flat.extend(s.loose.iter().filter(|(_, pop)| *pop <= 0.06).map(|(i, _)| *i));
-        flat.sort_by(|&a, &b| {
-            let (a, b) = (&self.pins[a], &self.pins[b]);
-            (a.x * tx + a.y * ty - (b.x * tx + b.y * ty)).total_cmp(&0.0)
+        flat.sort_unstable_by(|&a, &b| {
+            let (pa, pb) = (&self.pins[a], &self.pins[b]);
+            (pa.x * tx + pa.y * ty - (pb.x * tx + pb.y * ty)).total_cmp(&0.0).then_with(|| a.cmp(&b))
         });
         for &i in &flat {
             self.draw_cube(back, i, 1.0, colors);
@@ -140,7 +140,7 @@ impl Pins {
         s.flat = flat;
         front.begin();
         s.loose.retain(|(_, pop)| *pop > 0.06);
-        s.loose.sort_by(|a, b| a.1.total_cmp(&b.1));
+        s.loose.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         for k in 0..s.loose.len() {
             let (i, pop) = s.loose[k];
             self.draw_cube(front, i, 1.0 + pop * 1.6, colors);
@@ -192,9 +192,11 @@ impl Pins {
         if s.orders[key].is_empty() {
             let mut order: Vec<usize> = (0..self.pins.len()).collect();
             let pins = &self.pins;
-            order.sort_by(|&a, &b| {
-                let (a, b) = (&pins[a], &pins[b]);
-                (f64::from(a.c) * sx + f64::from(a.r) * sy - (f64::from(b.c) * sx + f64::from(b.r) * sy)).total_cmp(&0.0)
+            order.sort_unstable_by(|&a, &b| {
+                let (pa, pb) = (&pins[a], &pins[b]);
+                (f64::from(pa.c) * sx + f64::from(pa.r) * sy - (f64::from(pb.c) * sx + f64::from(pb.r) * sy))
+                    .total_cmp(&0.0)
+                    .then_with(|| a.cmp(&b))
             });
             s.orders[key] = order;
         }

@@ -129,17 +129,44 @@ pub fn rank_file_query_with(
     if needle.is_empty() {
         return paths.to_vec();
     }
-    let mut scored: Vec<(i32, &String)> = paths
+    let mut scored: Vec<(i32, usize, &String)> = paths
         .iter()
-        .filter_map(|p| score_path(p, &needle).map(|sc| (sc, p)))
+        .enumerate()
+        .filter_map(|(idx, p)| score_path(p, &needle).map(|sc| (sc, idx, p)))
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| tie_break(a.1, b.1)));
-    scored.into_iter().map(|(_, p)| p.clone()).collect()
+    scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| tie_break(a.2, b.2)).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, p)| p.clone()).collect()
+}
+
+fn contains_ascii_lower(hay: &[u8], needle_lower: &[u8]) -> bool {
+    needle_lower.is_empty() || hay.windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
 }
 
 /// Scores `path` against a pre-lowercased `needle_lower`: exact basename match > basename prefix >
 /// basename substring > full-path substring > ordered subsequence across path characters.
 pub fn score_path(path: &str, needle_lower: &str) -> Option<i32> {
+    if path.is_ascii() && needle_lower.is_ascii() && !needle_lower.as_bytes().iter().any(u8::is_ascii_uppercase) {
+        let base = basename(path);
+        let nb = needle_lower.as_bytes();
+        if base.eq_ignore_ascii_case(needle_lower) {
+            return Some(1000 - path.len() as i32);
+        }
+        if base.as_bytes().get(..nb.len()).is_some_and(|p| p.eq_ignore_ascii_case(nb)) {
+            return Some(850 - path.len() as i32);
+        }
+        if contains_ascii_lower(base.as_bytes(), nb) {
+            return Some(700 - path.len() as i32);
+        }
+        if contains_ascii_lower(path.as_bytes(), nb) {
+            return Some(500 - path.len() as i32);
+        }
+        // Ordered subsequence match across path characters.
+        let mut bytes = path.bytes();
+        for &nc in nb {
+            bytes.find(|&hc| hc.to_ascii_lowercase() == nc)?;
+        }
+        return Some(200 - path.len() as i32);
+    }
     let hay = path.to_lowercase();
     let base = basename(&hay);
     if base == needle_lower {
@@ -168,9 +195,10 @@ pub fn filter_review_files(paths: &[String], query: &str) -> Vec<String> {
     if q.is_empty() {
         return paths.to_vec();
     }
+    let qb = q.as_bytes();
     paths
         .iter()
-        .filter(|p| p.to_ascii_lowercase().contains(&q))
+        .filter(|p| contains_ascii_lower(p.as_bytes(), qb))
         .cloned()
         .collect()
 }
@@ -220,10 +248,10 @@ pub fn sort_review_paths_with(
         children.entry(parent).or_default().push(node);
     }
     for list in children.values_mut() {
-        list.sort_by(|a, b| match (a.is_file, b.is_file) {
+        list.sort_unstable_by(|a, b| match (a.is_file, b.is_file) {
             (false, true) => Ordering::Less,
             (true, false) => Ordering::Greater,
-            _ => compare(&a.name, &b.name),
+            _ => compare(&a.name, &b.name).then_with(|| a.name.cmp(&b.name)),
         });
     }
     let mut out = Vec::with_capacity(paths.len());

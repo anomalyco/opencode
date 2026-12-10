@@ -123,11 +123,41 @@ fn subsequence(hay: &str, needle: &str) -> bool {
     needle.chars().all(|c| letters.any(|h| h == c))
 }
 
-/// `matchesCommandPaletteEntry`: a case-insensitive substring of the title, description, id or,
-/// for commands, the group name (the server matches sessions by title, so "Session" must not
-/// match every session).
-pub fn matches(e: &Entry, q: &str) -> bool {
-    let q = q.trim().to_lowercase();
+/// Case-insensitive subsequence match against an already-lowercased `needle_lower`.
+fn subsequence_fold(hay: &str, needle_lower: &str) -> bool {
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        let mut bytes = hay.bytes();
+        return needle_lower.bytes().all(|n| bytes.any(|h| h.to_ascii_lowercase() == n));
+    }
+    subsequence(&hay.to_lowercase(), needle_lower)
+}
+
+/// Case-insensitive substring check against an already-lowercased `needle_lower`:
+/// zero-alloc ASCII byte scan when both strings are ASCII, Unicode fallback otherwise.
+fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    hay.to_lowercase().contains(needle_lower)
+}
+
+/// Case-insensitive prefix check against an already-lowercased `needle_lower`:
+/// zero-alloc ASCII byte slice check when both strings are ASCII, Unicode fallback otherwise.
+fn starts_with_fold(hay: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        return hay.as_bytes().get(..needle_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(needle_lower.as_bytes()));
+    }
+    hay.to_lowercase().starts_with(needle_lower)
+}
+
+fn matches_lower(e: &Entry, q: &str) -> bool {
     if q.is_empty() {
         return true;
     }
@@ -138,31 +168,47 @@ pub fn matches(e: &Entry, q: &str) -> bool {
         Action::Setting(_) => ("", e.group),
         Action::Project { .. } => ("", ""),
     };
-    if let Some(exact) = crate::parse_session_id(&q)
+    if let Some(exact) = crate::parse_session_id(q)
         && id == exact
     {
         return true;
     }
-    [e.title.as_str(), e.description.as_str(), id, group].iter().any(|t| t.to_lowercase().contains(&q))
+    [e.title.as_str(), e.description.as_str(), id, group].iter().any(|t| contains_fold(t, q))
+}
+
+/// `matchesCommandPaletteEntry`: a case-insensitive substring of the title, description, id or,
+/// for commands, the group name (the server matches sessions by title, so "Session" must not
+/// match every session).
+pub fn matches(e: &Entry, q: &str) -> bool {
+    let q = q.trim();
+    if q.is_empty() {
+        return true;
+    }
+    let q = q.to_lowercase();
+    matches_lower(e, &q)
 }
 
 /// `rankCommandPaletteEntries`: commands lead, then projects, sessions (open tabs first, then the
 /// newest), settings and files.
-pub fn rank(mut entries: Vec<Entry>) -> Vec<Entry> {
+pub fn rank(entries: Vec<Entry>) -> Vec<Entry> {
     let kind = |e: &Entry| match e.action {
-        Action::Command(_) => 0,
+        Action::Command(_) => 0u8,
         Action::Project { .. } => 1,
         Action::Session(_) | Action::RemoteSession { .. } => 2,
         Action::Setting(_) => 3,
         Action::File(_) => 4,
     };
-    entries.sort_by(|a, b| {
-        kind(a).cmp(&kind(b)).then_with(|| match (&a.action, &b.action) {
-            (Action::Session(_) | Action::RemoteSession { .. }, Action::Session(_) | Action::RemoteSession { .. }) => b.open.cmp(&a.open).then(b.updated.cmp(&a.updated)),
-            _ => std::cmp::Ordering::Equal,
-        })
+    let mut indexed: Vec<(usize, Entry)> = entries.into_iter().enumerate().collect();
+    indexed.sort_unstable_by(|(ia, a), (ib, b)| {
+        kind(a)
+            .cmp(&kind(b))
+            .then_with(|| match (&a.action, &b.action) {
+                (Action::Session(_) | Action::RemoteSession { .. }, Action::Session(_) | Action::RemoteSession { .. }) => b.open.cmp(&a.open).then(b.updated.cmp(&a.updated)),
+                _ => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| ia.cmp(ib))
     });
-    entries
+    indexed.into_iter().map(|(_, e)| e).collect()
 }
 
 /// `searchListMove`: arrows step and wrap, ⌘ or ⌥ with them jump sections, Home and End go to
@@ -320,7 +366,8 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         archived: false,
     };
     if sw.mode == SwitcherMode::Commands {
-        return all.iter().filter(|c| c.id != COMMAND_SEARCH_ID).map(command).filter(|e| matches(e, q)).collect();
+        let q_lower = q.trim().to_lowercase();
+        return all.iter().filter(|c| c.id != COMMAND_SEARCH_ID).map(command).filter(|e| matches_lower(e, &q_lower)).collect();
     }
     let archived = sw.mode == SwitcherMode::Archived;
     let group = match () {
@@ -345,13 +392,18 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     let all_sessions = if !host.switcher().remotes.is_empty() {
         // Merge every online visible server's sessions (`createAllServerSessionEntries`, `opencode#67779`).
         let tag = servers::own_tag(host);
-        let mut combined: Vec<Entry> = sessions
+        let mut combined: Vec<(usize, Entry)> = sessions
             .into_iter()
             .map(|e| Entry { description: servers::located(&e.description, tag.as_deref()), ..e })
             .chain(servers::remote_matches(host, q, group, listed))
+            .enumerate()
             .collect();
-        combined.sort_by_key(|a| std::cmp::Reverse(a.updated));
-        combined
+        if q.is_empty() && combined.len() > RECENT {
+            combined.select_nth_unstable_by(RECENT, cmp_updated_desc);
+            combined.truncate(RECENT);
+        }
+        combined.sort_unstable_by(cmp_updated_desc);
+        combined.into_iter().map(|(_, e)| e).collect()
     } else {
         sessions
     };
@@ -365,15 +417,20 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         };
         return common.into_iter().chain(recent_files(host)).chain(all_sessions.into_iter().take(RECENT)).collect();
     }
+    let q_lower = q.trim().to_lowercase();
     let found: Vec<Entry> = all
         .iter()
         .map(command)
-        .filter(|e| matches(e, q))
+        .filter(|e| matches_lower(e, &q_lower))
         .chain(all_sessions)
-        .chain(settings_entries(host, q))
+        .chain(settings_entries(host, q, &q_lower))
         .chain(found_files(host, q))
         .collect();
     rank(found)
+}
+
+fn cmp_updated_desc((ia, a): &(usize, Entry), (ib, b): &(usize, Entry)) -> std::cmp::Ordering {
+    b.updated.cmp(&a.updated).then_with(|| ia.cmp(ib))
 }
 
 /// The session search's rows: every server's, newest first, or the first few with no query.
@@ -381,13 +438,18 @@ fn searched_sessions(host: &dyn SwitcherHost, q: &str, group: &'static str, list
     if !host.switcher().remotes.is_empty() {
         // Every server's sessions, newest first (`session-search.tsx:73-79`).
         let tag = servers::own_tag(host);
-        let mut all_rows: Vec<Entry> = sessions
+        let mut all_rows: Vec<(usize, Entry)> = sessions
             .into_iter()
             .map(|e| Entry { description: servers::located(&e.description, tag.as_deref()), ..e })
             .chain(servers::remote_matches(host, q, group, listed))
+            .enumerate()
             .collect();
-        all_rows.sort_by_key(|a| std::cmp::Reverse(a.updated));
-        return all_rows.into_iter().take(if q.is_empty() { RECENT_SESSIONS } else { usize::MAX }).collect();
+        if q.is_empty() && all_rows.len() > RECENT_SESSIONS {
+            all_rows.select_nth_unstable_by(RECENT_SESSIONS, cmp_updated_desc);
+            all_rows.truncate(RECENT_SESSIONS);
+        }
+        all_rows.sort_unstable_by(cmp_updated_desc);
+        return all_rows.into_iter().map(|(_, e)| e).collect();
     }
     if q.is_empty() {
         return sessions.into_iter().take(RECENT_SESSIONS).collect();
@@ -415,13 +477,24 @@ fn archived_entry(host: &dyn SwitcherHost) -> Option<Entry> {
 
 /// Settings' rows for the query (`createSettingsPaletteEntries`): the settings search's best
 /// five, servers and projects left out, a title starting with the query first.
-fn settings_entries(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
-    let value = q.trim().to_lowercase();
-    let mut found = host.palette_settings(q);
-    found.sort_by_key(|e| !e.title.to_lowercase().starts_with(&value));
-    found
+fn settings_entries(host: &dyn SwitcherHost, q: &str, value: &str) -> Vec<Entry> {
+    let found = host.palette_settings(q);
+    let mut prefix = Vec::with_capacity(5);
+    let mut other = Vec::with_capacity(5);
+    for e in found {
+        if starts_with_fold(&e.title, value) {
+            prefix.push(e);
+            if prefix.len() == 5 {
+                break;
+            }
+        } else if other.len() < 5 {
+            other.push(e);
+        }
+    }
+    let need = 5 - prefix.len();
+    prefix
         .into_iter()
-        .take(5)
+        .chain(other.into_iter().take(need))
         .map(|e| Entry {
             key: format!("setting:{}", e.id),
             action: Action::Setting(e.id),
@@ -461,7 +534,7 @@ fn found_files(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         return found.into_iter().flat_map(|f| f.items.iter().cloned()).map(file_entry).collect();
     }
     let needle = clean.to_lowercase();
-    let found = found.into_iter().flat_map(|f| f.items.iter()).filter(|p| subsequence(&p.to_lowercase(), &needle));
+    let found = found.into_iter().flat_map(|f| f.items.iter()).filter(|p| subsequence_fold(p, &needle));
     let known = host.local_workspace_files(sid, &clean, MATCHES);
     let mut out: Vec<String> = Vec::new();
     for p in found.chain(known.iter()) {
