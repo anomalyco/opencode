@@ -352,9 +352,16 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             .resize_sync(rune::ResizeSync::On)
             .playground(stories::playground())
             .on_ime(|s, ime, _| s.panels_ime(ime))
-            // On platforms without native pop-up menus (Linux), render Rune's text-field,
-            // selection, link, and pop-up menus with the app's themed drawn popup menu.
+            // On platforms where native OS pop-up menus are unsupported (Linux and Web/wasm32),
+            // render Rune's text-field context menus and fallback pop-up menus with the app's
+            // themed drawn popup menu.
+            .on_field_menu(popup::on_rune_field_menu)
             .on_popup_menu(popup::on_rune_popup_menu)
+            .on_focus(|s, focused, tx| {
+                if !focused {
+                    popup::dismiss_rune_fallback(s, tx);
+                }
+            })
             .on_open_url(deep_links::open)
             // A sleep stops the window's clock but not the wall's: snoozed tabs re-check on wake.
             .on_power(tabs::snooze::on_power)
@@ -631,7 +638,12 @@ pub fn run_native() {
             diag_capture::on_frame_drawn(rt);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
-        .on_focus(|s, focused, tx| crate::view::tab_preview::on_window_focus(s, focused, tx))
+        .on_focus(|s, focused, tx| {
+            if !focused {
+                popup::dismiss_rune_fallback(s, tx);
+            }
+            crate::view::tab_preview::on_window_focus(s, focused, tx);
+        })
         .on_close(|s, _| {
             plugin_host::on_app_before_quit(Some(s));
             plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);

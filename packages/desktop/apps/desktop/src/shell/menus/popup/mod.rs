@@ -11,35 +11,91 @@ use crate::App;
 
 pub type Popup = opencode_ui::popup::Popup<App>;
 
-/// Monotonic token distinguishing the currently open Rune fallback pop-up menu
-/// (`App::on_popup_menu`) from an earlier one closed while opening a replacement, so a stale
-/// dismissal callback never cancels a freshly opened menu.
-pub(crate) static FALLBACK_SEQ: opencode_kernel::Slot<u64> = opencode_kernel::Slot::new();
+/// Monotonic tokens distinguishing the currently open Rune fallback pop-up menu
+/// (`App::on_popup_menu`) and text-field context menu (`App::on_field_menu`) from an earlier one
+/// closed while opening a replacement, so a stale dismissal callback never cancels a freshly
+/// opened menu while cross-channel replacements still resolve the superseded request.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FallbackSeq {
+    popup: u64,
+    field: u64,
+}
 
-/// Renders Rune's built-in pop-up and context menus (text-field Cut/Copy/Paste/Select All and
-/// spellcheck menus, selectable-text Copy menus, default link/image menus) in-window on platforms
-/// without native OS pop-up menus (Linux).
+impl FallbackSeq {
+    const fn is_active(self) -> bool {
+        self.popup != 0 || self.field != 0
+    }
+}
+
+pub(crate) static FALLBACK_SEQ: opencode_kernel::Slot<FallbackSeq> = opencode_kernel::Slot::new();
+
+/// Dismisses the drawn popup menu only when it is serving an active Rune fallback
+/// (`App::on_popup_menu` or `App::on_field_menu`), leaving ordinary app, toolbar, and sidebar
+/// menus unaffected on window blur.
+pub(crate) fn dismiss_rune_fallback(s: &mut App, tx: &mut rune::Tx) {
+    if s.kernel.slots.untracked(&FALLBACK_SEQ).is_active() {
+        dismiss(s, tx);
+    }
+}
+
+fn menu_from_rune_popup(popup: &PopupMenu, min_width: f32) -> Menu {
+    let enriched = with_default_edit_shortcuts(popup);
+    let mut menu = Menu::from_popup_menu(opencode_i18n::t!("ui.message.moreActions"), &enriched);
+    if min_width > 0.0 {
+        menu = menu.min_width(min_width);
+    }
+    menu
+}
+
+/// Renders Rune's built-in pop-up and context menus (selectable-text Copy menus, default
+/// link/image menus, and pop-up menus) in-window on platforms without native OS pop-up menus
+/// (Linux).
 pub(crate) fn on_rune_popup_menu(s: &mut App, req: rune::PopupMenuRequest, tx: &mut rune::Tx) {
     if req.menu().entries().is_empty() {
+        if s.kernel.slots.untracked(&FALLBACK_SEQ).popup != 0 {
+            s.kernel.slots.get_mut(&FALLBACK_SEQ).popup = 0;
+            dismiss(s, tx);
+        }
         tx.resolve_popup_menu(None);
         return;
     }
-    let enriched = with_default_edit_shortcuts(req.menu());
-    let mut menu = Menu::from_popup_menu(rune::labels::label(rune::Label::ContextMenu), &enriched);
-    if req.min_width() > 0.0 {
-        menu = menu.min_width(req.min_width());
-    }
+    let menu = menu_from_rune_popup(req.menu(), req.min_width());
     let anchor = match req.anchor() {
         PopupAnchor::Key(key) => PopupAnchor::Key(key.clone()),
         PopupAnchor::Point(..) => PopupAnchor::Point(req.point().x, req.point().y),
     };
-    let seq = s.kernel.slots.untracked(&FALLBACK_SEQ).wrapping_add(1).max(1);
-    *s.kernel.slots.get_mut(&FALLBACK_SEQ) = seq;
+    let seq = s.kernel.slots.untracked(&FALLBACK_SEQ).popup.wrapping_add(1).max(1);
+    s.kernel.slots.get_mut(&FALLBACK_SEQ).popup = seq;
     tx.instant();
     open_drawn(s, menu, anchor, tx, move |s: &mut App, picked: Option<&str>, tx: &mut rune::Tx| {
-        if *s.kernel.slots.untracked(&FALLBACK_SEQ) == seq {
-            *s.kernel.slots.get_mut(&FALLBACK_SEQ) = 0;
+        if s.kernel.slots.untracked(&FALLBACK_SEQ).popup == seq {
+            s.kernel.slots.get_mut(&FALLBACK_SEQ).popup = 0;
             tx.resolve_popup_menu(picked);
+        }
+    });
+}
+
+/// Renders Rune's text-field context menus (Undo, Redo, Cut, Copy, Paste, Select All, spelling
+/// suggestions, Spellcheck, Spellcheck Languages, and field-specific items) in-window on platforms
+/// where `rune::popup_menu_supported()` is `false` (Linux and Web/`wasm32`).
+pub(crate) fn on_rune_field_menu(s: &mut App, req: rune::FieldMenuRequest, tx: &mut rune::Tx) {
+    if req.menu().entries().is_empty() {
+        if s.kernel.slots.untracked(&FALLBACK_SEQ).field != 0 {
+            s.kernel.slots.get_mut(&FALLBACK_SEQ).field = 0;
+            dismiss(s, tx);
+        }
+        tx.resolve_field_menu(None);
+        return;
+    }
+    let menu = menu_from_rune_popup(req.menu(), 0.0);
+    let anchor = PopupAnchor::Point(req.point().x, req.point().y);
+    let seq = s.kernel.slots.untracked(&FALLBACK_SEQ).field.wrapping_add(1).max(1);
+    s.kernel.slots.get_mut(&FALLBACK_SEQ).field = seq;
+    tx.instant();
+    open_drawn(s, menu, anchor, tx, move |s: &mut App, picked: Option<&str>, tx: &mut rune::Tx| {
+        if s.kernel.slots.untracked(&FALLBACK_SEQ).field == seq {
+            s.kernel.slots.get_mut(&FALLBACK_SEQ).field = 0;
+            tx.resolve_field_menu(picked);
         }
     });
 }

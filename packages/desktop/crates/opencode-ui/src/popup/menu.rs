@@ -570,9 +570,10 @@ impl Menu {
         }
     }
 
-    /// Converts a Rune [`PopupMenu`] (such as a text-field or selection context menu delivered via
-    /// `App::on_popup_menu`) into a drawn [`Menu`], preserving item enablement, checks, localized
-    /// shortcut labels, separators, and nested submenus.
+    /// Converts a Rune [`PopupMenu`] (such as a text-field context menu delivered via
+    /// `App::on_field_menu` or a selection/link/pop-up menu delivered via `App::on_popup_menu`)
+    /// into a drawn [`Menu`], preserving item enablement, checks, localized shortcut labels,
+    /// separators, and nested submenus.
     pub fn from_popup_menu(label: impl Into<String>, popup: &PopupMenu) -> Menu {
         let mut menu = convert_popup_entries(Menu::new(label), popup.entries(), "");
         menu.selected = popup.selected_id().map(str::to_owned);

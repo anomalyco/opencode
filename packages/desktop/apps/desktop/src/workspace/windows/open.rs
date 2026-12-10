@@ -336,6 +336,9 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
         })
         // Back on screen (the Dock icon, the Window menu): no longer the hidden last window.
         .on_focus(|s, focused, tx| {
+            if !focused {
+                crate::popup::dismiss_rune_fallback(s, tx);
+            }
             crate::view::tab_preview::on_window_focus(s, focused, tx);
             let was_hidden = s.window.hidden;
             s.window.hidden &= !focused;
