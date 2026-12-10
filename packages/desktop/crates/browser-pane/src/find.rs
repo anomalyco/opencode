@@ -1,15 +1,14 @@
 //! Explicit per-tab in-page search state machine (`packages/gui-plugins/src/browser/find-machine.ts`).
 
-use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+mod cdp;
+mod downloads;
+mod open;
+mod remote;
 
-use crate::frame::TabSurface;
+use std::hash::{Hash, Hasher};
+
 use crate::installer::EngineStatus;
-use crate::protocol::{
-    ContextKind, ContextMenuCommand, DownloadFile, DownloadSaveRequest, HostMsg, PageContextMenu,
-    PreviewSpec, RemoteProxyConfig,
-};
+use crate::protocol::{ContextMenuCommand, HostMsg, PageContextMenu};
 
 /// Explicit state of a tab's in-page find session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,15 +87,6 @@ pub struct PageDiagnostic {
     pub fields: serde_json::Value,
 }
 
-fn validate_remote_proxy(cfg: &RemoteProxyConfig) -> Result<(), &'static str> {
-    crate::policy::validate_proxy_endpoint(
-        &cfg.host,
-        cfg.port,
-        cfg.username.as_deref(),
-        cfg.password.as_deref(),
-    )
-}
-
 impl crate::BrowserHost {
     pub fn engine_find(&self) -> bool { self.caps.find() }
     pub fn engine_menu_extras(&self) -> bool { self.caps.menu_extras() }
@@ -123,97 +113,6 @@ impl crate::BrowserHost {
         }
     }
 
-    fn sync_remote_server_tabs(&mut self, sid: &str, proxy: Option<&RemoteProxyConfig>) {
-        for t in &mut self.tabs {
-            if let ContextKind::RemoteServer { server_id: id, proxy: cur } = &mut t.context
-                && id.trim() == sid
-            {
-                *cur = proxy.cloned();
-                if proxy.is_none() {
-                    t.prompts.visit_permissions.clear();
-                } else if t.refusal.as_deref() == Some("browser.proxy.required") {
-                    t.refusal = None;
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build_open_tab_msg(
-        &mut self,
-        tab_id: u64,
-        url: String,
-        width_pt: f32,
-        height_pt: f32,
-        scale: f32,
-        focused: bool,
-        context: ContextKind,
-        preview: Option<PreviewSpec>,
-        agent_driven: bool,
-        allow_extension_pages: bool,
-        ext_open_request_id: Option<u64>,
-    ) -> HostMsg {
-        let initial_url = if !context.is_isolated()
-            && preview.is_none()
-            && self.extensions.filter_gate.maybe_hold(tab_id, &url)
-        {
-            "about:blank".to_owned()
-        } else {
-            url
-        };
-        let allow_extension_pages = allow_extension_pages && !context.is_isolated() && !agent_driven;
-        HostMsg::OpenTab {
-            tab_id,
-            url: initial_url,
-            width_pt,
-            height_pt,
-            scale,
-            focused,
-            file_roots: Vec::new(),
-            context,
-            preview,
-            agent_driven,
-            allow_extension_pages,
-            is_popup: false,
-            ext_open_request_id,
-        }
-    }
-
-    /// Whether `tab_id` has been sent to a connected engine (`OpenTab` already flushed).
-    pub fn tab_open_in_engine(&self, tab_id: u64) -> bool {
-        self.is_connected()
-            && self.tabs.iter().any(|t| t.id == tab_id && t.has_engine_tab)
-            && !self.pending_opens.iter().any(|(id, _)| *id == tab_id)
-    }
-
-    /// Discards any buffered or future CDP response for `request_id` so cancelled commands never
-    /// leak orphaned entries in `cdp_responses`.
-    pub fn cancel_cdp(&mut self, request_id: u64) {
-        self.cdp_responses.remove(&request_id);
-        if let Some(pos) = self.cdp_response_order.iter().position(|&id| id == request_id) {
-            self.cdp_response_order.remove(pos);
-        }
-        if self.cancelled_cdp.len() >= 1_024 {
-            self.cancelled_cdp.pop_front();
-        }
-        self.cancelled_cdp.push_back(request_id);
-    }
-
-    pub fn has_cdp_events(&self) -> bool { !self.cdp_events.is_empty() }
-
-    /// Sends a typed CDP call allowed by [`crate::policy::check_typed_cdp`] exclusively for native
-    /// Rust `experimental.browser` executors (never exposed to untrusted plugins). Falls back
-    /// to `HostMsg::CdpCall` for methods already permitted by `check_cdp`.
-    pub fn send_typed_cdp(
-        &mut self,
-        tab_id: u64,
-        method: impl Into<String>,
-        params: serde_json::Value,
-        session_id: Option<String>,
-    ) -> Result<u64, String> {
-        self.send_typed_cdp_in_frame(tab_id, method, params, session_id, None)
-    }
-
     /// Plain-language reason why no live engine can serve requests right now, if any.
     pub fn engine_unavailable_error(&self) -> Option<String> {
         match self.status() {
@@ -234,69 +133,6 @@ impl crate::BrowserHost {
         }
     }
 
-    /// As [`Self::send_typed_cdp`], naming the frame an element ref came from (`frame_id`), which
-    /// the engine checks before the call and again on its reply.
-    pub fn send_typed_cdp_in_frame(
-        &mut self,
-        tab_id: u64,
-        method: impl Into<String>,
-        params: serde_json::Value,
-        session_id: Option<String>,
-        frame_id: Option<String>,
-    ) -> Result<u64, String> {
-        self.require_connected()?;
-        let method = method.into();
-        crate::policy::check_typed_cdp(&method, &params, self.engine_policy())?;
-        if self.engine_agent_tools() {
-            return Ok(self.send_request(|request_id| HostMsg::TypedCdpCall {
-                tab_id, request_id, method, params, session_id, frame_id,
-            }));
-        }
-        self.check_and_send_cdp(tab_id, method, params, session_id)
-    }
-
-    fn check_and_send_cdp(&mut self, tab_id: u64, method: String, params: serde_json::Value, session_id: Option<String>) -> Result<u64, String> {
-        crate::policy::check_cdp(&method, &params, self.engine_policy())?;
-        Ok(self.send_request(|request_id| HostMsg::CdpCall { tab_id, request_id, method, params, session_id }))
-    }
-
-    /// Sends confined `UploadFiles` for files staged in `<profile>/opencode-page-uploads/<tab_id>/`.
-    pub fn upload_files(&mut self, tab_id: u64, backend_node_id: i64, files: Vec<String>, session_id: Option<String>, frame_id: Option<String>) -> Result<u64, String> {
-        if !self.engine_agent_files() {
-            return Err("File uploads require an updated browser engine.".into());
-        }
-        Ok(self.send_request(|request_id| HostMsg::UploadFiles { tab_id, request_id, backend_node_id, files, session_id, frame_id }))
-    }
-
-    /// Sends confined `DropFiles` at page point `(x, y)` for files staged like [`Self::upload_files`].
-    pub fn drop_files(&mut self, tab_id: u64, x: f64, y: f64, files: Vec<String>) -> Result<u64, String> {
-        if !self.engine_agent_files() {
-            return Err("File drops require an updated browser engine.".into());
-        }
-        Ok(self.send_request(|request_id| HostMsg::DropFiles { tab_id, request_id, x, y, files }))
-    }
-
-    /// The engine's profile folder holding `opencode-page-uploads/` (`OPENCODE_BROWSER_PROFILE`,
-    /// else the configured profile, else the shared one).
-    pub fn uploads_profile_dir(&self) -> Option<PathBuf> {
-        #[cfg(feature = "engine")]
-        {
-            if let Some(p) = std::env::var_os(crate::profile::PROFILE_ENV).filter(|v| !v.is_empty()) {
-                return Some(PathBuf::from(p));
-            }
-            Some(self.profile_dir.clone().unwrap_or_else(crate::profile::shared_profile_dir))
-        }
-        #[cfg(not(feature = "engine"))]
-        {
-            self.profile_dir.clone()
-        }
-    }
-
-    /// Returns the currently registered loopback tunnel proxy for `server_id`, if any.
-    pub fn remote_proxy(&self, server_id: &str) -> Option<&RemoteProxyConfig> {
-        self.remote_proxies.get(server_id.trim())
-    }
-
     /// True when at least one engine-closed tab notification is queued.
     pub fn has_closed_tabs(&self) -> bool { !self.closed_tabs.is_empty() }
 
@@ -304,233 +140,6 @@ impl crate::BrowserHost {
     /// desktop shell can prune `session_tabs`/strip and show a notice only on fatal proxy/context loss.
     pub fn drain_closed_tabs(&mut self) -> impl Iterator<Item = (u64, bool)> + '_ {
         self.closed_tabs.drain(..)
-    }
-
-    /// Resolves & validates a `RemoteServer` context's loopback proxy before opening a tab;
-    /// when a valid explicit `Some(cfg)` updates `remote_proxies`, clears suspended banners on
-    /// existing tabs for that server.
-    pub(crate) fn resolve_remote_context(&mut self, context: &mut ContextKind) -> Option<&'static str> {
-        let ContextKind::RemoteServer { server_id, proxy } = context else { return None };
-        let sid = server_id.trim().to_owned();
-        *server_id = sid.clone();
-        if sid.is_empty() { return Some("browser.context.invalid"); }
-        let explicit = proxy.is_some();
-        if !explicit {
-            *proxy = self.remote_proxies.get(&sid).cloned();
-        }
-        let Some(cfg) = proxy.as_ref() else { return Some("browser.proxy.required") };
-        if let Err(reason) = validate_remote_proxy(cfg) {
-            return Some(reason);
-        }
-        if explicit {
-            let cfg = cfg.clone();
-            self.remote_proxies.insert(sid.clone(), cfg.clone());
-            self.sync_remote_server_tabs(&sid, Some(&cfg));
-        }
-        None
-    }
-
-    /// Updates or suspends the local loopback tunnel proxy on a remote server partition.
-    /// Rejects invalid proxy configs (must be a strict loopback IP literal + non-empty Basic creds).
-    /// Clearing (`None`) suspends live tabs in the engine without destroying unsaved user state;
-    /// supplying `Some(cfg)` clears the suspended refusal banner on matching tabs.
-    pub fn set_partition_proxy(&mut self, server_id: &str, proxy: Option<RemoteProxyConfig>) -> bool {
-        let sid = server_id.trim();
-        if sid.is_empty() { return false; }
-        if let Some(cfg) = &proxy {
-            if validate_remote_proxy(cfg).is_err() { return false; }
-            self.remote_proxies.insert(sid.to_owned(), cfg.clone());
-        } else {
-            self.remote_proxies.remove(sid);
-            self.site_permissions.clear_session(sid);
-        }
-        self.sync_remote_server_tabs(sid, proxy.as_ref());
-        if self.is_connected() && self.engine_partitions() && self.engine_remote_proxy() {
-            self.send(HostMsg::SetPartitionProxy { server_id: sid.to_owned(), proxy });
-        }
-        true
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn open_tab_full(
-        &mut self,
-        raw_url: &str,
-        _file_roots: Vec<String>,
-        mut context: ContextKind,
-        from_address: bool,
-        agent_driven: bool,
-        allow_extension_pages: bool,
-        ext_open_request_id: Option<u64>,
-    ) -> u64 {
-        rune::marks::mark("browser.tab.open");
-        self.opened.fetch_add(1, Ordering::Relaxed);
-        let proxy_err = self.resolve_remote_context(&mut context);
-        let candidate = if from_address {
-            crate::address::resolve_address(raw_url)
-        } else {
-            crate::policy::with_scheme(raw_url)
-        };
-        let connected = self.is_connected();
-        let ready = self.status() == EngineStatus::Ready;
-        let ctx_ok = !ready || context.is_supported(self.engine_partitions(), self.engine_remote_proxy());
-        let allow_extension_pages = allow_extension_pages && !context.is_isolated() && !agent_driven;
-        let allowed_ext = allow_extension_pages
-            && self.is_loaded_extension_url(&candidate)
-            && (self.engine_extensions() || !connected);
-        let refused = if let Some(err) = proxy_err {
-            Some(err.to_owned())
-        } else if !ctx_ok {
-            Some("browser.partitions.unsupported".to_owned())
-        } else if allowed_ext {
-            None
-        } else {
-            crate::policy::refusal(&candidate, &[]).map(|r| r.code().to_owned())
-        };
-        let url = if refused.is_some() { "about:blank".to_owned() } else { candidate };
-        let can_open_in_engine = proxy_err.is_none() && ctx_ok;
-        let (id, surface) = self.alloc_tab_surface(TabSurface::new());
-        let initial_zoom = if !context.is_isolated() { self.site_zoom.get(&url) } else { 1.0 };
-        let sync_site_zoom = !context.is_isolated() && crate::site_zoom::site_of(&url).is_some();
-        let ((width_pt, height_pt), scale) = self.last_viewport;
-        if can_open_in_engine {
-            self.clear_stale_fault_if_empty();
-        }
-        let connected = self.is_connected();
-        let status = self.status();
-        let ready = status == EngineStatus::Ready;
-        let engine_unavailable = matches!(status, EngineStatus::Failed(_) | EngineStatus::Unsupported);
-        let mut tab = crate::preview::new_tab(id, url.clone(), surface, (width_pt, height_pt), scale, context.clone());
-        tab.title = "New tab".into();
-        tab.zoom = initial_zoom;
-        tab.loading = refused.is_none() && !engine_unavailable;
-        tab.refusal = refused.clone();
-        tab.rejected = u64::from(refused.is_some());
-        tab.prompts.agent_driven = agent_driven;
-        tab.allow_extension_pages = allow_extension_pages;
-        tab.sent_resize = (can_open_in_engine && connected && (context.is_default() || ready))
-            .then_some((width_pt, height_pt, scale));
-        tab.has_engine_tab = can_open_in_engine;
-        tab.residency = self.initial_residency(id);
-        self.tabs.push(tab);
-        self.sync_has_tabs();
-        self.focused_tab = Some(id);
-        if can_open_in_engine {
-            if connected && (context.is_default() || ready) {
-                self.send_open_tab_with_ext(
-                    id, url, width_pt, height_pt, scale, true, Vec::new(), context, None,
-                    agent_driven, allow_extension_pages, ext_open_request_id,
-                );
-                if sync_site_zoom {
-                    self.send(HostMsg::SetZoom { tab_id: id, factor: initial_zoom });
-                }
-            } else if !engine_unavailable {
-                self.pending_opens.push((id, url));
-                self.ensure_connected();
-            }
-        }
-        id
-    }
-
-    /// Sends `HostMsg::OpenTab` (carrying `agent_driven`) and mirrors `HostMsg::SetAgentDriven`
-    /// when `agent_driven` is true so older engines without `OpenTab.agent_driven` still guard the tab.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn send_open_tab(
-        &mut self,
-        tab_id: u64,
-        url: String,
-        width_pt: f32,
-        height_pt: f32,
-        scale: f32,
-        focused: bool,
-        file_roots: Vec<String>,
-        context: ContextKind,
-        preview: Option<PreviewSpec>,
-        agent_driven: bool,
-    ) {
-        self.send_open_tab_with_ext(
-            tab_id, url, width_pt, height_pt, scale, focused, file_roots, context, preview,
-            agent_driven, false, None,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn send_open_tab_with_ext(
-        &mut self,
-        tab_id: u64,
-        url: String,
-        width_pt: f32,
-        height_pt: f32,
-        scale: f32,
-        focused: bool,
-        _file_roots: Vec<String>,
-        context: ContextKind,
-        preview: Option<PreviewSpec>,
-        agent_driven: bool,
-        allow_extension_pages: bool,
-        ext_open_request_id: Option<u64>,
-    ) {
-        let msg = self.build_open_tab_msg(
-            tab_id, url, width_pt, height_pt, scale, focused, context, preview, agent_driven,
-            allow_extension_pages, ext_open_request_id,
-        );
-        self.send(msg);
-        if agent_driven {
-            self.send(HostMsg::SetAgentDriven { tab_id, agent_driven: true });
-        }
-    }
-
-    /// What `flush_pending_opens` would send for the tabs that wait now, for a connect to send
-    /// itself. `file:`, `chrome-extension:`, and isolated/remote/preview tabs wait for `Ready`
-    /// so an older engine never opens one.
-    #[cfg_attr(not(feature = "engine"), allow(dead_code))]
-    pub(crate) fn pending_open_msgs(&mut self) -> Vec<(u64, HostMsg)> {
-        let focused = self.focused_tab;
-        let candidates: Vec<(u64, String)> = self
-            .pending_opens
-            .iter()
-            .filter(|(tab_id, url)| {
-                !crate::policy::is_file_scheme(url)
-                    && !crate::policy::extension_origin(url)
-                    && self
-                        .tabs
-                        .iter()
-                        .any(|t| t.id == *tab_id && t.context.is_default() && t.preview_spec.is_none())
-            })
-            .cloned()
-            .collect();
-        let mut out = Vec::with_capacity(candidates.len());
-        for (tab_id, url) in candidates {
-            let (((width_pt, height_pt), scale), agent_driven, allow_extension_pages) = self
-                .tabs
-                .iter()
-                .find(|t| t.id == tab_id)
-                .map_or((((800.0, 600.0), 2.0), false, false), |t| {
-                    ((t.viewport_pt, t.scale), t.prompts.agent_driven, t.allow_extension_pages)
-                });
-            let msg = self.build_open_tab_msg(
-                tab_id, url, width_pt, height_pt, scale, focused == Some(tab_id),
-                ContextKind::Default, None, agent_driven, allow_extension_pages, None,
-            );
-            out.push((tab_id, msg));
-        }
-        out
-    }
-
-    /// Closes connections and releases a non-default preview or remote server context in the engine.
-    pub fn drop_context(&mut self, context: ContextKind) {
-        if let ContextKind::RemoteServer { server_id, .. } = &context {
-            let sid = server_id.trim();
-            self.remote_proxies.remove(sid);
-            self.site_permissions.clear_session(sid);
-            for t in &mut self.tabs {
-                if let ContextKind::RemoteServer { server_id: id, .. } = &t.context && id.trim() == sid {
-                    t.prompts.visit_permissions.clear();
-                }
-            }
-        }
-        if !context.is_default() {
-            self.send(HostMsg::DropContext { context });
-        }
     }
 
     /// Hard reload bypassing cached files (`menu.hardReload` / `Ctrl+F5` / `Mod+Shift+R`).
@@ -551,17 +160,6 @@ impl crate::BrowserHost {
             return Err("Clearing saved files requires an updated browser engine.".into());
         }
         Ok(self.send_request(|request_id| HostMsg::ClearSiteCache { tab_id, request_id }))
-    }
-
-    pub fn send_cdp(&mut self, tab_id: u64, method: impl Into<String>, params: serde_json::Value, session_id: Option<String>) -> Result<u64, String> {
-        self.require_connected()?;
-        if session_id.is_some() {
-            return Err("DevTools CdpCall does not permit targeting a child sessionId.".into());
-        }
-        if self.tabs.iter().find(|t| t.id == tab_id).is_some_and(|t| crate::policy::extension_origin(&t.url)) {
-            return Err("DevTools calls are not permitted on extension pages.".into());
-        }
-        self.check_and_send_cdp(tab_id, method.into(), params, None)
     }
 
     /// Starts or advances an in-page text search (`FindHandler`).
@@ -624,95 +222,5 @@ impl crate::BrowserHost {
 
     pub fn drain_diagnostics(&mut self) -> impl Iterator<Item = PageDiagnostic> + '_ {
         self.diagnostics.drain(..)
-    }
-
-    pub fn has_download_save_requests(&self) -> bool { !self.download_save_requests.is_empty() }
-
-    pub fn pop_download_save_request(&mut self) -> Option<DownloadSaveRequest> {
-        self.download_save_requests.pop_front()
-    }
-
-    pub fn answer_download_save(&mut self, tab_id: u64, id: u64, path: Option<String>) {
-        self.send(HostMsg::AnswerDownloadSave { tab_id, id, path });
-    }
-
-    /// Cancels and removes all queued human Save dialogs belonging to `tab_id`.
-    pub(crate) fn cancel_download_save_requests(&mut self, tab_id: u64) {
-        let mut cancel_ids = Vec::new();
-        self.download_save_requests.retain(|r| {
-            if r.tab_id == tab_id {
-                cancel_ids.push(r.id);
-                false
-            } else {
-                true
-            }
-        });
-        for req_id in cancel_ids {
-            self.send(HostMsg::AnswerDownloadSave { tab_id, id: req_id, path: None });
-        }
-    }
-
-    /// Confines agent-readable downloads to the exact per-context staging root owned by this app:
-    /// - `Default` tabs: `<profile>/opencode-page-downloads/<tab_id>/<file_id>/<file>` (or throwaway
-    ///   `<profile>-throwaway/pid-*/opencode-page-downloads/<tab_id>/<file_id>/<file>`).
-    /// - Isolated (`RemoteServer` / `Private`) tabs:
-    ///   `<profile>-isolated-downloads/pid-<digits>/<tab_id>/<file_id>/<file>` (strictly off `<profile>`).
-    /// Rejects non-`agent_driven` tabs, `Preview`/`Artifact` tabs, symlinks/reparse points, and
-    /// any path outside the tab's own context staging directory.
-    pub fn download_path(&self, tab_id: u64, file: &DownloadFile) -> Option<PathBuf> {
-        #[cfg(feature = "engine")]
-        {
-            const DOWNLOADS_DIR: &str = "opencode-page-downloads";
-            let tab = self.tabs.iter().find(|t| t.id == tab_id)?;
-            if !tab.prompts.agent_driven
-                || tab.preview.is_some()
-                || matches!(tab.context, ContextKind::Preview { .. } | ContextKind::Artifact { .. })
-            {
-                return None;
-            }
-            let fpath = std::path::Path::new(&file.path);
-            if !std::fs::symlink_metadata(fpath).is_ok_and(|m| m.is_file())
-                || crate::installer::is_reparse_or_symlink(fpath)
-            {
-                return None;
-            }
-            let profile = std::fs::canonicalize(crate::profile::for_spawn(self.profile_dir.as_deref())?).ok()?;
-            let path = std::fs::canonicalize(&file.path).ok()?;
-            let folder = path.parent()?;
-            let tab_dir = folder.parent()?;
-            let dir = tab_dir.parent()?;
-            let root = dir.parent()?;
-            if folder.file_name()? != file.id.as_str()
-                || tab_dir.file_name()? != tab_id.to_string().as_str()
-                || !path.is_file()
-            {
-                return None;
-            }
-            let profile_name = profile.file_name()?.to_string_lossy();
-            let ours = if tab.context.is_isolated() {
-                let iso_name = format!("{profile_name}-isolated-downloads");
-                let is_pid = dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .and_then(|n| n.strip_prefix("pid-"))
-                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-                is_pid
-                    && root.file_name().map(|n| n.to_string_lossy()) == Some(iso_name.into())
-                    && root.parent() == profile.parent()
-            } else {
-                let throwaway = format!("{profile_name}-throwaway");
-                dir.file_name()? == DOWNLOADS_DIR
-                    && (root == profile
-                        || (root.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy())
-                            == Some(throwaway.into())
-                            && root.parent()?.parent() == profile.parent()))
-            };
-            ours.then_some(path)
-        }
-        #[cfg(not(feature = "engine"))]
-        {
-            let _ = (tab_id, file);
-            None
-        }
     }
 }

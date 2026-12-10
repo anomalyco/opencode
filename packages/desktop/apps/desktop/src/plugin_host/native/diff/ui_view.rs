@@ -1,0 +1,119 @@
+//! `ui.diffView`: the preview of one file, or the narrow Changes list.
+
+use std::rc::Rc;
+
+use opencode_plugin_runtime::js::Data;
+use rune::{El, Tx, col};
+use rune_kit::diff::DiffMode;
+use rune_psychoscript::NodeArgs;
+
+use super::super::{handle_field, p};
+use super::with_review_mut;
+use crate::App;
+use crate::code_view::find_bar::{FindBar, find_bar, over};
+use crate::code_view::{DiffViewer, ExpandMode};
+use crate::plugin_host::cx::{self, Dep};
+
+/// `ui.diffView`: the preview of `file`, else every file one under another; with `list`, the
+/// narrow Changes view, its children at its header's start.
+pub fn view(a: &mut NodeArgs) -> Result<El, String> {
+    cx::with_app(|app| {
+        if let Some(diff_val) = a.data("diff") {
+            let cid = diff_val.get("customDiffId");
+            if cid != &Data::Nil {
+                let id = cid
+                    .as_i64()
+                    .or_else(|| cid.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0).map(|f| f as i64))
+                    .and_then(|n| (n >= 1).then_some(n as u64))
+                    .ok_or_else(|| "ui.diffView: invalid custom diff handle".to_owned())?;
+                let owner = cx::rendering();
+                return super::super::custom_diff::view(app, a, id, owner.as_deref());
+            }
+        }
+        let pal = p(a);
+        let sid = handle_field(a, "diff", "sessionId").ok_or("ui.diffView needs a diff from Diff:Open")?;
+        let mode = if a.string("mode") == Some("unified") { DiffMode::Unified } else { DiffMode::Split };
+        let expand = if a.flag("expand") { ExpandMode::Expand } else { ExpandMode::Collapse };
+        let file = a.string("file").map(str::to_owned);
+        if a.flag("list") {
+            // Its rows are built here, not as they lay out: what they show is read here.
+            cx::read(Dep::NarrowReview(sid.clone()));
+            let title = std::mem::take(&mut a.children).into_iter().next().unwrap_or_else(rune::el);
+            let notes = crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Narrow)
+                as Rc<dyn crate::code_view::notes::LineNotes<App>>;
+            return Ok(crate::review::mobile::view(app, &pal, &sid, title, Some(notes)));
+        }
+        cx::read(Dep::DiffView(sid.clone()));
+        let review = app.kernel.slots.get(&crate::review::REVIEW);
+        let sr = review.sessions.get(&sid);
+        let shown = sr.and_then(|sr| sr.diffs.only().and_then(|f| sr.diffs.files().get(f)).map(|f| f.path().to_owned()));
+        let stale_file = file.is_some() && file != shown && sr.is_some_and(|sr| file.as_deref().and_then(|f| sr.diffs.file_index(f)).is_some());
+        if mode != review.diff_mode || expand != review.expand_mode || stale_file {
+            let id = sid.clone();
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.set_review_diff_mode(mode);
+                s.set_review_expand_mode(expand);
+                if let Some(path) = file {
+                    with_review_mut(s, &id, |sr| sr.show(&path));
+                    crate::review::request_missing_file_texts(s, &id);
+                }
+            }));
+        }
+        let (get, get_mut) = (sid.clone(), sid.clone());
+        let viewer = DiffViewer::new(
+            format!("review-diff-{sid}"),
+            move |s: &App| {
+                let review = s.kernel.slots.get(&crate::review::REVIEW);
+                review.sessions.get(&get).map_or(&review.empty_diffs, |r| &r.diffs)
+            },
+            move |s: &mut App| {
+                let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
+                match review.sessions.get_mut(&get_mut) {
+                    Some(r) => &mut r.diffs,
+                    None => &mut review.empty_diffs,
+                }
+            },
+        )
+        .overview(true)
+        .on_fetch_text(|s: &mut App, f: usize| s.request_review_file_text(f))
+        .notes(crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Review))
+        .build(app, &pal);
+        let bar = sr.filter(|sr| sr.diffs.find_open()).map(|sr| {
+            let d = &sr.diffs;
+            let bar = FindBar {
+                key: "review-find-bar",
+                // Under the sticky file header (--session-title-height), 4 up.
+                top: crate::code_view::HEADER_H - 4.0,
+                edit: diff_find_input,
+                changed: |s, sid, tx| {
+                    tx.instant();
+                    with_review_mut(s, sid, |sr| { sr.diffs.sync_find_query(); });
+                },
+                step: |s, sid, forward, tx| {
+                    with_review_mut(s, sid, |sr| {
+                        sr.diffs.sync_find_query();
+                        sr.diffs.step_find(forward, tx);
+                    });
+                },
+                close: |s, sid, tx| {
+                    tx.instant();
+                    with_review_mut(s, sid, |sr| sr.diffs.set_find_open(false));
+                },
+                target: sid.clone(),
+            };
+            find_bar(&pal, &d.find.input, d.find_count(), d.find_index(), app.settings.spellcheck, bar)
+        });
+        Ok(col().w_full().grow(1.0).min_h(0.0).child(over(viewer, bar)))
+    })
+    .ok_or_else(|| "ui.diffView draws only in a render".to_owned())?
+}
+
+/// Session `sid`'s diff find field.
+fn diff_find_input<'a>(s: &'a mut App, sid: &str) -> &'a mut rune::TextEdit {
+    let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
+    match review.sessions.get_mut(sid) {
+        Some(sr) => &mut sr.diffs.find.input,
+        None => &mut review.empty_diffs.find.input,
+    }
+}
