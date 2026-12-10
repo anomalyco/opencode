@@ -105,6 +105,13 @@ impl Source {
         }
     }
 
+    /// Releases excess doubling capacity once all transcript rows have been copied.
+    pub fn compact(&mut self) {
+        self.text.shrink_to_fit();
+        self.ids.shrink_to_fit();
+        self.rows.shrink_to_fit();
+    }
+
     /// Approximate owned heap bytes retained by this copied transcript source.
     pub fn estimated_bytes(&self) -> usize {
         self.text
@@ -118,9 +125,9 @@ impl Source {
 pub struct Index {
     pub source: Arc<Source>,
     /// Each row's letters (`SearchFold::letters` of what it shows), end to end.
-    letters: String,
-    ends: Vec<usize>,
-    rendered: Vec<Option<Arc<Rendered>>>,
+    letters: Box<str>,
+    ends: Box<[usize]>,
+    rendered: Box<[Option<Arc<Rendered>>]>,
     by_key: HashMap<Box<str>, u32>,
 }
 
@@ -167,7 +174,14 @@ impl Index {
             ends.push(letters.len());
             by_key.insert(source.key(i).into_boxed_str(), i as u32);
         }
-        Index { source, letters, ends, rendered, by_key }
+        by_key.shrink_to_fit();
+        Index {
+            source,
+            letters: letters.into_boxed_str(),
+            ends: ends.into_boxed_slice(),
+            rendered: rendered.into_boxed_slice(),
+            by_key,
+        }
     }
 
     fn start(&self, row: usize) -> usize {
@@ -273,7 +287,7 @@ impl Index {
     /// Approximate owned heap bytes retained by this index excluding its `Arc<Source>`
     /// (for callers deduplicating a separately held `Arc<Source>` handle).
     pub(crate) fn estimated_bytes_without_source(&self) -> usize {
-        let rendered_slots = self.rendered.capacity().saturating_mul(std::mem::size_of::<Option<Arc<Rendered>>>());
+        let rendered_slots = self.rendered.len().saturating_mul(std::mem::size_of::<Option<Arc<Rendered>>>());
         let rendered_entries = self.rendered.iter().flatten().fold(0usize, |acc, r| {
             let blocks = r.texts().fold(0usize, |b, t| {
                 b.saturating_add(std::mem::size_of::<(String, Vec<(usize, usize)>)>())
@@ -288,8 +302,8 @@ impl Index {
             .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<u32>() + 1);
         let by_key_strs = self.by_key.keys().fold(0usize, |a, k| a.saturating_add(k.len()));
         self.letters
-            .capacity()
-            .saturating_add(self.ends.capacity().saturating_mul(std::mem::size_of::<usize>()))
+            .len()
+            .saturating_add(self.ends.len().saturating_mul(std::mem::size_of::<usize>()))
             .saturating_add(rendered_slots)
             .saturating_add(rendered_entries)
             .saturating_add(by_key_table)
@@ -310,23 +324,26 @@ pub struct RowHit {
 /// A query's matches by row, in timeline order.
 #[derive(Default)]
 pub struct Results {
-    pub hits: Vec<RowHit>,
+    pub hits: Box<[RowHit]>,
     by_key: HashMap<Box<str>, usize>,
     pub total: usize,
 }
 
 impl Results {
     pub fn new(rows: impl Iterator<Item = (String, Vec<Vec<Range<usize>>>)>) -> Results {
-        let mut out = Results::default();
+        let mut hits = Vec::new();
+        let mut by_key = HashMap::new();
+        let mut total = 0usize;
         for (key, ranges) in rows {
             let key = key.into_boxed_str();
-            out.by_key.insert(key.clone(), out.hits.len());
+            by_key.insert(key.clone(), hits.len());
             let version = row_hash(&ranges, None);
-            let first = out.total;
-            out.total += ranges.len();
-            out.hits.push(RowHit { key, ranges, first, version });
+            let first = total;
+            total += ranges.len();
+            hits.push(RowHit { key, ranges, first, version });
         }
-        out
+        by_key.shrink_to_fit();
+        Results { hits: hits.into_boxed_slice(), by_key, total }
     }
 
     pub fn get(&self, key: &str) -> Option<&RowHit> {
@@ -357,7 +374,7 @@ impl Results {
     /// Approximate owned heap bytes retained by these match results.
     pub fn estimated_bytes(&self) -> usize {
         let hits = self.hits.iter().fold(
-            self.hits.capacity().saturating_mul(std::mem::size_of::<RowHit>()),
+            self.hits.len().saturating_mul(std::mem::size_of::<RowHit>()),
             |acc, h| {
                 let ranges = h.ranges.iter().fold(
                     h.ranges.capacity().saturating_mul(std::mem::size_of::<Vec<Range<usize>>>()),

@@ -374,7 +374,6 @@ impl ToolSummary {
         use std::sync::Arc;
         use super::input::opt_str_bytes as os;
         let slice_str = |s: &[Box<str>]| s.iter().fold(s.len().saturating_mul(size_of::<Box<str>>()), |a, x| a.saturating_add(x.len()));
-        let vec_str = |v: &Vec<Box<str>>| v.iter().fold(v.capacity().saturating_mul(size_of::<Box<str>>()), |a, x| a.saturating_add(x.len()));
         let files_b = |s: &[ToolFileSummary]| s.iter().fold(s.len().saturating_mul(size_of::<ToolFileSummary>()), |a, f| a.saturating_add(f.file.len()));
         let diags_b = |s: &[ToolDiagnosticSummary]| s.iter().fold(s.len().saturating_mul(size_of::<ToolDiagnosticSummary>()), |a, d| a.saturating_add(d.file.len()).saturating_add(d.message.len()));
         let exec_b = |opt: &Option<Box<ExecuteSummary>>, seen: &mut Option<&mut std::collections::HashSet<usize>>| opt.as_deref().map_or(0, |e| {
@@ -390,10 +389,10 @@ impl ToolSummary {
                 })
             });
             size_of::<ExecuteSummary>()
-                .saturating_add(vec_str(&e.running_shell_commands))
-                .saturating_add(vec_str(&e.script.namespaces))
-                .saturating_add(vec_str(&e.group.reads))
-                .saturating_add(vec_str(&e.group.tools))
+                .saturating_add(slice_str(&e.running_shell_commands))
+                .saturating_add(slice_str(&e.script.namespaces))
+                .saturating_add(slice_str(&e.group.reads))
+                .saturating_add(slice_str(&e.group.tools))
                 .saturating_add(collapsed)
         });
         let meta = match &self.meta {

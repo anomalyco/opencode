@@ -35,7 +35,7 @@ pub fn auto_archive_candidates(
     let cutoff = now_ms.saturating_sub(days.saturating_mul(DAY_MS));
     let mut children: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, s) in sessions.iter().enumerate() {
-        if let Some(pid) = &s.parent_id {
+        if let Some(pid) = s.parent_id.as_deref() {
             children.entry(nav_key(&s.server, pid)).or_default().push(i);
         }
     }
@@ -45,21 +45,21 @@ pub fn auto_archive_candidates(
             continue;
         }
         let mut stack = vec![idx];
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<&str> = HashSet::new();
         let mut eligible = true;
         while let Some(cur) = stack.pop() {
             let s = &sessions[cur];
-            if !seen.insert(s.key.clone()) {
+            if !seen.insert(&s.key) {
                 continue;
             }
             if s.activity >= cutoff
                 || matches!(s.status, Status::Approval | Status::Question | Status::Working)
-                || keep.contains(&s.key)
+                || keep.contains(&*s.key)
             {
                 eligible = false;
                 break;
             }
-            if let Some(kids) = children.get(&s.key) {
+            if let Some(kids) = children.get(&*s.key) {
                 stack.extend(kids.iter().copied());
             }
         }

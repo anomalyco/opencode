@@ -66,7 +66,7 @@ fn family_requests(sessions: &[Rc<NavSession>], subagents: bool) -> HashMap<usiz
         return HashMap::new();
     }
     let by_key: HashMap<&str, usize> = if !subagents {
-        sessions.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect()
+        sessions.iter().enumerate().map(|(i, s)| (&*s.key, i)).collect()
     } else {
         HashMap::new()
     };
@@ -205,7 +205,7 @@ impl FlattenCtx<'_> {
         let mut all = kids.clone();
         all.sort_by(self.cmp_recent);
         let parent = &self.input.sessions[cur];
-        let expanded = self.input.expanded_subagents.contains(parent.key.as_str());
+        let expanded = self.input.expanded_subagents.contains(&*parent.key);
         let filtered: Vec<usize> = all.iter().copied().filter(|&c| (self.listed_below)(c)).collect();
         let collapsed_kept = cap_children(&filtered, |c| self.must_show[c]);
         let kept = if expanded { &all } else { &collapsed_kept };
@@ -215,8 +215,8 @@ impl FlattenCtx<'_> {
         }
         if collapsed_kept.len() < all.len() && out.len() > before_kids && let Some(last) = out.last_mut() {
             last.more.push(SubagentMore {
-                parent_key: parent.key.clone(),
-                parent_uid: parent.uid.clone(),
+                parent_key: parent.key.to_string(),
+                parent_uid: parent.uid.to_string(),
                 count: all.len(),
                 depth: depth + 1,
                 expanded,
@@ -244,7 +244,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
 
     let need_by_key = settings.subagents || !input.pins.is_empty();
     let by_key: HashMap<&str, usize> = if need_by_key {
-        input.sessions.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect()
+        input.sessions.iter().enumerate().map(|(i, s)| (&*s.key, i)).collect()
     } else {
         HashMap::new()
     };
@@ -287,7 +287,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     for (idx, s) in input.sessions.iter().enumerate() {
         let is_listed = listed(s);
         let is_active = active(idx, s);
-        let is_sel = selected_key == Some(s.key.as_str());
+        let is_sel = selected_key == Some(s.key.as_ref());
         let orphan_subagent = settings.subagents && s.parent_id.is_some() && ancestors[idx].missing;
         if is_listed && !orphan_subagent && (is_active || settings.archived) {
             base_count += 1;
@@ -300,7 +300,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             zones.push(None);
             continue;
         }
-        let z = if pin_set.contains(s.key.as_str()) && (is_active || is_sel) {
+        let z = if pin_set.contains(&*s.key) && (is_active || is_sel) {
             Zone::Pinned
         } else if !is_active && settings.archived && !orphan_subagent {
             Zone::Archived
@@ -335,8 +335,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         sb.activity.cmp(&sa.activity).then_with(|| sa.key.cmp(&sb.key))
     };
     let cmp_manual = |&a: &usize, &b: &usize| {
-        let ra = manual_rank.get(input.sessions[a].key.as_str()).map_or(0, |&i| i + 1);
-        let rb = manual_rank.get(input.sessions[b].key.as_str()).map_or(0, |&i| i + 1);
+        let ra = manual_rank.get(&*input.sessions[a].key).map_or(0, |&i| i + 1);
+        let rb = manual_rank.get(&*input.sessions[b].key).map_or(0, |&i| i + 1);
         ra.cmp(&rb).then_with(|| cmp_recent(&a, &b))
     };
     let cmp_started = |&a: &usize, &b: &usize| {
@@ -359,7 +359,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
         // Break cycles defensively before recursing.
         cache[idx] = Some(false);
-        let direct = requests.contains_key(&idx) || input.selected.as_deref() == Some(input.sessions[idx].key.as_str());
+        let direct = requests.contains_key(&idx) || input.selected.as_deref() == Some(input.sessions[idx].key.as_ref());
         let v = direct
             || children
                 .get(&idx)
@@ -392,7 +392,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
         let s = &input.sessions[idx];
         if s.parent_id.is_some() {
-            let direct_forced = requests.contains_key(&idx) || selected_key == Some(s.key.as_str());
+            let direct_forced = requests.contains_key(&idx) || selected_key == Some(s.key.as_ref());
             let locally_hidden = settings.subagents
                 && !eff_archived(idx, s)
                 && is_hidden(s)
@@ -422,8 +422,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let draft_rows: Vec<DraftRow> = drafts_sorted
         .into_iter()
         .map(|d| DraftRow {
-            selected: selected_key == Some(d.key.as_str()),
-            uid: d.uid.clone(),
+            selected: selected_key == Some(d.key.as_ref()),
+            uid: d.uid.to_string(),
             vkey: format!("nav-vdraft-{}", d.id),
             draft: d,
         })
@@ -448,7 +448,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let group_ids: HashSet<&str> = input.groups.groups.iter().map(|g| g.id.as_str()).collect();
     for g in &input.groups.groups {
         let mut members: Vec<usize> = body_sessions.iter().copied()
-            .filter(|&idx| input.groups.membership.get(&input.sessions[idx].key).map(String::as_str) == Some(g.id.as_str()))
+            .filter(|&idx| input.groups.membership.get(&*input.sessions[idx].key).map(String::as_str) == Some(g.id.as_str()))
             .collect();
         members.sort_by(&cmp_manual);
         specs.push(Spec::sessions(format!("group:{}", g.id), SectionKind::Group, Some(SectionHeading::Group(g.clone())), flatten.flatten_roots(members)));
@@ -457,7 +457,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         body_sessions
     } else {
         body_sessions.into_iter()
-            .filter(|&idx| input.groups.membership.get(&input.sessions[idx].key).is_none_or(|gid| !group_ids.contains(gid.as_str())))
+            .filter(|&idx| input.groups.membership.get(&*input.sessions[idx].key).is_none_or(|gid| !group_ids.contains(gid.as_str())))
             .collect()
     };
 
@@ -482,11 +482,11 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             let mut buckets: HashMap<String, (usize, Option<String>, String, Vec<usize>)> = HashMap::new();
             for idx in ungrouped_sessions {
                 let s = &input.sessions[idx];
-                let (bid, rank, project_id, name) = match &s.project_id {
+                let (bid, rank, project_id, name) = match s.project_id.as_deref() {
                     Some(pid) => {
-                        let name = input.projects.iter().find(|p| p.server == s.server && p.id == *pid)
-                            .map_or_else(|| s.project_name.clone(), |p| p.name.clone());
-                        (format!("project:{}", nav_key(&s.server, pid)), 0usize, Some(pid.clone()), name)
+                        let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
+                            .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
+                        (format!("project:{}", nav_key(&s.server, pid)), 0usize, Some(pid.to_owned()), name)
                     }
                     None => ("project:none".to_owned(), 1usize, None, String::new()),
                 };
@@ -523,8 +523,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             session: Rc::clone(s),
             status: status_of(idx, s),
             depth,
-            pinned: pin_set.contains(s.key.as_str()),
-            selected: selected_key == Some(s.key.as_str()),
+            pinned: pin_set.contains(&*s.key),
+            selected: selected_key == Some(s.key.as_ref()),
             archived: zones[idx] == Some(Zone::Archived),
             hidden_until_reply: !eff_archived(idx, s) && super::hide::is_hidden_until_reply(s, s.hidden_at),
             more,
@@ -604,12 +604,12 @@ fn finish(
                 }
             }
             let is_forced = |idx: usize, s: &NavSession| {
-                selected_key == Some(s.key.as_str()) || requests.contains_key(&idx) || status_of(idx, s) == Status::Working
+                selected_key == Some(s.key.as_ref()) || requests.contains_key(&idx) || status_of(idx, s) == Status::Working
             };
             let mut keep = vec![false; total];
             if collapsed {
                 for (pos, e) in entries.iter().enumerate() {
-                    keep[pos] = selected_key == Some(input.sessions[e.idx].key.as_str());
+                    keep[pos] = selected_key == Some(input.sessions[e.idx].key.as_ref());
                 }
             } else if matches!(item.kind, SectionKind::Group | SectionKind::Main)
                 && let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced)
@@ -630,7 +630,7 @@ fn finish(
                         if !keep[pos]
                             && let Some(ppos) = e.parent_pos
                             && keep[ppos]
-                            && input.expanded_subagents.contains(input.sessions[entries[ppos].idx].key.as_str())
+                            && input.expanded_subagents.contains(&*input.sessions[entries[ppos].idx].key)
                         {
                             keep[pos] = true;
                         }

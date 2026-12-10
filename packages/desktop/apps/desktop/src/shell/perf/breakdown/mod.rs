@@ -66,7 +66,7 @@ pub(super) struct BreakdownReport {
 /// Collects disjoint, non-zero `("app.*" | "native.*", bytes)` rows for `CaptureExport::with_memory_breakdown`
 /// alongside separate privacy-safe tool-output attribution and cold-pack diagnostics.
 pub(super) fn collect(app: &App, now: Instant) -> BreakdownReport {
-    let mut out = Vec::with_capacity(49);
+    let mut out = Vec::with_capacity(50);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -160,6 +160,10 @@ pub(super) fn collect(app: &App, now: Instant) -> BreakdownReport {
     push("app.context_windows", Tracked::untracked(&app.context_windows).estimated_bytes());
     if let Some(find) = app.kernel.slots.try_untracked(&crate::find::FIND) {
         push("app.find", find.estimated_bytes());
+    }
+    if let Some(nav) = app.kernel.slots.try_untracked(&crate::shell::navigation::NEW_NAV) {
+        let nav_bytes = nav.session_cache.try_borrow().map_or(0, |cache| cache.estimated_bytes());
+        push("app.navigation", nav_bytes);
     }
 
     let connect_catalogs = picker_catalogs

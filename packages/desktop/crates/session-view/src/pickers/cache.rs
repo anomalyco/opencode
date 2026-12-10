@@ -252,10 +252,9 @@ impl PickerCatalog {
     }
 
     /// Replaces the active connected provider id order copy-on-write (used by preview scenes).
-    pub fn set_provider_order(&mut self, mut order: Vec<String>) {
-        order.shrink_to_fit();
+    pub fn set_provider_order(&mut self, order: Vec<String>) {
         let mut arc = self.take_providers_arc();
-        Arc::make_mut(&mut arc).provider_order = order;
+        Arc::make_mut(&mut arc).provider_order = order.into_boxed_slice();
         self.set_providers_arc(arc);
         self.cache.active_providers = 0;
     }

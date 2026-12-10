@@ -372,6 +372,7 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
     }
     next.len().hash(&mut hash);
     next.shape = hash.finish().max(1);
+    next.compact();
     Copying::Done(next)
 }
 

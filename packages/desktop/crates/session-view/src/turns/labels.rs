@@ -524,18 +524,21 @@ pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key
 #[derive(Debug, PartialEq)]
 pub struct Label {
     pub count: Option<usize>,
-    pub title: String,
+    pub title: Box<str>,
     /// The words before the count, between it and the title, and after the title.
-    pub before: String,
-    pub between: String,
-    pub after: String,
+    pub before: Box<str>,
+    pub between: Box<str>,
+    pub after: Box<str>,
     /// The whole label, as its button names it.
-    pub text: String,
+    pub text: Box<str>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Label>() <= 96);
 
 impl Label {
     pub fn text(&self) -> String {
-        self.text.clone()
+        self.text.to_string()
     }
 
     /// `ui.messagePart.tools.used` for `count` and `title`, cut where its count and title stand.
@@ -543,11 +546,25 @@ impl Label {
         let text = opencode_i18n::plural!("ui.messagePart.tools.used", count, tools = title);
         let at = text.find(&title).unwrap_or(text.len());
         let before = text[..at].trim();
-        let after = text.get(at + title.len()..).unwrap_or("").trim().to_owned();
+        let after: Box<str> = text.get(at + title.len()..).unwrap_or("").trim().into();
         let digits = count.to_string();
         match before.find(&digits) {
-            Some(n) => Label { count: Some(count), before: before[..n].trim().to_owned(), between: before[n + digits.len()..].trim().to_owned(), after, title, text },
-            None => Label { count: None, before: before.to_owned(), between: String::new(), after, title, text },
+            Some(n) => Label {
+                count: Some(count),
+                before: before[..n].trim().into(),
+                between: before[n + digits.len()..].trim().into(),
+                after,
+                title: title.into_boxed_str(),
+                text: text.into_boxed_str(),
+            },
+            None => Label {
+                count: None,
+                before: before.into(),
+                between: Box::default(),
+                after,
+                title: title.into_boxed_str(),
+                text: text.into_boxed_str(),
+            },
         }
     }
 
@@ -557,13 +574,20 @@ impl Label {
         match text.find(&digits) {
             Some(n) => Label {
                 count: Some(count),
-                before: text[..n].trim().to_owned(),
-                between: String::new(),
-                title: text[n + digits.len()..].trim().to_owned(),
-                after: String::new(),
-                text,
+                before: text[..n].trim().into(),
+                between: Box::default(),
+                title: text[n + digits.len()..].trim().into(),
+                after: Box::default(),
+                text: text.into_boxed_str(),
             },
-            None => Label { count: None, title: String::new(), before: text.clone(), between: String::new(), after: String::new(), text },
+            None => Label {
+                count: None,
+                title: Box::default(),
+                before: text.as_str().into(),
+                between: Box::default(),
+                after: Box::default(),
+                text: text.into_boxed_str(),
+            },
         }
     }
 }
@@ -583,7 +607,14 @@ pub fn label(steps: &[Step]) -> Label {
         return Label::used(thoughts, opencode_i18n::plural!("ui.messagePart.context.thought", thoughts));
     }
     let updates = opencode_i18n::t!("ui.messagePart.context.updates");
-    Label { count: None, title: String::new(), before: updates.into(), between: String::new(), after: String::new(), text: updates.into() }
+    Label {
+        count: None,
+        title: Box::default(),
+        before: updates.into(),
+        between: Box::default(),
+        after: Box::default(),
+        text: updates.into(),
+    }
 }
 
 /// "Used 2 Thoughts", "1 Notice", or "Updates" (`UsedTitle`).
@@ -602,6 +633,6 @@ pub(super) fn used_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, l: &Label, 
         .children(words("used", &l.before))
         .children(l.count.map(count))
         .children(words("between", &l.between))
-        .children((!l.title.is_empty()).then(|| text(l.title.clone()).key("title").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade()))
+        .children((!l.title.is_empty()).then(|| text(l.title.to_string()).key("title").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade()))
         .children(words("after", &l.after))
 }

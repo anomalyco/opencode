@@ -335,7 +335,7 @@ impl Pickers {
         }
         // A fixture may name its providers too, as the server's `/api/provider` does.
         self.load_providers(&fixture["providers"]);
-        let agents: Vec<String> = fixture["agents"].as_array().into_iter().flatten().filter_map(Value::as_str).map(tight_string).collect();
+        let agents: Box<[String]> = fixture["agents"].as_array().into_iter().flatten().filter_map(Value::as_str).map(tight_string).collect();
         let cat = &mut *self.catalog;
         cat.set_agents_arc(Arc::new(shared::ParsedAgents { agents, agent_models: HashMap::new() }));
     }
@@ -545,7 +545,7 @@ impl Pickers {
 
 fn parse_providers_parts(
     providers: &Value,
-) -> (HashMap<String, String>, Vec<String>, HashMap<String, String>) {
+) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
     let items = providers.as_array().map_or(&[][..], Vec::as_slice);
     let order = items.iter().filter_map(|p| p["id"].as_str()).map(str::to_owned).collect();
     let names = items.iter().filter_map(|p| {
@@ -624,7 +624,7 @@ fn parse_model_list(models: &Value, names: &HashMap<String, String>, now: i64) -
     }).collect()
 }
 
-fn parse_agents_parts(agents: &Value) -> (Vec<String>, HashMap<String, ModelRef>) {
+fn parse_agents_parts(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
     let s = |v: &Value, key: &str| v[key].as_str().unwrap_or("").to_owned();
     let agents: Vec<&Value> = agents.as_array().into_iter().flatten()
         .filter(|a| a["mode"].as_str() != Some("subagent") && !a["hidden"].as_bool().unwrap_or(false)).collect();

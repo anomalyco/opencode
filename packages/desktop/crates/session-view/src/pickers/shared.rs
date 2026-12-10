@@ -22,14 +22,13 @@ pub(super) trait Shrinkable {
 #[derive(Clone, Default)]
 pub(super) struct ParsedProviders {
     pub(super) providers: HashMap<String, String>,
-    pub(super) provider_order: Vec<String>,
+    pub(super) provider_order: Box<[String]>,
     pub(super) provider_integrations: HashMap<String, String>,
 }
 
 impl Shrinkable for ParsedProviders {
     fn shrink(&mut self) {
         self.providers.shrink_to_fit();
-        self.provider_order.shrink_to_fit();
         self.provider_integrations.shrink_to_fit();
     }
 }
@@ -43,7 +42,7 @@ pub(super) struct ModelMeta {
 
 #[derive(Clone, Default)]
 pub(super) struct ParsedModels {
-    pub(super) models: Vec<Model>,
+    pub(super) models: Box<[Model]>,
     /// Parallel per-model context window / input cost / paid flags (same len as `models`).
     meta: Box<[ModelMeta]>,
     /// Indices into `models` sorted by `models[idx].key` ascending for zero-clone `O(log N)` lookup.
@@ -58,7 +57,7 @@ pub(super) struct ParsedModels {
     /// Speed metadata (`experimental.speed`) by `provider:id`.
     speeds: HashMap<Box<str>, ModelSpeed>,
     /// Indices into `models` of speed-variant models grouped by their base `provider:base_id`.
-    speeds_by_base: HashMap<Box<str>, Vec<u32>>,
+    speeds_by_base: HashMap<Box<str>, Box<[u32]>>,
     /// Promotion metadata (`experimental.promotion`) by `provider:id`.
     promotions: HashMap<Box<str>, ModelPromotion>,
     /// Model family strings (`family`) by `provider:id`, used for maker icons.
@@ -94,8 +93,8 @@ fn apply_meta_entry(entry: &mut ModelMeta, limit: Option<u64>, input_cost: Optio
 }
 
 impl ParsedModels {
-    pub(super) fn from_models(mut models: Vec<Model>, providers_cid: u64) -> Self {
-        models.shrink_to_fit();
+    pub(super) fn from_models(models: Vec<Model>, providers_cid: u64) -> Self {
+        let models = models.into_boxed_slice();
         let mut meta = vec![ModelMeta::default(); models.len()].into_boxed_slice();
         for (i, m) in models.iter().enumerate() {
             if m.paid {
@@ -169,7 +168,7 @@ impl ParsedModels {
 
     fn rebuild_speed_index(&mut self) {
         self.speeds_by_base.clear();
-        for m in &mut self.models {
+        for m in self.models.iter_mut() {
             m.is_speed = false;
         }
         if self.speeds.is_empty() {
@@ -186,12 +185,14 @@ impl ParsedModels {
                 hits.push((idx, format!("{}:{}", m.provider, sp.base).into_boxed_str()));
             }
         }
+        let mut grouped: HashMap<Box<str>, Vec<u32>> = HashMap::new();
         for (idx, base_key) in hits {
             self.models[idx].is_speed = true;
             if let Ok(u) = u32::try_from(idx) {
-                self.speeds_by_base.entry(base_key).or_default().push(u);
+                grouped.entry(base_key).or_default().push(u);
             }
         }
+        self.speeds_by_base = grouped.into_iter().map(|(k, v)| (k, v.into_boxed_slice())).collect();
         self.speeds_by_base.shrink_to_fit();
     }
 
@@ -202,8 +203,9 @@ impl ParsedModels {
                 prev_meta.entry(m.key.clone()).or_insert(meta);
             }
         }
-        f(&mut self.models);
-        self.models.shrink_to_fit();
+        let mut models = std::mem::take(&mut self.models).into_vec();
+        f(&mut models);
+        self.models = models.into_boxed_slice();
         self.providers_cid = 0;
         self.rebuild_index(Some(&prev_meta));
     }
@@ -351,7 +353,7 @@ impl ParsedModels {
     pub(super) fn heap_bytes(&self, seen_ptrs: &mut HashSet<usize>) -> usize {
         self.models
             .iter()
-            .fold(self.models.capacity().saturating_mul(std::mem::size_of::<Model>()), |a, x| {
+            .fold(self.models.len().saturating_mul(std::mem::size_of::<Model>()), |a, x| {
                 a.saturating_add(model_heap_bytes(x, seen_ptrs))
             })
             .saturating_add(self.meta.len().saturating_mul(std::mem::size_of::<ModelMeta>()))
@@ -362,20 +364,17 @@ impl ParsedModels {
 }
 
 impl Shrinkable for ParsedModels {
-    fn shrink(&mut self) {
-        self.models.shrink_to_fit();
-    }
+    fn shrink(&mut self) {}
 }
 
 #[derive(Clone, Default)]
 pub(super) struct ParsedAgents {
-    pub(super) agents: Vec<String>,
+    pub(super) agents: Box<[String]>,
     pub(super) agent_models: HashMap<String, ModelRef>,
 }
 
 impl Shrinkable for ParsedAgents {
     fn shrink(&mut self) {
-        self.agents.shrink_to_fit();
         self.agent_models.shrink_to_fit();
     }
 }
@@ -631,7 +630,7 @@ pub(super) fn model_ref_bytes(r: &ModelRef) -> usize {
 
 pub(super) fn providers_bytes(p: &ParsedProviders) -> usize {
     str_map_bytes(&p.providers)
-        .saturating_add(p.provider_order.capacity().saturating_mul(std::mem::size_of::<String>()))
+        .saturating_add(p.provider_order.len().saturating_mul(std::mem::size_of::<String>()))
         .saturating_add(p.provider_order.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
         .saturating_add(str_map_bytes(&p.provider_integrations))
 }
@@ -639,7 +638,7 @@ pub(super) fn providers_bytes(p: &ParsedProviders) -> usize {
 pub(super) fn agents_bytes(ag: &ParsedAgents) -> usize {
     ag.agents
         .iter()
-        .fold(ag.agents.capacity().saturating_mul(std::mem::size_of::<String>()), |a, s| a.saturating_add(s.capacity()))
+        .fold(ag.agents.len().saturating_mul(std::mem::size_of::<String>()), |a, s| a.saturating_add(s.capacity()))
         .saturating_add(ag.agent_models.capacity().saturating_mul(std::mem::size_of::<(String, ModelRef)>()))
         .saturating_add(ag.agent_models.iter().fold(0usize, |a, (k, r)| a.saturating_add(k.capacity()).saturating_add(model_ref_bytes(r))))
 }

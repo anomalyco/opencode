@@ -323,10 +323,10 @@ impl LayoutCtx<'_> {
             RowItem::ProjectName if !self.under_project && !info.project_name.is_empty() => {
                 if self.layout.form(FormItem::ProjectName) == ItemForm::Icon {
                     let project = session_project(s, sr);
-                    out.push(el().key("project-avatar").size(16.0, 16.0).center().help(info.project_name.clone()).help_above().child(crate::icons::badge(s, p, project, &info.project_name)));
+                    out.push(el().key("project-avatar").size(16.0, 16.0).center().help(info.project_name.to_string()).help_above().child(crate::icons::badge(s, p, project, &info.project_name)));
                     return;
                 }
-                let label = text(info.project_name.clone()).font(SUB_META).color(p.faint).truncate();
+                let label = text(info.project_name.to_string()).font(SUB_META).color(p.faint).truncate();
                 let floor = if self.named_project { 80.0 } else { 56.0 };
                 let min_w = if in_run {
                     (rune::text::measure(&info.project_name, &[], SUB_META, None).0 + if self.named_project { 20.0 } else { 0.0 }).min(floor)
@@ -351,11 +351,11 @@ impl LayoutCtx<'_> {
                 out.push(meta_chip(p, &ic::BRANCH, br.to_owned(), self.layout.form(FormItem::Branch) == ItemForm::Name, None, None, false));
             }
             RowItem::Worktree => {
-                if let Some(wt) = info.worktree.as_ref() {
+                if let Some(wt) = info.worktree.as_deref() {
                     let short = opencode_kit::path::basename(wt);
                     let show_name = self.layout.form(FormItem::Worktree) == ItemForm::Name;
                     // In the branch run a long worktree name truncates rather than squeezing project and branch (`opencode#69404`).
-                    let help = (!show_name || short != wt.as_str()).then(|| wt.clone());
+                    let help = (!show_name || short != wt).then(|| wt.to_owned());
                     out.push(meta_chip(p, &ic::OUTLINE_WORKTREE, short.to_owned(), show_name, help, in_run.then_some(96.0), false));
                 }
             }
