@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use net_trust::sidecar::{
-    BODY_LIMIT, NetReason, ReadChunk, RequestError, STALL_TIMEOUT, WatchedReader,
+    BODY_LIMIT, NetReason, ReadChunk, RequestError, RequestErrorKind, STALL_TIMEOUT, WatchedReader,
     classify_io_error, classify_request_error, get_from, local_file_url_path, sidecar_body_agent,
 };
 use sha2::{Digest, Sha256};
@@ -137,10 +137,10 @@ fn copy_verified(src: &Path, dest: &Path, release: &Release, on_progress: &mut d
 }
 
 fn map_request_error(err: RequestError) -> Fault {
-    match err {
-        RequestError::Blocked { host, status } => Fault::Blocked { host, status },
-        RequestError::Server { host, status } => Fault::Server { host, status },
-        RequestError::Unreachable { host, why } => Fault::Unreachable {
+    match err.into_kind() {
+        RequestErrorKind::Blocked { host, status } => Fault::Blocked { host, status },
+        RequestErrorKind::Server { host, status } => Fault::Server { host, status },
+        RequestErrorKind::Unreachable { host, why } => Fault::Unreachable {
             host,
             why: match why {
                 NetReason::NotFound => Net::NotFound,

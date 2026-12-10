@@ -98,14 +98,26 @@ pub struct Dir {
     pub absolute: String,
 }
 
+/// Boxed payload for [`Tree::Browsing`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowsingTree {
+    pub root: String,
+    pub nodes: BTreeMap<String, Node>,
+    pub expanded: BTreeSet<String>,
+    pub selected: Option<String>,
+}
+
 /// The folder tree (`tree-machine.ts`): where the server is, then a root and its folders.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tree {
     /// Asking the server for its home and location.
     Locating { attempt: Attempt },
-    Browsing { root: String, nodes: BTreeMap<String, Node>, expanded: BTreeSet<String>, selected: Option<String> },
+    Browsing(Box<BrowsingTree>),
     Failed,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Tree>() == 16);
 
 /// The path field's suggestions (`combobox-machine.ts`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -121,8 +133,7 @@ impl Tree {
     /// The folder Select folder picks: the one selected, else the root.
     pub fn result(&self) -> Option<&str> {
         match self {
-            Tree::Browsing { selected: Some(s), .. } => Some(s),
-            Tree::Browsing { root, .. } => Some(root),
+            Tree::Browsing(b) => b.selected.as_deref().or(Some(b.root.as_str())),
             _ => None,
         }
     }
@@ -239,12 +250,12 @@ pub fn open_preview(host: &mut dyn ProjectsHost) {
         .filter_map(|name| parse_project(&serde_json::json!({ "id": name, "canonical": format!("{root}/{name}") })))
         .collect();
     let dirs = recent.iter().map(|p| Dir { name: p.name.clone(), absolute: p.directory.clone() }).collect();
-    let tree = Tree::Browsing {
+    let tree = Tree::Browsing(Box::new(BrowsingTree {
         root: root.clone(),
         nodes: BTreeMap::from([(root.clone(), Node::Loaded(dirs))]),
         expanded: BTreeSet::new(),
         selected: None,
-    };
+    }));
     let mut open = Open {
         server: host.active_server(),
         conn: Server::anonymous("http://localhost"),
@@ -311,12 +322,12 @@ pub fn navigate(host: &mut dyn ProjectsHost, root: String, tx: &mut Tx) {
         let attempt = o.seq.next();
         let root = canonical(&root);
         o.sync_input(&root);
-        o.tree = Tree::Browsing {
+        o.tree = Tree::Browsing(Box::new(BrowsingTree {
             root: root.clone(),
             nodes: BTreeMap::from([(root.clone(), Node::Loading { attempt })]),
             expanded: BTreeSet::new(),
             selected: None,
-        };
+        }));
         (o.conn.clone(), o.location.clone(), root, attempt)
     };
     tx.instant();
@@ -328,16 +339,16 @@ pub fn toggle(host: &mut dyn ProjectsHost, dir: &str, tx: &mut Tx) {
     let job = {
         let Some(o) = host.remote_picker_mut().open_mut() else { return };
         o.sync_input(dir);
-        let Tree::Browsing { nodes, expanded, selected, .. } = &mut o.tree else { return };
-        *selected = Some(dir.to_owned());
+        let Tree::Browsing(b) = &mut o.tree else { return };
+        b.selected = Some(dir.to_owned());
         tx.instant();
-        if expanded.remove(dir) {
+        if b.expanded.remove(dir) {
             None
         } else {
-            expanded.insert(dir.to_owned());
-            matches!(nodes.get(dir), None | Some(Node::Failed)).then(|| {
+            b.expanded.insert(dir.to_owned());
+            matches!(b.nodes.get(dir), None | Some(Node::Failed)).then(|| {
                 let attempt = o.seq.next();
-                nodes.insert(dir.to_owned(), Node::Loading { attempt });
+                b.nodes.insert(dir.to_owned(), Node::Loading { attempt });
                 (o.conn.clone(), o.location.clone(), dir.to_owned(), attempt)
             })
         }
@@ -394,11 +405,11 @@ pub(crate) fn apply_listed(
         o.suggest = if items.is_empty() { Suggest::Closed } else { Suggest::Shown { items, active: (!folder).then_some(0) } };
         return tx.instant();
     }
-    let Tree::Browsing { nodes, .. } = &mut o.tree else { return };
-    if nodes.get(&dir) != Some(&Node::Loading { attempt }) {
+    let Tree::Browsing(b) = &mut o.tree else { return };
+    if b.nodes.get(&dir) != Some(&Node::Loading { attempt }) {
         return;
     }
-    nodes.insert(dir, dirs.map_or(Node::Failed, Node::Loaded));
+    b.nodes.insert(dir, dirs.map_or(Node::Failed, Node::Loaded));
     tx.instant();
 }
 

@@ -9,13 +9,24 @@ use serde_json::Value;
 
 use super::{Server, encode_component, message_id};
 
-/// Why an upload didn't land.
+/// Why an upload didn't land (`16 B` on 64-bit via `NonNull` niche).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UploadError {
     /// `sent` asked it to stop (cancelled, or stalled).
     Aborted,
-    Failed(String),
+    Failed(Box<str>),
 }
+
+impl UploadError {
+    #[cold]
+    #[inline(never)]
+    pub fn failed(msg: impl Into<Box<str>>) -> Self {
+        Self::Failed(msg.into())
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<UploadError>() == 16);
 
 impl Server {
     /// Streams `size` bytes from `body` into the server's temporary directory as `name` and
@@ -24,9 +35,9 @@ impl Server {
     /// own: the caller decides when a body that stops moving has stalled.
     pub fn upload(&self, directory: &str, name: &str, body: &mut dyn Read, size: u64, sent: &mut dyn FnMut(u64) -> bool) -> Result<String, UploadError> {
         // What Desktop's request rejects with (`destination.ts:60-64`): its status, or nothing more.
-        let failed = |status: Option<u16>| UploadError::Failed(status.map_or_else(|| "Upload failed".to_owned(), |n| format!("Upload failed with status {n}")));
-        let info = self.get("/api/info").map_err(|e| UploadError::Failed(e.to_string()))?;
-        let tmp = info["paths"]["tmp"].as_str().ok_or_else(|| UploadError::Failed("GET /api/info: no paths.tmp".into()))?;
+        let failed = |status: Option<u16>| UploadError::failed(status.map_or_else(|| "Upload failed".to_owned(), |n| format!("Upload failed with status {n}")));
+        let info = self.get("/api/info").map_err(|e| UploadError::failed(e.to_string()))?;
+        let tmp = info["paths"]["tmp"].as_str().ok_or_else(|| UploadError::failed("GET /api/info: no paths.tmp"))?;
         let target = format!("{}/uploads/{}/{name}", tmp.trim_end_matches('/'), message_id());
         let path = format!(
             "/api/experimental/fs/write?location%5Bdirectory%5D={}&path={}",

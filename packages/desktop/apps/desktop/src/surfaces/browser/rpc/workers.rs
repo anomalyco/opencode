@@ -204,7 +204,7 @@ pub(super) fn fetch_command(
             session_id: att.session_id.clone(),
             connection_id: conn_err,
             request_id: req_err,
-            result: Err(RpcCallError::Internal(format!("Failed to spawn browser-rpc-cmd task: {err}"))),
+            result: Err(RpcCallError::internal(format!("Failed to spawn browser-rpc-cmd task: {err}"))),
         }));
         if let Some(w) = wake_err {
             w();

@@ -38,10 +38,10 @@ pub(crate) fn tar_zst(archive: &mut dyn Read, dest: &Path, unpacked: &mut dyn Fn
         #[cfg(not(feature = "faults"))]
         before_write: None,
     };
-    tar_zst::unpack_reader_with(archive, dest, policy, hooks).map_err(|err| match err {
-        tar_zst::Error::Format(_) => UnpackError::Format,
-        tar_zst::Error::Write { source, .. } => UnpackError::Write(err_write(&source)),
-        tar_zst::Error::Memory(_) => UnpackError::Memory,
+    tar_zst::unpack_reader_with(archive, dest, policy, hooks).map_err(|err| match err.kind() {
+        tar_zst::ErrorKind::Format(_) => UnpackError::Format,
+        tar_zst::ErrorKind::Write { source, .. } => UnpackError::Write(err_write(source)),
+        tar_zst::ErrorKind::Memory(_) => UnpackError::Memory,
     })
 }
 

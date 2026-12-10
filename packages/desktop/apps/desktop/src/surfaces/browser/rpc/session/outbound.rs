@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use opencode_kit::browser_rpc::{BrowserState, LocationRef, Outcome, RpcCallError, failure_code};
+use opencode_kit::browser_rpc::{BrowserState, LocationRef, Outcome, RpcCallErrorKind, failure_code};
 use opencode_kit::client::Server;
 use rune::Waker;
 
@@ -471,13 +471,15 @@ fn run_drain(shared: Arc<Shared>, mut first: Option<(OutboundMsg, Option<u64>)>)
                     &shared.connection_id,
                     &state,
                 ) {
-                    Ok(())
-                    | Err(
-                        RpcCallError::Unavailable(_)
-                        | RpcCallError::Unsupported(_)
-                        | RpcCallError::InvalidInput(_)
-                        | RpcCallError::Aborted,
-                    ) => {}
+                    Ok(()) => {}
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            RpcCallErrorKind::Unavailable(_)
+                                | RpcCallErrorKind::Unsupported(_)
+                                | RpcCallErrorKind::InvalidInput(_)
+                                | RpcCallErrorKind::Aborted
+                        ) => {}
                     Err(_) => {
                         let eff = shared.step(DrainEvent::StateRetry {
                             state,
@@ -521,8 +523,10 @@ fn send_result(shared: &Shared, request_id: &str, outcome: &Outcome) {
         outcome,
     ) {
         Ok(()) => return,
-        Err(RpcCallError::InvalidInput(msg)) => Outcome::fail(failure_code::OPERATION_FAILED, msg),
-        Err(_) => return,
+        Err(err) => match err.into_kind() {
+            RpcCallErrorKind::InvalidInput(msg) => Outcome::fail(failure_code::OPERATION_FAILED, msg),
+            _ => return,
+        },
     };
     if shared.should_skip_result(request_id) {
         return;

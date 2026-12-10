@@ -20,7 +20,7 @@ const FIELD_LABEL: TextStyle = TextStyle::new(13.0, 530.0).lh(18.0);
 /// The entry error under the API key or code field.
 fn entry_error(c: &Conn, code: bool) -> Option<String> {
     match c {
-        Conn::Entering(_, _, Some(conn::EntryError::Rejected(m))) => Some(m.clone()),
+        Conn::Entering(_, _, Some(conn::EntryError::Rejected(m))) => Some(m.to_string()),
         Conn::Entering(_, _, Some(conn::EntryError::Required)) => Some(
             if code {
                 opencode_i18n::t!("provider.connect.oauth.code.required")
@@ -421,7 +421,7 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                 let label = opencode_i18n::t!("ui.redirectPaste.label");
                 let message = err.map(|e| match e {
                     conn::EntryError::Required => opencode_i18n::t!("ui.redirectPaste.required"),
-                    conn::EntryError::Rejected(m) => m.as_str(),
+                    conn::EntryError::Rejected(m) => m,
                 });
                 let field = TextInput::new(&open.entry)
                     .large()

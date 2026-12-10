@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use net_trust::sidecar::{
-    BODY_LIMIT, NetReason, ReadSlice, RequestError, STALL_TIMEOUT, WatchedReader,
+    BODY_LIMIT, NetReason, ReadSlice, RequestError, RequestErrorKind, STALL_TIMEOUT, WatchedReader,
     classify_io_error, classify_request_error, content_range_start, get_from, local_file_url_path,
     sidecar_body_agent,
 };
@@ -309,10 +309,10 @@ fn open_source(url: &str, from: u64, low: &Arc<AtomicBool>) -> Result<Opened, Fa
 }
 
 fn map_request_error(err: RequestError) -> Fault {
-    match err {
-        RequestError::Blocked { host, status } => Fault::Blocked { host, status },
-        RequestError::Server { host, status } => Fault::Server { host, status },
-        RequestError::Unreachable { host, why } => Fault::Unreachable {
+    match err.into_kind() {
+        RequestErrorKind::Blocked { host, status } => Fault::Blocked { host, status },
+        RequestErrorKind::Server { host, status } => Fault::Server { host, status },
+        RequestErrorKind::Unreachable { host, why } => Fault::Unreachable {
             host,
             why: match why {
                 NetReason::NotFound => Net::NotFound,

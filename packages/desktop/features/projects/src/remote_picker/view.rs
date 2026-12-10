@@ -15,7 +15,7 @@ use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::style::{UI, UI_MED};
 
-use super::{Dir, Node, Open, Suggest, Tree};
+use super::{BrowsingTree, Dir, Node, Open, Suggest, Tree};
 use crate::host::ProjectsHost;
 
 /// One tree row (`--trees-item-height`) and the indent each level adds.
@@ -151,8 +151,8 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
         }
     }
 
-    if let Tree::Browsing { root, .. } = &o.tree {
-        let crumbs = breadcrumbs(root, &o.home);
+    if let Tree::Browsing(b) = &o.tree {
+        let crumbs = breadcrumbs(&b.root, &o.home);
         let mut nav = row().role("navigation").label_static(t!("dialog.directory.breadcrumbs")).center_y().gap(2.0);
         for (i, (label, path)) in crumbs.into_iter().enumerate() {
             if i > 0 {
@@ -353,9 +353,10 @@ fn browser<H: ProjectsHost + 'static>(o: &Open, p: &Pal) -> El {
         .border(0.5, p.border)
         .border_layout();
     let state = |words: &str| frame.clone().center().child(text(words.to_owned()).font(UI).color(p.muted));
-    let Tree::Browsing { root, nodes, expanded, selected } = &o.tree else {
+    let Tree::Browsing(b) = &o.tree else {
         return if o.tree == Tree::Failed { state(t!("dialog.directory.readError")) } else { state(t!("common.loading")) };
     };
+    let BrowsingTree { root, nodes, expanded, selected } = &**b;
     match nodes.get(root) {
         Some(Node::Loading { .. }) | None => return state(t!("common.loading")),
         Some(Node::Failed) => return state(t!("dialog.directory.readError")),

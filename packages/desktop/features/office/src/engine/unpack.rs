@@ -173,9 +173,9 @@ fn unpack_tar_zst(archive: &Path, dest: &Path) -> Result<(), Fault> {
     policy.max_entries = MAX_ENTRIES;
     policy.max_entry_bytes = MAX_UNPACKED_BYTES;
     policy.max_total_bytes = MAX_UNPACKED_BYTES;
-    tar_zst::unpack_file_with(archive, dest, policy, tar_zst::Hooks::default()).map_err(|err| match err {
-        tar_zst::Error::Format(_) => Fault::Corrupt,
-        tar_zst::Error::Write { source, .. } => err_write(&source),
-        tar_zst::Error::Memory(_) => Fault::NoMemory,
+    tar_zst::unpack_file_with(archive, dest, policy, tar_zst::Hooks::default()).map_err(|err| match err.kind() {
+        tar_zst::ErrorKind::Format(_) => Fault::Corrupt,
+        tar_zst::ErrorKind::Write { source, .. } => err_write(source),
+        tar_zst::ErrorKind::Memory(_) => Fault::NoMemory,
     })
 }

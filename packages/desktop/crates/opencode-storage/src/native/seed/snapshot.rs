@@ -292,8 +292,19 @@ pub(super) fn open_in_place(official_dir: &Path) -> Option<Snapshot> {
 
 pub(super) enum SnapshotErr {
     NotFound,
-    Retryable(String),
+    Retryable(Box<str>),
 }
+
+impl SnapshotErr {
+    #[cold]
+    #[inline(never)]
+    fn retryable(msg: impl Into<Box<str>>) -> Self {
+        Self::Retryable(msg.into())
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<SnapshotErr>() == 16);
 
 fn has_nonempty_rollback_journal(db: &Path) -> Result<bool, String> {
     let journal = PathBuf::from(format!("{}-journal", db.display()));
@@ -312,21 +323,21 @@ pub(super) fn open_snapshot(official_dir: &Path, scratch_parent: &Path) -> Resul
     let meta = match fs::symlink_metadata(&db) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(SnapshotErr::NotFound),
-        Err(e) => return Err(SnapshotErr::Retryable(format!("stat {}: {e}", db.display()))),
+        Err(e) => return Err(SnapshotErr::retryable(format!("stat {}: {e}", db.display()))),
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(SnapshotErr::Retryable(format!("{}: not a regular file", db.display())));
+        return Err(SnapshotErr::retryable(format!("{}: not a regular file", db.display())));
     }
     if meta.len() > MAX_SEED_DB_BYTES {
-        return Err(SnapshotErr::Retryable(format!(
+        return Err(SnapshotErr::retryable(format!(
             "{}: exceeds {} B cap ({} B)",
             db.display(),
             MAX_SEED_DB_BYTES,
             meta.len()
         )));
     }
-    if has_nonempty_rollback_journal(&db).map_err(SnapshotErr::Retryable)? {
-        return Err(SnapshotErr::Retryable(format!("{}: active non-empty rollback journal", db.display())));
+    if has_nonempty_rollback_journal(&db).map_err(SnapshotErr::retryable)? {
+        return Err(SnapshotErr::retryable(format!("{}: active non-empty rollback journal", db.display())));
     }
     match super::image::open(official_dir) {
         Ok(conn) => Ok(Snapshot { source: Source::Image, conn: Some(conn) }),
@@ -341,10 +352,10 @@ pub(super) fn open_snapshot(official_dir: &Path, scratch_parent: &Path) -> Resul
 /// verifies `PRAGMA integrity_check(1) == "ok"`.
 fn open_copy(official_dir: &Path, scratch_parent: &Path) -> Result<Snapshot, SnapshotErr> {
     let src_db = official_dir.join("drafts.sqlite");
-    if has_nonempty_rollback_journal(&src_db).map_err(SnapshotErr::Retryable)? {
-        return Err(SnapshotErr::Retryable(format!("{}: active non-empty rollback journal", src_db.display())));
+    if has_nonempty_rollback_journal(&src_db).map_err(SnapshotErr::retryable)? {
+        return Err(SnapshotErr::retryable(format!("{}: active non-empty rollback journal", src_db.display())));
     }
-    fs::create_dir_all(scratch_parent).map_err(|e| SnapshotErr::Retryable(format!("scratch parent: {e}")))?;
+    fs::create_dir_all(scratch_parent).map_err(|e| SnapshotErr::retryable(format!("scratch parent: {e}")))?;
 
     let src_wal = official_dir.join("drafts.sqlite-wal");
     let mut last_err = String::new();
@@ -416,7 +427,7 @@ fn open_copy(official_dir: &Path, scratch_parent: &Path) -> Result<Snapshot, Sna
             }
         }
     }
-    Err(SnapshotErr::Retryable(last_err))
+    Err(SnapshotErr::retryable(last_err))
 }
 
 pub(super) enum PickResult {

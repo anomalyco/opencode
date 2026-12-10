@@ -65,11 +65,41 @@ pub(super) enum WriteError {
     Io(std::io::Error),
 }
 
-pub(super) enum WriteFailure {
+pub(super) struct WriteFailure(Box<WriteFailureKind>);
+
+pub(super) enum WriteFailureKind {
     ExistsAfterExtension(PathBuf),
-    Io(String),
+    Io(Box<str>),
     WorkerStopped,
 }
+
+impl WriteFailure {
+    #[cold]
+    #[inline(never)]
+    pub(super) fn exists_after_extension(path: PathBuf) -> Self {
+        Self(Box::new(WriteFailureKind::ExistsAfterExtension(path)))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn io(why: impl Into<Box<str>>) -> Self {
+        Self(Box::new(WriteFailureKind::Io(why.into())))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn worker_stopped() -> Self {
+        Self(Box::new(WriteFailureKind::WorkerStopped))
+    }
+
+    #[inline]
+    pub(super) fn kind(&self) -> &WriteFailureKind {
+        &self.0
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<WriteFailure>() == 8);
 
 /// Invokes `waker()` on drop (including panic unwind) so an idle window never hangs after a
 /// `"runecap-encode"` or `"runecap-save"` worker exits or unwinds.
@@ -439,15 +469,15 @@ fn display_file_name(path: &Path) -> String {
 }
 
 pub(super) fn format_write_failure(failure: &WriteFailure) -> String {
-    match failure {
-        WriteFailure::ExistsAfterExtension(path) => {
+    match failure.kind() {
+        WriteFailureKind::ExistsAfterExtension(path) => {
             t!(
                 "rune.diagCapture.existsAfterExtension",
                 file = display_file_name(path)
             )
         }
-        WriteFailure::Io(why) => status_toast::plain(why),
-        WriteFailure::WorkerStopped => t!("rune.diagCapture.workerStopped").to_owned(),
+        WriteFailureKind::Io(why) => status_toast::plain(why),
+        WriteFailureKind::WorkerStopped => t!("rune.diagCapture.workerStopped").to_owned(),
     }
 }
 

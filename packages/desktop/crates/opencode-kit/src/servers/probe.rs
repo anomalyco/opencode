@@ -100,18 +100,35 @@ impl ServerInfo {
     }
 }
 
-/// Why a request didn't answer with JSON.
+/// Why a request didn't answer with JSON (`24 B` on 64-bit).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestError {
     /// The connection failed: retryable (`ClientError` reason `Transport`).
-    Transport(String),
+    Transport(Box<str>),
     /// The time ran out.
     Timeout,
     /// The server answered with this status.
     Status(u16),
     /// The server answered something that isn't the JSON asked for.
-    Body(String),
+    Body(Box<str>),
 }
+
+impl RequestError {
+    #[cold]
+    #[inline(never)]
+    pub fn transport(msg: impl Into<Box<str>>) -> Self {
+        Self::Transport(msg.into())
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn body(msg: impl Into<Box<str>>) -> Self {
+        Self::Body(msg.into())
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RequestError>() == 24);
 
 /// `checkServerHealth`: healthy with the version and hostname it reports, unauthorized on 401,
 /// unreachable otherwise. Only a transport failure tries again, within [`PROBE_TIMEOUT`].
@@ -147,7 +164,7 @@ pub fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay: Durat
 /// `/api/info` itself, for a caller that wants more than health.
 pub fn info(http: &HttpBase, timeout: Duration) -> Result<ServerInfo, RequestError> {
     let v = get_json(http, "/api/info", timeout)?;
-    ServerInfo::from_json(&v).ok_or_else(|| RequestError::Body("no version".into()))
+    ServerInfo::from_json(&v).ok_or_else(|| RequestError::body("no version"))
 }
 
 /// `GET <url><path>` with Basic auth when the endpoint has a password, parsed as JSON.
@@ -164,7 +181,7 @@ pub(super) fn get_json(http: &HttpBase, path: &str, timeout: Duration) -> Result
     server.get_json(path, None, timeout).map(|(v, _)| v).map_err(|e| match e.kind {
         WireKind::TimedOut => RequestError::Timeout,
         WireKind::Status { status, .. } => RequestError::Status(status),
-        WireKind::Unreachable(_) | WireKind::Dropped(_) | WireKind::Tls(_) | WireKind::Other(_) => RequestError::Transport(e.to_string()),
-        WireKind::Redirected { .. } | WireKind::NotOpenCode { .. } | WireKind::TooLarge { .. } | WireKind::PartialOutput { .. } | WireKind::Shape(_) => RequestError::Body(e.to_string()),
+        WireKind::Unreachable(_) | WireKind::Dropped(_) | WireKind::Tls(_) | WireKind::Other(_) => RequestError::transport(e.to_string()),
+        WireKind::Redirected { .. } | WireKind::NotOpenCode { .. } | WireKind::TooLarge { .. } | WireKind::PartialOutput { .. } | WireKind::Shape(_) => RequestError::body(e.to_string()),
     })
 }

@@ -29,40 +29,74 @@ const MAX_TRAILER_BYTES: usize = 64 * 1024;
 const DEFAULT_IO_BUF_BYTES: usize = 256 * 1024;
 const STREAM_IN_BUF_BYTES: usize = 128 * 1024;
 
-/// Structured failure returned by [`unpack_with`], [`unpack_file_with`], and [`unpack_reader_with`].
+/// Thin-boxed failure returned by [`unpack_with`], [`unpack_file_with`], and [`unpack_reader_with`].
 #[derive(Debug)]
-pub enum Error {
+pub struct Error(Box<ErrorKind>);
+
+/// Failure classification carried inside [`Error`].
+#[derive(Debug)]
+pub enum ErrorKind {
     /// Archive syntax, checksum, path confinement, policy limit, duplicate entry, or decompression error.
-    Format(String),
+    Format(Box<str>),
     /// Filesystem I/O failure opening the archive, inspecting `dest`, or writing entries (excluding `AlreadyExists`).
-    Write { context: String, source: io::Error },
+    Write { context: Box<str>, source: io::Error },
     /// Allocation failure initializing zstd, reserving a copy buffer, or decompressing (`ZSTD_error_memory_allocation`).
-    Memory(String),
+    Memory(Box<str>),
 }
 
 impl Error {
-    fn write(context: impl Into<String>, source: io::Error) -> Self {
-        Self::Write { context: context.into(), source }
+    #[cold]
+    #[inline(never)]
+    pub fn format(msg: impl Into<Box<str>>) -> Self {
+        Self(Box::new(ErrorKind::Format(msg.into())))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn write(context: impl Into<Box<str>>, source: io::Error) -> Self {
+        Self(Box::new(ErrorKind::Write { context: context.into(), source }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn memory(msg: impl Into<Box<str>>) -> Self {
+        Self(Box::new(ErrorKind::Memory(msg.into())))
+    }
+
+    #[inline]
+    pub fn kind(&self) -> &ErrorKind {
+        &self.0
+    }
+
+    #[inline]
+    pub fn into_kind(self) -> ErrorKind {
+        *self.0
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Format(msg) | Self::Memory(msg) => f.write_str(msg),
-            Self::Write { context, source } => write!(f, "{context}: {source}"),
+        match self.kind() {
+            ErrorKind::Format(msg) | ErrorKind::Memory(msg) => f.write_str(msg),
+            ErrorKind::Write { context, source } => write!(f, "{context}: {source}"),
         }
     }
 }
 
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Write { source, .. } => Some(source),
-            Self::Format(_) | Self::Memory(_) => None,
+        match self.kind() {
+            ErrorKind::Write { source, .. } => Some(source),
+            ErrorKind::Format(_) | ErrorKind::Memory(_) => None,
         }
     }
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<Error>() == 8);
+    assert!(std::mem::size_of::<Result<(), Error>>() == 8);
+};
 
 /// Extraction policy for `.tar.zst` archives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,17 +178,17 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
     if let Some(root) = policy.required_root
         && !safe_component(root, policy.portable_names)
     {
-        return Err(Error::Format(format!("invalid required archive root: {root:?}")));
+        return Err(Error::format(format!("invalid required archive root: {root:?}")));
     }
     let dest_meta = std::fs::symlink_metadata(dest).map_err(|e| Error::write("could not inspect unpack dir", e))?;
     if dest_meta.file_type().is_symlink() || !dest_meta.is_dir() {
-        return Err(Error::Format("unpack destination is not a real directory".into()));
+        return Err(Error::format("unpack destination is not a real directory"));
     }
     // Use `with_buffer` directly on `R: BufRead` to avoid double-buffering. Creating the decoder
     // performs no reads; failure indicates its zstd context could not be allocated.
     let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)
-        .map_err(|e| Error::Memory(format!("could not initialize zstd decoder: {e}")))?;
-    decoder.window_log_max(MAX_WINDOW_LOG).map_err(|e| Error::Format(format!("could not configure zstd window: {e}")))?;
+        .map_err(|e| Error::memory(format!("could not initialize zstd decoder: {e}")))?;
+    decoder.window_log_max(MAX_WINDOW_LOG).map_err(|e| Error::format(format!("could not configure zstd window: {e}")))?;
 
     let mut made_dirs = HashSet::from([dest.to_owned()]);
     let mut symlinks = SymlinkTracker::new();
@@ -166,18 +200,18 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
 
     loop {
         if !read_header_block(&mut decoder, &mut header)? {
-            return Err(Error::Format("archive ended before tar EOF marker".into()));
+            return Err(Error::format("archive ended before tar EOF marker"));
         }
         if header.iter().all(|&b| b == 0) {
             if overrides.is_pending() {
-                return Err(Error::Format("archive ended with dangling extended tar header".into()));
+                return Err(Error::format("archive ended with dangling extended tar header"));
             }
             drain_trailing_zero_blocks(&mut decoder)?;
             break;
         }
         entry_count += 1;
         if entry_count > policy.max_entries {
-            return Err(Error::Format("archive exceeds maximum entry count".into()));
+            return Err(Error::format("archive exceeds maximum entry count"));
         }
         let raw = parse_raw_header(&header, policy.allow_extended_headers)?;
         if policy.allow_extended_headers && matches!(raw.typeflag, b'x' | b'g' | b'L' | b'K') {
@@ -201,7 +235,7 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
         match raw.typeflag {
             b'5' => {
                 if size != 0 {
-                    return Err(Error::Format("archive directory entry has non-zero size".into()));
+                    return Err(Error::format("archive directory entry has non-zero size"));
                 }
                 if let Some(rel) = normalize_rel_path(&raw_path, true, policy)? {
                     make_dir(&dest.join(&rel), &mut made_dirs)?;
@@ -209,16 +243,16 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
             }
             b'0' | 0 => {
                 if size > policy.max_entry_bytes {
-                    return Err(Error::Format("archive file exceeds size limit".into()));
+                    return Err(Error::format("archive file exceeds size limit"));
                 }
                 total_bytes = total_bytes
                     .checked_add(size)
                     .filter(|&t| t <= policy.max_total_bytes)
-                    .ok_or_else(|| Error::Format("archive exceeds total unpacked size limit".to_owned()))?;
+                    .ok_or_else(|| Error::format("archive exceeds total unpacked size limit"))?;
                 let rel = normalize_rel_path(&raw_path, false, policy)?
-                    .ok_or_else(|| Error::Format("archive contains empty file path".to_owned()))?;
+                    .ok_or_else(|| Error::format("archive contains empty file path"))?;
                 let path = dest.join(&rel);
-                let parent = path.parent().ok_or_else(|| Error::Format("archive file has no parent directory".to_owned()))?;
+                let parent = path.parent().ok_or_else(|| Error::format("archive file has no parent directory"))?;
                 make_dir(parent, &mut made_dirs)?;
                 let mut options = OpenOptions::new();
                 options.write(true).create_new(true);
@@ -244,12 +278,12 @@ pub fn unpack_with<R: BufRead>(reader: R, dest: &Path, policy: Policy<'_>, mut h
             }
             b'2' => {
                 if size != 0 {
-                    return Err(Error::Format("archive symlink entry has non-zero size".into()));
+                    return Err(Error::format("archive symlink entry has non-zero size"));
                 }
                 symlinks.extract(dest, &raw_path, &raw_link, policy, &mut made_dirs)?;
             }
             other => {
-                return Err(Error::Format(format!("archive contains unsupported tar entry type '{}'", char::from(other))));
+                return Err(Error::format(format!("archive contains unsupported tar entry type '{}'", char::from(other))));
             }
         }
     }
@@ -294,21 +328,21 @@ mod symlink_support {
             made_dirs: &mut HashSet<PathBuf>,
         ) -> Result<(), Error> {
             if !policy.symlinks {
-                return Err(Error::Format(format!("archive contains disallowed symlink entry: {raw_path}")));
+                return Err(Error::format(format!("archive contains disallowed symlink entry: {raw_path}")));
             }
             let rel = normalize_rel_path(raw_path, false, policy)?
-                .ok_or_else(|| Error::Format("archive contains empty symlink path".to_owned()))?;
+                .ok_or_else(|| Error::format("archive contains empty symlink path"))?;
             validate_single_symlink(&rel, raw_link, isize::from(policy.required_root.is_some()))?;
             let segments = path_segments(&rel);
             let key = folded_key(&segments);
             if self.links.contains_key(&key) {
-                return Err(Error::Format(format!("archive contains duplicate symlink entry {}", rel.display())));
+                return Err(Error::format(format!("archive contains duplicate symlink entry {}", rel.display())));
             }
             let path = dest.join(&rel);
-            let parent = path.parent().ok_or_else(|| Error::Format("archive symlink has no parent directory".to_owned()))?;
+            let parent = path.parent().ok_or_else(|| Error::format("archive symlink has no parent directory"))?;
             make_dir(parent, made_dirs)?;
             if std::fs::symlink_metadata(&path).is_ok() {
-                return Err(Error::Format(format!("archive contains duplicate entry {}", rel.display())));
+                return Err(Error::format(format!("archive contains duplicate entry {}", rel.display())));
             }
             std::os::unix::fs::symlink(raw_link, &path).map_err(|e| create_error(&rel, "symlink", e))?;
             self.links.insert(key, (rel, raw_link.to_owned()));
@@ -335,13 +369,13 @@ mod symlink_support {
                 while let Some(seg) = pending.pop_front() {
                     steps += 1;
                     if steps > MAX_CHAIN_STEPS {
-                        return Err(Error::Format(format!("archive symlink chain exceeds step limit: {}", start_rel.display())));
+                        return Err(Error::format(format!("archive symlink chain exceeds step limit: {}", start_rel.display())));
                     }
                     match seg.as_str() {
                         "" | "." => continue,
                         ".." => {
                             if resolved.pop().is_none() || (required_root.is_some() && resolved.is_empty()) {
-                                return Err(Error::Format(format!("archive symlink chain escapes root: {}", start_rel.display())));
+                                return Err(Error::format(format!("archive symlink chain escapes root: {}", start_rel.display())));
                             }
                             continue;
                         }
@@ -351,7 +385,7 @@ mod symlink_support {
                     if let Some((_, target)) = self.links.get(&key) {
                         hops += 1;
                         if hops > MAX_SYMLINK_HOPS {
-                            return Err(Error::Format(format!("archive symlink chain exceeds hop limit: {}", start_rel.display())));
+                            return Err(Error::format(format!("archive symlink chain exceeds hop limit: {}", start_rel.display())));
                         }
                         resolved.pop();
                         for part in target.split('/').rev() {
@@ -362,12 +396,12 @@ mod symlink_support {
                 if let Some(root) = required_root
                     && resolved.first().map(String::as_str) != Some(root)
                 {
-                    return Err(Error::Format(format!("archive symlink chain escapes root: {}", start_rel.display())));
+                    return Err(Error::format(format!("archive symlink chain escapes root: {}", start_rel.display())));
                 }
                 if let Ok(canon_target) = std::fs::canonicalize(dest.join(start_rel))
                     && !canon_target.starts_with(&confine_root)
                 {
-                    return Err(Error::Format(format!("archive symlink escapes root on disk: {}", start_rel.display())));
+                    return Err(Error::format(format!("archive symlink escapes root on disk: {}", start_rel.display())));
                 }
             }
             Ok(())
@@ -381,7 +415,7 @@ mod symlink_support {
             || raw_link.contains(['\0', '\\'])
             || raw_link.chars().any(char::is_control)
         {
-            return Err(Error::Format(format!("archive contains unsafe symlink target: {raw_link:?}")));
+            return Err(Error::format(format!("archive contains unsafe symlink target: {raw_link:?}")));
         }
         let mut depth: isize = entry_rel.parent().map_or(0, |p| p.components().count() as isize);
         for seg in raw_link.split('/') {
@@ -390,7 +424,7 @@ mod symlink_support {
                 ".." => {
                     depth -= 1;
                     if depth < min_depth {
-                        return Err(Error::Format(format!("archive symlink escapes root: {} -> {raw_link}", entry_rel.display())));
+                        return Err(Error::format(format!("archive symlink escapes root: {} -> {raw_link}", entry_rel.display())));
                     }
                 }
                 _ => depth += 1,
@@ -422,7 +456,7 @@ mod symlink_support {
             _policy: Policy<'_>,
             _made_dirs: &mut HashSet<PathBuf>,
         ) -> Result<(), Error> {
-            Err(Error::Format(format!("archive contains unsupported symlink entry: {raw_path}")))
+            Err(Error::format(format!("archive contains unsupported symlink entry: {raw_path}")))
         }
 
         pub(super) fn validate_chains(&self, _dest: &Path, _required_root: Option<&str>) -> Result<(), Error> {
@@ -457,18 +491,18 @@ struct RawHeader {
 
 fn parse_raw_header(h: &[u8; 512], allow_extended: bool) -> Result<RawHeader, Error> {
     if &h[257..262] != b"ustar" {
-        return Err(Error::Format("archive is not a valid ustar tar stream".into()));
+        return Err(Error::format("archive is not a valid ustar tar stream"));
     }
-    let stored_sum = parse_octal(&h[148..156], allow_extended).ok_or_else(|| Error::Format("archive has malformed header checksum".to_owned()))?;
+    let stored_sum = parse_octal(&h[148..156], allow_extended).ok_or_else(|| Error::format("archive has malformed header checksum"))?;
     let sum_bytes = |slice: &[u8]| slice.iter().map(|&b| u64::from(b)).sum::<u64>();
     let computed_sum: u64 = sum_bytes(&h[..148]) + 8 * 32 + sum_bytes(&h[156..]);
     if stored_sum != computed_sum {
-        return Err(Error::Format("archive tar header checksum mismatch".into()));
+        return Err(Error::format("archive tar header checksum mismatch"));
     }
-    let mode_u64 = parse_octal(&h[100..108], allow_extended).ok_or_else(|| Error::Format("archive has malformed file mode".to_owned()))?;
-    let mode = u32::try_from(mode_u64).map_err(|_| Error::Format("archive mode out of range".to_owned()))?;
+    let mode_u64 = parse_octal(&h[100..108], allow_extended).ok_or_else(|| Error::format("archive has malformed file mode"))?;
+    let mode = u32::try_from(mode_u64).map_err(|_| Error::format("archive mode out of range"))?;
     let size = if allow_extended { parse_size_field(&h[124..136]) } else { parse_octal(&h[124..136], false) }
-        .ok_or_else(|| Error::Format("archive has malformed file size".to_owned()))?;
+        .ok_or_else(|| Error::format("archive has malformed file size"))?;
     let name = decode_nul_trimmed(&h[0..100], "path")?;
     // Only POSIX ustar ("ustar\0") uses bytes 345..500 as the path prefix; GNU tar ("ustar ")
     // stores atime/ctime/offset/sparse fields there.
@@ -516,19 +550,19 @@ fn parse_pax_records(data: &[u8], out: &mut NextEntryOverrides) -> Result<(), Er
     let mut rest = data;
     while !rest.is_empty() {
         let Some(sp) = rest.iter().position(|&b| b == b' ') else {
-            return Err(Error::Format("malformed PAX extended header".into()));
+            return Err(Error::format("malformed PAX extended header"));
         };
-        let len_str = std::str::from_utf8(&rest[..sp]).map_err(|_| Error::Format("malformed PAX record length".to_owned()))?;
-        let len: usize = len_str.parse().map_err(|_| Error::Format("invalid PAX record length".to_owned()))?;
+        let len_str = std::str::from_utf8(&rest[..sp]).map_err(|_| Error::format("malformed PAX record length"))?;
+        let len: usize = len_str.parse().map_err(|_| Error::format("invalid PAX record length"))?;
         if len <= sp + 1 || len > rest.len() || rest[len - 1] != b'\n' {
-            return Err(Error::Format("truncated PAX extended header record".into()));
+            return Err(Error::format("truncated PAX extended header record"));
         }
-        let body = std::str::from_utf8(&rest[sp + 1..len - 1]).map_err(|_| Error::Format("non-UTF-8 PAX record".to_owned()))?;
+        let body = std::str::from_utf8(&rest[sp + 1..len - 1]).map_err(|_| Error::format("non-UTF-8 PAX record"))?;
         if let Some((key, val)) = body.split_once('=') {
             match key {
                 "path" => out.path = Some(val.to_owned()),
                 "linkpath" => out.linkpath = Some(val.to_owned()),
-                "size" => out.size = Some(val.parse::<u64>().map_err(|_| Error::Format("invalid PAX size".to_owned()))?),
+                "size" => out.size = Some(val.parse::<u64>().map_err(|_| Error::format("invalid PAX size"))?),
                 _ => {}
             }
         }
@@ -539,14 +573,14 @@ fn parse_pax_records(data: &[u8], out: &mut NextEntryOverrides) -> Result<(), Er
 
 fn decode_nul_trimmed(bytes: &[u8], label: &str) -> Result<String, Error> {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    std::str::from_utf8(&bytes[..end]).map(str::to_owned).map_err(|_| Error::Format(format!("archive contains non-UTF-8 {label}")))
+    std::str::from_utf8(&bytes[..end]).map(str::to_owned).map_err(|_| Error::format(format!("archive contains non-UTF-8 {label}")))
 }
 
 fn push_safe_parts<'a>(rel: &mut PathBuf, parts: impl Iterator<Item = &'a str>, raw: &str, portable: bool) -> Result<usize, Error> {
     let mut count = 0usize;
     for part in parts {
         if !safe_component(part, portable) {
-            return Err(Error::Format(format!("archive contains unsafe path component in {raw:?}")));
+            return Err(Error::format(format!("archive contains unsafe path component in {raw:?}")));
         }
         rel.push(part);
         count += 1;
@@ -558,18 +592,18 @@ fn push_safe_parts<'a>(rel: &mut PathBuf, parts: impl Iterator<Item = &'a str>, 
 /// directory entry (`.` or `./`) when `policy.required_root` is `None`.
 fn normalize_rel_path(raw: &str, is_dir: bool, policy: Policy<'_>) -> Result<Option<PathBuf>, Error> {
     if raw.starts_with('/') || raw.contains(['\0', '\\']) {
-        return Err(Error::Format(format!("archive contains unsafe path: {raw:?}")));
+        return Err(Error::format(format!("archive contains unsafe path: {raw:?}")));
     }
     if let Some(root) = policy.required_root {
         let s = if is_dir { raw.strip_suffix('/').unwrap_or(raw) } else { raw };
         let mut parts = s.split('/');
         if parts.next() != Some(root) {
-            return Err(Error::Format(format!("archive entry {raw:?} escapes required root {root:?}")));
+            return Err(Error::format(format!("archive entry {raw:?} escapes required root {root:?}")));
         }
         let mut rel = PathBuf::from(root);
         let depth = push_safe_parts(&mut rel, parts, raw, policy.portable_names)?;
         if !is_dir && depth == 0 {
-            return Err(Error::Format(format!("archive non-directory entry collides with required root {root:?}")));
+            return Err(Error::format(format!("archive non-directory entry collides with required root {root:?}")));
         }
         return Ok(Some(rel));
     }
@@ -581,7 +615,7 @@ fn normalize_rel_path(raw: &str, is_dir: bool, policy: Policy<'_>) -> Result<Opt
         s = s.trim_end_matches('/');
     }
     if s.is_empty() || s == "." {
-        return if is_dir { Ok(None) } else { Err(Error::Format(format!("archive contains unsafe path: {raw:?}"))) };
+        return if is_dir { Ok(None) } else { Err(Error::format(format!("archive contains unsafe path: {raw:?}"))) };
     }
     let mut rel = PathBuf::new();
     push_safe_parts(&mut rel, s.split('/'), raw, policy.portable_names)?;
@@ -612,7 +646,7 @@ fn make_dir(path: &Path, made_dirs: &mut HashSet<PathBuf>) -> Result<(), Error> 
     if made_dirs.contains(path) {
         return Ok(());
     }
-    let parent = path.parent().ok_or_else(|| Error::Format("cannot create directory without parent".to_owned()))?;
+    let parent = path.parent().ok_or_else(|| Error::format("cannot create directory without parent"))?;
     make_dir(parent, made_dirs)?;
     let mut builder = DirBuilder::new();
     #[cfg(unix)]
@@ -628,7 +662,7 @@ fn make_dir(path: &Path, made_dirs: &mut HashSet<PathBuf>) -> Result<(), Error> 
 
 fn create_error(path: &Path, kind: &str, source: io::Error) -> Error {
     if source.kind() == io::ErrorKind::AlreadyExists {
-        Error::Format(format!("archive contains duplicate entry {}", path.display()))
+        Error::format(format!("archive contains duplicate entry {}", path.display()))
     } else {
         Error::write(format!("could not create {kind} {}", path.display()), source)
     }
@@ -637,7 +671,7 @@ fn create_error(path: &Path, kind: &str, source: io::Error) -> Error {
 fn classify_zstd_err(context: &str, err: io::Error) -> Error {
     let msg = format!("{context}: {err}");
     // libzstd surfaces ZSTD_error_memory_allocation with "Allocation" in the error message.
-    if err.to_string().contains("Allocation") { Error::Memory(msg) } else { Error::Format(msg) }
+    if err.to_string().contains("Allocation") { Error::memory(msg) } else { Error::format(msg) }
 }
 
 fn read_zstd_buf(r: &mut dyn Read, buf: &mut [u8], allow_clean_eof: bool, eof_msg: &str) -> Result<bool, Error> {
@@ -645,7 +679,7 @@ fn read_zstd_buf(r: &mut dyn Read, buf: &mut [u8], allow_clean_eof: bool, eof_ms
     while filled < buf.len() {
         match r.read(&mut buf[filled..]) {
             Ok(0) if allow_clean_eof && filled == 0 => return Ok(false),
-            Ok(0) => return Err(Error::Format(eof_msg.to_owned())),
+            Ok(0) => return Err(Error::format(eof_msg)),
             Ok(n) => filled += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(classify_zstd_err("could not decompress archive", e)),
@@ -664,14 +698,14 @@ fn read_exact_zstd(r: &mut dyn Read, buf: &mut [u8]) -> Result<(), Error> {
 
 fn alloc_buf(len: usize, msg: &str) -> Result<Vec<u8>, Error> {
     let mut buf = Vec::new();
-    buf.try_reserve_exact(len).map_err(|_| Error::Memory(msg.to_owned()))?;
+    buf.try_reserve_exact(len).map_err(|_| Error::memory(msg))?;
     buf.resize(len, 0);
     Ok(buf)
 }
 
 fn read_bounded_bytes(r: &mut dyn Read, size: u64, limit: u64) -> Result<Vec<u8>, Error> {
     if size > limit {
-        return Err(Error::Format("archive extended header exceeds size limit".into()));
+        return Err(Error::format("archive extended header exceeds size limit"));
     }
     let mut data = alloc_buf(size as usize, "could not allocate extended header buffer")?;
     read_exact_zstd(r, &mut data)?;
@@ -698,7 +732,7 @@ fn drain_trailing_zero_blocks(r: &mut dyn Read) -> Result<(), Error> {
             Ok(n) => {
                 drained += n;
                 if drained > MAX_TRAILER_BYTES || buf[..n].iter().any(|&b| b != 0) {
-                    return Err(Error::Format("archive has unexpected trailing data".into()));
+                    return Err(Error::format("archive has unexpected trailing data"));
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}

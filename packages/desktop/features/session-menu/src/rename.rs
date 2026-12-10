@@ -38,13 +38,27 @@ pub enum Edit {
     Editing { target: Target, initial: String },
 }
 
-/// The title's save (`TabRenameSave`).
+/// Boxed payload for [`Save::Saving`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavingTitle {
+    pub attempt: Attempt,
+    pub session: String,
+    pub server: ServerKey,
+    pub optimistic: String,
+    pub confirmed: String,
+    pub due: f64,
+}
+
+/// The title's save (`TabRenameSave`, `8 B` on 64-bit via `NonNull` niche).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Save {
     #[default]
     Idle,
-    Saving { attempt: Attempt, session: String, server: ServerKey, optimistic: String, confirmed: String, due: f64 },
+    Saving(Box<SavingTitle>),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Save>() == 8);
 
 pub enum Event<'a> {
     /// `edit.start`: `title` is the title now.
@@ -100,7 +114,7 @@ pub fn step(seq: &mut Seq, edit: &mut Edit, save: &mut Save, event: Event<'_>) -
         },
         Event::Submit { draft, now } => commit(seq, edit, save, draft, now),
         Event::Replied { session, server, title, ok, current } => match save {
-            Save::Saving { session: s, server: k, optimistic, .. } if s == session && k == server && optimistic == title => {
+            Save::Saving(st) if st.session == session && st.server == *server && st.optimistic == title => {
                 let restore = failed(save, ok, current);
                 *save = Save::Idle;
                 restore
@@ -108,7 +122,7 @@ pub fn step(seq: &mut Seq, edit: &mut Edit, save: &mut Save, event: Event<'_>) -
             _ => Effects::none(),
         },
         Event::Tick { now, current } => match save {
-            Save::Saving { due, .. } if now + 1e-9 >= *due => {
+            Save::Saving(st) if now + 1e-9 >= st.due => {
                 let restore = failed(save, false, current);
                 *save = Save::Idle;
                 restore
@@ -137,11 +151,18 @@ fn commit(seq: &mut Seq, edit: &mut Edit, save: &mut Save, draft: &str, now: f64
     }
     // An overlapping save keeps the last title the server accepted, never the previous optimistic one.
     let confirmed = match save {
-        Save::Saving { session, server, confirmed, .. } if *session == target.id && *server == target.server => confirmed.clone(),
+        Save::Saving(st) if st.session == target.id && st.server == target.server => st.confirmed.clone(),
         _ => initial,
     };
     let due = now + SAVE_TIMEOUT;
-    *save = Save::Saving { attempt: seq.next(), session: target.id.clone(), server: target.server.clone(), optimistic: next.to_owned(), confirmed, due };
+    *save = Save::Saving(Box::new(SavingTitle {
+        attempt: seq.next(),
+        session: target.id.clone(),
+        server: target.server.clone(),
+        optimistic: next.to_owned(),
+        confirmed,
+        due,
+    }));
     Effects::Many(vec![
         Effect::Disarm,
         Effect::Remember { session: target.id.clone(), server: target.server.clone(), title: next.to_owned() },
@@ -153,16 +174,16 @@ fn commit(seq: &mut Seq, edit: &mut Edit, save: &mut Save, draft: &str, now: f64
 /// A failed or timed-out latest save puts back the accepted title, unless the server pushed
 /// another meanwhile.
 fn failed(save: &Save, ok: bool, current: Option<&str>) -> Effects<Effect> {
-    let Save::Saving { session, server, optimistic, confirmed, .. } = save else {
+    let Save::Saving(st) = save else {
         return Effects::none();
     };
     if ok {
         return Effects::none();
     }
-    let restore = (current == Some(optimistic.as_str())).then(|| Effect::Remember {
-        session: session.clone(),
-        server: server.clone(),
-        title: confirmed.clone(),
+    let restore = (current == Some(st.optimistic.as_str())).then(|| Effect::Remember {
+        session: st.session.clone(),
+        server: st.server.clone(),
+        title: st.confirmed.clone(),
     });
     match restore {
         Some(r) => Effects::two(r, Effect::Failed),
@@ -197,7 +218,7 @@ pub fn finish_rename(host: &mut dyn SessionMenuHost, save: bool) {
 /// failure in `event` has to say.
 pub(crate) fn dispatch(host: &mut dyn SessionMenuHost, event: Event<'_>, why: Why) {
     let waiting = match &host.menus().save {
-        Save::Saving { session, optimistic, .. } => Some((session.clone(), optimistic.clone())),
+        Save::Saving(st) => Some((st.session.clone(), st.optimistic.clone())),
         _ => None,
     };
     let effects = {
@@ -311,14 +332,14 @@ pub fn poll_rename(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> boo
         let draft = host.menus().edit.text.clone();
         dispatch(host, Event::Blurred { draft: &draft, now }, Why::Unsaid);
     }
-    if let Save::Saving { session, server, due, .. } = &host.menus().save {
-        let (session, server, due) = (session.clone(), server.clone(), *due);
+    if let Save::Saving(st) = &host.menus().save {
+        let (session, server, due) = (st.session.clone(), st.server.clone(), st.due);
         // Only the deadline needs the title: another server is checked out just for it.
         if now + 1e-9 >= due {
             let title = on_server(host, &server, |h| h.session(&session).map(|i| i.title.clone())).flatten();
             dispatch(host, Event::Tick { now, current: title.as_deref() }, Why::Unsaid);
         }
-        if matches!(host.menus().save, Save::Saving { .. }) {
+        if matches!(host.menus().save, Save::Saving(_)) {
             tx.wake_at(due);
         }
     }

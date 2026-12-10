@@ -348,7 +348,7 @@ mod native {
                 Phase::Idle
                 | Phase::StartingCapture { .. }
                 | Phase::StartingEncode { .. }
-                | Phase::Picking { .. }
+                | Phase::Picking(_)
                 | Phase::StartingWrite { .. }
                 | Phase::Closed => return false,
                 Phase::Capturing { .. } => {
@@ -366,15 +366,19 @@ mod native {
                     };
                     Event::Prepared { fence, result }
                 }
-                Phase::Encoding { fence, rx, .. } => match rx.try_recv() {
+                Phase::Encoding(enc) => match enc.rx.try_recv() {
                     Ok(outcome) => Event::EncodeFinished(outcome),
                     Err(TryRecvError::Empty) => return false,
-                    Err(TryRecvError::Disconnected) => Event::EncodeChannelClosed { fence: *fence },
+                    Err(TryRecvError::Disconnected) => {
+                        Event::EncodeChannelClosed { fence: enc.fence }
+                    }
                 },
-                Phase::Writing { fence, rx, .. } => match rx.try_recv() {
+                Phase::Writing(w) => match w.rx.try_recv() {
                     Ok(outcome) => Event::WriteFinished(outcome),
                     Err(TryRecvError::Empty) => return false,
-                    Err(TryRecvError::Disconnected) => Event::WriteChannelClosed { fence: *fence },
+                    Err(TryRecvError::Disconnected) => {
+                        Event::WriteChannelClosed { fence: w.fence }
+                    }
                 },
             }
         };
@@ -585,11 +589,11 @@ mod native {
                 let result = match write_capture_file(&dest, now_ms, fence.attempt, &frozen.bytes) {
                     Ok(()) => Ok((dest.into_path(), frozen.meta)),
                     Err(WriteError::ExistsAfterExtension) => {
-                        Err(WriteFailure::ExistsAfterExtension(dest.into_path()))
+                        Err(WriteFailure::exists_after_extension(dest.into_path()))
                     }
                     Err(WriteError::Io(err)) => {
                         eprintln!("diagnostic capture save: {err}");
-                        Err(WriteFailure::Io(err.to_string()))
+                        Err(WriteFailure::io(err.to_string()))
                     }
                 };
                 drop(outcome_tx.send(WriteOutcome { fence, result }));

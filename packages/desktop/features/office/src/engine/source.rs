@@ -267,7 +267,7 @@ pub(crate) fn accepts_install(version_dir: &std::path::Path) -> bool {
 fn fetch_small(url: &str, timeout: Duration) -> Result<Vec<u8>, Fault> {
     net_trust::sidecar::fetch_small(url, || net_trust::sidecar::sidecar_index_agent(timeout)).map_err(|err| match err {
         SmallFetchError::FileNotFound => Fault::NotPublished,
-        SmallFetchError::Request(e) => super::download::request_fault(url, e),
+        SmallFetchError::Request(e) => super::download::request_fault(url, *e),
         SmallFetchError::Io(e) => super::download::io_fault(url, &e),
     })
 }

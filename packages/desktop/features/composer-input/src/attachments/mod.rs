@@ -423,12 +423,12 @@ pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
             !stop.load(Ordering::Relaxed)
         };
         let copied = std::fs::File::open(&path)
-            .map_err(|e| UploadError::Failed(format!("{name}: {e}")))
+            .map_err(|e| UploadError::failed(format!("{name}: {e}")))
             .and_then(|mut file| server.upload(&directory, &name, &mut file, size, &mut sent));
         let done = match copied {
             Ok(at) => Ok(PathAttachment { name, mime, path: at, mentions: Vec::new() }),
             Err(UploadError::Aborted) => Err(None),
-            Err(UploadError::Failed(error)) => Err(Some(Failed { error })),
+            Err(UploadError::Failed(error)) => Err(Some(Failed { error: error.into_string() })),
         };
         out.send(Copied::Done(attempt, done)).ok();
         woke();

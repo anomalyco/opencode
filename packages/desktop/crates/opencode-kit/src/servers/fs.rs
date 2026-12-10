@@ -64,10 +64,10 @@ fn with_query(path: &str, params: &[Option<(&str, &str)>]) -> String {
 
 /// `{ location: { directory }, data: [{ path, type }] }`, each path made absolute.
 pub(crate) fn listing(v: Value) -> Result<Listing, RequestError> {
-    let location = v["location"]["directory"].as_str().ok_or_else(|| RequestError::Body("no location".into()))?.to_owned();
+    let location = v["location"]["directory"].as_str().ok_or_else(|| RequestError::body("no location"))?.to_owned();
     let entries = v["data"]
         .as_array()
-        .ok_or_else(|| RequestError::Body("no data".into()))?
+        .ok_or_else(|| RequestError::body("no data"))?
         .iter()
         .filter_map(|e| {
             let kind = match e["type"].as_str()? {

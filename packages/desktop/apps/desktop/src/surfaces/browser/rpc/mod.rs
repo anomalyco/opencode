@@ -26,7 +26,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::browser_rpc::{
-    AttachEffect, AttachEvent, AttachOutcome, Command, Outcome, RpcCallError, decode_control,
+    AttachEffect, AttachEvent, AttachOutcome, Command, Outcome, RpcCallError, RpcCallErrorKind,
+    decode_control,
     failure_code,
 };
 use opencode_kit::client::Server;
@@ -454,19 +455,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             att.fetch_aborts.remove(&req_id);
             match res {
                 Ok(cmd) => exec::start_command(att, app, conn_id, req_id, cmd, now, waker.clone(), tx),
-                Err(RpcCallError::InvalidInput(msg)) => {
-                    if att.attach.is_request_in_flight(&conn_id, &req_id) {
-                        att.enqueue_result(
-                            &conn_id,
-                            req_id.clone(),
-                            Outcome::fail(failure_code::UNSUPPORTED, msg),
-                        );
+                Err(err) => match err.into_kind() {
+                    RpcCallErrorKind::InvalidInput(msg) => {
+                        if att.attach.is_request_in_flight(&conn_id, &req_id) {
+                            att.enqueue_result(
+                                &conn_id,
+                                req_id.clone(),
+                                Outcome::fail(failure_code::UNSUPPORTED, msg),
+                            );
+                            let _ = att.attach.step(AttachEvent::CommandFinished { request_id: req_id }, now);
+                        }
+                    }
+                    _ => {
                         let _ = att.attach.step(AttachEvent::CommandFinished { request_id: req_id }, now);
                     }
-                }
-                Err(_) => {
-                    let _ = att.attach.step(AttachEvent::CommandFinished { request_id: req_id }, now);
-                }
+                },
             }
             dirty_sync.insert(key);
             if was_pinned && !comes_back::has_attachment_pin(app, att) { released_pin = true; }

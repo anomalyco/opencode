@@ -263,7 +263,11 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
                 copy_text: &d.code, copy_label: opencode_i18n::t!("ui.tool.execute.copyCode"),
                 lead_glyph: None, is_error: false,
             },
-            ZoneContent::Text { raw: &d.code, lang: (d.code.len() <= MAX_SYNTAX_BYTES).then_some(("js", d.code.len())), ink: None },
+            if d.code.len() <= MAX_SYNTAX_BYTES {
+                ZoneContent::Syntax { raw: &d.code, lang: "js", limit: d.code.len() }
+            } else {
+                ZoneContent::Plain(&d.code)
+            },
         ));
 
     if let Some((err, nat_h)) = d.error.as_ref().zip(second_natural) {
@@ -277,18 +281,26 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
                 copy_text: err, copy_label: opencode_i18n::t!("ui.toolErrorCard.copyError"),
                 lead_glyph: Some("!"), is_error: true,
             },
-            ZoneContent::Text { raw: err, lang: None, ink: Some(p.danger) },
+            ZoneContent::Ink { raw: err, color: p.danger },
         ));
     } else if let Some(nat_h) = second_natural {
         let content = match Excerpt::new(shown_out) {
             Excerpt::Whole(whole) => {
-                let short_scalar = json_bytes.is_none() && second_phys <= 2 && whole.len() <= 64;
-                let lang = json_bytes.filter(|&n| n <= MAX_SYNTAX_BYTES).map(|n| ("json", n));
-                ZoneContent::Text { raw: whole, lang, ink: short_scalar.then_some(p.term_fg) }
+                if let Some(limit) = json_bytes.filter(|&n| n <= MAX_SYNTAX_BYTES) {
+                    ZoneContent::Syntax { raw: whole, lang: "json", limit }
+                } else if json_bytes.is_none() && second_phys <= 2 && whole.len() <= 64 {
+                    ZoneContent::Ink { raw: whole, color: p.term_fg }
+                } else {
+                    ZoneContent::Plain(whole)
+                }
             }
-            Excerpt::Ends { first, last, bytes } => ZoneContent::Oversized {
-                session: session.to_owned(), call_id: id.to_owned(), first: first.to_owned(), last: last.to_owned(), bytes,
-            },
+            Excerpt::Ends { first, last, bytes } => ZoneContent::Oversized(Box::new(OversizedZone {
+                session: session.to_owned(),
+                call_id: id.to_owned(),
+                first: first.to_owned(),
+                last: last.to_owned(),
+                bytes,
+            })),
         };
         body = body.child(el().key("zone-rule").w_full().h(hairline).fill(p.border)).child(zone(
             s,
@@ -376,10 +388,23 @@ struct ZoneSpec<'a> {
     is_error: bool,
 }
 
-enum ZoneContent<'a> {
-    Text { raw: &'a str, lang: Option<(&'static str, usize)>, ink: Option<Color> },
-    Oversized { session: String, call_id: String, first: String, last: String, bytes: usize },
+struct OversizedZone {
+    session: String,
+    call_id: String,
+    first: String,
+    last: String,
+    bytes: usize,
 }
+
+enum ZoneContent<'a> {
+    Plain(&'a str),
+    Syntax { raw: &'a str, lang: &'static str, limit: usize },
+    Ink { raw: &'a str, color: Color },
+    Oversized(Box<OversizedZone>),
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ZoneContent<'_>>() == 48);
 
 fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, content: ZoneContent<'_>) -> El {
     let band_bg = if spec.is_error { sp.err_bg } else { sp.bg };
@@ -403,13 +428,21 @@ fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, cont
         .child(el().pin(None, Some(0.0), Some(0.0), Some(0.0)).w(spec.hairline).fill(rail_rule).inert());
 
     let (top_banner, scroll_body, viewport_max_h, overflows_x, allow_triple) = match content {
-        ZoneContent::Text { raw, lang, ink } => {
-            let (rows, min_w) = build_lines::<S>(p, raw, lang, ink, layout);
+        ZoneContent::Plain(raw) => {
+            let (rows, min_w) = build_lines::<S>(p, raw, None, None, layout);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
-        ZoneContent::Oversized { session, call_id, first, last, bytes } => {
-            let banner = oversized_banner::<S>(p, &session, &call_id, bytes, layout);
-            let (rows, min_w) = build_oversized_preview(p, &first, &last, layout);
+        ZoneContent::Syntax { raw, lang, limit } => {
+            let (rows, min_w) = build_lines::<S>(p, raw, Some((lang, limit)), None, layout);
+            (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
+        }
+        ZoneContent::Ink { raw, color } => {
+            let (rows, min_w) = build_lines::<S>(p, raw, None, Some(color), layout);
+            (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
+        }
+        ZoneContent::Oversized(ov) => {
+            let banner = oversized_banner::<S>(p, &ov.session, &ov.call_id, ov.bytes, layout);
+            let (rows, min_w) = build_oversized_preview(p, &ov.first, &ov.last, layout);
             let vp_h = (spec.max_h - OVERSIZED_BANNER_H).max(LINE_H + 2.0 * PAD_Y);
             (Some(banner), rows, vp_h, min_w - spec.dialog_w > 0.5, false)
         }

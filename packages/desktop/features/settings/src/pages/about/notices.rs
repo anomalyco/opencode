@@ -72,23 +72,30 @@ struct Section {
     blocks: Vec<Block>,
 }
 
+struct NoticeEntry {
+    name: String,
+    url: Option<String>,
+    version: Option<String>,
+    license: Option<String>,
+    notes: Vec<String>,
+}
+
+struct NoticeDisclosure {
+    id: usize,
+    title: String,
+    text: String,
+}
+
 enum Block {
     Subheading(String),
     Paragraph(String),
-    Entry {
-        name: String,
-        url: Option<String>,
-        version: Option<String>,
-        license: Option<String>,
-        notes: Vec<String>,
-    },
+    Entry(Box<NoticeEntry>),
     Pre(String),
-    Disclosure {
-        id: usize,
-        title: String,
-        text: String,
-    },
+    Disclosure(Box<NoticeDisclosure>),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Block>() == 32);
 
 fn sections() -> &'static [Section] {
     static PARSED: OnceLock<Vec<Section>> = OnceLock::new();
@@ -150,9 +157,9 @@ fn render_section<H: SettingsHost + 'static>(p: &Pal, idx: usize, sec: &Section,
         let el_block = match block {
             Block::Subheading(h) => text(h.clone()).font(HEADING).color(p.text).wrap().w_full().mt(6.0),
             Block::Paragraph(body) => text(body.clone()).font(BODY).color(p.muted).wrap().w_full(),
-            Block::Entry { name, url, version, license, notes } => render_entry::<H>(p, idx, bi, name, url.as_deref(), version.as_deref(), license.as_deref(), notes),
+            Block::Entry(e) => render_entry::<H>(p, idx, bi, &e.name, e.url.as_deref(), e.version.as_deref(), e.license.as_deref(), &e.notes),
             Block::Pre(body) => text(body.clone()).font(PRE).color(p.muted).wrap_anywhere().w_full(),
-            Block::Disclosure { id, title, text: license_text } => render_disclosure::<H>(p, *id, title, license_text, expanded.contains(id)),
+            Block::Disclosure(d) => render_disclosure::<H>(p, d.id, &d.title, &d.text, expanded.contains(&d.id)),
         };
         out = out.child(el_block);
     }
@@ -285,7 +292,7 @@ fn parse_notices(raw: &str) -> Vec<Section> {
                 sec.blocks.push(Block::Pre(dedented));
             } else {
                 let title = pending_heading.take().unwrap_or_else(|| t!("settings.about.notices.license").to_owned());
-                sec.blocks.push(Block::Disclosure { id: disclosure_id, title, text: dedented });
+                sec.blocks.push(Block::Disclosure(Box::new(NoticeDisclosure { id: disclosure_id, title, text: dedented })));
                 disclosure_id += 1;
             }
             continue;
@@ -299,13 +306,13 @@ fn parse_notices(raw: &str) -> Vec<Section> {
                 let name = clean_inline(cells[0]);
                 let version = clean_inline(cells[1]);
                 let url = extract_url(cells[2]);
-                sec.blocks.push(Block::Entry {
+                sec.blocks.push(Block::Entry(Box::new(NoticeEntry {
                     name,
                     url,
                     version: Some(version),
                     license: Some("MPL-2.0".to_owned()),
                     notes: Vec::new(),
-                });
+                })));
             }
             i += 1;
             continue;
@@ -343,7 +350,7 @@ fn parse_notices(raw: &str) -> Vec<Section> {
                 }
                 i += 1;
             }
-            sec.blocks.push(Block::Entry { name, url, version: None, license, notes });
+            sec.blocks.push(Block::Entry(Box::new(NoticeEntry { name, url, version: None, license, notes })));
             sec.blocks.extend(nested_blocks);
             continue;
         }

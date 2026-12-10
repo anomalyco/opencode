@@ -237,7 +237,7 @@ pub(crate) fn accepts_cef_install(cef_dir: &std::path::Path) -> bool {
 fn fetch_small(url: &str) -> Result<Vec<u8>, Fault> {
     net_trust::sidecar::fetch_small(url, || crate::download::agent(Duration::from_secs(15))).map_err(|err| match err {
         SmallFetchError::FileNotFound => Fault::NotPublished,
-        SmallFetchError::Request(e) => crate::download::request_fault(url, e),
+        SmallFetchError::Request(e) => crate::download::request_fault(url, *e),
         SmallFetchError::Io(e) => crate::download::io_fault(url, &e),
     })
 }

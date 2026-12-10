@@ -327,20 +327,55 @@ pub fn sidecar_index_agent(timeout: Duration) -> ureq::Agent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetReason { NotFound, Refused, TimedOut, Secure, Proxy, Other }
 
-/// Classified HTTP or transport failure from a sidecar request.
+/// Thin-boxed classified HTTP or transport failure from a sidecar request (`8 B` on 64-bit).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RequestError {
+pub struct RequestError(Box<RequestErrorKind>);
+
+/// Classification payload carried inside [`RequestError`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestErrorKind {
     Blocked { host: String, status: u16 },
     Server { host: String, status: u16 },
     Unreachable { host: String, why: NetReason },
 }
 
+impl RequestError {
+    #[cold]
+    #[inline(never)]
+    pub fn blocked(host: String, status: u16) -> Self {
+        Self(Box::new(RequestErrorKind::Blocked { host, status }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn server(host: String, status: u16) -> Self {
+        Self(Box::new(RequestErrorKind::Server { host, status }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn unreachable(host: String, why: NetReason) -> Self {
+        Self(Box::new(RequestErrorKind::Unreachable { host, why }))
+    }
+
+    #[inline]
+    pub fn kind(&self) -> &RequestErrorKind {
+        &self.0
+    }
+
+    #[inline]
+    pub fn into_kind(self) -> RequestErrorKind {
+        *self.0
+    }
+}
+
 /// Classifies a `ureq::Error` into a blocked status, server error status, or network reason.
+#[cold]
 pub fn classify_request_error(url: &str, err: ureq::Error) -> RequestError {
     let host = url_host(url);
     let why = match err {
-        ureq::Error::StatusCode(status) if blocked_http_status(status) => return RequestError::Blocked { host, status },
-        ureq::Error::StatusCode(status) => return RequestError::Server { host, status },
+        ureq::Error::StatusCode(status) if blocked_http_status(status) => return RequestError::blocked(host, status),
+        ureq::Error::StatusCode(status) => return RequestError::server(host, status),
         ureq::Error::Io(e) => return classify_io_error(url, &e),
         ureq::Error::HostNotFound => NetReason::NotFound,
         ureq::Error::ConnectionFailed => NetReason::Refused,
@@ -349,14 +384,15 @@ pub fn classify_request_error(url: &str, err: ureq::Error) -> RequestError {
         ureq::Error::ConnectProxyFailed(_) | ureq::Error::InvalidProxyUrl => NetReason::Proxy,
         _ => NetReason::Other,
     };
-    RequestError::Unreachable { host, why }
+    RequestError::unreachable(host, why)
 }
 
 /// Classifies a socket/transport `std::io::Error` into an unreachable `RequestError`.
+#[cold]
 pub fn classify_io_error(url: &str, err: &std::io::Error) -> RequestError {
     // WSAHOST_NOT_FOUND, WSATRY_AGAIN, WSANO_DATA: the name didn't resolve.
     if cfg!(windows) && matches!(err.raw_os_error(), Some(11001 | 11002 | 11004)) {
-        return RequestError::Unreachable { host: url_host(url), why: NetReason::NotFound };
+        return RequestError::unreachable(url_host(url), NetReason::NotFound);
     }
     let why = match err.kind() {
         ErrorKind::ConnectionRefused => NetReason::Refused,
@@ -364,11 +400,35 @@ pub fn classify_io_error(url: &str, err: &std::io::Error) -> RequestError {
         ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown => NetReason::NotFound,
         _ => NetReason::Other,
     };
-    RequestError::Unreachable { host: url_host(url), why }
+    RequestError::unreachable(url_host(url), why)
 }
 
-/// Failure from [`fetch_small`].
-pub enum SmallFetchError { FileNotFound, Request(ureq::Error), Io(std::io::Error) }
+/// Failure from [`fetch_small`], with cold transport payloads boxed (`16 B` on 64-bit).
+pub enum SmallFetchError {
+    FileNotFound,
+    Request(Box<ureq::Error>),
+    Io(Box<std::io::Error>),
+}
+
+impl SmallFetchError {
+    #[cold]
+    #[inline(never)]
+    fn request(err: ureq::Error) -> Self {
+        Self::Request(Box::new(err))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn io(err: std::io::Error) -> Self {
+        Self::Io(Box::new(err))
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<RequestError>() == 8);
+    assert!(std::mem::size_of::<SmallFetchError>() == 16);
+};
 
 /// Reads a small manifest (`<= MAX_INDEX_BYTES`) from a `file:` URL or over HTTP via `make_agent`.
 pub fn fetch_small(url: &str, make_agent: impl FnOnce() -> ureq::Agent) -> Result<Vec<u8>, SmallFetchError> {
@@ -377,8 +437,8 @@ pub fn fetch_small(url: &str, make_agent: impl FnOnce() -> ureq::Agent) -> Resul
         std::fs::File::open(path).and_then(|f| f.take(MAX_INDEX_BYTES).read_to_end(&mut body)).map_err(|_| SmallFetchError::FileNotFound)?;
         return Ok(body);
     }
-    let mut resp = make_agent().get(url).call().map_err(SmallFetchError::Request)?;
-    resp.body_mut().as_reader().take(MAX_INDEX_BYTES).read_to_end(&mut body).map_err(SmallFetchError::Io)?;
+    let mut resp = make_agent().get(url).call().map_err(SmallFetchError::request)?;
+    resp.body_mut().as_reader().take(MAX_INDEX_BYTES).read_to_end(&mut body).map_err(SmallFetchError::io)?;
     Ok(body)
 }
 
