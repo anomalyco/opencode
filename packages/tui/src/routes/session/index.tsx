@@ -55,7 +55,8 @@ import {
 } from "../../util/tool-display"
 import { DialogExecute } from "./dialog-execute"
 import { RetryProvider } from "../../component/retry-provider"
-import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
+import { useRenderer, type JSX } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { useClient } from "../../context/client"
 import { useEditorContext } from "../../context/editor"
 import { useDialog } from "../../ui/dialog"
@@ -277,8 +278,8 @@ export function Session(props: {
   const disabled = createMemo(() => promptedPermissions().length > 0 || forms().length > 0)
 
   const renderer = useRenderer()
-  // Registered before useTerminalDimensions, so off-screen rows unmount before anything reads the new size.
-  renderer.on("resize", windowTranscript)
+  // Prepended so off-screen rows unmount before the shared terminal dimensions, and anything reading them, update.
+  renderer.prependListener("resize", windowTranscript)
   onCleanup(() => renderer.off("resize", windowTranscript))
   const dimensions = useTerminalDimensions()
   const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")

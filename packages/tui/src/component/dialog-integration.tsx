@@ -1,5 +1,5 @@
 import { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import type {
   ConnectionInfo,
   IntegrationCommandConnectOutput,
