@@ -213,6 +213,22 @@ describe("MCP tools", () => {
     }),
   )
 
+  it.live("read a resource with text and media directly, keeping the text parts", () =>
+    Effect.gen(function* () {
+      const { tools, call, place, permission } = yield* setup
+      yield* registerToolPlugin(McpResourceTools.Plugin).pipe(
+        Effect.provideService(Tool.Service, tools),
+        Effect.provideService(Mcp.Service, place.mcp),
+        Effect.provide(permission),
+      )
+      // Called directly, the model reads `content` rather than the output, so it must carry the text parts too.
+      expect((yield* call("opencode_read_mcp_resource", { server: "fixture", uri: "docs://readme" })).content).toEqual([
+        text("[Resource docs://readme (text/plain)]\nhello"),
+        { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
+      ])
+    }),
+  )
+
   it.live("list and read resources and events through Code Mode", () =>
     Effect.gen(function* () {
       const { tools, run, asked, place, permission } = yield* setup
