@@ -241,6 +241,37 @@ pub fn resolve_local_workspace_root_status(root: &str, home: Option<&str>) -> Lo
     }
 }
 
+/// Resolves a local workspace root for an uncached Play-click media request, validating every
+/// directory component (including local root symlink aliases and `$HOME`) through pre-probe mount
+/// protection BEFORE `openat` while enforcing the same broad/`$HOME` confinement as
+/// [`resolve_local_workspace_root_status`].
+pub fn resolve_local_media_workspace_root(root: &str, home: Option<&str>) -> Option<String> {
+    if !is_safe_workspace_root(root, home) {
+        return None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        normalize_root_lex(root)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if is_unc_or_device_path(root) {
+            return None;
+        }
+        let verified = local_fs::resolve_local_media_root(root).ok()?;
+        if !is_safe_workspace_root(&verified.path, home) {
+            return None;
+        }
+        if let Some(h_raw) = home
+            && let Ok(canon_home) = local_fs::resolve_local_media_root(h_raw)
+            && !is_safe_workspace_root(&verified.path, Some(&canon_home.path))
+        {
+            return None;
+        }
+        Some(verified.path)
+    }
+}
+
 /// Local-machine workspace root check for callers validating an already-physical root (fail-closed
 /// on symlinks/junctions so `path_within_root` and the browser engine never re-resolve aliases).
 pub fn is_safe_local_workspace_root(root: &str, home: Option<&str>) -> bool {

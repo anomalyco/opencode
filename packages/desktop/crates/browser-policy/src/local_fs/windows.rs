@@ -21,9 +21,12 @@ use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
 use super::{LocalPathError, VerifiedLocalPath};
 use crate::local_path::{is_allowed_local_reparse_tag, safe_local_reveal_path};
 
+const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
+const DRIVE_REMOTE: u32 = 4;
 const MAX_SUBST_DEPTH: u8 = 4;
 const MAX_ROOT_ALIAS_HOPS: u8 = 8;
+const MAX_SYMLINK_HOPS: u8 = 40;
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
 const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
 const SYMLINK_FLAG_RELATIVE: u32 = 0x0000_0001;
@@ -119,12 +122,16 @@ fn open_raw_no_reparse(path: &std::path::Path) -> Result<(std::fs::File, BY_HAND
     if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
         return Err(LocalPathError::UnsafePath);
     }
+    // SAFETY: `BY_HANDLE_FILE_INFORMATION` is a plain Win32 POD struct where zeroed memory is valid.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `handle` is an open Win32 file handle and `info` is valid writable memory.
     if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
         return Err(LocalPathError::UnsafePath);
     }
     let reparse_tag = if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        // SAFETY: `FILE_ATTRIBUTE_TAG_INFO` is a plain Win32 POD struct where zeroed memory is valid.
         let mut tag_info: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
+        // SAFETY: `handle` is an open Win32 file handle and `tag_info` matches `FileAttributeTagInfo`.
         let ok = unsafe {
             GetFileInformationByHandleEx(
                 handle,
@@ -317,6 +324,184 @@ pub(super) fn resolve_root(clean: &str, hops: u8) -> Result<VerifiedLocalPath, L
 
 pub(super) fn verify_path(clean: &str, depth: u8) -> Result<VerifiedLocalPath, LocalPathError> {
     walk_path(clean, depth, None)
+}
+
+/// Checks `QueryDosDeviceW("X:")` BEFORE `GetDriveTypeW("X:\\")` so a `subst` drive targeting
+/// `\\server\share`, `\Device\LanmanRedirector`, `\Device\Mup`, or a local junction to UNC is
+/// rejected without initiating network traffic. Accepts local `DRIVE_FIXED` and `DRIVE_REMOVABLE`
+/// drives while explicitly rejecting `DRIVE_REMOTE` and other drive types.
+fn is_safe_local_media_drive(path: &str, depth: u8) -> bool {
+    if depth >= MAX_SUBST_DEPTH {
+        return false;
+    }
+    let b = path.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || (b[2] != b'\\' && b[2] != b'/') {
+        return false;
+    }
+    let letter = (b[0] as char).to_ascii_uppercase();
+    let Some(nt_target) = query_dos_device(letter) else {
+        return false;
+    };
+    if nt_target.is_empty() || is_network_nt_device(&nt_target) {
+        return false;
+    }
+    if let Some(subst_target) = nt_target.strip_prefix(r"\??\") {
+        let Some(clean_subst) = safe_local_reveal_path(subst_target) else {
+            return false;
+        };
+        return verify_local_media_dir(&clean_subst, depth + 1);
+    }
+    let root = wide_nul(&format!("{letter}:\\"));
+    // SAFETY: `root` is a valid NUL-terminated UTF-16 drive root string.
+    let drive_type = unsafe { GetDriveTypeW(root.as_ptr()) };
+    if drive_type == DRIVE_REMOTE {
+        return false;
+    }
+    matches!(drive_type, DRIVE_FIXED | DRIVE_REMOVABLE)
+}
+
+fn verify_local_media_dir(clean: &str, depth: u8) -> bool {
+    let native = clean.replace('/', "\\");
+    if !is_safe_local_media_drive(&native, depth) {
+        return false;
+    }
+    let drive = format!("{}:\\", native.as_bytes()[0].to_ascii_uppercase() as char);
+    let segs: Vec<&str> = native[3..].split('\\').filter(|s| !s.is_empty() && *s != ".").collect();
+    let mut cur = PathBuf::from(&drive);
+    let Ok((root_file, root_info)) = open_no_reparse(&cur) else {
+        return false;
+    };
+    if (root_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 {
+        return false;
+    }
+    let mut held_ancestors = vec![root_file];
+    for seg in segs {
+        if seg == ".." {
+            return false;
+        }
+        cur.push(seg);
+        let Ok((file, info)) = open_no_reparse(&cur) else {
+            return false;
+        };
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 {
+            return false;
+        }
+        held_ancestors.push(file);
+    }
+    true
+}
+
+fn path_starts_with_dos_parent(child: &str, parent: &str) -> bool {
+    let p = parent.trim_end_matches('\\');
+    child.len() > p.len()
+        && child.as_bytes()[p.len()] == b'\\'
+        && child.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes())
+}
+
+/// Media-only component-wise local regular-file walk on Windows: verifies `QueryDosDeviceW` and
+/// `GetDriveTypeW` (`DRIVE_FIXED` / `DRIVE_REMOVABLE`, rejecting `DRIVE_REMOTE` and network
+/// redirectors / `subst`-to-UNC) BEFORE touching any drive letter or resolved target, holds open
+/// parent handles from the volume root with `FILE_FLAG_OPEN_REPARSE_POINT`, rejects non-disk
+/// handles (`GetFileType != FILE_TYPE_DISK`) and directories, and follows local NTFS symlinks and
+/// junctions up to [`MAX_SYMLINK_HOPS`] (40) hops cleanly.
+fn walk_regular_file(clean: &str, depth: u8, hops: u8) -> Result<VerifiedLocalPath, LocalPathError> {
+    if hops > MAX_SYMLINK_HOPS {
+        return Err(LocalPathError::TooManySymlinks);
+    }
+    let native = clean.replace('/', "\\");
+    if !is_safe_local_media_drive(&native, depth) {
+        return Err(LocalPathError::NonLocalDrive);
+    }
+    let drive = format!("{}:\\", native.as_bytes()[0].to_ascii_uppercase() as char);
+    let segs: Vec<&str> = native[3..].split('\\').filter(|s| !s.is_empty() && *s != ".").collect();
+    if segs.is_empty() {
+        return Err(LocalPathError::NotRegularFile);
+    }
+    let mut cur = PathBuf::from(&drive);
+    let (root_file, root_info) = open_no_reparse(&cur)?;
+    if (root_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 {
+        return Err(LocalPathError::UnsafePath);
+    }
+    let mut parent_final =
+        final_dos_path(root_file.as_raw_handle() as HANDLE).ok_or(LocalPathError::NonLocalDrive)?;
+    let mut held_ancestors = vec![root_file];
+    for (idx, seg) in segs.iter().enumerate() {
+        if *seg == ".." {
+            return Err(LocalPathError::UnsafePath);
+        }
+        let parent_str = cur.to_string_lossy().into_owned();
+        cur.push(seg);
+        let (file, info, tag) = open_raw_no_reparse(&cur)?;
+        if let Some(tag) = tag
+            && !is_allowed_local_reparse_tag(tag)
+        {
+            let (link_target, relative) = read_reparse_target(file.as_raw_handle() as HANDLE, tag)
+                .ok_or(LocalPathError::SymlinkOrReparse)?;
+            let next_clean = resolve_reparse_hop(&parent_str, &link_target, relative, &segs[idx + 1..])
+                .ok_or(LocalPathError::NonLocalDrive)?;
+            drop(file);
+            drop(held_ancestors);
+            return walk_regular_file(&next_clean, 0, hops + 1);
+        }
+        let is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        let is_last = idx + 1 == segs.len();
+        let final_path =
+            final_dos_path(file.as_raw_handle() as HANDLE).ok_or(LocalPathError::NonLocalDrive)?;
+        if !path_starts_with_dos_parent(&final_path, &parent_final) {
+            return Err(LocalPathError::NonLocalDrive);
+        }
+        if !final_path.as_bytes()[0].eq_ignore_ascii_case(&native.as_bytes()[0])
+            && !is_safe_local_media_drive(&final_path, depth + 1)
+        {
+            return Err(LocalPathError::NonLocalDrive);
+        }
+        if !is_last {
+            if !is_dir {
+                return Err(LocalPathError::NotFound);
+            }
+            parent_final = final_path;
+            held_ancestors.push(file);
+            continue;
+        }
+        if is_dir {
+            return Err(LocalPathError::NotRegularFile);
+        }
+        return Ok(VerifiedLocalPath { path: final_path, is_dir: false, is_file: true });
+    }
+    Err(LocalPathError::UnsafePath)
+}
+
+pub(super) fn verify_regular_file(clean: &str) -> Result<VerifiedLocalPath, LocalPathError> {
+    walk_regular_file(clean, 0, 0)
+}
+
+fn path_is_inside_win_root(candidate_lower: &str, root_lower: &str) -> bool {
+    candidate_lower.starts_with(root_lower)
+        && candidate_lower.as_bytes().get(root_lower.len()) == Some(&b'/')
+}
+
+pub(super) fn verify_regular_file_within_root(
+    clean_target: &str,
+    clean_root: &str,
+) -> Result<VerifiedLocalPath, LocalPathError> {
+    let verified_root = verify_path(clean_root, 0)?;
+    if !verified_root.is_dir {
+        return Err(LocalPathError::UnsafePath);
+    }
+    let root_lower = verified_root.path.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
+    let raw_root_lower = clean_root.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
+    let target_lower = clean_target.replace('\\', "/").to_ascii_lowercase();
+    if !path_is_inside_win_root(&target_lower, &root_lower)
+        && !path_is_inside_win_root(&target_lower, &raw_root_lower)
+    {
+        return Err(LocalPathError::OutsideRoot);
+    }
+    let verified = verify_regular_file(clean_target)?;
+    let final_lower = verified.path.replace('\\', "/").to_ascii_lowercase();
+    if !path_is_inside_win_root(&final_lower, &root_lower) {
+        return Err(LocalPathError::OutsideRoot);
+    }
+    Ok(verified)
 }
 
 /// Strictly non-alias containment walk: `root` must already be a physical non-reparse root

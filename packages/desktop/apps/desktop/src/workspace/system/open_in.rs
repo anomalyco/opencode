@@ -188,6 +188,23 @@ impl App {
         }
     }
 
+    /// Returns the already-cached local workspace root pin status without touching disk or
+    /// network, or `None` if `raw_dir` has not been pinned yet in this process.
+    pub fn cached_pinned_local_root_status(&self, raw_dir: &str) -> Option<browser_policy::LocalWorkspaceRoot> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.can_reveal_outside() || raw_dir.is_empty() {
+                return Some(browser_policy::LocalWorkspaceRoot::Unsafe);
+            }
+            opencode_feature_open_in::cached_pinned_local_root_status(raw_dir)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = raw_dir;
+            Some(browser_policy::LocalWorkspaceRoot::Unsafe)
+        }
+    }
+
     /// Resolves and pins a known-local workspace root directory once per process (shared across
     /// all windows; returning the verified physical path, never the raw symlink/junction alias).
     /// Returns `None` on remote servers, `wasm32`, refused paths, or past the fail-closed cap.

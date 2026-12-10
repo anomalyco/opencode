@@ -1,5 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
+# same-revision: adds verify_local_regular_file, verify_local_regular_file_within_root, and resolve_local_media_workspace_root for desktop reply media playback; existing browser-engine paths are unchanged
 revision 46
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
@@ -113,12 +114,13 @@ d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs
 4cb4cd306aa43a13e2fcd7b7eaa389b50671fff9 crates/browser-policy/src/app_links.rs
 93dfbd8cd79155a4703c98828f2de470a637f9fa crates/browser-policy/src/cdp.rs
 ffb5f1a3574f828ba1a74b4131e8b6cd90e95938 crates/browser-policy/src/download.rs
-960ce6cb091936854d41fa8f2720d183f45e457b crates/browser-policy/src/lib.rs
-b05d95e45d789ec48ca3de7c26a4f4374fe418b8 crates/browser-policy/src/local_fs/mod.rs
-491368d19c10ee081188e07c91bd1e53ebb7eb92 crates/browser-policy/src/local_fs/unix.rs
-dcdc1c398f7567d07387fb9b10ea1fd19efe2f7c crates/browser-policy/src/local_fs/windows.rs
+2fe05109d2874a1ad60db9eab16472136244c1f9 crates/browser-policy/src/lib.rs
+a8cb5ad1a9072bcd52dec70d357f80ddd953d1f2 crates/browser-policy/src/local_fs/mod.rs
+d09c5d2c9c9e5e2a2fd7ba4e35b38026adfc780c crates/browser-policy/src/local_fs/unix.rs
+ea943696dec3cdc1b7e8f4b9cabd7542180229bc crates/browser-policy/src/local_fs/unix_mounts.rs
+a260ccd48524d614242614eee24b9465d3403e54 crates/browser-policy/src/local_fs/windows.rs
 75417878741befdb4603ceeb4f5e97a9a5325664 crates/browser-policy/src/local_path.rs
 08f9a47f1bbc112c5035414eb15c6ba0892aaa65 crates/browser-policy/src/network.rs
 4c61a651fc8347ba785ed76afaa33c12a83e0981 crates/browser-policy/src/osc8_display.rs
 fb346c6b3cfb4cf79f238bd07adf1eafa4ae754d crates/browser-policy/src/preview.rs
-edcbc8ee5ade7d4b6b013723d39ac2a186a2587b crates/browser-policy/src/workspace_root.rs
+235a5c92237c77ec06749db67fe920562100f1e8 crates/browser-policy/src/workspace_root.rs

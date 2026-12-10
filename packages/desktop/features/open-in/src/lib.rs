@@ -303,6 +303,17 @@ fn pin_key(raw: &str) -> String {
     }
 }
 
+/// Returns the already-cached local workspace root pin status for `raw_dir` without touching
+/// disk or network, or `None` if `raw_dir` has not been pinned yet in this process.
+pub fn cached_pinned_local_root_status(raw_dir: &str) -> Option<browser_policy::LocalWorkspaceRoot> {
+    let key = pin_key(raw_dir);
+    if key.is_empty() {
+        return Some(browser_policy::LocalWorkspaceRoot::Unsafe);
+    }
+    let map = PINNED_ROOTS.get()?.lock().unwrap_or_else(|e| e.into_inner());
+    map.get(&key).cloned()
+}
+
 /// Resolves and pins a local workspace root once per normalized raw path across the whole process,
 /// preserving whether a refusal was due to `$HOME` or another broad directory.
 pub fn pinned_local_root_status(raw_dir: &str, home: Option<&str>) -> browser_policy::LocalWorkspaceRoot {

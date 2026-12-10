@@ -36,7 +36,8 @@ pub use download::{
 pub use local_fs::{final_path_of, fstat_of};
 pub use local_fs::{
     LocalPathError, VerifiedLocalPath, is_local_fixed_drive, is_macos_bundle, resolve_local_root,
-    reveal_in_file_manager, verify_local_path, verify_within_root,
+    reveal_in_file_manager, verify_local_path, verify_local_regular_file,
+    verify_local_regular_file_within_root, verify_within_root,
 };
 pub use local_path::{
     is_allowed_local_reparse_tag, is_clsid_folder_name, is_macos_bundle_path, is_raw_unc_href,
@@ -46,7 +47,7 @@ pub use osc8_display::{Osc8Display, format_osc8_target, osc8_needs_confirm};
 pub use workspace_root::{
     LocalWorkspaceRoot, WorkspaceRootSafety, classify_workspace_root,
     is_safe_local_workspace_root, is_safe_workspace_root, path_within_root_lex,
-    resolve_local_home, resolve_local_workspace_root_status,
+    resolve_local_home, resolve_local_media_workspace_root, resolve_local_workspace_root_status,
 };
 use workspace_root::path_within_root;
 
