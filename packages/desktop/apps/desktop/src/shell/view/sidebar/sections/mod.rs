@@ -240,7 +240,12 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .scroll_fade(rune::ScrollFade::feather(FADE))
         .scroll_margin(FADE)
         .drawn_rect_into(&live.scroll_rect)
-        .on_scroll_offset(move |at| scroll_pos.set(at));
+        .on_wheel(|s: &mut App, _, tx: &mut Tx| {
+            s.preview_scroll_wheel(tx);
+            false
+        })
+        .on_scroll_offset(move |at| scroll_pos.set(at))
+        .chain_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::Sections));
     let scroll = session_view::scroller::scroller(sec::SCROLL_KEY)
         .bar(session_view::scroller::Bar::Hidden)
         .build::<App>(p, viewport, col().key("gutter").w_full().pl(GUTTER).child(content));

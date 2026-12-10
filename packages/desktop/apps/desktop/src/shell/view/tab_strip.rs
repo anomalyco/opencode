@@ -201,7 +201,15 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
     if let Some(t) = trailing {
         strip = strip.trailing_action(t);
     }
-    strip.build(&crate::palette::kit(p))
+    strip
+        .build(&crate::palette::kit(p))
+        .on_wheel(|s: &mut App, _, tx: &mut Tx| {
+            s.preview_scroll_wheel(tx);
+            false
+        })
+        .on_pointer_move_local(|s: &mut App, p: rune::PointerEvent, tx: &mut Tx| {
+            s.preview_pointer_moved([p.window_x, p.window_y], tx);
+        })
 }
 
 /// Faint trailing label overlay on a vertical tab, matching `tab-nav.tsx:585-594,858-867`

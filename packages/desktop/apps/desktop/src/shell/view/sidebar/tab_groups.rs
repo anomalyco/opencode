@@ -144,7 +144,18 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
             }
             // `titlebar.css`'s vertical tabs: a linear mask feathers each edge by what's hidden under it,
             // up to 16px, so an edge with nothing past it stays hard; keyboard reveals stop clear of it.
-            let viewport = col().grow(1.0).shrink().min_h(0.0).focus_inset(p).scroll_fade(rune::ScrollFade::feather(FADE)).scroll_margin(FADE);
+            let viewport = col()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .focus_inset(p)
+                .scroll_fade(rune::ScrollFade::feather(FADE))
+                .scroll_margin(FADE)
+                .on_wheel(|s: &mut App, _, tx: &mut Tx| {
+                    s.preview_scroll_wheel(tx);
+                    false
+                })
+                .on_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::TabGroups));
             session_view::scroller::scroller("tab-groups-scroll").build::<App>(p, viewport, sections)
         }
     };

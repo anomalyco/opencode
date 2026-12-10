@@ -129,7 +129,8 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
             list::on_home_wheel(s, tx);
             false
-        });
+        })
+        .on_scroll_offset(list::watch_home_scroll(s, list::ScrollTarget::Home));
     // The thumb sits in the sessions column's 12 pt gutter under its sticky header, in a track as
     // long as the page below it, shown while the pointer is on that column (`route.tsx:34-40`,
     // `sessions/view.tsx`'s `home-session-scroll-track`).
@@ -488,7 +489,7 @@ pub(super) fn opens_in_background(tx: &Tx) -> bool {
 /// page starts loading after hover settles (suppressed while scrolling so trackpad flings do not
 /// rebuild Home or wake prefetches on every row passing under the cursor).
 pub(super) fn hover_session(s: &mut App, id: &str, inside: bool, tx: &mut Tx) -> bool {
-    list::on_home_row_hover(s, id, inside, tx)
+    list::on_home_row_hover(s, id, inside, false, tx)
 }
 
 /// `createAltHold`: while Alt is held on Desktop, every Home row and search result shows its

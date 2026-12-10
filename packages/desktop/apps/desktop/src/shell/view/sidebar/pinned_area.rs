@@ -95,7 +95,15 @@ pub(crate) fn side_tabs(s: &App, p: &Pal) -> El {
             .child(crate::view::tab_strip::section_strip(s, p, "tabs", &rest, false));
         content = content.child(strip);
     }
-    let viewport = col().grow(1.0).shrink().min_h(0.0);
+    let viewport = col()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .on_wheel(|s: &mut App, _, tx: &mut Tx| {
+            s.preview_scroll_wheel(tx);
+            false
+        })
+        .on_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::Consolidated));
     let scroll = session_view::scroller::scroller("consolidated-scroll").build::<App>(p, viewport, content);
     col().key("consolidated").w_full().grow(1.0).shrink().min_h(0.0).child(scroll)
 }

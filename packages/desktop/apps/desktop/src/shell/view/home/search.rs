@@ -36,13 +36,21 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
                 .placeholder(placeholder, p.faint)
                 .caret(p.text, p.selection).selection_style(p.field_selection)
                 .on_edit(|s: &mut App| &mut s.search)
-                .on_input_change(|s: &mut App, _: &mut Tx| s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).query_changed())
+                .on_input_change(|s: &mut App, _: &mut Tx| {
+                    super::list::clear_home_search_pending(s);
+                    s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).query_changed();
+                })
                 // The window's command keys first, as from the composer: Alt+Home back to the tab.
                 .on_input_key(|s: &mut App, ev, tx| {
                     crate::tab_hints::key_down(s, ev, tx);
-                    crate::keys::global(s, ev, tx)
-                        || crate::knobs::open_key(s, ev, tx)
-                        || s.home_search_key(ev, tx)
+                    if crate::keys::global(s, ev, tx) || crate::knobs::open_key(s, ev, tx) {
+                        return true;
+                    }
+                    let handled = s.home_search_key(ev, tx);
+                    if handled {
+                        super::list::clear_home_search_pending(s);
+                    }
+                    handled
                 }),
         );
     if !s.search.text.is_empty() {
@@ -153,7 +161,15 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
             .child(
                 session_view::scroller::scroller("home-search-list").bar(session_view::scroller::Bar::MenuScroll).build::<App>(
                     p,
-                    col().w_full().max_h(320.0f32.min(window_h * 0.4)).clip_soft(0.0),
+                    col()
+                        .w_full()
+                        .max_h(320.0f32.min(window_h * 0.4))
+                        .clip_soft(0.0)
+                        .on_wheel(|s: &mut App, _, tx: &mut Tx| {
+                            super::list::on_home_wheel(s, tx);
+                            false
+                        })
+                        .on_scroll_offset(super::list::watch_home_scroll(s, super::list::ScrollTarget::Search)),
                     rows,
                 ),
             )
@@ -193,12 +209,7 @@ fn result_row(s: &App, p: &Pal, ses: &SessionInfo, selected: bool, show_project:
         .hover_group()
         .hover(if selected { rune::Color::TRANSPARENT } else { p.hover })
         .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
-            let activated = inside && !s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).is_activated(&hover_id);
-            if activated {
-                s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).activate(hover_id.to_string());
-            }
-            let hovered = super::hover_session(s, &hover_id, inside, tx);
-            if activated || hovered {
+            if super::list::on_home_row_hover(s, &hover_id, inside, true, tx) {
                 tx.instant();
             } else {
                 tx.live_only();

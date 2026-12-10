@@ -18,6 +18,27 @@ use super::*;
 const OPEN_DELAY: f64 = 0.75;
 /// After a card closes, the next tab's opens at once within this (`TAB_PREVIEW_SKIP_WINDOW_MS`).
 const SKIP_WINDOW: f64 = 0.5;
+/// Settle delay after the last tab-strip scroll tick before opening a warm preview card.
+const SCROLL_SETTLE_SECS: f64 = 0.14;
+const PREVIEW_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7461_6270_7265_7673);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollSurface {
+    TabGroups = 0,
+    Sections = 1,
+    Consolidated = 2,
+    Customize = 3,
+}
+
+#[derive(Default)]
+struct ScrollGate {
+    until: Option<f64>,
+    offsets: [Option<[f32; 2]>; 4],
+    /// Keeps slow scrolls across wide tabs suppressed after native scroll claims the wheel gesture
+    /// until either the pointer physically moves or the settle window finishes.
+    wheel_pointer_still: bool,
+    last_pointer: Option<[f32; 2]>,
+}
 /// The card (`width: 256px; padding: 12px; gap: 4px; border-radius: 6px`).
 const W: f32 = 256.0;
 // The card's `font-variant-numeric: tabular-nums` reaches every line.
@@ -109,16 +130,71 @@ pub enum Card {
     Asked { tab: String, anchor: String },
 }
 
-/// The card, and the preview it feeds. `card` lives behind a `RefCell` so transient hover
-/// transitions (`Away`/`Waiting`/`Resting`) never bump `Tracked<Preview>`; only real `Open`/`Closed`
-/// state changes take `&mut self.gestures.tab_preview`.
+/// The card, and the preview it feeds. `card` and `scroll` live behind interior mutability so
+/// transient hover and scroll transitions (`Away`/`Waiting`/`Resting`) never bump `Tracked<Preview>`;
+/// only real `Open`/`Closed` state changes take `&mut self.gestures.tab_preview`.
 #[derive(Default)]
 pub struct Preview {
     card: std::cell::RefCell<Card>,
+    scroll: std::rc::Rc<std::cell::RefCell<ScrollGate>>,
     state: State,
 }
 
+/// Observes scroll-offset movement on a sidebar tab scroller so warm tab previews stay suppressed
+/// through native scroll ownership and trackpad momentum, settling once scroll stops.
+pub(crate) fn watch_scroll(s: &App, surface: ScrollSurface) -> impl Fn(rune::ScrollPos) + 'static {
+    let gate = rune::Tracked::untracked(&s.gestures.tab_preview).scroll.clone();
+    let idx = surface as usize;
+    move |at: rune::ScrollPos| {
+        let mut g = gate.borrow_mut();
+        let moved = g.offsets[idx].is_some_and(|prev| {
+            (prev[0] - at.offset[0]).abs() > 0.01 || (prev[1] - at.offset[1]).abs() > 0.01
+        });
+        g.offsets[idx] = Some(at.offset);
+        if moved
+            && matches!(
+                at.source,
+                rune::ScrollSource::Direct
+                    | rune::ScrollSource::Momentum
+                    | rune::ScrollSource::EdgeReturn
+            )
+        {
+            let (_, _, now) = rune::scroll_watch_state();
+            let next = now + SCROLL_SETTLE_SECS;
+            g.until = Some(g.until.map_or(next, |cur| cur.max(next)));
+        }
+    }
+}
+
 impl App {
+    /// Records wheel activity over a scrollable tab strip so speculative warm previews defer
+    /// until scroll settles without mutating `Tracked<Preview>`.
+    pub(crate) fn preview_scroll_wheel(&self, tx: &mut Tx) {
+        self.clear_hover_prefetch(tx);
+        let settle = tx.clock() + SCROLL_SETTLE_SECS;
+        let wake_at = {
+            let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+            let mut g = p.scroll.borrow_mut();
+            let until = g.until.map_or(settle, |cur| cur.max(settle));
+            g.until = Some(until);
+            g.wheel_pointer_still = true;
+            until
+        };
+        tx.wake_at_key(PREVIEW_WAKE_KEY, wake_at);
+    }
+
+    /// Notes physical pointer movement on a `TabStrip` so deliberate hover after scroll settles
+    /// is never mistaken for a still-pointer scroll pass.
+    pub(crate) fn preview_pointer_moved(&self, at: [f32; 2], tx: &mut Tx) {
+        let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+        let mut g = p.scroll.borrow_mut();
+        if g.last_pointer.is_some_and(|prev| (prev[0] - at[0]).abs() > 0.5 || (prev[1] - at[1]).abs() > 0.5) {
+            g.wheel_pointer_still = false;
+        }
+        g.last_pointer = Some(at);
+        tx.live_only();
+    }
+
     /// The pointer came onto (`inside`) or left a `TabStrip` tab `id` (anchored at `t-{id}`).
     pub(crate) fn preview_hover(&mut self, id: &str, inside: bool, tx: &mut Tx) {
         let anchor = format!("t-{id}");
@@ -130,6 +206,20 @@ impl App {
         let now = tx.clock();
         self.expire_preview(now);
         let shown = self.previewed().map(|(t, a)| (t.to_owned(), a.to_owned()));
+        let scroll_until = {
+            let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+            let mut g = p.scroll.borrow_mut();
+            let active = g.until.is_some_and(|u| now + 1e-6 < u);
+            if active || (inside && g.wheel_pointer_still) {
+                let next = now + SCROLL_SETTLE_SECS;
+                let until = g.until.map_or(next, |cur| cur.max(next));
+                g.until = Some(until);
+                Some(until)
+            } else {
+                g.until = None;
+                None
+            }
+        };
         // A draft has no session, so it never takes the card (`!props.session`).
         let draft = self.tab(id).is_some_and(crate::tabs::Tab::is_draft);
         {
@@ -145,7 +235,8 @@ impl App {
                 *card = if draft {
                     Card::Resting { tab: id.to_owned(), anchor: anchor.to_owned() }
                 } else {
-                    Card::Waiting { tab: id.to_owned(), anchor: anchor.to_owned(), at: now + open_delay(&p.state) }
+                    let at = (now + open_delay(&p.state)).max(scroll_until.unwrap_or(now));
+                    Card::Waiting { tab: id.to_owned(), anchor: anchor.to_owned(), at }
                 };
             }
         }
@@ -163,6 +254,13 @@ impl App {
     /// Dismisses any pending or open tab hover card (e.g. on window blur).
     pub(crate) fn clear_preview(&mut self, tx: &mut Tx) {
         let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+        {
+            let mut g = p.scroll.borrow_mut();
+            if g.until.take().is_some() {
+                tx.cancel_wake(PREVIEW_WAKE_KEY);
+            }
+            g.wheel_pointer_still = false;
+        }
         if matches!(&*p.card.borrow(), Card::Away) && !matches!(p.state, State::Open { .. }) {
             return;
         }
@@ -224,14 +322,35 @@ impl App {
     /// The card's opening comes due, a menu takes the tab, and the preview hears whether the
     /// card is open (`createComputed` over `open() && !previewBlocked()`).
     fn settle_preview(&mut self, now: f64, tx: &mut Tx) {
+        let (scroll_until, scroll_expired) = {
+            let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+            let mut g = p.scroll.borrow_mut();
+            match g.until {
+                Some(u) if now + 1e-6 < u => (Some(u), false),
+                Some(_) => {
+                    g.until = None;
+                    (None, true)
+                }
+                None => (None, false),
+            }
+        };
+        if let Some(until) = scroll_until {
+            let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+            let mut card = p.card.borrow_mut();
+            if let Card::Asked { tab, anchor } = &*card {
+                *card = Card::Waiting { tab: tab.clone(), anchor: anchor.clone(), at: until };
+            }
+        }
         let waiting = match &*rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow() {
             Card::Waiting { tab, anchor, at } => Some((tab.clone(), anchor.clone(), *at)),
             _ => None,
         };
         if let Some((tab, anchor, at)) = waiting {
-            if now + 1e-3 < at {
-                tx.wake_at(at);
+            let effective_at = scroll_until.map_or(at, |u| at.max(u));
+            if now + 1e-3 < effective_at {
+                tx.wake_at_key(PREVIEW_WAKE_KEY, effective_at);
             } else {
+                tx.cancel_wake(PREVIEW_WAKE_KEY);
                 // The card asks to open; a blocked tab refuses, and the card doesn't ask again
                 // until the pointer comes back (`if (value && previewBlocked()) return`).
                 let next = if self.preview_blocked(&tab) {
@@ -241,6 +360,10 @@ impl App {
                 };
                 *rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow_mut() = next;
             }
+        } else if let Some(until) = scroll_until {
+            tx.wake_at_key(PREVIEW_WAKE_KEY, until);
+        } else if scroll_expired {
+            tx.cancel_wake(PREVIEW_WAKE_KEY);
         }
         // Its menu opening closes the tab's card (`if (open) setPopoverOpen(false)`).
         let asked_menu = match &*rune::Tracked::untracked(&self.gestures.tab_preview).card.borrow() {

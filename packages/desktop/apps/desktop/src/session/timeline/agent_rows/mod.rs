@@ -33,6 +33,10 @@ impl AgentRowsHost for App {
     fn running_sessions(&self) -> &HashSet<String> {
         &self.running
     }
+
+    fn session_view_visible(&self) -> bool {
+        !self.settings_open()
+    }
 }
 
 impl App {

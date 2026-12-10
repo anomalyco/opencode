@@ -362,6 +362,7 @@ pub struct List {
     /// Above the first row or header: the look's inset, or none under the model dialog's
     /// search, whose first header starts right under the hairline.
     top: f32,
+    scroll_watch: Option<std::rc::Rc<dyn Fn(rune::ScrollPos)>>,
 }
 
 /// What [`List::stuck_headers`] paints with.
@@ -373,7 +374,22 @@ struct Stuck {
 
 impl List {
     pub fn new(key: &str, look: Look) -> List {
-        List { look, key: key.to_owned(), rows: Vec::new(), h: 2.0 * look.inset, lit: None, under: None, stuck: None, top: look.inset }
+        List {
+            look,
+            key: key.to_owned(),
+            rows: Vec::new(),
+            h: 2.0 * look.inset,
+            lit: None,
+            under: None,
+            stuck: None,
+            top: look.inset,
+            scroll_watch: None,
+        }
+    }
+
+    /// Observes scroll-offset changes on the list's scroll viewport.
+    pub fn on_scroll_offset(&mut self, f: impl Fn(rune::ScrollPos) + 'static) {
+        self.scroll_watch = Some(std::rc::Rc::new(f));
     }
 
     fn push(&mut self, e: El, h: f32) {
@@ -473,7 +489,10 @@ impl List {
         } else {
             rune::ScrollFade::strength(8.0)
         };
-        let viewport = col().w_full().h(self.h.min(max_h)).shrink().min_h(0.0).scroll_fade(fade);
+        let mut viewport = col().w_full().h(self.h.min(max_h)).shrink().min_h(0.0).scroll_fade(fade);
+        if let Some(watch) = self.scroll_watch {
+            viewport = viewport.chain_scroll_offset(move |at| watch(at));
+        }
         match self.stuck {
             // The arrow keys keep the lit row clear of the stuck header (`scroll-padding-top: 36px`).
             // The model list's thumb (its own style), else no bar as the menus' lists here have none.

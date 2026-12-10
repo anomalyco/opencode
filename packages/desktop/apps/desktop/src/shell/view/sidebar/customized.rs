@@ -330,7 +330,15 @@ pub(crate) fn customized(s: &App, p: &Pal) -> El {
     let unread: Vec<String> = listed.iter().filter_map(|&i| items[i].session.filter(|ses| items[i].server == here && (ses.unread() || crate::session_menu::unread::manual(s, &here, &ses.id))).map(|ses| ses.id.to_string())).collect();
 
     let header = header(s, p, server_opts, projects, unread);
-    let viewport = col().grow(1.0).shrink().min_h(0.0);
+    let viewport = col()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .on_wheel(|s: &mut App, _, tx: &mut Tx| {
+            s.preview_scroll_wheel(tx);
+            false
+        })
+        .on_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::Customize));
     let scroll = session_view::scroller::scroller("customize-scroll").build::<App>(p, viewport, list);
     col().key("customize").w_full().grow(1.0).shrink().min_h(0.0).child(header).child(scroll)
 }
