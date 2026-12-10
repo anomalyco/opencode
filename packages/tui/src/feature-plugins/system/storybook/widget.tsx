@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin/tui"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../../util/terminal-dimensions"
 import { createSignal, Show } from "solid-js"
 import { cached, WidgetBackendProvider, type WidgetBackend, type WidgetInfo } from "../../../component/widget/backend"
 import { createWidgetFocus, WidgetMessage } from "../../../component/widget/message"
