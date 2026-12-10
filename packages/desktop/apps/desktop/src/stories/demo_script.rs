@@ -92,12 +92,13 @@ impl Script<'_> {
         let base = json!({ "assistantMessageID": mid, "ordinal": ordinal });
         let with = |extra: Value| {
             let mut d = base.clone();
-            if let (Some(dst), Some(src)) = (d.as_object_mut(), extra.as_object()) {
-                dst.extend(src.iter().map(|(k, v)| (k.clone(), v.clone())));
+            // Move `extra`'s entries in: it is owned, so no per-key `String`/`Value` clones.
+            if let (Some(dst), Value::Object(src)) = (d.as_object_mut(), extra) {
+                dst.extend(src);
             }
             d
         };
-        self.ev(&format!("session.{kind}.started"), base.clone());
+        self.ev(&["session.", kind, ".started"].concat(), base.clone());
         let mut pieces = Vec::new();
         let mut buf = String::new();
         for c in text.chars() {
@@ -110,16 +111,18 @@ impl Script<'_> {
             pieces.push(buf);
         }
         let mut code = false;
+        // One delta event name for the whole stream, not one `format!` per piece.
+        let delta = ["session.", kind, ".delta"].concat();
         for p in pieces {
             if p.contains("```") {
                 code = !code;
             }
             let gap = if code { 0.016 + self.rand() * 0.028 } else { 0.03 + self.rand() * 0.05 };
             self.wait(gap);
-            self.ev(&format!("session.{kind}.delta"), with(json!({ "delta": p })));
+            self.ev(&delta, with(json!({ "delta": p })));
         }
         self.wait(0.15);
-        self.ev(&format!("session.{kind}.ended"), with(json!({ "text": text })));
+        self.ev(&["session.", kind, ".ended"].concat(), with(json!({ "text": text })));
     }
 
     /// A tool call: written, run for `secs`, then its result.
@@ -146,7 +149,7 @@ const DIR: &str = "/Users/demo/code/lumen";
 /// The whole turn for `ids`, ordered by time.
 pub fn events(ids: &Ids) -> Vec<Event> {
     let mut s = Script { ids, t: 0.0, seed: 0x5eed_da4c, steps: 0, out: Vec::new() };
-    let p = |f: &str| format!("{DIR}/{f}");
+    let p = |f: &str| [DIR, "/", f].concat();
 
     // Kit types the prompt and sends it; the run starts.
     s.at(1.0);

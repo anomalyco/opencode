@@ -23,10 +23,10 @@ pub(super) struct Options {
 pub(super) fn open(s: &mut App, o: Options, tx: &mut Tx) {
     let st = &s.project_state.customize;
     let multi = o.servers.len() > 1;
-    let grouping = groupings(multi).fold(Menu::new(t!("sidebar.view.grouping")), |m, g| m.item(Item::new(format!("grouping:{}", g.name()), g.label()).checked(g == st.grouping)));
+    let grouping = groupings(multi).fold(Menu::new(t!("sidebar.view.grouping")), |m, g| m.item(Item::new(["grouping:", g.name()].concat(), g.label()).checked(g == st.grouping)));
     let ordering = Ordering::ALL
         .iter()
-        .fold(Menu::new(t!("sidebar.view.ordering")), |m, o| m.item(Item::new(format!("ordering:{}", o.name()), o.label()).checked(*o == st.ordering)))
+        .fold(Menu::new(t!("sidebar.view.ordering")), |m, o| m.item(Item::new(["ordering:", o.name()].concat(), o.label()).checked(*o == st.ordering)))
         .separator()
         .item(Item::new("ordering-hint", t!("sidebar.view.ordering.hint")).detail());
     let show = Menu::new(t!("sidebar.view.show"))
@@ -34,8 +34,8 @@ pub(super) fn open(s: &mut App, o: Options, tx: &mut Tx) {
         .item(Item::new("show:subagents", t!("sidebar.view.show.subagents")).checked(st.show.subagents))
         .item(Item::new("show:serverLabels", t!("sidebar.view.show.serverLabels")).checked(st.show.server_labels));
     let f = &st.filters;
-    let status = Status::ALL.iter().fold(Menu::new(t!("sidebar.view.filter.status")), |m, v| m.item(Item::new(format!("filter:status:{}", v.name()), v.label()).checked(f.status.contains(v))));
-    let servers = o.servers.iter().fold(Menu::new(t!("sidebar.view.filter.server")), |m, (k, l)| m.item(Item::new(format!("filter:server:{k}"), l.clone()).checked(f.server.contains(k))));
+    let status = Status::ALL.iter().fold(Menu::new(t!("sidebar.view.filter.status")), |m, v| m.item(Item::new(["filter:status:", v.name()].concat(), v.label()).checked(f.status.contains(v))));
+    let servers = o.servers.iter().fold(Menu::new(t!("sidebar.view.filter.server")), |m, (k, l)| m.item(Item::new(["filter:server:", k.as_str()].concat(), l.clone()).checked(f.server.contains(k))));
     let projects = o
         .projects
         .iter()
@@ -43,15 +43,15 @@ pub(super) fn open(s: &mut App, o: Options, tx: &mut Tx) {
         .chain([("none".to_owned(), t!("sidebar.view.project.none").to_owned())])
         .fold(Menu::new(t!("sidebar.view.filter.project")), |m, (k, l)| {
             let on = f.project.contains(&k);
-            m.item(Item::new(format!("filter:project:{k}"), l).checked(on))
+            m.item(Item::new(["filter:project:", k.as_str()].concat(), l).checked(on))
         })
         .rows_before_scroll(10.0);
     let count = |n: usize, title: &str| if n > 0 { format!("{title} · {n}") } else { title.to_owned() };
     let mut menu = Menu::new(t!("sidebar.view.options"))
         .min_width(200.0)
         .gap(4.0)
-        .submenu("grouping", format!("{} · {}", t!("sidebar.view.grouping"), st.grouping.label()), grouping)
-        .submenu("ordering", format!("{} · {}", t!("sidebar.view.ordering"), st.ordering.label()), ordering)
+        .submenu("grouping", [t!("sidebar.view.grouping"), " · ", st.grouping.label()].concat(), grouping)
+        .submenu("ordering", [t!("sidebar.view.ordering"), " · ", st.ordering.label()].concat(), ordering)
         .submenu("show", t!("sidebar.view.show"), show)
         .separator()
         .submenu("filter-status", count(f.status.len(), t!("sidebar.view.filter.status")), status);

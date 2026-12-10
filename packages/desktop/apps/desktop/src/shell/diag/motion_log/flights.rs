@@ -184,8 +184,11 @@ impl Flight {
         if start[0] < -1.0 || start[1] < -1.0 || start[0] > w - 1.0 || start[1] > h - 1.0 {
             out.push(("wrong-side", format!("starts off the window at ({:.1}, {:.1}); the window is {w:.0} x {h:.0}", start[0], start[1])));
         }
+        // One offsets buffer for both axes, refilled in place.
+        let mut d: Vec<f32> = Vec::with_capacity(flying.len());
         for (a, axis) in [(0, "x"), (1, "y")] {
-            let d: Vec<f32> = flying.iter().map(|f| f[a] - rest[a]).collect();
+            d.clear();
+            d.extend(flying.iter().map(|f| f[a] - rest[a]));
             let travel = d[0].abs();
             let side = if travel < AWAY { 0.0 } else { d[0].signum() };
             let (mut low, mut away, mut over) = (travel, (0.0f32, 0usize), (0.0f32, 0usize));

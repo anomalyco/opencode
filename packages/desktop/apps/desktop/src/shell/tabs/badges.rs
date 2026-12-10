@@ -33,7 +33,7 @@ fn stray_icon(repo: &Path) {
 fn project(id: &str, dir: &str, icon: Option<&str>) -> Value {
     let mut p = json!({ "id": id, "canonical": dir, "vcs": "git", "time": { "created": 1, "updated": 1 }, "sandboxes": [] });
     if let Some(svg) = icon {
-        p["icon"] = json!({ "url": format!("data:image/svg+xml;base64,{svg}") });
+        p["icon"] = json!({ "url": (["data:image/svg+xml;base64,", svg].concat()) });
     }
     p
 }
@@ -41,10 +41,10 @@ fn project(id: &str, dir: &str, icon: Option<&str>) -> Value {
 /// The scene's sessions: (id, title, project ID, directory).
 pub(crate) fn sessions(root: &str) -> [(&'static str, &'static str, &'static str, String); 4] {
     [
-        ("ses_badge_beacon", "BEACON", "beac0001", format!("{root}/beacon")),
-        ("ses_badge_feature", "BEACON FEATURE", "beac0002", format!("{root}/worktrees/beacon-feature")),
-        ("ses_badge_signal", "SIGNAL", "s1gn0001", format!("{root}/signal")),
-        ("ses_badge_ios", "SIGNAL IOS", "p1ck0001", format!("{root}/signal-ios-loading")),
+        ("ses_badge_beacon", "BEACON", "beac0001", [root, "/beacon"].concat()),
+        ("ses_badge_feature", "BEACON FEATURE", "beac0002", [root, "/worktrees/beacon-feature"].concat()),
+        ("ses_badge_signal", "SIGNAL", "s1gn0001", [root, "/signal"].concat()),
+        ("ses_badge_ios", "SIGNAL IOS", "p1ck0001", [root, "/signal-ios-loading"].concat()),
     ]
 }
 
@@ -60,13 +60,13 @@ pub(crate) fn scene(s: &mut App) {
         // `~/code`, opened once: every repo below sits inside it.
         project("c0de0000", &r, None),
         // The folder of worktrees, opened once.
-        project("w0rk0000", &format!("{r}/worktrees"), None),
+        project("w0rk0000", &[r.as_str(), "/worktrees"].concat(), None),
         // The repo, its sessions still on the project ID it had before it moved.
-        project("beac0002", &format!("{r}/beacon"), None),
-        project("beac0001", &format!("{r}/old/beacon-rewrite"), None),
+        project("beac0002", &[r.as_str(), "/beacon"].concat(), None),
+        project("beac0001", &[r.as_str(), "/old/beacon-rewrite"].concat(), None),
         // Repos now in a folder of another name, each with the server's icon.
-        project("s1gn0001", &format!("{r}/voice"), Some(SIGNAL_SVG)),
-        project("p1ck0001", &format!("{r}/signal-ios-picks"), Some(PICKS_SVG)),
+        project("s1gn0001", &[r.as_str(), "/voice"].concat(), Some(SIGNAL_SVG)),
+        project("p1ck0001", &[r.as_str(), "/signal-ios-picks"].concat(), Some(PICKS_SVG)),
     ]);
     s.projects.extend(parse_projects(&projects));
     let mut tabs = s.tabs.first().cloned().into_iter().collect::<Vec<_>>();

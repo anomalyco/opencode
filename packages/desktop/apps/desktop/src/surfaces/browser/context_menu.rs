@@ -120,7 +120,8 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
         .as_deref()
         .is_some_and(|u| app.external_url_allowed_for_tab(tab_id, u));
 
-    let mut groups: Vec<Vec<Item>> = Vec::new();
+    // At most six groups: navigation, open page, link, image, spelling, edit.
+    let mut groups: Vec<Vec<Item>> = Vec::with_capacity(6);
 
     // 1. Navigation (`page-menu.ts:81-86`)
     groups.push(vec![
@@ -163,12 +164,8 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
     // 5. Spelling suggestions (`page-menu.ts:119-128`)
     let show_spelling = !menu_extras || info.spellcheck;
     if info.is_editable && show_spelling && let Some(word) = &info.misspelled_word && !word.is_empty() {
-        let mut items: Vec<Item> = info
-            .suggestions
-            .iter()
-            .enumerate()
-            .map(|(i, s)| Item::new(format!("replace:{i}"), s.clone()))
-            .collect();
+        let mut items: Vec<Item> = Vec::with_capacity(info.suggestions.len() + 1);
+        items.extend(info.suggestions.iter().enumerate().map(|(i, s)| Item::new(format!("replace:{i}"), s.clone())));
         items.push(Item::new("add-word", t!("rune.browser.menu.addWord")));
         groups.push(items);
     }
@@ -209,7 +206,7 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
             for tag in &info.dictionaries {
                 let checked = info.languages.iter().any(|l| l == tag);
                 let enabled = !(info.languages.len() == 1 && info.languages[0] == *tag);
-                langs = langs.item(Item::new(format!("lang:{tag}"), tag.clone()).checked(checked).enabled(enabled));
+                langs = langs.item(Item::new(["lang:", tag.as_str()].concat(), tag.clone()).checked(checked).enabled(enabled));
             }
             menu = menu.submenu_enabled("languages", t!("rune.browser.menu.languages"), info.spellcheck, langs);
         }
@@ -222,7 +219,7 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
         for group in &info.extensions {
             let sub = build_extension_submenu(&group.title, &group.ext_id, &group.items, &mut ext_actions, 0);
             if !sub.is_empty() {
-                menu = menu.submenu(format!("ext-group:{}", group.ext_id), group.title.clone(), sub);
+                menu = menu.submenu(["ext-group:", group.ext_id.as_str()].concat(), group.title.clone(), sub);
             }
         }
     }

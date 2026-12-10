@@ -114,6 +114,8 @@ pub(super) fn connected(s: &mut App, tx: &mut Tx) {
     s.composer.focused = true;
 }
 
+#[cold]
+#[inline(never)]
 fn fail(message: &str) -> ! {
     eprintln!("rune-drive: {message}");
     std::process::exit(1)

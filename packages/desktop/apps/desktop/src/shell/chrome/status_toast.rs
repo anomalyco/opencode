@@ -231,8 +231,8 @@ pub fn crash_notice(
     native_buttons: Vec<NativeButton>,
 ) -> u64 {
     let summary = match &restored_line {
-        Some(r) => format!("{title}: {description} {r}"),
-        None => format!("{title}: {description}"),
+        Some(r) => [title.as_str(), ": ", description.as_str(), " ", r.as_str()].concat(),
+        None => [title.as_str(), ": ", description.as_str()].concat(),
     };
     *s.diag.status = summary;
     let buttons = native_buttons

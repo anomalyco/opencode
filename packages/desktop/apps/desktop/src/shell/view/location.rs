@@ -26,7 +26,7 @@ pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>,
     let open = s.popup.open_at(TRIGGER);
     let ink = if open { p.text } else { p.muted };
     let label = match worktree {
-        Some(w) => format!("{name} / {w}"),
+        Some(w) => [name, " / ", w].concat(),
         None => name.to_owned(),
     };
     let mut t = row()

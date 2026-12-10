@@ -60,7 +60,7 @@ impl Rendering {
         let mut effects = Effects::none();
         if picked {
             let text = match next {
-                Rendering::FellBack { reason, .. } => format!("{} ({reason})", choice.label()),
+                Rendering::FellBack { reason, .. } => [choice.label(), " (", reason, ")"].concat(),
                 _ => choice.label().to_owned(),
             };
             effects.push(RenderingEffect::Announce(text));

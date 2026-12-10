@@ -181,7 +181,7 @@ pub(crate) fn card_location(order: &Order, folds: Folds, placement: WorkingPlace
 
 /// Visible inbox card keys (`ib-...`) in display order for `order`, `ui`, and `drafts`.
 pub(crate) fn visible_card_keys_from(order: &Order, ui: InboxUi, drafts: &[String]) -> Vec<String> {
-    order.visible_uids(ui, drafts).into_iter().map(|uid| format!("ib-{uid}")).collect()
+    order.visible_uids(ui, drafts).into_iter().map(|uid| ["ib-", uid.as_str()].concat()).collect()
 }
 
 /// Visible inbox card keys (`ib-...`) in display order from `app`.
