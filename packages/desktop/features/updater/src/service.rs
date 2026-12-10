@@ -192,9 +192,8 @@ impl UpdaterService {
 
     /// Wakes waker's event loop whenever the worker has news (each window's).
     pub fn add_waker(&self, waker: Waker) {
-        if let Ok(mut w) = self.wakers.lock() {
-            w.push(waker);
-        }
+        let Ok(mut wakers) = self.wakers.lock() else { return };
+        wakers.push(waker);
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -429,9 +428,7 @@ impl TickTarget {
         if self.messages.send(Message::Tick).is_err() {
             return false;
         }
-        if let Ok(wakers) = self.wakers.lock() {
-            wakers.iter().for_each(|w| w());
-        }
+        wake_all(&self.wakers);
         true
     }
 }
@@ -574,12 +571,18 @@ impl Worker {
     }
 
     fn wake(&self) {
-        let wakers = match self.wakers.lock() {
-            Ok(wakers) => wakers.clone(),
-            Err(_) => return,
-        };
-        for w in wakers {
-            w();
-        }
+        wake_all(&self.wakers);
+    }
+}
+
+/// Runs every window's waker outside `wakers`' mutex: the list is copied under a tight guard,
+/// so a waker that blocks or re-enters the updater never holds up `add_waker` or another tick.
+fn wake_all(wakers: &Mutex<Vec<Waker>>) {
+    let snapshot: Vec<Waker> = {
+        let Ok(wakers) = wakers.lock() else { return };
+        wakers.to_vec()
+    };
+    for w in snapshot {
+        w();
     }
 }

@@ -197,14 +197,14 @@ impl Platform for Windows {
         if let Some((sha256, staged_dir)) = matched_staged {
             self.verify_quick(&staged_dir)?;
             first_start(&staged_dir.join(EXE));
-            *self.staged.lock().unwrap_or_else(|e| e.into_inner()) = Some(Staged { version: found.version, sha256, dir: staged_dir });
+            let previous = self.staged.lock().unwrap_or_else(|e| e.into_inner()).replace(Staged { version: found.version, sha256, dir: staged_dir });
+            // The guard is gone by now, so the old `Staged` drops outside the mutex.
+            drop(previous);
             return Ok(());
         }
-        if let Ok(staged) = self.staged.lock()
-            && let Some(st) = staged.as_ref()
-            && found.matches_sha256(&st.sha256)
-            && st.dir.join(EXE).is_file()
-        {
+        // Only the path is read under the guard; the disk `stat` runs once the mutex is free.
+        let staged_exe = self.staged.lock().ok().and_then(|staged| staged.as_ref().filter(|st| found.matches_sha256(&st.sha256)).map(|st| st.dir.join(EXE)));
+        if staged_exe.is_some_and(|exe| exe.is_file()) {
             return Ok(());
         }
         check_replaceable(&self.root)?;
@@ -225,9 +225,8 @@ impl Platform for Windows {
             })
         })?;
         log(&format!("updater: {} staged in {}", staged.version, staged.dir.display()));
-        if let Ok(mut slot) = self.staged.lock() {
-            *slot = Some(staged);
-        }
+        let previous = self.staged.lock().ok().and_then(|mut slot| slot.replace(staged));
+        drop(previous);
         Ok(())
     }
 

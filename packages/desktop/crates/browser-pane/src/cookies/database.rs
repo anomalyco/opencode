@@ -29,17 +29,16 @@ pub struct SnapshotScratch {
 static LIVE: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 
 fn live_insert(dir: &Path) {
-    if let Ok(mut live) = LIVE.lock() {
-        live.get_or_insert_with(HashSet::new).insert(dir.to_owned());
-    }
+    // Allocate the owned path before taking the mutex.
+    let dir = dir.to_owned();
+    let Ok(mut live) = LIVE.lock() else { return };
+    live.get_or_insert_with(HashSet::new).insert(dir);
 }
 
 fn live_remove(dir: &Path) {
-    if let Ok(mut live) = LIVE.lock()
-        && let Some(set) = live.as_mut()
-    {
-        set.remove(dir);
-    }
+    let removed = LIVE.lock().ok().and_then(|mut live| live.as_mut()?.take(dir));
+    // The guard is gone by now, so the removed path frees outside the mutex.
+    drop(removed);
 }
 
 /// A copy whose maker left no claim (a build from before the claim) is swept only once it is this

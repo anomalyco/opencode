@@ -104,12 +104,11 @@ mod imp {
         }
 
         pub(in crate::plugin_host::runtime) fn remaining_wait(&self, id: &str, now: Instant) -> Option<Duration> {
-            match self.states.borrow().get(id) {
-                Some(State::InFlight { started, .. }) => {
-                    NEXT_WAIT_TIMEOUT.checked_sub(now.saturating_duration_since(*started)).filter(|d| !d.is_zero())
-                }
+            let started = self.states.borrow().get(id).and_then(|s| match s {
+                State::InFlight { started, .. } => Some(*started),
                 _ => None,
-            }
+            })?;
+            NEXT_WAIT_TIMEOUT.checked_sub(now.saturating_duration_since(started)).filter(|d| !d.is_zero())
         }
 
         pub(in crate::plugin_host::runtime) fn available_slots(&self) -> usize {
@@ -140,7 +139,9 @@ mod imp {
         }
 
         pub(in crate::plugin_host::runtime) fn take(&self, id: &str, origin: &Origin) -> Option<Compiled> {
-            match self.states.borrow_mut().remove(id) {
+            // The `RefMut` drops with this statement, so a mismatched state drops outside it.
+            let removed = self.states.borrow_mut().remove(id);
+            match removed {
                 Some(State::Ready { key, bundle, .. }) if key.matches(origin) => Some(bundle),
                 _ => None,
             }
@@ -182,11 +183,7 @@ mod imp {
         {
             return false;
         }
-        match plugins.dormant.precompile.states.borrow().get(id) {
-            Some(State::Ready { key, .. }) => !key.matches(&p.origin),
-            Some(State::InFlight { .. } | State::Failed) => false,
-            None => true,
-        }
+        plugins.dormant.precompile.states.borrow().get(id).is_none_or(|s| matches!(s, State::Ready { key, .. } if !key.matches(&p.origin)))
     }
 
     pub(super) fn start(app: &App, id: &str, now: Instant) {

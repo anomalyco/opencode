@@ -254,7 +254,9 @@ fn live(
     method(ctx, o, live_keys::KEY_GET.as_str(), move |ctx, _| {
         (hooks.on_read)(&i);
         let gen_now = generation(&i);
-        if let Some((_, val)) = cached.borrow().as_ref().filter(|(g, _)| *g == gen_now) {
+        // The `Ref` drops at the end of this statement, before `val` re-enters the VM.
+        let hit = cached.borrow().as_ref().filter(|(g, _)| *g == gen_now).map(|(_, val)| val.clone());
+        if let Some(val) = hit {
             return Ok(val.val(ctx));
         }
         let Some((provider_vm, data, fns)) =

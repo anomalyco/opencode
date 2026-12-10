@@ -94,8 +94,9 @@ static LIST: RwLock<Option<Arc<[Arc<Info>]>>> = RwLock::new(None);
 /// Every theme in Desktop's picker order (OpenCode, then the rest by id), then the host's own
 /// (system contrast and plugins, registered at run time).
 pub fn all() -> Arc<[Arc<Info>]> {
-    if let Some(list) = LIST.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        return Arc::clone(list);
+    let cached = LIST.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(Arc::clone);
+    if let Some(list) = cached {
+        return list;
     }
     let mut guard = LIST.write().unwrap_or_else(|e| e.into_inner());
     Arc::clone(guard.get_or_insert_with(|| Arc::from(desktop().to_vec().into_boxed_slice())))

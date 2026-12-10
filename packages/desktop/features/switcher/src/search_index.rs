@@ -403,11 +403,15 @@ impl SessionSearch {
     /// True when a background build is in flight or settling, or a built index has reached
     /// [`IDLE_POLL`] and needs a poll pass to retire it.
     pub fn has_pending_work(&self) -> bool {
-        match &*self.state.borrow() {
-            State::Empty => false,
-            State::Building { .. } | State::Settling { .. } => true,
-            State::Ready { used, .. } => Instant::now().duration_since(*used) >= IDLE_POLL,
-        }
+        let used = {
+            let state = self.state.borrow();
+            match &*state {
+                State::Empty => return false,
+                State::Building { .. } | State::Settling { .. } => return true,
+                State::Ready { used, .. } => *used,
+            }
+        };
+        Instant::now().duration_since(used) >= IDLE_POLL
     }
 
     /// Non-blocking export-time estimate of heap bytes held by the built index and cached answers.
@@ -597,11 +601,14 @@ pub fn find_sessions(host: &dyn SwitcherHost, scope: Scope, q: &str, limit: usiz
         }
     }
     ss.state.borrow_mut().step(Event::Asked { wall: Instant::now() });
-    if let Some((_, _, hits)) = ss.last.borrow().iter().find(|(s, query, _)| *s == scope && query == q) {
-        return hits.clone();
+    let cached = ss.last.borrow().iter().find(|(s, query, _)| *s == scope && query == q).map(|(_, _, hits)| hits.clone());
+    if let Some(hits) = cached {
+        return hits;
     }
-    let hits = match (ss.state.borrow().built(), &scope) {
-        (Some(b), _) => b.query(&scope, q, limit),
+    // The index borrow ends with this statement, so it never spans `recent_sessions`.
+    let indexed = ss.state.borrow().built().map(|b| b.query(&scope, q, limit));
+    let hits = match (indexed, &scope) {
+        (Some(hits), _) => hits,
         (None, Scope::Palette { archived }) if q.trim().is_empty() => recent_sessions(host, *archived, limit),
         (None, Scope::CommandTitles | Scope::Sessions) if q.trim().is_empty() => recent_sessions(host, false, limit),
         (None, _) => Vec::new(),

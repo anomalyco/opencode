@@ -213,9 +213,9 @@ fn listen(ctx: &mut HostCtx<'_>, b: &Bindings, vm: u64) -> JsResult<Val> {
     let respond = ctx.new_local_fn("respond", move |ctx, args| {
         let prompt = arg_str(ctx, args, 0).map_err(|e| e.to_val(ctx))?;
         let answer = arg_opt_str(ctx, args, 1).map_err(|e| e.to_val(ctx))?;
-        if let Ok(mut a) = answers.answers.lock() {
-            a.push((prompt, answer));
-        }
+        // Pushed under the mutex, notified once it is free: `wait` re-checks the list under the
+        // same mutex before every `wait_timeout`, so no wakeup is lost.
+        push_locked(&answers.answers, (prompt, answer));
         answers.answered.notify_all();
         Ok(Val::UNDEFINED)
     });
@@ -300,12 +300,17 @@ pub fn drain(owner: &Rc<()>, vm: u64) -> Vec<(String, Data)> {
     out
 }
 
+/// Pushes `item` under a guard scoped to this call, so callers notify or wake strictly after
+/// the mutex is released.
+fn push_locked<T>(list: &Mutex<Vec<T>>, item: T) {
+    let Ok(mut items) = list.lock() else { return };
+    items.push(item);
+}
+
 fn serve(socket: &TcpListener, token: &str, shared: &Shared, waker: Option<&rune::Waker>) {
     let mut next = 0u64;
     let note = |n: Note| {
-        if let Ok(mut all) = shared.notes.lock() {
-            all.push(n);
-        }
+        push_locked(&shared.notes, n);
         if let Some(w) = waker {
             w();
         }
