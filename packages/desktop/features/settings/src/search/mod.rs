@@ -256,24 +256,20 @@ pub fn index(s: &dyn SettingsHost) -> Vec<Entry> {
                 Some(key!("settings.roles.subagent.explore.description")),
                 "subagent explore search agent model override default session",
             );
-            add(
-                Page::Roles,
-                "settings-title-model",
-                key!("settings.models.titleModel.title"),
-                Some(key!("settings.roles.section.background")),
-                Some(key!("settings.models.titleModel.description")),
-                "title name thread regenerate ai model automatic small",
-            );
-        } else {
-            add(
-                Page::Models,
-                "settings-title-model",
-                key!("settings.models.titleModel.title"),
-                None,
-                Some(key!("settings.models.titleModel.description")),
-                "title name thread regenerate ai model automatic small",
-            );
         }
+        let (title_page, title_section) = if s.settings().model_roles() {
+            (Page::Roles, Some(key!("settings.roles.section.background")))
+        } else {
+            (Page::Models, None)
+        };
+        add(
+            title_page,
+            "settings-title-model",
+            key!("settings.models.titleModel.title"),
+            title_section,
+            Some(key!("settings.models.titleModel.description")),
+            "title name thread regenerate ai model automatic small",
+        );
     }
     if new_nav {
         add(Page::General, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar");

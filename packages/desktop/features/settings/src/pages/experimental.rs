@@ -49,6 +49,18 @@ fn pick_organize(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     s.sync_tab_layout(tx);
 }
 
+const fn exp_switch(
+    target: &'static str,
+    control: &'static str,
+    title: opencode_i18n::Key,
+    description: opencode_i18n::Key,
+    get: fn(&Settings) -> bool,
+    write: fn(&mut Settings, bool),
+    keywords: &'static str,
+) -> PreferenceRow {
+    PreferenceRow::switch(PreferencePage::Experimental, PreferenceKey::new(target, control), title, description, get, write).keywords(keywords)
+}
+
 /// Static descriptors shared between the Experimental page and Settings search (`search::index`).
 pub const PREFERENCES: &[PreferenceRow] = &[
     PreferenceRow::switch_host_tx(
@@ -61,26 +73,10 @@ pub const PREFERENCES: &[PreferenceRow] = &[
     )
     .keywords("new navigation sidebar tabs sessions experiment")
     .visible(new_navigation_available),
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-tab-groups", "tab-groups-switch"),
-        key!("settings.experimental.row.tabGroups.title"),
-        key!("settings.experimental.row.tabGroups.description"),
-        Settings::tab_groups,
-        |x, on| x.tab_groups = Some(on),
-    )
-    .keywords("tab groups server project colors drag organize search sessions")
-    .visible(legacy_sidebar),
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-sidebar-sections", "sidebar-sections-switch"),
-        key!("rune.settings.experimental.row.sidebarSections.title"),
-        key!("rune.settings.experimental.row.sidebarSections.description"),
-        Settings::sidebar_sections,
-        |x, on| x.sidebar_sections = Some(on),
-    )
-    .keywords("sections select multiple batch group headers collapse side tabs")
-    .visible(legacy_sidebar),
+    exp_switch("settings-tab-groups", "tab-groups-switch", key!("settings.experimental.row.tabGroups.title"), key!("settings.experimental.row.tabGroups.description"), Settings::tab_groups, |x, on| x.tab_groups = Some(on), "tab groups server project colors drag organize search sessions")
+        .visible(legacy_sidebar),
+    exp_switch("settings-sidebar-sections", "sidebar-sections-switch", key!("rune.settings.experimental.row.sidebarSections.title"), key!("rune.settings.experimental.row.sidebarSections.description"), Settings::sidebar_sections, |x, on| x.sidebar_sections = Some(on), "sections select multiple batch group headers collapse side tabs")
+        .visible(legacy_sidebar),
     PreferenceRow::select(
         PreferencePage::Experimental,
         PreferenceKey::new("settings-sidebar-organize", "settings-sidebar-organize-select"),
@@ -92,89 +88,17 @@ pub const PREFERENCES: &[PreferenceRow] = &[
     )
     .keywords("vertical side tabs projects recents organize sidebar")
     .visible(legacy_sidebar),
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-question-composer", "question-composer-switch"),
-        key!("settings.experimental.row.questionComposer.title"),
-        key!("settings.experimental.row.questionComposer.description"),
-        Settings::question_composer,
-        |x, on| x.question_composer = Some(on),
-    )
-    .keywords("question answers composer dock redesign")
-    .visible(question_composer_visible),
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-new-code-mode-timeline", "new-code-mode-timeline-switch"),
-        key!("settings.experimental.row.newCodeModeTimeline.title"),
-        key!("settings.experimental.row.newCodeModeTimeline.description"),
-        Settings::new_code_mode_timeline,
-        |x, on| x.new_code_mode_timeline = Some(on),
-    )
-    .keywords("new code mode timeline flatten execute scripts tools"),
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-transcript-media", "transcript-media-switch"),
-        key!("settings.experimental.row.transcriptMedia.title"),
-        key!("settings.experimental.row.transcriptMedia.description"),
-        Settings::transcript_media,
-        |x, on| x.transcript_media = Some(on),
-    )
-    .keywords("media images video audio gallery screenshots timeline transcript"),
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-model-presets", "model-presets-switch"),
-        key!("settings.experimental.row.modelPresets.title"),
-        key!("settings.experimental.row.modelPresets.description"),
-        Settings::model_presets,
-        |x, on| x.model_presets = Some(on),
-    )
-    .keywords("model picker selector presets effort variant speed fast provider loadout"),
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-model-roles", "model-roles-switch"),
-        key!("settings.experimental.row.modelRoles.title"),
-        key!("settings.experimental.row.modelRoles.description"),
-        Settings::model_roles,
-        |x, on| x.model_roles = Some(on),
-    )
-    .keywords("roles subagents general explore title model overrides"),
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-timeline-tiles", "timeline-tiles-switch"),
-        key!("rune.settings.experimental.row.timelineTiles.title"),
-        key!("rune.settings.experimental.row.timelineTiles.description"),
-        Settings::timeline_tiles,
-        |x, on| x.timeline_tiles = Some(on),
-    )
-    .keywords("timeline icon tiles squircle pip subagent script shell notice"),
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-readability", "readability-switch"),
-        key!("rune.settings.experimental.row.readability.title"),
-        key!("rune.settings.experimental.row.readability.description"),
-        Settings::readability,
-        |x, on| x.readability = Some(on),
-    )
-    .keywords("readability contrast line width measure typography halation font"),
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-snooze-tabs", "snooze-tabs-switch"),
-        key!("rune.settings.experimental.row.snoozeTabs.title"),
-        key!("rune.settings.experimental.row.snoozeTabs.description"),
-        Settings::snooze_tabs,
-        |x, on| x.snooze_tabs = Some(on),
-    )
-    .keywords("snooze later remind hide tabs away come back timer"),
+    exp_switch("settings-question-composer", "question-composer-switch", key!("settings.experimental.row.questionComposer.title"), key!("settings.experimental.row.questionComposer.description"), Settings::question_composer, |x, on| x.question_composer = Some(on), "question answers composer dock redesign")
+        .visible(question_composer_visible),
+    exp_switch("settings-new-code-mode-timeline", "new-code-mode-timeline-switch", key!("settings.experimental.row.newCodeModeTimeline.title"), key!("settings.experimental.row.newCodeModeTimeline.description"), Settings::new_code_mode_timeline, |x, on| x.new_code_mode_timeline = Some(on), "new code mode timeline flatten execute scripts tools"),
+    exp_switch("settings-transcript-media", "transcript-media-switch", key!("settings.experimental.row.transcriptMedia.title"), key!("settings.experimental.row.transcriptMedia.description"), Settings::transcript_media, |x, on| x.transcript_media = Some(on), "media images video audio gallery screenshots timeline transcript"),
+    exp_switch("settings-model-presets", "model-presets-switch", key!("settings.experimental.row.modelPresets.title"), key!("settings.experimental.row.modelPresets.description"), Settings::model_presets, |x, on| x.model_presets = Some(on), "model picker selector presets effort variant speed fast provider loadout"),
+    exp_switch("settings-model-roles", "model-roles-switch", key!("settings.experimental.row.modelRoles.title"), key!("settings.experimental.row.modelRoles.description"), Settings::model_roles, |x, on| x.model_roles = Some(on), "roles subagents general explore title model overrides"),
+    exp_switch("settings-timeline-tiles", "timeline-tiles-switch", key!("rune.settings.experimental.row.timelineTiles.title"), key!("rune.settings.experimental.row.timelineTiles.description"), Settings::timeline_tiles, |x, on| x.timeline_tiles = Some(on), "timeline icon tiles squircle pip subagent script shell notice"),
+    exp_switch("settings-readability", "readability-switch", key!("rune.settings.experimental.row.readability.title"), key!("rune.settings.experimental.row.readability.description"), Settings::readability, |x, on| x.readability = Some(on), "readability contrast line width measure typography halation font"),
+    exp_switch("settings-snooze-tabs", "snooze-tabs-switch", key!("rune.settings.experimental.row.snoozeTabs.title"), key!("rune.settings.experimental.row.snoozeTabs.description"), Settings::snooze_tabs, |x, on| x.snooze_tabs = Some(on), "snooze later remind hide tabs away come back timer"),
     #[cfg(target_os = "macos")]
-    PreferenceRow::switch(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-styled-menus", "styled-menus-switch"),
-        key!("rune.settings.experimental.row.styledMenus.title"),
-        key!("rune.settings.experimental.row.styledMenus.description"),
-        Settings::styled_menus,
-        |x, on| x.styled_menus = Some(on),
-    )
-    .keywords("styled menus drawn popover native nsmenu context menu"),
+    exp_switch("settings-styled-menus", "styled-menus-switch", key!("rune.settings.experimental.row.styledMenus.title"), key!("rune.settings.experimental.row.styledMenus.description"), Settings::styled_menus, |x, on| x.styled_menus = Some(on), "styled menus drawn popover native nsmenu context menu"),
 ];
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {

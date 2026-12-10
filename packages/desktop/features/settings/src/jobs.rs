@@ -285,6 +285,16 @@ fn load_plugins(srv: &Server, dir: Option<&str>) -> Result<Vec<PluginInfo>, ()> 
     }
 }
 
+fn load_skills(srv: &Server, dir: Option<&str>) -> Option<Vec<SkillInfo>> {
+    srv.list_skills(dir).ok().map(|ep| ep.into_option().unwrap_or_default())
+}
+
+fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Option<Project>, WireError> {
+    let path = format!("/api/project/{}", percent_encode(id));
+    srv.write("PATCH", &path, Some(body))
+        .map(|v| parse_project(v.get("data").unwrap_or(&v)))
+}
+
 fn load_console_sources(srv: &Server, active_dir: Option<&str>) -> Result<Vec<ConsoleMcp>, ()> {
     let entries = match srv.config_entries(None) {
         Ok(PluginEndpoint::Supported(entries)) => entries,
@@ -308,17 +318,15 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
         SettingsRequest::LoadExtensions { server, active_dir } => {
             let plugins = load_plugins(srv, None);
             // 503 until the server's plugins load; a list that still fails keeps the last one.
-            let skills = srv.list_skills(None).ok().map(|ep| ep.into_option().unwrap_or_default());
+            let skills = load_skills(srv, None);
             let sources = load_console_sources(srv, active_dir.as_deref());
             SettingsReply::ExtensionsLoaded { server, plugins, skills, sources }
         }
         SettingsRequest::ReloadPlugins { server } => {
-            let plugins = load_plugins(srv, None);
-            SettingsReply::PluginsReloaded { server, plugins }
+            SettingsReply::PluginsReloaded { server, plugins: load_plugins(srv, None) }
         }
         SettingsRequest::ReloadSkills { server } => {
-            let skills = srv.list_skills(None).ok().map(|ep| ep.into_option().unwrap_or_default());
-            SettingsReply::SkillsReloaded { server, skills }
+            SettingsReply::SkillsReloaded { server, skills: load_skills(srv, None) }
         }
         SettingsRequest::ReloadConsoleSources { server, active_dir } => {
             let sources = load_console_sources(srv, active_dir.as_deref());
@@ -345,9 +353,7 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                 (Ok(global), Ok(project)) => Ok((plugin_labels(&global), plugin_labels(&project))),
                 _ => Err(()),
             };
-            let global_skills = srv.list_skills(None).ok().map(|ep| ep.into_option().unwrap_or_default());
-            let project_skills = srv.list_skills(Some(&dir)).ok().map(|ep| ep.into_option().unwrap_or_default());
-            let skills = global_skills.zip(project_skills);
+            let skills = load_skills(srv, None).zip(load_skills(srv, Some(&dir)));
             let global_cfg = srv.config_entries(None);
             let project_cfg = srv.config_entries(Some(&dir));
             let lsps = match &project_cfg {
@@ -374,19 +380,10 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             SettingsReply::ProjectLocationChecked { dir, missing }
         }
         SettingsRequest::PatchProject { id, field, body } => {
-            let path = format!("/api/project/{}", percent_encode(&id));
-            let updated = srv
-                .write("PATCH", &path, Some(body))
-                .ok()
-                .and_then(|v| parse_project(v.get("data").unwrap_or(&v)));
-            SettingsReply::ProjectPatched { field, updated }
+            SettingsReply::ProjectPatched { field, updated: patch_project(srv, &id, body).ok().flatten() }
         }
         SettingsRequest::RenameProject { id, name } => {
-            let path = format!("/api/project/{}", percent_encode(&id));
-            let result = srv
-                .write("PATCH", &path, Some(json!({ "name": name })))
-                .map(|v| parse_project(v.get("data").unwrap_or(&v)));
-            SettingsReply::ProjectRenamed { result }
+            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })) }
         }
         SettingsRequest::DisconnectProvider { id, name } => {
             let result = srv.integration(&id, None).and_then(|i| {
@@ -505,57 +502,50 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
     }
 }
 
+fn check_extensions_server(host: &dyn SettingsHost, server: &ServerKey, tx: &mut Tx) -> bool {
+    tx.instant();
+    host.settings_pages().extensions.server == *server
+}
+
+fn apply_plugins_list(host: &mut dyn SettingsHost, plugins: Result<Vec<PluginInfo>, ()>, tx: &mut Tx) {
+    let flags = plugins.as_ref().ok().map(|list| plugin_update::package_flags(list));
+    host.settings_pages_mut().extensions.plugins = Some(plugins);
+    if let Some(outdated) = flags {
+        extensions::dispatch_update(host, plugin_update::Event::ListLoaded { outdated }, tx);
+    }
+}
+
 /// Applies a completed [`SettingsReply`] back onto `host` on the UI thread.
 pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut Tx) {
     match reply {
         SettingsReply::ExtensionsLoaded { server, plugins, skills, sources } => {
-            tx.instant();
-            if host.settings_pages().extensions.server != server {
+            if !check_extensions_server(host, &server, tx) {
                 return;
             }
-            let flags = plugins.as_ref().ok().map(|list| plugin_update::package_flags(list));
-            {
-                let ext = &mut host.settings_pages_mut().extensions;
-                ext.plugins = Some(plugins);
-                if skills.is_some() {
-                    ext.skills = skills;
-                }
-                ext.sources.apply(sources);
+            let ext = &mut host.settings_pages_mut().extensions;
+            if skills.is_some() {
+                ext.skills = skills;
             }
-            if let Some(outdated) = flags {
-                extensions::dispatch_update(host, plugin_update::Event::ListLoaded { outdated }, tx);
-            }
+            ext.sources.apply(sources);
+            apply_plugins_list(host, plugins, tx);
         }
         SettingsReply::PluginsReloaded { server, plugins } => {
-            tx.instant();
-            if host.settings_pages().extensions.server != server {
-                return;
-            }
-            let flags = plugins.as_ref().ok().map(|list| plugin_update::package_flags(list));
-            host.settings_pages_mut().extensions.plugins = Some(plugins);
-            if let Some(outdated) = flags {
-                extensions::dispatch_update(host, plugin_update::Event::ListLoaded { outdated }, tx);
+            if check_extensions_server(host, &server, tx) {
+                apply_plugins_list(host, plugins, tx);
             }
         }
         SettingsReply::SkillsReloaded { server, skills } => {
-            tx.instant();
-            if host.settings_pages().extensions.server != server {
-                return;
-            }
-            if skills.is_some() {
+            if check_extensions_server(host, &server, tx) && skills.is_some() {
                 host.settings_pages_mut().extensions.skills = skills;
             }
         }
         SettingsReply::ConsoleSourcesReloaded { server, sources } => {
-            tx.instant();
-            if host.settings_pages().extensions.server != server {
-                return;
+            if check_extensions_server(host, &server, tx) {
+                host.settings_pages_mut().extensions.sources.apply(sources);
             }
-            host.settings_pages_mut().extensions.sources.apply(sources);
         }
         SettingsReply::PluginCheckSettled { server, attempt, result } => {
-            tx.instant();
-            if host.settings_pages().extensions.server != server {
+            if !check_extensions_server(host, &server, tx) {
                 return;
             }
             let event = match result {
@@ -569,8 +559,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             extensions::dispatch_update(host, event, tx);
         }
         SettingsReply::PluginUpdateSettled { server, id, result } => {
-            tx.instant();
-            if host.settings_pages().extensions.server != server {
+            if !check_extensions_server(host, &server, tx) {
                 return;
             }
             let event = match result {

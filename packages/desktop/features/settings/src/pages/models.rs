@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
-use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
+use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use opencode_ui::widgets::{self, badge};
 use opencode_ui::model_paint::Event as PaintEvent;
 use rune::{Align, Color, Cursor, Drag, El, Phase, PointerButton, Tx, col, el, icon, row, rule, text};
@@ -178,29 +178,33 @@ fn server(s: &dyn SettingsHost) -> Option<String> {
 // `packages/app/src/providers/catalog/order.ts` (`opencode#66736`).
 pub(super) const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
 
-/// The models the search finds, each provider's together by name, the providers in Desktop's
-/// order: the popular ones first, then by name.
-fn groups(s: &dyn SettingsHost) -> Vec<(String, Vec<&Model>)> {
-    let query = s.settings_pages().search.text.trim().to_owned();
-    let mut models: Vec<&Model> = s
-        .models()
+/// Groups non-speed models by provider in Desktop's order (popular providers first, then by
+/// provider display name, then by model name), optionally filtered by `query`.
+pub(super) fn group_models<'a>(models: &'a [Model], query: &str) -> Vec<(String, Vec<&'a Model>)> {
+    let mut list: Vec<&Model> = models
         .iter()
         .filter(|m| !m.is_speed)
-        .filter(|m| query.is_empty() || opencode_search::model_search::score(&query, &[m.group.as_ref(), m.name.as_str(), m.id.as_str()]).is_some())
+        .filter(|m| query.is_empty() || opencode_search::model_search::score(query, &[m.group.as_ref(), m.name.as_str(), m.id.as_str()]).is_some())
         .collect();
     let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider) {
         Some(at) => (at, String::new()),
         None => (POPULAR.len(), m.group.to_lowercase()),
     };
-    models.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| rune::text::compare_names(&a.name, &b.name)));
+    list.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| rune::text::compare_names(&a.name, &b.name)));
     let mut out: Vec<(String, Vec<&Model>)> = Vec::new();
-    for m in models {
+    for m in list {
         match out.last_mut() {
-            Some((p, list)) if *p == m.provider => list.push(m),
+            Some((p, items)) if *p == m.provider => items.push(m),
             _ => out.push((m.provider.clone(), vec![m])),
         }
     }
     out
+}
+
+/// The models the search finds, each provider's together by name.
+fn groups(s: &dyn SettingsHost) -> Vec<(String, Vec<&Model>)> {
+    let query = s.settings_pages().search.text.trim();
+    group_models(s.models(), query)
 }
 
 fn toggle_provider_fold(s: &mut dyn SettingsHost, provider: &str, tx: &mut Tx) {
@@ -509,31 +513,19 @@ fn provider_visibility_menu<H: SettingsHost + PopupHost + 'static>(
     let menu_open = s.popup().open_at(&anchor);
     let provider_for_menu = provider.to_owned();
     let anchor_click = anchor.clone();
-    el().key(anchor.clone())
-        .role("button")
-        .label_static(t!("common.moreOptions"))
-        .expanded(menu_open)
-        .size(24.0, 24.0)
-        .radius(4.0)
-        .center()
-        .focus_default(p)
-        .fill(if menu_open { p.pressed } else { Color::TRANSPARENT })
-        .hover(if menu_open { p.pressed } else { p.hover })
-        .press(p.pressed)
-        .menu_button(anchor, move |s: &mut H, tx: &mut Tx| {
-            let menu = Menu::new(t!("common.moreOptions"))
-                .align(Align::End)
-                .gap(4.0)
-                .item(Item::new("enable", t!("settings.models.enableAll")))
-                .item(Item::new("disable", t!("settings.models.disableAll")));
-            let pid = provider_for_menu.clone();
-            popup::open(s, menu, anchor_click.clone(), tx, move |s: &mut H, picked, tx| match picked {
-                Some("enable") => set_provider_visibility(s, &pid, true, free, tx),
-                Some("disable") => set_provider_visibility(s, &pid, false, free, tx),
-                _ => {}
-            });
-        })
-        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
+    crate::dots_menu_button::<H>(p, anchor, 24.0, menu_open, move |s: &mut H, tx: &mut Tx| {
+        let menu = Menu::new(t!("common.moreOptions"))
+            .align(Align::End)
+            .gap(4.0)
+            .item(Item::new("enable", t!("settings.models.enableAll")))
+            .item(Item::new("disable", t!("settings.models.disableAll")));
+        let pid = provider_for_menu.clone();
+        popup::open(s, menu, anchor_click.clone(), tx, move |s: &mut H, picked, tx| match picked {
+            Some("enable") => set_provider_visibility(s, &pid, true, free, tx),
+            Some("disable") => set_provider_visibility(s, &pid, false, free, tx),
+            _ => {}
+        });
+    })
 }
 
 /// A direct provider's section: its header folds it and offers the bulk visibility menu; its models

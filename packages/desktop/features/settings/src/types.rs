@@ -6,39 +6,18 @@ use rune::{FontSmoothing, SmoothingSupport};
 
 pub use opencode_runtime::{DockPlacement, NotifyKind, NotifyKinds, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, step_zoom};
 
-/// Desktop's colour scheme preference (`appearance`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Scheme {
-    #[default]
-    System,
-    Light,
-    Dark,
+use crate::prefs::named_enum;
+
+named_enum! {
+    /// Desktop's colour scheme preference (`appearance`).
+    Scheme {
+        System => "system", "theme.scheme.system",
+        Light => "light", "theme.scheme.light",
+        Dark => "dark", "theme.scheme.dark",
+    } default_str System
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 3] = [Scheme::System, Scheme::Light, Scheme::Dark];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::Light => "light",
-            Self::Dark => "dark",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::System => opencode_i18n::t!("theme.scheme.system"),
-            Self::Light => opencode_i18n::t!("theme.scheme.light"),
-            Self::Dark => opencode_i18n::t!("theme.scheme.dark"),
-        }
-    }
-
-    /// `"system"`, `"light"` or `"dark"`; the system's otherwise.
-    pub fn parse(name: &str) -> Scheme {
-        Self::ALL.into_iter().find(|s| s.name() == name).unwrap_or_default()
-    }
-
     /// Maps this preference to Rune's native window color scheme (`App::color_scheme`,
     /// `Tx::set_color_scheme`).
     pub const fn color_scheme(self) -> rune::ColorScheme {
@@ -50,78 +29,32 @@ impl Scheme {
     }
 }
 
-/// Where the tabs live (`settings.json`'s `"tabLayout"`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum TabLayout {
-    /// "Top tabs": a strip in the titlebar. Desktop's default.
-    #[default]
-    Horizontal,
-    /// "Side tabs": a list in the sidebar.
-    Vertical,
-    /// "Inbox": the sidebar sorts sessions by what needs you.
-    Inbox,
+named_enum! {
+    /// Where the tabs live (`settings.json`'s `"tabLayout"`).
+    TabLayout {
+        /// "Top tabs": a strip in the titlebar. Desktop's default.
+        Horizontal => "horizontal", "settings.general.row.interfaceMode.top",
+        /// "Side tabs": a list in the sidebar.
+        Vertical => "vertical", "settings.general.row.interfaceMode.side",
+        /// "Inbox": the sidebar sorts sessions by what needs you.
+        Inbox => "inbox", "settings.general.row.interfaceMode.inbox",
+    } default Horizontal
 }
 
 impl TabLayout {
-    pub const ALL: [TabLayout; 3] = [TabLayout::Horizontal, TabLayout::Vertical, TabLayout::Inbox];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Horizontal => "horizontal",
-            Self::Vertical => "vertical",
-            Self::Inbox => "inbox",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Horizontal => opencode_i18n::t!("settings.general.row.interfaceMode.top"),
-            Self::Vertical => opencode_i18n::t!("settings.general.row.interfaceMode.side"),
-            Self::Inbox => opencode_i18n::t!("settings.general.row.interfaceMode.inbox"),
-        }
-    }
-
-    pub fn parse(s: Option<&str>) -> TabLayout {
-        Self::ALL.into_iter().find(|l| Some(l.name()) == s).unwrap_or_default()
-    }
-
     /// Side tabs and Inbox have a sidebar; top tabs have none, so ⇧⌘B does nothing there.
     pub fn has_sidebar(self) -> bool {
         matches!(self, Self::Vertical | Self::Inbox)
     }
 }
 
-/// Settings › Appearance › Reduce motion.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ReduceMotion {
-    #[default]
-    System,
-    On,
-    Off,
-}
-
-impl ReduceMotion {
-    pub const ALL: [ReduceMotion; 3] = [ReduceMotion::System, ReduceMotion::On, ReduceMotion::Off];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::On => "on",
-            Self::Off => "off",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::System => opencode_i18n::t!("settings.appearance.row.reduceMotion.system"),
-            Self::On => opencode_i18n::t!("settings.appearance.row.reduceMotion.on"),
-            Self::Off => opencode_i18n::t!("settings.appearance.row.reduceMotion.off"),
-        }
-    }
-
-    pub fn parse(s: Option<&str>) -> ReduceMotion {
-        Self::ALL.into_iter().find(|m| Some(m.name()) == s).unwrap_or_default()
-    }
+named_enum! {
+    /// Settings › Appearance › Reduce motion.
+    ReduceMotion {
+        System => "system", "settings.appearance.row.reduceMotion.system",
+        On => "on", "settings.appearance.row.reduceMotion.on",
+        Off => "off", "settings.appearance.row.reduceMotion.off",
+    } default System
 }
 
 /// A Text rendering choice, as saved (`textRenderer`).

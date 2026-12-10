@@ -219,22 +219,21 @@ pub(crate) fn apply_removed(
     }
 }
 
-fn open_add(host: &mut dyn SettingsHost, tx: &mut Tx) {
+fn open_editor(host: &mut dyn SettingsHost, bar: BarState, tx: &mut Tx) {
     tx.instant();
-    let options = project_options(host);
-    let default_project = options.first().map(|p| p.id.clone());
-    let bar = BarState::new_add("", default_project, !options.is_empty());
     let focus_key = bar.initial_focus_key(KEY_PREFIX);
     host.settings_pages_mut().secrets.editor = Some(bar);
     tx.focus_when_shown(focus_key, tx.focus_visible());
 }
 
+fn open_add(host: &mut dyn SettingsHost, tx: &mut Tx) {
+    let options = project_options(host);
+    let default_project = options.first().map(|p| p.id.clone());
+    open_editor(host, BarState::new_add("", default_project, !options.is_empty()), tx);
+}
+
 fn open_rotate(host: &mut dyn SettingsHost, item: EnvSecretSummary, tx: &mut Tx) {
-    tx.instant();
-    let bar = BarState::new_rotate(&item.name, item.scope, item.project_id);
-    let focus_key = bar.initial_focus_key(KEY_PREFIX);
-    host.settings_pages_mut().secrets.editor = Some(bar);
-    tx.focus_when_shown(focus_key, tx.focus_visible());
+    open_editor(host, BarState::new_rotate(&item.name, item.scope, item.project_id), tx);
 }
 
 fn submit_editor(host: &mut dyn SettingsHost, tx: &mut Tx) {
@@ -289,17 +288,6 @@ fn remove_secret(host: &mut dyn SettingsHost, item: EnvSecretSummary, tx: &mut T
     });
 }
 
-fn editor_mut<H: SettingsHost + 'static>(s: &mut H) -> Option<&mut BarState> {
-    s.settings_pages_mut().secrets.editor.as_mut()
-}
-
-fn submit_bar<H: SettingsHost + 'static>(s: &mut H, tx: &mut Tx) {
-    submit_editor(s, tx);
-}
-
-fn cancel_bar<H: SettingsHost + 'static>(s: &mut H, tx: &mut Tx) {
-    cancel_editor(s, tx);
-}
 
 fn render_rows<H: SettingsHost + 'static>(
     s: &H,
@@ -403,9 +391,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             KEY_PREFIX,
             editor,
             &options,
-            editor_mut::<H>,
-            submit_bar::<H>,
-            cancel_bar::<H>,
+            |s: &mut H| s.settings_pages_mut().secrets.editor.as_mut(),
+            |s: &mut H, tx: &mut Tx| submit_editor(s, tx),
+            |s: &mut H, tx: &mut Tx| cancel_editor(s, tx),
         ));
     }
 
@@ -436,25 +424,20 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             .child(add_btn("settings-secrets-empty-add"));
         body = body.child(empty);
     } else if !st.loading && !st.items.is_empty() {
-        if !global.is_empty() {
-            body = body.child(
-                col()
-                    .key("settings-secrets-global")
-                    .w_full()
-                    .gap(8.0)
-                    .child(text(t!("settings.secrets.section.global")).font(SECTION_HEAD).color(p.muted))
-                    .child(render_rows(s, p, "settings-secrets-global-list", &global, &options)),
-            );
-        }
-        if !project.is_empty() {
-            body = body.child(
-                col()
-                    .key("settings-secrets-project")
-                    .w_full()
-                    .gap(8.0)
-                    .child(text(t!("settings.secrets.section.project")).font(SECTION_HEAD).color(p.muted))
-                    .child(render_rows(s, p, "settings-secrets-project-list", &project, &options)),
-            );
+        for (key, list_key, title, items) in [
+            ("settings-secrets-global", "settings-secrets-global-list", t!("settings.secrets.section.global"), &global),
+            ("settings-secrets-project", "settings-secrets-project-list", t!("settings.secrets.section.project"), &project),
+        ] {
+            if !items.is_empty() {
+                body = body.child(
+                    col()
+                        .key(key)
+                        .w_full()
+                        .gap(8.0)
+                        .child(text(title).font(SECTION_HEAD).color(p.muted))
+                        .child(render_rows(s, p, list_key, items, &options)),
+                );
+            }
         }
     }
 

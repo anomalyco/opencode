@@ -5,9 +5,8 @@
 use opencode_i18n::t;
 use opencode_kit::path;
 use opencode_ui::widgets::{self, DialogSize, Fit, dialog_window, sized};
-use rune::{Color, Cx, El, TextStyle, Tx, col, el, row, spacer, text};
+use rune::{Color, Cx, El, TextStyle, Tx, col, row, spacer, text};
 use rune_kit::ButtonVariant;
-use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 
 use super::delete::{Event, Phase, Scope};
@@ -117,7 +116,7 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                 .padding(16.0)
                 .items_start()
                 .child(col().grow(1.0).shrink().min_w(0.0).gap(4.0).child(text(title.clone()).font(TITLE).color(p.text).wrap().w_full()).child(lines))
-                .child(close::<H>(p, attempt)),
+                .child(crate::dialog_close_button::<H>(p, "worktree-delete-close", move |s: &mut H, tx: &mut Tx| cancel_confirm(s, attempt, tx))),
         )
         .child(row().key("worktree-delete-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).children(again).child(delete));
     let card = col()
@@ -131,22 +130,6 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
         .child(inner);
     let card = sized(card, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()));
     widgets::modal("worktree-delete", p, card, None)
-}
-
-fn close<H: SettingsHost + 'static>(p: &Pal, attempt: u64) -> El {
-    el().key("worktree-delete-close")
-        .role("button")
-        .label_static(t!("common.close"))
-        .size(20.0, 20.0)
-        .mt(-2.0)
-        .mr(-2.0)
-        .radius(4.0)
-        .center()
-        .focus_default(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(move |s: &mut H, tx: &mut Tx| cancel_confirm(s, attempt, tx))
-        .child(rune::icon(&widgets::DIALOG_CLOSE, 16.0).color(p.icon_muted))
 }
 
 fn body(p: &Pal, words: String) -> El {

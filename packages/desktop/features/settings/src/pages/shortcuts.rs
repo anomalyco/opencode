@@ -225,18 +225,9 @@ fn dispatch(s: &mut dyn SettingsHost, event: Event) {
     }
 }
 
-fn toggle_capture(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
+fn start_capture(s: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
     tx.instant();
-    dispatch(s, Event::Toggled(id.to_owned()));
-    let pages = s.settings_pages_mut();
-    pages.shortcuts.filter.focused = false;
-    pages.find.query.focused = false;
-}
-
-/// + on the row just saved: its next key joins the shortcut it has.
-fn extend_capture(s: &mut dyn SettingsHost, id: &str, chord: Vec<Chord>, tx: &mut Tx) {
-    tx.instant();
-    dispatch(s, Event::Extended { id: id.to_owned(), chord });
+    dispatch(s, event);
     let pages = s.settings_pages_mut();
     pages.shortcuts.filter.focused = false;
     pages.find.query.focused = false;
@@ -350,7 +341,7 @@ fn controls<H: SettingsHost + 'static>(s: &H, p: &Pal, e: &Entry) -> El {
         .fill(if recording { p.pressed } else { rune::Color::TRANSPARENT })
         .hover(if recording { p.pressed } else { p.hover })
         .press(p.pressed)
-        .on_press(move |s: &mut H, tx: &mut Tx| toggle_capture(s, &id, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| start_capture(s, Event::Toggled(id.clone()), tx))
         .child(content);
     let id = e.id.clone();
     let unbind = (recording && !keys.is_empty() && prefix.is_empty()).then(|| {
@@ -383,7 +374,7 @@ fn controls<H: SettingsHost + 'static>(s: &H, p: &Pal, e: &Entry) -> El {
             .focus_default(p)
             .hover(p.hover)
             .press(p.pressed)
-            .on_press(move |s: &mut H, tx: &mut Tx| extend_capture(s, &id, chord.clone(), tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| start_capture(s, Event::Extended { id: id.clone(), chord: chord.clone() }, tx))
             .child(icon(&ic::PLUS, 16.0).color(p.muted))
     });
     row().gap(4.0).center_y().child(row().gap(4.0).center_y().children(unbind).child(button)).children(add)
@@ -486,7 +477,7 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    let Some(id) = s.settings_pages().shortcuts.capture.recording().map(str::to_owned) else { return type_to_search(s, ev, tx) };
+    let Some(id) = s.settings_pages().shortcuts.capture.recording().map(str::to_owned) else { return false };
     if tx.key_repeat() {
         return true;
     }
@@ -527,19 +518,6 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     };
     dispatch(s, event);
-    true
-}
-
-fn type_to_search(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Key::Text(t) = &ev.key else { return false };
-    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo || t.trim().is_empty() || tx.focused().is_some() {
-        return false;
-    }
-    tx.instant();
-    let f = &mut s.settings_pages_mut().shortcuts.filter;
-    let text = format!("{}{t}", f.text);
-    *f = TextEdit::new(&text);
-    f.focused = true;
     true
 }
 

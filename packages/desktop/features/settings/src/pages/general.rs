@@ -257,11 +257,11 @@ fn interface_rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec<
         return super::sidebar_nav::rows(s, p);
     }
     if !st.navigation_prototype() {
-        let control = crate::interface_mode::control(s, p);
+        let control = crate::mode_card::interface_control(s, p);
         let row = setting_at(p, "settings-tab-layout", t!("settings.general.row.interfaceMode.title"), t!("settings.general.row.interfaceMode.description"), control, false);
         return vec![("settings-tab-layout", row)];
     }
-    let control = crate::navigation_mode::control(s, p);
+    let control = crate::mode_card::navigation_control(s, p);
     let mut rows = vec![(
         "settings-navigation",
         setting_at(p, "settings-navigation", t!("settings.general.row.navigation.title"), t!("settings.general.row.navigation.description"), control, false),

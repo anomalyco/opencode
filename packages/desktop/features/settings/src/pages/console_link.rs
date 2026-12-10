@@ -3,11 +3,12 @@
 //! `anomalyco/opencode#63125`).
 
 use opencode_i18n::t;
+use opencode_kit::integration::{McpServer, McpStatus};
 use opencode_kit::model::{ConsoleMcp, ConsoleMcpLinks, ConsoleWorkspace, SkillInfo, console_mcp_links, console_skill_link, console_workspace};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets;
-use rune::{Cursor, El, Icon, Span, Tx, icon, row, text};
+use rune::{Cursor, El, Icon, Span, TextStyle, Tx, icon, row, text};
 use rune_kit::{ButtonVariant, ControlSize};
 
 use super::{BODY, NAME, NAME_REGULAR};
@@ -82,10 +83,29 @@ pub fn console_signed_in(s: &dyn SettingsHost, dir: Option<&str>) -> bool {
     })
 }
 
+fn console_link_button<H: SettingsHost + 'static>(p: &Pal, key: String, name: &str, href: String, content: El) -> El {
+    let label = t!("settings.extensions.console.manage", name = name);
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .center_y()
+        .radius(4.0)
+        .cursor(Cursor::Pointer)
+        .focus_default(p)
+        .hover_group_focus()
+        .hover(p.hover)
+        .on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
+        .child(content)
+        .child(icon(&ARROW_UP_RIGHT, 16.0).color(p.icon_muted).group_color(p.icon))
+}
+
 /// `.settings-console-name`: an extension's name that opens where OpenCode Console manages it.
 pub fn console_name<H: SettingsHost + 'static>(p: &Pal, key: String, name: &str, href: String, muted: bool) -> El {
     let ink = if muted { p.muted } else { p.text };
-    let label = t!("settings.extensions.console.manage", name = name);
     let text_el = text(name.to_owned())
         .font(NAME)
         .color(ink)
@@ -96,44 +116,103 @@ pub fn console_name<H: SettingsHost + 'static>(p: &Pal, key: String, name: &str,
         .help_above()
         .shrink()
         .min_w(0.0);
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
-        .center_y()
-        .radius(4.0)
-        .cursor(Cursor::Pointer)
-        .focus_default(p)
-        .hover_group_focus()
-        .hover(p.hover)
-        .on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
-        .child(text_el)
-        .child(icon(&ARROW_UP_RIGHT, 16.0).color(p.icon_muted).group_color(p.icon))
+    console_link_button::<H>(p, key, name, href, text_el)
 }
 
 /// `.settings-mcp-source`: shown after a locally overridden MCP server, linking to Console's entry.
 pub fn console_replaced<H: SettingsHost + 'static>(p: &Pal, key: String, name: &str, href: String) -> El {
     let words = t!("settings.extensions.console.replaced");
-    let label = t!("settings.extensions.console.manage", name = name);
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
-        .center_y()
-        .radius(4.0)
-        .cursor(Cursor::Pointer)
-        .focus_default(p)
-        .hover_group_focus()
-        .hover(p.hover)
-        .on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
-        .child(text(words).font(NAME_REGULAR).color(p.muted).group_color(p.text).truncate().shrink().min_w(0.0))
-        .child(icon(&ARROW_UP_RIGHT, 16.0).color(p.icon_muted).group_color(p.icon))
+    let text_el = text(words).font(NAME_REGULAR).color(p.muted).group_color(p.text).truncate().shrink().min_w(0.0);
+    console_link_button::<H>(p, key, name, href, text_el)
+}
+
+/// `.settings-extension-link`: underlined in `text-accent`, `text-accent-hover` under the pointer.
+pub(super) fn skills_link<H: SettingsHost + 'static>(p: &Pal, font: TextStyle) -> El {
+    let words = t!("settings.extensions.addSkills");
+    const URL: &str = "https://opencode.ai/docs/skills";
+    text(words)
+        .key("settings-extension-link")
+        .font(font)
+        .color(p.accent)
+        .spans(vec![Span::new(0, words.len()).underline(p.accent)])
+        .link(rune::Link::new(0..words.len(), URL).role("link").label(words).hover(rune::LinkPaint::new().color(p.accent_hover).underline(p.accent_hover)))
+        .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
+}
+
+/// Shared MCP row parts `(status_dot, name, override_badge, trailing)` for Extensions and Project Extensions.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn mcp_row_parts<H: SettingsHost + 'static>(
+    s: &H,
+    p: &Pal,
+    dir: &str,
+    sources: &ConsoleSources,
+    key_prefix: &str,
+    server: &McpServer,
+    name_font: TextStyle,
+    wrap_temporary: bool,
+) -> (El, El, Option<El>, El) {
+    let name = &server.name;
+    let disabled = server.status == McpStatus::Disabled;
+    let managed = sources.managed(name);
+    let links = sources.links(name);
+    let dot_status = if managed.is_some_and(|c| c.needs_connection) && server.status == McpStatus::Connected {
+        "needs_auth"
+    } else {
+        server.status.name()
+    };
+    let name_el = match (managed, &links) {
+        (Some(_), Some(l)) => console_name::<H>(p, format!("{key_prefix}-console-{name}"), name, l.manage.clone(), disabled),
+        _ => text(name.clone())
+            .font(name_font)
+            .color(if disabled { p.muted } else { p.text })
+            .truncate()
+            .help_when_truncated(name.clone())
+            .help_above()
+            .shrink()
+            .min_w(0.0),
+    };
+    let badge = sources
+        .mcp(name)
+        .filter(|c| c.overridden)
+        .and(links.as_ref())
+        .map(|l| console_replaced::<H>(p, format!("{key_prefix}-replaced-{name}"), name, l.manage.clone()));
+    let trailing = match sources.connect(name) {
+        Some(connect_url) => console_connect_button::<H>(p, format!("{key_prefix}-connect-{name}"), name, connect_url),
+        None => {
+            let ctl = s.mcp_row_trailing(p, dir, server);
+            if wrap_temporary && managed.is_some() {
+                row()
+                    .label(format!("{name}: {}", t!("settings.extensions.console.temporary")))
+                    .center_y()
+                    .child(ctl)
+            } else {
+                ctl
+            }
+        }
+    };
+    (widgets::status_dot(p, dot_status), name_el, badge, trailing)
+}
+
+/// Shared skill name element (Console manage link when virtual, else truncated label).
+pub(super) fn skill_name<H: SettingsHost + 'static>(
+    p: &Pal,
+    sources: &ConsoleSources,
+    signed_in: bool,
+    console_key: String,
+    skill: &SkillInfo,
+    name_font: TextStyle,
+) -> El {
+    match sources.skill(skill, signed_in) {
+        Some(href) => console_name::<H>(p, console_key, &skill.name, href, false),
+        None => text(skill.name.clone())
+            .font(name_font)
+            .color(p.text)
+            .truncate()
+            .help_when_truncated(skill.name.clone())
+            .help_above()
+            .shrink()
+            .min_w(0.0),
+    }
 }
 
 /// Small `ghost-muted` Connect button shown in a switch's place for Console MCPs needing connection.

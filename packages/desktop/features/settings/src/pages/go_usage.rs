@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::go_meter::{self, GoUsage};
 use opencode_ui::palette::Pal;
-use rune::{Align, El, EscapeBand, Key, KeyEvent, Side, Tx, el};
+use rune::{Align, El, EscapeBand, Key, KeyEvent, Side, Tx};
 
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
@@ -124,15 +124,10 @@ pub fn trigger<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
             close(s);
             tx.focus(TRIGGER_KEY, true);
         });
-        let scrim = el()
-            .key("settings-go-usage-scrim")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .focusable(false)
-            .a11y_hidden()
-            .on_press(|s: &mut H, tx: &mut Tx| {
-                tx.instant();
-                close(s);
-            });
+        let scrim = crate::dismiss_scrim::<H>("settings-go-usage-scrim", |s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            close(s);
+        });
         let placed = surface
             .anchored_fit(TRIGGER_KEY, Side::Bottom, Align::End, 6.0)
             .anchored_round();

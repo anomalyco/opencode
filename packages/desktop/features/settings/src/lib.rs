@@ -11,9 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod host;
-mod interface_mode;
 mod mode_card;
-mod navigation_mode;
 pub mod new_navigation;
 pub mod row_layout;
 pub mod jobs;
@@ -272,7 +270,7 @@ impl Settings {
             m.insert("keepServiceRunning".into(), json!(self.keep_service_running));
             m.insert("backgroundNoticeShown".into(), json!(self.background_notice_shown));
             if let Some(on) = self.tab_groups { m.insert("tabGroups".into(), json!(on)); }
-        if let Some(on) = self.question_composer { m.insert("questionComposer".into(), json!(on)); }
+            if let Some(on) = self.question_composer { m.insert("questionComposer".into(), json!(on)); }
             if let Some(on) = self.sidebar_sections { m.insert("sidebarSections".into(), json!(on)); }
             if let Some(on) = self.smooth_timeline { m.insert("smoothTimelineV2".into(), json!(on)); }
             if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }

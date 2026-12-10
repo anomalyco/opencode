@@ -1,9 +1,13 @@
 //! Shared Settings page row, section, card, switch, link, and lift builders.
 
+use opencode_i18n::t;
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::popup::PopupHost;
-use rune::{Color, Direction, El, Shadow, TextStyle, Tx, col, row, rule, text};
+use opencode_ui::popup::{MenuButton as _, PopupHost};
+use opencode_ui::widgets;
+use rune::{Color, Direction, El, Shadow, TextStyle, Tx, col, el, icon, row, rule, text};
 use rune_kit::Switch;
+use rune_theme_opencode::icons as ic;
 
 use crate::host::SettingsHost;
 use crate::shell;
@@ -157,4 +161,115 @@ pub(crate) fn ui_direction() -> Direction {
         opencode_i18n::Direction::Ltr => Direction::Ltr,
         opencode_i18n::Direction::Rtl => Direction::Rtl,
     }
+}
+
+/// Top-end 20×20 dialog close button shared by Settings modal dialogs.
+pub(crate) fn dialog_close_button<H: SettingsHost + 'static>(
+    p: &Pal,
+    key: &'static str,
+    press: impl Fn(&mut H, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label_static(t!("common.close"))
+        .size(20.0, 20.0)
+        .mt(-2.0)
+        .mr(-2.0)
+        .radius(4.0)
+        .center()
+        .focus_default(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .on_press(press)
+        .child(icon(&widgets::DIALOG_CLOSE, 16.0).color(p.icon_muted))
+}
+
+/// Collapsible section trigger with leading filled triangle, title, and count pill
+/// (used by Projects' "Other projects" and Project Extensions' "Shared with all projects").
+pub(crate) fn count_fold_trigger<H: SettingsHost + 'static>(
+    p: &Pal,
+    key: &'static str,
+    title: &'static str,
+    count: usize,
+    open: bool,
+    press: fn(&mut dyn SettingsHost, &mut Tx),
+) -> El {
+    const COUNT: TextStyle = TextStyle::new(11.0, 530.0).lh(16.0);
+    row()
+        .key(key)
+        .role("button")
+        .label_static(title)
+        .expanded(open)
+        .h(28.0)
+        .pl(4.0)
+        .pr(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(4.0)
+        .self_start()
+        .focus_default(p)
+        .hover(p.layer2)
+        .on_press(move |s: &mut H, tx: &mut Tx| press(s, tx))
+        .child(
+            el().size(20.0, 20.0)
+                .center()
+                .child(
+                    icon(&ic::FILL_TRIANGLE_DOWN, 16.0)
+                        .color(p.icon_muted)
+                        .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
+                        .mirror_in_rtl(),
+                ),
+        )
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(text(title).font(crate::pages::NAME).color(p.text))
+                .child(
+                    row()
+                        .h(16.0)
+                        .min_w(16.0)
+                        .px(4.0)
+                        .center()
+                        .radius(3.0)
+                        .fill(p.layer2)
+                        .child(text(count.to_string()).font(COUNT).color(p.muted)),
+                ),
+        )
+}
+
+/// Square `⋯` ("More options") popup menu trigger button (`size × size`).
+pub(crate) fn dots_menu_button<H: SettingsHost + PopupHost + 'static>(
+    p: &Pal,
+    anchor: String,
+    size: f32,
+    open: bool,
+    on_open: impl Fn(&mut H, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(anchor.clone())
+        .role("button")
+        .label_static(t!("common.moreOptions"))
+        .expanded(open)
+        .size(size, size)
+        .center()
+        .radius(if size > 24.0 { 6.0 } else { 4.0 })
+        .focus_default(p)
+        .fill(if open { p.pressed } else { Color::TRANSPARENT })
+        .hover(if open { p.pressed } else { p.hover })
+        .press(p.pressed)
+        .menu_button(anchor, on_open)
+        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
+}
+
+/// Full-viewport invisible dismiss scrim portaled behind Settings floating popovers.
+pub(crate) fn dismiss_scrim<H: SettingsHost + 'static>(
+    key: &'static str,
+    on_press: impl Fn(&mut H, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .focusable(false)
+        .a11y_hidden()
+        .on_press(on_press)
 }

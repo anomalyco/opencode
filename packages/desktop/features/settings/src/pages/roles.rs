@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 
 use opencode_i18n::t;
-use opencode_kit::model::Model;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
@@ -19,7 +18,7 @@ use serde_json::Value;
 use super::{header_with, page_with, revealable, section};
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
-use crate::pages::models::POPULAR;
+use crate::pages::models::group_models;
 
 const CTRL: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
 
@@ -293,22 +292,9 @@ fn build_menu(s: &dyn SettingsHost, agent_id: &str, select_label: &str, default_
         .item(Item::new("", default_label.to_owned()).checked(current.is_empty()));
 
     // Allow picking any connected model for title generation or subagents, even ones hidden from the primary coding picker.
-    let mut models: Vec<&Model> = s.models().iter().filter(|m| !m.is_speed).collect();
-    let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider) {
-        Some(at) => (at, String::new()),
-        None => (POPULAR.len(), m.group.to_lowercase()),
-    };
-    models.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| rune::text::compare_names(&a.name, &b.name)));
-    if models.is_empty() {
+    let groups = group_models(s.models(), "");
+    if groups.is_empty() {
         return menu;
-    }
-
-    let mut groups: Vec<(String, Vec<&Model>)> = Vec::new();
-    for m in models {
-        match groups.last_mut() {
-            Some((p, list)) if *p == m.provider => list.push(m),
-            _ => groups.push((m.provider.clone(), vec![m])),
-        }
     }
 
     for (provider, items) in groups {

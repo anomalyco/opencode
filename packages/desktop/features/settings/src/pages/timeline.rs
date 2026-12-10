@@ -53,6 +53,17 @@ impl Advanced {
 
 const TIMELINE: opencode_i18n::Key = key!("settings.timeline.title");
 
+const fn timeline_switch(
+    target: &'static str,
+    control: &'static str,
+    title: opencode_i18n::Key,
+    description: opencode_i18n::Key,
+    get: fn(&crate::Settings) -> bool,
+    write: fn(&mut crate::Settings, bool),
+) -> PreferenceRow {
+    PreferenceRow::switch(PreferencePage::General, PreferenceKey::new(target, control), title, description, get, write).section(TIMELINE)
+}
+
 /// Static descriptors for the Timeline section's choice and switch rows (shared with `search::index`).
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     PreferenceRow::choice::<TimelineWidth>(
@@ -75,48 +86,16 @@ pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     )
     .section(TIMELINE)
     .keywords("capsule panel subagent shell background activity position alignment hidden left center right"),
-    PreferenceRow::switch(
-        PreferencePage::General,
-        PreferenceKey::new("settings-fold-user-messages", "fold-user-switch"),
-        key!("settings.timeline.row.foldUserMessages.title"),
-        key!("settings.timeline.row.foldUserMessages.description"),
-        |s| s.fold_user,
-        |x, on| x.fold_user = on,
-    )
-    .section(TIMELINE)
-    .keywords("fold collapse long messages prompts read more")
-    .label_static(),
-    PreferenceRow::switch(
-        PreferencePage::General,
-        PreferenceKey::new("settings-show-turn-diffs", "turn-diffs-switch"),
-        key!("settings.timeline.row.turnDiffs.title"),
-        key!("settings.timeline.row.turnDiffs.description"),
-        |s| s.turn_diffs,
-        |x, on| x.turn_diffs = on,
-    )
-    .section(TIMELINE),
-    PreferenceRow::switch(
-        PreferencePage::General,
-        PreferenceKey::new("settings-wrap-code-blocks", "wrap-code-blocks-switch"),
-        key!("settings.timeline.row.wrapCodeBlocks.title"),
-        key!("settings.timeline.row.wrapCodeBlocks.description"),
-        |s| s.wrap_code_blocks,
-        |x, on| x.wrap_code_blocks = on,
-    )
-    .section(TIMELINE)
-    .keywords("code wrap lines horizontal scroll")
-    .label_static(),
-    PreferenceRow::switch(
-        PreferencePage::General,
-        PreferenceKey::new("settings-scroll-to-bottom-on-submit", "scroll-to-bottom-on-submit-switch"),
-        key!("rune.settings.timeline.row.scrollToBottomOnSubmit.title"),
-        key!("rune.settings.timeline.row.scrollToBottomOnSubmit.description"),
-        |s| s.scroll_to_bottom_on_submit,
-        |x, on| x.scroll_to_bottom_on_submit = on,
-    )
-    .section(TIMELINE)
-    .keywords("scroll bottom jump submit send stay in place")
-    .label_static(),
+    timeline_switch("settings-fold-user-messages", "fold-user-switch", key!("settings.timeline.row.foldUserMessages.title"), key!("settings.timeline.row.foldUserMessages.description"), |s| s.fold_user, |x, on| x.fold_user = on)
+        .keywords("fold collapse long messages prompts read more")
+        .label_static(),
+    timeline_switch("settings-show-turn-diffs", "turn-diffs-switch", key!("settings.timeline.row.turnDiffs.title"), key!("settings.timeline.row.turnDiffs.description"), |s| s.turn_diffs, |x, on| x.turn_diffs = on),
+    timeline_switch("settings-wrap-code-blocks", "wrap-code-blocks-switch", key!("settings.timeline.row.wrapCodeBlocks.title"), key!("settings.timeline.row.wrapCodeBlocks.description"), |s| s.wrap_code_blocks, |x, on| x.wrap_code_blocks = on)
+        .keywords("code wrap lines horizontal scroll")
+        .label_static(),
+    timeline_switch("settings-scroll-to-bottom-on-submit", "scroll-to-bottom-on-submit-switch", key!("rune.settings.timeline.row.scrollToBottomOnSubmit.title"), key!("rune.settings.timeline.row.scrollToBottomOnSubmit.description"), |s| s.scroll_to_bottom_on_submit, |x, on| x.scroll_to_bottom_on_submit = on)
+        .keywords("scroll bottom jump submit send stay in place")
+        .label_static(),
     // A reveal needs this machine's file manager: the browser build has none.
     #[cfg(not(target_arch = "wasm32"))]
     PreferenceRow::choice::<crate::FileLinks>(

@@ -31,7 +31,7 @@ features/composer-input/src/attachments/toast.rs | Pointer | 1 | an upload's can
 features/settings/src/mode_card.rs | Pointer | 1 | the layout and navigation cards: packages/app/src/settings/general/interface-mode.css:23
 features/settings/src/pages/about.rs | Pointer | 1 | the version that copies: packages/app/src/settings/settings.css:313 .settings-about-version
 features/settings/src/pages/about/notices.rs | Pointer | 1 | a notice's License disclosure: packages/app/src/settings/settings.css:466 .settings-notice summary
-features/settings/src/pages/console_link.rs | Pointer | 2 | Console's name and "replaced" links: packages/app/src/settings/settings.css:2359 and :2390
+features/settings/src/pages/console_link.rs | Pointer | 1 | Console's name and "replaced" links (shared console_link_button): packages/app/src/settings/settings.css:2359 and :2390
 features/settings/src/pages/project.rs | Pointer | 1 | Retry after a failed save: packages/app/src/settings/workspaces/project.css:298
 features/settings/src/pages/providers.rs | Pointer | 2 | Console's provider toggle and items: packages/app/src/settings/settings.css:1138 and :1185
 features/office/src/sheet/mod.rs | Pointer | 1 | a link in a cell: packages/gui-plugins/src/microsoft-office/spreadsheet.tsx:870
@@ -82,8 +82,7 @@ features/settings/src/rows.rs | link | 1 | a.settings-link: packages/app/src/set
 features/settings/src/pages/about.rs | link | 3 | .settings-about-content a and .settings-about-link: packages/app/src/settings/settings.css:395 and :410 pointer
 features/settings/src/pages/about/notices.rs | link | 2 | a notice's name, with the arrow (see its Default above)
 features/settings/src/pages/appearance.rs | link | 1 | a.settings-link (the themes docs): packages/app/src/settings/settings.css:777 pointer
-features/settings/src/pages/extensions.rs | link | 1 | .settings-extension-link: packages/desktop/src/renderer/styles.css:47-49 pointer
-features/settings/src/pages/project_extensions.rs | link | 1 | .settings-extension-link: packages/desktop/src/renderer/styles.css:47-49 pointer
+features/settings/src/pages/console_link.rs | link | 1 | .settings-extension-link (shared skills_link): packages/desktop/src/renderer/styles.css:47-49 pointer
 features/settings/src/pages/providers.rs | link | 1 | View all providers, with the arrow (see its Default above)
 
 # Selectable text (`.selectable`): the I-beam, as over `user-select: text` in official

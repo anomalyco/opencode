@@ -21,7 +21,6 @@ use crate::host::SettingsHost;
 const NAME: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 /// The fold's title and count (`.settings-models-group-title` `settings.css:1555-1559`, `.project-settings-shared-count` `project.css:178-191`).
 const FOLD: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0);
-const COUNT: TextStyle = TextStyle::new(11.0, 530.0).lh(16.0);
 
 #[derive(Default)]
 pub struct State {
@@ -98,7 +97,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         }
         if !rest.is_empty() {
             if query.is_empty() {
-                list = list.child(fold::<H>(p, others.len(), s.settings_pages().projects.others));
+                list = list.child(crate::count_fold_trigger::<H>(p, "settings-projects-others", t!("settings.projects.other"), others.len(), s.settings_pages().projects.others, toggle_others));
             } else {
                 list = list.child(text(t!("settings.projects.other")).font(FOLD).color(p.muted));
             }
@@ -129,36 +128,6 @@ fn empty<H: SettingsHost + 'static>(p: &Pal) -> El {
         .child(el().mt(24.0).child(widgets::button(t!("home.project.add"), ButtonVariant::Neutral).icon(&ic::PLUS).on_press(|s: &mut H, tx: &mut Tx| open_add_project(s, tx)).build(&kit(p))))
 }
 
-/// Other projects' fold: the triangle, its title and the count badge.
-fn fold<H: SettingsHost + 'static>(p: &Pal, count: usize, open: bool) -> El {
-    row()
-        .key("settings-projects-others")
-        .role("button")
-        .label_static(t!("settings.projects.other"))
-        .expanded(open)
-        .h(28.0)
-        .pl(4.0)
-        .pr(8.0)
-        .gap(4.0)
-        .center_y()
-        .radius(4.0)
-        .self_start()
-        .focus_default(p)
-        .hover(p.layer2)
-        .on_press(|s: &mut H, tx: &mut Tx| toggle_others(s, tx))
-        .child(
-            el().size(20.0, 20.0)
-                .center()
-                .child(icon(&ic::FILL_TRIANGLE_DOWN, 16.0).color(p.icon_muted).rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).mirror_in_rtl()),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(text(t!("settings.projects.other")).font(FOLD).color(p.text))
-                .child(row().h(16.0).min_w(16.0).px(4.0).center().radius(3.0).fill(p.layer2).child(text(count.to_string()).font(COUNT).color(p.muted))),
-        )
-}
 
 /// `.settings-project-list`: a card of 40 pt rows 4 in, split by inset rules; one row alone is
 /// 48 pt, 16 in.

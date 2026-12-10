@@ -1,68 +1,23 @@
 //! Pure row-layout model and operations for New navigation's Detailed and Custom rows
 //! (`packages/app/src/shell/navigation/{model,row-layout}.ts`, `opencode#67795`).
 
-use opencode_i18n::t;
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RowItem {
-    Title,
-    Time,
-    ProjectName,
-    Branch,
-    Worktree,
-    Server,
-    Subagents,
+use crate::prefs::named_enum;
+
+named_enum! {
+    RowItem {
+        Title => "title", "navigation.layout.item.title",
+        Time => "time", "navigation.layout.item.time",
+        ProjectName => "projectName", "navigation.layout.item.projectName",
+        Branch => "branch", "navigation.layout.item.branch",
+        Worktree => "worktree", "navigation.layout.item.worktree",
+        Server => "server", "navigation.layout.item.server",
+        Subagents => "subagents", "navigation.layout.item.subagents",
+    } optional
 }
 
 impl RowItem {
-    pub const ALL: [Self; 7] = [
-        Self::Title,
-        Self::Time,
-        Self::ProjectName,
-        Self::Branch,
-        Self::Worktree,
-        Self::Server,
-        Self::Subagents,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Title => "title",
-            Self::Time => "time",
-            Self::ProjectName => "projectName",
-            Self::Branch => "branch",
-            Self::Worktree => "worktree",
-            Self::Server => "server",
-            Self::Subagents => "subagents",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Title => t!("navigation.layout.item.title"),
-            Self::Time => t!("navigation.layout.item.time"),
-            Self::ProjectName => t!("navigation.layout.item.projectName"),
-            Self::Branch => t!("navigation.layout.item.branch"),
-            Self::Worktree => t!("navigation.layout.item.worktree"),
-            Self::Server => t!("navigation.layout.item.server"),
-            Self::Subagents => t!("navigation.layout.item.subagents"),
-        }
-    }
-
-    pub fn parse(v: &str) -> Option<Self> {
-        match v {
-            "title" => Some(Self::Title),
-            "time" => Some(Self::Time),
-            "projectName" => Some(Self::ProjectName),
-            "branch" => Some(Self::Branch),
-            "worktree" => Some(Self::Worktree),
-            "server" => Some(Self::Server),
-            "subagents" => Some(Self::Subagents),
-            _ => None,
-        }
-    }
-
     pub fn form_item(self) -> Option<FormItem> {
         match self {
             Self::Branch => Some(FormItem::Branch),
@@ -74,34 +29,13 @@ impl RowItem {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lane {
-    Line1,
-    Line2,
-    Line3,
-    Hidden,
-}
-
-impl Lane {
-    pub const ALL: [Self; 4] = [Self::Line1, Self::Line2, Self::Line3, Self::Hidden];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Line1 => "line1",
-            Self::Line2 => "line2",
-            Self::Line3 => "line3",
-            Self::Hidden => "hidden",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Line1 => t!("navigation.layout.lane.line1"),
-            Self::Line2 => t!("navigation.layout.lane.line2"),
-            Self::Line3 => t!("navigation.layout.lane.line3"),
-            Self::Hidden => t!("navigation.layout.lane.hidden"),
-        }
-    }
+named_enum! {
+    Lane {
+        Line1 => "line1", "navigation.layout.lane.line1",
+        Line2 => "line2", "navigation.layout.lane.line2",
+        Line3 => "line3", "navigation.layout.lane.line3",
+        Hidden => "hidden", "navigation.layout.lane.hidden",
+    } no_parse
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,38 +55,12 @@ impl FormItem {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ItemForm {
-    Icon,
-    #[default]
-    Name,
-    Text,
-}
-
-impl ItemForm {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Icon => "icon",
-            Self::Name => "name",
-            Self::Text => "text",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Icon => t!("navigation.layout.form.icon"),
-            Self::Name => t!("navigation.layout.form.name"),
-            Self::Text => t!("navigation.layout.form.text"),
-        }
-    }
-
-    pub fn parse(v: Option<&str>) -> Self {
-        match v {
-            Some("icon") => Self::Icon,
-            Some("text") => Self::Text,
-            _ => Self::Name,
-        }
-    }
+named_enum! {
+    ItemForm {
+        Icon => "icon", "navigation.layout.form.icon",
+        Name => "name", "navigation.layout.form.name",
+        Text => "text", "navigation.layout.form.text",
+    } default Name
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

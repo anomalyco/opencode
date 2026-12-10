@@ -341,6 +341,19 @@ pub fn select_some<H: SettingsHost + PopupHost + 'static>(
     select_with_highlight(s, p, key, label, options, current, pick, None)
 }
 
+/// [`select`] with a capturing callback (e.g. bound to a specific server key).
+pub(crate) fn select_cb<H: SettingsHost + PopupHost + 'static>(
+    s: &H,
+    p: &Pal,
+    key: &str,
+    label: &str,
+    options: Vec<(String, String)>,
+    current: &str,
+    pick: impl Fn(&mut dyn SettingsHost, &str, &mut Tx) + Clone + 'static,
+) -> El {
+    select_with_highlight(s, p, key, label, options.into_iter().map(|(id, title)| (id, title, true)).collect(), current, pick, None)
+}
+
 pub(crate) fn select_choice<H: SettingsHost + PopupHost + 'static>(
     s: &H,
     p: &Pal,
@@ -361,7 +374,7 @@ fn select_with_highlight<H: SettingsHost + PopupHost + 'static>(
     label: &str,
     options: Vec<(String, String, bool)>,
     current: &str,
-    pick: impl Fn(&mut dyn SettingsHost, &str, &mut Tx) + Copy + 'static,
+    pick: impl Fn(&mut dyn SettingsHost, &str, &mut Tx) + Clone + 'static,
     highlight: Option<fn(&mut dyn SettingsHost, &str)>,
 ) -> El {
     let shown = options.iter().find(|(id, _, _)| id == current).map_or_else(String::new, |(_, l, _)| l.clone());
@@ -377,6 +390,7 @@ fn select_with_highlight<H: SettingsHost + PopupHost + 'static>(
         .trigger(&kit(p))
         .menu_button(anchor_key, move |s: &mut H, tx: &mut Tx| {
             let menu = Menu::picker_some(label.clone(), options.clone(), &current).gap(6.0);
+            let pick = pick.clone();
             popup::open(s, menu, anchor.clone(), tx, move |s: &mut H, picked, tx| {
                 if let Some(id) = picked {
                     tx.instant();
@@ -508,16 +522,7 @@ pub fn text_field<H: SettingsHost + 'static>(
     field: fn(&mut State) -> &mut TextEdit,
     change: fn(&mut dyn SettingsHost, &mut Tx),
 ) -> El {
-    TextInput::new(edit)
-        .placeholder(placeholder.to_owned())
-        .label(label.to_owned())
-        .width(if crate::rows_wrap() { None } else { Some(220.0) })
-        .text_style(style)
-        .height(28.0)
-        .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
-        .on_change(move |s: &mut H, tx: &mut Tx| change(s, tx))
-        .build(&kit(p))
-        .key(key.to_owned())
+    text_field_inner::<H>(p, key, label, placeholder, edit, style, field, change, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -532,18 +537,37 @@ pub fn text_field_with_commit<H: SettingsHost + 'static>(
     change: fn(&mut dyn SettingsHost, &mut Tx),
     commit: fn(&mut dyn SettingsHost, &mut Tx),
 ) -> El {
-    TextInput::new(edit)
+    text_field_inner::<H>(p, key, label, placeholder, edit, style, field, change, Some(commit))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn text_field_inner<H: SettingsHost + 'static>(
+    p: &Pal,
+    key: &str,
+    label: &str,
+    placeholder: &str,
+    edit: &TextEdit,
+    style: TextStyle,
+    field: fn(&mut State) -> &mut TextEdit,
+    change: fn(&mut dyn SettingsHost, &mut Tx),
+    commit: Option<fn(&mut dyn SettingsHost, &mut Tx)>,
+) -> El {
+    let input = TextInput::new(edit)
         .placeholder(placeholder.to_owned())
         .label(label.to_owned())
         .width(if crate::rows_wrap() { None } else { Some(220.0) })
         .text_style(style)
         .height(28.0)
         .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
-        .on_change(move |s: &mut H, tx: &mut Tx| change(s, tx))
-        .on_submit(move |s: &mut H, tx: &mut Tx| commit(s, tx))
-        .on_blur(move |s: &mut H, tx: &mut Tx| commit(s, tx))
-        .build(&kit(p))
-        .key(key.to_owned())
+        .on_change(move |s: &mut H, tx: &mut Tx| change(s, tx));
+    let built = match commit {
+        Some(commit) => input
+            .on_submit(move |s: &mut H, tx: &mut Tx| commit(s, tx))
+            .on_blur(move |s: &mut H, tx: &mut Tx| commit(s, tx))
+            .build(&kit(p)),
+        None => input.build(&kit(p)),
+    };
+    built.key(key.to_owned())
 }
 
 /// `button-v2` ghost or ghost-muted with an optional leading icon.

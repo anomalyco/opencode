@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use opencode_i18n::t;
-use opencode_kit::integration::{McpServer, McpStatus};
+use opencode_kit::integration::McpServer;
 use opencode_kit::model::{PluginInfo, SkillInfo};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -18,7 +18,7 @@ use rune::{El, TextStyle, Tx, col, icon, row, rule, text};
 use rune_kit::{ButtonVariant, ControlSize};
 use rune_theme_opencode::icons as ic;
 
-use super::console_link::{ConsoleSources, console_connect_button, console_name, console_replaced, console_signed_in, load_failed};
+use super::console_link::{ConsoleSources, console_signed_in, load_failed, mcp_row_parts, skill_name, skills_link};
 use super::plugin_update::{self, Effect as UpdateEffect, Event as UpdateEvent, State as UpdateState};
 use super::{BODY, ExtensionsTab, LINE, NAME, Page, catalog_with, header_with, page};
 use crate::host::SettingsHost;
@@ -112,33 +112,34 @@ pub fn dispatch_update(s: &mut dyn SettingsHost, event: UpdateEvent, _tx: &mut T
     }
 }
 
+fn on_extensions_page(s: &dyn SettingsHost) -> bool {
+    s.settings_open() && s.settings_pages().page == Page::Extensions
+}
+
 /// Called on `plugin.updated` SSE: refreshes the plugin list when Settings › Extensions is open.
 pub fn on_plugin_updated(s: &mut dyn SettingsHost) {
-    if !s.settings_open() || s.settings_pages().page != Page::Extensions {
-        return;
+    if on_extensions_page(s) {
+        let server = s.settings_pages().extensions.server.clone();
+        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadPlugins { server }));
     }
-    let server = s.settings_pages().extensions.server.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadPlugins { server }));
 }
 
 /// Called on `skill.updated` SSE: refreshes the skill list when Settings › Extensions is open
 /// (`packages/client/src/solid/data.ts:1522-1540`, `opencode#66813`).
 pub fn on_skill_updated(s: &mut dyn SettingsHost) {
-    if !s.settings_open() || s.settings_pages().page != Page::Extensions {
-        return;
+    if on_extensions_page(s) {
+        let server = s.settings_pages().extensions.server.clone();
+        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadSkills { server }));
     }
-    let server = s.settings_pages().extensions.server.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadSkills { server }));
 }
 
 /// Called on `config.updated` SSE: refreshes Console extension sources when Extensions is open.
 pub fn on_config_updated(s: &mut dyn SettingsHost) {
-    if !s.settings_open() || s.settings_pages().page != Page::Extensions {
-        return;
+    if on_extensions_page(s) {
+        let st = &s.settings_pages().extensions;
+        let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
+        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadConsoleSources { server, active_dir }));
     }
-    let st = &s.settings_pages().extensions;
-    let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadConsoleSources { server, active_dir }));
 }
 
 /// Clears cached `Unsupported` update state for `server` on reconnect so an upgraded server can
@@ -176,7 +177,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let (link, content) = match tab {
         ExtensionsTab::Mcps => (manage(p), mcps::<H>(s, p)),
         ExtensionsTab::Plugins => (plugins_header_actions::<H>(s, p), plugins_body::<H>(s, p)),
-        ExtensionsTab::Skills => (skills_link::<H>(p), skills_body::<H>(s, p)),
+        ExtensionsTab::Skills => (skills_link::<H>(p, LINE), skills_body::<H>(s, p)),
     };
     let heading = row()
         .w_full()
@@ -253,19 +254,6 @@ fn plugins_header_actions<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     row().gap(12.0).center_y().child(manage(p)).children(check_btn)
 }
 
-/// `.settings-extension-link`: underlined in `text-accent`, `text-accent-hover` under the pointer.
-fn skills_link<H: SettingsHost + 'static>(p: &Pal) -> El {
-    let words = t!("settings.extensions.addSkills");
-    const URL: &str = "https://opencode.ai/docs/skills";
-    text(words)
-        .key("settings-extension-link")
-        .font(LINE)
-        .color(p.accent)
-        .spans(vec![rune::Span::new(0, words.len()).underline(p.accent)])
-        .link(rune::Link::new(0..words.len(), URL).role("link").label(words).hover(rune::LinkPaint::new().color(p.accent_hover).underline(p.accent_hover)))
-        .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
-}
-
 /// `.settings-extension-row`: 56 pt tall with its rule. The last row has no rule.
 fn extension_row(p: &Pal, key: String, lead: El, name: El, badge: Option<El>, trailing: Option<El>, last: bool) -> El {
     let r = row()
@@ -278,6 +266,23 @@ fn extension_row(p: &Pal, key: String, lead: El, name: El, badge: Option<El>, tr
         .child(row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(lead).child(name).children(badge))
         .children(trailing);
     if last { r } else { r.child(rule(0.5, p.border).pin(Some(0.0), None, Some(0.0), Some(0.0))) }
+}
+
+fn finish_with_sources<H: SettingsHost + 'static>(p: &Pal, key: &str, rows: Vec<El>, sources_failed: bool) -> Vec<El> {
+    let mut out = Vec::new();
+    if !rows.is_empty() {
+        out.push(catalog_with(p, key, rows, false));
+    }
+    if sources_failed {
+        out.push(load_failed::<H>(
+            p,
+            "settings-extensions-sources-failed",
+            t!("settings.extensions.sources.loadFailed"),
+            t!("common.retry"),
+            retry_sources,
+        ));
+    }
+    out
 }
 
 fn mcps<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
@@ -301,69 +306,11 @@ fn mcps<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
         .iter()
         .enumerate()
         .map(|(k, m)| {
-            let disabled = m.status == McpStatus::Disabled;
-            let managed = st.sources.managed(&m.name);
-            let links = st.sources.links(&m.name);
-            let dot_status = if managed.is_some_and(|c| c.needs_connection) && m.status == McpStatus::Connected {
-                "needs_auth"
-            } else {
-                m.status.name()
-            };
-            let name_el = match (managed, &links) {
-                (Some(_), Some(l)) => console_name::<H>(p, format!("settings-mcp-console-{}", m.name), &m.name, l.manage.clone(), disabled),
-                _ => text(m.name.clone())
-                    .font(NAME)
-                    .color(if disabled { p.muted } else { p.text })
-                    .shrink()
-                    .truncate()
-                    .help_when_truncated(m.name.clone())
-                    .help_above(),
-            };
-            let badge = st
-                .sources
-                .mcp(&m.name)
-                .filter(|c| c.overridden)
-                .and(links.as_ref())
-                .map(|l| console_replaced::<H>(p, format!("settings-mcp-replaced-{}", m.name), &m.name, l.manage.clone()));
-            let trailing = match st.sources.connect(&m.name) {
-                Some(connect_url) => console_connect_button::<H>(p, format!("settings-mcp-connect-{}", m.name), &m.name, connect_url),
-                None => {
-                    let ctl = s.mcp_row_trailing(p, dir, m);
-                    if managed.is_some() {
-                        row()
-                            .label(format!("{}: {}", m.name, t!("settings.extensions.console.temporary")))
-                            .center_y()
-                            .child(ctl)
-                    } else {
-                        ctl
-                    }
-                }
-            };
-            extension_row(
-                p,
-                format!("settings-mcp-{}", m.name),
-                widgets::status_dot(p, dot_status),
-                name_el,
-                badge,
-                Some(trailing),
-                k + 1 == n,
-            )
+            let (dot, name_el, badge, trailing) = mcp_row_parts(s, p, dir, &st.sources, "settings-mcp", m, NAME, true);
+            extension_row(p, format!("settings-mcp-{}", m.name), dot, name_el, badge, Some(trailing), k + 1 == n)
         })
         .collect();
-    let mut out = Vec::new();
-    if !rows.is_empty() {
-        out.push(catalog_with(p, "settings-mcps", rows, false));
-    }
-    if st.sources.failed() {
-        out.push(load_failed::<H>(
-            p,
-            "settings-extensions-sources-failed",
-            t!("settings.extensions.sources.loadFailed"),
-            t!("common.retry"),
-            retry_sources,
-        ));
-    }
-    out
+    finish_with_sources::<H>(p, "settings-mcps", rows, st.sources.failed())
 }
 
 fn plugins_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
@@ -441,16 +388,7 @@ fn skills_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
         .iter()
         .enumerate()
         .map(|(k, sk)| {
-            let name_el = match st.sources.skill(sk, signed_in) {
-                Some(href) => console_name::<H>(p, format!("settings-skill-console-{}", sk.name), &sk.name, href, false),
-                None => text(sk.name.clone())
-                    .font(NAME)
-                    .color(p.text)
-                    .shrink()
-                    .truncate()
-                    .help_when_truncated(sk.name.clone())
-                    .help_above(),
-            };
+            let name_el = skill_name::<H>(p, &st.sources, signed_in, format!("settings-skill-console-{}", sk.name), sk, NAME);
             extension_row(
                 p,
                 format!("settings-skills-{}", sk.name),
@@ -462,18 +400,5 @@ fn skills_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
             )
         })
         .collect();
-    let mut out = Vec::new();
-    if !rows.is_empty() {
-        out.push(catalog_with(p, "settings-skills", rows, false));
-    }
-    if st.sources.failed() {
-        out.push(load_failed::<H>(
-            p,
-            "settings-extensions-sources-failed",
-            t!("settings.extensions.sources.loadFailed"),
-            t!("common.retry"),
-            retry_sources,
-        ));
-    }
-    out
+    finish_with_sources::<H>(p, "settings-skills", rows, st.sources.failed())
 }

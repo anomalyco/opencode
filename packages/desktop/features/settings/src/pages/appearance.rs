@@ -13,7 +13,7 @@ use rune::{El, Family, Link, LinkPaint, Span, TextEdit, TextStyle, Tx, text};
 use super::{BODY, header, page, select, select_some, text_field, text_field_with_commit};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
-use crate::types::{CODE_FONTS, ReduceMotion, Scheme, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS};
+use crate::types::{CODE_FONTS, Font, ReduceMotion, Scheme, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS};
 use crate::{Settings, list, setting, setting_with};
 
 /// Desktop's defaults, shown as each field's placeholder (`sansDefault`, `monoDefault`,
@@ -118,22 +118,24 @@ fn find(names: &[&str], typed: &str) -> Option<usize> {
     names.iter().position(|n| squash(n) == typed)
 }
 
+fn resolve_bundled_font<'a>(fonts: &[Font], typed: &'a str) -> (usize, &'a str) {
+    let names: Vec<&str> = fonts.iter().map(|f| f.name).collect();
+    match if typed.is_empty() { Some(0) } else { find(&names, typed) } {
+        Some(i) => (i, ""),
+        None => (0, typed),
+    }
+}
+
 fn ui_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let typed = s.settings_pages().fonts.ui.text.trim().to_owned();
-    let names: Vec<&str> = UI_FONTS.iter().map(|f| f.name).collect();
-    match if typed.is_empty() { Some(0) } else { find(&names, &typed) } {
-        Some(i) => s.set_ui_font(i, "", tx),
-        None => s.set_ui_font(0, &typed, tx),
-    }
+    let (index, custom) = resolve_bundled_font(&UI_FONTS, &typed);
+    s.set_ui_font(index, custom, tx);
 }
 
 fn code_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let typed = s.settings_pages().fonts.code.text.trim().to_owned();
-    let names: Vec<&str> = CODE_FONTS.iter().map(|f| f.name).collect();
-    match if typed.is_empty() { Some(0) } else { find(&names, &typed) } {
-        Some(i) => s.set_code_font(i, "", tx),
-        None => s.set_code_font(0, &typed, tx),
-    }
+    let (index, custom) = resolve_bundled_font(&CODE_FONTS, &typed);
+    s.set_code_font(index, custom, tx);
 }
 
 fn terminal_target(typed: &str) -> (usize, &str) {
@@ -166,34 +168,29 @@ fn terminal_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
     }
 }
 
-fn terminal_commit(s: &mut dyn SettingsHost, tx: &mut Tx) {
+fn take_pending_terminal_font(s: &mut dyn SettingsHost) -> Option<(usize, String)> {
     let effect = step_terminal_edit(
         &mut s.settings_pages_mut().fonts.terminal_edit,
         TerminalFontEvent::Commit,
     );
     if effect != TerminalFontEffect::Apply {
-        return;
+        return None;
     }
     let typed = s.settings_pages().fonts.terminal.text.trim().to_owned();
     let (index, custom) = terminal_target(&typed);
-    if !terminal_matches_saved(s.settings(), index, custom) {
-        s.set_terminal_font(index, custom, tx);
+    (!terminal_matches_saved(s.settings(), index, custom)).then(|| (index, custom.to_owned()))
+}
+
+fn terminal_commit(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    if let Some((index, custom)) = take_pending_terminal_font(s) {
+        s.set_terminal_font(index, &custom, tx);
     }
 }
 
 /// Flushes an un-committed custom terminal font edit when leaving Appearance or closing Settings.
 pub(crate) fn commit_terminal_font_on_leave(s: &mut dyn SettingsHost) {
-    let effect = step_terminal_edit(
-        &mut s.settings_pages_mut().fonts.terminal_edit,
-        TerminalFontEvent::Commit,
-    );
-    if effect != TerminalFontEffect::Apply {
-        return;
-    }
-    let typed = s.settings_pages().fonts.terminal.text.trim().to_owned();
-    let (index, custom) = terminal_target(&typed);
-    if !terminal_matches_saved(s.settings(), index, custom) {
-        s.apply_terminal_font(index, custom);
+    if let Some((index, custom)) = take_pending_terminal_font(s) {
+        s.apply_terminal_font(index, &custom);
     }
 }
 

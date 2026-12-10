@@ -8,7 +8,7 @@
 use opencode_i18n::t;
 use opencode_kit::model::{Project, project_meta};
 use opencode_ui::focus::FocusExt;
-use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
+use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use rune::{Color, Cursor, Drag, El, Icon, Phase, Span, TextEdit, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
@@ -377,25 +377,13 @@ pub fn options_with<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &P
     let used = s.used_projects().iter().any(|u| u.id == x.id);
     let unread = used && s.project_has_unread(x);
     let anchor = key.to_owned();
+    let anchor_open = anchor.clone();
     let open = s.popup().open_at(&anchor);
-    row()
-        .key(key.to_owned())
-        .role("button")
-        .label_static(t!("common.moreOptions"))
-        .expanded(open)
-        .size(size, size)
-        .center()
-        .radius(if size > 24.0 { 6.0 } else { 4.0 })
-        .focus_default(p)
-        .fill(if open { p.pressed } else { Color::TRANSPARENT })
-        .hover(if open { p.pressed } else { p.hover })
-        .press(p.pressed)
-        .menu_button(anchor.clone(), move |s: &mut H, tx: &mut Tx| {
-            let menu = build_options_menu(s, used, unread, row_menu);
-            let (dir, id) = (dir.clone(), id.clone());
-            popup::open(s, menu, anchor.clone(), tx, move |s: &mut H, picked, tx| handle_option_pick(s, picked, &dir, &id, tx));
-        })
-        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
+    crate::dots_menu_button::<H>(p, anchor, size, open, move |s: &mut H, tx: &mut Tx| {
+        let menu = build_options_menu(s, used, unread, row_menu);
+        let (dir, id) = (dir.clone(), id.clone());
+        popup::open(s, menu, anchor_open.clone(), tx, move |s: &mut H, picked, tx| handle_option_pick(s, picked, &dir, &id, tx));
+    })
 }
 
 fn drop_icon_files(s: &mut dyn SettingsHost, files: &[std::path::PathBuf], tx: &mut Tx) {
