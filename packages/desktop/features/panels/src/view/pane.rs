@@ -23,17 +23,14 @@ pub(super) fn pane_slug(pane: SessionPane) -> &'static str {
     }
 }
 
-pub(crate) fn pane_shows_new_tab_view(
-    host: &dyn PanelsHost,
-    reg: &ResolvedRegion,
-    pane: SessionPane,
-) -> bool {
+/// Whether an empty side strip falls back to the launcher list (some launcher not opened yet).
+fn launchers_fill(reg: &ResolvedRegion, pane: SessionPane) -> bool {
+    pane == SessionPane::Side && reg.strip.is_empty() && reg.launchers.iter().any(|(_, d, _)| !d.opened)
+}
+
+pub(crate) fn pane_shows_new_tab_view(host: &dyn PanelsHost, reg: &ResolvedRegion, pane: SessionPane) -> bool {
     let empty_tabs = SessionTabs::default();
-    let stored = host
-        .side()
-        .sessions
-        .get(&reg.session_id)
-        .map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = host.side().sessions.get(&reg.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
     let held = closing_side_entry(host, reg, pane);
     let pane_active = held.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
     if shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref()).is_some() {
@@ -45,9 +42,7 @@ pub(crate) fn pane_shows_new_tab_view(
     if !stored.all.is_empty() && routed_unlisted(host) {
         return false;
     }
-    pane == SessionPane::Side
-        && reg.strip.is_empty()
-        && reg.launchers.iter().any(|(_, d, _)| !d.opened)
+    launchers_fill(reg, pane)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -82,56 +77,32 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     let compact_bar = (pane == SessionPane::Bottom && compact_active)
         || (pane != SessionPane::Bottom && pane_size.0 <= 88.0);
     let bar_slot = &host.side().tabbar_drag_w[pane as usize];
-    let bar_w = if pane != SessionPane::Bottom && compact_bar {
-        bar_slot.set(None);
-        0.0
-    } else if pane != SessionPane::Bottom && compact_active {
-        bar_slot.set(None);
-        pane_size.0
-    } else if pane != SessionPane::Bottom && (host.side().chat_resize.dragging() || host.sidebar_resizing()) {
-        match bar_slot.get() {
-            Some(held) => held,
-            None => {
-                bar_slot.set(Some(pane_size.0));
-                pane_size.0
-            }
+    let side_pane = pane != SessionPane::Bottom;
+    // A side bar keeps the width it had when a resize drag started; compact bars hold none.
+    let bar_w = match bar_slot.get() {
+        _ if side_pane && (compact_bar || compact_active) => {
+            bar_slot.set(None);
+            if compact_bar { 0.0 } else { pane_size.0 }
         }
-    } else {
-        bar_slot.set(Some(pane_size.0));
-        pane_size.0
+        Some(held) if side_pane && (host.side().chat_resize.dragging() || host.sidebar_resizing()) => held,
+        _ => {
+            bar_slot.set(Some(pane_size.0));
+            pane_size.0
+        }
     };
     let bar = (!hide_bar).then(|| {
+        let active = pane_active.as_deref();
         let bar_hash = compute_bar_hash(
-            host,
-            p,
-            pane,
-            &reg.session_id,
-            bar_w,
-            &entries,
-            pane_active.as_deref(),
-            preview_key,
-            shown_new,
-            &live_new,
-            reserve_toggle,
+            host, p, pane, &reg.session_id, bar_w, &entries, active, preview_key, shown_new, &live_new, reserve_toggle,
             compact_bar,
         );
         rune::memo(format!("side-tabbar-{}", pane_slug(pane)), bar_hash, || {
-            if pane != SessionPane::Bottom && compact_bar {
-                super::strip::compact_side_bar(host, p, pane, &entries, pane_active.as_deref())
+            if side_pane && compact_bar {
+                super::strip::compact_side_bar(host, p, pane, &entries, active)
             } else {
-                tab_bar(
-                    host,
-                    p,
-                    pane,
-                    (&reg.session_id, bar_w),
-                    &entries,
-                    pane_active.as_deref(),
-                    preview_key,
-                    shown_new.map(|n| n.id.as_str()),
-                    &live_new,
-                    reserve_toggle,
-                    compact_bar,
-                )
+                let new_id = shown_new.map(|n| n.id.as_str());
+                let size = (reg.session_id.as_str(), bar_w);
+                tab_bar(host, p, pane, size, &entries, active, preview_key, new_id, &live_new, reserve_toggle, compact_bar)
             }
         })
     });
@@ -149,17 +120,13 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
         // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
         col().key("side-pending").w_full().grow(1.0).min_h(0.0)
-    } else if pane == SessionPane::Side && reg.strip.is_empty() && reg.launchers.iter().any(|(_, d, _)| !d.opened) {
+    } else if launchers_fill(reg, pane) {
         new_tab_view_in_pane(host, p, reg, pane, pane_size.0, pose_input)
     } else {
         empty_pane_view(p)
     };
 
-    let mut frame = col()
-        .key(format!("pane-{}", pane_slug(pane)))
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
+    let mut frame = col().key(format!("pane-{}", pane_slug(pane))).w_full().min_w(0.0).min_h(0.0)
         .on_background_press(move |s: &mut H| focus_pane_background(s, pane));
     if let Some(bar) = bar {
         // `tabs.css:589`: `border-bottom: 0.5px solid border-base`, a device pixel of room.
@@ -284,12 +251,7 @@ fn render_selected_panel(
         Some(g) => format!("panel-{}-{g}", selected.plugin),
         None => format!("panel-{}", selected.key),
     };
-    col()
-        .key(content_key)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(panel_el)
+    col().key(content_key).w_full().grow(1.0).min_h(0.0).child(panel_el)
 }
 
 /// A pane that shows nothing (`side-region.tsx`'s empty state): OpenCode's mark, 56 wide at 10%,
@@ -330,10 +292,8 @@ fn empty_pane_view(p: &Pal) -> El {
 }
 
 fn focus_pane_background(host: &mut dyn PanelsHost, pane: SessionPane) {
-    {
-        let side = host.side_mut();
-        side.focus.press();
-        side.active_pane_focus = pane;
-    }
+    let side = host.side_mut();
+    side.focus.press();
+    side.active_pane_focus = pane;
     host.set_composer_focused(false);
 }

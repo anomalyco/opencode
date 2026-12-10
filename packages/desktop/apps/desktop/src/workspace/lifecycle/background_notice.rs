@@ -62,32 +62,30 @@ pub struct Transition {
 
 /// Pure transition function (background-notice-machine.ts:24-46).
 pub fn step(state: &mut State, event: Event) -> Transition {
-    match event {
-        Event::QuitRequested { keep_running } => match *state {
-            State::Showing => Transition { holds_quit: true, commands: Vec::new() },
-            State::Done => Transition { holds_quit: false, commands: Vec::new() },
-            // Someone who already turned the service off has nothing to be told.
-            State::Pending if !keep_running => {
-                *state = State::Done;
-                Transition { holds_quit: false, commands: vec![Command::PersistShown] }
-            }
-            State::Pending => {
-                *state = State::Showing;
-                Transition { holds_quit: true, commands: vec![Command::Show] }
-            }
-        },
-        Event::DialogClosed { choice } => {
-            if *state != State::Showing {
-                return Transition { holds_quit: false, commands: Vec::new() };
-            }
+    let (holds_quit, commands) = match (event, *state) {
+        (Event::QuitRequested { .. }, State::Showing) => (true, Vec::new()),
+        (Event::QuitRequested { .. }, State::Done) | (Event::DialogClosed { .. }, State::Pending | State::Done) => {
+            (false, Vec::new())
+        }
+        // Someone who already turned the service off has nothing to be told.
+        (Event::QuitRequested { keep_running: false }, State::Pending) => {
+            *state = State::Done;
+            (false, vec![Command::PersistShown])
+        }
+        (Event::QuitRequested { keep_running: true }, State::Pending) => {
+            *state = State::Showing;
+            (true, vec![Command::Show])
+        }
+        (Event::DialogClosed { choice }, State::Showing) => {
             *state = State::Done;
             let next = match choice {
                 Choice::Settings => Command::OpenSettings,
                 Choice::Quit => Command::Quit,
             };
-            Transition { holds_quit: false, commands: vec![Command::PersistShown, next] }
+            (false, vec![Command::PersistShown, next])
         }
-    }
+    };
+    Transition { holds_quit, commands }
 }
 
 /// Why the process is exiting (endsApp in packages/desktop/src/main/lifecycle/machine.ts:107):
@@ -152,26 +150,14 @@ fn sync_slot(s: &mut App) {
 
 fn dispatch(s: &mut App, event: Event, tx: &mut Tx) -> bool {
     sync_slot(s);
-    let tr = {
-        let slot = s.kernel.slots.get_mut(&NOTICE);
-        step(&mut slot.state, event)
-    };
-    let mut should_quit = false;
-    let mut should_open_settings = false;
+    let tr = step(&mut s.kernel.slots.get_mut(&NOTICE).state, event);
+    let (mut should_quit, mut should_open_settings) = (false, false);
     for cmd in tr.commands {
         match cmd {
-            Command::Show => {
-                tx.instant();
-            }
-            Command::PersistShown => {
-                s.change_settings(|st| st.background_notice_shown = true);
-            }
-            Command::Quit => {
-                should_quit = true;
-            }
-            Command::OpenSettings => {
-                should_open_settings = true;
-            }
+            Command::Show => tx.instant(),
+            Command::PersistShown => s.change_settings(|st| st.background_notice_shown = true),
+            Command::Quit => should_quit = true,
+            Command::OpenSettings => should_open_settings = true,
         }
     }
     if should_open_settings {
@@ -232,18 +218,12 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !is_open(s) {
         return false;
     }
-    match ev.key {
-        Key::Enter => {
-            choose(s, Choice::Quit, tx);
-            true
-        }
-        Key::Escape => {
-            // Matches Electron cancelId: 0 (Quit) in background-notice.ts:41-42.
-            choose(s, Choice::Quit, tx);
-            true
-        }
-        _ => false,
+    // Escape matches Electron cancelId: 0 (Quit) in background-notice.ts:41-42.
+    let quits = matches!(ev.key, Key::Enter | Key::Escape);
+    if quits {
+        choose(s, Choice::Quit, tx);
     }
+    quits
 }
 
 fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
@@ -251,7 +231,6 @@ fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         return Vec::new();
     }
     let title = t!("desktop.backgroundNotice.message");
-    let detail = t!("desktop.backgroundNotice.detail");
     let k = &kit(p);
     let open_settings = widgets::button(t!("desktop.backgroundNotice.openSettings"), ButtonVariant::Neutral)
         .on_press(|s: &mut App, tx: &mut Tx| choose(s, Choice::Settings, tx))
@@ -262,28 +241,12 @@ fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .build(k)
         .key("background-notice-quit")
         .autofocus();
-    let inner = col()
-        .w_full()
-        .clip_rounded(12.0)
-        .child(
-            col()
-                .key("background-notice-header")
-                .w_full()
-                .padding(16.0)
-                .gap(8.0)
-                .child(text(title).font(TITLE).color(p.text).wrap().w_full())
-                .child(text(detail).font(widgets::BODY).color(p.muted).wrap().w_full()),
-        )
-        .child(
-            row()
-                .key("background-notice-footer")
-                .w_full()
-                .padding(16.0)
-                .gap(8.0)
-                .child(spacer())
-                .child(open_settings)
-                .child(quit),
-        );
+    let band = |el: El| el.w_full().padding(16.0).gap(8.0);
+    let header = band(col().key("background-notice-header"))
+        .child(text(title).font(TITLE).color(p.text).wrap().w_full())
+        .child(text(t!("desktop.backgroundNotice.detail")).font(widgets::BODY).color(p.muted).wrap().w_full());
+    let footer = band(row().key("background-notice-footer")).child(spacer()).child(open_settings).child(quit);
+    let inner = col().w_full().clip_rounded(12.0).child(header).child(footer);
     let card = col()
         .key("background-notice-card")
         .role("dialog")
@@ -325,8 +288,7 @@ fn preview_notice(s: &mut App) {
     s.finish_stream();
     s.settings.keep_service_running = true;
     s.settings.background_notice_shown = false;
-    let slot = s.kernel.slots.get_mut(&NOTICE);
-    slot.state = State::Pending;
+    s.kernel.slots.get_mut(&NOTICE).state = State::Pending;
     let _ = dispatch(s, Event::QuitRequested { keep_running: true }, &mut Tx::default());
 }
 

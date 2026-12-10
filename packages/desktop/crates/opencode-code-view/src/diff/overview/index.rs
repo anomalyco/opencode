@@ -6,9 +6,7 @@ use std::ops::Range;
 
 use rune_kit::diff::{DiffMode, Line, LineKind, LineRef, Side};
 
-use super::{
-    BUCKETS, BandKind, MAX_TICKS, OverviewBand, OverviewTick, row_to_bucket, row_to_tick_bucket,
-};
+use super::{BUCKETS, BandKind, MAX_TICKS, OverviewBand, OverviewTick, row_to_bucket, row_to_tick_bucket};
 use crate::diff::state::DiffDocState;
 use crate::notes::LineNotes;
 
@@ -41,19 +39,11 @@ pub(super) struct OverviewIndex {
 
 impl OverviewIndex {
     pub(super) fn estimated_bytes(&self) -> usize {
-        let bands = self
-            .bands
-            .capacity()
-            .saturating_mul(size_of::<OverviewBand>());
-        let comments = self
-            .comments
-            .capacity()
-            .saturating_mul(size_of::<OverviewTick>());
-        let finds = self
-            .finds
-            .capacity()
-            .saturating_mul(size_of::<OverviewTick>());
-        bands.saturating_add(comments).saturating_add(finds)
+        let tick = size_of::<OverviewTick>();
+        let bands = self.bands.capacity().saturating_mul(size_of::<OverviewBand>());
+        bands
+            .saturating_add(self.comments.capacity().saturating_mul(tick))
+            .saturating_add(self.finds.capacity().saturating_mul(tick))
     }
 
     pub(super) fn is_empty_signals(&self) -> bool {
@@ -79,11 +69,7 @@ fn visible_file_range(doc: &DiffDocState) -> Range<usize> {
     }
 }
 
-pub(super) fn compute_key<S>(
-    s: &S,
-    doc: &DiffDocState,
-    notes: Option<&dyn LineNotes<S>>,
-) -> OverviewKey {
+pub(super) fn compute_key<S>(s: &S, doc: &DiffDocState, notes: Option<&dyn LineNotes<S>>) -> OverviewKey {
     let comments_rev = match notes {
         Some(n) => {
             let mut h = DefaultHasher::new();
@@ -134,13 +120,24 @@ impl ChangeRun {
         self.adds == 0 && self.dels == 0
     }
 
+    /// Extends the run with a changed (added or removed) line; context lines are ignored.
+    fn push(&mut self, line: &Line) {
+        let (first, last, count) = match line.kind {
+            LineKind::Added => (&mut self.first_add, &mut self.last_add, &mut self.adds),
+            LineKind::Removed => (&mut self.first_del, &mut self.last_del, &mut self.dels),
+            LineKind::Context => return,
+        };
+        if let Some(lr) = line_ref_of(line) {
+            first.get_or_insert(lr);
+            *last = Some(lr);
+        }
+        *count = count.saturating_add(1);
+    }
+
     fn bounds(&self, doc: &DiffDocState, file: usize) -> Option<(usize, usize)> {
         let mut lo = usize::MAX;
         let mut hi = 0usize;
-        for lr in [self.first_del, self.last_del, self.first_add, self.last_add]
-            .into_iter()
-            .flatten()
-        {
+        for lr in [self.first_del, self.last_del, self.first_add, self.last_add].into_iter().flatten() {
             if let Some(r) = doc.row_of_line(file, lr.side, lr.line) {
                 lo = lo.min(r);
                 hi = hi.max(r);
@@ -158,13 +155,7 @@ pub(super) fn build_index<S>(
 ) -> OverviewIndex {
     let total = doc.row_count();
     if total == 0 {
-        return OverviewIndex {
-            key,
-            row_count: 0,
-            bands: Vec::new(),
-            comments: Vec::new(),
-            finds: Vec::new(),
-        };
+        return OverviewIndex { key, row_count: 0, bands: Vec::new(), comments: Vec::new(), finds: Vec::new() };
     }
 
     let mut kind_mask = [0u8; BUCKETS];
@@ -183,12 +174,8 @@ pub(super) fn build_index<S>(
         };
         let (b0, b1) = (row_to_bucket(lo, total), row_to_bucket(hi, total));
         let span = (b1 - b0 + 1) as u32;
-        let ((aq, ar), (dq, dr)) = (
-            (run.adds / span, run.adds % span),
-            (run.dels / span, run.dels % span),
-        );
-        let mask =
-            (if run.adds > 0 { BIT_ADD } else { 0 }) | (if run.dels > 0 { BIT_DEL } else { 0 });
+        let ((aq, ar), (dq, dr)) = ((run.adds / span, run.adds % span), (run.dels / span, run.dels % span));
+        let mask = (if run.adds > 0 { BIT_ADD } else { 0 }) | (if run.dels > 0 { BIT_DEL } else { 0 });
         let anchor = (lo as u32).min(total.saturating_sub(1) as u32);
         for (off, b) in (b0..=b1).enumerate() {
             kind_mask[b] |= mask;
@@ -196,9 +183,7 @@ pub(super) fn build_index<S>(
             let dd = dq + u32::from((off as u32) < dr);
             add_counts[b] = add_counts[b].saturating_add(da.min(u32::from(u16::MAX)) as u16);
             del_counts[b] = del_counts[b].saturating_add(dd.min(u32::from(u16::MAX)) as u16);
-            if anchor < anchor_rows[b] {
-                anchor_rows[b] = anchor;
-            }
+            anchor_rows[b] = anchor_rows[b].min(anchor);
         }
     };
 
@@ -209,25 +194,11 @@ pub(super) fn build_index<S>(
         for hunk in &files[f].hunks {
             let mut run = ChangeRun::default();
             for line in &hunk.lines {
-                match line.kind {
-                    LineKind::Added => {
-                        if let Some(lr) = line_ref_of(line) {
-                            run.first_add.get_or_insert(lr);
-                            run.last_add = Some(lr);
-                        }
-                        run.adds = run.adds.saturating_add(1);
-                    }
-                    LineKind::Removed => {
-                        if let Some(lr) = line_ref_of(line) {
-                            run.first_del.get_or_insert(lr);
-                            run.last_del = Some(lr);
-                        }
-                        run.dels = run.dels.saturating_add(1);
-                    }
-                    LineKind::Context => {
-                        flush_run(f, &run);
-                        run = ChangeRun::default();
-                    }
+                if matches!(line.kind, LineKind::Context) {
+                    flush_run(f, &run);
+                    run = ChangeRun::default();
+                } else {
+                    run.push(line);
                 }
             }
             flush_run(f, &run);
@@ -285,8 +256,7 @@ pub(super) fn build_index<S>(
     let mut find_active = [false; MAX_TICKS];
     let mut last_hit: Option<(usize, Side, u32)> = None;
     for (f, side, line, active) in doc.find_hit_lines() {
-        if !range.contains(&f) || doc.collapsed(f) || (last_hit == Some((f, side, line)) && !active)
-        {
+        if !range.contains(&f) || doc.collapsed(f) || (last_hit == Some((f, side, line)) && !active) {
             continue;
         }
         last_hit = Some((f, side, line));
@@ -303,19 +273,10 @@ pub(super) fn build_index<S>(
     let mut finds = compact_ticks(&find_slots, Some(&find_active));
     finds.shrink_to_fit();
 
-    OverviewIndex {
-        key,
-        row_count: total,
-        bands,
-        comments,
-        finds,
-    }
+    OverviewIndex { key, row_count: total, bands, comments, finds }
 }
 
-fn compact_ticks(
-    slots: &[u32; MAX_TICKS],
-    active: Option<&[bool; MAX_TICKS]>,
-) -> Vec<OverviewTick> {
+fn compact_ticks(slots: &[u32; MAX_TICKS], active: Option<&[bool; MAX_TICKS]>) -> Vec<OverviewTick> {
     slots
         .iter()
         .enumerate()

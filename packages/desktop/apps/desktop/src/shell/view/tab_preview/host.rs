@@ -7,9 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::machine::{Effects, Seq};
-use rune::popup::{
-    PopupDismissReason, PopupFallbackReason, PopupHost, PopupNotification, PopupOutcome,
-};
+use rune::popup::{PopupDismissReason, PopupFallbackReason, PopupHost, PopupNotification, PopupOutcome};
 use rune::{Waker, WindowHandle};
 
 use super::machine::{
@@ -43,12 +41,28 @@ pub(super) struct PopupInner {
     pub(super) retry_wake: RetryWake,
 }
 
+#[derive(Default)]
 pub(super) struct ExecOutcome {
     pub(super) redraw_parent: bool,
     pub(super) rest_tab: Option<String>,
 }
 
+impl ExecOutcome {
+    /// Folds a later step's outcome into this one: any redraw request sticks and the newest
+    /// rested tab wins.
+    fn merge(&mut self, next: ExecOutcome) {
+        self.redraw_parent |= next.redraw_parent;
+        if next.rest_tab.is_some() {
+            self.rest_tab = next.rest_tab;
+        }
+    }
+}
+
 impl PopupInner {
+    fn step(&mut self, event: FloatingEvent<'_>) -> Effects<FloatingEffect> {
+        step_floating(&mut self.seq, &mut self.state, event)
+    }
+
     pub(super) fn nudge_wake(&self) {
         self.wake_epoch.set(self.wake_epoch.get().wrapping_add(1));
         if let Some(w) = &self.waker {
@@ -57,18 +71,11 @@ impl PopupInner {
     }
 
     pub(super) fn dismiss_floating(&mut self) -> Effects<FloatingEffect> {
-        step_floating(&mut self.seq, &mut self.state, FloatingEvent::Dismiss)
+        self.step(FloatingEvent::Dismiss)
     }
 
-    pub(super) fn sync_previewed_state(
-        &mut self,
-        active: Option<(&str, &str)>,
-    ) -> Effects<FloatingEffect> {
-        step_floating(
-            &mut self.seq,
-            &mut self.state,
-            FloatingEvent::SyncPreviewed(active),
-        )
+    pub(super) fn sync_previewed_state(&mut self, active: Option<(&str, &str)>) -> Effects<FloatingEffect> {
+        self.step(FloatingEvent::SyncPreviewed(active))
     }
 
     pub(super) fn flush_pending_release(&mut self) -> bool {
@@ -81,8 +88,7 @@ impl PopupInner {
     }
 
     pub(super) fn has_parent_candidate(&self, window_id: &str) -> bool {
-        self.parent.is_some()
-            || (!window_id.is_empty() && crate::windows::handle(window_id).is_some())
+        self.parent.is_some() || (!window_id.is_empty() && crate::windows::handle(window_id).is_some())
     }
 
     fn ensure_parent(&mut self, window_id: &str) -> Option<WindowHandle> {
@@ -98,11 +104,7 @@ impl PopupInner {
         None
     }
 
-    pub(super) fn bind_host_waker(
-        host: &mut PopupHost,
-        waker: Option<&Waker>,
-        epoch: &Rc<Cell<u64>>,
-    ) {
+    pub(super) fn bind_host_waker(host: &mut PopupHost, waker: Option<&Waker>, epoch: &Rc<Cell<u64>>) {
         if let Some(w) = waker.cloned() {
             let ep = Rc::clone(epoch);
             host.set_waker(move || {
@@ -124,26 +126,15 @@ impl PopupInner {
         self.host.as_mut()
     }
 
-    pub(super) fn run_effects(
-        &mut self,
-        window_id: &str,
-        effects: Effects<FloatingEffect>,
-    ) -> ExecOutcome {
-        let mut out = ExecOutcome {
-            redraw_parent: false,
-            rest_tab: None,
-        };
+    pub(super) fn run_effects(&mut self, window_id: &str, effects: Effects<FloatingEffect>) -> ExecOutcome {
+        let mut out = ExecOutcome::default();
         let mut queue: Vec<FloatingEffect> = effects.into_iter().collect();
         let mut idx = 0;
         while idx < queue.len() {
             let effect = std::mem::replace(&mut queue[idx], FloatingEffect::RequestParentRedraw);
             idx += 1;
             match effect {
-                FloatingEffect::OpenPopup {
-                    attempt,
-                    placement,
-                    card,
-                } => {
+                FloatingEffect::OpenPopup { attempt, placement, card } => {
                     let spec = build_spec(placement);
                     let outcome = match self.ensure_host(window_id) {
                         Some(host) => {
@@ -151,26 +142,12 @@ impl PopupInner {
                             host.set_srgb_blend(card.srgb_blend);
                             host.open_stateful(&spec, move |_| card, popup_card_view)
                         }
-                        None => {
-                            PopupOutcome::FallbackInWindow(PopupFallbackReason::ParentNotAvailable)
-                        }
+                        None => PopupOutcome::FallbackInWindow(PopupFallbackReason::ParentNotAvailable),
                     };
-                    let follow = match outcome {
-                        PopupOutcome::Native(handle) => step_floating(
-                            &mut self.seq,
-                            &mut self.state,
-                            FloatingEvent::OpenAccepted {
-                                attempt,
-                                popup_id: handle.id(),
-                            },
-                        ),
-                        PopupOutcome::FallbackInWindow(reason) => step_floating(
-                            &mut self.seq,
-                            &mut self.state,
-                            FloatingEvent::OpenDeclined { attempt, reason },
-                        ),
-                    };
-                    queue.extend(follow);
+                    queue.extend(self.step(match outcome {
+                        PopupOutcome::Native(handle) => FloatingEvent::OpenAccepted { attempt, popup_id: handle.id() },
+                        PopupOutcome::FallbackInWindow(reason) => FloatingEvent::OpenDeclined { attempt, reason },
+                    }));
                 }
                 FloatingEffect::UpdateCard { popup_id, card } => {
                     if let Some(host) = self.host.as_mut() {
@@ -181,30 +158,14 @@ impl PopupInner {
                         });
                     }
                 }
-                FloatingEffect::Reposition {
-                    attempt,
-                    popup_id,
-                    placement,
-                } => {
-                    let res = self
-                        .host
-                        .as_mut()
-                        .map(|h| h.reposition(popup_id, placement));
-                    match res {
+                FloatingEffect::Reposition { attempt, popup_id, placement } => {
+                    match self.host.as_mut().map(|h| h.reposition(popup_id, placement)) {
                         Some(Ok(_)) | None => {}
                         Some(Err(PopupFallbackReason::ParentPopupNotMapped)) => {
-                            queue.extend(step_floating(
-                                &mut self.seq,
-                                &mut self.state,
-                                FloatingEvent::RepositionNotMapped { attempt, popup_id },
-                            ));
+                            queue.extend(self.step(FloatingEvent::RepositionNotMapped { attempt, popup_id }));
                         }
                         Some(Err(_)) => {
-                            queue.extend(step_floating(
-                                &mut self.seq,
-                                &mut self.state,
-                                FloatingEvent::RepositionRejected { attempt, popup_id },
-                            ));
+                            queue.extend(self.step(FloatingEvent::RepositionRejected { attempt, popup_id }));
                         }
                     }
                 }
@@ -221,10 +182,7 @@ impl PopupInner {
     }
 
     pub(super) fn drain_notifications(&mut self, window_id: &str) -> ExecOutcome {
-        let mut out = ExecOutcome {
-            redraw_parent: false,
-            rest_tab: None,
-        };
+        let mut out = ExecOutcome::default();
         let Some(host) = self.host.as_mut() else {
             return out;
         };
@@ -233,88 +191,44 @@ impl PopupInner {
         let _ = host.take_parent_focus_restore();
         for note in notes {
             let effects = match note {
-                PopupNotification::Placed { id, .. } => step_floating(
-                    &mut self.seq,
-                    &mut self.state,
-                    FloatingEvent::Placed { popup_id: id },
-                ),
+                PopupNotification::Placed { id, .. } => self.step(FloatingEvent::Placed { popup_id: id }),
                 PopupNotification::RepositionUnsupported { id } => match &self.state {
                     FloatingState::Native(native) if native.popup_id == id => {
                         let attempt = native.attempt;
-                        step_floating(
-                            &mut self.seq,
-                            &mut self.state,
-                            FloatingEvent::RepositionRejected {
-                                attempt,
-                                popup_id: id,
-                            },
-                        )
+                        self.step(FloatingEvent::RepositionRejected { attempt, popup_id: id })
                     }
                     _ => Effects::none(),
                 },
-                PopupNotification::FallbackRequired { id, reason } => step_floating(
-                    &mut self.seq,
-                    &mut self.state,
-                    FloatingEvent::SurfaceFallback {
-                        popup_id: id,
-                        reason,
-                    },
-                ),
-                PopupNotification::Dismissed { id, reason } => step_floating(
-                    &mut self.seq,
-                    &mut self.state,
-                    FloatingEvent::HostDismissed {
-                        popup_id: id,
-                        reason,
-                    },
-                ),
+                PopupNotification::FallbackRequired { id, reason } => {
+                    self.step(FloatingEvent::SurfaceFallback { popup_id: id, reason })
+                }
+                PopupNotification::Dismissed { id, reason } => {
+                    self.step(FloatingEvent::HostDismissed { popup_id: id, reason })
+                }
                 _ => Effects::none(),
             };
             if !effects.is_empty() {
-                let step_out = self.run_effects(window_id, effects);
-                out.redraw_parent |= step_out.redraw_parent;
-                if step_out.rest_tab.is_some() {
-                    out.rest_tab = step_out.rest_tab;
-                }
+                out.merge(self.run_effects(window_id, effects));
             }
         }
         out
     }
 
     pub(super) fn flush_staged(&mut self, window_id: &str) -> ExecOutcome {
-        let mut out = ExecOutcome {
-            redraw_parent: false,
-            rest_tab: None,
-        };
-        match std::mem::take(&mut self.staged) {
-            StagedState::Idle => return out,
-            StagedState::DirtyDismiss => {
-                let effects = self.dismiss_floating();
-                let step_out = self.run_effects(window_id, effects);
-                out.redraw_parent |= step_out.redraw_parent;
-                out.rest_tab = step_out.rest_tab;
-            }
+        let effects = match std::mem::take(&mut self.staged) {
+            StagedState::Idle => return ExecOutcome::default(),
+            StagedState::DirtyDismiss => self.dismiss_floating(),
             StagedState::Dirty(desired) => {
                 if let Some(host) = self.ensure_host(window_id) {
                     host.set_scale_factor(desired.window_scale);
                     host.set_system_dark(desired.card.pal.dark);
                     host.set_srgb_blend(desired.card.srgb_blend);
                 }
-                let effects = step_floating(
-                    &mut self.seq,
-                    &mut self.state,
-                    FloatingEvent::SyncTarget(Some(&desired)),
-                );
-                let step_out = self.run_effects(window_id, effects);
-                out.redraw_parent |= step_out.redraw_parent;
-                out.rest_tab = step_out.rest_tab;
+                self.step(FloatingEvent::SyncTarget(Some(&desired)))
             }
-        }
-        let drained = self.drain_notifications(window_id);
-        out.redraw_parent |= drained.redraw_parent;
-        if drained.rest_tab.is_some() {
-            out.rest_tab = drained.rest_tab;
-        }
+        };
+        let mut out = self.run_effects(window_id, effects);
+        out.merge(self.drain_notifications(window_id));
         out
     }
 
