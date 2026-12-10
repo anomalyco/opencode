@@ -21,6 +21,7 @@ pub(super) struct ServerKeep<'a> {
     sessions_tracked: &'a Tracked<Vec<SessionInfo>>,
     sessions: &'a [SessionInfo],
     catalog: Option<&'a crate::session_catalog::Catalog>,
+    lineage: (u64, u64),
     parents: OnceCell<HashMap<&'a str, Option<&'a str>>>,
 }
 
@@ -31,6 +32,7 @@ impl<'a> ServerKeep<'a> {
         opening: Option<&'a crate::session_pages::Opening>, running: &'a HashSet<String>,
         other_shown: &'a [String], starts: &'a crate::new_session::Starts,
         sessions_tracked: &'a Tracked<Vec<SessionInfo>>, catalog: Option<&'a crate::session_catalog::Catalog>,
+        lineage: (u64, u64),
     ) -> Self {
         let route_id = match route { Route::Session { server, id } if server == srv => Some(id.as_str()), _ => None };
         let open_id = opening.and_then(|o| match &o.from { Route::Session { server, id } if server == srv => Some(id.as_str()), _ => None });
@@ -39,14 +41,14 @@ impl<'a> ServerKeep<'a> {
             .chain(running.iter().map(String::as_str))
             .chain(other_shown.iter().map(String::as_str))
             .collect();
-        Self { shown, starts, sessions_tracked, sessions: Tracked::untracked(sessions_tracked), catalog, parents: OnceCell::new() }
+        Self { shown, starts, sessions_tracked, sessions: Tracked::untracked(sessions_tracked), catalog, lineage, parents: OnceCell::new() }
     }
 
     fn parent_of(&self, id: &str) -> Option<&'a str> {
         if self.sessions.len() < crate::session_catalog::THRESHOLD {
             return self.sessions.iter().find(|s| s.id == id)?.parent.as_deref();
         }
-        if let Some(hit) = self.catalog.and_then(|c| c.lookup_cached_index(self.sessions_tracked, id)) {
+        if let Some(hit) = self.catalog.and_then(|c| c.lookup_cached_index(self.sessions_tracked, id, self.lineage)) {
             return hit.and_then(|i| self.sessions[i].parent.as_deref());
         }
         let map = self.parents.get_or_init(|| {
@@ -115,6 +117,7 @@ pub(super) fn collect_all_kept(s: &mut App, keys: &[ServerKey], need_dirs: bool)
                 Tracked::untracked(&s.opening).as_ref(), Tracked::untracked(&s.running), &other,
                 Tracked::untracked(&s.queue.starts), &s.sessions,
                 s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG),
+                crate::session_cost::sessions_lineage_version(s),
             );
             keep.extend_all(&mut kept_ids, need_dirs.then_some(&mut keep_dirs));
         });

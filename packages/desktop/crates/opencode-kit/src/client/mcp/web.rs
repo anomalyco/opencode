@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use rune_core::Waker;
@@ -16,7 +16,7 @@ use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 
-use super::{ClientMcpOptions, Conn, McpCall, Outbox, Shared, handle_frame, lock, outbound_message, transition};
+use super::{CallSink, ClientMcpOptions, Conn, Outbox, Shared, handle_frame, lock, outbound_message, transition};
 use crate::client::{Server, encode_component};
 
 /// WebSocket lifecycle from the page's event listeners (`onopen`, `onclose`, `onerror`).
@@ -101,7 +101,7 @@ enum Ticket {
 }
 
 /// Dials, serves and redials with backoff until the handle closes or the app stops taking calls.
-pub(super) fn start(server: Server, options: ClientMcpOptions, calls: Sender<McpCall>, waker: Waker, shared: Arc<Shared>) {
+pub(super) fn start(server: Server, options: ClientMcpOptions, calls: CallSink, waker: Waker, shared: Arc<Shared>) {
     wasm_bindgen_futures::spawn_local(async move {
         let mut delay = options.reconnect_min;
         loop {
@@ -125,7 +125,7 @@ pub(super) fn start(server: Server, options: ClientMcpOptions, calls: Sender<Mcp
                 }
             };
             let url = format!("{}&ticket={}", server.client_mcp_url(&options.directory, &options.name), encode_component(&ticket));
-            let (initialized, stop) = serve(&url, &options, &calls, &waker, &shared).await;
+            let (initialized, stop) = serve(&server, &url, &options, &calls, &waker, &shared).await;
             if stop {
                 lock(&shared.state).conn = Conn::Closed;
                 waker();
@@ -144,7 +144,7 @@ pub(super) fn start(server: Server, options: ClientMcpOptions, calls: Sender<Mcp
 
 /// One socket's life: `(initialized, stop)`, `stop` when the handle closed or the app stopped
 /// taking calls.
-async fn serve(url: &str, options: &ClientMcpOptions, calls: &Sender<McpCall>, waker: &Waker, shared: &Shared) -> (bool, bool) {
+async fn serve(server: &Server, url: &str, options: &ClientMcpOptions, calls: &CallSink, waker: &Waker, shared: &Shared) -> (bool, bool) {
     let Ok(ws) = web_sys::WebSocket::new(url) else { return (false, false) };
     let events = Rc::new(RefCell::new(Events::default()));
     let on_open = { let events = events.clone(); Closure::<dyn FnMut()>::new(move || dispatch(&events, SocketEvent::Open)) };
@@ -163,7 +163,7 @@ async fn serve(url: &str, options: &ClientMcpOptions, calls: &Sender<McpCall>, w
     ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
     let bell = NEXT_BELL.with(|n| n.replace(n.get() + 1));
     BELLS.with(|b| b.borrow_mut().insert(bell, Rc::downgrade(&events)));
-    let result = run(&ws, &events, bell, options, calls, waker, shared).await;
+    let result = run(server, &ws, &events, bell, options, calls, waker, shared).await;
     BELLS.with(|b| b.borrow_mut().remove(&bell));
     ws.set_onopen(None);
     ws.set_onclose(None);
@@ -175,7 +175,8 @@ async fn serve(url: &str, options: &ClientMcpOptions, calls: &Sender<McpCall>, w
     result
 }
 
-async fn run(ws: &web_sys::WebSocket, events: &Rc<RefCell<Events>>, bell: u64, options: &ClientMcpOptions, calls: &Sender<McpCall>, waker: &Waker, shared: &Shared) -> (bool, bool) {
+#[allow(clippy::too_many_arguments)]
+async fn run(server: &Server, ws: &web_sys::WebSocket, events: &Rc<RefCell<Events>>, bell: u64, options: &ClientMcpOptions, calls: &CallSink, waker: &Waker, shared: &Shared) -> (bool, bool) {
     let dialed = rune_core::time::Instant::now();
     loop {
         match events.borrow().state {
@@ -208,7 +209,7 @@ async fn run(ws: &web_sys::WebSocket, events: &Rc<RefCell<Events>>, bell: u64, o
         let frames: Vec<String> = events.borrow_mut().frames.drain(..).collect();
         for raw in frames {
             let mut send = |m: &Value| ws.send_with_str(&m.to_string()).is_ok();
-            if !handle_frame(&mut send, &raw, options, calls, waker, shared, &out_tx, &mut in_flight, &mut initialized) {
+            if !handle_frame(server, &mut send, &raw, options, calls, waker, shared, &out_tx, &mut in_flight, &mut initialized) {
                 return (initialized, true);
             }
         }

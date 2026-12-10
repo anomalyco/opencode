@@ -742,6 +742,7 @@ fn sweep_current_server(
             &active_server, tabs, route, Tracked::untracked(&s.opening).as_ref(),
             Tracked::untracked(&s.running), &other_shown, Tracked::untracked(&s.queue.starts),
             &s.sessions, s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG),
+            crate::session_cost::sessions_lineage_version(s),
         );
         let gone: Vec<String> = if other_unreported {
             Vec::new()

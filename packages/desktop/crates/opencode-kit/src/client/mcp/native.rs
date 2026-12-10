@@ -3,7 +3,7 @@
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use rune_core::Waker;
@@ -17,7 +17,7 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
 use super::protocol::{handle_frame, outbound_message};
-use super::{CONNECT_TIMEOUT, ClientMcpOptions, Conn, McpCall, Outbound, Outbox, Shared, lock, transition};
+use super::{CONNECT_TIMEOUT, CallSink, ClientMcpOptions, Conn, Outbound, Outbox, Shared, lock, transition};
 use crate::client::Server;
 use crate::client::polled::{PolledSocket, PolledWebSocket, tcp_ref};
 
@@ -190,7 +190,7 @@ fn resolve_ws_addr(url: &str) -> Option<SocketAddr> {
     host_port.to_socket_addrs().ok()?.next()
 }
 
-pub(super) fn run_worker(server: Server, options: ClientMcpOptions, calls: Sender<McpCall>, waker: Waker, shared: Arc<Shared>) {
+pub(super) fn run_worker(server: Server, options: ClientMcpOptions, calls: CallSink, waker: Waker, shared: Arc<Shared>) {
     let url = server.client_mcp_url(&options.directory, &options.name);
     let mut delay = options.reconnect_min;
     let mut idle = McpIdle::Clean { last: None };
@@ -252,7 +252,7 @@ pub(super) fn run_worker(server: Server, options: ClientMcpOptions, calls: Sende
         }
 
         let mut initialized = false;
-        let disconnected = serve_socket(&mut ws, &options, &calls, &waker, &shared, &out, &out_rx, &mut initialized, &mut idle);
+        let disconnected = serve_socket(&server, &mut ws, &options, &calls, &waker, &shared, &out, &out_rx, &mut initialized, &mut idle);
         ws.delete();
         if initialized {
             delay = options.reconnect_min;
@@ -287,9 +287,10 @@ enum LoopExit {
 
 #[allow(clippy::too_many_arguments)]
 fn serve_socket(
+    server: &Server,
     ws: &mut PolledWebSocket,
     options: &ClientMcpOptions,
-    calls: &Sender<McpCall>,
+    calls: &CallSink,
     waker: &Waker,
     shared: &Shared,
     out: &Outbox,
@@ -317,14 +318,14 @@ fn serve_socket(
         match ws.read() {
             Ok(Message::Text(text)) => {
                 let _ = step_mcp_idle(idle, McpIdleEvent::Worked);
-                if !handle_frame(&mut |m| send_json(ws, m), text.as_str(), options, calls, waker, shared, out, &mut in_flight, initialized) {
+                if !handle_frame(server, &mut |m| send_json(ws, m), text.as_str(), options, calls, waker, shared, out, &mut in_flight, initialized) {
                     return LoopExit::ReceiverDropped;
                 }
             }
             Ok(Message::Binary(bytes)) => {
                 let _ = step_mcp_idle(idle, McpIdleEvent::Worked);
                 if let Ok(text) = std::str::from_utf8(&bytes)
-                    && !handle_frame(&mut |m| send_json(ws, m), text, options, calls, waker, shared, out, &mut in_flight, initialized)
+                    && !handle_frame(server, &mut |m| send_json(ws, m), text, options, calls, waker, shared, out, &mut in_flight, initialized)
                 {
                     return LoopExit::ReceiverDropped;
                 }

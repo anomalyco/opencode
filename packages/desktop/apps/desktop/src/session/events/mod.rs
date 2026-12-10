@@ -385,7 +385,7 @@ impl App {
         if ty == "session.renamed" && let Some(title) = data["title"].as_str() && let Some(idx) = self.session_index(&sid)
             && rune::Tracked::untracked(&self.sessions)[idx].title.as_ref() != title
         {
-            self.sessions[idx].title = Box::from(title);
+            self.write_session_meta_at(idx, |s| s.title = Box::from(title));
             done.renamed = true;
         }
         // The session runs in another folder now, and maybe another project (`session.moved` in
@@ -399,7 +399,7 @@ impl App {
         // A desktop attached to the session's browser, or the last one let it go (`data.ts`).
         if ty == "session.permissions" && let Some(idx) = self.session_index(&sid) {
             let next = opencode_kit::model::BrowserGrant::of(&data["permissions"]);
-            if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.sessions[idx].browser = next; }
+            if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.write_session_meta_at(idx, |s| s.browser = next); }
         }
         if crate::recent_page::reloads_on(ty, data) {
             self.schedule_recent_reload();
@@ -439,7 +439,7 @@ impl App {
                 // The run's start, as the server stamps `time.busy`: the inbox's Working age.
                 if let Some(idx) = self.session_index(sid) {
                     let busy = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
-                    if rune::Tracked::untracked(&self.sessions)[idx].busy != busy { self.sessions[idx].busy = busy; }
+                    if rune::Tracked::untracked(&self.sessions)[idx].busy != busy { self.write_session_meta_at(idx, |s| s.busy = busy); }
                 }
                 !rune::Tracked::untracked(&self.running).contains(sid) && self.running.insert(sid.to_owned())
             }
@@ -453,7 +453,7 @@ impl App {
                 }
                 if let Some(idx) = self.session_index(sid) {
                     let idle = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
-                    if rune::Tracked::untracked(&self.sessions)[idx].idle != idle { self.sessions[idx].idle = idle; }
+                    if rune::Tracked::untracked(&self.sessions)[idx].idle != idle { self.write_session_meta_at(idx, |s| s.idle = idle); }
                 }
                 // The server's own idle mark, like Desktop's re-read after a run ends.
                 if let Source::Live { requests: Some(r), .. } = &*self.source {
@@ -473,7 +473,7 @@ impl App {
                 let old = rune::Tracked::untracked(&self.sessions)[idx].viewed;
                 let resolved = old.max(idle);
                 if resolved == old { return false; }
-                self.sessions[idx].viewed = resolved;
+                self.write_session_meta_at(idx, |s| s.viewed = resolved);
                 true
             }
             "permission.asked" | "form.created" => {
@@ -502,8 +502,8 @@ impl App {
         let Some(next) = crate::rewind::reported(ty, data) else { return (false, false) };
         let (mut changed, mut reread_inbox) = (false, false);
         let boundary = next.clone();
-        if let Some(info) = self.sessions.iter_mut().find(|i| i.id == sid) && info.revert() != next.as_deref() {
-            info.set_revert(next);
+        if let Some(idx) = self.session_index(sid) && rune::Tracked::untracked(&self.sessions)[idx].revert() != next.as_deref() {
+            self.write_session_meta_at(idx, |info| info.set_revert(next));
             changed = true;
         }
         if let Some(b) = boundary.as_deref() { self.unpack_cold_for_revert(sid, b); }
@@ -713,14 +713,12 @@ impl App {
     fn revert_landed(&mut self, ty: &str, data: &Value, sid: &str) -> bool {
         let mut changed = false;
         if let Some(next) = crate::rewind::landed(self, ty, data, sid)
-            && let Some(info) = self.sessions.iter_mut().find(|i| i.id == sid)
-            && info.revert() != next.as_deref()
+            && let Some(idx) = self.session_index(sid)
+            && rune::Tracked::untracked(&self.sessions)[idx].revert() != next.as_deref()
         {
             let boundary = next.clone();
-            info.set_revert(next);
-            if let Some(b) = boundary.as_deref() {
-                self.unpack_cold_for_revert(sid, b);
-            }
+            self.write_session_meta_at(idx, |info| info.set_revert(next));
+            if let Some(b) = boundary.as_deref() { self.unpack_cold_for_revert(sid, b); }
             crate::windows::peer::touch(self);
             changed = true;
         }
@@ -777,19 +775,17 @@ impl App {
                 let Some(idx) = self.session_index(sid) else { return false };
                 let next = opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]);
                 if rune::Tracked::untracked(&self.sessions)[idx].metadata == next { return false; }
-                self.sessions[idx].metadata = next;
+                self.write_session_meta_at(idx, |s| s.metadata = next);
                 true
             }
             "session.archived" => {
-                let Some(i) = self.sessions.iter_mut().find(|i| i.id == sid) else {
-                    if !data["parentID"].as_str().is_some_and(|p| !p.is_empty()) {
-                        crate::inbox_model::reset_archived(self);
-                    }
+                let Some(idx) = self.session_index(sid) else {
+                    if !data["parentID"].as_str().is_some_and(|p| !p.is_empty()) { crate::inbox_model::reset_archived(self); }
                     return false;
                 };
-                i.archived = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
-                let info = i.clone();
-                self.inbox_file(info);
+                let at = opencode_kit::model::OptTimestamp::some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
+                self.write_session_meta_at(idx, |i| i.archived = at);
+                self.inbox_file(rune::Tracked::untracked(&self.sessions)[idx].clone());
                 true
             }
             _ => false,

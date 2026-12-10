@@ -230,6 +230,12 @@ impl Checkout {
         self.state.snaps.get(&(server.clone(), id.to_owned())).and_then(|s| s.status)
     }
 
+    /// Whether tab `id`'s session family was actively busy on `server` as of its last snapshot
+    /// (untracked, independent of foreground `Attention` badge hiding).
+    pub fn snap_busy(&self, server: &ServerKey, id: &str) -> bool {
+        self.state_untracked().snaps.get(&(server.clone(), id.to_owned())).is_some_and(|s| s.busy)
+    }
+
     /// Tab `id`'s project on `server` (its session's, else its folder's), as of when the window
     /// last worked against it.
     pub fn project(&self, server: &ServerKey, id: &str) -> Option<&Project> {

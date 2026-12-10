@@ -444,10 +444,14 @@ pub(super) fn dispose_keys(app: &mut App, drop_keys: Vec<Key>, grant: GrantOnDis
             .filter(|&idx| rune::Tracked::untracked(&app.sessions)[idx].browser == BrowserGrant::Held)
             .collect();
         if !clear_indices.is_empty() {
+            let cell_id = rune::Tracked::id(&app.sessions);
+            let before = rune::Tracked::version(&app.sessions);
             let sessions = &mut *app.sessions;
             for idx in clear_indices {
                 sessions[idx].browser = BrowserGrant::Free;
             }
+            let after = rune::Tracked::version(&app.sessions);
+            crate::session_cost::record_non_cost_lineage_bump(app, cell_id, before, after);
             crate::windows::peer::touch(app);
         }
     }

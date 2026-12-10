@@ -6,7 +6,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
@@ -337,16 +337,21 @@ pub(super) fn resolve_root<'a>(sid: &'a str, parents: &HashMap<&'a str, Option<&
     cur
 }
 
-pub(super) fn fetch_chain(server: &opencode_kit::client::Server, sid: &str, cache: &mut HashMap<(String, String), Option<String>>) {
-    if cache.len() > 512 {
-        cache.clear();
-    }
+pub(super) fn fetch_chain(
+    server: &opencode_kit::client::Server,
+    sid: &str,
+    cache: &Mutex<super::router::ParentCache>,
+) {
+    let ep = server.endpoint_key();
     let mut cur = sid.to_owned();
     for _ in 0..8 {
-        let key = (server.base.clone(), cur.clone());
-        if let Some(cached) = cache.get(&key) {
+        let key = (ep.clone(), cur.clone());
+        if let Some(cached) = super::lock(cache).get(&key).cloned() {
             match cached {
-                Some(next) => { cur = next.clone(); continue; }
+                Some(next) => {
+                    cur = next;
+                    continue;
+                }
                 None => break,
             }
         }
@@ -355,7 +360,13 @@ pub(super) fn fetch_chain(server: &opencode_kit::client::Server, sid: &str, cach
         };
         let data = v.get("data").unwrap_or(&v);
         let parent = data["parentID"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-        cache.insert(key, parent.clone());
+        {
+            let mut guard = super::lock(cache);
+            if guard.len() > 512 {
+                guard.clear();
+            }
+            guard.insert(key, parent.clone());
+        }
         match parent {
             Some(next) if next != cur => cur = next,
             _ => break,

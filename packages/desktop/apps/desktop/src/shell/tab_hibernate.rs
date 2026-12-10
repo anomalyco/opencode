@@ -601,7 +601,7 @@ fn backfill_subagent_model(s: &mut App, sid: &str) {
     }) else {
         return;
     };
-    s.sessions[idx].model = Some(model);
+    s.write_session_meta_at(idx, |i| i.model = Some(model));
 }
 
 fn min_due(a: Option<f64>, b: Option<f64>) -> Option<f64> {

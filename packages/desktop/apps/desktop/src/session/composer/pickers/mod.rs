@@ -247,13 +247,20 @@ impl App {
                 (!model.id.is_empty(), None, Some(model))
             }
         };
-        let (agent, model) = if let Some(info) = self.sessions.iter_mut().find(|s| s.id == sid) {
-            if let Some(a) = &event_agent && !a.is_empty() {
-                info.agent = opencode_kit::model::intern_agent_opt(a);
+        let (agent, model) = if let Some(idx) = self.session_index(sid) {
+            let set_agent = event_agent.as_deref().filter(|a| !a.is_empty());
+            let set_model = event_model.filter(|m| !m.id.is_empty());
+            if set_agent.is_some() || set_model.is_some() {
+                self.write_session_meta_at(idx, |info| {
+                    if let Some(a) = set_agent {
+                        info.agent = opencode_kit::model::intern_agent_opt(a);
+                    }
+                    if let Some(m) = set_model {
+                        info.model = opencode_kit::model::intern_model_opt(m);
+                    }
+                });
             }
-            if let Some(m) = event_model && !m.id.is_empty() {
-                info.model = opencode_kit::model::intern_model_opt(m);
-            }
+            let info = &rune::Tracked::untracked(&self.sessions)[idx];
             (info.agent.as_str().to_owned(), info.model.as_deref().cloned().unwrap_or_default())
         } else if has_durable {
             (event_agent.unwrap_or_default(), event_model.unwrap_or_default())

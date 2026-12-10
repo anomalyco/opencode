@@ -222,6 +222,20 @@ impl Drop for McpCall {
     }
 }
 
+pub(super) enum CallSink {
+    Direct(Sender<McpCall>),
+    WithServer(Sender<(Server, McpCall)>),
+}
+
+impl CallSink {
+    pub(super) fn send(&self, server: &Server, call: McpCall) -> bool {
+        match self {
+            Self::Direct(tx) => tx.send(call).is_ok(),
+            Self::WithServer(tx) => tx.send((server.clone(), call)).is_ok(),
+        }
+    }
+}
+
 pub(super) struct Shared {
     state: Mutex<InnerState>,
     cv: Condvar,
@@ -370,6 +384,15 @@ impl Server {
 
     /// Connects a client MCP WebSocket forwarding incoming `tools/call` requests into `calls`.
     pub fn connect_client_mcp_with(&self, options: ClientMcpOptions, calls: Sender<McpCall>, waker: Waker) -> ClientMcp {
+        self.connect_client_mcp_sink(options, CallSink::Direct(calls), waker)
+    }
+
+    /// Connects a client MCP WebSocket forwarding `(server, call)` pairs into a shared router channel.
+    pub fn connect_client_mcp_routed(&self, options: ClientMcpOptions, calls: Sender<(Server, McpCall)>, waker: Waker) -> ClientMcp {
+        self.connect_client_mcp_sink(options, CallSink::WithServer(calls), waker)
+    }
+
+    fn connect_client_mcp_sink(&self, options: ClientMcpOptions, calls: CallSink, waker: Waker) -> ClientMcp {
         let shared = Arc::new(Shared {
             state: Mutex::new(InnerState { conn: Conn::Dialing, tools: options.tools.clone(), tools_gen: 0 }),
             cv: Condvar::new(),

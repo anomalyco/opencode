@@ -623,7 +623,7 @@ impl App {
     pub fn session_untracked(&self, id: &str) -> Option<&SessionInfo> {
         let sessions = Tracked::untracked(&self.sessions);
         if sessions.len() >= session_catalog::THRESHOLD {
-            return self.kernel.slots.untracked(&session_catalog::CATALOG).lookup_index_untracked(&self.sessions, id).map(|i| &sessions[i]);
+            return self.kernel.slots.untracked(&session_catalog::CATALOG).lookup_index_untracked(&self.sessions, id, crate::session_cost::sessions_catalog_epochs(self)).map(|i| &sessions[i]);
         }
         sessions.iter().find(|s| s.id == id)
     }

@@ -17,7 +17,7 @@ pub mod server_machine;
 pub mod types;
 pub mod window;
 
-pub use catalog::Catalog;
+pub use catalog::{Catalog, CatalogEpochs, CostDelta};
 pub use draft::{Entry, SavedDraft};
 pub use types::{
     ContextFile, DockPlacement, NotifyKind, NotifyKinds, SendResult, TabStatus, TabSummary,

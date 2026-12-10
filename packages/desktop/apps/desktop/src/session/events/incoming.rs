@@ -247,8 +247,37 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                         || old.agent != info.agent;
                     let any = meta || !crate::session_cost::session_info_eq(old, &info);
                     if any {
+                        let same_lineage = old.parent == info.parent && old.directory == info.directory;
+                        let old_cost = old.cost;
+                        let new_cost = info.cost;
+                        let same_cost = old_cost.to_bits() == new_cost.to_bits();
                         info.id = old.id.clone();
+                        let cell_id = rune::Tracked::id(&s.sessions);
+                        let before = rune::Tracked::version(&s.sessions);
+                        let before_cost_epoch = crate::session_cost::sessions_cost_version(s);
                         s.sessions[idx] = info;
+                        let after = rune::Tracked::version(&s.sessions);
+                        if same_lineage {
+                            if same_cost {
+                                crate::session_cost::record_non_cost_lineage_bump(s, cell_id, before, after);
+                            } else {
+                                crate::session_cost::record_non_lineage_bump(s, cell_id, before, after);
+                                if let Some(catalog) = s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG) {
+                                    let after_epochs = crate::session_cost::sessions_catalog_epochs(s);
+                                    catalog.note_cost_delta(
+                                        &s.sessions,
+                                        crate::session_catalog::CostDelta {
+                                            idx,
+                                            old_cost,
+                                            new_cost,
+                                            before_ver: before,
+                                            before_cost_epoch,
+                                            after_epochs,
+                                        },
+                                    );
+                                }
+                            }
+                        }
                     }
                     (any, meta)
                 }

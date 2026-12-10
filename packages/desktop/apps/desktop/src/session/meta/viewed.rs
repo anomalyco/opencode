@@ -195,9 +195,13 @@ fn send(s: &App, root: &str, idle: i64, attempt: u32) -> bool {
 pub fn mark(s: &mut App, id: &str) {
     let root = s.root_of(id).to_owned();
     let Some(idle) = s.session(&root).filter(|i| i.unread()).and_then(|i| i.idle.get()) else { return };
+    let cell_id = rune::Tracked::id(&s.sessions);
+    let before = rune::Tracked::version(&s.sessions);
     for info in s.sessions.iter_mut().filter(|i| i.id == root) {
         info.viewed = opencode_kit::model::OptTimestamp::some(idle);
     }
+    let after = rune::Tracked::version(&s.sessions);
+    crate::session_cost::record_non_cost_lineage_bump(s, cell_id, before, after);
     crate::windows::peer::touch(s);
     if matches!(*s.source, Source::Live { .. }) && s.fixture_run.stage.is_none() {
         dispatch(s, &root, Event::View { idle });

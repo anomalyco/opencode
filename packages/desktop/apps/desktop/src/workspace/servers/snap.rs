@@ -22,6 +22,9 @@ pub(super) struct Snap {
     pub(super) project: Option<Project>,
     /// Its server has its session.
     pub(super) known: bool,
+    /// Whether this tab's session family was actively busy (running, inbox pending, or permission)
+    /// once `active_sync` settled, independent of foreground badge hiding (`status_here`).
+    pub(super) busy: bool,
 }
 
 fn same_project(a: &Project, b: &Project) -> bool {
@@ -35,6 +38,7 @@ impl PartialEq for Snap {
         self.read_menu == other.read_menu
             && self.status == other.status
             && self.known == other.known
+            && self.busy == other.busy
             && match (&self.project, &other.project) {
                 (Some(a), Some(b)) => same_project(a, b),
                 (None, None) => true,
@@ -60,6 +64,7 @@ pub(super) struct TabSnapStamp {
     menus: CellVer,
     project_sandboxes_ver: u64,
     unread_gen: u64,
+    synced: bool,
 }
 
 /// Input stamp for deciding whether `background` needs to refresh `inbox_model::snap` on `key`.
@@ -113,6 +118,7 @@ pub(super) fn tab_stamp(s: &App) -> TabSnapStamp {
         menus: slot(s, &crate::session_menu::MENUS),
         project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
         unread_gen: crate::session_menu::unread::current_generation(),
+        synced: Tracked::untracked(&s.stops).active_sync.synced(),
     }
 }
 
@@ -191,6 +197,7 @@ fn refresh_tabs(s: &mut App, key: &ServerKey, stamp: TabSnapStamp) -> (bool, boo
 
 fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
     let mut changed = false;
+    let synced = Tracked::untracked(&s.stops).active_sync.synced();
     let ids: Vec<String> = Tracked::untracked(&s.tabs)
         .iter()
         .filter(|t| !t.is_draft() && t.server == *key)
@@ -216,8 +223,9 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
         let project = s.session(&id).and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(&dir)).cloned();
         let known = s.session(&id).is_some();
         let marks = s.marks(s.root_of(&id));
+        let busy = synced && s.family_busy(&id);
         let read_menu = (!marks.attention && !marks.busy && (marks.unread || s.session(&id).is_some_and(|i| i.idle.is_some()))).then_some(marks.unread);
-        changed |= upsert_snap(s, key, id, Snap { status, project, known, read_menu });
+        changed |= upsert_snap(s, key, id, Snap { status, project, known, read_menu, busy });
     }
     // A draft's project is its folder's on its own server (official
     // `packages/app/src/shell/titlebar/auto-tab-sections.tsx:39-42`): kept too, so its tab stays

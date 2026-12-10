@@ -72,7 +72,7 @@ fn partition(s: &App) -> (Vec<&SessionInfo>, Vec<&SessionInfo>, bool) {
                 .filter_map(|k| super::state::split(k))
                 .filter(|(server, _)| *server == here.as_str())
                 .filter_map(|(_, id)| if sessions.len() >= crate::session_catalog::THRESHOLD {
-                    s.kernel.slots.untracked(&crate::session_catalog::CATALOG).lookup_index_untracked(&s.sessions, id)
+                    s.kernel.slots.untracked(&crate::session_catalog::CATALOG).lookup_index_untracked(&s.sessions, id, crate::session_cost::sessions_catalog_epochs(s))
                 } else { sessions.iter().position(|x| x.id == id) })
                 .filter(|&i| sessions[i].archived.is_none() && shown(&sessions[i]))
                 .collect();
