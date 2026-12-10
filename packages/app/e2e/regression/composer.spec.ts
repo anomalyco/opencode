@@ -434,10 +434,17 @@ for (const action of ["tray", "picker"] as const) {
     await expect(modelButton).toContainText("GLM-5 Go")
 
     // The refusal OpenCode Console sends a Go subscriber at a limit, as core records it.
+    const goPage = "https://opencode.ai/console/wrk_go_limit/go"
+
+    // Console offers the workspace's next step, Use balance, in the refusal's metadata.
     const body = {
       type: "error",
       error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" },
-      metadata: { workspace: "wrk_go_limit", limitName: "5 hour" },
+      metadata: {
+        workspace: "wrk_go_limit",
+        limitName: "5 hour",
+        action: { kind: "extra_usage", url: `${goPage}?use_balance=1` },
+      },
     }
 
     await view.push([
@@ -462,18 +469,18 @@ for (const action of ["tray", "picker"] as const) {
     ])
 
     const tray = page.locator('[data-component="session-go-limit-tray"]')
-    await expect(tray).toContainText(/Go 5 hour usage limit reached\. It resets at .+?\./)
+    await expect(tray).toContainText(/Go 5-hour limit reached\. It resets at .+?\./)
     await expect(
-      page.getByRole("status").filter({ hasText: /^You've reached your OpenCode Go usage limit\. It resets at / }),
+      page.getByRole("status").filter({ hasText: /^You've reached your OpenCode Go 5-hour limit\. It resets at / }),
     ).toBeVisible()
     await expect(view.editor).toHaveText("Refactor the parser")
     await expect(page.getByText("OpenCode Go 5 hour usage limit reached.")).toHaveCount(0)
     await expect(page.getByRole("dialog")).toHaveCount(0)
 
-    // Extra Usage is turned on from the workspace's Go page in OpenCode Console.
+    // Use balance is turned on from the workspace's Go page in OpenCode Console.
     const popup = page.waitForEvent("popup")
-    await tray.getByRole("button", { name: "Turn on Extra Usage", exact: true }).click()
-    await expect(await popup).toHaveURL("https://opencode.ai/console/wrk_go_limit/go")
+    await tray.getByRole("button", { name: "Turn on Use balance", exact: true }).click()
+    await expect(await popup).toHaveURL(`${goPage}?use_balance=1`)
 
     if (action === "tray") await tray.getByRole("button", { name: "Switch to a free model", exact: true }).click()
 
@@ -490,7 +497,7 @@ for (const action of ["tray", "picker"] as const) {
   })
 }
 
-test("with go_notices, a Go refusal's timeline line keeps Console's step after a reload", async ({ page, context }) => {
+test("a Go refusal's timeline line keeps Console's step after a reload", async ({ page, context }) => {
   await page.clock.setFixedTime(T0)
   await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
   const sessionID = "ses_go_step"
@@ -529,7 +536,6 @@ test("with go_notices, a Go refusal's timeline line keeps Console's step after a
 
   await openSession(page, {
     name: "GoStep",
-    flags: { go_notices: true },
     sessions: [{ id: sessionID, agent: "build", model }],
     pageMessages: () => ({
       items: [{ id: "msg_go_step_user", type: "user", text: "Refactor the parser", time: { created: T0 } }, refused],
@@ -550,20 +556,19 @@ test("with go_notices, a Go refusal's timeline line keeps Console's step after a
 })
 
 for (const width of [1440, 1024]) {
-  test(`with go_notices at ${width}px, Go's refusals and limits offer the steps OpenCode Console sends in full`, async ({
+  test(`at ${width}px, Go's refusals and limits offer the steps OpenCode Console sends in full`, async ({
     page,
     context,
   }) => {
     await page.setViewportSize({ width, height: 900 })
     await page.clock.setFixedTime(T0)
     await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
-    const sessionID = "ses_go_notices"
+    const sessionID = "ses_go_steps"
     const model = { id: "glm-5-go", providerID: "opencode-go" }
     const goPage = "https://opencode.ai/console/wrk_go/go"
 
     const view = await openSession(page, {
       name: "GoNotices",
-      flags: { go_notices: true },
       sessions: [{ id: sessionID, agent: "build", model }],
       onFileWrite: () => undefined,
       provider: () => ({
@@ -601,7 +606,7 @@ for (const width of [1440, 1024]) {
       seq: number,
       error: { type: string; message: string; status: number; retryAfterMs?: number; response: { body: string } },
     ) => ({
-      id: `evt_go_notices_${seq}`,
+      id: `evt_go_steps_${seq}`,
       created: T0 + 1 + seq,
       type: "session.step.failed",
       location: { directory: view.directory },
@@ -754,7 +759,7 @@ for (const width of [1440, 1024]) {
   })
 }
 
-test("with go_notices, a Go limit the session view missed shows from history once, even after leaving and coming back", async ({
+test("a Go limit the session view missed shows from history once, even after leaving and coming back", async ({
   page,
   context,
 }) => {
@@ -790,7 +795,6 @@ test("with go_notices, a Go limit the session view missed shows from history onc
   // while the draft is still becoming the session), so only the history has it: no event is pushed.
   const view = await openSession(page, {
     name: "GoMissed",
-    flags: { go_notices: true },
     sessions: [
       { id: sessionID, agent: "build", model },
       { id: otherID, title: "Other session" },

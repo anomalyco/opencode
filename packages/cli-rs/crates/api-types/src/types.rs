@@ -14448,8 +14448,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub litellm: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub go_notices: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_stream_tunnel: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identities: Option<bool>,

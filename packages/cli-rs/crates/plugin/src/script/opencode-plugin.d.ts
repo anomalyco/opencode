@@ -1488,7 +1488,6 @@ declare module "opencode:plugin" {
       compaction_jobs?: boolean
       sqlite_fts?: boolean
       litellm?: boolean
-      go_notices?: boolean
       browser_stream_tunnel?: boolean
       identities?: boolean
       rich_media?: boolean

@@ -2727,20 +2727,24 @@ test("Go usage limit restores the prompt and explains the limit with its reset t
   })
   await setup.waitForFrame(
     (frame) =>
-      frame.includes("OpenCode Go 5 hour usage limit reached") &&
-      frame.includes("Resets ") &&
+      frame.includes("OpenCode Go 5-hour limit reached") &&
+      frame.includes("An owner or admin can turn on Use balance.") &&
       frame.split("Refactor the parser").length === 3,
   )
   const frame = setup.captureCharFrame()
-  expect(frame).toContain("Switch to a free model with")
-  expect(frame).toContain("https://opencode.ai/console/wrk_go_limit/go")
+  expect(frame).toContain("Resets ")
+  // The notice wraps at this width, so only its start stays on one line.
+  expect(frame).toContain("Switch to a free model")
+  expect(frame).toContain("ctrl+x m to continue")
   expect(frame).not.toContain("Error:")
   expect(frame).not.toContain("Free limit reached")
+  // Console offered no step to this member, so the notice names who can take it instead of linking one.
+  expect(frame).not.toContain("https://")
 })
 
 async function goNoticeFrame(
   error: { type: string; message: string; status: number; body: unknown; retryAfterMs?: number },
-  options: { goNotices: boolean; until: string; providerID?: string },
+  options: { until: string; providerID?: string },
 ) {
   await using state = await tmpdir()
   const session = {
@@ -2761,7 +2765,7 @@ async function goNoticeFrame(
       if (url.pathname === "/api/experimental/flag")
         return json({
           location: { directory, project: { id: "proj_test", directory, canonical: directory } },
-          data: options.goNotices ? { go_notices: true } : {},
+          data: {},
         })
       if (url.pathname === "/api/provider")
         return json({
@@ -2846,7 +2850,7 @@ test("a Go usage limit on Go links Use balance and Go Plus from the gateway's me
         },
       },
     },
-    { goNotices: true, until: "Upgrade to Go Plus:" },
+    { until: "Upgrade to Go Plus:" },
   )
   expect(frame).toContain("OpenCode Go 5-hour limit reached")
   expect(frame).toContain("Resets ")
@@ -2874,7 +2878,7 @@ test.each(["go", "go-teams"])(
           metadata: { workspace: "wrk_go", limitName: "monthly", product },
         },
       },
-      { goNotices: true, until: "An owner or admin can turn on Use balance." },
+      { until: "An owner or admin can turn on Use balance." },
     )
     expect(frame).toContain(`OpenCode ${product === "go-teams" ? "Go Teams" : "Go"} monthly limit reached`)
     expect(frame).not.toContain("https://")
@@ -2892,7 +2896,7 @@ test("an empty balance behind Use balance links Add balance", async () => {
   const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
   const frame = await goNoticeFrame(
     goEmptyBalance({ workspace: "wrk_go", source: "go_balance", action: { kind: "add_balance", url: billing } }),
-    { goNotices: true, until: "Add balance:" },
+    { until: "Add balance:" },
   )
   expect(frame).toContain("OpenCode Go limit used up")
   expect(frame).toContain("Your balance has run out.")
@@ -2907,7 +2911,7 @@ test("another provider's 402 never reads as Go's empty balance", async () => {
       source: "go_balance",
       action: { kind: "add_balance", url: "https://opencode.ai/console/wrk_go/billing?credits=1" },
     }),
-    { goNotices: true, until: "Error:", providerID: "acme" },
+    { until: "Error:", providerID: "acme" },
   )
   expect(frame).not.toContain("OpenCode Go limit used up")
   expect(frame).not.toContain("Add balance:")
@@ -2915,14 +2919,13 @@ test("another provider's 402 never reads as Go's empty balance", async () => {
 
 test("a member at an empty balance hears an owner or admin can add balance", async () => {
   const frame = await goNoticeFrame(goEmptyBalance({ workspace: "wrk_go", source: "go_balance" }), {
-    goNotices: true,
     until: "An owner or admin can add balance.",
   })
   expect(frame).not.toContain("https://")
 })
 
 test("an ended Go subscription offers to renew instead of an error", async () => {
-  const frame = await goNoticeFrame(goEnded, { goNotices: true, until: "Renew Go:" })
+  const frame = await goNoticeFrame(goEnded, { until: "Renew Go:" })
   expect(frame).toContain("OpenCode Go has ended")
   expect(frame).toContain("Your sessions and settings are unchanged.")
   expect(frame).toContain(`${goPage}?comeback=1`)
@@ -2938,7 +2941,7 @@ test("an ended Go Teams subscription names Go Teams for its owner", async () => 
         metadata: { workspace: "wrk_go", reason: "ended", product: "go-teams", action: { kind: "renew", url: goPage } },
       },
     },
-    { goNotices: true, until: "Renew Go Teams:" },
+    { until: "Renew Go Teams:" },
   )
   expect(frame).toContain("OpenCode Go Teams has ended")
 })
@@ -2957,15 +2960,10 @@ test("a paused Go subscription says the day it resumes", async () => {
         },
       },
     },
-    { goNotices: true, until: "Resume Go:" },
+    { until: "Resume Go:" },
   )
   expect(frame).toContain("OpenCode Go is paused until Jan 10")
   expect(frame).toContain("It resumes on its own then.")
-})
-
-test("without go_notices a Go refusal keeps its error line", async () => {
-  const frame = await goNoticeFrame(goEnded, { goNotices: false, until: "Error: An active OpenCode Go subscription" })
-  expect(frame).not.toContain("Renew Go")
 })
 
 test("free usage limit modal manages animation FPS and adapts to 44x24 and 60x12 terminals", async () => {
