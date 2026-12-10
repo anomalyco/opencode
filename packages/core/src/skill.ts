@@ -136,6 +136,13 @@ export const toModelOutput = (skill: Info, files: ReadonlyArray<string>) => {
     "",
     `Base directory for this skill: ${directory}`,
     "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",
+    // Virtual skills' files exist only at their `skill://` paths, which no MCP server or shell knows.
+    ...(location._tag === "virtual"
+      ? [
+          "These files are not on disk. Read them with the read tool at their skill:// path, not with read_mcp_resource or a shell command.",
+          "To run a script, read it first, then write it to a new directory you create (e.g. with mktemp -d) and run that copy.",
+        ]
+      : []),
     "Note: file list is sampled.",
     "",
     "<skill_files>",

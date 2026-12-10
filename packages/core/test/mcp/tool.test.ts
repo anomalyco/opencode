@@ -244,6 +244,11 @@ describe("MCP tools", () => {
         'return await tools.opencode.read_mcp_resource({ server: "missing", uri: "docs://readme" })',
       )
       expect(missing.output?.output).toContain("MCP server not found: missing")
+      // A skill file path is OpenCode's, not the server's: the failure points to `read`.
+      const skillFile = yield* run(
+        'return await tools.opencode.read_mcp_resource({ server: "fixture", uri: "skill://fixture:deploy/scripts/run.sh" })',
+      )
+      expect(skillFile.output?.output).toContain("read it with the read tool instead of read_mcp_resource.")
 
       const events = JSON.parse(
         (yield* run('return await tools.opencode.list_mcp_events({ server: "fixture" })')).output?.output,

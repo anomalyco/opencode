@@ -356,6 +356,9 @@ describe("Skill", () => {
           directory: "skill://review",
           output: Skill.toModelOutput(virtual, ["skill://review/references/a.md", "skill://review/references/b.md"]),
         })
+        // Only virtual skills say how to read and run files that are not on disk.
+        expect(prepared.output).toContain("Read them with the read tool at their skill:// path")
+        expect(Skill.toModelOutput(info("deploy", "Deploy"), [])).not.toContain("read tool")
 
         let updates = 0
         yield* bus.listen((event) =>
