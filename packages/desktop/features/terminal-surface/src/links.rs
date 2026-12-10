@@ -19,9 +19,9 @@ pub enum Target {
 }
 
 /// The line under (`col`, `row`): its text, joined across soft wraps, and for each char the
-/// viewport cell it starts in; `at` is the char under the pointer.
+/// viewport cell it starts in; `at` is the byte offset of the char under the pointer.
 struct Line {
-    chars: Vec<char>,
+    text: String,
     cells: Vec<(u16, u16)>,
     at: usize,
 }
@@ -38,50 +38,57 @@ fn line_at(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<Line> {
     while rows[last].wrapped && last + 1 < rows.len() {
         last += 1;
     }
-    let (mut chars, mut cells, mut at) = (Vec::new(), Vec::new(), None);
+    let cap: usize = rows[first..=last].iter().map(|row_data| row_data.cells.len()).sum();
+    let (mut text, mut cells, mut at, mut last_char_byte) = (String::with_capacity(cap), Vec::with_capacity(cap), None, 0usize);
     for (ri, row_data) in rows.iter().enumerate().take(last + 1).skip(first) {
         for (ci, cell) in row_data.cells.iter().enumerate() {
             let here = (ci as u16, ri as u16);
             if cell.flags.contains(CellFlags::WIDE_SPACER_TAIL) {
                 if here == (col, row) {
-                    at = Some(chars.len().saturating_sub(1));
+                    at = Some(last_char_byte);
                 }
                 continue;
             }
             if here == (col, row) {
-                at = Some(chars.len());
+                at = Some(text.len());
             }
             if let Some(ch) = cell.grapheme.single_char() {
-                chars.push(ch);
+                last_char_byte = text.len();
+                text.push(ch);
                 cells.push(here);
             } else if cell.grapheme.is_empty() {
-                chars.push(' ');
+                last_char_byte = text.len();
+                text.push(' ');
                 cells.push(here);
             } else {
-                let mut it = row_data.cluster_str(cell.grapheme).chars();
-                chars.push(it.next().unwrap_or(' '));
-                cells.push(here);
-                // Combining marks ride on their cell.
-                for extra in it {
-                    chars.push(extra);
+                let cluster = row_data.cluster_str(cell.grapheme);
+                if cluster.is_empty() {
+                    last_char_byte = text.len();
+                    text.push(' ');
                     cells.push(here);
+                } else {
+                    // Combining marks ride on their cell.
+                    for ch in cluster.chars() {
+                        last_char_byte = text.len();
+                        text.push(ch);
+                        cells.push(here);
+                    }
                 }
             }
         }
     }
-    Some(Line { chars, cells, at: at? })
+    Some(Line { text, cells, at: at? })
 }
 
 /// The web address or file reference under (`col`, `row`).
 pub fn at(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<Target> {
     let line = line_at(snap, col, row)?;
-    let (start, end) = token(&line.chars, line.at)?;
-    let word: String = line.chars[start..end].iter().collect();
-    if let Some(url) = url(&word) {
-        return Some(Target::Url(url));
+    let (start, end) = token(&line.text, line.at)?;
+    let word = &line.text[start..end];
+    if let Some((_, url)) = url_slice(word) {
+        return Some(Target::Url(url.to_owned()));
     }
-    let rest: String = line.chars[end..].iter().collect();
-    file(&word, &rest)
+    file(word, &line.text[end..])
 }
 
 /// Whether (`col`, `row`) sits on an OSC 8 hyperlink or a plain web/file URL (the links
@@ -92,7 +99,12 @@ pub fn is_url_at(snap: &TerminalSnapshot, col: u16, row: u16) -> bool {
         .get(usize::from(row))
         .and_then(|r| r.cells.get(usize::from(col)))
         .is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK));
-    linked || matches!(at(snap, col, row), Some(Target::Url(_)))
+    if linked {
+        return true;
+    }
+    let Some(line) = line_at(snap, col, row) else { return false };
+    let Some((start, end)) = token(&line.text, line.at) else { return false };
+    url_slice(&line.text[start..end]).is_some()
 }
 
 /// The cells of the link under (`col`, `row`), a run per row (row, first column, the column past
@@ -112,18 +124,24 @@ pub fn span(snap: &TerminalSnapshot, col: u16, row: u16) -> Vec<(u16, u16, u16)>
         return vec![(row, a as u16, b as u16)];
     }
     let Some(line) = line_at(snap, col, row) else { return Vec::new() };
-    let Some((start, end)) = token(&line.chars, line.at) else { return Vec::new() };
-    let word: String = line.chars[start..end].iter().collect();
-    let rest: String = line.chars[end..].iter().collect();
+    let Some((start, end)) = token(&line.text, line.at) else { return Vec::new() };
+    let word = &line.text[start..end];
+    let rest = &line.text[end..];
     // The characters of `word` the link covers: an address within it, or the reference's path
     // and position without the punctuation after it.
-    let (from, len) = match url(&word) {
-        Some(u) => (word[..word.find(&u).unwrap_or(0)].chars().count(), u.chars().count()),
-        None if file(&word, &rest).is_some() => (0, word.trim_end_matches(['.', ',', ';', ':', ')', ']']).chars().count()),
+    let (byte_from, byte_end) = match url_slice(word) {
+        Some((offset, u)) => (start + offset, start + offset + u.len()),
+        None if parse_file(word, rest).is_some() => (start, start + word.trim_end_matches(['.', ',', ';', ':', ')', ']']).len()),
         None => return Vec::new(),
     };
+    let (char_from, char_end) = if line.text.is_ascii() {
+        (byte_from, byte_end)
+    } else {
+        let from = line.text[..byte_from].chars().count();
+        (from, from + line.text[byte_from..byte_end].chars().count())
+    };
     let mut runs: Vec<(u16, u16, u16)> = Vec::new();
-    for &(c, r) in &line.cells[start + from..(start + from + len).min(line.cells.len())] {
+    for &(c, r) in &line.cells[char_from..char_end.min(line.cells.len())] {
         let width = snap.screen_rows.get(usize::from(r)).and_then(|row| row.cells.get(usize::from(c))).map_or(1, |cell| u16::from(cell.width.max(1)));
         match runs.last_mut() {
             Some(run) if run.0 == r && c < run.2 + 1 => run.2 = run.2.max(c + width),
@@ -133,38 +151,49 @@ pub fn span(snap: &TerminalSnapshot, col: u16, row: u16) -> Vec<(u16, u16, u16)>
     runs
 }
 
-/// The run of non-space characters around `at`, without the quotes and brackets that wrap it.
-fn token(chars: &[char], at: usize) -> Option<(usize, usize)> {
+/// The byte range of non-space characters around `at`, without the quotes and brackets that wrap it.
+fn token(text: &str, at: usize) -> Option<(usize, usize)> {
     let stop = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '|');
-    if stop(*chars.get(at)?) {
+    let ch = text.get(at..)?.chars().next()?;
+    if stop(ch) {
         return None;
     }
-    let mut start = at;
-    while start > 0 && !stop(chars[start - 1]) {
-        start -= 1;
-    }
-    let mut end = at + 1;
-    while end < chars.len() && !stop(chars[end]) {
-        end += 1;
-    }
+    let mut start = text[..at]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| !stop(c))
+        .last()
+        .map_or(at, |(i, _)| i);
+    let end = text[at..]
+        .char_indices()
+        .find(|&(_, c)| stop(c))
+        .map_or(text.len(), |(i, _)| at + i);
     // An opening bracket before the word, and its closer, aren't part of it (`(see x.rs:3)`).
-    while start < end && matches!(chars[start], '(' | '[' | '{') {
+    while start < end && matches!(text.as_bytes()[start], b'(' | b'[' | b'{') {
         start += 1;
     }
     Some((start, end)).filter(|(s, e)| s < e && *s <= at)
 }
 
-fn url(word: &str) -> Option<String> {
+fn url_slice(word: &str) -> Option<(usize, &str)> {
     let start = ["https://", "http://", "file://"].iter().filter_map(|p| word.find(p)).min()?;
     let mut url = &word[start..];
     // Trailing punctuation ends a sentence, not the address; a closing bracket stays only when
     // the address opened it (`https://en.wikipedia.org/wiki/Rust_(language)`).
     loop {
         let trimmed = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
-        let trimmed = match trimmed.chars().last() {
-            Some(c @ (')' | ']' | '}')) => {
-                let open = match c { ')' => '(', ']' => '[', _ => '{' };
-                if trimmed.matches(open).count() < trimmed.matches(c).count() { &trimmed[..trimmed.len() - 1] } else { trimmed }
+        let trimmed = match trimmed.as_bytes().last().copied() {
+            Some(b @ (b')' | b']' | b'}')) => {
+                let open = match b { b')' => b'(', b']' => b'[', _ => b'{' };
+                let (mut opens, mut closes) = (0usize, 0usize);
+                for &x in trimmed.as_bytes() {
+                    if x == open {
+                        opens += 1;
+                    } else if x == b {
+                        closes += 1;
+                    }
+                }
+                if opens < closes { &trimmed[..trimmed.len() - 1] } else { trimmed }
             }
             _ => trimmed,
         };
@@ -173,19 +202,19 @@ fn url(word: &str) -> Option<String> {
         }
         url = trimmed;
     }
-    (url.len() > url.find("://")? + 3).then(|| url.to_owned())
+    (url.len() > url.find("://")? + 3).then_some((start, url))
 }
 
 /// `path:line:col`, `path:line`, `path(line,col)`, `path(line)`, a quoted path followed by
 /// `, line N` (Python), or a bare path that looks like one (a separator or an extension).
-fn file(word: &str, rest: &str) -> Option<Target> {
+fn parse_file<'a>(word: &'a str, rest: &str) -> Option<(&'a str, Option<u32>)> {
     let word = word.trim_end_matches(['.', ',', ';', ':', ')', ']']);
     // MSVC and dotnet: `src\a.ts(12,5)`.
     if let Some(open) = word.rfind('(')
         && let Some(nums) = word[open + 1..].strip_suffix(')').or(Some(&word[open + 1..]))
         && let Some(line) = nums.split(',').next().and_then(|n| n.trim().parse::<u32>().ok())
     {
-        return looks_like_path(&word[..open]).then(|| Target::File { path: word[..open].to_owned(), line: Some(line) });
+        return looks_like_path(&word[..open]).then_some((&word[..open], Some(line)));
     }
     // `path:12:5` and `path:12`; a drive letter's colon (`C:\x`) isn't one.
     let mut path = word;
@@ -204,7 +233,11 @@ fn file(word: &str, rest: &str) -> Option<Target> {
     {
         line = n.split(|c: char| !c.is_ascii_digit()).next().and_then(|d| d.parse().ok());
     }
-    looks_like_path(path).then(|| Target::File { path: path.to_owned(), line })
+    looks_like_path(path).then_some((path, line))
+}
+
+fn file(word: &str, rest: &str) -> Option<Target> {
+    parse_file(word, rest).map(|(path, line)| Target::File { path: path.to_owned(), line })
 }
 
 fn looks_like_path(p: &str) -> bool {
@@ -212,10 +245,10 @@ fn looks_like_path(p: &str) -> bool {
         return false;
     }
     let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
-    let ext = name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty() && ext.len() <= 12 && ext.chars().all(|c| c.is_ascii_alphanumeric()));
+    let ext = name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty() && ext.len() <= 12 && ext.bytes().all(|b| b.is_ascii_alphanumeric()));
     let separated = p.contains(['/', '\\']) && !name.is_empty();
     // A version number or a time isn't a file (`1.2.3`, `12:30`).
-    let numeric = name.chars().all(|c| c.is_ascii_digit() || c == '.');
+    let numeric = name.bytes().all(|b| b.is_ascii_digit() || b == b'.');
     (ext || separated) && !numeric
 }
 
@@ -247,18 +280,27 @@ pub fn shell_folder(snap: &TerminalSnapshot, started_in: &str) -> String {
     }
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
+    if !b.contains(&b'%') {
+        return s.to_owned();
+    }
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%'
-            && i + 2 < b.len()
-            && b[i + 1].is_ascii_hexdigit()
-            && b[i + 2].is_ascii_hexdigit()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let (Some(hi), Some(lo)) = (b.get(i + 1).copied().and_then(hex_nibble), b.get(i + 2).copied().and_then(hex_nibble))
         {
-            out.push(v);
+            out.push((hi << 4) | lo);
             i += 3;
             continue;
         }

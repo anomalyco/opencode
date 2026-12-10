@@ -150,9 +150,16 @@ impl<K: Eq + Hash, V: Clone> TwoGenCache<K, V> {
 type ShapedKey = (u32, u32, Box<str>);
 type WrapKey = (u32, u32, u32, Box<str>);
 
+struct ChainEntry {
+    bold: bool,
+    italic: bool,
+    scripts: Vec<String>,
+    chain: FontChain,
+}
+
 struct FontCache {
     faces: HashMap<(String, bool, bool), Arc<CellFace>>,
-    chains: HashMap<(String, bool, bool, Vec<String>), FontChain>,
+    chains: HashMap<String, Vec<ChainEntry>>,
     next_chain_id: u32,
     extra_cjk: Vec<Arc<CellFace>>,
     extra_cjk_cursor: usize,
@@ -197,19 +204,34 @@ impl SheetFonts {
         } else {
             ooxml_text::paragraph_scripts_with_han_fallback([text], true)
         };
-        let key = (requested.to_lowercase(), bold, italic, scripts);
+        let mut stack = [0u8; 64];
+        let owned;
+        let family_key: &str = if requested.is_ascii() && requested.len() <= stack.len() {
+            for (dst, &src) in stack.iter_mut().zip(requested.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            // All bytes are ASCII, so UTF-8 validation always succeeds.
+            std::str::from_utf8(&stack[..requested.len()]).unwrap_or_default()
+        } else {
+            owned = requested.to_lowercase();
+            owned.as_str()
+        };
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(chain) = cache.chains.get(&key) {
-            return chain.clone();
+        if let Some(entries) = cache.chains.get(family_key)
+            && let Some(entry) = entries
+                .iter()
+                .find(|e| e.bold == bold && e.italic == italic && e.scripts == scripts)
+        {
+            return entry.chain.clone();
         }
-        let mut faces = self.resolve_chain(&mut cache, requested, bold, italic, &key.3);
+        let mut faces = self.resolve_chain(&mut cache, requested, bold, italic, &scripts);
         if faces.is_empty() && !requested.eq_ignore_ascii_case("Calibri") {
-            faces = self.resolve_chain(&mut cache, "Calibri", bold, italic, &key.3);
+            faces = self.resolve_chain(&mut cache, "Calibri", bold, italic, &scripts);
         }
         // When the optional CJK pack is not installed yet, append the primary OS CJK face directly
         // to CJK chains so Chinese/Japanese/Korean cells bypass per-character mutex fallback.
         if !self.packs.has_cjk()
-            && key.3.iter().any(|s| s.starts_with("cjk"))
+            && scripts.iter().any(|s| s.starts_with("cjk"))
             && let Some(sys_cjk) = primary_system_cjk(&mut cache)
             && !faces.iter().any(|existing| Arc::ptr_eq(existing, &sys_cjk))
         {
@@ -218,7 +240,11 @@ impl SheetFonts {
         let id = cache.next_chain_id;
         cache.next_chain_id = cache.next_chain_id.wrapping_add(1);
         let chain = FontChain { id, faces: Arc::from(faces), bold, italic };
-        cache.chains.insert(key, chain.clone());
+        cache
+            .chains
+            .entry(family_key.to_owned())
+            .or_default()
+            .push(ChainEntry { bold, italic, scripts, chain: chain.clone() });
         chain
     }
 

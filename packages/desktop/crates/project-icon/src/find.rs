@@ -104,7 +104,8 @@ pub(crate) fn candidates(root: &Path, name: &str) -> Vec<Cand> {
             if visited > 4000 {
                 return out;
             }
-            let n = e.file_name().to_string_lossy().into_owned();
+            let fname = e.file_name();
+            let n = fname.to_string_lossy();
             if n.starts_with('.') {
                 continue;
             }
@@ -115,7 +116,7 @@ pub(crate) fn candidates(root: &Path, name: &str) -> Vec<Cand> {
                     out.extend(catalog(&path, depth + 1, &lname));
                 } else if n.ends_with(".icon") {
                     out.extend(composer(&path, depth + 1, &lname));
-                } else if n.ends_with(".xcassets") || (depth < 3 && !SKIP.contains(&n.as_str())) {
+                } else if n.ends_with(".xcassets") || (depth < 3 && !SKIP.contains(&n.as_ref())) {
                     stack.push((path, depth + 1));
                 }
             } else if n.ends_with(".icns") {
@@ -126,8 +127,30 @@ pub(crate) fn candidates(root: &Path, name: &str) -> Vec<Cand> {
     out
 }
 
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+fn has_raster_ext(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg")
+    })
+}
+
 fn named(path: &Path, lname: &str) -> bool {
-    !lname.is_empty() && path.to_string_lossy().to_lowercase().rsplit(opencode_kit::path::SEPARATORS).take(3).any(|c| c.contains(lname))
+    if lname.is_empty() {
+        return false;
+    }
+    path.to_string_lossy().rsplit(opencode_kit::path::SEPARATORS).take(3).any(|c| {
+        if c.is_ascii() {
+            lname.is_ascii() && contains_ignore_ascii_case(c, lname)
+        } else {
+            c.to_lowercase().contains(lname)
+        }
+    })
 }
 
 fn file_cand(path: &Path, kind: Kind, depth: usize, lname: &str) -> Option<Cand> {
@@ -148,8 +171,10 @@ fn catalog(dir: &Path, depth: usize, lname: &str) -> Option<Cand> {
     let mut best: Option<(PathBuf, u32, u32)> = None;
     for e in std::fs::read_dir(dir).ok()?.flatten().take(128) {
         let p = e.path();
-        let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
-        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg") || std::fs::metadata(&p).map_or(true, |m| m.len() > MAX_BYTES) {
+        let is_raster = p.extension().is_some_and(|x| {
+            x.eq_ignore_ascii_case("png") || x.eq_ignore_ascii_case("jpg") || x.eq_ignore_ascii_case("jpeg")
+        });
+        if !is_raster || std::fs::metadata(&p).map_or(true, |m| m.len() > MAX_BYTES) {
             continue;
         }
         let Some((w, h)) = dims(&p) else { continue };
@@ -165,10 +190,7 @@ fn catalog(dir: &Path, depth: usize, lname: &str) -> Option<Cand> {
 /// An Icon Composer `.icon` whose layers include a PNG or JPEG.
 fn composer(dir: &Path, depth: usize, lname: &str) -> Option<Cand> {
     let manifest = read_json(&dir.join("icon.json"))?;
-    let has_raster = layers(&manifest).any(|(name, _, _)| {
-        let n = name.to_lowercase();
-        (n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg")) && dir.join("Assets").join(name).is_file()
-    });
+    let has_raster = layers(&manifest).any(|(name, _, _)| has_raster_ext(name) && dir.join("Assets").join(name).is_file());
     if !has_raster {
         return None;
     }
@@ -195,8 +217,7 @@ fn layers(v: &Value) -> impl Iterator<Item = (&str, f32, (f32, f32))> {
 
 /// Width and height without decoding: PNG and JPEG headers, or an ICNS's best PNG.
 fn dims(path: &Path) -> Option<(u32, u32)> {
-    let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
-    let d = if ext == "icns" {
+    let d = if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("icns")) {
         let bytes = std::fs::read(path).ok()?;
         let png = icns_png(&bytes)?;
         png_dims(png)?
@@ -286,11 +307,10 @@ fn flatten_composer(dir: &Path) -> Option<Buf> {
     let mut drew = false;
     let all: Vec<_> = layers(&v).collect();
     for (name, scale, (tx, ty)) in all.into_iter().rev() {
-        let file = dir.join("Assets").join(name);
-        let lower = name.to_lowercase();
-        if !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")) {
+        if !has_raster_ext(name) {
             continue;
         }
+        let file = dir.join("Assets").join(name);
         if std::fs::metadata(&file).map_or(true, |m| m.len() > MAX_BYTES) {
             continue;
         }
@@ -347,16 +367,16 @@ pub(crate) fn data_url(u: &str) -> Option<Data> {
     }
     let (head, body) = u.strip_prefix("data:")?.split_once(',')?;
     let mut parts = head.split(';');
-    let mime = parts.next()?.trim().to_ascii_lowercase();
+    let mime = parts.next()?.trim();
+    let is_svg = mime.eq_ignore_ascii_case("image/svg+xml");
+    if !is_svg && !RASTER.iter().any(|r| mime.eq_ignore_ascii_case(r)) {
+        return None;
+    }
     let bytes = if parts.any(|p| p.eq_ignore_ascii_case("base64")) { base64(body)? } else { percent(body) };
     if bytes.len() as u64 > MAX_BYTES {
         return None;
     }
-    match mime.as_str() {
-        "image/svg+xml" => Some(Data::Svg(bytes)),
-        m if RASTER.contains(&m) => Some(Data::Raster(bytes)),
-        _ => None,
-    }
+    Some(if is_svg { Data::Svg(bytes) } else { Data::Raster(bytes) })
 }
 
 /// The raster types the server's icon finder sends (`packages/core/src/project/icon.ts`: png,

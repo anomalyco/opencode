@@ -103,11 +103,28 @@ impl FontRegistry {
     pub fn shape_fallback(&self, text: &str, font: &str, rtl: bool, small_caps: bool, letter_spacing: f32, word_spacing: f32) -> Result<(f32, ShapedRuns)> {
         let store = self.fallback_store()?;
         let spec = parse_css_font(font)?;
-        let key = format!("{}|{}|{}", spec.family.to_lowercase(), u8::from(spec.bold), u8::from(spec.italic));
-        let chain = self.chains.get(&key).cloned().unwrap_or_else(|| vec![FontId::base_latin(spec.bold, spec.italic)]);
+        let mut stack = [0u8; 128];
+        let key_owned;
+        let key: &str = if spec.family.is_ascii() && spec.family.len() + 4 <= stack.len() {
+            let n = spec.family.len();
+            for (dst, &src) in stack[..n].iter_mut().zip(spec.family.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            stack[n] = b'|';
+            stack[n + 1] = b'0' + u8::from(spec.bold);
+            stack[n + 2] = b'|';
+            stack[n + 3] = b'0' + u8::from(spec.italic);
+            // All bytes written above are ASCII, so UTF-8 validation always succeeds.
+            std::str::from_utf8(&stack[..n + 4]).unwrap_or_default()
+        } else {
+            key_owned = format!("{}|{}|{}", spec.family.to_lowercase(), u8::from(spec.bold), u8::from(spec.italic));
+            key_owned.as_str()
+        };
+        let fallback_chain = [FontId::base_latin(spec.bold, spec.italic)];
+        let chain: &[FontId] = self.chains.get(key).map_or(&fallback_chain[..], Vec::as_slice);
         let mut segments: Vec<(FontId, usize, usize)> = Vec::new();
         for (start, ch) in text.char_indices() {
-            let font = store.resolve_with_family(&chain, ch, spec.bold, spec.italic, &spec.family).ok_or_else(|| anyhow!("text fallback has no face"))?;
+            let font = store.resolve_with_family(chain, ch, spec.bold, spec.italic, spec.family).ok_or_else(|| anyhow!("text fallback has no face"))?;
             let end = start + ch.len_utf8();
             match segments.last_mut() {
                 Some(last) if last.0 == font => last.2 = end,
@@ -148,15 +165,15 @@ impl FontRegistry {
     }
 }
 
-struct CssFont {
-    family: String,
+struct CssFont<'a> {
+    family: &'a str,
     size: f32,
     bold: bool,
     italic: bool,
     small_caps: bool,
 }
 
-fn parse_css_font(font: &str) -> Result<CssFont> {
+fn parse_css_font(font: &str) -> Result<CssFont<'_>> {
     let mut size_match = None;
     let mut cursor = 0usize;
     for token in font.split_whitespace() {
@@ -185,7 +202,7 @@ fn parse_css_font(font: &str) -> Result<CssFont> {
             }
         }
     }
-    let family = first_family(font[size_index + size_token.len()..].trim()).trim_matches(['\'', '"']).trim().to_owned();
+    let family = first_family(font[size_index + size_token.len()..].trim()).trim_matches(['\'', '"']).trim();
     if family.is_empty() {
         return Err(anyhow!("font has no family: {font}"));
     }
@@ -194,11 +211,11 @@ fn parse_css_font(font: &str) -> Result<CssFont> {
 
 fn first_family(value: &str) -> &str {
     let mut quote = None;
-    for (index, c) in value.char_indices() {
-        match c {
-            '\'' | '"' if quote == Some(c) => quote = None,
-            '\'' | '"' if quote.is_none() => quote = Some(c),
-            ',' if quote.is_none() => return &value[..index],
+    for (index, &b) in value.as_bytes().iter().enumerate() {
+        match b {
+            b'\'' | b'"' if quote == Some(b) => quote = None,
+            b'\'' | b'"' if quote.is_none() => quote = Some(b),
+            b',' if quote.is_none() => return &value[..index],
             _ => {}
         }
     }

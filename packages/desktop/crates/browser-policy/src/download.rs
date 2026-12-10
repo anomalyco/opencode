@@ -35,42 +35,64 @@ pub fn sanitize_download_name(raw: &str) -> String {
     // Bound work on hostile multi-megabyte `Content-Disposition` filenames while keeping the tail
     // (where the extension lives).
     let bounded = tail_bytes(raw, 4096);
-    let cleaned: String = bounded
-        .chars()
-        .filter(|&c| !is_bidi_control(c))
-        .map(|c| {
-            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
-                '_'
+    let mut cleaned = String::with_capacity(bounded.len());
+    if bounded.is_ascii() {
+        for b in bounded.bytes() {
+            let out_b = if matches!(b, b'<' | b'>' | b':' | b'"' | b'/' | b'\\' | b'|' | b'?' | b'*')
+                || b.is_ascii_control()
+            {
+                b'_'
             } else {
-                c
+                b
+            };
+            cleaned.push(char::from(out_b));
+        }
+    } else {
+        for c in bounded.chars() {
+            if is_bidi_control(c) {
+                continue;
             }
-        })
-        .collect();
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                cleaned.push('_');
+            } else {
+                cleaned.push(c);
+            }
+        }
+    }
     let trimmed = cleaned.trim_start_matches(' ').trim_end_matches(['.', ' ']);
-    let chars: Vec<char> = trimmed.chars().collect();
-    let tail: String = chars[chars.len().saturating_sub(MAX_DOWNLOAD_NAME_CHARS)..]
-        .iter()
-        .collect();
-    let tail = tail.trim_start_matches(' ').trim_end_matches(['.', ' ']);
+    let tail = tail_chars(trimmed, MAX_DOWNLOAD_NAME_CHARS)
+        .trim_start_matches(' ')
+        .trim_end_matches(['.', ' ']);
     if tail.is_empty() || tail == "." || tail == ".." {
         return "file".to_owned();
     }
     let stem = tail.split('.').next().unwrap_or_default().trim_end();
     if crate::is_windows_device_name(stem) {
-        let mut out = String::with_capacity(tail.len().min(MAX_DOWNLOAD_NAME_CHARS) + 1);
+        let mut out = String::with_capacity(tail.len() + 1);
         out.push('_');
-        if tail.chars().count() >= MAX_DOWNLOAD_NAME_CHARS {
+        let at_limit = if tail.is_ascii() {
+            tail.len() >= MAX_DOWNLOAD_NAME_CHARS
+        } else {
+            tail.chars().nth(MAX_DOWNLOAD_NAME_CHARS - 1).is_some()
+        };
+        if at_limit {
             // Drop the first character after prefixing `_` (e.g. `CON...exe` -> `_ON...exe`)
             // so the trailing extension is never truncated.
-            for c in tail.chars().skip(1) {
-                out.push(c);
+            if let Some(first) = tail.chars().next() {
+                out.push_str(&tail[first.len_utf8()..]);
             }
         } else {
             out.push_str(tail);
         }
-        return out.trim_end_matches(['.', ' ']).to_owned();
+        let keep = out.trim_end_matches(['.', ' ']).len();
+        out.truncate(keep);
+        return out;
     }
-    tail.to_owned()
+    if tail.len() == cleaned.len() {
+        cleaned
+    } else {
+        tail.to_owned()
+    }
 }
 
 /// Sanitizes and bounds a reported download MIME type for wire transport and UI display.
@@ -98,9 +120,17 @@ pub fn is_dangerous_download_extension(name: &str) -> bool {
     if stem.is_empty() || ext.is_empty() {
         return false;
     }
-    let ext = ext.to_ascii_lowercase();
+    let mut buf = [0u8; 24];
+    if !ext.is_ascii() || ext.len() > buf.len() {
+        return false;
+    }
+    for (dst, &src) in buf.iter_mut().zip(ext.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    // All bytes are ASCII, so UTF-8 validation always succeeds.
+    let ext = std::str::from_utf8(&buf[..ext.len()]).unwrap_or_default();
     matches!(
-        ext.as_str(),
+        ext,
         // Windows executables, installers, scripts, shortcuts, disk images
         "exe"
             | "bat"
@@ -188,9 +218,18 @@ pub fn is_dangerous_download_extension(name: &str) -> bool {
 
 /// Returns `true` when `mime` denotes a directly-executable binary, installer, or OS shell script.
 pub fn is_dangerous_download_mime(mime: &str) -> bool {
-    let base = mime.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let base = mime.split(';').next().unwrap_or_default().trim();
+    let mut buf = [0u8; 64];
+    if !base.is_ascii() || base.len() > buf.len() {
+        return false;
+    }
+    for (dst, &src) in buf.iter_mut().zip(base.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    // All bytes are ASCII, so UTF-8 validation always succeeds.
+    let base = std::str::from_utf8(&buf[..base.len()]).unwrap_or_default();
     matches!(
-        base.as_str(),
+        base,
         "application/x-msdownload"
             | "application/x-msdos-program"
             | "application/x-dosexec"
@@ -236,17 +275,33 @@ pub fn download_url_allowed(url: &str) -> bool {
     if crate::destination_origin(trimmed).is_some() {
         return true;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("data:") {
+    if strip_ascii_prefix(trimmed, "data:").is_some() {
         return true;
     }
-    if let Some(rest) = trimmed.strip_prefix("blob:").or_else(|| {
-        lower.starts_with("blob:").then(|| &trimmed[5..])
-    }) {
-        let rest_lower = rest.to_ascii_lowercase();
-        return rest_lower.starts_with("null/") || crate::destination_origin(rest).is_some();
+    if let Some(rest) = strip_ascii_prefix(trimmed, "blob:") {
+        return strip_ascii_prefix(rest, "null/").is_some()
+            || crate::destination_origin(rest).is_some();
     }
     false
+}
+
+fn strip_ascii_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.as_bytes().get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix.as_bytes())
+        .then(|| &s[prefix.len()..])
+}
+
+fn tail_chars(s: &str, max_chars: usize) -> &str {
+    if max_chars == 0 {
+        return "";
+    }
+    if s.is_ascii() {
+        return &s[s.len().saturating_sub(max_chars)..];
+    }
+    match s.char_indices().rev().nth(max_chars - 1) {
+        Some((idx, _)) => &s[idx..],
+        None => s,
+    }
 }
 
 fn tail_bytes(s: &str, max_bytes: usize) -> &str {

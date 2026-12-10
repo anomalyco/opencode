@@ -14,57 +14,89 @@ pub struct Sig {
     pub ret: String,
 }
 
+/// Visits each top-level `sep`-delimited slice of `s` outside brackets and string/template literals.
+fn for_each_top_part<'a>(s: &'a str, sep: char, mut visit: impl FnMut(&'a str)) {
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut start = 0usize;
+    if sep.is_ascii() {
+        let sep_b = sep as u8;
+        let bytes = s.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            match (quote, b) {
+                (Some(q), ch) if ch == q => quote = None,
+                (None, b'"' | b'`') => quote = Some(b),
+                (None, b'(' | b'{' | b'<' | b'[') => depth += 1,
+                (None, b')' | b'}' | b']') => depth -= 1,
+                // `->` and `=>` are not closing brackets.
+                (None, b'>') if i > 0 && bytes[i - 1] != b'-' && bytes[i - 1] != b'=' => depth -= 1,
+                _ => {}
+            }
+            if b == sep_b && depth == 0 && quote.is_none() {
+                visit(s[start..i].trim());
+                start = i + 1;
+            }
+        }
+    } else {
+        let mut prev = None;
+        for (i, c) in s.char_indices() {
+            match (quote, c) {
+                (Some(q), ch) if ch == char::from(q) => quote = None,
+                (None, '"') => quote = Some(b'"'),
+                (None, '`') => quote = Some(b'`'),
+                (None, '(' | '{' | '<' | '[') => depth += 1,
+                (None, ')' | '}' | ']') => depth -= 1,
+                // `->` and `=>` are not closing brackets.
+                (None, '>') if prev.is_some_and(|p| p != '-' && p != '=') => depth -= 1,
+                _ => {}
+            }
+            if c == sep && depth == 0 && quote.is_none() {
+                visit(s[start..i].trim());
+                start = i + c.len_utf8();
+            }
+            prev = Some(c);
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        visit(tail);
+    }
+}
+
+fn has_multiple_top_parts(s: &str, sep: char) -> bool {
+    let mut count = 0usize;
+    for_each_top_part(s, sep, |_| count += 1);
+    count > 1
+}
+
 /// Splits `s` on `sep` outside brackets and string/template literals.
 pub fn split_top(s: &str, sep: char) -> Vec<String> {
     let mut parts = Vec::new();
-    let mut depth = 0i32;
-    let mut quote: Option<char> = None;
-    let mut current = String::new();
-    let chars: Vec<char> = s.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
-        match (quote, c) {
-            (Some(q), ch) if ch == q => quote = None,
-            (None, '"' | '`') => quote = Some(c),
-            (None, '(' | '{' | '<' | '[') => depth += 1,
-            (None, ')' | '}' | ']') => depth -= 1,
-            // `->` and `=>` are not closing brackets.
-            (None, '>') if i > 0 && chars[i - 1] != '-' && chars[i - 1] != '=' => depth -= 1,
-            _ => {}
-        }
-        if c == sep && depth == 0 && quote.is_none() {
-            parts.push(current.trim().to_owned());
-            current.clear();
-        } else {
-            current.push(c);
-        }
-    }
-    if !current.trim().is_empty() {
-        parts.push(current.trim().to_owned());
-    }
+    for_each_top_part(s, sep, |part| parts.push(part.to_owned()));
     parts
 }
 
 /// The index of the bracket that closes the one at `open`.
 fn closing(s: &str, open: usize) -> Option<usize> {
     let mut depth = 0i32;
-    let mut quote: Option<char> = None;
-    for (i, c) in s.char_indices().skip_while(|(i, _)| *i < open) {
+    let mut quote: Option<u8> = None;
+    for (offset, &b) in s.as_bytes().get(open..)?.iter().enumerate() {
         if let Some(q) = quote {
-            if c == q {
+            if b == q {
                 quote = None;
             }
             continue;
         }
-        if c == '"' || c == '`' {
-            quote = Some(c);
+        if b == b'"' || b == b'`' {
+            quote = Some(b);
             continue;
         }
-        match c {
-            '(' | '{' | '[' => depth += 1,
-            ')' | '}' | ']' => {
+        match b {
+            b'(' | b'{' | b'[' => depth += 1,
+            b')' | b'}' | b']' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(i);
+                    return Some(open + offset);
                 }
             }
             _ => {}
@@ -81,13 +113,14 @@ pub fn parse_sig(sig: &str) -> Result<Sig, String> {
     let close = closing(sig, 0).ok_or_else(|| format!("unbalanced signature: {sig}"))?;
     let rest = sig[close + 1..].trim();
     let ret = rest.strip_prefix("->").ok_or_else(|| format!("signature needs `-> returns`: {sig}"))?.trim().to_owned();
-    let params = split_top(&sig[1..close], ',')
-        .into_iter()
-        .map(|p| match p.split_once(':') {
+    let mut params = Vec::new();
+    for_each_top_part(&sig[1..close], ',', |p| {
+        let param = match p.split_once(':') {
             Some((name, ty)) if !name.contains(['(', '{', '"', '.']) => Param { name: Some(name.trim().to_owned()), ty: ty.trim().to_owned() },
-            _ => Param { name: None, ty: p },
-        })
-        .collect();
+            _ => Param { name: None, ty: p.to_owned() },
+        };
+        params.push(param);
+    });
     Ok(Sig { params, ret })
 }
 
@@ -126,33 +159,33 @@ pub fn is_function(ty: &str) -> bool {
 /// The named types a type string refers to, without parameter names or string/template literals.
 pub fn identifiers(ty: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut quote: Option<char> = None;
-    let chars: Vec<char> = ty.chars().collect();
+    let mut quote: Option<u8> = None;
+    let bytes = ty.as_bytes();
     let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
+    while i < bytes.len() {
+        let b = bytes[i];
         if let Some(q) = quote {
-            if c == q {
+            if b == q {
                 quote = None;
             }
             i += 1;
             continue;
         }
-        if c == '"' || c == '`' {
-            quote = Some(c);
+        if b == b'"' || b == b'`' {
+            quote = Some(b);
             i += 1;
             continue;
         }
-        if c.is_ascii_alphabetic() || c == '_' {
+        if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            let word: String = chars[start..i].iter().collect();
-            let next = chars[i..].iter().find(|c| !c.is_whitespace());
-            let pack = chars[i..].starts_with(&['.', '.', '.']);
-            if next != Some(&':') && !pack {
-                out.push(word);
+            let tail = &ty[i..];
+            let next = tail.trim_start().as_bytes().first().copied();
+            let pack = tail.starts_with("...");
+            if next != Some(b':') && !pack {
+                out.push(ty[start..i].to_owned());
             }
             continue;
         }
@@ -191,11 +224,11 @@ fn has_top_arrow(ts: &str) -> bool {
 }
 
 fn needs_union_parens(ts: &str) -> bool {
-    has_top_arrow(ts) || split_top(ts, '&').len() > 1
+    has_top_arrow(ts) || has_multiple_top_parts(ts, '&')
 }
 
 fn needs_array_parens(ts: &str) -> bool {
-    has_top_arrow(ts) || split_top(ts, '|').len() > 1 || split_top(ts, '&').len() > 1
+    has_top_arrow(ts) || has_multiple_top_parts(ts, '|') || has_multiple_top_parts(ts, '&')
 }
 
 /// Maps a parameter name that collides with a JS/TS reserved keyword.
@@ -241,7 +274,8 @@ pub fn ts_signal_payload(payload: &str) -> String {
     if let Some(pack) = payload.strip_suffix("...") {
         return pack.trim().to_owned();
     }
-    let items: Vec<String> = split_top(payload, ',').into_iter().map(|p| ts_type(&p)).collect();
+    let mut items = Vec::new();
+    for_each_top_part(payload, ',', |p| items.push(ts_type(p)));
     format!("[{}]", items.join(", "))
 }
 
@@ -320,26 +354,28 @@ pub fn ts_type(ty: &str) -> String {
     {
         return format!("({}) => {}", ts_params(&s.params), ts_return(&s.ret, false, true));
     }
-    let inter = split_top(ty, '&');
-    if inter.len() > 1 {
-        let parts: Vec<String> = inter
-            .into_iter()
-            .map(|p| {
-                let t = ts_type(&p);
-                if has_top_arrow(&t) || split_top(&t, '|').len() > 1 { format!("({t})") } else { t }
-            })
-            .collect();
+    if has_multiple_top_parts(ty, '&') {
+        let mut parts = Vec::new();
+        for_each_top_part(ty, '&', |p| {
+            let t = ts_type(p);
+            if has_top_arrow(&t) || has_multiple_top_parts(&t, '|') {
+                parts.push(format!("({t})"));
+            } else {
+                parts.push(t);
+            }
+        });
         return parts.join(" & ");
     }
-    let union = split_top(ty, '|');
-    if union.len() > 1 {
-        let parts: Vec<String> = union
-            .into_iter()
-            .map(|p| {
-                let t = ts_type(&p);
-                if needs_union_parens(&t) { format!("({t})") } else { t }
-            })
-            .collect();
+    if has_multiple_top_parts(ty, '|') {
+        let mut parts = Vec::new();
+        for_each_top_part(ty, '|', |p| {
+            let t = ts_type(p);
+            if needs_union_parens(&t) {
+                parts.push(format!("({t})"));
+            } else {
+                parts.push(t);
+            }
+        });
         return parts.join(" | ");
     }
     if let Some(inner) = ty.strip_suffix('?') {
@@ -364,14 +400,15 @@ pub fn ts_type(ty: &str) -> String {
     }
     if let Some(lt) = ty.find('<')
         && ty.ends_with('>')
-        && ty[..lt].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && ty[..lt].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     {
         let name = &ty[..lt];
         let inner = &ty[lt + 1..ty.len() - 1];
         if name == "Signal" || name == "ScriptSignal" {
             return format!("{name}<{}>", ts_signal_payload(inner));
         }
-        let args: Vec<String> = split_top(inner, ',').into_iter().map(|a| ts_type(&a)).collect();
+        let mut args = Vec::new();
+        for_each_top_part(inner, ',', |a| args.push(ts_type(a)));
         return format!("{name}<{}>", args.join(", "));
     }
     if ty.starts_with("...") {

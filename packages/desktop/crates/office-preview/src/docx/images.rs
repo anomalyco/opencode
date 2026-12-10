@@ -27,7 +27,7 @@ impl ImageRegistry {
         let parts = ooxml_opc::unzip_parts(docx).map_err(anyhow::Error::msg)?;
         let mut package = parts
             .into_iter()
-            .map(|(path, bytes)| (path.to_lowercase(), bytes))
+            .map(|(path, bytes)| (lowercase_owned(path), bytes))
             .collect::<HashMap<_, _>>();
         let relationships = parse_docx_relationship_parts(docx)?;
         let body_part = relationships.relationship_parts.iter().find(|part| {
@@ -43,7 +43,7 @@ impl ImageRegistry {
                 if let RelationshipTarget::Internal(target) =
                     resolve_relationship_target(&body_part.path, relationship)?
                 {
-                    header_footer_ids.insert(target.to_lowercase(), relationship.id.clone());
+                    header_footer_ids.insert(lowercase_owned(target), relationship.id.clone());
                 }
             }
         }
@@ -56,7 +56,19 @@ impl ImageRegistry {
             let Some(owner) = relationship_owner(&part.path) else {
                 continue;
             };
-            let owner_lower = owner.to_lowercase();
+            let scope = if owner.eq_ignore_ascii_case("word/document.xml") {
+                ImageScope::Body
+            } else if owner.eq_ignore_ascii_case("word/footnotes.xml") {
+                ImageScope::Notes(NoteKind::Footnote)
+            } else if owner.eq_ignore_ascii_case("word/endnotes.xml") {
+                ImageScope::Notes(NoteKind::Endnote)
+            } else {
+                let owner_lower = lowercase_owned(owner);
+                let Some(r_id) = header_footer_ids.get(&owner_lower) else {
+                    continue;
+                };
+                ImageScope::HeaderFooter(r_id.as_str())
+            };
             for (_, relationship) in &part.relationships {
                 if !is_image_relationship(relationship) {
                     continue;
@@ -66,18 +78,8 @@ impl ImageRegistry {
                 else {
                     continue;
                 };
-                let target_lower = target.to_lowercase();
-                let key = if owner_lower == "word/document.xml" {
-                    scoped_image_key(ImageScope::Body, &relationship.id)
-                } else if owner_lower == "word/footnotes.xml" {
-                    scoped_image_key(ImageScope::Notes(NoteKind::Footnote), &relationship.id)
-                } else if owner_lower == "word/endnotes.xml" {
-                    scoped_image_key(ImageScope::Notes(NoteKind::Endnote), &relationship.id)
-                } else if let Some(r_id) = header_footer_ids.get(&owner_lower) {
-                    scoped_image_key(ImageScope::HeaderFooter(r_id), &relationship.id)
-                } else {
-                    continue;
-                };
+                let target_lower = lowercase_owned(target);
+                let key = scoped_image_key(scope, &relationship.id);
                 let bytes = if let Some(existing) = shared_targets.get(&target_lower) {
                     Arc::clone(existing)
                 } else if let Some(raw) = package.remove(&target_lower) {
@@ -130,8 +132,21 @@ fn decode_data_url(source: &str) -> Result<ImageData, String> {
     decode_image(&bytes, "data URL")
 }
 
+fn lowercase_owned(mut s: String) -> String {
+    if s.is_ascii() {
+        s.make_ascii_lowercase();
+        s
+    } else {
+        s.to_lowercase()
+    }
+}
+
 fn relationship_owner(path: &str) -> Option<String> {
-    let normalized = path.replace('\\', "/");
+    let normalized = if path.contains('\\') {
+        std::borrow::Cow::Owned(path.replace('\\', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    };
     if let Some((directory, file)) = normalized.rsplit_once("/_rels/") {
         return Some(format!("{directory}/{}", file.strip_suffix(".rels")?));
     }

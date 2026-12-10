@@ -65,7 +65,7 @@ pub fn api(c: &Contract) -> String {
         for m in c.context.members.iter().filter(|m| m.halves.iter().any(|h| h == half)) {
             o.line(&format!("| `{}` | {} | {} |", m.name, member_type(m), cell(&m.doc)));
         }
-        let services: Vec<String> = c.services_for(half).map(|s| format!("[`{}`](#{})", s.name, s.name.to_lowercase())).collect();
+        let services: Vec<String> = c.services_for(half).map(|s| format!("[`{}`](#{})", s.name, Anchor(&s.name))).collect();
         o.line(&format!("| `services` | `{}` | Lazy host services map for destructuring (`const {{ Server, I18n }} = ctx.services`). |", if half == "app" { "AppServices" } else { "WindowServices" }));
         o.line(&format!("| `GetService` | `(name) => <Name>Service` | One of: {}. |", services.join(", ")));
         for k in c.contributions_for(half) {
@@ -85,7 +85,7 @@ pub fn api(c: &Contract) -> String {
     o.line("|---|---|---|---|---|");
     for k in &c.contributions {
         let official = c.type_def(&k.spec).and_then(|t| t.official.as_deref()).unwrap_or("—");
-        o.line(&format!("| `{}` | `{}` | {} | [`{}`](#{}) | {official}{} |", k.kind, k.method, k.halves.join(", "), k.spec, k.spec.to_lowercase(), note(&k.since, &None)));
+        o.line(&format!("| `{}` | `{}` | {} | [`{}`](#{}) | {official}{} |", k.kind, k.method, k.halves.join(", "), k.spec, Anchor(&k.spec), note(&k.since, &None)));
     }
     o.blank();
 
@@ -108,7 +108,7 @@ pub fn api(c: &Contract) -> String {
     o.line("| Constructor | Category | Props | Description |");
     o.line("|---|---|---|---|");
     for n in &c.nodes {
-        o.line(&format!("| {} | {} | [`{}`](#{}) | {} |", code(&format!("ui.{}{}", n.name, cell(&sig::ts_type(&n.sig)))), n.category, n.props, n.props.to_lowercase(), cell(&format!("{}{}", n.doc, note(&n.since, &None)))));
+        o.line(&format!("| {} | {} | [`{}`](#{}) | {} |", code(&format!("ui.{}{}", n.name, cell(&sig::ts_type(&n.sig)))), n.category, n.props, Anchor(&n.props), cell(&format!("{}{}", n.doc, note(&n.since, &None)))));
     }
     o.blank();
     o.line("### Native nodes");
@@ -175,8 +175,8 @@ pub fn api(c: &Contract) -> String {
 
 fn manifest_row(o: &mut Out, prefix: &str, f: &super::model::ManifestField) {
     let ty = match (&f.enum_name, f.ty.as_str()) {
-        (Some(e), "enum[]") => format!("array of [`{e}`](#{})", e.to_lowercase()),
-        (Some(e), _) => format!("[`{e}`](#{})", e.to_lowercase()),
+        (Some(e), "enum[]") => format!("array of [`{e}`](#{})", Anchor(e)),
+        (Some(e), _) => format!("[`{e}`](#{})", Anchor(e)),
         (None, t) => format!("`{t}`"),
     };
     let default = f.default.as_ref().map(|d| format!(" Defaults to `\"{d}\"`.")).unwrap_or_default();
@@ -197,7 +197,7 @@ fn type_section(o: &mut Out, t: &TypeDef) {
         }
         TypeKind::Record => {
             if !t.extends.is_empty() {
-                let bases: Vec<String> = t.extends.iter().map(|b| format!("[`{b}`](#{})", b.to_lowercase())).collect();
+                let bases: Vec<String> = t.extends.iter().map(|b| format!("[`{b}`](#{})", Anchor(b))).collect();
                 o.line(&format!("Also takes every field of {}.", bases.join(", ")));
                 o.blank();
             }
@@ -275,7 +275,41 @@ fn note(since: &Option<String>, deprecated: &Option<String>) -> String {
     format!("{since}{deprecated}")
 }
 
+/// Displays a heading name as a lowercase Markdown anchor without allocating for ASCII inputs.
+struct Anchor<'a>(&'a str);
+
+impl std::fmt::Display for Anchor<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_ascii() {
+            let mut buf = [0u8; 64];
+            for chunk in self.0.as_bytes().chunks(buf.len()) {
+                for (dst, &src) in buf.iter_mut().zip(chunk) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                // All bytes are ASCII, so UTF-8 validation always succeeds.
+                if let Ok(s) = std::str::from_utf8(&buf[..chunk.len()]) {
+                    f.write_str(s)?;
+                }
+            }
+            Ok(())
+        } else {
+            f.write_str(&self.0.to_lowercase())
+        }
+    }
+}
+
 /// Text safe inside a Markdown table cell.
-fn cell(s: &str) -> String {
-    s.replace('|', "\\|").replace('\n', " ")
+fn cell(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.as_bytes().iter().any(|&b| b == b'|' || b == b'\n') {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len() + 4);
+    for ch in s.chars() {
+        match ch {
+            '|' => out.push_str("\\|"),
+            '\n' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }

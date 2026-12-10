@@ -168,14 +168,16 @@ fn draw_text(
     fonts: &FontRegistry,
     opacity: f32,
 ) -> Result<(), String> {
-    let text = if run.all_caps {
-        run.text.to_uppercase()
-    } else {
-        run.text.clone()
-    };
-    if text.is_empty() {
+    if run.text.is_empty() {
         return Ok(());
     }
+    let text: std::borrow::Cow<'_, str> = if run.all_caps
+        && (!run.text.is_ascii() || run.text.bytes().any(|b| b.is_ascii_lowercase()))
+    {
+        std::borrow::Cow::Owned(run.text.to_uppercase())
+    } else {
+        std::borrow::Cow::Borrowed(run.text.as_str())
+    };
     let letter_spacing = optional_number(run.letter_spacing.as_ref())?.unwrap_or(0.0) as f32;
     let word_spacing = optional_number(run.word_spacing.as_ref())?.unwrap_or(0.0) as f32;
     let (size, runs) = fonts

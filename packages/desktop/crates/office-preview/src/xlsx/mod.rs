@@ -216,11 +216,10 @@ fn literal(cell: &betteroffice_xlsx::CellRead) -> bool {
     if !matches!(cell.value, betteroffice_xlsx::CellValue::Number { .. }) || rest.is_empty() {
         return false;
     }
-    let lower = rest.to_ascii_lowercase();
     // An exponent may close it: "-1.2e+05".
-    let body = match lower.rsplit_once('e') {
+    let body = match rest.rsplit_once(['e', 'E']) {
         Some((b, e)) if e.len() > 1 && e.starts_with(['-', '+']) && e[1..].bytes().all(|c| c.is_ascii_digit()) => b,
-        _ => lower.as_str(),
+        _ => rest,
     };
     !body.is_empty() && body.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || ".,%".contains(c) || is_currency(c))
 }

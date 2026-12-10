@@ -118,13 +118,31 @@ pub fn ink(p: &Pal, tone: Tone) -> Color {
     }
 }
 
+#[inline]
+fn single_char(s: &str) -> Option<char> {
+    let mut chars = s.chars();
+    let ch = chars.next()?;
+    chars.next().is_none().then_some(ch)
+}
+
+#[inline]
+fn is_at_most_one_char(s: &str) -> bool {
+    if s.is_ascii() {
+        s.len() <= 1
+    } else {
+        let mut chars = s.chars();
+        chars.next();
+        chars.next().is_none()
+    }
+}
+
 /// Optical `(dx, dy)` shift in points so single-glyph keys (`\``, `⌃`, `~`, `-`, `⏎`, `⇧`, `,`,
 /// `'`, arrows) sit visually centered inside their square cap.
 ///
 /// Baseline punctuation (`,`, `.`, `;`) and ceiling quotes (`'`, `"`) clamp their shift so `,`
 /// lifts off the floor without reading as `'`, and `.` lifts without reading as `·`.
 pub fn optical_offset(upper: &str, style: TextStyle) -> (f32, f32) {
-    if upper.chars().count() != 1 || upper.trim().is_empty() {
+    if single_char(upper).is_none_or(char::is_whitespace) {
         return (0.0, 0.0);
     }
     let ratio = style.size / 11.0;
@@ -180,10 +198,14 @@ fn fallback_offset(upper: &str, ratio: f32) -> (f32, f32) {
 
 /// Renders a single keycap (`"⌘"`, `"`"`, `"Esc"`, `"Ctrl"`).
 pub fn cap(p: &Pal, label: &str, size: Size, tone: Tone) -> El {
-    let upper = label.to_uppercase();
+    let upper = if label.is_ascii() {
+        label.to_ascii_uppercase()
+    } else {
+        label.to_uppercase()
+    };
     let (side, pad, radius, _, font) = size.metrics();
     let (dx, dy) = optical_offset(&upper, font);
-    let single = upper.chars().count() <= 1;
+    let single = is_at_most_one_char(&upper);
     let glyph = text(upper).font(font).color(ink(p, tone)).offset(dx, dy);
     let box_el = if single {
         row().w(side).h(side)
@@ -214,9 +236,28 @@ where
 
 /// Exact laid-out width in points of a single [`cap`].
 pub fn cap_width(label: &str, size: Size) -> f32 {
-    let upper = label.to_uppercase();
     let (side, pad, _, _, font) = size.metrics();
-    if upper.chars().count() <= 1 {
+    if label.is_ascii() {
+        if label.len() <= 1 {
+            return side;
+        }
+        let mut buf = [0u8; 32];
+        if label.len() <= buf.len() {
+            for (dst, &src) in buf.iter_mut().zip(label.as_bytes()) {
+                *dst = src.to_ascii_uppercase();
+            }
+            // All bytes are ASCII, so UTF-8 validation always succeeds.
+            let upper = std::str::from_utf8(&buf[..label.len()]).unwrap_or(label);
+            return (rune::text::measure(upper, &[], font, None).0 + 2.0 * pad).max(side);
+        }
+    } else if let Some(ch) = single_char(label) {
+        let mut up = ch.to_uppercase();
+        if up.next().is_some() && up.next().is_none() {
+            return side;
+        }
+    }
+    let upper = label.to_uppercase();
+    if is_at_most_one_char(&upper) {
         side
     } else {
         (rune::text::measure(&upper, &[], font, None).0 + 2.0 * pad).max(side)
@@ -232,56 +273,68 @@ pub fn chord_width<S: AsRef<str>>(caps: &[S], size: Size) -> f32 {
         + size.gap() * (caps.len() - 1) as f32
 }
 
-/// Splits a pre-formatted shortcut display string (`"Ctrl+Shift+N"`, `"⇧⌘T"`, `"Ctrl+K Ctrl+C"`)
-/// into individual keycap tokens so legacy string callers still render Compact Square keycaps.
-pub fn split_label(keys: &str) -> Vec<String> {
+fn for_each_label_token<'a>(keys: &'a str, mut visit: impl FnMut(&'a str)) {
     let trimmed = keys.trim();
     if trimmed.is_empty() {
-        return Vec::new();
+        return;
     }
     if trimmed.contains(' ') {
-        return trimmed.split_whitespace().map(str::to_owned).collect();
+        for tok in trimmed.split_whitespace() {
+            visit(tok);
+        }
+        return;
     }
     if trimmed.len() > 1 && trimmed.contains('+') {
-        let mut out = Vec::new();
         let mut rest = trimmed;
         while let Some((head, tail)) = rest.split_once('+') {
             if !head.is_empty() {
-                out.push(head.to_owned());
+                visit(head);
             }
             if tail == "+" {
-                out.push("+".to_owned());
-                return out;
+                visit("+");
+                return;
             }
             rest = tail;
         }
         if !rest.is_empty() {
-            out.push(rest.to_owned());
+            visit(rest);
         }
-        return out;
+        return;
     }
     // Peel macOS modifier glyphs (`⌃`, `⌥`, `⇧`, `⌘`) into individual caps ahead of the key.
-    let mut chars = trimmed.chars().peekable();
-    let mut out = Vec::new();
-    while let Some(&ch) = chars.peek() {
+    let mut rest = trimmed;
+    while let Some(ch) = rest.chars().next() {
         if matches!(ch, '⌃' | '⌥' | '⇧' | '⌘') {
-            out.push(ch.to_string());
-            chars.next();
-            if chars.peek().is_none() {
-                return out;
+            let len = ch.len_utf8();
+            visit(&rest[..len]);
+            rest = &rest[len..];
+            if rest.is_empty() {
+                return;
             }
         } else {
             break;
         }
     }
-    let tail: String = chars.collect();
-    if !tail.is_empty() {
-        out.push(tail);
+    if !rest.is_empty() {
+        visit(rest);
     }
+}
+
+/// Splits a pre-formatted shortcut display string (`"Ctrl+Shift+N"`, `"⇧⌘T"`, `"Ctrl+K Ctrl+C"`)
+/// into individual keycap tokens so legacy string callers still render Compact Square keycaps.
+pub fn split_label(keys: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for_each_label_token(keys, |tok| out.push(tok.to_owned()));
     out
 }
 
 /// Renders a pre-formatted shortcut label string (`"⇧⌘P"`, `"Ctrl+Shift+P"`) as keycaps.
 pub fn from_label(p: &Pal, keys: &str, size: Size, tone: Tone) -> El {
-    chord(p, split_label(keys), size, tone)
+    let mut r = Some(row().dir(Direction::Ltr).gap(size.gap()).center_y());
+    for_each_label_token(keys, |tok| {
+        if let Some(cur) = r.take() {
+            r = Some(cur.child(cap(p, tok, size, tone)));
+        }
+    });
+    r.unwrap_or_else(row)
 }

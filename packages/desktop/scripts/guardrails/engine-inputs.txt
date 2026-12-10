@@ -1,7 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-# same-revision: perf(browser-policy): bypass core::fmt and intermediate allocations in preview URL helpers with byte-identical output
-revision 44
+revision 45
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -113,7 +112,7 @@ d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs
 74744afa9faf7203f0b5b94f89b1cbf7c4d9255d crates/browser-policy/src/agent.rs
 4cb4cd306aa43a13e2fcd7b7eaa389b50671fff9 crates/browser-policy/src/app_links.rs
 93dfbd8cd79155a4703c98828f2de470a637f9fa crates/browser-policy/src/cdp.rs
-9bad0b96b79d0c10a9bfeaeaf8a0ad6998d7418b crates/browser-policy/src/download.rs
+ffb5f1a3574f828ba1a74b4131e8b6cd90e95938 crates/browser-policy/src/download.rs
 960ce6cb091936854d41fa8f2720d183f45e457b crates/browser-policy/src/lib.rs
 b05d95e45d789ec48ca3de7c26a4f4374fe418b8 crates/browser-policy/src/local_fs/mod.rs
 491368d19c10ee081188e07c91bd1e53ebb7eb92 crates/browser-policy/src/local_fs/unix.rs

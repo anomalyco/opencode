@@ -58,7 +58,12 @@ impl Search {
                 .map(|word| {
                     let i = lower_info(word);
                     // `_lower` is the word lowercased with its accents kept, as fuzzysort has it.
-                    Search { lower: word.to_lowercase().encode_utf16().collect(), codes: i.codes, contains_space: false, bitflags: 0, spaces: Vec::new() }
+                    let lower = if word.is_ascii() {
+                        i.codes.clone()
+                    } else {
+                        word.to_lowercase().encode_utf16().collect()
+                    };
+                    Search { lower, codes: i.codes, contains_space: false, bitflags: 0, spaces: Vec::new() }
                 })
                 .collect();
         }
@@ -357,15 +362,35 @@ struct LowerInfo {
 /// `prepareLowerInfo`: accents off, lowercased, and a bit for each letter, digits, other ASCII and
 /// anything else it holds (a space sets none).
 fn lower_info(s: &str) -> LowerInfo {
-    let codes: Vec<u16> = remove_accents(s).to_lowercase().encode_utf16().collect();
     let (mut bitflags, mut contains_space) = (0u32, false);
-    for &c in &codes {
+    if s.is_ascii() {
+        let mut codes = Vec::with_capacity(s.len());
+        for &b in s.as_bytes() {
+            let c = b.to_ascii_lowercase();
+            codes.push(u16::from(c));
+            if c == b' ' {
+                contains_space = true;
+                continue;
+            }
+            let bit = match c {
+                b'a'..=b'z' => u32::from(c - b'a'),
+                b'0'..=b'9' => 26,
+                _ => 30,
+            };
+            bitflags |= 1 << bit;
+        }
+        return LowerInfo { codes, bitflags, contains_space };
+    }
+    let lower = remove_accents(s).to_lowercase();
+    let mut codes = Vec::with_capacity(lower.len());
+    for c in lower.encode_utf16() {
+        codes.push(c);
         if c == 32 {
             contains_space = true;
             continue;
         }
         let bit = match c {
-            97..=122 => c - 97,
+            97..=122 => u32::from(c - 97),
             48..=57 => 26,
             0..=127 => 30,
             _ => 31,
@@ -378,31 +403,37 @@ fn lower_info(s: &str) -> LowerInfo {
 /// `prepareNextBeginningIndexes`: for each unit, where the next word starts (an uppercase letter
 /// after a non-uppercase one, or a change between alphanumeric and not), or the end.
 fn next_beginnings(target: &str) -> Vec<usize> {
-    let units: Vec<u16> = remove_accents(target).encode_utf16().collect();
-    let len = units.len();
     let (mut was_upper, mut was_alnum) = (false, false);
-    let mut begins = Vec::new();
-    for (i, &c) in units.iter().enumerate() {
+    if target.is_ascii() {
+        let bytes = target.as_bytes();
+        let len = bytes.len();
+        let mut next = Vec::with_capacity(len);
+        for (i, &b) in bytes.iter().enumerate() {
+            let upper = b.is_ascii_uppercase();
+            let alnum = b.is_ascii_alphanumeric();
+            if (upper && !was_upper) || !was_alnum || !alnum {
+                next.resize(i, i);
+            }
+            was_upper = upper;
+            was_alnum = alnum;
+        }
+        next.resize(len, len);
+        return next;
+    }
+    let stripped = remove_accents(target);
+    let mut next = Vec::with_capacity(stripped.len());
+    let mut len = 0usize;
+    for (i, c) in stripped.encode_utf16().enumerate() {
         let upper = (65..=90).contains(&c);
         let alnum = upper || (97..=122).contains(&c) || (48..=57).contains(&c);
         if (upper && !was_upper) || !was_alnum || !alnum {
-            begins.push(i);
+            next.resize(i, i);
         }
         was_upper = upper;
         was_alnum = alnum;
+        len = i + 1;
     }
-    let mut next = Vec::with_capacity(len);
-    let (mut last, mut at) = (begins.first().copied(), 0);
-    for i in 0..len {
-        match last {
-            Some(l) if l > i => next.push(l),
-            _ => {
-                at += 1;
-                last = begins.get(at).copied();
-                next.push(last.unwrap_or(len));
-            }
-        }
-    }
+    next.resize(len, len);
     next
 }
 
@@ -498,6 +529,26 @@ impl Queue {
 /// with the query, 2 when a later word does; each query word must start consecutive title words,
 /// ignoring case, and a trailing space asks for one more word.
 pub fn rank_session_title(title: &str, query: &str) -> Option<u8> {
+    if title.is_ascii() && query.is_ascii() {
+        if title.eq_ignore_ascii_case(query) {
+            return Some(0);
+        }
+        let mut title_iter = title.split(js_space).filter(|w| !w.is_empty());
+        let mut start = 0usize;
+        while title_iter.clone().next().is_some() {
+            let mut t = title_iter.clone();
+            if query.split(' ').all(|w| {
+                t.next().is_some_and(|cand| {
+                    cand.as_bytes().get(..w.len()).is_some_and(|head| head.eq_ignore_ascii_case(w.as_bytes()))
+                })
+            }) {
+                return Some(if start == 0 { 1 } else { 2 });
+            }
+            title_iter.next();
+            start += 1;
+        }
+        return None;
+    }
     let lower = title.to_lowercase();
     let query = query.to_lowercase();
     if lower == query {
