@@ -14,7 +14,7 @@ import type {
 } from "./adapter"
 import { createMemoryComposerState, type Prompt } from "./state"
 import { composerSubmitView } from "./machine"
-import { createComposerSubmit } from "./submit"
+import { clearSwitchedModel, createComposerSubmit } from "./submit"
 import { createSteerBackground } from "@/session/requests/steer-background"
 import { setMediaBlobLoader } from "@/runtime/persistence/drafts"
 import type { ComposerStateTarget } from "./submission-state"
@@ -1054,6 +1054,74 @@ describe("Composer submission", () => {
     expect(request.files?.[0]?.mention).toBeUndefined()
     expect(state.current()).toEqual([{ type: "text", content: "", start: 0, end: 0 }])
     expect(state.context.items()).toEqual([])
+  })
+
+  test("skips switchModel when the session already uses the default variant sentinel", async () => {
+    const state = createMemoryComposerState({ prompt: "ship it" }).capture()
+    const calls: string[] = []
+    const admitted = Promise.withResolvers<Parameters<ComposerSession["data"]["session"]["prompt"]>[0]>()
+    const selected = controls()
+    selected.model.selection = {
+      ...selection,
+      variant: { ...selection.variant, current: () => undefined },
+    }
+
+    const target = session({
+      calls,
+      current: () => ({
+        agent: "build",
+        model: { providerID: "provider-1", id: "model-1", variant: "default" },
+      }),
+      prompt: async (value) => admitted.resolve(value),
+    })
+
+    await submitInput(active(state, target, () => selected)).submit(new Event("submit"))
+    await admitted.promise
+
+    expect(calls).toEqual(["admit", "send"])
+  })
+
+  test("skips switchModel after a remote switch clears the cached local switch", async () => {
+    const calls: string[] = []
+    let current = { agent: "build", model: { providerID: "provider-0", id: "model-0", variant: "balanced" } }
+    let accepted = Promise.withResolvers<void>()
+
+    const target = session({
+      calls,
+      current: () => current,
+      accept: () => accepted.resolve(),
+    })
+
+    const first = createMemoryComposerState({ prompt: "first" }).capture()
+    await submitInput(active(first, target)).submit(new Event("submit"))
+    await accepted.promise
+    expect(calls).toEqual(["admit", "switch-model", "send", "accept-send"])
+
+    // Simulate another client switching the session to model-2 and SSE updating both durable state and cache.
+    calls.length = 0
+    accepted = Promise.withResolvers<void>()
+    current = { agent: "build", model: { providerID: "provider-2", id: "model-2", variant: "high" } }
+    clearSwitchedModel(target.id)
+
+    // SAFETY: submission reads only the selected model's id, name, and provider id.
+    const modelTwo = {
+      id: "model-2",
+      name: "Model 2",
+      provider: { id: "provider-2" },
+    } as NonNullable<ReturnType<ModelSelection["current"]>>
+
+    const nextControls = controls()
+    nextControls.model.selection = {
+      ...selection,
+      key: () => ({ providerID: "provider-2", modelID: "model-2" }),
+      current: () => modelTwo,
+      variant: { ...selection.variant, current: () => "high" },
+    }
+
+    const second = createMemoryComposerState({ prompt: "second" }).capture()
+    await submitInput(active(second, target, () => nextControls)).submit(new Event("submit"))
+    await accepted.promise
+    expect(calls).toEqual(["admit", "send", "accept-send"])
   })
 
   test.each(["", "Align these targets"])("hands off and admits uncommented notes with instruction %j", async (text) => {

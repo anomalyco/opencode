@@ -322,7 +322,7 @@ const layer = Layer.unwrap(
     const modelTransport = Layer.succeed(
       SessionModelTransport.Service,
       SessionModelTransport.Service.of({
-        bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
+        context: () => Context.empty(),
         close: (sessionID) => Effect.sync(() => state.closedTransports.push(sessionID)),
         closeAll: Effect.void,
       }),
@@ -2381,7 +2381,38 @@ describe("SessionRunnerLLM", () => {
       expect(prompt(s.requests.at(-1))).not.toContain("Plan rules")
       expect(texts(s.requests.at(-1)!)).toEqual(["First", enteredPlan, leftPlan, "Fourth"])
     })
-  })
+
+    scenario("does not tell the model it left an agent that is still selected", function* (s) {
+      const agent = yield* Agent.Service
+      // Another source, such as config, still defines the agent once the one that adds its instructions is gone.
+      yield* agent.transform((editor) =>
+        editor.update(plan, (item) => {
+          item.name = Agent.Name.make("Plan")
+          item.mode = "primary"
+        }),
+      )
+      const rules = yield* agent.transform((editor) =>
+        editor.update(plan, (item) => {
+          item.instructions = "Plan rules"
+        }),
+      )
+      yield* select(s, plan)
+      yield* s.runPrompt("First")
+      yield* rules.dispose
+      yield* s.runPrompt("Second")
+
+      expect(texts(s.requests[1]!).join("\n")).not.toContain(leftPlan)
+      expect(systemTexts(s.requests[1]!)).toEqual([])
+
+      // Once the instructions are back, they are sent again.
+      yield* agent.transform((editor) =>
+        editor.update(plan, (item) => {
+          item.instructions = "Plan rules"
+        }),
+      )
+      yield* s.runPrompt("Third")
+      expect(systemTexts(s.requests[2]!)).toEqual([enteredPlan])
+    })  })
 
   scenario("uses the selected model family prompt when the agent does not override it", function* (s) {
     s.currentModel = LanguageModel.make({

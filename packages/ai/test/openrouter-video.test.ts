@@ -171,7 +171,7 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
       const calls: Array<Call> = []
       const response = yield* Effect.gen(function* () {
         const result = yield* ai.video.result(model, id)
-        expect(yield* result.videos[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+        expect(yield* ai.bytes(result.videos[0])).toEqual(Uint8Array.from([1, 2, 3]))
         return result
       }).pipe(
         Effect.provide(
@@ -217,11 +217,11 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
       yield* Effect.gen(function* () {
         // Read inside the scope; downloaded after it ends, as a caller storing the result later would.
         const own = yield* ai.video.result(model, id).pipe(RequestExecutor.withMiddleware(hook))
-        yield* own.videos[0].stream().pipe(Stream.runDrain)
+        yield* ai.chunks(own.videos[0]).pipe(Stream.runDrain)
         // Downloaded inside the scope, but the URL isn't the provider's.
         yield* Effect.gen(function* () {
           const other = yield* ai.video.result(model, "other")
-          yield* other.videos[0].stream().pipe(Stream.runDrain)
+          yield* ai.chunks(other.videos[0]).pipe(Stream.runDrain)
         }).pipe(RequestExecutor.withMiddleware(hook))
       }).pipe(Effect.provide(layer((input) => Effect.succeed(respond(input)))))
       expect(hooked).toEqual([

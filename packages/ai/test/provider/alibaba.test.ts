@@ -11,6 +11,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { session, unused } from "../lib/websocket.js"
 
 const tool = ToolDefinition.make({
   name: "lookup",
@@ -380,9 +381,9 @@ it.effect("Alibaba Responses lowers hosted tools and named selection using HTTP 
       mode: "required",
       tools: [{ type: "function", name: "lookup" }],
     })
-    const response = yield* generateResponse(request, {
-      webSocket: { execute: () => Effect.die("Unexpected WebSocket") },
-    })
+    const response = yield* generateResponse(request, { webSocket: session }).pipe(
+      Effect.provideContext(unused("Unexpected WebSocket")),
+    )
     expect(response.toolCalls).toMatchObject([
       {
         name: "web_extractor",

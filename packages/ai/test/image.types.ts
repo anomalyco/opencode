@@ -4,7 +4,7 @@ import {
   AI,
   type ImageModel,
   type ImageJob,
-  type ImageModelOptions,
+  type NativeOptionsOf,
   type ImageOptions,
   type ImageRequest,
   type ImageResponse,
@@ -29,7 +29,7 @@ type GoogleLikeOptions = {
 
 declare const google: ImageModel<GoogleLikeOptions>
 // @ts-expect-error Extracted model options retain known provider fields.
-const invalidGoogleOptions: ImageModelOptions<typeof google> = { imageSize: "8K" }
+const invalidGoogleOptions: NativeOptionsOf<typeof google> = { imageSize: "8K" }
 void invalidGoogleOptions
 
 ai.image.generate({
@@ -74,7 +74,7 @@ ai.image.generate({ model: googleProvider, prompt: "A lighthouse", resolution: 2
 ai.image.generate({ model: googleProvider, prompt: "A lighthouse", native: { includeThoughts: "yes" } })
 
 const openai = OpenAI.openai().image("gpt-image-2", { api: "openai-images" })
-const futureOpenAIOptions: ImageModelOptions<typeof openai> = { quality: "future-quality" }
+const futureOpenAIOptions: NativeOptionsOf<typeof openai> = { quality: "future-quality" }
 void futureOpenAIOptions
 ai.image.generate({
   model: openai,

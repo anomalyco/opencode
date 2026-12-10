@@ -5,8 +5,8 @@ import {
   AssistantMessage,
   Message,
   CompactionPart,
+  EncryptedCompactionPart,
   ToolCallPart,
-  ToolOutput,
   ToolResultPart,
   ToolResultValue,
 } from "./messages.js"
@@ -148,13 +148,7 @@ export class CompactionResponse extends Schema.Class<CompactionResponse>("AI.Com
 export class CompactionCheckpointResponse extends Schema.Class<CompactionCheckpointResponse>(
   "AI.CompactionCheckpointResponse",
 )({
-  checkpoint: CompactionPart.pipe(
-    Schema.refine(
-      (part): part is CompactionPart & { readonly encrypted: string; readonly text?: never } =>
-        part.encrypted !== undefined && part.encrypted.length > 0,
-      { message: "A checkpoint response requires encrypted compaction content" },
-    ),
-  ),
+  checkpoint: EncryptedCompactionPart,
   responseID: Schema.String.check(Schema.isPattern(/\S/)),
   usage: Schema.optional(Usage),
 }) {}
@@ -270,7 +264,6 @@ export const ToolResult = Schema.Struct({
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   result: ToolResultValue,
-  output: Schema.optional(ToolOutput),
   providerExecuted: Schema.optional(Schema.Boolean),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ToolResult" })
@@ -368,12 +361,7 @@ export const StreamEvent = Object.assign(streamEventTagged, {
   toolInputError: (input: WithID<ToolInputError, ToolCallID>) =>
     ToolInputError.make({ ...input, id: toolCallID(input.id) }),
   toolCall: (input: WithID<ToolCall, ToolCallID>) => ToolCall.make({ ...input, id: toolCallID(input.id) }),
-  toolResult: (input: WithID<ToolResult, ToolCallID>) =>
-    ToolResult.make({
-      ...input,
-      id: toolCallID(input.id),
-      output: input.output === undefined ? undefined : ToolOutput.make(input.output.structured, input.output.content),
-    }),
+  toolResult: (input: WithID<ToolResult, ToolCallID>) => ToolResult.make({ ...input, id: toolCallID(input.id) }),
   media: MediaEvent.make,
   stepFinish: (input: WithUsage<StepFinish>) =>
     StepFinish.make({
@@ -388,47 +376,6 @@ export const StreamEvent = Object.assign(streamEventTagged, {
   raw: RawEvent.make,
 })
 export type StreamEvent = Schema.Schema.Type<typeof streamEventTagged>
-
-/** Joins deltas per fragment, letting an authoritative end value replace that fragment's accumulated deltas. */
-const joinFragments = (
-  events: ReadonlyArray<StreamEvent>,
-  isDelta: (event: StreamEvent) => event is StreamEvent & { id: string; text: string },
-  isEnd: (event: StreamEvent) => event is StreamEvent & { id: string; text?: string },
-) => {
-  const order: string[] = []
-  const parts = new Map<string, string>()
-  for (const event of events) {
-    if (isDelta(event)) {
-      if (!parts.has(event.id)) order.push(event.id)
-      parts.set(event.id, (parts.get(event.id) ?? "") + event.text)
-    }
-    if (isEnd(event) && event.text !== undefined) {
-      if (!parts.has(event.id)) order.push(event.id)
-      parts.set(event.id, event.text)
-    }
-  }
-  return order.map((id) => parts.get(id)).join("")
-}
-
-const responseText = (events: ReadonlyArray<StreamEvent>) =>
-  joinFragments(
-    events,
-    (event) => event.type === "text-delta",
-    (event) => event.type === "text-end",
-  )
-
-const responseReasoning = (events: ReadonlyArray<StreamEvent>) =>
-  joinFragments(
-    events,
-    (event) => event.type === "reasoning-delta",
-    (event) => event.type === "reasoning-end",
-  )
-
-const responseUsage = (events: ReadonlyArray<StreamEvent>) =>
-  events.reduce<Usage | undefined>(
-    (usage, event) => ("usage" in event && event.usage !== undefined ? event.usage : usage),
-    undefined,
-  )
 
 interface ContentAssembly {
   readonly contentIndex: number
@@ -664,30 +611,6 @@ export interface TextResponse {
   readonly finish: FinishDetails
 }
 
-/** One call's folded output and the events it came from. Internal: `generate` returns a `TextResponse`. */
-export class LLMResponse extends Schema.Class<LLMResponse>("AI.Response")({
-  message: AssistantMessage,
-  // Events are already typed by the fold; parsing them again would read every tool-input-delta's lazy input.
-  events: Schema.Array(Schema.declare((u): u is StreamEvent => typeof u === "object" && u !== null)),
-  usage: Schema.optional(Usage),
-  finish: FinishDetails,
-}) {
-  /** Concatenated assistant text; each fragment's `text-end` value replaces its accumulated deltas when present. */
-  get text() {
-    return responseText(this.events)
-  }
-
-  /** Concatenated reasoning text; each fragment's `reasoning-end` value replaces its accumulated deltas when present. */
-  get reasoning() {
-    return responseReasoning(this.events)
-  }
-
-  /** Completed tool calls emitted by the provider. */
-  get toolCalls() {
-    return this.events.filter((event) => event.type === "tool-call")
-  }
-}
-
 /**
  * Internal fold that assembles one provider attempt. Not exported from the package.
  * A state has a single owner: `reduce` appends to the events buffer in place, so earlier states must not be reused.
@@ -704,16 +627,9 @@ export namespace ResponseFold {
   /** Fold one provider-neutral event into the state. */
   export const reduce = reduceResponseState
 
-  /** Return a completed response only after the terminal finish. The response gets its own copy of the events. */
-  export const complete = (state: State): LLMResponse | undefined =>
-    state.finish === undefined
-      ? undefined
-      : new LLMResponse({
-          message: state.message,
-          events: [...state.events],
-          usage: state.usage,
-          finish: state.finish,
-        })
+  /** Return the completed response only after the terminal finish. */
+  export const complete = (state: State): TextResponse | undefined =>
+    state.finish === undefined ? undefined : result(state.message, state.usage, state.finish)
 
   /** The `TextResponse` for a call, as `generate` returns it. */
   export const result = (message: AssistantMessage, usage: Usage | undefined, finish: FinishDetails): TextResponse =>
@@ -724,24 +640,4 @@ export namespace ResponseFold {
     state.events.every((event) => event.type === "step-start")
       ? undefined
       : result(state.message, state.usage, state.finish ?? { reason: "error" })
-}
-
-export namespace LLMResponse {
-  export type Output = LLMResponse | { readonly events: ReadonlyArray<StreamEvent>; readonly usage?: Usage }
-
-  /** Assemble a response from a collected event list, or `undefined` if it has no terminal finish. */
-  export const fromEvents = (events: ReadonlyArray<StreamEvent>) =>
-    ResponseFold.complete(events.reduce(ResponseFold.reduce, ResponseFold.empty()))
-
-  /** Concatenate assistant text from a response or collected event list. */
-  export const text = (response: Output) => responseText(response.events)
-
-  /** Return response usage, falling back to the latest usage-bearing event. */
-  export const usage = (response: Output) => response.usage ?? responseUsage(response.events)
-
-  /** Return completed tool calls from a response or collected event list. */
-  export const toolCalls = (response: Output) => response.events.filter((event) => event.type === "tool-call")
-
-  /** Concatenate reasoning text from a response or collected event list. */
-  export const reasoning = (response: Output) => responseReasoning(response.events)
 }

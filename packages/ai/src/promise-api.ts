@@ -3,7 +3,14 @@ export * as Api from "./promise-api.js"
 import { Effect, Exit, Cause, Stream } from "effect"
 import { Api } from "./api.js"
 import { fromWebRequest, toWebResponse } from "./fetch-middleware.js"
-import { AIError, UnknownProviderError, type LanguageModel, type LLMRequest, type StreamEvent } from "./schema/index.js"
+import {
+  AIError,
+  InvalidRequestError,
+  UnknownProviderError,
+  type LanguageModel,
+  type LLMRequest,
+  type StreamEvent,
+} from "./schema/index.js"
 
 // `Api` for the Promise API: a custom API is an async generator of events with a `fetch`, not an Effect `Stream`.
 
@@ -42,23 +49,44 @@ export const make = <const Name extends string>(input: {
             Effect.sync(() => new AbortController()),
             (controller) => Effect.sync(() => controller.abort()),
           )
+          // What `fetch` threw for each failed request, so an API that lets it through fails the call with the request's
+          // own cause: its AIError, defect or interruption.
+          const failures = new Map<unknown, Cause.Cause<AIError>>()
           const fetch: StreamOptions["fetch"] = async (url, init) => {
             const web = new Request(url, init)
             const exit = await Effect.runPromiseExitWith(context)(
-              Effect.promise(() => fromWebRequest(web, undefined)).pipe(
+              Effect.tryPromise({
+                try: () => fromWebRequest(web, undefined),
+                catch: (cause) =>
+                  new AIError({
+                    reason: new InvalidRequestError({
+                      message: `Failed to read the request body: ${cause instanceof Error ? cause.message : String(cause)}`,
+                      cause,
+                    }),
+                  }),
+              }).pipe(
                 Effect.flatMap(options.execute),
                 Effect.map((response) => toWebResponse(response, context)),
               ),
               { signal: AbortSignal.any([controller.signal, web.signal]) },
             )
-            if (Exit.isFailure(exit)) throw Cause.squash(exit.cause)
-            return exit.value
+            if (Exit.isSuccess(exit)) return exit.value
+            // A request the API aborts itself rejects with its signal's reason, as `fetch` does.
+            if (web.signal.aborted && Cause.hasInterruptsOnly(exit.cause)) throw web.signal.reason
+            const thrown = Cause.squash(exit.cause)
+            failures.set(thrown, exit.cause)
+            throw thrown
           }
           const events = yield* Effect.try({
             try: () => input.stream(request, model, { fetch, signal: controller.signal }),
             catch: toAIError,
           })
-          return Stream.fromAsyncIterable(events, toAIError)
+          return Stream.fromAsyncIterable(events, (cause) => cause).pipe(
+            Stream.catch((cause) => {
+              const failure = failures.get(cause)
+              return failure === undefined ? Stream.fail(toAIError(cause)) : Stream.failCause(failure)
+            }),
+          )
         }),
       ),
   })

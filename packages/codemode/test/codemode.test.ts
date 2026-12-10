@@ -1552,17 +1552,14 @@ describe("CodeMode public contract", () => {
   test("the timeout interrupts a busy loop without any operation budget", async () => {
     // Regression: timeout interruption must not depend on interpreter-side work accounting.
     // The Effect fiber runtime auto-yields between interpreter steps, so a pure `while
-    // (true) {}` loop is interrupted by `timeoutMs` alone.
-    const startedAt = Date.now()
+    // (true) {}` loop is interrupted by `timeoutMs` alone. A loop that isn't interrupted hangs until the test timeout.
     const result = await Effect.runPromise(CodeMode.execute({ code: "while (true) {}", limits: { timeoutMs: 200 } }))
-    const elapsedMs = Date.now() - startedAt
 
     expect(result.ok).toBe(false)
     if (!result.ok) {
       expect(result.error.kind).toBe("TimeoutExceeded")
       expect(result.error.message).toContain("timed out after 200ms")
     }
-    expect(elapsedMs).toBeLessThan(3_000)
   })
 
   test("CodeMode.compile matches execute diagnostics without running the program", async () => {

@@ -889,6 +889,19 @@
     cursor: pointer;
   }
 
+  &[data-size="large"] {
+    height: 200px;
+  }
+
+  /* A file the reply names: tall enough to read, and whole rather than cropped. */
+  &[data-size="named"] {
+    height: 280px;
+
+    img {
+      object-fit: contain;
+    }
+  }
+
   img {
     display: block;
     width: 100%;
@@ -1255,6 +1268,11 @@
 
   [data-slot="execute-tool-call"][aria-expanded="true"] [data-slot="execute-tool-call-arrow"] {
     transform: rotate(90deg);
+  }
+
+  [data-slot="execute-tool-call"][data-status="interrupted"] [data-slot="execute-tool-call-name"],
+  [data-slot="execute-tool-call"][data-status="interrupted"] [data-slot="execute-tool-call-args"] {
+    color: var(--v2-text-text-faint);
   }
 
   [data-slot="execute-tool-call"][data-status="error"] [data-slot="execute-tool-call-marker"],

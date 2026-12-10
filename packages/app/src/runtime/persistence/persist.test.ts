@@ -1,11 +1,13 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, jest, test } from "bun:test"
 import type { PersistenceSyncAPI, PersistenceSyncCallback, SyncStorage } from "@solid-primitives/storage"
 import { createRoot } from "solid-js"
 import { createStore } from "solid-js/store"
 import { flushPersisted, persistStore } from "./persist"
 import { isPersistReady } from "./persist-machine"
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 type State = { count: number; label: string }
 
@@ -37,14 +39,16 @@ function setup(input: { initial?: string | null; delay?: number; sync?: Persiste
 }
 
 describe("persistStore", () => {
-  test("marks the store dirty on set and writes once after the delay", async () => {
+  test("marks the store dirty on set and writes once after the delay", () => {
+    jest.useFakeTimers()
     const value = setup({})
     value.set("count", 1)
     value.set("count", 2)
     value.set("label", "a")
     expect(value.store.count).toBe(2)
+    jest.advanceTimersByTime(9)
     expect(value.writes).toEqual([])
-    await wait(30)
+    jest.advanceTimersByTime(1)
     expect(value.writes).toEqual([JSON.stringify({ count: 2, label: "a" })])
     value.dispose()
   })

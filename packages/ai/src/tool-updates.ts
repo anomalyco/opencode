@@ -102,7 +102,7 @@ const plan = (request: LLMRequest, supported: ReadonlyArray<ToolUpdate>): LLMReq
   const kept = new Map(steps.slice(cut + 1).map((step) => [step.index, step.changes]))
   return {
     ...request,
-    tools: cut === -1 ? request.tools : steps[cut]!.tools,
+    tools: steps[cut]?.tools ?? request.tools,
     messages: request.messages.flatMap((message, index) => {
       if (message.role !== "system" || message.tools === undefined) return [message]
       const tools = kept.get(index)

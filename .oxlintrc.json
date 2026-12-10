@@ -105,6 +105,23 @@
       }
     },
     {
+      "files": ["packages/tui/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@opentui/solid",
+                "importNames": ["useTerminalDimensions", "onResize"],
+                "message": "Each call adds a renderer resize listener. Use useTerminalDimensions from src/util/terminal-dimensions, which shares one listener per renderer."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["packages/gui-plugins/src/*.ts", "packages/gui-plugins/src/*.tsx"],
       "rules": {
         "no-restricted-imports": [

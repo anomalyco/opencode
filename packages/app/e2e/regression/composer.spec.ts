@@ -1,3 +1,4 @@
+import type { SessionMessageAssistant } from "@opencode/client/promise"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { NO_PROVIDER, SERVER, T0, expectPath, holdRoute, pageMessagesFrom, provider, sessionHref } from "../utils/app"
 import { mockWorkspace, openDraft, openSession } from "../utils/workspace"
@@ -434,10 +435,17 @@ for (const action of ["tray", "picker"] as const) {
     await expect(modelButton).toContainText("GLM-5 Go")
 
     // The refusal OpenCode Console sends a Go subscriber at a limit, as core records it.
+    const goPage = "https://opencode.ai/console/wrk_go_limit/go"
+
+    // Console offers the workspace's next step, Use balance, in the refusal's metadata.
     const body = {
       type: "error",
       error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" },
-      metadata: { workspace: "wrk_go_limit", limitName: "5 hour" },
+      metadata: {
+        workspace: "wrk_go_limit",
+        limitName: "5 hour",
+        action: { kind: "extra_usage", url: `${goPage}?use_balance=1` },
+      },
     }
 
     await view.push([
@@ -462,18 +470,18 @@ for (const action of ["tray", "picker"] as const) {
     ])
 
     const tray = page.locator('[data-component="session-go-limit-tray"]')
-    await expect(tray).toContainText(/Go 5 hour usage limit reached\. It resets at .+?\./)
+    await expect(tray).toContainText(/Go 5-hour limit reached\. It resets at .+?\./)
     await expect(
-      page.getByRole("status").filter({ hasText: /^You've reached your OpenCode Go usage limit\. It resets at / }),
+      page.getByRole("status").filter({ hasText: /^You've reached your OpenCode Go 5-hour limit\. It resets at / }),
     ).toBeVisible()
     await expect(view.editor).toHaveText("Refactor the parser")
     await expect(page.getByText("OpenCode Go 5 hour usage limit reached.")).toHaveCount(0)
     await expect(page.getByRole("dialog")).toHaveCount(0)
 
-    // Extra Usage is turned on from the workspace's Go page in OpenCode Console.
+    // Use balance is turned on from the workspace's Go page in OpenCode Console.
     const popup = page.waitForEvent("popup")
-    await tray.getByRole("button", { name: "Turn on Extra Usage", exact: true }).click()
-    await expect(await popup).toHaveURL("https://opencode.ai/console/wrk_go_limit/go")
+    await tray.getByRole("button", { name: "Turn on Use balance", exact: true }).click()
+    await expect(await popup).toHaveURL(`${goPage}?use_balance=1`)
 
     if (action === "tray") await tray.getByRole("button", { name: "Switch to a free model", exact: true }).click()
 
@@ -489,6 +497,442 @@ for (const action of ["tray", "picker"] as const) {
     await expect(view.editor).toHaveText("Refactor the parser")
   })
 }
+
+test("a Go refusal's timeline line keeps Console's step after a reload", async ({ page, context }) => {
+  await page.clock.setFixedTime(T0)
+  await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+  const sessionID = "ses_go_step"
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+  const goPage = "https://opencode.ai/console/wrk_go/go"
+
+  const message =
+    "Your OpenCode Go subscription has ended. Get it back at https://opencode.ai/console/wrk_go/go?comeback=1."
+
+  // The refusal as the session stored it, so it shows the same after the page reloads.
+  const refused = {
+    id: "msg_go_step_assistant",
+    type: "assistant",
+    agent: "build",
+    model,
+    content: [],
+    finish: "error",
+    error: {
+      type: "provider.go-access",
+      message,
+      status: 403,
+      response: {
+        body: JSON.stringify({
+          error: { type: "permission_error", message },
+          metadata: {
+            workspace: "wrk_go",
+            reason: "ended",
+            product: "go-teams",
+            action: { kind: "renew", url: `${goPage}?comeback=1` },
+          },
+        }),
+      },
+    },
+    time: { created: T0 + 1, completed: T0 + 2 },
+  }
+
+  await openSession(page, {
+    name: "GoStep",
+    sessions: [{ id: sessionID, agent: "build", model }],
+    pageMessages: () => ({
+      items: [{ id: "msg_go_step_user", type: "user", text: "Refactor the parser", time: { created: T0 } }, refused],
+    }),
+  })
+
+  const line = page.getByRole("status").filter({ hasText: /^OpenCode Go Teams has ended\./ })
+  const step = line.getByRole("link", { name: "Renew Go Teams", exact: true })
+
+  await expect(step).toHaveAttribute("href", `${goPage}?comeback=1`)
+  await page.reload()
+  await expect(step).toHaveAttribute("href", `${goPage}?comeback=1`)
+
+  const popup = page.waitForEvent("popup")
+
+  await step.click()
+  await expect(await popup).toHaveURL(`${goPage}?comeback=1`)
+})
+
+test("an empty balance behind Go's Use balance reads as a line with Console's step, not an error", async ({
+  page,
+  context,
+}) => {
+  await page.clock.setFixedTime(T0)
+  await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+  const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
+  const message = "Your OpenCode Go limit is used up. Use balance is on, but your balance is empty."
+
+  const refused = (
+    id: string,
+    metadata: { workspace: string; source: string; action?: { kind: string; url: string } },
+  ): SessionMessageAssistant => ({
+    id,
+    type: "assistant",
+    agent: "build",
+    model,
+    content: [],
+    finish: "error",
+    error: {
+      type: "provider.quota",
+      message,
+      status: 402,
+      response: {
+        body: JSON.stringify({ type: "error", error: { type: "CreditsError", message }, metadata }),
+      },
+    },
+    time: { created: T0 + 1, completed: T0 + 2 },
+  })
+
+  await openSession(page, {
+    name: "GoBalance",
+    sessions: [{ id: "ses_go_balance", agent: "build", model }],
+    pageMessages: () => ({
+      items: [
+        { id: "msg_go_balance_user", type: "user" as const, text: "Refactor the parser", time: { created: T0 } },
+        refused("msg_go_balance_owner", {
+          workspace: "wrk_go",
+          source: "go_balance",
+          action: { kind: "add_balance", url: billing },
+        }),
+        { id: "msg_go_balance_user_2", type: "user" as const, text: "Try again", time: { created: T0 + 3 } },
+        {
+          ...refused("msg_go_balance_member", { workspace: "wrk_go", source: "go_balance" }),
+          time: { created: T0 + 4, completed: T0 + 5 },
+        },
+      ],
+    }),
+  })
+
+  // The owner's line links Console's step; without one, the line says who can take it.
+  const lines = page.locator('[data-timeline-row="Error"]').getByRole("status")
+  const step = lines.first().getByRole("link", { name: "Add balance", exact: true })
+
+  await expect(lines).toHaveText([
+    "OpenCode Go limit used up. Your balance has run out. · Add balance",
+    "OpenCode Go limit used up. Your balance has run out. An owner or admin can add balance.",
+  ])
+  await expect(step).toHaveAttribute("href", billing)
+  await expect(page.getByText(message)).toHaveCount(0)
+
+  const popup = page.waitForEvent("popup")
+
+  await step.click()
+  await expect(await popup).toHaveURL(billing)
+})
+
+for (const width of [1440, 1024]) {
+  test(`at ${width}px, Go's refusals and limits offer the steps OpenCode Console sends in full`, async ({
+    page,
+    context,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.clock.setFixedTime(T0)
+    await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+    const sessionID = "ses_go_steps"
+    const model = { id: "glm-5-go", providerID: "opencode-go" }
+    const goPage = "https://opencode.ai/console/wrk_go/go"
+
+    const view = await openSession(page, {
+      name: "GoNotices",
+      sessions: [{ id: sessionID, agent: "build", model }],
+      onFileWrite: () => undefined,
+      provider: () => ({
+        all: [
+          {
+            id: "opencode-go",
+            name: "OpenCode Go",
+            models: {
+              "glm-5-go": {
+                id: "glm-5-go",
+                name: "GLM-5 Go",
+                cost: { input: 1, output: 1 },
+                limit: { context: 200_000 },
+              },
+            },
+          },
+        ],
+        connected: ["opencode-go"],
+        default: { build: "opencode-go/glm-5-go" },
+      }),
+      pageMessages: () => ({
+        items: [
+          { id: "msg_go_user", type: "user", text: "Refactor the parser", time: { created: T0 } },
+          { id: "msg_go_assistant", type: "assistant", agent: "build", model, content: [], time: { created: T0 + 1 } },
+        ],
+      }),
+    })
+
+    await expect(page.getByText("Refactor the parser", { exact: true })).toBeVisible()
+    await expect(page.locator('[data-action="composer-model"]')).toContainText("GLM-5 Go")
+
+    const message = "An active OpenCode Go subscription is required to use OpenCode Go models."
+
+    const failed = (
+      seq: number,
+      error: { type: string; message: string; status: number; retryAfterMs?: number; response: { body: string } },
+    ) => ({
+      id: `evt_go_steps_${seq}`,
+      created: T0 + 1 + seq,
+      type: "session.step.failed",
+      location: { directory: view.directory },
+      durable: { aggregateID: sessionID, seq, version: 1 },
+      data: { sessionID, assistantMessageID: "msg_go_assistant", error },
+    })
+
+    await view.push([
+      failed(1, {
+        type: "provider.go-access",
+        message,
+        status: 403,
+        response: {
+          body: JSON.stringify({
+            error: { type: "permission_error", message },
+            metadata: { workspace: "wrk_go", reason: "ended", action: { kind: "renew", url: `${goPage}?comeback=1` } },
+          }),
+        },
+      }),
+    ])
+
+    const tray = page.locator('[data-component="session-go-limit-tray"]')
+
+    // The sentence that says when Go comes back wraps instead of being cut off.
+    const unclipped = async (text: string | RegExp) => {
+      const sentence = tray.locator('[data-slot="session-go-limit-message"]')
+      await expect(sentence).toContainText(text)
+      expect(
+        await sentence.evaluate(
+          (node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight,
+        ),
+      ).toBe(true)
+    }
+
+    await unclipped("OpenCode Go has ended. Your sessions and settings are unchanged.")
+    await expect(
+      page
+        .getByRole("status")
+        .filter({ hasText: /^OpenCode Go has ended\./ })
+        .getByRole("link", { name: "Renew Go", exact: true }),
+    ).toHaveAttribute("href", `${goPage}?comeback=1`)
+    await expect(page.getByText(message)).toHaveCount(0)
+    const renew = page.waitForEvent("popup")
+    await tray.getByRole("button", { name: "Renew Go", exact: true }).click()
+    await expect(await renew).toHaveURL(`${goPage}?comeback=1`)
+
+    await view.push([
+      failed(2, {
+        type: "provider.go-limit",
+        message: "OpenCode Go 5 hour usage limit reached.",
+        status: 429,
+        retryAfterMs: 3_600_000,
+        response: {
+          body: JSON.stringify({
+            type: "error",
+            error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+            metadata: {
+              workspace: "wrk_go",
+              limitName: "5 hour",
+              product: "go",
+              action: { kind: "extra_usage", url: `${goPage}?use_balance=1` },
+              secondary: { kind: "upgrade", url: `${goPage}?upgrade=1` },
+            },
+          }),
+        },
+      }),
+    ])
+
+    await unclipped(/^OpenCode Go 5-hour limit reached\. It resets at .+?\./)
+    await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toBeVisible()
+
+    const line = page
+      .getByRole("status")
+      .filter({ hasText: /^You've reached your OpenCode Go 5-hour limit\. It resets at / })
+
+    // The line offers the same steps as the tray, in the same order.
+    await expect(line.getByRole("link")).toHaveText(["Turn on Use balance", "Upgrade to Go Plus"])
+    await expect(line.getByRole("link", { name: "Turn on Use balance", exact: true })).toHaveAttribute(
+      "href",
+      `${goPage}?use_balance=1`,
+    )
+    await expect(line.getByRole("link", { name: "Upgrade to Go Plus", exact: true })).toHaveAttribute(
+      "href",
+      `${goPage}?upgrade=1`,
+    )
+    const upgrade = page.waitForEvent("popup")
+    await tray.getByRole("button", { name: "Upgrade to Go Plus", exact: true }).click()
+    await expect(await upgrade).toHaveURL(`${goPage}?upgrade=1`)
+
+    await view.push([
+      failed(3, {
+        type: "provider.go-access",
+        message,
+        status: 403,
+        response: {
+          body: JSON.stringify({
+            error: { type: "permission_error", message },
+            metadata: {
+              workspace: "wrk_go",
+              reason: "lapsed",
+              product: "go-plus",
+              action: { kind: "pay", url: `${goPage}?pay=next-month` },
+            },
+          }),
+        },
+      }),
+    ])
+    // Go Plus names itself.
+    await unclipped("OpenCode Go Plus is waiting for its renewal. It comes back as soon as next month is paid.")
+    await expect(
+      page
+        .getByRole("status")
+        .filter({ hasText: /^OpenCode Go Plus is waiting for its renewal. · Pay for next month$/ }),
+    ).toBeVisible()
+    await expect(tray.getByRole("button", { name: "Pay for next month", exact: true })).toBeVisible()
+
+    await view.push([
+      failed(4, {
+        type: "provider.go-limit",
+        message: "OpenCode Go monthly usage limit reached.",
+        status: 429,
+        retryAfterMs: 3_600_000,
+        response: {
+          body: JSON.stringify({
+            type: "error",
+            error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+            metadata: { workspace: "wrk_go", limitName: "monthly", product: "go" },
+          }),
+        },
+      }),
+    ])
+    await unclipped(
+      /^OpenCode Go monthly limit reached\. It resets at .+?\. An owner or admin can turn on Use balance\./,
+    )
+    await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toHaveCount(0)
+
+    const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
+
+    await view.push([
+      failed(5, {
+        type: "provider.quota",
+        message: "Your OpenCode Go limit is used up. Use balance is on, but your balance is empty.",
+        status: 402,
+        response: {
+          body: JSON.stringify({
+            type: "error",
+            error: { type: "CreditsError", message: "Your OpenCode Go limit is used up." },
+            metadata: { workspace: "wrk_go", source: "go_balance", action: { kind: "add_balance", url: billing } },
+          }),
+        },
+      }),
+    ])
+    await unclipped("OpenCode Go limit used up. Your balance has run out.")
+    const topUp = page.waitForEvent("popup")
+    await tray.getByRole("button", { name: "Add balance", exact: true }).click()
+    await expect(await topUp).toHaveURL(billing)
+  })
+}
+
+test("a Go limit the session view missed shows from history once, even after leaving and coming back", async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.clock.setFixedTime(T0)
+  await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+  const sessionID = "ses_go_missed"
+  const otherID = "ses_go_missed_other"
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+  const goPage = "https://opencode.ai/console/wrk_go/go"
+
+  const error = {
+    type: "provider.go-limit",
+    message: "OpenCode Go 5 hour usage limit reached.",
+    status: 429,
+    retryAfterMs: 3_600_000,
+    response: {
+      body: JSON.stringify({
+        type: "error",
+        error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+        metadata: {
+          workspace: "wrk_go",
+          limitName: "5 hour",
+          product: "go",
+          action: { kind: "extra_usage", url: `${goPage}?use_balance=1` },
+          secondary: { kind: "upgrade", url: `${goPage}?upgrade=1` },
+        },
+      }),
+    },
+  }
+
+  // The refusal reached the client before this view listened for the session (a new session's first prompt is sent
+  // while the draft is still becoming the session), so only the history has it: no event is pushed.
+  const view = await openSession(page, {
+    name: "GoMissed",
+    sessions: [
+      { id: sessionID, agent: "build", model },
+      { id: otherID, title: "Other session" },
+    ],
+    provider: () => ({
+      all: [
+        {
+          id: "opencode-go",
+          name: "OpenCode Go",
+          models: {
+            "glm-5-go": {
+              id: "glm-5-go",
+              name: "GLM-5 Go",
+              cost: { input: 1, output: 1 },
+              limit: { context: 200_000 },
+            },
+          },
+        },
+      ],
+      connected: ["opencode-go"],
+      default: { build: "opencode-go/glm-5-go" },
+    }),
+    seed: { tabs: [sessionID, otherID] },
+    pageMessages: pageMessagesFrom({
+      [otherID]: [],
+      [sessionID]: [
+        { id: "msg_missed_user", type: "user", text: "Refactor the parser", time: { created: T0 - 3 } },
+        {
+          id: "msg_missed_assistant",
+          type: "assistant",
+          agent: "build",
+          model,
+          content: [],
+          finish: "error",
+          error,
+          time: { created: T0 - 2, completed: T0 - 1 },
+        },
+        { id: "msg_missed_idle", type: "idle", outcome: "failed", error, time: { created: T0 - 1 } },
+      ],
+    }),
+  })
+
+  const tray = page.locator('[data-component="session-go-limit-tray"]')
+
+  await expect(tray).toContainText(/^OpenCode Go 5-hour limit reached\./)
+  await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toBeVisible()
+  await expect(view.editor).toHaveText("Refactor the parser")
+
+  // Past it, then away and back while the refusal is still fresh: neither the tray nor the prompt comes back.
+  await tray.locator('[data-action="session-go-limit-dismiss"]').click()
+  await view.editor.fill("")
+  await expect(tray).toHaveCount(0)
+  await page.locator(`[data-titlebar-tab-link][href="${sessionHref(otherID)}"]`).click()
+  await expectPath(page, sessionHref(otherID))
+  await page.locator(`[data-titlebar-tab-link][href="${sessionHref(sessionID)}"]`).click()
+  await expectPath(page, sessionHref(sessionID))
+  await expect(
+    page.getByRole("status").filter({ hasText: /^You've reached your OpenCode Go 5-hour limit/ }),
+  ).toBeVisible()
+  await expect(tray).toHaveCount(0)
+  await expect(view.editor).toHaveText("")
+})
 
 test("ChatGPT's usage limit opens the ChatGPT usage dialog", async ({ page }) => {
   await page.clock.setFixedTime(T0)

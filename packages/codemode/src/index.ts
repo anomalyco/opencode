@@ -27,6 +27,9 @@ export {
   type SnapshotHeader,
   type Suspended,
   type SuspendOptions,
+  type TrimOptions,
+  type TrimResult,
+  type Unlisted,
   type UnloadResult,
 } from "./codemode/codemode.js"
 export { ToolError, toolError } from "./codemode/tool-error.js"

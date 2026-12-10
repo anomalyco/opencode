@@ -12,7 +12,7 @@ import { Keymap } from "../../../src/context/keymap"
 import { LocationProvider, useLocation } from "../../../src/context/location"
 import { ThemeProvider } from "../../../src/context/theme"
 import { DialogProvider, useDialog } from "../../../src/ui/dialog"
-import { ToastProvider } from "../../../src/ui/toast"
+import { Toast, ToastProvider } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
@@ -159,6 +159,49 @@ test("requires delete confirmation and preserves the account manager when anothe
     expect(fixture.reads.provider).toBe(0)
     expect(fixture.app.captureCharFrame()).toContain("Add account")
     expect(fixture.app.captureCharFrame()).toContain("Personal")
+  } finally {
+    fixture.app.renderer.destroy()
+  }
+})
+
+const acme: Account = {
+  type: "credential",
+  method: "oauth",
+  id: "cred_acme",
+  label: "alice@acme.test · Acme SSO",
+  experimental: { identity: "Acme SSO" },
+}
+
+test("offers neither another account nor a rename for an identity's sign-in", async () => {
+  const fixture = await renderIntegration(undefined, undefined, [acme])
+
+  try {
+    const frame = fixture.app.captureCharFrame()
+    expect(frame).not.toContain("Add account")
+    expect(frame).toContain("alice@acme.test · Acme SSO")
+    expect(frame).toContain("delete")
+    expect(frame).not.toContain("rename")
+
+    fixture.app.mockInput.pressKey("r", { ctrl: true })
+    await fixture.app.renderOnce()
+    expect(fixture.app.captureCharFrame()).not.toContain("Rename account")
+    expect(fixture.requests).toEqual([])
+  } finally {
+    fixture.app.renderer.destroy()
+  }
+})
+
+test("says that removing an identity's shared sign-in signs out everywhere", async () => {
+  const fixture = await renderIntegration(undefined, undefined, [acme])
+
+  try {
+    fixture.app.mockInput.pressKey("d", { ctrl: true })
+    await fixture.app.waitForFrame((frame) => frame.includes("again to sign out of Acme SSO"))
+    expect(fixture.requests).toEqual([])
+
+    fixture.app.mockInput.pressKey("d", { ctrl: true })
+    await fixture.app.waitForFrame((frame) => frame.includes("Signed out of Acme SSO everywhere"))
+    expect(fixture.requests).toEqual([{ method: "DELETE", path: "/api/credential/cred_acme" }])
   } finally {
     fixture.app.renderer.destroy()
   }
@@ -345,15 +388,23 @@ async function renderMenu(integrationID?: string) {
   }
 }
 
-async function renderIntegration(activeLocation?: LocationRef, form?: FormFields) {
+type Account = {
+  readonly type: "credential"
+  readonly method: "key" | "oauth"
+  readonly id: string
+  readonly label: string
+  readonly experimental?: { readonly identity?: string }
+}
+
+async function renderIntegration(activeLocation?: LocationRef, form?: FormFields, initial?: Account[]) {
   const events = createEventStream()
   const requests: Array<{ method: string; path: string; body?: unknown }> = []
   const locations: LocationRef[] = []
   const credentialQueries: string[] = []
   const reads = { integration: 0, model: 0, provider: 0 }
-  let accounts = [
-    { type: "credential" as const, method: "key" as const, id: "cred_personal", label: "Personal" },
-    { type: "credential" as const, method: "key" as const, id: "cred_work", label: "Work" },
+  let accounts: Account[] = initial ?? [
+    { type: "credential", method: "key", id: "cred_personal", label: "Personal" },
+    { type: "credential", method: "key", id: "cred_work", label: "Work" },
   ]
 
   const calls = createFetch(async (url, request) => {
@@ -477,6 +528,7 @@ async function renderIntegration(activeLocation?: LocationRef, form?: FormFields
                       <DialogProvider>
                         <Probe />
                       </DialogProvider>
+                      <Toast />
                     </ThemeProvider>
                   </LocationProvider>
                 </DataProvider>
@@ -490,8 +542,10 @@ async function renderIntegration(activeLocation?: LocationRef, form?: FormFields
   )
 
   app.renderer.start()
+  // An identity's sign-in leaves nothing to add.
+  const adds = !accounts.some((account) => account.experimental?.identity)
   await app.waitForFrame(
-    (frame) => frame.includes("Add account") && frame.includes("Personal") && frame.includes("Work"),
+    (frame) => frame.includes("Add account") === adds && accounts.every((account) => frame.includes(account.label)),
   )
   await app.waitFor(() => app.renderer.currentFocusedEditor instanceof InputRenderable)
 
@@ -528,7 +582,21 @@ test("keeps the OAuth paste prompt layout without new designs", async () => {
   expect(frame.split("Authorize opensend in your browser.").length).toBe(2)
 })
 
-async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
+test("says who signed in when the new connection has a label of its own", async () => {
+  await using fixture = await renderOAuth({ newDesigns: true, signIn: "alice@acme.test" })
+  await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend as alice@acme.test"))
+})
+
+test("keeps the toast to the integration's name when the connection is only labeled after it", async () => {
+  await using fixture = await renderOAuth({ newDesigns: true, signIn: "opensend" })
+  const frame = await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend"))
+  expect(frame).not.toContain("Connected opensend as")
+})
+
+/** `signIn` completes the sign-in with a connection under that label. */
+async function renderOAuth(input: { paste?: true; newDesigns: boolean; signIn?: string }) {
+  const time = { created: Date.now(), expires: Date.now() + 60_000 }
+  const state = { complete: false }
   const calls = createFetch(async (url, request) => {
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
@@ -540,11 +608,15 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
             id: "opensend",
             name: "opensend",
             methods: [{ type: "oauth", id: "mcp", label: "opensend" }],
-            connections: [],
+            connections:
+              state.complete && input.signIn
+                ? [{ type: "credential", id: "cred_new", label: input.signIn, method: "oauth" }]
+                : [],
             metadata: { source: "mcp" },
           },
         ],
       })
+    if (url.pathname === "/api/model" || url.pathname === "/api/provider") return json({ location, data: [] })
     if (request.method === "POST" && url.pathname === "/api/integration/opensend/connect/oauth")
       return json({
         location,
@@ -554,13 +626,16 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
           instructions: "Authorize opensend in your browser. This window will close automatically.",
           mode: "auto",
           ...(input.paste ? { paste: true } : {}),
-          time: { created: Date.now(), expires: Date.now() + 60_000 },
+          time,
         },
       })
     if (request.method === "DELETE" && url.pathname === "/api/integration/opensend/connect/oauth/att_test")
       return new Response(null, { status: 204 })
-    if (url.pathname === "/api/integration/opensend/connect/oauth/att_test")
-      return json({ location, data: { status: "pending" } })
+    if (url.pathname === "/api/integration/opensend/connect/oauth/att_test") {
+      if (!input.signIn) return json({ location, data: { status: "pending" } })
+      state.complete = true
+      return json({ location, data: { status: "complete", time } })
+    }
     return undefined
   })
 
@@ -588,6 +663,7 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
                       <DialogProvider>
                         <Probe />
                       </DialogProvider>
+                      <Toast />
                     </ThemeProvider>
                   </LocationProvider>
                 </DataProvider>

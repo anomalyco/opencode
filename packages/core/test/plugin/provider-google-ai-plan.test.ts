@@ -1,6 +1,5 @@
 import { Agent } from "@opencode/core/agent"
 import { Credential } from "@opencode/core/credential"
-import { Flag } from "@opencode/core/flag"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -12,7 +11,7 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { GoogleAIPlanPlugin } from "@opencode/core/plugin/provider/google-ai-plan"
 import { expect } from "bun:test"
-import { Effect, Schedule } from "effect"
+import { Cause, Effect, Schedule } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -38,10 +37,7 @@ const fixture = Effect.gen(function* () {
   const credentials = yield* Credential.Service
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
-  yield* GoogleAIPlanPlugin.effect(host).pipe(
-    Effect.provideService(HttpClient.HttpClient, http),
-    Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
-  )
+  yield* GoogleAIPlanPlugin.effect(host).pipe(Effect.provideService(HttpClient.HttpClient, http))
   const status = (attemptID: Integration.AttemptID) =>
     integrations.oauth.status({ integrationID, attemptID }).pipe(
       Effect.repeat({
@@ -86,6 +82,18 @@ it.effect("registers Sign in with Google (AI Ultra)", () =>
       type: "oauth",
       label: "Sign in with Google (AI Ultra)",
     })
+  }),
+)
+
+it.live("shows Google's Unpaid Services Terms while signing in", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const attempt = yield* test.integrations.oauth.connect({ integrationID, methodID, label: "Google" })
+    expect(attempt.instructions).toBe("Complete Google sign-in in your browser.")
+    expect(attempt.notice).toContain("Google's Unpaid Services Terms")
+    expect(attempt.notice).toContain("human review")
+    expect(attempt.notice).toContain("https://ai.google.dev/gemini-api/terms#unpaid-services")
+    yield* test.integrations.oauth.cancel({ integrationID, attemptID: attempt.attemptID })
   }),
 )
 
@@ -211,17 +219,6 @@ it.live("rejects a sign-in that didn't grant the plan scope", () =>
   }),
 )
 
-it.effect("stays off unless its flag is on", () =>
-  Effect.gen(function* () {
-    const plugin = yield* Plugin.Service
-    const integrations = yield* Integration.Service
-    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
-      Effect.provide(Flag.testLayer([], { overrides: "-google_ai_plan" })),
-    )
-    expect(yield* integrations.get(integrationID)).toBeUndefined()
-  }),
-)
-
 const context = {
   sessionID: Session.ID.make("ses_google"),
   agent: Agent.ID.make("build"),
@@ -294,6 +291,7 @@ it.effect("rewrites plan errors and allowances into Google's copy, and keeps per
     expect(monthly.body).toContain("monthly Google AI Ultra allowance")
     expect(monthly.body).toContain("It resets in 3d 5h.")
     expect(monthly.body).toContain("Gemini API key")
+    expect(monthly.body).toContain("Learn more: https://ai.dev/connect")
     expect(monthly.body).not.toContain("antigravity")
     expect(monthly.body).not.toContain("Switch to another Gemini model")
     expect(monthly.body).not.toContain("ai.dev/ultra")
@@ -498,6 +496,18 @@ it.effect("retries a refresh rejected for clock skew once, with Google's time", 
   }),
 )
 
+it.effect("asks to sign in again from /connect when Google ends the sign-in", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const resolve = yield* signedIn(test)
+    test.replies.push(Response.json({ error: "invalid_grant" }, { status: 400 }))
+    const exit = yield* resolve
+    expect(exit._tag).toBe("Failure")
+    if (exit._tag === "Failure")
+      expect(Cause.pretty(exit.cause)).toContain("Run /connect to sign in with Google again.")
+  }),
+)
+
 it.effect("retries a refresh for a new nonce and for clock skew in one refresh", () =>
   Effect.gen(function* () {
     const test = yield* fixture
@@ -618,9 +628,7 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
       })
     })
     const plugin = yield* Plugin.Service
-    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
-      Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
-    )
+    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test"))
     const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
     expect(Array.from(plan?.models.keys() ?? [], String)).toEqual([
       "gemini-4-hydrogen",

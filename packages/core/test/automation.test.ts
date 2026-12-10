@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { FileSystem } from "@opencode/core/filesystem"
-import { Clock, DateTime, Effect, Fiber, Latch, Layer, Queue, Schema, Stream } from "effect"
+import { Clock, DateTime, Effect, Fiber, Latch, Layer, Queue, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { eq } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
@@ -1497,6 +1497,55 @@ describe("Automation", () => {
       yield* automations.tick
       expect(wakes).toEqual([sessionID])
       expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1, lastOutcome: "late" })
+
+      // A run that never ends holds only its own automation: the loop keeps leading and running the others.
+      const stuck = yield* automations.create({
+        sessionID,
+        name: "stuck",
+        trigger: { type: "at", at: "in 1 minute" },
+        action: prompt("stuck"),
+      })
+      const other = yield* automations.create({
+        sessionID,
+        name: "other",
+        trigger: { type: "at", at: "in 2 minutes" },
+        action: prompt("other"),
+      })
+      const entered = yield* Latch.make()
+      activationGate = entered.open.pipe(Effect.andThen(Effect.never))
+      const runner = yield* Effect.forkChild(automations.run)
+      yield* TestClock.adjust("1 minute")
+      yield* entered.await.pipe(Effect.timeout("5 seconds"), TestClock.withLive)
+      // Startup re-wakes the earlier run's pending prompt.
+      wakes.length = 0
+      activationGate = Effect.void
+      expect(yield* Effect.flip(automations.runNow(stuck.id))).toMatchObject({
+        reason: "The automation is already running",
+      })
+
+      yield* TestClock.adjust("2 minutes")
+      yield* automations
+        .get(other.id)
+        .pipe(
+          Effect.repeat({ until: (row) => row.status === "done", schedule: Schedule.spaced("10 millis") }),
+          Effect.timeout("5 seconds"),
+          TestClock.withLive,
+        )
+      expect(wakes).toEqual([sessionID])
+      expect(yield* automations.get(stuck.id)).toMatchObject({ status: "active", runCount: 0, running: true })
+      const { db } = yield* Database.Service
+      const lease = yield* db
+        .select()
+        .from(KVTable)
+        .where(eq(KVTable.key, "automation:leader"))
+        .get()
+        .pipe(Effect.orDie)
+      expect((lease?.value as { until: number } | undefined)?.until).toBeGreaterThan(yield* Clock.currentTimeMillis)
+
+      // Deleting the stuck automation stops its run, so nothing is left running here.
+      yield* automations.remove(stuck.id)
+      expect(yield* automations.list()).toSatisfy((rows) => rows.every((row) => row.running === undefined))
+      yield* Fiber.interrupt(runner)
     }),
   )
 

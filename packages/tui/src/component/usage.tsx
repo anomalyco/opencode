@@ -1,4 +1,5 @@
 import type { ModelInfo, SessionMessageAssistant } from "@opencode/client"
+import { GoRefusal } from "@opencode/schema/go-refusal"
 import { TextAttributes } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
 import { useData } from "../context/data"
@@ -13,7 +14,10 @@ import { DialogSelect } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
 import {
   formatDollars,
+  formatDay,
   formatReset,
+  goActionLabel,
+  goWindowName,
   limitScope,
   modelUsage,
   goLimitLink,
@@ -51,6 +55,8 @@ export function useUsageLimits() {
     /** The workspace's Go allowance, shown at the top of `/usage`. */
     go: () => info()?.go,
     served: (providerID: string) => servedByConsole(providers().get(providerID)),
+    /** Whether OpenCode Console serves the provider, Go included. */
+    fromConsole: (providerID: string) => providers().get(providerID)?.integrationID === "opencode",
     /** A paid model OpenCode Console serves without any limit on it. */
     unlimited: (model: ModelInfo) =>
       Boolean(info()) &&
@@ -292,6 +298,8 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
     const name =
       limits.models().find((item) => item.providerID === value.model.providerID && item.id === value.model.id)?.name ??
       value.model.id
+    const go = goNotice(error, resets, limits.fromConsole(value.model.providerID))
+    if (go) return { ...go, key: shortcut() ?? "/models" }
     if (error.type === "provider.go-limit")
       return {
         title: `OpenCode Go ${[goLimitName(error), "usage limit reached"].filter(Boolean).join(" ")}`,
@@ -316,8 +324,73 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
   })
 }
 
+/**
+ * A Go refusal, usage limit or empty balance says what happened, when Go comes back, and links the steps OpenCode
+ * Console offers in its metadata. Without an offered step it is left to the notice or error line shown before, except
+ * that a limit or empty balance names who can take the step.
+ */
+function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: string, fromConsole: boolean) {
+  // Any provider can answer 402 with a body, so only OpenCode Console's own gets Go's wording.
+  const funding = error.status === 402 && fromConsole
+  if (!funding && error.type !== "provider.go-limit" && error.type !== "provider.go-access") return
+  const refusal = GoRefusal.decode(error.response?.body)
+  if (!refusal) return
+  const plan = GoRefusal.planName(refusal.product)
+  const links = [refusal.action, refusal.secondary].flatMap((action) =>
+    action ? [{ label: `${goActionLabel(action.kind, plan)}:`, href: action.url }] : [],
+  )
+  // Console offers no step to a plain member or a service key, only who can take it, so the notice says the same.
+  const admin = (text: string) => (links.length > 0 ? "" : `${text} `)
+  if (funding) {
+    if (refusal.source === undefined || (links.length === 0 && refusal.workspace === undefined)) return
+    const title = refusal.source === "go_balance" ? "OpenCode Go limit used up" : "Your balance is empty"
+    const empty = refusal.source === "go_balance" ? "Your balance has run out. " : ""
+    return {
+      title,
+      body: `${empty}${admin("An owner or admin can add balance.")}Switch to a free model with`,
+      links,
+    }
+  }
+  if (error.type === "provider.go-limit") {
+    const title = `OpenCode ${plan} ${[goWindowName(refusal.limitName), "limit reached"].filter(Boolean).join(" ")}`
+    if (links.length === 0 && refusal.workspace === undefined) return
+    return {
+      title,
+      body: `${resets}${admin("An owner or admin can turn on Use balance.")}Switch to a free model with`,
+      links,
+    }
+  }
+  if (links.length === 0) return
+  const body = (text: string) => ({ body: `${text} Switch to a free model with`, links })
+  if (refusal.reason === "ended")
+    return { title: `OpenCode ${plan} has ended`, ...body("Your sessions and settings are unchanged.") }
+  if (refusal.reason === "paused")
+    return refusal.resumesAt === undefined
+      ? { title: `OpenCode ${plan} is paused`, ...body("It resumes on its own at the end of the pause.") }
+      : {
+          title: `OpenCode ${plan} is paused until ${formatDay(refusal.resumesAt)}`,
+          ...body("It resumes on its own then."),
+        }
+  if (refusal.reason === "lapsed")
+    return {
+      title: `OpenCode ${plan} is waiting for its renewal`,
+      ...body(
+        refusal.action?.kind === "pay"
+          ? `${plan} comes back as soon as next month is paid.`
+          : `${plan} comes back once the payment method is updated.`,
+      ),
+    }
+  return undefined
+}
+
 export function UsageLimitNotice(props: {
-  notice: { title: string; body: string; key?: string; link?: { label: string; href: string } }
+  notice: {
+    title: string
+    body: string
+    key?: string
+    link?: { label: string; href: string }
+    links?: ReadonlyArray<{ label: string; href: string }>
+  }
 }) {
   const theme = useTheme()
   return (
@@ -351,6 +424,20 @@ export function UsageLimitNotice(props: {
             <Link href={link().href} fg={theme.text.base} />
           </box>
         )}
+      </Show>
+      <Show when={props.notice.links?.length}>
+        <box paddingTop={1}>
+          <For each={props.notice.links}>
+            {(link, index) => (
+              <box paddingTop={index() > 0 ? 1 : 0}>
+                <text fg={theme.text.muted} wrapMode="word">
+                  {link.label}
+                </text>
+                <Link href={link.href} fg={theme.text.base} />
+              </box>
+            )}
+          </For>
+        </box>
       </Show>
     </box>
   )

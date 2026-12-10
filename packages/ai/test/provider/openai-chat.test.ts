@@ -13,7 +13,6 @@ import {
   Usage,
   MediaPart,
 } from "../../src/effect.js"
-import { LLMResponse } from "../../src/schema/index.js"
 import * as Azure from "../../src/providers/azure.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
@@ -26,7 +25,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse, systemError, truncatedStream } from "../lib/http.js"
 import { deltaChunk, usageChunk } from "../lib/openai-chunks.js"
 import { sseEvents } from "../lib/sse.js"
-import { generateResponse } from "../lib/response.js"
+import { generateResponse, responseOf } from "../lib/response.js"
 
 const TargetJson = Schema.fromJsonString(Schema.Unknown)
 const encodeJson = Schema.encodeSync(TargetJson)
@@ -1206,7 +1205,7 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("preserves streamed refusals as ordinary assistant text", () =>
+  it.effect("keeps a streamed refusal as assistant text and finishes it as content-filter", () =>
     Effect.gen(function* () {
       const response = yield* generateResponse(request).pipe(
         Effect.provide(
@@ -1221,7 +1220,8 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("I can't help with that.")
-      expect(response.finish).toEqual({ reason: "stop", raw: "stop" })
+      // A structured refusal is not a complete answer, whatever finish_reason says.
+      expect(response.finish).toEqual({ reason: "content-filter", raw: "refusal" })
       expect(response.message.content).toEqual([{ type: "text", text: "I can't help with that." }])
 
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
@@ -1968,7 +1968,7 @@ describe("OpenAI Chat route", () => {
           }),
         ),
         Stream.runCollect,
-        Effect.map((events) => LLMResponse.fromEvents(events)!),
+        Effect.map((events) => responseOf(events)!),
         Effect.provide(
           fixedResponse(
             sseEvents(
